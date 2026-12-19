@@ -1,6 +1,6 @@
 # M0 · Edit a passage without a desktop
 
-[Development plan](../development.md) · [Expected musical results](../development.md#shared-musical-example) · [Project ownership](../adr/0001-project-and-engine.md)
+[Development plan](../development.md) · [Expected musical results](../development.md#shared-musical-example) · [Project model](../architecture/03-project-domain.md) · [Notation](../architecture/04-score-and-notation.md) · [Time](../architecture/05-time-and-transport.md) · [Commands](../architecture/06-command-system.md)
 
 Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current checkpoint](../development.md#current-checkpoint) for status. Use the existing `crates/project-core` library. Its [time primitives](../../crates/project-core/src/lib.rs) are the only implemented starting point. Keep the tests offline and deterministic. Add modules as behavior arrives. No serialization format, network, renderer, plugin, C ABI or audio device is needed here.
 
@@ -29,6 +29,8 @@ This first change belongs in `crates/project-core` with its tests. The rows belo
 | Playability | A structurally valid but conflicting fingering survives with an explicit diagnostic for the affected note. Preserve its spelling and string. Do not equate every sounding pitch with its stopped pitch. |
 | Snapshot isolation | Build both a valid replacement and a failing candidate. Neither changes the previously held snapshot. Editing-time branch sharing is checked in M0.3. |
 
+**Code review for M0.1.** Follow the [quality guide](../code-quality.md). Show where the domain enforces each invariant and how the public API distinguishes measure offsets from durations and absolute positions. Keep the fixture expectations independent of the pitch and time conversions. Check that callers cannot bypass validation by directly updating fields. Keep native, storage and transport dependencies out of this change.
+
 **Close M0.1** with `./scripts/check.sh`, `cargo test --workspace --locked --offline --release`, the new test names, preserved timing tests and independent review. Record outcomes in the [session handoff](../development.md#status-and-session-handoff). Stop at the in-memory model. M0.2 projections, M0.3 commands, tempo integration, file import, CI configuration, GUI, native hosting and MCP are separate changes.
 
 ## M0.2
@@ -45,7 +47,7 @@ This first change belongs in `crates/project-core` with its tests. The rows belo
 
 **Make manual edits atomic and reversible.** Depends on M0.2.
 
-1. Introduce a single command entry point with project identity and expected revision. Start with inserting a note or rest, adding a chord tone, changing fret, pitch or duration and deleting an event. Return the committed revision, transaction identity and affected musical region.
+1. Introduce a single command entry point with project identity and expected revision. Start with inserting a note or rest, adding a chord tone, changing fret, pitch or duration and deleting an event. Return the committed revision, transaction identity and affected musical region. Record operation identity and the exact command payload for live retry tests. Keep external request IDs separate from semantic identity.
 2. Validate a whole batch before publishing a change. Different voices may overlap rhythmically. Validate conflicting assignments to the same physical string across voices on one instrument. Within one voice use explicit chords for simultaneous equal lengths. Leave gaps when shortening events. Reject dangling IDs and overflow. Preserve conflicting strings with diagnostics, including during import. Reject a command that explicitly requires a playable result if that condition fails. Describe the affected event and reason in errors.
 3. Keep undo/redo history in the project service. Capture dependencies and resulting changes at commit. Test snapshot sharing and retention before choosing an index. Each success publishes one newer revision. Distinguish acceptance in a live process from a durable receipt once P1 exists. A fresh edit after undo clears the redo branch. Keep stable IDs through restoration. Never reuse discarded IDs for unrelated notes.
 
@@ -67,6 +69,8 @@ Build an in-memory proposal service over the command entry point. Bind a proposa
 | Request undo of A after an unrelated later edit | Report a conflict. Never silently undo the user's latest work. |
 
 Prove that a changed guitar tuning or newly filled gap rejects the affected proposal. An unrelated piano annotation can pass when dependencies are demonstrably disjoint. A changed mix invalidates a reviewed audition independently of score validity. Use the conservative revision check when unsure. Cover duplicate delivery within the live project here. [P1](project-and-mcp.md#p1) defines durable replay boundaries and [B1](project-and-mcp.md#b1) tests real reconnects and revocation.
+
+**Next consumer.** Give [AI1](ai-studio.md#ai1) the same candidate builder, dependencies and trusted commit boundary. Keep an immutable base plus a distinct candidate identity. Test that changing only the candidate invalidates its old approval. Do not add a planner, a plugin, wire types or a second history to M0.
 
 ## M0.5
 

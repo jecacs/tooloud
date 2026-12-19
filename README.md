@@ -2,9 +2,44 @@
 
 **Compose. Record. Mix. Master.**
 
-Too Loud is an AI-first digital audio workstation in development for Linux and macOS. The goal is to write standard notation and linked tablature, import Guitar Pro scores, record multiple tracks, play instruments through VST3, and mix and master a release. A musician should be able to ask an agent over MCP for two variations, audition each with a selected take, and keep one as a single undoable edit. Editing and recording must also work offline without an AI account.
+Too Loud is an AI-first digital audio workstation in development for Linux and macOS. The goal is to write standard notation and linked tablature, import Guitar Pro scores, record multiple tracks, play instruments through VST3, and mix and master a release. The musician should be able to delegate a studio task to GPT over MCP or an in-app agent, compare the result and keep selected changes in one undoable edit. Editing and recording must also work offline without an AI account.
 
 **Current state** — development foundation. The Rust workspace exercises musical time and audio block boundaries. The [research probes](docs/research/probes/README.md) are separate experiments. There is no desktop app, audio host, recorder or Too Loud MCP server to launch yet.
+
+## What you should be able to ask
+
+| Musician's request | Planned result |
+|---|---|
+| “Keep my guitar, add bass, drums and keys. Listen and improve the chorus.” | [Editable parts](docs/plan/ai-studio.md#ai2), a bounded sequence of renders and revisions, and level-matched A/B with a record of what the agent actually heard or measured. |
+| “Get me close to this guitar or keyboard sound with my plugins.” | [Reference sound design](docs/plan/tone.md) on installed VST3 controls. Replay the same performance and compare editable settings. |
+| “Record two passes, keep the strongest phrases and mix the song.” | [Authorized capture](docs/plan/ai-studio.md#ai6), reversible edits, mix automation and a separately verified master. Original takes survive. |
+| “Teach me this song from TAB. Where am I losing the beat?” | [A lesson](docs/plan/practice.md) tied to a bar and repeat, a playable exercise and a comparison with the next attempt. Live practice can run without saving a take. |
+
+## How Too Loud fits together
+
+**Accepted** · Target architecture. A musician approves changes in the desktop. Rust keeps one editable project. Dry input reaches the recorder before any plugin processes it.
+
+```mermaid
+flowchart TB
+    Desktop["Desktop editor"] -->|Edit or approve| Project["Rust project service"]
+    Agent["MCP or in-app agent"] --> Scope["Task and permissions"]
+    Scope -->|Scoped commands| Project
+    Project --> Trial["Isolated work version"]
+    Trial --> Evaluate["Render, compare and revise"]
+    Evaluate -->|Review selected changes| Desktop
+    Project -->|Separate session grant| Transport["Local transport and recording"]
+    Transport -->|Bounded capture| Capture
+    Project --> Views["Notation and TAB"]
+    Project --> Plan["Playback plan"]
+    Input["Audio input"] --> Dry["Copy dry frames"]
+    Dry --> Capture["Recording writer"]
+    Dry -->|Monitor feed| DSP["Instruments and effects"]
+    Plan --> DSP
+    DSP --> Mix["Mix and export"]
+    Capture --> Takes[("Takes and journal")]
+```
+
+[Explore the architecture](docs/architecture/README.md) · [Follow one note](docs/architecture/04-score-and-notation.md) · [Trace a recording](docs/architecture/10-recording-pipeline.md) · [See the roadmap](docs/architecture/17-development-roadmap.md)
 
 **Continuing development?** Open the [handoff](LIBRECOMPOSE_START_EN.md), [agent workflow](AGENTS.md) and [current checkpoint](docs/development.md#current-checkpoint). The [documentation map](docs/README.md) separates active specifications from the research archive.
 
@@ -24,11 +59,15 @@ The doctor also reports optional tools and research checkouts. See the [developm
 ## Where to work
 
 - [Development plan](docs/development.md) maps the [Rust core](docs/plan/core.md), [score editor](docs/plan/editor.md), [audio engine](docs/plan/audio.md) and [project storage and MCP](docs/plan/project-and-mcp.md) to one integrated studio test. The [production plan](docs/plan/production.md) covers longer sessions, mastering and installed releases.
+- [AI studio architecture](docs/adr/0004-ai-studio.md) defines isolated work versions, permissions and audio evidence. The [AI delivery plan](docs/development.md#ai-studio-delivery) covers studio work, teaching and reference sounds.
 - [Final architecture audit](docs/research/final-audit.md) weighs the earlier reviews and identifies untested claims. [ADR 0003](docs/adr/0003-foundations.md) gives the working contract for the first implementation.
+- [Code quality](docs/code-quality.md) applies DDD, KISS and DRY to musical rules, Rust ownership and realtime review.
 - [Project core](crates/project-core/src/lib.rs) is the Rust domain library. Introduce UI, protocol, storage and native adapters only when their first checks need them.
 - [Studio research](docs/research/studio-architecture.md) and [MCP research](docs/research/ai-first-mcp.md) expand the [archived November brief](docs/archive/brief-2026-11-03.md) and [early architecture review](docs/research/architecture-review.md). The brief preserves the original product decisions and historical proposals.
 - [Probe instructions and revisions](docs/research/probes/README.md) describe the optional sibling `../librecompose-refs/` directory. Neither copy its projects into Too Loud nor link the application to those working trees.
 
 ## License
 
-Too Loud uses the [GNU Affero General Public License, version 3](LICENSE). Workspace metadata uses `AGPL-3.0-only`. See [third-party notes](THIRD-PARTY-NOTICES.md) for the scope of the research dependencies.
+The [Too Loud Source License 1.0](LICENSE) is a custom source-available license. You may study, modify and share the software noncommercially under its terms. Musicians and studios may earn money from music, performances, recordings and paid creative services. Commercial reuse of covered code, including protected portions, paid forks and hosted software services, requires separate written permission.
+
+Previous valid AGPL grants remain in effect. Archived research and third-party material retain their own terms. See the [third-party notices](THIRD-PARTY-NOTICES.md) and [original AGPL text](LICENSES/AGPL-3.0-only.txt).

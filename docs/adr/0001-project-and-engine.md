@@ -1,6 +1,6 @@
 # 0001 — One editable project, isolated audio execution
 
-> The [19 December foundation record](0003-foundations.md) supersedes conflicting prototype choices below. This document retains the original evidence.
+> The [19 December foundation record](0003-foundations.md) supersedes conflicting prototype choices below. [ADR 0004](0004-ai-studio.md) extends agent control. The [current license](../../LICENSE) supersedes the earlier project license choice for new material. This document retains the original evidence.
 
 16 December 2026 · Working decisions for the first prototypes
 

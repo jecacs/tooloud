@@ -1,6 +1,6 @@
 # Score, desktop and import work
 
-[Development plan](../development.md)
+[Development plan](../development.md) · [Linked score views](../architecture/04-score-and-notation.md) · [Desktop and import](../architecture/15-desktop-ui.md)
 
 All work below is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
 
@@ -15,6 +15,8 @@ Prerequisite is M0.3. Work in `crates/project-core` and original `tests/fixtures
 3. Extend validated transactions to pitch, fret, duration, accidental, tie, part and measure operations. Define overlap, overflow, ambiguous fingering and incomplete-measure diagnostics. Copying creates fresh identities and reconnects internal relationships. Deletion leaves no dangling links.
 
 Pass when semantic tests preserve C♯ and D♭ as different spellings, produce MIDI 58 from clarinet written C4 once, and connect guitar notation and TAB to one note. Check a quarter-note pickup without padding, independent piano voices, exact triplets, ties across measures and copy/delete undo. Every invalid batch must preserve the document, revision and history. Retain fixture provenance, expected musical values and command test results as evidence.
+
+Use the same commands and projections for [AI2's accompaniment](ai-studio.md#ai2) and the [AI11 TAB lesson](practice.md#ai11). Include playable bass tuning, stable named drum sounds and a repeat-specific location. S1 can supply static values without requiring an agent or recorded performance.
 
 ## S2
 
@@ -62,4 +64,4 @@ Prerequisites are S4, A5, A6, P2 and B1. Integrate desktop views with the projec
 2. Add instrument assignment, insert effects, gain, pan, mute, solo, master meters and plugin-editor controls. Show acknowledged save status, missing plugins, recording gaps and worker recovery.
 3. Review proposal diffs, render named A/B auditions while idle, play each with the selected take, then accept or discard. Identify the exact snapshot and dry/wet sources for local playback. A musician hearing the whole mix grants no audio to the bridge. Disable stale auditions and show busy results without interrupting capture.
 
-Pass when the M1 passage can be created, recorded, auditioned, undone, saved and reopened with matching score semantics and unchanged take digests. Verify AI-disconnected editing, independent render cancellation, missing-plugin recovery and waveforms after cache deletion. Retain interaction evidence and service revision logs. Actual MCP client audio forwarding requires its separate bridge test.
+Pass when the M1 passage can be created, recorded, auditioned, undone, saved and reopened with matching score semantics and unchanged take digests. Verify AI-disconnected editing, independent render cancellation, missing-plugin recovery and waveforms after cache deletion. Retain interaction evidence and service revision logs. Actual MCP client audio forwarding requires its separate bridge test. [AI4](ai-studio.md#ai4) extends this workspace with task limits, staged versions, cancel, audible evidence and selection of a subset. [AI11](practice.md#ai11) anchors teaching feedback to the exact passage and occurrence without rewriting the student's performance.

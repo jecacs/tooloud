@@ -1,0 +1,71 @@
+# Project identity and immutable snapshots
+
+[Architecture](README.md) · [Foundation contract](../adr/0003-foundations.md#first-change) · [Core plan](../plan/core.md#m01)
+
+## Musical ownership and stable identities
+
+**Accepted** · The planned core owns a timeline even without a score and keeps rhythmic event identity separate from note identity.
+
+```mermaid
+classDiagram
+    direction TB
+    class Project {
+        ProjectId id
+    }
+    class Timeline
+    class Measure {
+        MeasureId id
+        actualDuration
+    }
+    class Score
+    class Part {
+        PartId id
+    }
+    class Staff {
+        StaffId id
+    }
+    class VoiceSlot {
+        StaffId staff
+        voiceNumber
+    }
+    class Event {
+        EventId id
+        MeasureId measure
+        LocalOffset onset
+        OrdinaryLength length
+    }
+    class Note {
+        NoteId id
+        spelledSoundingPitch
+        chosenFingering
+    }
+    Project *-- Timeline
+    Timeline *-- "*" Measure : ordered grid
+    Project *-- "0..1" Score
+    Score *-- "*" Part
+    Part *-- "*" Staff
+    Staff *-- "*" VoiceSlot
+    VoiceSlot *-- "*" Event
+    Event --> "1" Measure : local position
+    Event *-- "*" Note : chord tones
+```
+
+Project, measure, part, staff, event and note IDs are typed opaque 128-bit values. `g1` names a fixture note ID. IDs survive edits and undo and are never reused for unrelated objects.
+
+A voice slot is `(StaffId, voice number)` across measures. Two events at local zero in different measures have distinct locations. A renderer object or vector index never identifies an edit target. The diagram describes ownership. The storage schema remains open.
+
+## A candidate preserves the held snapshot
+
+**Accepted** · Immutable `Arc` branches allow a candidate to copy only the changed path while readers retain the prior values.
+
+```mermaid
+flowchart TB
+    A["Held snapshot A"] --> GA["Original guitar path"]
+    B["Candidate snapshot B"] --> GB["Changed guitar path"]
+    GA --> NA["g1 · E4 · fret 0"]
+    GB --> NB["g1 · F♯4 · fret 2"]
+    A --> T["Shared timeline"]
+    B --> T
+```
+
+The two `g1` nodes depict versions of one note identity. Snapshot A retains E4 and fret 0 after B is built or rejected. M0.1 must check preservation of held values. M0.3 will check sharing during edits. Last-reference destruction belongs away from a realtime thread.

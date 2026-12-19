@@ -1,0 +1,93 @@
+# Command validation and history
+
+[Architecture](README.md) · [M0 command plan](../plan/core.md#m03) · [AI studio decision](../adr/0004-ai-studio.md) · [AI studio plan](../plan/ai-studio.md)
+
+## Atomic edits and reversible history
+
+**Accepted** · M0.3 gives manual edits and desktop-approved proposals one Rust command path with immutable snapshots and one history.
+
+```mermaid
+flowchart TB
+    manual[Manual edit] --> entry[Rust command service]
+    approved[Desktop-approved proposal] --> entry
+    entry --> kind{New edit or history?}
+    kind -->|New edit| candidate[Build immutable candidate]
+    candidate --> validate[Validate the complete batch]
+    validate --> valid{Required checks pass?}
+    valid -->|No| reject[Reject without mutation]
+    valid -->|Yes| commit[Serialized precondition recheck]
+    kind -->|Undo or redo| head{Expected history head?}
+    head -->|No| reject
+    head -->|Yes| restore[Restore content with stable IDs]
+    restore --> commit
+    commit --> current{Preconditions still hold?}
+    current -->|No| reject
+    current -->|Yes| publish[Publish one newer revision]
+    publish --> history[Update undo and redo stacks]
+    history --> result[Transaction and affected region]
+```
+
+Structural errors reject the whole batch. A valid but unplayable fingering remains representable with diagnostics unless the command promises a playable result. Commit rechecks project identity, authorization and dependencies. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
+
+## Musical validity and audition freshness
+
+**Accepted** · M0.4 tracks musical dependencies separately from the evidence used to approve a local audition.
+
+```mermaid
+flowchart TB
+    change[Recheck a proposal] --> music{Music changed?}
+    music -->|Yes| proposal[Refresh candidate]
+    music -->|Unknown| conservative{Same revision?}
+    conservative -->|No| proposal
+    conservative -->|Yes| sound
+    music -->|No| sound{Audition changed?}
+    sound -->|Yes| refresh[Refresh local audition]
+    refresh --> heard{Sound snapshot valid?}
+    heard -->|Yes| review[Fresh desktop review]
+    heard -->|No| score[Score-only option]
+    sound -->|No| keep[Keep bound review]
+    proposal --> review
+    score --> review
+    review --> approval[Direct desktop approval]
+    keep --> approval
+    approval --> gate{All commit checks pass?}
+    gate -->|Yes| publish[Publish atomically]
+    gate -->|No| reject[Reject without mutation]
+```
+
+Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, empty ranges, measure order, repeats, tuning, ties and tempo. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated piano annotation can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content.
+
+## Bounded work on isolated versions
+
+**Proposed** · AI1 lets an Engineer delegation derive immutable candidate versions through the same Rust service. Iteration never publishes to the main project or advances its history.
+
+```mermaid
+flowchart TB
+    grant[Desktop-scoped Engineer delegation] --> freeze[Freeze base and source identities]
+    freeze --> gate{Scope and budgets valid?}
+    gate -->|No| halt[Stop job and retain completed evidence]
+    gate -->|Yes| command[Validate candidate command in Rust]
+    command --> next[Publish next immutable candidate version]
+    next --> evaluate[Run allowed evaluation]
+    evaluate --> again{Another iteration needed?}
+    again -->|Yes| gate
+    again -->|No| choose[Desktop selects a version]
+    cancel[Cancel or revoke] --> halt
+    choose --> subset{Keep a selected subset?}
+    subset -->|Yes| rebuilt[Build a new candidate and dependencies]
+    subset -->|No| review[Review exact candidate and evidence]
+    rebuilt --> refresh[Validate and refresh affected auditions]
+    refresh --> review
+    review --> approve[Direct desktop approval]
+    approve --> recheck{Current grant, base and dependencies valid?}
+    recheck -->|No| refuse[Reject without main mutation]
+    recheck -->|Yes| commit[One commit and undo step in main history]
+```
+
+The delegation names project lineage, base, allowed operations, ranges and resources. Bound elapsed time, iteration count, model usage or cost, render duration and retained output. Recheck authorization and remaining budgets at each step. An adapter cannot extend a grant. Cancellation stops only that job, releases its resources under bounded cleanup and cannot undo a completed main commit or implicitly stop capture.
+
+Candidate versions retain command provenance, dependencies and acknowledged sound identities. They are isolated Rust project values with immutable source references, not a second editable native session. AI2 adds editable arrangement parts. AI3 applies only qualified plugin operations to a separate instance and records acknowledged state for the next version. The live instance and original media remain untouched.
+
+Selecting a subset creates a new proposal identity and digest. Recompute dependencies, validate the complete result and refresh affected render evidence before review. No approval or audition transfers automatically from the larger version. Main-project edits can make a candidate stale. Use the existing serialized commit and single-use receipt rules rather than replaying a trial's internal steps into main history.
+
+M0.4 and B1 keep desktop review as their boundary. AI1–AI4 extend the M1 target under [ADR 0004](../adr/0004-ai-studio.md), with the [local evaluation loop](07-ai-and-mcp.md) and its negative tests specified in the studio plan.

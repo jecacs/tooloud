@@ -1,10 +1,10 @@
 # Too Loud development plan
 
-[Handoff](../LIBRECOMPOSE_START_EN.md) · [Documentation map](README.md) · [Foundation contract](adr/0003-foundations.md) · [Final audit](research/final-audit.md) · [Owner decisions](#decisions-and-failure-responses) · [Checks](#setup-and-evidence)
+[Handoff](../LIBRECOMPOSE_START_EN.md) · [Documentation map](README.md) · [Architecture diagrams](architecture/README.md) · [Roadmap](architecture/17-development-roadmap.md) · [Foundation contract](adr/0003-foundations.md) · [AI decision](adr/0004-ai-studio.md) · [AI packages](#ai-studio-delivery) · [Final audit](research/final-audit.md) · [Owner decisions](#decisions-and-failure-responses) · [Checks](#setup-and-evidence)
 
 ## Current checkpoint
 
-**19 December 2026 · Next assignment is [M0.1 only](plan/core.md#m01).** F0 is complete as an engineering decision. None of the 32 feature packages has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
+**20 December 2026 · Next assignment is [M0.1 only](plan/core.md#m01).** F0 is complete as an engineering decision. None of the 45 feature packages has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
 
 | Resume field | Last verified state |
 |---|---|
@@ -15,7 +15,27 @@
 | Stop boundary | Prove construction, diagnostics and snapshot preservation. M0.2 is the next sequential task after independent M0.1 review. Commands, layout, storage, hardware, AI and renaming remain separate. |
 | Blockers | No open owner decision blocks this model. WebView, device and client tests are pending in their own packages. [G1–G3](#qualification-gates) are open. |
 
-The first integrated goal is a musician creating a passage from blank or Guitar Pro, recording a dry take, comparing two agent suggestions against it, keeping one edit and reopening the project with its sound. A second session must work entirely offline without an AI account. The longer-term test is finishing a song, including arrangement, multitrack editing, mixing, mastering and recovery on installed Linux and macOS builds.
+**Product outcome.** Give GPT over MCP or the in-app agent a studio task. It can write editable parts around a take, operate installed VST3 controls, assess the sound, revise it, run an authorized recording session, edit takes, mix and deliver a master. Each step must expose what happened and preserve the musician's main project until approval. The agent can tune guitar and keyboard sounds against a description or reference. A teacher can also listen to a performance, identify a specific difficulty, assign a playable exercise and compare the next attempt. [ADR 0004](adr/0004-ai-studio.md) defines the limits.
+
+**First integrated proof.** Start from blank or Guitar Pro, record a guitar, request an ensemble, change a real plugin on a work version and revise a measured imbalance. Hear the difference at matched level, keep selected changes in one undo and reopen. Repeat manual work offline. M1 joins [AI1–AI4](#ai-studio-delivery) and B2. Model listening, hands-free recording and the [whole song](plan/ai-studio.md#ai10) each need later evidence.
+
+## Start from a clean checkout
+
+Use the directory containing `Cargo.toml`, `AGENTS.md` and `crates/project-core/`. The GitHub project is [jecacs/tooloud](https://github.com/jecacs/tooloud). The local directory name can vary. A source snapshot may have no Git metadata. Check for [CLion or RustRover MCP](../AGENTS.md#ide-mcp) and use the shell if neither is connected to this checkout. Preserve inherited changes. For Git checkouts start with `git status --short --branch` and `git log -1 --oneline`.
+
+1. **Confirm the assignment.** Use the [checkpoint](#current-checkpoint) and the assigned package. Review [ADR 0003](adr/0003-foundations.md) for invariants, [ADR 0004](adr/0004-ai-studio.md) for studio control, the [architecture directory](architecture/README.md) for diagrams and the [decision register](#decisions-and-failure-responses) for anything unresolved. Older audits and chat history are optional.
+2. **Reproduce the starting state.** With Bash, a native linker and the [pinned Rust tools](../rust-toolchain.toml) installed, run the commands below from the root. The current workspace has no external Cargo dependencies. Optional missing research and desktop tools are expected on a clean machine. The [setup section](#setup-and-evidence) covers provisioning.
+3. **Read the actual code.** Follow the [code quality guide](code-quality.md) for the package under review. The current crate is [librecompose-project-core](../crates/project-core/Cargo.toml). Its [library and tests](../crates/project-core/src/lib.rs) are the reference for existing behavior. The [module map](architecture/02-module-dependencies.md) separates it from proposed components.
+4. **Execute only assigned work.** For M0.1 follow the [domain diagram](architecture/03-project-domain.md) and [acceptance table](plan/core.md#m01-acceptance). Start with one 4/4 measure and no score, then add a guitar part, an empty voice and one note. No app, plugin, audio interface, private media, model account, sibling checkout or archived experiment is needed.
+5. **Leave a resumable state.** Run the same checks after the change, inspect the diff and obtain independent review. Use [the session record](#status-and-session-handoff) to transfer results and the first unfinished action. A missing target or failed test stays visible.
+
+```sh
+./scripts/doctor.sh
+./scripts/check.sh
+cargo test --workspace --locked --offline --release
+```
+
+At the F0 checkpoint expect nine tests in each profile. The common script also checks formatting and denies Clippy warnings. A later change may add tests. Report any difference from the recorded baseline and explain why.
 
 ## Milestones
 
@@ -23,22 +43,27 @@ The first integrated goal is a musician creating a passage from blank or Guitar 
 |---|---|---|---|
 | Preparation | Developers can reproduce the baseline without a device or external sources. | [Rust checks](../scripts/check.sh) and [research](research/probes/README.md) | Verified on Linux |
 | M0 · Project core | Exercise a fret edit, two proposals, undo and a tempo change in headless tests. | [M0.1–M0.5](plan/core.md) | Revised M0.1 ready |
-| M1 · Integrated studio example | Compose, import, play, record two channels, audition A/B, save, recover and export one passage. | [Editor](plan/editor.md), [audio](plan/audio.md), [storage and MCP](plan/project-and-mcp.md) | Pending |
+| M1 · Integrated studio example | Compose, record two inputs, arrange, tune VST3, revise from local measurements, audition A/B, save, recover and export. | [Editor](plan/editor.md), [audio](plan/audio.md), [storage and MCP](plan/project-and-mcp.md), [AI1–AI4](#ai-studio-delivery) | Pending |
+| AI · Studio operation beyond M1 | Qualify both agent interfaces and real listening, then record, edit, mix and deliver a song using the same operations. | [AI5–AI10](plan/ai-studio.md#ai5) alongside M2–M3 | Planned, sequence proposed |
+| Sound design · Reference tones | Dial in an editable guitar or keyboard sound using installed plugins and a fixed performance. | [AI13](plan/tone.md#ai13) | Planned |
+| Practice · Music lessons | Listen to a take or a live phrase, teach one skill and compare the next attempt. | [AI11–AI12](plan/practice.md) | Planned, sequence proposed |
 | M2 · Song production | Assemble a comp, edit clips and performance MIDI, automate a mix and compare bass parts. | [M2.1–M2.5](plan/production.md#m2) | Proposed |
 | M3 · Mastering and reliability | Deliver a verified master and recover a session under measured load and injected failures. | [M3.1–M3.3](plan/production.md#m3) | Proposed |
 | M4 · Installed release | Install on clean target machines, upgrade projects and repeat the workflow. | [M4.1–M4.4](plan/production.md#m4) | Proposed |
 
-Use dependencies to schedule work. IDs remain stable across reordering. F0 is an engineering record, G1–G3 are qualification tests and lowercase suffixes are checkpoints within a package. Only the 5 core, 15 integration and 12 later work packages count toward the total. The [archived brief](archive/brief-2026-11-03.md) used different milestone numbers.
+Use dependencies to schedule work. IDs remain stable across reordering. F0 is an engineering record, G1–G3 are qualification tests and lowercase suffixes are checkpoints within a package. Count 5 core, 15 editor/audio/storage/bridge, 13 AI and 12 production and release packages. Milestones and gates add no packages. The [archived brief](archive/brief-2026-11-03.md) used different milestone numbers.
 
 ## How we will deliver
+
+The [visual dependency map](architecture/17-development-roadmap.md) follows the package tables below. A gate applies only to its named capability and platform.
 
 | Order | Default outcome | Independent work when separately assigned |
 |---|---|---|
 | 1 · Model | M0.1 → M0.2 → M0.3. Build the guitar fixture, derive both views, then make an edit reversible. | M0.5a can share agreed rational values. A2a, A5a, S2a and S3a can use synthetic inputs in separate working areas. |
-| 2 · Meaning and review | After M0.3, extend the music in S1, add reviewable alternatives in M0.4 and integrate time and placement in M0.5b. | S2 integrates the shell. A3 consumes A2a's synthetic interface. Check early packaging as soon as the shell and helper launch. |
-| 3 · Interchange and sound | Integrate S3, A1 and P1 when their inputs exist. Demonstrate editable notation in S4 and proposal review via B1. | A2b and G1 determine which device and DSP combination can proceed to A4. Run G2 and G3 early enough to inform live capture. |
-| 4 · Studio | Join A4 playback to P2, A5 and A6. Integrate S5 in three demonstrations, then B2. Run the [M1 scenario](#m1--integrated-studio-test). | Repeat with AI disconnected and track platform evidence separately. |
-| 5 · Production | Reassess release scope using actual effort, hardware access and musician feedback. Follow the [proposed M2–M4 path](#production-and-delivery). | Bring packaging and upgrade work forward for any approved smaller release. |
+| 2 · Meaning and review | After M0.3, extend the music in S1, add reviewable alternatives in M0.4 and integrate time and placement in M0.5b. Use M0.4 to start AI1 with a scripted planner. | S2 integrates the shell. A3 consumes A2a's synthetic interface. Check early packaging as soon as the shell and helper launch. |
+| 3 · Interchange and sound | Integrate S3, A1 and P1 when their inputs exist. Demonstrate editable notation in S4, proposal review via B1 and an editable ensemble in AI2. Try tool-only clients early in AI5a. | A2b and G1 determine which device and DSP combination can proceed to A4. Run G2 and G3 early enough to inform live capture. |
+| 4 · Studio | Join A4 playback to P2, A5 and A6. Tune isolated plugin instances in AI3. Integrate S5, then B2 and AI4. Run the [M1 scenario](#m1--integrated-studio-test). | Repeat with AI disconnected and track platform evidence separately. |
+| 5 · Production | Qualify AI5 and AI6 independently. Start lessons from recorded attempts before live practice. Pair AI7–AI9 with [M2–M3](#production-and-delivery), then run AI10 before claiming the full workflow. | Bring packaging and upgrade work forward for any approved smaller release. |
 
 These are integration checkpoints. The [direct prerequisites](#integration-order) allow individual experiments earlier. With one available developer, finish the active change and its review before starting a second one. When working concurrently, name the shared data contract, fixture and file owner before assigning edits. No package starts merely because a dependency has passed.
 
@@ -73,11 +98,11 @@ First complete the single-note case, validation and history, then extend to the 
 
 ## Integration order
 
-The table gives direct prerequisites for integration. A2a, A5a, S2a and S3a are early standalone experiments. S2 and S3 each include the corresponding experiment. A2 includes both A2a and A2b. M0.5a precedes M0.5b and the latter needs M0.3. A fixture or mock unblocks experiments. Closing the package requires the real dependencies and the checks in its linked specification. Choose one package at a time per shared module. Parallel work should use separate files and agreed fixtures.
+The table gives direct prerequisites for the base integration. See the [AI table](#ai-studio-delivery) for work that starts alongside it. A2a, A5a, S2a and S3a are early standalone experiments. S2 and S3 each include the corresponding experiment. A2 includes both A2a and A2b. M0.5a precedes M0.5b and the latter needs M0.3. Closing M0.5 also requires M0.4 proposal tests. A fixture or mock unblocks experiments. Closing the package requires the real dependencies and the checks in its linked specification. Choose one package at a time per shared module. Parallel work should use separate files and agreed fixtures.
 
 | ID | State | Deliverable | Needs |
 |---|---|---|---|
-| [A2](plan/audio.md#a2) | Planned | A2a dry-first handoff with synthetic DSP, then A2b supervised VST3 host and scanner | Baseline and synthetic plan |
+| [A2](plan/audio.md#a2) | Planned | A2a dry-first handoff with synthetic DSP, then A2b supervised VST3 host and scanner | Baseline and synthetic plan. Check [D-09](#decisions-and-failure-responses) before JUCE integration. |
 | [A3](plan/audio.md#a3) | Planned | Scheduler-neutral dispatch contract and linear executor fixture | A2a |
 | [S1](plan/editor.md#s1) | Planned | Multi-instrument domain and musical command tests | M0.3 |
 | [S2](plan/editor.md#s2) | Planned | Desktop shell, blank entry and renderer decision | M0.3 |
@@ -97,6 +122,30 @@ The table gives direct prerequisites for integration. A2a, A5a, S2a and S3a are 
 
 **Merge points.** After S1 and M0.5, S3 can integrate. A1 also needs the A3 fixture contract. P1 additionally needs the A5a registration contract. A5 live can run alongside P2 after its gates. Integrate in S5 before testing actual client audio delivery in B2. Start installed-helper smoke tests when S2 and A2 can launch together.
 
+## AI studio delivery
+
+The [studio](plan/ai-studio.md), [teaching](plan/practice.md) and [tone](plan/tone.md) specifications contain musician requests, fixtures, owners and pass criteria. Implement the headless behavior first, then connect it to the real adapter or hardware. Reuse the same domain operations for hand edits, GPT over MCP and the built-in agent. A model can be replaced without migrating projects. See the [control flow](architecture/07-ai-and-mcp.md) and [dependency diagram](architecture/17-development-roadmap.md#build-studio-control-alongside-the-daw).
+
+| ID | State | Deliverable | Needs |
+|---|---|---|---|
+| [AI1](plan/ai-studio.md#ai1) | Planned | Bounded tasks, isolated versions, selective review and single commit in memory | M0.4 |
+| [AI2](plan/ai-studio.md#ai2) | Planned | Editable guitar/TAB, bass, drums and keys from a scoped request | AI1, S1, A1, B1 |
+| [AI3](plan/ai-studio.md#ai3) | Planned | Discover and tune actual installed VST3 parameters on isolated instances | AI1, A4, P2 |
+| [AI4](plan/ai-studio.md#ai4) | Planned | Local render, measurement-driven revision, level-matched A/B, selective commit and undo | AI2, AI3, A6, S5 |
+| [AI5](plan/ai-studio.md#ai5) | Planned | External GPT/MCP and in-app planner, scoped processed evidence and actual model listening | AI4, B2. AI5a tool trials can start after B1 |
+| [AI6](plan/ai-studio.md#ai6) | Planned | Delegated transport and a bounded two-input recording session | M1 |
+| [AI7](plan/ai-studio.md#ai7) | Planned | Count-in, punch, loop takes, comping and reversible cleanup | AI6, M2.2 |
+| [AI8](plan/ai-studio.md#ai8) | Planned | Revise a mix with routing, sends, effects and automation | AI4, M2.4 |
+| [AI9](plan/ai-studio.md#ai9) | Planned | Meet chosen mastering targets and verify a separately authorized export | AI8, M3.1 |
+| [AI10](plan/ai-studio.md#ai10) | Planned | Supervised song workflow on both adapters with optional local voice controls | AI5, AI7, AI9, M2.5 |
+| [AI11](plan/practice.md#ai11) | Planned | Assess a selected take, teach a short exercise and compare a retry | AI5. AI11a fixtures can start after AI2 and B2 |
+| [AI12](plan/practice.md#ai12) | Planned | Live practice with local feedback on a selected input and no saved take | AI11, AI6 |
+| [AI13](plan/tone.md#ai13) | Planned | Assess feasibility and tune guitar and keyboard chains against a description or reference | AI5. Start controlled trials with AI3 and AI4 |
+
+The full studio workflow is a product goal. AI5–AI13 ordering, preset names, voice interface and release cuts are planning choices. A package that needs a later DAW feature waits for that feature. AI5 and AI6 can proceed independently. The [teaching path](architecture/18-practice.md) runs alongside song production without waiting for mastering. Recording and mix trials can use a scripted authorized caller before model qualification. The full song requires real adapters and a verified audio-driven revision. Keep distinct results for each client, provider, model, platform and plugin version.
+
+**How to extend the studio.** When a musician-facing operation lands, record its typed inputs, required read and write scopes, dry run or state preconditions, result, failure, retry and undo behavior. Add it to the authorized capability list or give the reason it is local-only. Check parity using one fixture for manual and adapter paths. Never claim access to every control solely because an adapter connects.
+
 ### Early demonstrations
 
 Use these checkpoints to expose integration failures before the complete studio test. They do not require new milestones.
@@ -105,6 +154,9 @@ Use these checkpoints to expose integration failures before the complete studio 
 |---|---|
 | M0.3 + S2 | Type a note, edit its fret, click the same note in both views after resize, then undo. |
 | M0.4 + B1 | Compare two proposed edits with the desktop open. Reject one. Accept the other once across a reconnect. |
+| M0.4 + AI1 | Stage alternatives, select one subset, invalidate it with a concurrent edit and cancel. Main stays intact. |
+| AI2 | Inspect and edit the generated drum, bass, guitar and keys parts. Check attacks without any hosted model. |
+| AI3 + A6 | Restore a named VST3 on a trial instance, change a real control, render and verify the live instance stayed unchanged. |
 | S4 + A4 + P2 | Connect a minimal playback control and save command. Open a GP fixture, change one note, hear the change, then reopen with its preset. |
 | A5 + A6 | Record against the passage, export a dry stem and align its first marked transient against the source. |
 
@@ -116,26 +168,31 @@ Use these checkpoints to expose integration failures before the complete studio 
 | Importer → score → renderer | Stable source IDs, musical coordinates, written and sounding values, view IDs, document revision and layout generation | Obsolete geometry, lost spelling or ambiguous string |
 | Compiler → worker | Session, negotiated rate, occurrence, ordered frame events, plan ID, graph revision and target instances | Stale plan after replacement or device change |
 | Recorder → storage | Take and source IDs, channel map, frame extents, placement, correction, durable checkpoints and gaps | Successful enqueue without checked write and sync |
+| Planner → application service | Qualified actions, grant generation, project and work revision, task and operation identities, remaining budgets and destination | A changed client, expired budget, hidden data in a result or self-approval |
+| Session → recorder | Expected device and transport generations, input map, take identity, start and stop bounds, status and registration receipt | Replayed start, stop targeting another take or revoked capture |
 | Snapshot → render and review | Exact proposal, score, mix, plugin and take versions, occurrence, source scope, interval and render settings | Changed sound, unapproved mix or busy worker |
 
 Agree on values and failing examples first. Add a serialized schema only at the first process or file boundary. Keep control messages bounded and separate from callback data. No adapter owns a second editable history.
 
 ## M1 — Integrated studio test
 
+Follow [the score](architecture/04-score-and-notation.md), [recording](architecture/10-recording-pipeline.md), [approval](architecture/07-ai-and-mcp.md) and [recovery](architecture/13-storage-and-recovery.md) paths.
+
 Use the [shared example](#shared-musical-example) plus the S1 piano and percussion fixtures. Run from blank and from a licensed GP fixture. Keep an automated variant with generated signals and deterministic processors and a separate musician run with installed plugins, actual inputs and an MCP host. Record results per platform.
 
 1. **Write and hear.** Enter the passage, edit a chord, copy a measure, undo and redo. Set tempo, add a repeat and assign instruments and an effect. Play, loop, seek and stop. Check occurrence, tied attacks and the absence of duplicate TAB attacks.
 2. **Capture.** Select two inputs, arm in the desktop and record dry audio during playback. Ask for a proposal while recording. A topology edit and an exclusive render must return busy and preserve every expected input frame. Stop manually and verify the take's channels, alignment and digest.
 3. **Compare.** With transport stopped, grant a selected passage and finalized dry source only. Keep mix playback and processed comparisons inside the desktop. Render the original and both alternatives, then play the prepared excerpts. Verify access denial for an unrelated track. Change the mix to invalidate approval, refresh and accept A once. Query the outcome after a lost response and reject B. Undo restores the original with a newer revision.
-4. **Save and restore.** Redo the accepted edit, change a native preset and reopen the saved project with AI disconnected. Compare source events, string choices, graph state, tempo, sound and unchanged media. Reopen without one plugin and retain its state. Reconnect a client only with valid authorization.
-5. **Deliver.** Export MIDI, stems and stereo WAV. Check event timing, common start, compensated frames, tail length, levels and cancellation. Reopen the output independently. A deterministic path must meet its declared numerical tolerance.
-6. **Recover.** On disposable data, time out a scanner, interrupt a take and restart a failed helper. Verify recovery into new media, document survival, explicit gaps and the last acknowledged sound state. Run again without an agent.
+4. **Arrange and revise.** Grant bounded changes to new parts and the candidate plugin, without access to unrelated material. Run [AI2](plan/ai-studio.md#ai2) from the protected riff. Use [AI3](plan/ai-studio.md#ai3) to change a verified installed parameter on a separate instance. In [AI4](plan/ai-studio.md#ai4) prove that a changed measurement changes the next edit. Compare at matched audition level, choose only drums and bass, refresh the selected audition and approve once. Undo restores the whole previous mix and score. Redo, then cancel a fresh run and check that the live graph and take digests are unchanged. Keep all processed evidence local.
+5. **Save and restore.** Change a native preset, save the project with the accepted rhythm section and reopen it with AI disconnected. Compare source events, string choices, graph state, tempo, sound and unchanged media. Reopen without one plugin and retain its state. Reconnect a client only with valid authorization.
+6. **Deliver.** Export MIDI, stems and stereo WAV. Check event timing, common start, compensated frames, tail length, levels and cancellation. Reopen the output independently. A deterministic path must meet its declared numerical tolerance.
+7. **Recover.** On disposable data, time out a scanner, interrupt a take and restart a failed helper. Verify recovery into new media, document survival, explicit gaps and the last acknowledged sound state. Run again without an agent.
 
-Close M1 on a named reference setup only after the combined workflow works. Keep unsupported combinations visible. A mock MCP exchange, decoded bytes or local measurements cannot establish model listening. If no host forwards audio, qualify the measurement path and leave listening for that client explicitly unsupported. Cross-platform support requires [M4](plan/production.md#m4).
+Close M1 on a named reference setup only after B2, AI4 and the combined workflow pass. Keep unsupported combinations visible. A mock MCP exchange, decoded bytes or local measurements cannot establish model listening. If no host forwards audio, qualify the measurement path and leave listening for that client explicitly unsupported. AI5 still needs at least one independently qualified real listening route. Cross-platform support requires [M4](plan/production.md#m4).
 
 ## Production and delivery
 
-These rows are the proposed full route. They preserve the goal of finishing real releases. A smaller first release is an owner decision. The [production specification](plan/production.md) gives the checks for each row.
+These rows are the proposed DAW and release route. Pair clip and comp commands with AI7, routing and automation with AI8 and master controls with AI9. The full studio and teaching candidate also needs AI10, AI12 and AI13. A smaller first release is an owner decision. The [production specification](plan/production.md) gives the checks for each row.
 
 | ID | State | Deliverable | Prerequisite for full acceptance |
 |---|---|---|---|
@@ -147,8 +204,8 @@ These rows are the proposed full route. They preserve the goal of finishing real
 | [M3.1](plan/production.md#m31) | Proposed | Measured master and verified deliverables | M2 sessions, A6 |
 | [M3.2](plan/production.md#m32) | Proposed | Tested load and latency envelope | M2 sessions, declared test setup |
 | [M3.3](plan/production.md#m33) | Proposed | Recovery during production failures | M2 sessions, earlier fault and hardware evidence |
-| [M4.1](plan/production.md#m4) | Proposed | Installed Linux x86_64 build | Candidate with in-scope reliability checks |
-| [M4.2](plan/production.md#m4) | Proposed | Signed installed macOS arm64 build | Candidate with in-scope reliability checks and G2 |
+| [M4.1](plan/production.md#m4) | Proposed | Installed Linux x86_64 build | Full route needs M3.1–M3.3, AI10, AI12 and AI13. Earlier releases use in-scope checks. |
+| [M4.2](plan/production.md#m4) | Proposed | Signed installed macOS arm64 build | Same candidate requirements as Linux, plus G2 |
 | [M4.3](plan/production.md#m4) | Proposed | Upgrade, transfer and rollback | M4.1, M4.2 |
 | [M4.4](plan/production.md#m4) | Proposed | Release readiness decision | M4.3 and installed regressions |
 
@@ -162,11 +219,11 @@ These checks require evidence beyond the current Rust workspace. Record results 
 | G2 | Not run | Signed helper on Apple Silicon, permissions, native plugin UI, CoreAudio and actual WebView. A hosted build alone is insufficient. | Live A5 on macOS and M4.2 |
 | G3 | Not run | Controlled storage interruption on disposable media, verified recoverable ranges and original preservation. Process exits alone cover a different failure. | Live A5 and power-loss claims for P1 and A5 |
 
-Real WebView editing belongs to S2. Actual model audio delivery belongs to B2 per client and model. Report unsupported listening separately from local analysis. Neither blocks the first in-memory note.
+Real WebView editing belongs to S2. B2 records dry-source support per client and model. AI5 checks actual audio-driven revision and processed disclosure separately. Report unsupported listening separately from local analysis. Neither blocks the first in-memory note.
 
 ## Decisions and failure responses
 
-Use the original [D identifiers](research/audit-index.md#registers) to trace rationale through the [final assessment](research/final-audit.md#tradeoffs-and-owner-decisions). **Baseline** records an engineering direction. **Open** records a choice, permission or experiment still needed. Record the date, owner and reason when a choice is resolved. No row grants access to hardware, external services or publication.
+D-16 and D-17 extend the original register for lessons and sound design. **Revised** identifies a change to an earlier scope decision. Use the original [D identifiers](research/audit-index.md#registers) to trace rationale through the [final assessment](research/final-audit.md#tradeoffs-and-owner-decisions). **Baseline** records an engineering direction. **Open** records a choice, permission or experiment still needed. Record the date, owner and reason when a choice is resolved. No row grants access to hardware, external services or publication.
 
 | ID | State | Decision point | Current direction and remaining choice |
 |---|---|---|---|
@@ -174,19 +231,23 @@ Use the original [D identifiers](research/audit-index.md#registers) to trace rat
 | D-02 | Baseline | A3 before freezing A1 or P1 | Keep Rust as authority and start with a linear executor. Exclude a derived Tracktion Edit. Compare lower-level schedulers only if measured demand warrants it. |
 | D-03 | Open | Owner before S2 integration | Keep alphaTab attribution by default. Decide acceptable credit and fallback before locking the renderer. |
 | D-04 | Open | S2a and S2 | Compare windowed alphaTab and Verovio on blank entry, linked TAB, interaction, accessibility and print fixtures. Keep format ingestion separate. |
-| D-05 | Open | B2 before claiming listening | Default to local analysis. Qualify actual audio forwarding on each named client and model. |
-| D-06 | Baseline | B2 | Only authorized dry regions and channels go to the external path, including derived analysis. Audition processed mixes locally. Expanding access is a separate decision. |
+| D-05 | Open | B2 and AI5 before claiming listening | Distinguish tool execution, DSP, audio delivery and blind discrimination per route. Select providers, remote pairing and cost ceilings before enabling that route. |
+| D-06 | Revised 20 Dec | B2, AI4 and AI5 | [ADR 0004](adr/0004-ai-studio.md#disclosure) retains dry-only B2. Allow processed evidence only with separate destination grants and verified contributing history in AI5. Unknown provenance stays local. |
 | D-07 | Open | Owner before M0.3 semantics | Recommend explicit Save with separate recoverable history. Decide close, discard and unsaved recovery behavior. At P1 compare storage backends on the same edits. |
-| D-08 | Open | Owner before M0.4 | Default to musician approval in the desktop. Delegated application stays disabled pending a separate scope and revocation policy. |
-| D-09 | Open | Before outside contributions | Current metadata uses AGPL-3.0-only. Confirm contribution policy and review distribution notices, fonts and assets. |
+| D-08 | Revised 20 Dec | M0.4, AI1 and AI6 | The owner requested autonomous studio work. [ADR 0004](adr/0004-ai-studio.md#run-contract) permits bounded work versions, a desktop commit and separately scoped recording. Set and test session and cost limits per deployment. |
+| D-09 | Revised 20 Dec | Owner before outside contributions or JUCE integration | [Too Loud Source License 1.0](../LICENSE) permits paid studio work and restricts commercial code reuse. Verify rights, incoming terms and [JUCE licensing](../THIRD-PARTY-NOTICES.md) before combining or distributing. No vendor entitlement assumed. |
 | D-10 | Open | Product scope and S2a/S3a | Decide printing, accessibility targets, broader interchange, polymetre, localization and built-in sound. Name the initial instrument, effect and articulation profile for A2. |
 | D-11 | Open | Desktop and packaging before target tests | Confirm WebKitGTK and Mac availability, OS baselines, signing approach and access for G2. |
 | D-12 | Open | Before G1 | Confirm loopback authorization, routes, test material and interface. Never substitute the default microphone. |
-| D-13 | Baseline | A4 | Reject incompatible changes visibly while rolling. Validate range replacement before accepting live edits. Never auto-stop a take. |
-| D-14 | Open | Owner before announcing a release | Estimate from the first increments. A recommended first delivery is reliable M1 plus applicable M3 checks and M4 packaging and upgrade. M2 and deeper mastering stay on the roadmap. |
+| D-13 | Baseline | A4 | Reject incompatible changes visibly while rolling. Validate range replacement before accepting live edits. Never stop a take for an edit. Enforce the separate local recording bounds. |
+| D-14 | Open | Owner before announcing a release | Estimate from the first increments. A candidate first delivery is reliable M1 plus applicable M3 checks and M4 packaging and upgrade. Describe precisely which AI packages ship. M2 and deeper mastering stay on the roadmap. |
 | D-15 | Open | G1 and M3.2 | Set tested minimums for systems without realtime scheduling, plugin load, track count, timing and warning or refusal behavior. |
+| D-16 | Open | AI11 and AI12 | Start with guitar TAB. Validate thresholds, calibrated latency, false corrections and live feedback with musicians before expanding support. |
+| D-17 | Open | AI3 and AI13 | Select available plugin versions and authorized reference material for guitar DI and keyboard MIDI. A vendor name gives no guarantee of parameter coverage. |
 
 ## How to close a package
+
+Use [DDD, KISS and DRY](code-quality.md) in the review. Identify the owner of the rule, the simplest complete implementation, any duplicated policy and the relevant failure test. For a hot path, explain its work bound, allocation and shutdown behavior. Use the [evidence by change type](code-quality.md#what-a-reviewer-should-verify) to select additional checks.
 
 1. **Start** from a named outcome and a failing example. Check its dependencies, including the [external gates](research/final-audit.md#qualification). Use the proposed directories only when the first working target needs them. Preserve the domain library's independence from UI, protocol, file and native dependencies.
 2. **Build** the smallest integrated path, including its error cases. Lock the dependencies that actually built. Keep sibling research trees out of product builds. Record provenance for fixtures, fonts and other assets.
@@ -211,6 +272,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-16 | Preparation · Verified on Linux | [Baseline checks](#preparation-results) and initial repository `c8c4d00` | Prototype assumptions required review |
 | 2026-12-17 | Design review · Completed | [ADR 0002](adr/0002-architecture-check.md) and [graph probes](research/probes/README.md#juce-graph) | Resolve model and engine choices |
 | 2026-12-18 to 19 | F0 · Documented | [External audit](research/audit-index.md#first-review), [re-audit](research/audit-index.md#re-audit), [final results](#final-audit-results) and [ADR 0003](adr/0003-foundations.md) | M0.1 ready for assignment. No product feature verified. |
+| 2026-12-19 | Documentation · Handoff tested | A fresh reader identified the M0.1 scope, tests, stopping point and resume procedure using a source snapshot alone. The common checks and nine release tests passed with empty Cargo storage. [Architecture maps](architecture/README.md) describe design status. | M0.1 remains Ready. No new feature evidence. |
+| 2026-12-20 | Studio scope and licensing · Documented | [ADR 0004](adr/0004-ai-studio.md) and [AI1–AI13](#ai-studio-delivery) extend the studio plan. [Source terms](../LICENSE) separate commercial music production from commercial code reuse. A clean Linux source snapshot passed formatting, Clippy, nine tests in each profile, relative links and parsing of 50 Mermaid diagrams. The 45 packages form an acyclic roadmap. Cargo resolves the new license file. | M0.1 remains Ready. No agent, client, plugin or recording capability has been verified. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 
@@ -225,7 +288,7 @@ Next bounded action and evidence needed to close it
 
 ## Setup and evidence
 
-Use CLion for project work. The Linux installation inspected on 17 December was CLion 2026.3.1 with the Rust plugin. The IDE could not bind its directory-lock socket in the restricted environment. A live import and debugging run remain unverified.
+Follow the [IDE MCP preference](../AGENTS.md#ide-mcp) for project work. The Linux installation inspected on 17 December was CLion 2026.3.1 with the Rust plugin. The IDE could not bind its directory-lock socket in the restricted environment. A live import and debugging run remain unverified.
 
 Run `./scripts/doctor.sh` to inspect available tools and compare optional research HEADs. It checks versions and presence, without certifying a build or a clean checkout. Run `./scripts/check.sh` for the common development check. With a fresh rustup installation, provision the pinned tools first using `rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy`. For an optimized test run use `cargo test --workspace --locked --offline --release`.
 

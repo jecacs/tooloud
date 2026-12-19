@@ -1,6 +1,6 @@
 # Native audio, recording and rendering
 
-[Development plan](../development.md) · All packages below are planned. Use the [studio research](../research/studio-architecture.md) and [ADR 0001](../adr/0001-project-and-engine.md) as the current design inputs. Proposed module paths become build targets only when their first implementation needs them. Record exact source revisions, settings, commands and observed failures with each package.
+[Development plan](../development.md) · All packages below are planned. See [process placement](../architecture/08-processes-and-threads.md), [audio blocks](../architecture/09-audio-engine.md), [recording](../architecture/10-recording-pipeline.md) and [VST3](../architecture/11-plugin-hosting.md). Proposed module paths become build targets only when their first implementation needs them. Record exact source revisions, settings, commands and observed failures with each package.
 
 Apply the [native checks in ADR 0002](../adr/0002-architecture-check.md#engine-ownership-and-callbacks) at the named steps. Use [ADR 0003](../adr/0003-foundations.md#native-boundary) for current ownership. A3 fixes the dispatch contract early. Real hardware and plugin qualification follows separately at G1.
 
@@ -25,6 +25,8 @@ Pass when identical inputs generate identical plans, guitar views produce one at
 
 **A2a** starts with a synthetic plan. Copy numbered dry input to a bounded queue before DSP. The device callback never invokes plugins. Use generation and sequence tags, a deadline, and a defined fallback for missing, stale or non-finite output. Bound outstanding buffers and never reuse a slot while a late worker owns it. A DSP thread tests the interface. Use separate processes to qualify crash continuity. Include a bounded finalization policy on loss of desktop control, without indefinite unattended recording.
 
+Check [JUCE licensing](../../THIRD-PARTY-NOTICES.md#juce-before-integration) before incorporating JUCE into a product target. The A2a handoff can use an independent synthetic processor.
+
 **A2b** adds the scanner, test plugin and real host checks below. Exercise an intentionally failing processor before real instruments. Begin a reproducible Linux build and arm64 macOS compile check here. Test with a C linker and separately provisioned CMake and Ninja outside the IDE.
 
 Proposed ownership covers `native/audio-host`, a Rust control harness and `crates/ipc-protocol` when needed. Pin the native dependency and build configuration after the first successful build.
@@ -34,7 +36,7 @@ Proposed ownership covers `native/audio-host`, a Rust control harness and `crate
 3. Scan each candidate in a child process with a timeout. Preserve metadata for accepted plugins and diagnostics for failed candidates.
 4. Load user-installed native Surge XT and one effect. Send eight notes at specified offsets, open and reopen editors, change a preset, capture state and restore into a fresh instance.
 
-Pass when deterministic processor output matches the event table, repeated stop/start leaves no notes or sustain active, and restored state matches the captured configuration. A hanging or crashing scanner must leave the controller usable. Helper loss must invalidate its session and preserve the Rust document. Confirm audible output through an explicitly selected device. Record actual plugins, CPU architecture, display backend, compiler and audio route. Use a controlled plugin to test failed state capture, rejected restore and plugin-initiated reload, latency and I/O changes. Repeat during playback in A4 and capture in A5. Linux success leaves macOS runtime pending.
+Pass when deterministic processor output matches the event table, repeated stop/start leaves no notes or sustain active, and restored state matches the captured configuration. A hanging or crashing scanner must leave the controller usable. Helper loss must invalidate its session and preserve the Rust document. Confirm audible output through an explicitly selected device. Record actual plugins, CPU architecture, display backend, compiler and audio route. Retain the discovered class, version, supported parameters, flags and readback behavior for [AI3](ai-studio.md#ai3). A working preset window alone proves no agent control. Use a controlled plugin to test failed state capture, rejected restore and plugin-initiated reload, latency and I/O changes. Repeat during playback in A4 and capture in A5. Linux success leaves macOS runtime pending.
 
 ## A3
 
@@ -80,6 +82,8 @@ Own the bounded input handoff in `native/audio-host` and the checked media write
 
 Pass when synthetic samples, channel identity, frame ranges and recovered timeline position match expectations. A stale nonzero WAV header must not hide a recoverable tail. Write failure must identify an incomplete take without discarding earlier audio. Record queue occupancy, checkpoint loss window and residual alignment error. Qualify segment boundaries beyond 4 GiB and the promised DSP-failure behavior before live use. M3 repeats them at production load with six-input and one-hour tests. A same-process experiment cannot pass a crash-continuity requirement.
 
+[AI6](ai-studio.md#ai6) adds scoped transport actions and durable start deduplication to A5. [AI12](practice.md#ai12) uses a separate volatile practice observer, with no recording or persistence implied. Preserve dry capture priority and test that ending a lesson leaves an active take untouched.
+
 ## A6
 
 **Export an acknowledged snapshot with aligned stems and master.**
@@ -88,7 +92,7 @@ Prerequisites are A4 and P2.
 
 Own rendering and MIDI export alongside `native/audio-host` and `crates/playback-plan`. P2 supplies coherent document, mix and plugin state.
 
-1. Borrow the idle worker exclusively, capture the acknowledged snapshot, prepare offline mode and render the requested interval. Reprepare explicitly for offline processing and ensure clean delay lines. Keep processed auditions local. Agent excerpts follow the separate dry-only B2 policy. Playback or capture in progress returns busy. Restore live preparation and state after success, cancellation or failure.
+1. Borrow the idle worker exclusively, capture the acknowledged snapshot, prepare offline mode and render the requested interval. Reprepare explicitly for offline processing and ensure clean delay lines. Keep processed auditions and [AI4](ai-studio.md#ai4) measurements local. B2 authorizes dry excerpts only. [AI5](ai-studio.md#ai5) adds a separate qualified processed-data path. Playback or capture in progress returns busy. Restore live preparation and state after success, cancellation or failure.
 2. Define stems by routing tap, capture shared paths in one pass where possible, export stems and stereo WAV from one origin, trim common graph delay, preserve requested channels and bound tails. Write temporary output and publish only completed files.
 3. Export supported MIDI events with tempo, meter and repeat traversal. Report unsupported performance mappings.
 4. Measure sample peak, RMS, integrated loudness and true peak with named algorithms and reference fixtures. Expose silence, clipping and measurement limits explicitly.

@@ -1,20 +1,26 @@
 # Too Loud — development handoff
 
-Updated 19 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 20 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
-**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records engineering decisions. The first implementation assignment is [M0.1 only](docs/plan/core.md#m01-acceptance).
+**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). The first implementation assignment is [M0.1 only](docs/plan/core.md#m01-acceptance).
 
-[Agent workflow](AGENTS.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
+[Agent workflow](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
+
+## Working without previous sessions
+
+The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md) and [the M0.1 checklist](docs/plan/core.md#m01-acceptance). The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
 
 ## Transfer checklist
 
-1. Open the project root containing `Cargo.toml` in CLion. Read [AGENTS.md](AGENTS.md). Inspect the working tree and preserve changes. A default Git clone creates `tooloud/`. The original workspace and archive use `librecompose/`.
-2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md) and the assigned package. All five plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
+1. Locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes. A default Git clone creates `tooloud/`. The original workspace uses `librecompose/`. Locate the manifest in any supplied archive.
+2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
 3. Check source and tests using the commands below. The repository retains the original commit `c8c4d00`. That commit alone and the 17 December snapshots predate the final audit. Use the current branch for development and the [audit index](docs/research/audit-index.md) to trace earlier results.
 
 ### Portable copy
 
-Extract the 19 December archive into a new empty directory. From its workspace root on Linux, run `sha256sum -c SHA256SUMS`. Then open `librecompose/`. The copy includes source, documentation and the original external reviews. It excludes Git metadata, build output, IDE state and the optional reference checkouts. Use the GitHub repository for Git history.
+For a current source snapshot with `tooloud/` and a sibling `SHA256SUMS`, extract into an empty directory, run `sha256sum -c SHA256SUMS` from that directory and open `tooloud/`. The snapshot can include changes not yet published to GitHub. Its included checkpoint and files govern that copy.
+
+Only if you received the historical 19 December research archive, extract it into a new empty directory. It predates the architecture diagrams. Use the latest project files for active work. From its workspace root on Linux, run `sha256sum -c SHA256SUMS`. Then open `librecompose/`. The copy includes source, documentation and the original external reviews. It excludes Git metadata, build output, IDE state and the optional reference checkouts. Use the GitHub repository for Git history.
 
 The earlier audit's hash lists describe the files it received on 17–18 December. Current plan and ADR edits legitimately differ. Verify the current copy with `SHA256SUMS`. Absolute links in the historical reports assume the original workspace. Use the [evidence trail](docs/README.md#evidence-trail) to locate those documents elsewhere.
 
@@ -39,21 +45,24 @@ The initial research review and the Rust workspace setup are complete. The [Nove
 
 ## What we are building
 
-Too Loud is an open-source, AI-first professional digital audio workstation for Linux and macOS. A musician should be able to compose in standard notation and linked tablature, import Guitar Pro files, play virtual instruments, record multiple tracks, mix through VST3 effects and master a release. Standard notation and TAB both belong in the first editable version. A project may also consist entirely of recorded audio.
+Too Loud is a source-available, AI-first professional digital audio workstation for Linux and macOS. A musician should be able to compose in standard notation and linked tablature, import Guitar Pro files, play virtual instruments, record multiple tracks, mix through VST3 effects and master a release. Standard notation and TAB both belong in the first editable version. A project may also consist entirely of recorded audio.
 
-The defining workflow is to select a passage and a take, ask an agent over MCP for two playable alternatives, audition each against the recording, and keep one with a single undoable edit. The musician decides what the agent may read, hear and change. Recording and editing must work offline without an AI account.
+Ask GPT over MCP or an in-app agent to work on a song. The [studio engineer](docs/plan/ai-studio.md) writes editable parts, tunes installed VST3 plugins, renders, compares and revises, then helps record, edit, mix and master. The [teacher](docs/plan/practice.md) follows TAB, pinpoints a difficult phrase and compares attempts. [Reference sound design](docs/plan/tone.md) uses the player's DI or MIDI to try actual available controls.
+
+The musician can grant a bounded run on an isolated work version, hear level-matched alternatives and keep selected changes in one undo. The desktop controls recording, ephemeral practice, disclosure and export separately. Recording and editing must work offline without an AI account. M1 demonstrates local measured feedback. Actual model listening requires its own test.
 
 ## Where the design stands
 
 | Status | Direction |
 |---|---|
-| Owner decisions | Rust core, JUCE for native audio and VST3 hosting, AGPLv3, Linux and macOS. The domain `librecompose.org` is already acquired. The workspace uses `AGPL-3.0-only`. |
-| Project model | Rust owns project identity, musical meaning, transactions and history. The UI and MCP share one command path. One note drives notation, TAB and playback. A new edit never rewrites an original take. |
+| Owner decisions | Rust core, JUCE as the native audio and VST3 target subject to [licensing](THIRD-PARTY-NOTICES.md#juce-before-integration), Linux and macOS. The earlier domain `librecompose.org` is already acquired. |
+| Source terms | [Too Loud Source License 1.0](LICENSE) allows paid creative work and restricts commercial code reuse and paid forks. Earlier AGPL grants and [third-party terms](THIRD-PARTY-NOTICES.md) survive. Confirm rights and obtain legal review before distribution. |
+| Project model | Rust owns project identity, musical meaning, transactions and history. The UI, MCP and in-app planner share one command path. One note drives notation, TAB and playback. A new edit never rewrites an original take. |
 | Time and storage | Keep exact musical positions, source frames and sample rates separate. Make clip anchoring explicit. Prototype a project directory with append-only media and a recovery journal. Use archives for collection. |
-| Audio and agent access | Keep one device clock and copy dry input before handing off DSP. A DSP thread is an experiment. A separate failure domain and hardware evidence are required to claim continuity after a plugin crash. Keep AI, IPC and file writes outside callbacks. A request for an exclusive render while recording returns busy. No agent operation silently stops a take. |
+| Audio and agent access | Keep one device clock and copy dry input before handing off DSP. A DSP thread is an experiment. A separate failure domain and hardware evidence are required to claim continuity after a plugin crash. Keep AI, IPC and file writes outside callbacks. A request for an exclusive render while recording returns busy. No edit or job silently stops a take. Local Stop, named Session actions, grant expiry and recorder safety rules apply. |
 | Open choices | Start with a linear executor under the Rust plan. Exclude a second editable session. Qualify plugin isolation and latency before live recording. Evaluate Tauri 2, React/TypeScript, alphaTab and Rust rmcp through independent integration checks. |
 
-[ADR 0001](docs/adr/0001-project-and-engine.md) records the reasons, operation conflicts and conditions for revisiting these decisions. The [studio](docs/research/studio-architecture.md) and [MCP](docs/research/ai-first-mcp.md) studies expand the [initial architecture review](docs/research/architecture-review.md).
+[ADR 0001](docs/adr/0001-project-and-engine.md) preserves earlier reasoning. The current [foundation](docs/adr/0003-foundations.md), [studio contract](docs/adr/0004-ai-studio.md) and [license](LICENSE) supersede earlier conflicting guidance. The [studio](docs/research/studio-architecture.md) and [MCP](docs/research/ai-first-mcp.md) studies expand the [initial architecture review](docs/research/architecture-review.md).
 
 ## What runs today
 
@@ -80,9 +89,11 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 Use this prompt when assigned the [first change](docs/plan/core.md#m01-acceptance). For later sessions replace the package and expected results using the current checkpoint. See [the eight-bar reference](docs/development.md#shared-musical-example) and [integration order](docs/development.md#integration-order). Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
-Continue Too Loud in the existing LibreCompose checkout using CLion.
-Read AGENTS.md, the checkpoint in docs/development.md, ADR 0003 and
-docs/plan/core.md. Confirm M0.1 is still pending and inspect local edits.
+Continue Too Loud from the directory containing Cargo.toml.
+Prefer CLion MCP or RustRover MCP when connected to this checkout.
+Otherwise continue with local tools and the shell.
+Read AGENTS.md, docs/code-quality.md, the checkpoint in docs/development.md,
+ADR 0003 and docs/plan/core.md. Confirm M0.1 is still pending and inspect local edits.
 When assigned M0.1, work only on its in-memory model and tests.
 Use a project timeline, typed IDs and a stable voice slot. Keep local
 offsets distinct from absolute positions. Model g1 as sounding E4,

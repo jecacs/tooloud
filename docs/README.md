@@ -2,18 +2,22 @@
 
 Start at the [current checkpoint](development.md#current-checkpoint). The product is **Too Loud**, an AI-first professional DAW for Linux and macOS. The [handoff](../LIBRECOMPOSE_START_EN.md) gives the product context and naming status. [AGENTS.md](../AGENTS.md) gives the working procedure.
 
+Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
+
 ## Which document answers which question?
 
 | Question | Authority | Update when |
 |---|---|---|
 | What works in this checkout? | [Source and tests](../crates/project-core/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
-| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation and any explicitly superseding ADR | A decision changes, with reason and replacement tests |
+| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation and [ADR 0004](adr/0004-ai-studio.md) for studio control | A decision changes, with reason and replacement tests |
+| How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
+| How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |
 | What proves this package works? | The package specification below and the [shared example](development.md#shared-musical-example) | Acceptance criteria or interfaces change |
 | Which decisions still belong to the owner? | [Decision register](development.md#decisions-and-failure-responses) | The owner decides, or a proposed option changes |
 | Why did we choose this direction? | [Final audit](research/final-audit.md) and its [verification notes](research/probes/final-checks.md) | New evidence warrants an addendum or superseding ADR |
 
-The owner sets scope. The engineering baseline governs implementation within that scope. Where earlier documents disagree, use the rules explicitly superseded by ADR 0003 only as history. Resolve unexpected discrepancies against the current code, fixtures and the owner's instructions. Retain dated evidence even when a conclusion changes.
+The owner sets scope. The engineering baseline governs implementation within that scope. Where earlier documents disagree, use the rules explicitly superseded by ADR 0003 or ADR 0004 only as history. Resolve unexpected discrepancies against the current code, fixtures and the owner's instructions. Retain dated evidence even when a conclusion changes.
 
 ## Package specifications
 
@@ -23,6 +27,9 @@ The owner sets scope. The engineering baseline governs implementation within tha
 | [S1–S5](plan/editor.md) | Multi-instrument score, desktop shell, isolated import, interactive editing and integrated workspace |
 | [A1–A6](plan/audio.md) | Plan compiler, device handoff, VST3, executor, transport, recording and rendering |
 | [P1–P2 and B1–B2](plan/project-and-mcp.md) | Project persistence and sound snapshots, authorized MCP proposals and dry-source analysis |
+| [AI1–AI10](plan/ai-studio.md) | Work versions, editable arrangement, VST3 control, feedback, model adapters, delegated recording, editing, mixing and delivery |
+| [AI11–AI12](plan/practice.md) | TAB lessons, performance assessment, adaptive exercises and local live practice |
+| [AI13](plan/tone.md) | Reference guitar and keyboard sounds on actual installed plugins |
 | [M2.1–M4.4](plan/production.md) | Proposed arrangement, production, mastering, reliability and release work |
 
 IDs stay stable when work moves earlier. For example, A3 establishes the dispatch contract before A1 integrates it. Use [the dependency table](development.md#integration-order) for sequencing.
@@ -37,5 +44,6 @@ IDs stay stable when work moves earlier. For example, A3 establishes the dispatc
 | 18 December | [Independent audit](research/audit-index.md#first-review), [39 risks](research/audit-index.md#registers), [owner options](research/audit-index.md#registers) and [12 experiments](research/audit-index.md#registers). |
 | 19 December | [Re-audit](research/audit-index.md#re-audit), [claim corrections](research/audit-index.md#re-audit) and [summary](research/audit-index.md#re-audit). Challenges to the earlier remedies and the limits of individual experiments. |
 | 19 December | [Final findings](research/final-audit.md), [working foundation](adr/0003-foundations.md) and [reproduction](research/probes/final-checks.md). The starting point for implementation. |
+| 20 December | [Studio control](adr/0004-ai-studio.md), [delivery order](development.md#ai-studio-delivery) and [source terms](../LICENSE). These supersede earlier scope and licensing assumptions. |
 
 The [audit index](research/audit-index.md) maps public evidence to complete reports in the local archive. The historical reports preserve their original paths. Some links point into the original machine, audit scratch directories or upstream checkouts. Use the relative links in this index to navigate a standalone copy. The [reference pins](research/probes/README.md) identify optional inputs for repeating individual probes. Research commands can have special prerequisites. Read the relevant procedure before running one.

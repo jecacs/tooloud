@@ -1,6 +1,6 @@
 # Project storage and MCP delivery
 
-[Development plan](../development.md) · All work below is planned. The [project decisions](../adr/0001-project-and-engine.md) and [agent research](../research/ai-first-mcp.md) define the shared command path and recording policy. Add modules when their first checks need them.
+[Development plan](../development.md) · All work below is planned. Use [ADR 0003](../adr/0003-foundations.md#commands-and-durable-identity) for project authority and [ADR 0004](../adr/0004-ai-studio.md) for bounded tasks and live actions. Trace [approval](../architecture/07-ai-and-mcp.md), [storage](../architecture/13-storage-and-recovery.md) and [data access](../architecture/16-security-boundaries.md) separately. Add modules when their first checks need them.
 
 ## P1
 
@@ -15,6 +15,8 @@ Prerequisites are M0.5, S1, the A3 description and A5a registration contract. Ru
 5. Reconcile all take registrations with durable link or disposition receipts, including closed but unattached takes. Test crashes on both sides of attachment and a subsequent undo. Never delete original media in M1. Recovery produces a separate file and preserves original media. Rebuild caches without changing project semantics.
 
 Pass checks reopen the eight-bar example with identical note IDs, spelling, tempo, anchors and source digests. Inject failure before and after each publication boundary and recover either the old or the complete new generation. A committed retry returns its original transaction after restart. A changed payload fails. Migration and damaged-input tests report errors without partial document mutation. Deliver the schema, recovery contract, fixtures and filesystem-specific results.
+
+**Extension contract.** At [AI4](ai-studio.md#ai4), persist saved candidate deltas, source and sound references, base versions, budget use and receipts under the same writer. Test recovery of a staged candidate without promoting it or restoring active credentials or grants. An ephemeral candidate lost with its process must return an unknown outcome. At [AI6](ai-studio.md#ai6), reconcile start and stop by operation, session and take identity before admitting a retry.
 
 ## P2
 
@@ -36,7 +38,7 @@ Pass checks change a preset, save, destroy the instance and restore a fresh one.
 Prerequisites are M0.4 and S2. Implement the bridge in `apps/librecompose-mcp`, desktop authorization and project services in `apps/desktop/src-tauri`, and shared envelopes in `crates/ipc-protocol` when needed. This stage uses score data without live sound.
 
 1. Bind stdio to one desktop instance and project lineage over authenticated local IPC. Pair in the UI with short private endpoint paths and checked peer identity. Revoke attachments on closure and reauthorize on reconnect. Deny access until granted. Grant bounded score reads and proposals separately. Disable text and audio release by default. Closing the project disconnects the bridge without selecting another project.
-2. Expose context, passage, propose, discard and status. Commit on the trusted desktop approval action through the common Rust service. Do not expose a self-approval tool. Future auto-apply needs separate revocable delegation limited by time, range and operation. Include project, revision, operation and proposal identities. Treat filenames, score text and imported metadata as untrusted content.
+2. Expose context, passage, propose, discard and status. Commit on the trusted desktop approval action through the common Rust service. Do not expose a self-approval tool. [AI1](ai-studio.md#ai1) permits bounded work-version edits without granting main-project approval. [AI2](ai-studio.md#ai2) extends the B1 command vocabulary through the same checks. Include project, revision, operation and proposal identities. Treat filenames, score text and imported metadata as untrusted content.
 3. Bind approval to the proposal ID, digest and server-recorded dependencies from [ADR 0003](../adr/0003-foundations.md#commands-and-durable-identity). Reuse of that proposal with a new request ID cannot commit it again. Reject stale, revoked, out-of-range and invalid batches atomically. One accepted proposal creates one undo step. Recheck authorization before returning cached results.
 4. Preserve duplicate detection across bridge reconnects to the same application. Coordinate with P1 so committed receipts survive application restart. For any operation without a durable receipt, expose the application epoch and return an unknown outcome after its loss. Never retry an uncertain write automatically.
 
@@ -48,7 +50,7 @@ Pass checks propose fret 2 and fret 3 for `g1` at the same revision. Approve A o
 
 Prerequisites are B1, A5, A6 and S5. Extend bridge jobs and desktop audition services. A6 owns rendering. Keep analysis outside audio callbacks.
 
-1. Freeze a render identity containing score, mix, plugin and take versions, occurrence, range, channels and dry/wet choice. Limit the first external path to explicitly granted ranges and channels of finalized dry sources. Keep processed stems, plugin state and full mixes local, including derived metrics and images. Identify the receiving client and disclose that onward transmission may be unknown.
+1. Freeze a render identity containing score, mix, plugin and take versions, occurrence, range, channels and dry/wet choice. Limit the first external path to explicitly granted ranges and channels of finalized dry sources. Under B2 keep processed stems, plugin state and full mixes local, including derived metrics and images. [AI5](ai-studio.md#ai5) separately qualifies processed results under the [disclosure contract](../adr/0004-ai-studio.md#disclosure). Plugin blobs remain local. Identify the receiving client and disclose that onward transmission may be unknown.
 2. Add bounded render, local analysis, job status and cancellation. Cache by snapshot, settings, initialization and authorized history. Test the private marker in a delay tail from [ADR 0002](../adr/0002-architecture-check.md#project-ownership-and-disclosure). Crop before filtering, resampling, analysis and image generation. Check both edges with private markers. Never return wet output or its derivatives under a dry grant. Recheck grants and scope at delivery, including on cache hits. During playback or capture, exclusive rendering returns busy. Cancellation affects only its job. A missing plugin cannot silently substitute a stale bounce.
 3. Return measurement units, windows, channels and algorithms. Provide capped audio content only through a supported path. Record preview conversion while retaining originals for measurement. Report silence, missing sources and analysis failure explicitly.
 4. Test the guitar take with both fret proposals from M0. Render both locally while stopped, play each prepared result, inspect the changed passage, accept one, undo, save and reopen. A sound-state change invalidates an earlier comparison.

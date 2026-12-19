@@ -4,6 +4,8 @@
 
 This record resolves F0 for the in-memory model. Where guidance conflicts, it supersedes the corresponding prototype choices in [0001](0001-project-and-engine.md) and [0002](0002-architecture-check.md). Keep their failure tests. The choices below establish interfaces and invariants. They do not select a shipping feature set, licence change, hardware budget or production engine.
 
+[ADR 0004](0004-ai-studio.md) extends the candidate, authorization and audio access rules beyond the first implementation. M0.1 and the single project authority remain unchanged.
+
 ## First change
 
 Use the existing safe Rust library. Build one project with a single 4/4 guitar measure. Time, IDs and pitch are values. An empty voice has no events. Keep a second empty measure available for a location test. No persistence, renderer, protocol, DSP or device dependency enters the core.
