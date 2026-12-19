@@ -1,0 +1,22 @@
+1a voices in bar                                           2
+1b voice0 notes (string,fret,realValue,start,dur)          [[4,5,60,0,3840]]
+1c voice1 notes                                            [[4,7,62,0,960],[4,9,64,960,960],[4,7,62,1920,960],[4,9,64,2880,960]]
+1d after GP7 export+reimport: voices, v0 fret, v1 frets    [2,5,[7,9,7,9]]
+1e generated NoteOn events (tick,key)                      [[0,60],[0,62],[960,64],[1920,62],[2880,64]]
+2 MusicXML C alter 1: (octave,tone,realValue,accidentalMode) [5,1,61,"ForceSharp"]
+2 MusicXML D alter -1: (octave,tone,realValue,accidentalMode) [5,1,61,"ForceFlat"]
+2 MusicXML B alter 1: (octave,tone,realValue,accidentalMode) [6,0,72,"ForceSharp"]
+2 MusicXML C alter 0: (octave,tone,realValue,accidentalMode) [5,0,60,"ForceNatural"]
+2 MusicXML E alter 2: (octave,tone,realValue,accidentalMode) [5,6,66,"ForceDoubleSharp"]
+2 MusicXML F alter -1: (octave,tone,realValue,accidentalMode) [5,4,64,"ForceFlat"]
+3 realValue string1 frets 0,2: base / capo2 / tuning D4 top [[64,66],[66,68],[64,66]]
+4 fret 7 str 1 harm Natural value 7                        {"realValue":59,"withoutHarmonic":47,"displayValue":71}
+4 fret 5 str 1 harm Natural value 5                        {"realValue":64,"withoutHarmonic":45,"displayValue":76}
+4 fret 2 str 4 harm Artificial value 12                    {"realValue":69,"withoutHarmonic":57,"displayValue":69}
+4 fret 3 str 5 harm None value 0                           {"realValue":62,"withoutHarmonic":62,"displayValue":74}
+5 fret 7 bendPoints [[0,4],[60,4]]                         {"realValue":62,"displayValue":76}
+5 fret 7 bendPoints [[0,0],[60,4]]                         {"realValue":62,"displayValue":74}
+6 tuplet fields on Beat (num,den,group size)               [3,2,3]
+7 chord with one bent tone: event kinds                    {"PerNotePitchBend":15,"NoteOn":2}
+7 per-note bend target keys                                [62,69]
+7 per-note bend (tick,value) by key                        {"62":[[0,2147483648],[0,2147483648],[160,2169765888],[320,2192310272],[480,2214592512],[640,2236874752],[800,2259419136],[960,2281701376],[1120,2303983616],[1280,2326528000],[1440,2348810240],[1600,2371092480],[1760,2393636864],[1920,2415919104]],"69":[[0,2147483648]]}

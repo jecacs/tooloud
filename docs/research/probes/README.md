@@ -11,6 +11,8 @@ Run from the root of LibreCompose. These are standalone experiments. No project 
 | tracktion_engine/modules/juce | Standalone checkout matching the JUCE gitlink, 9.0.5 | `7ff644f65d7daa1428c34b9738ebb5c449dc9172` |
 | mcp-rust-sdk | rmcp-v3.15.0, source inspection only | `64dcfe7ca0ced60b010613888101f01bbfc8cf04` |
 
+See [the final verification](final-checks.md) for the 19 December reruns and new timing and take-recovery fixtures. The Rust SDK mock used the published crate from the offline cache separately from the sibling checkout.
+
 ## MCP
 
 Node 26.15.0, official TypeScript SDK 1.30.0 and Zod 4.4.3. The run used cached npm archives in a temporary directory. A normal networked reproduction can use the following commands. The client and server use POSIX pipes because a direct child stdin hit an early EOF in this environment.
@@ -53,6 +55,25 @@ CXX=clang++ bash docs/research/probes/run_graph_probe.sh
 ```
 
 The script also accepts a JUCE directory as its first argument. It compiles headless JUCE 9.0.7 modules in temporary storage and removes the binary on exit. On Clang 23.1.7 all 20 dry plus delayed impulse runs matched every sample exactly. The probe disables VST3 and never opens a device.
+
+### Playhead and allocator observations
+
+17 December 2026 · Linux x86_64 · Clang 23.1.7 · JUCE 9.0.7 at the revision above. The default probe also runs an offline pass-through processor at 48 kHz prepared for 256 frames. One call with 600 frames exercises internal subdivision. The control explicitly calls the graph three times and supplies the sample position of each block. Both preserve all 600 input samples exactly.
+
+| Input to graph | Processor block lengths | Processor sample positions |
+|---|---|---|
+| One oversized call | 256, 256, 88 | 1000, 1000, 1000 |
+| Explicit caller split | 256, 256, 88 | 1000, 1256, 1512 |
+
+Only the control must report the expected positions. An upstream fix to internal subdivision should not fail the test. The playhead provides sample position only. The test does not check PPQ, real timestamps, MIDI or plugins.
+
+For an optional count of allocator calls on Linux with a GNU-compatible linker, run
+
+```sh
+TRACE_HEAP=1 CXX=clang++ bash docs/research/probes/run_graph_probe.sh
+```
+
+With no warmup, the oversized graph call made one wrapped `calloc` and one wrapped `malloc` call. For explicit splitting, the first 256-frame call made one `calloc`, the second made no observed calls, and the final 88-frame call made one `malloc`. No `realloc` was observed. Counts are diagnostic, with no pass threshold. The trace wraps linked references to these three functions on the processing thread only during the playhead comparison. It cannot establish total allocated bytes, call sites, shared-library behavior, absence of other allocators or actual realtime performance. See [the resulting integration checks](../../adr/0002-architecture-check.md#engine-ownership-and-callbacks).
 
 ## Tracktion Engine
 

@@ -1,0 +1,96 @@
+# Native audio, recording and rendering
+
+[Development plan](../development.md) · All packages below are planned. Use the [studio research](../research/studio-architecture.md) and [ADR 0001](../adr/0001-project-and-engine.md) as the current design inputs. Proposed module paths become build targets only when their first implementation needs them. Record exact source revisions, settings, commands and observed failures with each package.
+
+Apply the [native checks in ADR 0002](../adr/0002-architecture-check.md#engine-ownership-and-callbacks) at the named steps. Use [ADR 0003](../adr/0003-foundations.md#native-boundary) for current ownership. A3 fixes the dispatch contract early. Real hardware and plugin qualification follows separately at G1.
+
+## A1
+
+**Compile the supported score into deterministic native playback.**
+
+Prerequisites are M0.5, S1 and the A3 dispatch contract.
+
+Proposed ownership covers `crates/playback-plan`, `crates/playback-runtime` and their original fixtures. Consume immutable project projections without introducing another editable score.
+
+1. Expand supported repeats into bounded performance occurrences. Compile tempo segments, ties, dynamics, sustain, percussion mappings and basic instrument profiles. Preserve source IDs and occurrence IDs. Include per-track clip segments, bounded disk read-ahead, rate conversion and an underrun policy. Prepare replaceable ranges with a generation and one invalidation rule for tempo/repeat changes.
+2. Convert absolute musical positions to frames at the negotiated sample rate with one final rounding. Dispatch through half-open blocks and split at prepared capacity, tempo, meter and navigation boundaries. Supply a fresh playhead for each subblock. Verify the [600-frame control](../research/probes/README.md#juce-graph).
+3. Prepare event storage away from processing. Order note-off before adjacent reattack. For strictly overlapping equal keys on a single channel, test a merged hold with an explicit lost-attack diagnostic. Include controller restoration and stop events when preflighting the 2,048-message limit in the [reviewed JUCE path](../research/architecture-review.md#playback-and-juce-907).
+4. Define a narrow Rust/native event interface with explicit ownership, sizes and lifetimes. Contain panics and exceptions at its boundary. Isolate unsafe exports from the safe Rust core. Use one aggregate Rust static library per native binary, generated headers and version/size/alignment/offset checks. No foreign unwind. Keep callbacks panic-free and guard fallible control entries.
+
+Pass when identical inputs generate identical plans, guitar views produce one attack, ties produce no second attack, and the shared passage reaches frames 384,000, 504,000 and 864,000 at 48 kHz. At each of 44.1 and 48 kHz, blocks of 64/127/256/1024 frames must reconstruct identical absolute event frames for that rate. Density overflow must fail explicitly while preserving required note-offs. Record expected event tables, fixture provenance and callback allocation checks. Keep the runtime independent of the UI and the device.
+
+## A2
+
+**Run an isolated VST3 helper with a supervised lifecycle.**
+
+**A2a** starts with a synthetic plan. Copy numbered dry input to a bounded queue before DSP. The device callback never invokes plugins. Use generation and sequence tags, a deadline, and a defined fallback for missing, stale or non-finite output. Bound outstanding buffers and never reuse a slot while a late worker owns it. A DSP thread tests the interface. Use separate processes to qualify crash continuity. Include a bounded finalization policy on loss of desktop control, without indefinite unattended recording.
+
+**A2b** adds the scanner, test plugin and real host checks below. Exercise an intentionally failing processor before real instruments. Begin a reproducible Linux build and arm64 macOS compile check here. Test with a C linker and separately provisioned CMake and Ninja outside the IDE.
+
+Proposed ownership covers `native/audio-host`, a Rust control harness and `crates/ipc-protocol` when needed. Pin the native dependency and build configuration after the first successful build.
+
+1. Build helper startup, capability negotiation, shutdown and supervision. Define bounded framing, partial reads, malformed requests, EOF and request deadlines. Separate protocol traffic from plugin stdout.
+2. Track session, document, graph, plan, instance and audio-state revisions. Reject incompatible activation. Keep plugin preparation, editors, state capture and retirement on the required owning thread, with processing quiescent for lifecycle changes.
+3. Scan each candidate in a child process with a timeout. Preserve metadata for accepted plugins and diagnostics for failed candidates.
+4. Load user-installed native Surge XT and one effect. Send eight notes at specified offsets, open and reopen editors, change a preset, capture state and restore into a fresh instance.
+
+Pass when deterministic processor output matches the event table, repeated stop/start leaves no notes or sustain active, and restored state matches the captured configuration. A hanging or crashing scanner must leave the controller usable. Helper loss must invalidate its session and preserve the Rust document. Confirm audible output through an explicitly selected device. Record actual plugins, CPU architecture, display backend, compiler and audio route. Use a controlled plugin to test failed state capture, rejected restore and plugin-initiated reload, latency and I/O changes. Repeat during playback in A4 and capture in A5. Linux success leaves macOS runtime pending.
+
+## A3
+
+**Qualify one minimal executor interface before binding the plan or file format.**
+
+Needs the A2a synthetic exchange only. Use deterministic fixtures for future A1 and P1 data.
+
+Use a disposable harness under `native/audio-host`. Keep the initial executor linear. A derived Tracktion Edit is excluded. Compare low-level schedulers separately before M2.3 if measured loads justify one.
+
+1. Exercise a preallocated linear chain with direct event delivery against the JUCE reference traces using the same Rust fixture with tempo, media and stable identities.
+2. Compare scheduled events, clip placement, plugin state, latency reporting, render boundaries and reconstruction after worker exit. Return engine changes as explicit Rust transactions without a second user history.
+3. Test capture queue exhaustion, input delivery during DSP overload, lifecycle threads and scanner configuration. Trace heap use and lock contention during variable-size processing before accepting the realtime path. Include the warmed fixed-size two-branch MIDI case and stop bursts. Check the first block after graph replacement.
+4. Record the dispatch ABI, one latency owner, graph description and unresolved gaps. Recheck with the A1 plan and P1 persisted session during integration.
+
+Pass when the fixture executor reproduces the expected session after restart and every accepted mutation has one authoritative history. Lost timing, silent state substitution or independently editable histories fail the candidate. A synthetic queue test cannot certify real recording performance. Preserve comparable fixtures, event traces and build recipes as decision evidence.
+
+## A4
+
+**Play the arrangement through the selected engine and linear mixer.**
+
+Requires A1, A2, A3 and G1 evidence for the selected setup. Exercise physical loopback with measured deadlines and a real instrument and effect. Record input gaps separately from audible monitoring dropouts. Vary DSP load, buffer size, restart and scheduling availability. Fail undocumented gaps or stale output.
+
+Include the desktop worker controller in integration tests. Own transport, device configuration and graph execution in `native/audio-host`, consuming the A1 plan and revision protocol.
+
+1. Implement play, stop, seek, loop and metronome. Define held-note retriggering after seek, controller restoration and note termination at loop boundaries. Supply coherent tempo, meter, PPQ and transport context.
+2. Route one instrument and insert chain per part, audio clips, gain, pan, mute and solo to a stereo master. Reject unsupported buses. Use the selected graph compensation once and rebuild latency changes while stopped.
+3. Handle device-epoch, rate/block changes and device loss through acknowledged reconfiguration. Maintain one latency map for delayed graph paths, with measured hardware correction separately applied once. Allow live mixer controls. Refuse unsafe edits visibly until range swaps pass loop, held-note and stale-generation tests. Never interrupt capture for an edit. Keep the device counter independent of musical jumps. Derive cursor telemetry from occurrence history and output latency.
+
+Pass when boundary event tests remain sample-correct across callback sizes, synthetic delayed paths align, and stop/seek/loop leave no hanging notes. Stale graph/plan activation must fail. Exercise live controls, editor reopening and reconnect without losing project data. Record xruns, processing times and actual backend. Physical loopback establishes placement error and variance separately from graph latency.
+
+## A5
+
+**Capture and recover a dry take with checked progress.**
+
+**A5a** can start now with a generator and disposable files. **A5 live** needs A4 and P1. Before relying on capture, qualify the journal by G3 and verify native permissions on the target platform (G2 on macOS).
+
+Own the bounded input handoff in `native/audio-host` and the checked media writer and journal in a Rust capture module. Keep A5a independent of P1 through an explicit registration and disposition contract. Recovery must wait until the writer has relinquished the take, including when a new desktop opens the same project.
+
+1. Durably register take identity, channels, format, source offsets, project position and latency correction before admitting input, including in an unsaved project. Test interruption before the first progress checkpoint. Copy dry inputs before optional DSP into preallocated bounded buffers.
+2. Drain on a writer thread. Use complete channel frames, bounded segments and checked file descriptors. Separate attempted, confirmed and unconfirmed extents. A stalled or zero-progress write must never spin forever. Check write counts, errors, synchronization and close. Advance durable checkpoints only after confirmation and record discontinuities explicitly.
+3. Generate distinct synthetic channels. Inject queue exhaustion, slow writes, short writes, disk errors and process exit using expendable data. Recover validated complete frames into new media while preserving the original. Cover interrupted segment rollover and the [closed but unattached take](../research/final-audit.md#take-closure-and-project-attachment).
+4. Record two explicitly selected live inputs during arrangement playback. Measure loopback placement and distinguish hardware monitoring from software monitoring.
+
+Pass when synthetic samples, channel identity, frame ranges and recovered timeline position match expectations. A stale nonzero WAV header must not hide a recoverable tail. Write failure must identify an incomplete take without discarding earlier audio. Record queue occupancy, checkpoint loss window and residual alignment error. Qualify segment boundaries beyond 4 GiB and the promised DSP-failure behavior before live use. M3 repeats them at production load with six-input and one-hour tests. A same-process experiment cannot pass a crash-continuity requirement.
+
+## A6
+
+**Export an acknowledged snapshot with aligned stems and master.**
+
+Prerequisites are A4 and P2.
+
+Own rendering and MIDI export alongside `native/audio-host` and `crates/playback-plan`. P2 supplies coherent document, mix and plugin state.
+
+1. Borrow the idle worker exclusively, capture the acknowledged snapshot, prepare offline mode and render the requested interval. Reprepare explicitly for offline processing and ensure clean delay lines. Keep processed auditions local. Agent excerpts follow the separate dry-only B2 policy. Playback or capture in progress returns busy. Restore live preparation and state after success, cancellation or failure.
+2. Define stems by routing tap, capture shared paths in one pass where possible, export stems and stereo WAV from one origin, trim common graph delay, preserve requested channels and bound tails. Write temporary output and publish only completed files.
+3. Export supported MIDI events with tempo, meter and repeat traversal. Report unsupported performance mappings.
+4. Measure sample peak, RMS, integrated loudness and true peak with named algorithms and reference fixtures. Expose silence, clipping and measurement limits explicitly.
+
+Pass when deterministic unity paths null within the declared numerical tolerance, stems share exact start frames, sample counts include the stated tail policy, and MIDI events match A1 expectations. Cancelled or failed jobs must leave no successful partial export and release the worker in a usable state. Compare realtime and offline controlled processors, without demanding bit equality from randomized instruments. Record fixture tolerances and metric results. Broader mastering evaluation and platform qualification continue in M3 and M4.

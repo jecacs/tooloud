@@ -1,0 +1,93 @@
+JUCE JUCE v9.0.7, VST3 SDK VST 3.8.0
+
+[T1] scan + load + prepare
+  desc: name=AuditProbe uid=-1431657886 deprecatedUid=1294899840 ins=2 outs=2 category=Audio Module Class id=VST3-AuditProbe-5a6eed61-aaaaa262
+  after initialise(): setupProcessing calls=1 rate=44100 maxBlock=1024 mode=0 setActive(true)=0
+  after prepareToPlay(48000,256): setupProcessing calls=2 rate=48000 maxBlock=256 mode=0 setActive(true)=1 setProcessing(true)=1
+  JUCE: ins=2 outs=2 acceptsMidi=1 latency=0 params=2 bypassParam=yes
+
+[T3a] MIDI density: 1500 note-on + 1500 note-off in one 4096-sample block
+  MidiBuffer events sent=3000
+  plug-in received=2048 (note-on=1024 note-off=1024), last received offset=2047; lost=952 (all events with offset >= 2048)
+
+[T3b] same density, but the block ends with note-ons whose note-offs are past the cap
+  sent: 2047 unmapped CC#7 + note-on@2050 + note-off@2060. plug-in received 1 event(s): type=0@2050  -> CCs dropped but counted; note-on delivered, note-off lost => hanging note
+
+[T3c] mapped CC density: 2040 CC#1 then 20 note-on/off pairs late in the block
+  MidiBuffer events sent=0; plug-in note events received=8 (on=4 off=4); gain parameter points received=2040
+
+[T4] overlapping equal pitches and same-sample off/on
+  #0 on  pitch=60 offset=10 noteId=-1 vel=0.787
+  #1 on  pitch=60 offset=20 noteId=-1 vel=0.630
+  #2 off pitch=60 offset=30 noteId=-1 vel=0.000
+  #3 off pitch=60 offset=40 noteId=-1 vel=0.000
+  #4 off pitch=62 offset=50 noteId=-1 vel=0.000
+  #5 on  pitch=62 offset=50 noteId=-1 vel=0.551
+  #6 on  pitch=64 offset=60 noteId=-1 vel=0.472
+  #7 off pitch=64 offset=60 noteId=-1 vel=0.000
+
+[T5] parameter changes: two host setValue calls before one block, then mapped CC#1 at offsets 100 and 200, unmapped CC#2
+  block1 point: id=0 offset=0 value=0.5000
+  block2 point: id=0 offset=100 value=0.2520
+  block2 point: id=0 offset=200 value=0.7559
+  block2 events delivered to plug-in (CC#2 has no mapping): 0
+
+[T6] plug-in-initiated latency change (restartComponent kLatencyChanged)
+  initial: plugin latency=0 graph latency=0
+    listener: latencyChanged=1 parameterInfoChanged=0 programChanged=0 nonParameterStateChanged=0
+    listener: latencyChanged=0 parameterInfoChanged=1 programChanged=1 nonParameterStateChanged=0
+  restartComponent from message thread returned 0; plugin latency=512 graph latency (no rebuild)=0
+  after 100 ms message loop: graph latency=0
+  after explicit graph.rebuild(): graph latency=512
+  -- same request issued from a non-message (audio) thread inside process():
+  immediately after process(): plugin latency=512
+    listener: latencyChanged=1 parameterInfoChanged=0 programChanged=0 nonParameterStateChanged=0
+    listener: latencyChanged=0 parameterInfoChanged=1 programChanged=1 nonParameterStateChanged=0
+  after 100 ms message loop: plugin latency=777 graph latency=512 (no rebuild)
+
+[T7] plug-in changes its output from stereo to mono and calls restartComponent(kIoChanged)
+  before: JUCE outs=2, plug-in setBusArrangements calls=1 lastOut0=0x3
+    listener: latencyChanged=0 parameterInfoChanged=1 programChanged=1 nonParameterStateChanged=0
+  after:  JUCE outs=2, plug-in setBusArrangements calls=2 lastOut0=0x3 (kStereo=0x3, kMono=0x80000)
+          setActive(false/true)=1/2 setupProcessing=3
+  next process(): plug-in sees outputs[0].numChannels=2 while it now reports 1 channel in getBusInfo
+
+[T8] restartComponent(kReloadComponent)
+  setActive false/true delta=1/1, setProcessing false/true delta=1/1, setState delta=0, setupProcessing delta=0
+
+[T9] audio thread vs message-thread kIoChanged handling with a plug-in whose setActive(true) takes 200 ms
+  message thread restart handling took 200.1 ms; audio thread: 143 calls, longest processBlock wall=199.3 ms, thread CPU during it=198.5 ms
+
+[T10] state capture / restore
+ (a) healthy round trip:
+  blob size=170 first4=VC2! xml=<VST3PluginState><IComponent>12.B8jTPA....zLyL8O</IComponent><IEditController>4.LIEUCA</IEditController></VST3PluginState>
+  restore healthy blob                   -> IComponent::setState calls=1, processor gain=0.300, ctrl setComponentState=2 setState=1, JUCE gain param=0.300 (setStateInformation returns void)
+ (b) IComponent::getState returns kResultFalse:
+  blob size=126 first4=VC2! xml=<VST3PluginState><IEditController>4.LIEUCA</IEditController></VST3PluginState>
+  restore blob from failed getState      -> IComponent::setState calls=0, processor gain=1.000, ctrl setComponentState=1 setState=1, JUCE gain param=1.000 (setStateInformation returns void)
+ (b2) both getState calls fail:
+  blob size=126 first4=VC2! xml=<VST3PluginState><IEditController>4.LIEUCA</IEditController></VST3PluginState>
+ (c) getState writes truncated data and returns kResultOk:
+  blob size=159 first4=VC2! xml=<VST3PluginState><IComponent>4.B8jTPA</IComponent><IEditController>4.LIEUCA</IEditController></VST3PluginState>
+  restore truncated blob                 -> IComponent::setState calls=1, processor gain=1.000, ctrl setComponentState=2 setState=1, JUCE gain param=1.000 (setStateInformation returns void)
+ (d) plug-in rejects setState (returns kResultFalse):
+  restore healthy blob, plug-in rejects  -> IComponent::setState calls=1, processor gain=1.000, ctrl setComponentState=2 setState=1, JUCE gain param=0.300 (setStateInformation returns void)
+ (e) .vstpreset path via VST3Client::getPreset/setPreset:
+  getPreset size=112 header=VST3
+  setPreset into fresh instance -> 1, gain=0.300
+  setPreset when plug-in rejects -> 0
+  getPreset when IComponent::getState fails -> size=0
+
+[T11] plug-in outputs NaN / +Inf inside an AudioProcessorGraph
+  graph output non-finite samples = 512 of 512 (ch0[0]=nan ch1[0]=inf)
+
+[T12] infinite tail: plugin getTailLengthSeconds()=inf graph getTailLengthSeconds()=0.000000
+
+[T13] offline processing mode
+  setNonRealtime(true) before prepare: setupProcessing mode=2, ProcessData.processMode=2 (kRealtime=0,kPrefetch=1,kOffline=2)
+  setNonRealtime(true) after prepare: setupProcessing mode=0, ProcessData.processMode=2
+
+[T14] bypass
+  processBlockBypassed: plug-in process() calls delta=1; points: id=1@0=1.0
+
+DONE

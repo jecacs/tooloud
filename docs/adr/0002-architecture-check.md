@@ -1,0 +1,48 @@
+# 0002 — Architecture check before the first score edit
+
+> The [19 December foundation record](0003-foundations.md) supersedes conflicting prototype choices below. This document retains the original evidence.
+
+17 December 2026 · Decisions for prototypes and outstanding acceptance checks · [Plan](../development.md) · [Baseline ADR](0001-project-and-engine.md)
+
+**Proceed with M0.1 using measure-local offsets.** Retain one Rust project and history, independent notation and TAB views, a separate native JUCE helper and a consent-based MCP bridge. The review does not qualify a production engine, renderer, plugin, device, model or OS. No new dependency or application feature is needed to start the score.
+
+## What was checked
+
+- **Executed on Linux.** A temporary Rust harness called the current [time primitives](../../crates/project-core/src/lib.rs) for 50,000 generated cases and compared normalization, constant-tempo conversion including overflow and half-open block offsets with Python integer and Fraction arithmetic. All agreed, including 2,043 out-of-range conversions. This one-off check covers the existing primitive only.
+- **Reproduced with JUCE 9.0.7.** The updated [headless probe](../research/probes/README.md#juce-graph) preserved all samples, yet a processor saw the same sample position in three different subblocks. A correct audio sum alone misses this failure. The original 20 compensation cases still passed. The explicitly split control corrected sample positions, but the optional trace still observed a malloc call on the 88-frame remainder.
+- **Inspected in source.** Graph synchronization, VST3 lifecycle and state handling, and Tracktion overload behavior below refer to [pinned revisions](../research/probes/README.md). Their runtime cost and actual behavior with production plugins and hardware remain untested.
+- **Design tests still to implement.** The scenarios below are acceptance criteria. No score, take writer, persistent receipt store or product MCP service exists yet.
+
+## Score and time
+
+**M0.1.** A note belongs to a rhythmic event in a voice. Store the event location as measure identity plus an exact, nonnegative offset in quarter notes. The existing `BeatPosition::to_frame` expects a position from the musical origin. Keep that conversion off local offsets. Distinguish a positive length from a position. Validate the half-open event interval against the measure's actual length. Two bars can both contain an event at zero. Inserting a preceding bar must preserve both identities and local offsets.
+
+**M0.2–M0.3.** Validate an assigned physical string across overlapping voices on the same instrument. Two independent voices cannot simultaneously fret string 1 at frets 0 and 2. Reject a conflicting new assignment atomically. Preserve an unplayable import with a diagnostic or report the unsupported case. Do not silently refinger it. Keep written spelling and [written-to-sounding transposition](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/transpose/) separate from the fingering check.
+
+**M0.5, S1, A1 and P1.** Use a linear performance axis for beat-anchored audio. Keep elapsed time and original source frames independent. Map written locations to performance occurrences in one revision. For four bars of 4/4 repeated twice at 120 QPM and 48 kHz, the two downbeats of written bar 2 are at quarter positions 4 and 20, frames 96,000 and 480,000. A clip placed only on pass two plays once. A continuous dry take spans both passes without duplication. Removing the repeat invalidates a reviewed occurrence. Require explicit resolution of a lost occurrence link before applying an ambiguous change. Do not move an elapsed-time take.
+
+Integrate tempo segments exactly before rounding. At 48 kHz one quarter at 113 QPM followed by one at 131 QPM ends at frame **47,471**. Rounding each segment first yields 25,487 + 21,985 = 47,472. Test both a device boundary and a tempo change inside a block. Keep occurrence identity in the cursor, save/reopen and MCP range tests.
+
+## Engine ownership and callbacks
+
+**A1 and A3.** Before committing to an engine-specific executor or persisted engine schema, use one disposable, in-memory repeated passage with the second-pass clip above. Compare Rust-scheduled JUCE playback with a derived Tracktion session. Name one owner for each of event scheduling, clip playback, transport and compensation per candidate. Reject double scheduling, doubled repeats and a second user history. Keep Rust's expected event table independent. The final A3 decision still needs restart and capture evidence.
+
+Keep `unsafe_code = "forbid"` in the core. A minimal Rust 2024 exported C function with `#[unsafe(no_mangle)]` failed under that lint and built without it. If a static C ABI is chosen, isolate the [unsafe export](https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-attributes.html) in a separately reviewed adapter with explicit safety obligations. Verify layout, lifetime, capacity and panic/exception containment on both target architectures. No lint change is needed now.
+
+**A2–A4.** The host must submit blocks no larger than the prepared capacity, split again at musical boundaries and advance sample time, PPQ, tempo and event offsets for each subblock. [JUCE's internal split](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/processors/juce_AudioProcessorGraph.cpp#L531-L558) reuses the playhead. Test small, oversized and changing blocks in a deterministic processor before testing real plugins.
+
+[Graph processing](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/processors/juce_AudioProcessorGraph.cpp#L920-L925) locks each processor. Variable block lengths can trigger [output buffer reallocation](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_basics/buffers/juce_AudioSampleBuffer.h#L381-L451). The [initial MIDI reservation](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/processors/juce_AudioProcessorGraph.cpp#L805-L826) is 512 bytes, independent of the VST3 message-count limit. Profile the full path, including cold start, alternating 256/127/1/128 frames, controller bursts, stop and lock contention. Resolve unbounded paths before qualifying realtime operation. The synthetic timing control alone cannot establish callback safety.
+
+**A2, A4 and P2.** A plugin can [request reload, I/O changes or latency changes](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h#L3531-L3556) outside the desktop command queue. Invalidate affected graph and audition state, coordinate a safe rebuild or report failure. Test each notification during playback and numbered synthetic capture. Preserve input or report the exact discontinuity.
+
+JUCE can [omit a failed state section](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h#L3030-L3044) while producing a nonempty envelope. Its [restore wrapper](https://github.com/juce-framework/JUCE/blob/9.0.7/modules/juce_audio_processors_headless/format_types/juce_VST3PluginFormatImpl.h#L2827-L2879) does not surface every rejection. Distinguish transport acknowledgement, complete or incomplete capture, and verified, rejected or unverified restoration. Preserve the last good state. Test failed component capture and rejected restore independently, with a successful fresh-instance output comparison as control. Respect optional controller state.
+
+**A3 and A5.** The [Tracktion overload branch](https://github.com/Tracktion/tracktion_engine/blob/c942622832932beac381070d1e681441c8a4947e/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp#L1376-L1429) can skip input consumption and stream-time advancement. Check numbered dry inputs against a device counter upstream of DSP under controlled overload. Reject silent loss. Before admitting the first block, durably register the take identity, placement and source in a recovery area, even for an unsaved project. Interrupt after the first write and before the first checkpoint. Distinguish confirmed extents from uncertain tails.
+
+## Project ownership and disclosure
+
+**P1 and B1.** Allow one writable owner of a project directory at a time. Test a second process via a path alias, read-only fallback or refusal, and recovery after owner death. Atomic replacement alone permits two writers to replace each other's revision 8. Validate opened media against the allowed root, including link escapes and replacement races.
+
+Separate live acceptance from durable success starting at M0.3. A durable reply requires the document change and operation receipt to be recoverable together. A live-only acknowledgement belongs to the current process epoch. After loss of that epoch, unresolved retries return an unknown outcome. Never replay an uncertain write automatically. Crash immediately after each kind of reply, before ordinary Save. Check recovery and retry separately from sound-state freshness.
+
+**A6 and B2.** An idle delay or reverb can emit earlier private audio into a permitted silent passage. Require a qualified clean initial state and authorized dependencies including pre-roll, tails, returns and sidechains. Reset alone is insufficient proof. Deny an unprovable wet render or offer an independently authorized dry excerpt. Include initialization and history policy in cache identity. Test a forbidden marker before the permitted range through two different playback histories, fresh renders, cache hits and revocation. No marker may reach the client, including through measurements.

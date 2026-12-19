@@ -1,5 +1,7 @@
 # 0001 — One editable project, isolated audio execution
 
+> The [19 December foundation record](0003-foundations.md) supersedes conflicting prototype choices below. This document retains the original evidence.
+
 16 December 2026 · Working decisions for the first prototypes
 
 The owner selected Linux and macOS, Rust, JUCE and AGPLv3. The [studio direction](../research/studio-architecture.md) and [agent workflow](../research/ai-first-mcp.md) put recording, production and MCP in scope from the start. They supersede the recording deferral in the [original brief](../archive/brief-2026-11-03.md). The decisions below guide development. Only the small timing primitive is implemented in the workspace.

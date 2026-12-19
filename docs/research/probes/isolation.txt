@@ -1,0 +1,29 @@
+=== CHECK 2 ===
+Q = 282,240,000 * 2^0 : events 1,785,770, mismatches vs exact 599829, max |err| 2 frames (of which on exact ties 0 / 27 ties); largest anchor 43 bits; piece ~269 min
+Q = 282,240,000 * 2^16: events 1,785,155, mismatches vs exact 3, max |err| 1 frames (of which on exact ties 0 / 14 ties); largest anchor 59 bits; piece ~272 min
+Q = 282,240,000 * 2^32: events 1,786,195, mismatches vs exact 0, max |err| 0 frames (of which on exact ties 0 / 26 ties); largest anchor 75 bits; piece ~276 min
+=== CHECKS 5 & 6 ===
+RESULT tag=single-p128 mode=single wake=futex rate=48000 period=128 ch=6 rt=70 budget_us=1333.3 cycles=1875
+  wake_late_us p50=5.8 p99=27.9 p99.9=589.2 max=2025.2
+  gen+copy_us p50=2.46 p99=8.37 max=27.86
+  deadline_misses=0 degraded_silent_cycles=0 silent_total=0 output_mismatch=0
+  xruns=1 xrun_frames=2176 ring_drops=0 ring_cap_samples=1048576 ring_max_fill_samples=1536 (5.3 ms) writer_bytes=5707776
+  cpu device_thread_ms=14.3 (0.29% of one core) dsp_thread_ms=0.0 over 0 dsp cycles
+  shm_bytes=295104 ring_bytes=4194304 mlock_ring=ok mlock_shm=ok RLIMIT_MEMLOCK=8388608
+  respawns=0 watchdog_kills=0 faults=sleep@2.000:50
+RESULT tag=faults-p128 mode=split wake=futex rate=48000 period=128 ch=6 rt=70 budget_us=1333.3 cycles=4125
+  rtt_us p50=16.7 p99=60.6 p99.9=88.5 max=2133.2 n=4024
+  wake_late_us p50=7.5 p99=35.3 p99.9=453.3 max=1975.6
+  gen+copy_us p50=2.36 p99=8.17 max=17.16
+  deadline_misses=6 degraded_silent_cycles=95 silent_total=101 output_mismatch=0
+  xruns=0 xrun_frames=0 ring_drops=0 ring_cap_samples=1048576 ring_max_fill_samples=1536 (5.3 ms) writer_bytes=12672000
+  cpu device_thread_ms=64.5 (0.59% of one core) dsp_thread_ms=9.4 over 512 dsp cycles
+  shm_bytes=295104 ring_bytes=4194304 mlock_ring=ok mlock_shm=ok RLIMIT_MEMLOCK=8388608
+  respawns=3 watchdog_kills=1 faults=kill@2.000:0 stop@4.000:1000 sleep@7.000:50 kill@9.000:0
+  resync first_miss->first_ok=2.84ms (no respawn: late completion)
+  resync first_miss->first_ok=3.13ms (no respawn: late completion)
+  resync first_miss->first_ok=2.69ms kill->detect=0.30ms kill->first_ok=5.29ms detect->spawn=0.03ms spawn->dsp_ready=2.58ms dsp_ready->first_ok=2.38ms
+  resync first_miss->first_ok=208.03ms detect->spawn=0.03ms spawn->dsp_ready=2.37ms dsp_ready->first_ok=2.02ms
+  resync first_miss->first_ok=50.69ms (no respawn: late completion)
+  resync first_miss->first_ok=2.70ms kill->detect=0.19ms kill->first_ok=5.31ms detect->spawn=0.03ms spawn->dsp_ready=2.88ms dsp_ready->first_ok=2.21ms
+VERIFY file=/tmp/tmp.7YoOVde07V/b.raw frames=528000 last_frame=527999 gaps=0 gap_frames=0 bad_samples=0 partial_frame_samples=0

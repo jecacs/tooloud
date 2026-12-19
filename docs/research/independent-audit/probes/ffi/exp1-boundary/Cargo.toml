@@ -1,0 +1,28 @@
+[package]
+name = "lc_ffi_probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: keep the probe out of the project workspace that encloses this directory.
+[workspace]
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# A boundary crate cannot inherit `unsafe_code = "forbid"` (see README, case lint-forbid).
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+debug = true
+
+# Variant used to show what panic=abort does to catch_unwind.
+[profile.release-abort]
+inherits = "release"
+panic = "abort"

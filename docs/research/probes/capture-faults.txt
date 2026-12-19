@@ -1,0 +1,54 @@
+=== 1. RECORDING PROBES (sf_errors, juce_errors, conv_exact, journal_probe torn & 30 kills) ===
+--- conv_exact ---
+mismatch: expect 4194306 got 4194305 (bytes 01 00 40) f=0.500000238
+mismatch: expect 4194307 got 4194306 (bytes 02 00 40) f=0.500000358
+mismatch: expect 4194308 got 4194307 (bytes 03 00 40) f=0.500000477
+mismatch: expect 4194309 got 4194308 (bytes 04 00 40) f=0.500000596
+mismatch: expect 4194310 got 4194309 (bytes 05 00 40) f=0.500000715
+values=16777216 float_not_exact_multiple=0 juce_roundtrip_mismatch=4194302 scale_round_mismatch=0
+example: max positive 0x7FFFFF00 -> 0.9999998808, min 0x80000000 -> -1.0000000000
+--- sf_errors transient ENOSPC (case E) ---
+[shim] write(8190) at 998234 -> short 1766
+[shim] write(6424) at 1000000 -> ENOSPC
+[shim] write(8190) at 1000000 -> ENOSPC
+[shim] write(8190) at 1000000 -> ENOSPC
+[shim] write(8190) at 1000000 -> ENOSPC
+[shim] write(8190) at 1000000 -> ENOSPC
+sf_writef_int(block at frame 55000) returned 553; sf_error=2 'System error : No space left on device.'
+sf_writef_int(block at frame 56000) returned 0; sf_error=2 'System error : No space left on device.'
+sf_writef_int(block at frame 57000) returned 0; sf_error=2 'System error : No space left on device.'
+requested=100000 accepted_by_return_values=95553 failing_calls=5
+sf_write_sync: (void) errno after call=0 (Success)
+SFC_UPDATE_HEADER_NOW returned 0; sf_error=0
+sf_close returned 0 (ok)
+container: RIFF
+riff_size: 1719992
+chunks: [('fmt ', 16)]
+data_offset: 44
+data_chunk_size_field: 1719954
+file_size: 1720000
+physical_payload_bytes: 1719956
+physical_whole_frames: 95553
+trailing_partial_bytes: 2
+--- juce_errors ThreadedWriter ENOSPC (case J1) ---
+mode=threaded requested=100000 accepted_by_write()=100000 rejected=0
+[shim] write(12276) at 999140 -> short 860
+writer destroyed; no API reports whether the final header write or close succeeded
+container: RIFF
+riff_size: 1011408
+chunks: [('JUNK', 28), ('fmt ', 40)]
+data_offset: 104
+data_chunk_size_field: 1011312
+file_size: 1000000
+physical_payload_bytes: 999896
+physical_whole_frames: 55549
+trailing_partial_bytes: 14
+--- journal_probe 30 random SIGKILL trials on ext4 ---
+delay range 0.02-2.5 s
+| Rate / format | Checkpoint | Trials | Killed before arming | Recovered OK | Verify failures | Originals changed | Confirmed-loss p50 / p95 / max (ms) | Loss of physically present data p50 / max (ms) |
+|---|---|---|---|---|---|---|---|---|
+| 48000 pcm24 | 250 ms | 30 | 0 | 30 | 0 (+0 beyond captured) | 0 | 138.7 / 229.3 / 240.0 | 5.3 / 32.0 |
+| 48000 pcm24 | 1000 ms | 30 | 0 | 30 | 0 (+0 beyond captured) | 0 | 432.0 / 922.7 / 1002.7 | 0.0 / 5.3 |
+| 96000 f32 | 250 ms | 30 | 0 | 30 | 0 (+0 beyond captured) | 0 | 109.3 / 261.3 / 266.7 | 2.7 / 16.0 |
+| 96000 f32 | 1000 ms | 30 | 0 | 30 | 0 (+0 beyond captured) | 0 | 344.0 / 944.0 / 981.3 | 2.7 / 21.3 |
+non-ok recovery results: {}

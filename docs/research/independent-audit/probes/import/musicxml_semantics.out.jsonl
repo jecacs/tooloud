@@ -1,0 +1,49 @@
+{"case":"nested-tuplet","what":"playback durations (ticks, 960/quarter)","pass":true,"expected":[640,640,213.33333333333334,213.33333333333334,213.33333333333334],"actual":[640,640,213.33333333333334,213.33333333333334,213.33333333333334]}
+{"case":"nested-tuplet","what":"tuplet ratio stored per beat","pass":true,"expected":["3:2","3:2","9:4","9:4","9:4"],"actual":["3:2","3:2","9:4","9:4","9:4"]}
+{"case":"nested-tuplet","what":"nesting hierarchy representable (outer group containing inner group)","pass":false,"expected":true,"actual":false,"note":"Beat has a single tupletNumerator/Denominator and one tupletGroup; no parent link exists in the model (Beat fields listed in d.ts)."}
+{"case":"pickup","what":"first master bar isAnacrusis","pass":true,"expected":true,"actual":true}
+{"case":"pickup","what":"pickup duration in ticks (respectAnacrusis)","pass":true,"expected":960,"actual":960}
+{"case":"pickup","what":"beats in pickup bar (no padding rest)","pass":true,"expected":1,"actual":1}
+{"case":"pickup","what":"second bar starts at tick 960","pass":true,"expected":960,"actual":960}
+{"case":"key-time-clef","what":"bar 2 key fifths","pass":true,"expected":-3,"actual":-3}
+{"case":"key-time-clef","what":"bar 2 key mode dorian preserved","pass":false,"expected":"dorian","actual":"Major"}
+{"case":"key-time-clef","what":"bar 2 time 3/4","pass":true,"expected":"3/4","actual":"3/4"}
+{"case":"key-time-clef","what":"mid-bar clef F4 present somewhere in bar 2 (or bar 3 clef = F4)","pass":false,"expected":"F4","actual":"G2"}
+{"case":"transposing","what":"sounding MIDI pitches","pass":true,"expected":[64,69,75,59],"actual":[64,69,75,59]}
+{"case":"transposing","what":"written (display) MIDI pitches","pass":true,"expected":[66,71,77,61],"actual":[66,71,77,61]}
+{"case":"transposing","what":"written key fifths kept","pass":true,"expected":1,"actual":1}
+{"case":"transposing","what":"accidental modes of written notes","pass":true,"expected":["ForceSharp","ForceNatural","ForceSharp","ForceFlat"],"actual":["ForceSharp","ForceNatural","ForceSharp","ForceFlat"]}
+{"case":"transposing","what":"diatonic interval of transposition kept (-1 step)","pass":false,"expected":-1,"actual":null}
+{"case":"two-voices","what":"voice count with content","pass":true,"expected":2,"actual":2}
+{"case":"two-voices","what":"voice 1 starts","pass":true,"expected":[0,1920],"actual":[0,1920]}
+{"case":"two-voices","what":"voice 2 starts","pass":true,"expected":[0,1440,1920],"actual":[0,1440,1920]}
+{"case":"ties","what":"tie+tied: second note is tie destination","pass":true,"expected":true,"actual":true}
+{"case":"ties","what":"tie-only: second note is tie destination","pass":false,"expected":true,"actual":false}
+{"case":"ties","what":"tied-only: second note is tie destination","pass":true,"expected":true,"actual":true}
+{"case":"repeat-endings","what":"repeatStart/repeatCount/alternateEndings per bar","pass":true,"expected":[[true,0,0],[false,2,1],[false,0,2],[false,0,0]],"actual":[[true,0,0],[false,2,1],[false,0,2],[false,0,0]]}
+{"case":"tab-capo","what":"tuning (alphaTab order high->low)","pass":true,"expected":[64,59,55,50,45,38],"actual":[64,59,55,50,45,38]}
+{"case":"tab-capo","what":"capo","pass":true,"expected":2,"actual":2}
+{"case":"tab-capo","what":"alphaTab string numbers (1 = lowest in alphaTab) ","pass":true,"expected":[1,6,6,1],"actual":[1,6,6,1]}
+{"case":"tab-capo","what":"frets kept","pass":true,"expected":[2,0,3,0],"actual":[2,0,3,0]}
+{"case":"tab-capo","what":"sounding pitch derived from string+fret (MusicXML pitch E2,E4,G4,D2 => 40,64,67,38)","pass":false,"expected":[40,64,67,38],"actual":[42,66,69,40],"note":"If capo is added on top of the absolute MusicXML fret, values are +2."}
+{"case":"microtones","what":"sounding values (ideal 60.5, 62.5, 68, 70)","pass":false,"expected":[60.5,62.5,68,70],"actual":[60,63,68,70]}
+{"case":"microtones","what":"any warning emitted for lost alteration","pass":false,"expected":true,"actual":false,"logs":[]}
+{"case":"microtones","what":"spelling modes","pass":false,"expected":["?","?","triple-sharp","ForceFlat"],"actual":["ForceNatural","ForceFlat","Default","ForceFlat"]}
+{"case":"percussion","what":"staff isPercussion","pass":true,"expected":true,"actual":true}
+{"case":"percussion","what":"output MIDI keys (GM 36 bass drum, 39 hand clap per GM; MusicXML gives 1-based -> 35/38?)","pass":true,"expected":[35,38],"actual":[35,38],"note":"MusicXML midi-unpitched is 1-based (1-128), so 36 means MIDI key 35 and 39 means key 38."}
+{"case":"percussion","what":"instrument names preserved","pass":false,"expected":["Bass Drum 1","Acoustic Snare"],"actual":["",""]}
+{"case":"tempo","what":"bar 1 tempo from measure-level <sound tempo=\"90\"> at ratio 0","pass":false,"expected":[[90,0]],"actual":[[120,0]]}
+{"case":"tempo","what":"bar 2 tempos: dotted-quarter=60 -> 90 q/min at 0; 72 q/min at 0.5","pass":true,"expected":[[90,0],[72,0.5]],"actual":[[90,0],[72,0.5]]}
+{"case":"clefs","what":"clefs F3, C1, G2^15","pass":false,"expected":["F3","C1","G2"],"actual":["F4","C4","G2"]}
+{"case":"clefs","what":"bar 3 clef ottava 15ma","pass":false,"expected":"_15ma","actual":"_15mb"}
+{"case":"time-sig","what":"bar1 numerator grouping 3+2 preserved","pass":false,"expected":"3+2","actual":"5"}
+{"case":"time-sig","what":"bar2 cut (not common)","pass":false,"expected":"cut","actual":"common-or-cut"}
+{"case":"cue","what":"cue note kept as non-sounding (2 notes in bar)","pass":false,"expected":2,"actual":1}
+{"case":"septuplet","what":"durations exact 960/7 each","pass":true,"expected":[137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714],"actual":[137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714,137.14285714285714]}
+{"case":"septuplet","what":"starts are integers","pass":false,"expected":true,"actual":false,"actualDetail":[0,137.14285714285714,274.2857142857143,411.42857142857144,548.5714285714286,685.7142857142857,822.8571428571428]}
+{"case":"part-groups","what":"tracks and staves","pass":false,"expected":[["Violin I",1],["Violin II",1],["Piano",2]],"actual":[["Violin I",1],["Violin II",1],["Piano",2]],"nameCodes":[[86,105,111,108,105,110,160,73],[86,105,111,108,105,110,160,73,73],[80,105,97,110,111]]}
+{"case":"part-groups","what":"group name \"Strings\" retained anywhere in the model","pass":false,"expected":true,"actual":false}
+{"case":"ds-al-coda","what":"directions per bar","pass":false,"expected":[[],["TargetSegno"],["JumpDaCoda"],["JumpDalSegnoAlCoda"],["TargetCoda"]],"actual":[[],["TargetSegno"],["JumpDaCoda"],["JumpDalSegno"],["TargetCoda"]]}
+{"case":"ds-al-coda","what":"control: same score with bar 4 direction replaced by JumpDalSegnoAlCoda (GP model)","pass":true,"expected":[1,2,3,4,2,3,5],"actual":[1,2,3,4,2,3,5]}
+{"case":"repeat-endings","what":"played bar order (1-based)","pass":true,"expected":[1,2,1,3,4],"actual":[1,2,1,3,4]}
+{"case":"ds-al-coda","what":"played bar order (1-based)","pass":false,"expected":[1,2,3,4,2,3,5],"actual":[1,2,3,4,2,3,4,5]}

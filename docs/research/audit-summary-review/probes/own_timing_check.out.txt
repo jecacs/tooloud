@@ -1,0 +1,24 @@
+=== 1. Verify 282,240,000 exact divisibility by all rates ===
+  rate= 44100: ticks/frame = 6400
+  rate= 48000: ticks/frame = 5880
+  rate= 88200: ticks/frame = 3200
+  rate= 96000: ticks/frame = 2940
+  rate=176400: ticks/frame = 1600
+  rate=192000: ticks/frame = 1470
+
+=== 2. Check 61-step 120->60 QPM ritardando bit growth (one quarter each) ===
+  Reduced seconds Fraction at step 61 (120->60): num_bits=169, den_bits=164
+  First > u64 : (14, 107, 68, 65)
+  First > i128: (39, 82, 132, 127)
+  First > u128: (39, 82, 132, 127)
+  Total exact seconds = 42.339872464 s
+
+=== 3. Non-unit durations (whole bars, sixteenth tuplets, fractional beats) ===
+  After 61 segments of 4/3 beat at 120->60: num_bits=169, den_bits=164
+
+=== 4. Test Q = 282,240,000 * 2^32 on adversarial + random tempo maps ===
+  Q = 1212211569623040000 (61 bits); safe positive i128 horizon in seconds = 140,356,013,524,419,532,301 s (~1624490897273374.25 days)
+  Adversarial 1,200 prime-QPM 1/7-beat segments (25,200 rate checks): mismatches=0, max_err=0, ties=0, anchor_bits=65
+  1,000 random 0.01-QPM + tuplet segments (33,000 rate checks, 14.3 min): mismatches=0, max_err=0, ties=0, anchor_bits=70
+  Near-half check (0.5 - 4.8e-6 frames at 48k): exact=0, fine=0, diff=0
+  Max frame error bound for K=10,000 segments (sum of per-segment rounded fine durations): <= 5,000 / 2^32 superclocks (~2e-10 frames @ 48 kHz)

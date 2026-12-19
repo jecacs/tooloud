@@ -1,0 +1,35 @@
+--- model_bench owned 128 1000 ---
+== strategy=owned parts=128 measures=1000
+build (ms)                                   110.1
+document heap (MiB)                          113.3
+heap allocations during build                1600387
+notes                                        1280000
+bytes per note (heap/notes)                  92.8
+full traversal median (ms)                   13.15
+snapshot = deep clone median (ms)            51.4
+snapshot bytes (MiB)                         113.3
+drop of a snapshot median (ms)               24.5
+in-place note edit median (us)               0.800
+1000-edit inverse-op log (KiB)               109.4
+2 proposals (deep clones) time (ms)          168.4
+2 proposals + 1000-edit log (MiB)            226.7
+naive full-snapshot history x1000 (GiB, computed) 110.64
+peak heap during run (MiB)                   340.0
+process VmHWM (MiB)                          404.5
+--- model_bench arc 128 1000 ---
+== strategy=arc parts=128 measures=1000
+build (ms, includes owned build + wrap)      119.1
+document heap (MiB)                          119.2
+peak heap during build (MiB)                 119.2
+heap allocations during build                1728645
+notes                                        1280000
+bytes per note (heap/notes)                  97.6
+full traversal median (ms)                   13.55
+snapshot = Arc clone median (us)             0.030
+path-copy note edit median (us)              11.491
+path-copy note edit p99 (us)                 27.411
+retained bytes per version (KiB)             9.95
+2 proposals + 1000 retained versions (MiB)   9.81
+drop 1000 versions (ms)                      4.74
+peak heap during run (MiB)                   129.0
+process VmHWM (MiB)                          154.7

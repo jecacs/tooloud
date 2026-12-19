@@ -12,3 +12,8 @@ node_modules/
 .env
 .env.*
 !.env.example
+
+# Preserve complete external audit trees in the local handoff. Only reviewed
+# synthetic fixtures and evidence are tracked. See docs/research/audit-index.md.
+/docs/research/independent-audit/
+/docs/research/audit-summary-review/
