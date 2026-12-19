@@ -19,7 +19,7 @@ The public checkout includes the synthesis, working plan, source for selected ex
 
 19 December 2026 · `audit-summary-review/`
 
-Read `00-own-position.md`, `review.md`, `claim-verdicts.md` and the Russian `reaudit-summary.md`. The objection concerned accepting the first review's prescription wholesale. Both reviews support one Rust authority. They differ over when to build process isolation and how much to settle before the first note. N-27's claim about measured intermediate width was subsequently corrected in the [rerun](probes/final-checks.md). See the [MCP fixture](independent-audit/probes/mcp/README.md) for what the mock actually exercises.
+Read `00-own-position.md`, `review.md`, `claim-verdicts.md` and `reaudit-summary.md`. The objection concerned accepting the first review's prescription wholesale. Both reviews support one Rust authority. They differ over when to build process isolation and how much to settle before the first note. N-27's claim about measured intermediate width was subsequently corrected in the [rerun](probes/final-checks.md). See the [MCP fixture](independent-audit/probes/mcp/README.md) for what the mock actually exercises.
 
 ## Registers
 
