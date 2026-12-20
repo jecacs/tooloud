@@ -438,7 +438,7 @@ fn region_of(receipt: &Receipt) -> &[RegionSpan] {
         Outcome::Edited { region, .. }
         | Outcome::Undone { region, .. }
         | Outcome::Redone { region, .. } => region,
-        Outcome::Unchanged => panic!("an unchanged receipt has no region"),
+        other => panic!("a receipt without a committed change has no region: {other:?}"),
     }
 }
 

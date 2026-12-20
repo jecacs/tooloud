@@ -1,0 +1,644 @@
+//! Reviewable proposals: isolated candidates that the trusted caller approves
+//! once.
+//!
+//! A proposal is a batch of commands that the
+//! [`CommandService`] applied to its current snapshot
+//! with the same draft, rules and validation as a manual edit, without
+//! publishing the result. The [`Proposal`] keeps the exact commands, the base
+//! revision, the candidate, its musical diff and diagnostics, the identities
+//! it reserved for new entities and the facts it read and would write. The
+//! reserved identities come from the project's one identity record and stay
+//! retired whatever happens to the proposal.
+//!
+//! **Dependencies.** The service derives what a batch read and wrote; a client
+//! never supplies them. A batch reads every voice and measure its commands
+//! touched, also while empty, every other voice of the same part in those
+//! measures, because two notes of one instrument may share a string, the
+//! part's instrument and the measure grid. It writes the voices and measures
+//! whose music changed. Each fact has a version: the revision of the last
+//! transaction of the session that wrote it. Edits, approvals, Undo and Redo
+//! all advance the versions of what they write, so a version never returns to
+//! an earlier value, even when Undo restores identical music. A proposal stays
+//! fresh while every fact it read keeps the version it had at the base. A
+//! [`Dependency::Document`] read has the current revision as its version, so a
+//! proposal whose facts the service cannot name requires an unchanged
+//! revision.
+//!
+//! **Review and approval.** Only the holder of the service, the trusted
+//! caller, records a review and approves. A review says what the musician
+//! inspected: the score alone, or an audition of the sound, which also binds
+//! the revision it was heard at and the sound state outside the project. An
+//! approval publishes the reviewed change at most once. When unrelated work
+//! was published since the base, it applies only the reviewed voices and
+//! measures to the current snapshot, never the old full candidate.
+//!
+//! **Delegates.** An adapter for an agent receives a [`Delegate`] bound to a
+//! grant. It can propose and discard within the grant's targets and do nothing
+//! else. The grant is checked before any other step of every request, also
+//! before a retry is answered from its receipt.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::draft::Cell;
+use crate::{
+    Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GrantId,
+    MeasureId, NoteDescription, NoteId, PartId, Playability, Project, ProposalId, Receipt,
+    RegionSpan, Request, Revision, TransactionId, VoiceSlot,
+};
+
+/// A fact of the project that a proposal reads or writes.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Dependency {
+    /// The events of one voice within one measure, also while the voice is
+    /// empty there.
+    Cell {
+        /// The voice.
+        voice: VoiceSlot,
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// The instrument of a part: its tuning, highest fret, capo and written
+    /// transposition.
+    Instrument(PartId),
+    /// The measure grid: the order and the lengths of the measures.
+    Grid,
+    /// The whole document. Every published transaction changes it, so a
+    /// proposal that reads it requires an unchanged revision.
+    Document,
+}
+
+/// What the musician inspected before the approval of a proposal.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum Evidence {
+    /// The score of the candidate: its notes, rhythm, fingering and
+    /// diagnostics. It stays valid while the proposal is fresh.
+    ScoreOnly,
+    /// The sound of the candidate, heard against the current project and the
+    /// current sound state outside it, such as the mix and plugin settings.
+    /// Any later transaction or recorded sound change makes it stale, even
+    /// when the proposal itself stays fresh.
+    Audition,
+}
+
+/// Where a [`Delegate`] may propose changes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Target {
+    /// Every voice of a part within the listed measures.
+    Measures {
+        /// The part.
+        part: PartId,
+        /// The measures.
+        measures: Vec<MeasureId>,
+    },
+}
+
+/// One note before and after a proposal, as notation, tablature and playback
+/// would show it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NoteChange {
+    /// The note in the base snapshot, or `None` for a new note.
+    pub before: Option<NoteDescription>,
+    /// The note in the candidate, or `None` for a deleted note.
+    pub after: Option<NoteDescription>,
+}
+
+/// One event of a voice before and after a proposal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EventChange {
+    /// The voice that holds the event.
+    pub voice: VoiceSlot,
+    /// The event in the base snapshot, or `None` for a new event.
+    pub before: Option<Event>,
+    /// The event in the candidate, or `None` for a deleted event.
+    pub after: Option<Event>,
+}
+
+/// An isolated candidate that a batch would produce, kept for review.
+///
+/// Nothing in a proposal changes after it is built. The candidate shares
+/// every untouched branch with the base snapshot.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    id: ProposalId,
+    base: Revision,
+    commands: Vec<Command>,
+    playability: Playability,
+    grant: Option<GrantId>,
+    candidate: Project,
+    results: Vec<CommandResult>,
+    region: Vec<RegionSpan>,
+    events: Vec<EventChange>,
+    notes: Vec<NoteChange>,
+    diagnostics: Vec<Diagnostic>,
+    reads: Vec<Dependency>,
+    writes: Vec<Dependency>,
+}
+
+impl Proposal {
+    /// Returns the identity of the proposal.
+    pub fn id(&self) -> ProposalId {
+        self.id
+    }
+
+    /// Returns the revision the proposal was built on.
+    pub fn base(&self) -> Revision {
+        self.base
+    }
+
+    /// Returns the exact commands of the proposal.
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+
+    /// Returns what the proposal promises about the notes it touches.
+    pub fn playability(&self) -> Playability {
+        self.playability
+    }
+
+    /// Returns the grant under which a delegate proposed it, or `None` for a
+    /// proposal of the trusted caller.
+    pub fn grant(&self) -> Option<GrantId> {
+        self.grant
+    }
+
+    /// Returns the candidate: the base snapshot with the change applied. It
+    /// carries the base revision and is never published as it is.
+    pub fn candidate(&self) -> &Project {
+        &self.candidate
+    }
+
+    /// Returns what each command did, with the identities reserved for new
+    /// events and notes. An approval keeps exactly these identities.
+    pub fn results(&self) -> &[CommandResult] {
+        &self.results
+    }
+
+    /// Returns the spans whose music would change, in the order the batch
+    /// first touched them.
+    pub fn region(&self) -> &[RegionSpan] {
+        &self.region
+    }
+
+    /// Returns every event that would be added, deleted or changed, by span
+    /// in region order and by onset within a span.
+    pub fn events(&self) -> &[EventChange] {
+        &self.events
+    }
+
+    /// Returns every note that would be added, deleted or changed, in the
+    /// order of [`Proposal::events`]. A note of an event whose written value
+    /// changes counts as changed.
+    pub fn notes(&self) -> &[NoteChange] {
+        &self.notes
+    }
+
+    /// Returns the playability diagnostics of the candidate that involve a
+    /// note the proposal creates or changes.
+    pub fn diagnostics(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+
+    /// Returns the facts the proposal read, which must keep their versions
+    /// until approval.
+    pub fn reads(&self) -> &[Dependency] {
+        &self.reads
+    }
+
+    /// Returns the facts the approval would write.
+    pub fn writes(&self) -> &[Dependency] {
+        &self.writes
+    }
+}
+
+/// A proposal as the service keeps it.
+#[derive(Debug)]
+pub(crate) struct Pending {
+    pub(crate) proposal: Proposal,
+    /// The version of each fact read, at the base.
+    pub(crate) versions: Vec<Revision>,
+    /// The notes the proposal creates or changes.
+    pub(crate) touched: HashSet<NoteId>,
+    /// The notes it creates.
+    pub(crate) created: HashSet<NoteId>,
+    /// The commands behind each note, as for a refused batch.
+    pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
+    pub(crate) state: State,
+}
+
+/// Where a proposal stands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum State {
+    Open,
+    Discarded,
+    /// Approved, with the transaction it published, or `None` when its
+    /// approval changed nothing.
+    Consumed(Option<TransactionId>),
+}
+
+impl Pending {
+    /// Builds the record of a new proposal from a checked batch.
+    pub(crate) fn new(built: Built, versions: &Versions, base: &Project) -> Self {
+        let reads = reads_of(base, &built.touched_cells);
+        let writes = writes_of(&built.region);
+        let current = base.revision();
+        let (events, notes) = diff(base, &built.candidate, &built.region);
+        Self {
+            versions: reads
+                .iter()
+                .map(|&fact| versions.version(fact, current))
+                .collect(),
+            proposal: Proposal {
+                id: built.id,
+                base: current,
+                commands: built.commands,
+                playability: built.playability,
+                grant: built.grant,
+                candidate: built.candidate,
+                results: built.results,
+                region: built.region,
+                events,
+                notes,
+                diagnostics: built.diagnostics,
+                reads,
+                writes,
+            },
+            touched: built.touched,
+            created: built.created,
+            contributors: built.contributors,
+            state: State::Open,
+        }
+    }
+
+    /// Returns the facts read whose versions changed since the base, in the
+    /// order they were read.
+    pub(crate) fn changed(&self, versions: &Versions, current: Revision) -> Vec<Dependency> {
+        self.proposal
+            .reads
+            .iter()
+            .zip(&self.versions)
+            .filter(|&(&fact, &seen)| versions.version(fact, current) != seen)
+            .map(|(&fact, _)| fact)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Pending {
+    /// Makes the proposal depend on the whole document, as one whose facts
+    /// the service could not name would.
+    pub(crate) fn depend_on_document(&mut self, current: Revision) {
+        self.proposal.reads = vec![Dependency::Document];
+        self.versions = vec![current];
+    }
+}
+
+/// A batch checked for a proposal, with everything its record keeps.
+pub(crate) struct Built {
+    pub(crate) id: ProposalId,
+    pub(crate) commands: Vec<Command>,
+    pub(crate) playability: Playability,
+    pub(crate) grant: Option<GrantId>,
+    /// The validated candidate, at the base revision. The base itself when
+    /// the music would not change.
+    pub(crate) candidate: Project,
+    pub(crate) results: Vec<CommandResult>,
+    pub(crate) region: Vec<RegionSpan>,
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) touched: HashSet<NoteId>,
+    pub(crate) touched_cells: Vec<Cell>,
+    pub(crate) created: HashSet<NoteId>,
+    pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
+}
+
+/// A review recorded by the trusted caller.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Review {
+    pub(crate) proposal: ProposalId,
+    pub(crate) heard: Heard,
+    /// Revoked by the trusted caller or replaced by a later review of the
+    /// same proposal.
+    pub(crate) revoked: bool,
+}
+
+/// What a review covered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Heard {
+    ScoreOnly,
+    /// An audition at a revision. `current` turns false when the trusted
+    /// caller records a change of sound outside the project.
+    Audition {
+        revision: Revision,
+        current: bool,
+    },
+}
+
+/// A grant of the trusted caller.
+#[derive(Clone, Debug)]
+pub(crate) struct Grant {
+    pub(crate) targets: Vec<Target>,
+    pub(crate) revoked: bool,
+}
+
+impl Grant {
+    /// Returns the first write the grant does not cover, if any.
+    pub(crate) fn uncovered(
+        &self,
+        snapshot: &Project,
+        writes: &[Dependency],
+    ) -> Option<Dependency> {
+        writes
+            .iter()
+            .copied()
+            .find(|&fact| !self.covers(snapshot, fact))
+    }
+
+    fn covers(&self, snapshot: &Project, fact: Dependency) -> bool {
+        match fact {
+            Dependency::Cell { voice, measure } => {
+                let part = part_of(snapshot, voice);
+                self.targets.iter().any(|target| match target {
+                    Target::Measures {
+                        part: allowed,
+                        measures,
+                    } => part == Some(*allowed) && measures.contains(&measure),
+                })
+            }
+            Dependency::Instrument(_) | Dependency::Grid | Dependency::Document => false,
+        }
+    }
+}
+
+/// The versions of the facts the session has written.
+#[derive(Debug)]
+pub(crate) struct Versions {
+    written: HashMap<Dependency, Revision>,
+    /// The revision the session opened at: the version of every fact it has
+    /// not written.
+    opened: Revision,
+}
+
+impl Versions {
+    pub(crate) fn new(opened: Revision) -> Self {
+        Self {
+            written: HashMap::new(),
+            opened,
+        }
+    }
+
+    /// Returns the version of a fact at the current revision.
+    pub(crate) fn version(&self, fact: Dependency, current: Revision) -> Revision {
+        match fact {
+            Dependency::Document => current,
+            _ => self.written.get(&fact).copied().unwrap_or(self.opened),
+        }
+    }
+
+    /// Records that a transaction published at `revision` wrote the facts.
+    pub(crate) fn record(&mut self, writes: &[Dependency], revision: Revision) {
+        for &fact in writes {
+            self.written.insert(fact, revision);
+        }
+    }
+}
+
+/// Derives the facts a batch read from the cells its commands touched: those
+/// cells and every other voice of the same part in the same measures, the
+/// part's instrument and the measure grid.
+pub(crate) fn reads_of(snapshot: &Project, touched: &[Cell]) -> Vec<Dependency> {
+    let mut reads = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |fact: Dependency| {
+        if seen.insert(fact) {
+            reads.push(fact);
+        }
+    };
+    for &(slot, measure) in touched {
+        add(Dependency::Cell {
+            voice: slot,
+            measure,
+        });
+    }
+    let parts = snapshot.score().map_or(&[][..], |score| score.parts());
+    for &(slot, measure) in touched {
+        let Some(part) = parts
+            .iter()
+            .find(|part| part.staves().iter().any(|staff| staff.id() == slot.staff()))
+        else {
+            continue;
+        };
+        for staff in part.staves() {
+            for voice in staff.voices() {
+                add(Dependency::Cell {
+                    voice: VoiceSlot::new(staff.id(), voice.number()),
+                    measure,
+                });
+            }
+        }
+        add(Dependency::Instrument(part.id()));
+    }
+    if !touched.is_empty() {
+        add(Dependency::Grid);
+    }
+    reads
+}
+
+/// Returns the facts a change writes: the voice and measure of each span.
+pub(crate) fn writes_of(region: &[RegionSpan]) -> Vec<Dependency> {
+    region
+        .iter()
+        .map(|span| Dependency::Cell {
+            voice: span.voice,
+            measure: span.measure,
+        })
+        .collect()
+}
+
+/// Returns the cells of a change, for a transplant.
+pub(crate) fn cells_of(region: &[RegionSpan]) -> Vec<Cell> {
+    region
+        .iter()
+        .map(|span| (span.voice, span.measure))
+        .collect()
+}
+
+/// Returns the part that holds a voice slot.
+fn part_of(snapshot: &Project, voice: VoiceSlot) -> Option<PartId> {
+    snapshot
+        .score()?
+        .parts()
+        .iter()
+        .find(|part| {
+            part.staves()
+                .iter()
+                .any(|staff| staff.id() == voice.staff())
+        })
+        .map(|part| part.id())
+}
+
+/// Compares the base and the candidate in the changed spans, by event and by
+/// note. One pass over each snapshot describes the notes involved.
+fn diff(
+    base: &Project,
+    candidate: &Project,
+    region: &[RegionSpan],
+) -> (Vec<EventChange>, Vec<NoteChange>) {
+    let mut events = Vec::new();
+    for span in region {
+        let before = cell_events(base, span.voice, span.measure);
+        let after = cell_events(candidate, span.voice, span.measure);
+        let mut changes: Vec<EventChange> = Vec::new();
+        let mut remaining: HashMap<EventId, &Event> =
+            before.iter().map(|event| (event.id(), *event)).collect();
+        for event in &after {
+            match remaining.remove(&event.id()) {
+                Some(old) if old == *event => {}
+                old => changes.push(EventChange {
+                    voice: span.voice,
+                    before: old.cloned(),
+                    after: Some((*event).clone()),
+                }),
+            }
+        }
+        changes.extend(
+            before
+                .iter()
+                .filter(|event| remaining.contains_key(&event.id()))
+                .map(|event| EventChange {
+                    voice: span.voice,
+                    before: Some((*event).clone()),
+                    after: None,
+                }),
+        );
+        changes.sort_by_key(|change| {
+            change
+                .after
+                .as_ref()
+                .or(change.before.as_ref())
+                .map(|event| event.position().offset())
+        });
+        events.extend(changes);
+    }
+    let mut wanted_before = HashSet::new();
+    let mut wanted_after = HashSet::new();
+    let mut order = Vec::new();
+    for change in &events {
+        let old = change.before.as_ref().map_or(&[][..], Event::notes);
+        let new = change.after.as_ref().map_or(&[][..], Event::notes);
+        let same_length = match (&change.before, &change.after) {
+            (Some(old), Some(new)) => old.written_value() == new.written_value(),
+            _ => false,
+        };
+        for note in new {
+            match old.iter().find(|earlier| earlier.id() == note.id()) {
+                Some(earlier) if same_length && earlier == note => {}
+                Some(_) => {
+                    wanted_before.insert(note.id());
+                    wanted_after.insert(note.id());
+                    order.push(note.id());
+                }
+                None => {
+                    wanted_after.insert(note.id());
+                    order.push(note.id());
+                }
+            }
+        }
+        for note in old {
+            if !new.iter().any(|later| later.id() == note.id()) {
+                wanted_before.insert(note.id());
+                order.push(note.id());
+            }
+        }
+    }
+    let mut described_before = describe(base, &wanted_before);
+    let mut described_after = describe(candidate, &wanted_after);
+    let notes = order
+        .into_iter()
+        .map(|note| NoteChange {
+            before: described_before.remove(&note),
+            after: described_after.remove(&note),
+        })
+        .collect();
+    (events, notes)
+}
+
+/// Returns the events of one voice within one measure.
+fn cell_events(project: &Project, voice: VoiceSlot, measure: MeasureId) -> Vec<&Event> {
+    project
+        .score()
+        .and_then(|score| score.voice(voice))
+        .map(|voice| {
+            voice
+                .events()
+                .iter()
+                .filter(|event| event.position().measure() == measure)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Describes the wanted notes of a snapshot in one pass.
+fn describe(project: &Project, wanted: &HashSet<NoteId>) -> HashMap<NoteId, NoteDescription> {
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    project
+        .describe_notes()
+        .filter(|description| wanted.contains(&description.note))
+        .map(|description| (description.note, description))
+        .collect()
+}
+
+/// The service as an adapter for an agent sees it: bound to one grant, able
+/// to propose and discard within it and nothing else.
+///
+/// A delegate borrows the service, so its requests take the same serialized
+/// path as those of the trusted caller. The grant is checked first, before a
+/// retry is answered from its receipt, so a revoked grant stops even a retry.
+/// A delegate cannot review, approve, edit, undo or redo: those requests are
+/// refused with [`CommandError::Denied`].
+#[derive(Debug)]
+pub struct Delegate<'a> {
+    pub(crate) service: &'a mut CommandService,
+    pub(crate) grant: GrantId,
+}
+
+impl Delegate<'_> {
+    /// Returns the grant the delegate acts under.
+    pub fn grant(&self) -> GrantId {
+        self.grant
+    }
+
+    /// Returns the current snapshot.
+    pub fn snapshot(&self) -> &Project {
+        self.service.snapshot()
+    }
+
+    /// Returns the current revision.
+    pub fn revision(&self) -> Revision {
+        self.service.revision()
+    }
+
+    /// Returns a proposal made under the delegate's grant.
+    pub fn proposal(&self, id: ProposalId) -> Option<&Proposal> {
+        self.service
+            .proposal(id)
+            .filter(|proposal| proposal.grant() == Some(self.grant))
+    }
+
+    /// Submits a request under the grant: [`Action::Propose`] or
+    /// [`Action::Discard`] of a proposal made under the same grant.
+    ///
+    /// [`Action::Propose`]: crate::Action::Propose
+    /// [`Action::Discard`]: crate::Action::Discard
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`]
+    /// before any other check, [`CommandError::Denied`] for any other action
+    /// and [`CommandError::OutOfScope`] for a proposal that would write
+    /// outside the grant, as well as every error of
+    /// [`CommandService::submit`].
+    pub fn submit(&mut self, request: Request) -> Result<Receipt, CommandError> {
+        self.service.serve(Some(self.grant), request)
+    }
+}

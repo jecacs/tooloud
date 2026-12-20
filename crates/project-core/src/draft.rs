@@ -82,7 +82,7 @@ pub(crate) struct Draft<'a> {
 }
 
 /// One voice within one measure.
-type Cell = (VoiceSlot, MeasureId);
+pub(crate) type Cell = (VoiceSlot, MeasureId);
 
 /// Where the events and notes of the draft are.
 struct Index {
@@ -104,6 +104,10 @@ pub(crate) struct Finished {
     /// The notes that are new or differ from the snapshot. A note of an event
     /// whose written value changed counts as changed.
     pub(crate) touched: HashSet<NoteId>,
+    /// Every voice and measure that a command touched, in the order of the
+    /// first touch, including those whose music ended up unchanged. A
+    /// proposal reads them.
+    pub(crate) touched_cells: Vec<Cell>,
     /// The notes that the batch created.
     pub(crate) created_notes: HashSet<NoteId>,
     /// For each note, the commands that created it or changed it or the
@@ -214,8 +218,8 @@ impl<'a> Draft<'a> {
         }
         let region = self
             .touched_cells
-            .into_iter()
-            .filter_map(|cell| {
+            .iter()
+            .filter_map(|&cell| {
                 let &(start, end) = spans.get(&cell)?;
                 Some(RegionSpan {
                     voice: cell.0,
@@ -232,6 +236,7 @@ impl<'a> Draft<'a> {
             results: self.results,
             region,
             touched,
+            touched_cells: self.touched_cells,
             created_notes: self.created_notes,
             contributors: self.contributors,
         }
@@ -551,6 +556,64 @@ impl Index {
         }
         index
     }
+}
+
+/// Builds the score of `current` with the music of `reviewed` in the given
+/// cells, so that a reviewed proposal changes nothing else.
+///
+/// Every event of a listed voice that lies in a listed measure is replaced by
+/// the reviewed candidate's events there, and the voice is sorted again by
+/// measure and onset. Every other voice, staff and part stays shared with
+/// `current`. Returns `None` when a listed voice or measure no longer exists,
+/// which the dependencies of a fresh proposal rule out.
+pub(crate) fn transplant(current: &Project, reviewed: &Project, cells: &[Cell]) -> Option<Score> {
+    let parts = current.score()?.parts();
+    let reviewed = reviewed.score()?;
+    let measures: Measures = current
+        .timeline()
+        .measures()
+        .iter()
+        .enumerate()
+        .map(|(index, measure)| (measure.id(), (index, measure.actual_length())))
+        .collect();
+    let mut wanted: HashMap<VoiceSlot, HashSet<MeasureId>> = HashMap::new();
+    for &(slot, measure) in cells {
+        measures.get(&measure)?;
+        wanted.entry(slot).or_default().insert(measure);
+    }
+    let mut changed = HashMap::new();
+    for (part_index, part) in parts.iter().enumerate() {
+        for (staff_index, staff) in part.staves().iter().enumerate() {
+            for (voice_index, voice) in staff.voices().iter().enumerate() {
+                let slot = VoiceSlot::new(staff.id(), voice.number());
+                let Some(listed) = wanted.remove(&slot) else {
+                    continue;
+                };
+                let inside = |event: &&Event| listed.contains(&event.position().measure());
+                let mut events: Vec<Event> = voice
+                    .events()
+                    .iter()
+                    .filter(|event| !inside(event))
+                    .cloned()
+                    .collect();
+                events.extend(
+                    reviewed
+                        .voice(slot)?
+                        .events()
+                        .iter()
+                        .filter(inside)
+                        .cloned(),
+                );
+                events.sort_by_key(|event| time_key(&measures, event));
+                changed.insert((part_index, staff_index, voice_index), events);
+            }
+        }
+    }
+    // A listed voice that the current score lacks cannot take the change.
+    if !wanted.is_empty() {
+        return None;
+    }
+    Some(rebuild(parts, changed))
 }
 
 /// Returns the events of a voice, copying them into the draft on first use.

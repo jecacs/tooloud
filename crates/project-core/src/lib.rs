@@ -182,6 +182,93 @@
 //! # }
 //! ```
 //!
+//! # Proposals
+//!
+//! A proposal previews a batch on an isolated candidate. [`Action::Propose`]
+//! applies the commands with the same rules as an edit and publishes nothing.
+//! [`CommandService::proposal`] shows the [`Proposal`]: its diff by note and
+//! event, its diagnostics, the identities it reserved for new entities and the
+//! facts it read. The service derives those facts itself and keeps a version
+//! of each, so it knows when a proposal has gone stale, also after Undo. The
+//! holder of the service, the trusted caller, records a
+//! [`CommandService::review`] and approves with [`Action::Approve`] through the
+//! same `submit`, which publishes the reviewed change once. An adapter for an
+//! agent gets a [`Delegate`] that can only propose within a grant.
+//!
+//! ```
+//! use librecompose_project_core::{
+//!     Action, Alteration, Capo, Command, CommandError, CommandService, Event, EventId, Evidence,
+//!     Fingering, Fret, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
+//!     MeasurePosition, Note, NoteId, NoteValue, OperationId, OrdinaryLength, Outcome, Part,
+//!     PartId, Playability, Project, ProjectId, ProposalId, Rational, Request, Revision, Score,
+//!     SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, Timeline, Voice, VoiceNumber,
+//!     WrittenValue,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let bar = MeasureId::new(0x1001)?;
+//! # let four_quarters = OrdinaryLength::new(Rational::new(4, 1)?)?;
+//! # let timeline = Timeline::new([Measure::new(bar, four_quarters)])?;
+//! # let g1 = NoteId::new(0x5001)?;
+//! # let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4)?;
+//! # let open_first_string = Fingering::new(StringNumber::new(1)?, Fret::OPEN);
+//! # let event = Event::new(
+//! #     EventId::new(0x4001)?,
+//! #     MeasurePosition::new(bar, LocalOffset::ZERO),
+//! #     WrittenValue::new(NoteValue::Quarter, 0)?,
+//! #     Note::new(g1, e4, open_first_string),
+//! # )?;
+//! # let voice = Voice::new(VoiceNumber::new(1)?, [event]);
+//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! # let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
+//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
+//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//! // `project` holds g1 as in the first example.
+//! let session = SessionId::new(1)?;
+//! let mut service = CommandService::open(project.clone(), session);
+//! let request = |operation: u128, expected: Revision, action: Action| Request {
+//!     project: project.id(),
+//!     session,
+//!     expected,
+//!     operation: OperationId::new(operation).expect("not nil"),
+//!     action,
+//! };
+//! let to_fret = |fret: u8| Action::Propose {
+//!     commands: vec![Command::ChangeFret {
+//!         note: g1,
+//!         fingering: Fingering::new(StringNumber::new(1).expect("string 1"), Fret::new(fret)),
+//!         key: KeySignature::new(1).expect("G major"),
+//!     }],
+//!     playability: Playability::Report,
+//! };
+//! let proposed = |outcome: Outcome| -> ProposalId {
+//!     let Outcome::Proposed { proposal } = outcome else {
+//!         panic!("expected a proposal");
+//!     };
+//!     proposal
+//! };
+//!
+//! // Two previews from one base publish nothing.
+//! let a = proposed(service.submit(request(1, Revision::INITIAL, to_fret(2)))?.outcome);
+//! let b = proposed(service.submit(request(2, Revision::INITIAL, to_fret(3)))?.outcome);
+//! assert_eq!(service.snapshot(), &project);
+//! let preview = service.proposal(a).expect("the session keeps it");
+//! assert_eq!(preview.notes()[0].after.as_ref().map(|note| note.midi), Some(66));
+//!
+//! // The trusted caller reviews A and approves it once.
+//! let review = service.review(a, Evidence::ScoreOnly)?;
+//! service.submit(request(3, Revision::INITIAL, Action::Approve { proposal: a, review }))?;
+//! assert_eq!(service.snapshot().describe_note(g1).map(|note| note.midi), Some(66));
+//!
+//! // B read the note that A changed, so it is stale.
+//! assert!(matches!(
+//!     service.review(b, Evidence::ScoreOnly),
+//!     Err(CommandError::StaleProposal { .. })
+//! ));
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Guarantees enforced by types
 //!
 //! Some invalid states cannot be written at all. Each example below fails to
@@ -293,6 +380,7 @@ mod musical_time;
 mod pitch;
 mod project;
 mod projection;
+mod proposal;
 mod rational;
 mod score;
 mod service;
@@ -307,7 +395,8 @@ pub use command::{
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{
-    EventId, MeasureId, NoteId, OperationId, PartId, ProjectId, SessionId, StaffId, TransactionId,
+    EventId, GrantId, MeasureId, NoteId, OperationId, PartId, ProjectId, ProposalId, ReviewId,
+    SessionId, StaffId, TransactionId,
 };
 pub use instrument::{
     Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
@@ -316,6 +405,7 @@ pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, 
 pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
+pub use proposal::{Delegate, Dependency, EventChange, Evidence, NoteChange, Proposal, Target};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
 pub use service::{CommandError, CommandService, Outcome, Receipt, UnplayableNote};

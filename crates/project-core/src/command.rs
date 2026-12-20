@@ -12,8 +12,8 @@ use std::fmt;
 
 use crate::{
     EditError, EventId, Fingering, KeySignature, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    OperationId, OrdinaryLength, ProjectId, Revision, SessionId, SpelledPitch, StringNumber,
-    ValueError, VoiceSlot, WrittenValue,
+    OperationId, OrdinaryLength, ProjectId, ProposalId, ReviewId, Revision, SessionId,
+    SpelledPitch, StringNumber, TransactionId, ValueError, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -51,6 +51,38 @@ pub enum Action {
     Undo,
     /// Redoes the most recently undone transaction.
     Redo,
+    /// Undoes the named transaction, which must be the most recent one on the
+    /// Undo stack. Where [`Action::Undo`] undoes whatever is newest, this
+    /// refuses when later work sits above the named transaction, so it never
+    /// undoes the musician's latest edit by mistake.
+    UndoTransaction(TransactionId),
+    /// Builds an isolated candidate from the commands, exactly as
+    /// [`Action::Edit`] would apply them, without publishing anything. The
+    /// receipt names the new [`Proposal`](crate::Proposal), which shows the
+    /// change and the identities reserved for new entities.
+    Propose {
+        /// The commands. Each applies to the result of the ones before it.
+        commands: Vec<Command>,
+        /// Whether the notes the batch touches must be playable.
+        playability: Playability,
+    },
+    /// Publishes a reviewed proposal as one transaction, at most once.
+    ///
+    /// Only the trusted caller of the service can approve. The proposal must
+    /// still be open, the review must be its latest unrevoked review and
+    /// nothing the proposal read may have changed since it was built.
+    Approve {
+        /// The proposal to publish.
+        proposal: ProposalId,
+        /// The review that the trusted caller recorded for it.
+        review: ReviewId,
+    },
+    /// Withdraws an open proposal so that it can never be approved. The
+    /// identities it reserved stay retired.
+    Discard {
+        /// The proposal to withdraw.
+        proposal: ProposalId,
+    },
 }
 
 /// What a batch promises about the notes it creates or changes.

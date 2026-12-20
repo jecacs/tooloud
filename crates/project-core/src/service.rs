@@ -1,16 +1,24 @@
 //! The command service: the one path that changes a project.
 //!
 //! A [`CommandService`] holds one open session of a project: the current
-//! snapshot, its [`Revision`], the Undo and Redo stacks and the receipts of
-//! accepted operations. Every change goes through [`CommandService::submit`],
-//! which checks the request, computes the change on the service's own
-//! snapshot and publishes all of it or nothing.
+//! snapshot, its [`Revision`], the Undo and Redo stacks, the receipts of
+//! accepted operations and the proposals, reviews and grants of the session.
+//! Every change goes through [`CommandService::submit`], which checks the
+//! request, computes the change on the service's own snapshot and publishes
+//! all of it or nothing.
 //!
 //! The checks run in a fixed order. A request for another project or session
 //! is refused first, so a receipt never answers a request outside its scope.
+//! A request of a [`Delegate`] then needs a live grant that allows its action.
 //! Then a known operation identity returns its original receipt when the
 //! request is identical, or a conflict when it differs. Only a new operation
-//! must name the current revision. Undo and Redo follow the same rules.
+//! must name the current revision. Undo, Redo, proposals and approvals follow
+//! the same rules.
+//!
+//! The holder of the service is the trusted caller, normally the desktop. It
+//! alone records reviews, issues and revokes grants and approves proposals.
+//! An adapter for an agent gets a [`Delegate`] instead, which can only
+//! propose and discard within its grant.
 //!
 //! `submit` takes `&mut self`, so Rust lets one caller at a time change the
 //! session. The checks and the publication therefore form one serialized step.
@@ -19,12 +27,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::draft::{Draft, Finished};
+use crate::draft::{Draft, Finished, transplant};
 use crate::identity::IdentitySequence;
+use crate::proposal::{Built, Grant, Heard, Pending, Review, State, Versions, cells_of, writes_of};
 use crate::{
-    Action, Command, CommandResult, Diagnostic, NoteId, NoteSource, OperationId, Playability,
-    Project, ProjectId, RegionSpan, Rejection, Request, Revision, SessionId, StructureError,
-    TransactionId,
+    Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GrantId, NoteId,
+    NoteSource, OperationId, Playability, Project, ProjectId, Proposal, ProposalId, RegionSpan,
+    Rejection, Request, ReviewId, Revision, SessionId, StructureError, Target, TransactionId,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -44,7 +53,7 @@ impl Receipt {
     /// changed.
     pub fn transaction(&self) -> Option<TransactionId> {
         match self.outcome {
-            Outcome::Unchanged => None,
+            Outcome::Unchanged | Outcome::Proposed { .. } | Outcome::Discarded { .. } => None,
             Outcome::Edited { transaction, .. }
             | Outcome::Undone { transaction, .. }
             | Outcome::Redone { transaction, .. } => Some(transaction),
@@ -59,8 +68,8 @@ pub enum Outcome {
     /// spelling, stop and written override. No revision, transaction or undo
     /// step was created.
     Unchanged,
-    /// The batch was committed as one transaction and one undo step. A
-    /// pending Redo was cleared.
+    /// The batch, or the approved proposal, was committed as one transaction
+    /// and one undo step. A pending Redo was cleared.
     Edited {
         /// The new transaction.
         transaction: TransactionId,
@@ -90,6 +99,16 @@ pub enum Outcome {
         /// The transaction whose change was redone.
         redone: TransactionId,
     },
+    /// A proposal was built and kept for review. Nothing was published.
+    Proposed {
+        /// The new proposal, which [`CommandService::proposal`] shows.
+        proposal: ProposalId,
+    },
+    /// A proposal was withdrawn. Nothing was published.
+    Discarded {
+        /// The withdrawn proposal.
+        proposal: ProposalId,
+    },
 }
 
 /// A note that a refused playability finding names, located in the rejected
@@ -118,8 +137,9 @@ pub struct UnplayableNote {
 
 /// Why the service refused a request.
 ///
-/// The refusal changes no music, revision, stack or receipt. A rejected batch
-/// still retires the identities it issued, because the error may name them.
+/// The refusal changes no music, revision, stack, receipt, proposal, review
+/// or grant. A rejected batch or proposal still retires the identities it
+/// issued, because the error may name them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandError {
     /// The request names another project.
@@ -128,7 +148,8 @@ pub enum CommandError {
     /// session that ended. Its outcome there is unknown here, so the client
     /// must read the current state before it asks again.
     WrongSession(SessionId),
-    /// The operation identity was accepted earlier with a different request.
+    /// The operation identity was accepted earlier with a different request,
+    /// or from another caller.
     OperationConflict(OperationId),
     /// A new operation was based on a revision that is no longer current.
     StaleRevision {
@@ -141,6 +162,14 @@ pub enum CommandError {
     NothingToUndo,
     /// The Redo stack is empty.
     NothingToRedo,
+    /// A targeted Undo named a transaction that is not the most recent one on
+    /// the Undo stack, so undoing it would also undo later work.
+    NotHistoryHead {
+        /// The transaction the request named.
+        requested: TransactionId,
+        /// The most recent transaction on the Undo stack, if any.
+        head: Option<TransactionId>,
+    },
     /// One command of the batch could not apply.
     Rejected {
         /// The index of the failed command in the batch.
@@ -169,6 +198,61 @@ pub enum CommandError {
     RevisionsExhausted,
     /// The session has issued every transaction identity.
     TransactionsExhausted,
+    /// The session has issued every proposal, review and grant identity.
+    SessionIdentitiesExhausted,
+    /// A delegate asked for an action that only the trusted caller may take,
+    /// or for a proposal made under another grant.
+    Denied,
+    /// The session has no grant with this identity.
+    UnknownGrant(GrantId),
+    /// The trusted caller revoked the grant.
+    GrantRevoked(GrantId),
+    /// The proposal would write a fact that its grant does not cover.
+    OutOfScope {
+        /// The grant.
+        grant: GrantId,
+        /// The first fact outside it.
+        dependency: Dependency,
+    },
+    /// The session has no proposal with this identity.
+    UnknownProposal(ProposalId),
+    /// The proposal was discarded and can never be approved.
+    ProposalDiscarded(ProposalId),
+    /// The proposal was approved already. A proposal is consumed once,
+    /// whatever operation identity a later approval uses.
+    ProposalConsumed {
+        /// The proposal.
+        proposal: ProposalId,
+        /// The transaction its approval published, or `None` when the
+        /// approval changed nothing.
+        transaction: Option<TransactionId>,
+    },
+    /// A fact that the proposal read has changed since its base, so the
+    /// reviewed candidate is no longer what an approval would publish. A new
+    /// proposal is needed. Undo does not make it fresh again.
+    StaleProposal {
+        /// The proposal.
+        proposal: ProposalId,
+        /// The facts read whose versions changed, in the order they were
+        /// read.
+        changed: Vec<Dependency>,
+    },
+    /// The session has no review with this identity.
+    UnknownReview(ReviewId),
+    /// The review is of another proposal.
+    ReviewMismatch {
+        /// The review.
+        review: ReviewId,
+        /// The proposal the approval named.
+        proposal: ProposalId,
+    },
+    /// The trusted caller revoked the review or replaced it with a later
+    /// review of the same proposal.
+    ReviewRevoked(ReviewId),
+    /// The review was an audition, and the project or the sound outside it
+    /// changed since, so the approval cannot count as heard. A score-only
+    /// review can still approve the proposal while it is fresh.
+    AuditionStale(ReviewId),
 }
 
 impl fmt::Display for CommandError {
@@ -192,6 +276,10 @@ impl fmt::Display for CommandError {
             ),
             Self::NothingToUndo => formatter.write_str("there is nothing to undo"),
             Self::NothingToRedo => formatter.write_str("there is nothing to redo"),
+            Self::NotHistoryHead { requested, head } => write!(
+                formatter,
+                "transaction {requested:?} is not the most recent one to undo, which is {head:?}"
+            ),
             Self::Rejected { command, reason } => {
                 write!(formatter, "command {command} of the batch failed: {reason}")
             }
@@ -207,6 +295,42 @@ impl fmt::Display for CommandError {
             Self::TransactionsExhausted => {
                 formatter.write_str("the session has issued every transaction identity")
             }
+            Self::SessionIdentitiesExhausted => formatter
+                .write_str("the session has issued every proposal, review and grant identity"),
+            Self::Denied => formatter.write_str("a delegate may not take this action"),
+            Self::UnknownGrant(grant) => write!(formatter, "the session has no grant {grant:?}"),
+            Self::GrantRevoked(grant) => write!(formatter, "grant {grant:?} was revoked"),
+            Self::OutOfScope { grant, dependency } => {
+                write!(formatter, "grant {grant:?} does not cover {dependency:?}")
+            }
+            Self::UnknownProposal(proposal) => {
+                write!(formatter, "the session has no proposal {proposal:?}")
+            }
+            Self::ProposalDiscarded(proposal) => {
+                write!(formatter, "proposal {proposal:?} was discarded")
+            }
+            Self::ProposalConsumed { proposal, .. } => {
+                write!(formatter, "proposal {proposal:?} was approved already")
+            }
+            Self::StaleProposal { proposal, changed } => write!(
+                formatter,
+                "proposal {proposal:?} is stale: {} facts it read have changed",
+                changed.len()
+            ),
+            Self::UnknownReview(review) => {
+                write!(formatter, "the session has no review {review:?}")
+            }
+            Self::ReviewMismatch { review, proposal } => write!(
+                formatter,
+                "review {review:?} is not a review of proposal {proposal:?}"
+            ),
+            Self::ReviewRevoked(review) => {
+                write!(formatter, "review {review:?} was revoked or replaced")
+            }
+            Self::AuditionStale(review) => write!(
+                formatter,
+                "the audition of review {review:?} no longer matches what would be published"
+            ),
         }
     }
 }
@@ -219,8 +343,14 @@ impl std::error::Error for CommandError {}
 /// immutable snapshot. A snapshot obtained earlier keeps its values. Undo and
 /// Redo belong to the session: a service opened on any snapshot, including
 /// the latest snapshot of an earlier session, starts with empty stacks.
-/// Receipts also live only as long as the session. Durable receipts belong to
-/// persistent storage.
+/// Receipts, proposals, reviews and grants also live only as long as the
+/// session. Durable receipts belong to persistent storage.
+///
+/// The service is the one authority for identities. Its proposals reserve
+/// identities from the same record as its edits, so a proposal, another
+/// proposal and a manual edit never receive the same identity. A second
+/// service opened on a clone of the snapshot would issue from an independent
+/// copy of that record, so the proposals of a session belong to its service.
 #[derive(Debug)]
 pub struct CommandService {
     session: SessionId,
@@ -231,6 +361,13 @@ pub struct CommandService {
     redo: Vec<Step>,
     receipts: HashMap<OperationId, Accepted>,
     transactions: IdentitySequence,
+    /// The identities of proposals, reviews and grants issued in the session.
+    issued: IdentitySequence,
+    proposals: HashMap<ProposalId, Pending>,
+    reviews: HashMap<ReviewId, Review>,
+    grants: HashMap<GrantId, Grant>,
+    /// The version of every fact the session has written.
+    versions: Versions,
 }
 
 /// One undoable transaction: the snapshots before and after it.
@@ -243,18 +380,22 @@ struct Step {
     before: Project,
     after: Project,
     region: Vec<RegionSpan>,
+    /// The facts the transaction wrote. Undo and Redo write them again.
+    writes: Vec<Dependency>,
 }
 
-/// An accepted request and its receipt.
+/// An accepted request, the delegate grant it came under, if any, and its
+/// receipt.
 #[derive(Debug)]
 struct Accepted {
     request: Request,
+    delegate: Option<GrantId>,
     receipt: Receipt,
 }
 
 /// The effect of an operation that passed every check, ready to commit.
 enum Plan {
-    /// Records the receipt and changes nothing else.
+    /// Records the receipt and changes no music.
     Keep(Outcome),
     /// Publishes a new snapshot at a new revision.
     Publish {
@@ -262,6 +403,8 @@ enum Plan {
         transactions: IdentitySequence,
         history: History,
         outcome: Outcome,
+        /// The facts the publication writes.
+        writes: Vec<Dependency>,
     },
 }
 
@@ -279,16 +422,45 @@ enum History {
     Redo,
 }
 
+/// What an operation does to the proposals of the session, in the same
+/// commit as its plan.
+enum Settle {
+    Nothing,
+    /// Keeps a new proposal and the identities issued for it.
+    Store {
+        pending: Box<Pending>,
+        issued: IdentitySequence,
+    },
+    /// Marks an approved proposal as consumed.
+    Consume {
+        proposal: ProposalId,
+        transaction: Option<TransactionId>,
+    },
+    /// Marks a proposal as discarded.
+    Discard(ProposalId),
+}
+
+/// A batch applied to the current snapshot and checked, not yet published.
+struct Checked {
+    /// The validated candidate, or `None` when the music would not change.
+    candidate: Option<Project>,
+    /// The diagnostics of the candidate that involve a touched note.
+    diagnostics: Vec<Diagnostic>,
+    /// The rest of the finished draft. Its score has moved to `candidate`.
+    finished: Finished,
+}
+
 impl CommandService {
     /// Opens a session on a snapshot, with empty Undo and Redo stacks and no
-    /// receipts. The session continues from the snapshot's revision and
-    /// identity record.
+    /// receipts, proposals, reviews or grants. The session continues from the
+    /// snapshot's revision and identity record.
     ///
     /// The caller chooses a session identity that no other session of the
     /// project has used. Open a later session on the latest snapshot of the
     /// earlier one, for example the result of [`CommandService::close`], so
     /// that its revisions and identities continue from there.
     pub fn open(snapshot: Project, session: SessionId) -> Self {
+        let opened = snapshot.revision();
         Self {
             session,
             snapshot,
@@ -296,12 +468,17 @@ impl CommandService {
             redo: Vec::new(),
             receipts: HashMap::new(),
             transactions: IdentitySequence::after(0),
+            issued: IdentitySequence::after(0),
+            proposals: HashMap::new(),
+            reviews: HashMap::new(),
+            grants: HashMap::new(),
+            versions: Versions::new(opened),
         }
     }
 
     /// Ends the session and returns its final snapshot, which carries the
-    /// latest revision and every identity the session issued. Undo, Redo and
-    /// the receipts end with the session.
+    /// latest revision and every identity the session issued or reserved.
+    /// Undo, Redo, the receipts and the proposals end with the session.
     pub fn close(self) -> Project {
         self.snapshot
     }
@@ -334,13 +511,23 @@ impl CommandService {
         self.redo.iter().map(|step| step.transaction)
     }
 
-    /// Checks and performs one request: a batch of commands, Undo or Redo.
+    /// Returns a proposal of the session, whatever its state.
+    pub fn proposal(&self, proposal: ProposalId) -> Option<&Proposal> {
+        self.proposals
+            .get(&proposal)
+            .map(|pending| &pending.proposal)
+    }
+
+    /// Checks and performs one request of the trusted caller: a batch of
+    /// commands, Undo or Redo, or a proposal, its approval or its discard.
     ///
     /// A batch applies its commands in order to one candidate. The service
     /// publishes the candidate as one transaction and one undo step only when
     /// every command applied and the whole candidate is valid. A batch that
     /// leaves the music unchanged gets an [`Outcome::Unchanged`] receipt and
-    /// keeps the revision and both stacks. A fresh commit clears Redo.
+    /// keeps the revision and both stacks. A fresh commit clears Redo. A
+    /// proposal builds the same candidate and publishes nothing. An approval
+    /// publishes a reviewed proposal like a batch, at most once.
     ///
     /// An identical retry of an accepted operation returns the original
     /// receipt, even after Undo or later edits, and changes nothing.
@@ -349,18 +536,173 @@ impl CommandService {
     ///
     /// Returns a [`CommandError`] when the project or session differ, the
     /// operation identity was used for another request, the revision is
-    /// stale, the history is empty, a command fails, the promised playability
-    /// fails or a sequence is exhausted. A refusal changes no music, revision,
-    /// stack or receipt.
+    /// stale, the history is empty or its head is not the named transaction,
+    /// a command fails, the promised playability fails, a proposal, review or
+    /// grant does not allow the approval, or a sequence is exhausted. A
+    /// refusal changes no music, revision, stack, receipt, proposal, review or
+    /// grant.
     pub fn submit(&mut self, request: Request) -> Result<Receipt, CommandError> {
+        self.serve(None, request)
+    }
+
+    /// Records that the musician reviewed a proposal, and returns the review
+    /// an approval names.
+    ///
+    /// Only the trusted caller reviews. A score-only review stays valid while
+    /// the proposal is fresh. An audition also binds the current revision and
+    /// the current sound outside the project: any later transaction or
+    /// [`CommandService::record_sound_change`] makes it stale. A new review of
+    /// a proposal replaces its earlier reviews.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownProposal`], [`CommandError::ProposalDiscarded`]
+    /// or [`CommandError::ProposalConsumed`] for a proposal that cannot be
+    /// approved, [`CommandError::GrantRevoked`] when its grant was revoked,
+    /// [`CommandError::StaleProposal`] when a fact it read has changed, and
+    /// [`CommandError::SessionIdentitiesExhausted`].
+    pub fn review(
+        &mut self,
+        proposal: ProposalId,
+        evidence: Evidence,
+    ) -> Result<ReviewId, CommandError> {
+        let pending = self.open_proposal(proposal)?;
+        if let Some(grant) = pending.proposal.grant() {
+            self.live_grant(grant)?;
+        }
+        let changed = pending.changed(&self.versions, self.revision());
+        if !changed.is_empty() {
+            return Err(CommandError::StaleProposal { proposal, changed });
+        }
+        let mut issued = self.issued;
+        let review = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
+        let heard = match evidence {
+            Evidence::ScoreOnly => Heard::ScoreOnly,
+            Evidence::Audition => Heard::Audition {
+                revision: self.revision(),
+                current: true,
+            },
+        };
+        for earlier in self
+            .reviews
+            .values_mut()
+            .filter(|earlier| earlier.proposal == proposal)
+        {
+            earlier.revoked = true;
+        }
+        self.reviews.insert(
+            review,
+            Review {
+                proposal,
+                heard,
+                revoked: false,
+            },
+        );
+        self.issued = issued;
+        Ok(review)
+    }
+
+    /// Revokes a review, so that no approval can name it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownReview`] for a review the session does
+    /// not hold.
+    pub fn revoke_review(&mut self, review: ReviewId) -> Result<(), CommandError> {
+        let held = self
+            .reviews
+            .get_mut(&review)
+            .ok_or(CommandError::UnknownReview(review))?;
+        held.revoked = true;
+        Ok(())
+    }
+
+    /// Records that the sound outside the project changed, for example the
+    /// mix or a plugin setting, so that every audition reviewed before is
+    /// stale. Score-only reviews keep their meaning.
+    pub fn record_sound_change(&mut self) {
+        for review in self.reviews.values_mut() {
+            if let Heard::Audition { current, .. } = &mut review.heard {
+                *current = false;
+            }
+        }
+    }
+
+    /// Issues a grant that lets a [`Delegate`] propose changes within the
+    /// targets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::SessionIdentitiesExhausted`].
+    pub fn grant(&mut self, targets: Vec<Target>) -> Result<GrantId, CommandError> {
+        let mut issued = self.issued;
+        let grant = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
+        self.grants.insert(
+            grant,
+            Grant {
+                targets,
+                revoked: false,
+            },
+        );
+        self.issued = issued;
+        Ok(grant)
+    }
+
+    /// Revokes a grant. Its delegate can do nothing more, and its proposals
+    /// can no longer be reviewed or approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`] for a grant the session does not
+    /// hold.
+    pub fn revoke_grant(&mut self, grant: GrantId) -> Result<(), CommandError> {
+        let held = self
+            .grants
+            .get_mut(&grant)
+            .ok_or(CommandError::UnknownGrant(grant))?;
+        held.revoked = true;
+        Ok(())
+    }
+
+    /// Returns the view of the service that an adapter acting under a grant
+    /// receives. The grant is checked on every request, not here.
+    pub fn delegate(&mut self, grant: GrantId) -> Delegate<'_> {
+        Delegate {
+            service: self,
+            grant,
+        }
+    }
+
+    /// Serves a request of the trusted caller, or of a delegate under a
+    /// grant.
+    pub(crate) fn serve(
+        &mut self,
+        delegate: Option<GrantId>,
+        request: Request,
+    ) -> Result<Receipt, CommandError> {
         if request.project != self.snapshot.id() {
             return Err(CommandError::WrongProject(request.project));
         }
         if request.session != self.session {
             return Err(CommandError::WrongSession(request.session));
         }
+        // The grant of a delegate is its scope: it is checked before a
+        // receipt can answer, so a revoked grant stops a retry too.
+        if let Some(grant) = delegate {
+            self.live_grant(grant)?;
+            if !matches!(
+                request.action,
+                Action::Propose { .. } | Action::Discard { .. }
+            ) {
+                return Err(CommandError::Denied);
+            }
+        }
         if let Some(accepted) = self.receipts.get(&request.operation) {
-            return if accepted.request == request {
+            return if accepted.request == request && accepted.delegate == delegate {
                 Ok(accepted.receipt.clone())
             } else {
                 Err(CommandError::OperationConflict(request.operation))
@@ -372,32 +714,88 @@ impl CommandService {
                 current: self.revision(),
             });
         }
-        let plan = match &request.action {
+        let (plan, settle) = match &request.action {
             Action::Edit {
                 commands,
                 playability,
             } => {
-                let (plan, issued) = self.plan_edit(commands, *playability);
+                let (checked, issued) = self.build(commands, *playability);
                 // A batch retires the identities it issued even when it fails
                 // or changes nothing, because its error may name one of them.
                 // The current snapshot records them for any later session.
-                self.snapshot = self.snapshot.clone().with_identity_sequence(issued);
-                plan?
+                self.retire(issued);
+                (self.plan_edit(checked?)?, Settle::Nothing)
             }
-            Action::Undo => self.plan_undo()?,
-            Action::Redo => self.plan_redo()?,
+            Action::Undo => (self.plan_undo(None)?, Settle::Nothing),
+            Action::UndoTransaction(transaction) => {
+                (self.plan_undo(Some(*transaction))?, Settle::Nothing)
+            }
+            Action::Redo => (self.plan_redo()?, Settle::Nothing),
+            Action::Propose {
+                commands,
+                playability,
+            } => {
+                let (checked, issued) = self.build(commands, *playability);
+                // A proposal reserves its identities in the same record: they
+                // stay retired whatever happens to the proposal.
+                self.retire(issued);
+                self.plan_proposal(delegate, commands, *playability, checked?)?
+            }
+            Action::Approve { proposal, review } => self.plan_approval(*proposal, *review)?,
+            Action::Discard { proposal } => self.plan_discard(delegate, *proposal)?,
         };
-        Ok(self.commit(request, plan))
+        Ok(self.commit(request, delegate, plan, settle))
     }
 
-    /// Builds and checks the candidate of a batch without changing anything.
-    /// Also returns the identities still free after the batch, whatever its
-    /// outcome.
-    fn plan_edit(
+    /// Records in the current snapshot every identity a batch issued.
+    fn retire(&mut self, issued: IdentitySequence) {
+        self.snapshot = self.snapshot.clone().with_identity_sequence(issued);
+    }
+
+    /// Returns a grant that has not been revoked.
+    fn live_grant(&self, grant: GrantId) -> Result<&Grant, CommandError> {
+        let held = self
+            .grants
+            .get(&grant)
+            .ok_or(CommandError::UnknownGrant(grant))?;
+        if held.revoked {
+            return Err(CommandError::GrantRevoked(grant));
+        }
+        Ok(held)
+    }
+
+    /// Checks that a live grant covers every fact a change writes.
+    fn within(&self, grant: GrantId, writes: &[Dependency]) -> Result<(), CommandError> {
+        match self.live_grant(grant)?.uncovered(&self.snapshot, writes) {
+            Some(dependency) => Err(CommandError::OutOfScope { grant, dependency }),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns a proposal that can still be reviewed or approved.
+    fn open_proposal(&self, proposal: ProposalId) -> Result<&Pending, CommandError> {
+        let pending = self
+            .proposals
+            .get(&proposal)
+            .ok_or(CommandError::UnknownProposal(proposal))?;
+        match pending.state {
+            State::Open => Ok(pending),
+            State::Discarded => Err(CommandError::ProposalDiscarded(proposal)),
+            State::Consumed(transaction) => Err(CommandError::ProposalConsumed {
+                proposal,
+                transaction,
+            }),
+        }
+    }
+
+    /// Applies a batch to the current snapshot and checks the candidate
+    /// without changing anything. Also returns the identities still free
+    /// after the batch, whatever its outcome.
+    fn build(
         &self,
         commands: &[Command],
         playability: Playability,
-    ) -> (Result<Plan, CommandError>, IdentitySequence) {
+    ) -> (Result<Checked, CommandError>, IdentitySequence) {
         let mut draft = Draft::new(&self.snapshot);
         for (index, command) in commands.iter().enumerate() {
             if let Err(reason) = draft.apply(command) {
@@ -410,19 +808,24 @@ impl CommandService {
         }
         let finished = draft.finish();
         let issued = finished.identities;
-        (self.plan_candidate(finished, playability), issued)
+        (self.check(finished, playability), issued)
     }
 
-    /// Checks the result of a batch whose commands all applied.
-    fn plan_candidate(
+    /// Validates the result of a batch whose commands all applied and holds
+    /// it to its playability promise.
+    fn check(
         &self,
-        finished: Finished,
+        mut finished: Finished,
         playability: Playability,
-    ) -> Result<Plan, CommandError> {
-        let Some(score) = finished.score else {
+    ) -> Result<Checked, CommandError> {
+        let Some(score) = finished.score.take() else {
             // The music is unchanged, so no note changed and the promise of a
             // playable result holds.
-            return Ok(Plan::Keep(Outcome::Unchanged));
+            return Ok(Checked {
+                candidate: None,
+                diagnostics: Vec::new(),
+                finished,
+            });
         };
         let candidate = Project::new(
             self.snapshot.id(),
@@ -442,26 +845,230 @@ impl CommandService {
                 &finished.contributors,
             ));
         }
+        Ok(Checked {
+            candidate: Some(candidate),
+            diagnostics,
+            finished,
+        })
+    }
+
+    /// Plans to publish a checked batch.
+    fn plan_edit(&self, checked: Checked) -> Result<Plan, CommandError> {
+        let Some(candidate) = checked.candidate else {
+            return Ok(Plan::Keep(Outcome::Unchanged));
+        };
+        let finished = checked.finished;
+        self.plan_publication(
+            candidate,
+            finished.region,
+            finished.results,
+            checked.diagnostics,
+        )
+    }
+
+    /// Plans to publish a candidate as one transaction and one undo step.
+    fn plan_publication(
+        &self,
+        candidate: Project,
+        region: Vec<RegionSpan>,
+        results: Vec<CommandResult>,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Result<Plan, CommandError> {
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
             snapshot: candidate.with_revision(revision),
             transactions,
+            writes: writes_of(&region),
             history: History::Edit {
                 transaction,
-                region: finished.region.clone(),
+                region: region.clone(),
             },
             outcome: Outcome::Edited {
                 transaction,
-                region: finished.region,
-                results: finished.results,
+                region,
+                results,
                 diagnostics,
             },
         })
     }
 
-    /// Plans to restore the music from before the top Undo step.
-    fn plan_undo(&self) -> Result<Plan, CommandError> {
-        let step = self.undo.last().ok_or(CommandError::NothingToUndo)?;
+    /// Plans to keep a checked batch as a proposal of the trusted caller or
+    /// of a delegate's grant.
+    fn plan_proposal(
+        &self,
+        grant: Option<GrantId>,
+        commands: &[Command],
+        playability: Playability,
+        checked: Checked,
+    ) -> Result<(Plan, Settle), CommandError> {
+        if let Some(grant) = grant {
+            self.within(grant, &writes_of(&checked.finished.region))?;
+        }
+        let mut issued = self.issued;
+        let id = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
+        let finished = checked.finished;
+        let candidate = checked
+            .candidate
+            .unwrap_or_else(|| self.snapshot.clone())
+            .with_identity_sequence(self.snapshot.identity_sequence())
+            .with_revision(self.revision());
+        let built = Built {
+            id,
+            commands: commands.to_vec(),
+            playability,
+            grant,
+            candidate,
+            results: finished.results,
+            region: finished.region,
+            diagnostics: checked.diagnostics,
+            touched: finished.touched,
+            touched_cells: finished.touched_cells,
+            created: finished.created_notes,
+            contributors: finished.contributors,
+        };
+        let pending = Pending::new(built, &self.versions, &self.snapshot);
+        Ok((
+            Plan::Keep(Outcome::Proposed { proposal: id }),
+            Settle::Store {
+                pending: Box::new(pending),
+                issued,
+            },
+        ))
+    }
+
+    /// Plans to publish a reviewed proposal once.
+    ///
+    /// Everything the approval relies on is checked here, inside the same
+    /// serialized step as the publication: the proposal is open, the review
+    /// is its live review, the grant still covers its writes, every fact it
+    /// read keeps its version and an audition still matches. When other work
+    /// was published since the base, only the reviewed voices and measures
+    /// are applied to the current snapshot.
+    fn plan_approval(
+        &self,
+        proposal: ProposalId,
+        review: ReviewId,
+    ) -> Result<(Plan, Settle), CommandError> {
+        let pending = self.open_proposal(proposal)?;
+        let held = self
+            .reviews
+            .get(&review)
+            .ok_or(CommandError::UnknownReview(review))?;
+        if held.proposal != proposal {
+            return Err(CommandError::ReviewMismatch { review, proposal });
+        }
+        if held.revoked {
+            return Err(CommandError::ReviewRevoked(review));
+        }
+        let reviewed = &pending.proposal;
+        if let Some(grant) = reviewed.grant() {
+            self.within(grant, reviewed.writes())?;
+        }
+        let changed = pending.changed(&self.versions, self.revision());
+        if !changed.is_empty() {
+            return Err(CommandError::StaleProposal { proposal, changed });
+        }
+        if let Heard::Audition { revision, current } = held.heard
+            && (revision != self.revision() || !current)
+        {
+            return Err(CommandError::AuditionStale(review));
+        }
+        if reviewed.writes().is_empty() {
+            let consume = Settle::Consume {
+                proposal,
+                transaction: None,
+            };
+            return Ok((Plan::Keep(Outcome::Unchanged), consume));
+        }
+        let candidate = if reviewed.base() == self.revision() {
+            // Nothing was published since the base: the reviewed candidate
+            // is exactly what the approval publishes.
+            reviewed.candidate().clone()
+        } else {
+            let score = transplant(
+                &self.snapshot,
+                reviewed.candidate(),
+                &cells_of(reviewed.region()),
+            )
+            .ok_or(CommandError::StaleProposal {
+                proposal,
+                changed: Vec::new(),
+            })?;
+            Project::new(
+                self.snapshot.id(),
+                self.snapshot.timeline().clone(),
+                Some(score),
+            )
+            .map_err(CommandError::Invalid)?
+        }
+        .with_identity_sequence(self.snapshot.identity_sequence())
+        .sharing_diagnostics(&self.snapshot);
+        let diagnostics = involving(candidate.diagnostics(), &pending.touched);
+        if reviewed.playability() == Playability::Require && !diagnostics.is_empty() {
+            return Err(unplayable(
+                &candidate,
+                diagnostics,
+                &pending.created,
+                &pending.touched,
+                &pending.contributors,
+            ));
+        }
+        let plan = self.plan_publication(
+            candidate,
+            reviewed.region().to_vec(),
+            reviewed.results().to_vec(),
+            diagnostics,
+        )?;
+        let transaction = match &plan {
+            Plan::Publish { outcome, .. } => match outcome {
+                Outcome::Edited { transaction, .. } => Some(*transaction),
+                _ => None,
+            },
+            Plan::Keep(_) => None,
+        };
+        Ok((
+            plan,
+            Settle::Consume {
+                proposal,
+                transaction,
+            },
+        ))
+    }
+
+    /// Plans to withdraw an open proposal. A delegate may withdraw only a
+    /// proposal made under its own grant.
+    fn plan_discard(
+        &self,
+        delegate: Option<GrantId>,
+        proposal: ProposalId,
+    ) -> Result<(Plan, Settle), CommandError> {
+        let known = self
+            .proposals
+            .get(&proposal)
+            .ok_or(CommandError::UnknownProposal(proposal))?;
+        if delegate.is_some() && known.proposal.grant() != delegate {
+            return Err(CommandError::Denied);
+        }
+        self.open_proposal(proposal)?;
+        Ok((
+            Plan::Keep(Outcome::Discarded { proposal }),
+            Settle::Discard(proposal),
+        ))
+    }
+
+    /// Plans to restore the music from before the top Undo step. A targeted
+    /// Undo names that step's transaction.
+    fn plan_undo(&self, target: Option<TransactionId>) -> Result<Plan, CommandError> {
+        let top = self.undo.last();
+        if let Some(requested) = target {
+            let head = top.map(|step| step.transaction);
+            if head != Some(requested) {
+                return Err(CommandError::NotHistoryHead { requested, head });
+            }
+        }
+        let step = top.ok_or(CommandError::NothingToUndo)?;
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
             snapshot: self.restored(&step.before, revision),
@@ -472,6 +1079,7 @@ impl CommandService {
                 region: step.region.clone(),
                 undone: step.transaction,
             },
+            writes: step.writes.clone(),
         })
     }
 
@@ -488,6 +1096,7 @@ impl CommandService {
                 region: step.region.clone(),
                 redone: step.transaction,
             },
+            writes: step.writes.clone(),
         })
     }
 
@@ -517,8 +1126,15 @@ impl CommandService {
     }
 
     /// Applies a checked plan and records its receipt. Nothing here can fail,
-    /// so the snapshot, revision, history and receipt change together.
-    fn commit(&mut self, request: Request, plan: Plan) -> Receipt {
+    /// so the snapshot, revision, history, versions, proposals and receipt
+    /// change together.
+    fn commit(
+        &mut self,
+        request: Request,
+        delegate: Option<GrantId>,
+        plan: Plan,
+        settle: Settle,
+    ) -> Receipt {
         let outcome = match plan {
             Plan::Keep(outcome) => outcome,
             Plan::Publish {
@@ -526,6 +1142,7 @@ impl CommandService {
                 transactions,
                 history,
                 outcome,
+                writes,
             } => {
                 let before = std::mem::replace(&mut self.snapshot, snapshot);
                 match history {
@@ -538,6 +1155,7 @@ impl CommandService {
                             before,
                             after: self.snapshot.clone(),
                             region,
+                            writes: writes.clone(),
                         });
                         self.redo.clear();
                     }
@@ -552,10 +1170,31 @@ impl CommandService {
                         }
                     }
                 }
+                self.versions.record(&writes, self.snapshot.revision());
                 self.transactions = transactions;
                 outcome
             }
         };
+        match settle {
+            Settle::Nothing => {}
+            Settle::Store { pending, issued } => {
+                self.issued = issued;
+                self.proposals.insert(pending.proposal.id(), *pending);
+            }
+            Settle::Consume {
+                proposal,
+                transaction,
+            } => {
+                if let Some(pending) = self.proposals.get_mut(&proposal) {
+                    pending.state = State::Consumed(transaction);
+                }
+            }
+            Settle::Discard(proposal) => {
+                if let Some(pending) = self.proposals.get_mut(&proposal) {
+                    pending.state = State::Discarded;
+                }
+            }
+        }
         let receipt = Receipt {
             operation: request.operation,
             revision: self.revision(),
@@ -565,6 +1204,7 @@ impl CommandService {
             request.operation,
             Accepted {
                 request,
+                delegate,
                 receipt: receipt.clone(),
             },
         );
@@ -712,6 +1352,109 @@ mod tests {
 
     fn open(project: Project) -> CommandService {
         CommandService::open(project, SessionId::new(SESSION).unwrap())
+    }
+
+    fn propose(commands: impl IntoIterator<Item = Command>) -> Action {
+        Action::Propose {
+            commands: commands.into_iter().collect(),
+            playability: Playability::Report,
+        }
+    }
+
+    fn proposed(receipt: Receipt) -> ProposalId {
+        match receipt.outcome {
+            Outcome::Proposed { proposal } => proposal,
+            other => panic!("expected a proposal, got {other:?}"),
+        }
+    }
+
+    /// The project with its only part tuned a tone lower on the sixth
+    /// string, as a future retune command could leave it.
+    fn retuned(project: &Project) -> Project {
+        let pitch = |step, octave| SpelledPitch::new(step, Alteration::Natural, octave).unwrap();
+        let drop_d = crate::Tuning::new([
+            pitch(Step::E, 4),
+            pitch(Step::B, 3),
+            pitch(Step::G, 3),
+            pitch(Step::D, 3),
+            pitch(Step::A, 2),
+            pitch(Step::D, 2),
+        ])
+        .unwrap();
+        let instrument = InstrumentAssignment::guitar(drop_d, Fret::new(24), Capo::NONE).unwrap();
+        let part = &project.score().unwrap().parts()[0];
+        let part = Part::new(part.id(), instrument, part.staves().iter().cloned());
+        Project::new(
+            project.id(),
+            project.timeline().clone(),
+            Some(Score::new([part])),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_retuned_instrument_makes_a_proposal_for_its_part_stale() {
+        let mut service = open(project_with_bars(1, 0x100));
+        let proposal = proposed(
+            service
+                .submit(request(&service, 1, propose([fret_one(0x100)])))
+                .unwrap(),
+        );
+        // Publish the retuned part through the ordinary commit, writing the
+        // instrument as a retune transaction would.
+        let (revision, transactions, transaction) = service.next_transaction().unwrap();
+        let plan = Plan::Publish {
+            snapshot: retuned(service.snapshot()).with_revision(revision),
+            transactions,
+            history: History::Edit {
+                transaction,
+                region: Vec::new(),
+            },
+            outcome: Outcome::Unchanged,
+            writes: vec![Dependency::Instrument(PartId::new(1).unwrap())],
+        };
+        let retune = request(&service, 2, edit([]));
+        service.commit(retune, None, plan, Settle::Nothing);
+
+        assert_eq!(
+            service.review(proposal, Evidence::ScoreOnly),
+            Err(CommandError::StaleProposal {
+                proposal,
+                changed: vec![Dependency::Instrument(PartId::new(1).unwrap())],
+            })
+        );
+    }
+
+    #[test]
+    fn a_proposal_whose_facts_are_unknown_requires_an_unchanged_revision() {
+        let mut service = open(project_with_bars(2, 0x100));
+        let proposal = proposed(
+            service
+                .submit(request(&service, 1, propose([fret_one(0x100)])))
+                .unwrap(),
+        );
+        let current = service.revision();
+        service
+            .proposals
+            .get_mut(&proposal)
+            .unwrap()
+            .depend_on_document(current);
+        let review = service.review(proposal, Evidence::ScoreOnly).unwrap();
+        // An edit of bar 2 is disjoint from bar 1, but the proposal cannot
+        // show it.
+        service
+            .submit(request(&service, 2, edit([fret_one(0x104)])))
+            .unwrap();
+
+        let approval = request(&service, 3, Action::Approve { proposal, review });
+
+        assert_eq!(
+            service.submit(approval),
+            Err(CommandError::StaleProposal {
+                proposal,
+                changed: vec![Dependency::Document],
+            })
+        );
     }
 
     #[test]

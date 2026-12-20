@@ -118,6 +118,31 @@ identity! {
     TransactionId
 }
 
+identity! {
+    /// Identifies a proposal: an isolated candidate that the
+    /// [`CommandService`](crate::CommandService) built from a batch without
+    /// publishing it.
+    ///
+    /// The service issues it, unique within its session. The identity alone
+    /// grants nothing: only the trusted caller can approve a proposal, and
+    /// only with a review of it.
+    ProposalId
+}
+
+identity! {
+    /// Identifies one review of a proposal, recorded by the trusted caller of
+    /// a [`CommandService`](crate::CommandService) when the musician has
+    /// inspected the candidate. An approval names it.
+    ReviewId
+}
+
+identity! {
+    /// Identifies a grant: the scope within which the trusted caller lets a
+    /// [`Delegate`](crate::Delegate), such as an agent adapter, propose
+    /// changes. The trusted caller can revoke it.
+    GrantId
+}
+
 /// The identity values a project can still give to new entities.
 ///
 /// Every value below the next one is in use or retired, so issuing from the
