@@ -107,9 +107,10 @@ pub struct UnplayableNote {
     /// Whether the batch created the note. A note it did not create keeps its
     /// identity in the current snapshot.
     pub created: bool,
-    /// The commands of the batch, by index, that created the note, changed it
-    /// or changed the length of its event, in order. Empty for a note that
-    /// the batch did not touch.
+    /// The commands of the batch, by index, that created the note, edited it
+    /// or changed the length of its event, in order, for a note that the
+    /// batch created or changed. Empty for a note that ends as it was in the
+    /// snapshot, even if a command edited it on the way.
     pub commands: Vec<usize>,
 }
 
@@ -157,7 +158,9 @@ pub enum CommandError {
         notes: Vec<UnplayableNote>,
     },
     /// The candidate failed validation as a whole. The checks of each command
-    /// make this unexpected.
+    /// catch every other structural problem first, so in practice this
+    /// reports [`StructureError::TooManyStringConflicts`]: only the whole
+    /// project can count its conflicts.
     Invalid(StructureError),
     /// The project's revision sequence has reached its last representable
     /// revision.
@@ -433,6 +436,7 @@ impl CommandService {
                 &candidate,
                 diagnostics,
                 &finished.created_notes,
+                &finished.touched,
                 &finished.contributors,
             ));
         }
@@ -586,6 +590,7 @@ fn unplayable(
     candidate: &Project,
     diagnostics: Vec<Diagnostic>,
     created: &HashSet<NoteId>,
+    touched: &HashSet<NoteId>,
     contributors: &HashMap<NoteId, Vec<usize>>,
 ) -> CommandError {
     let mut named = HashSet::new();
@@ -605,7 +610,13 @@ fn unplayable(
             Some(UnplayableNote {
                 source: sources.remove(&note)?,
                 created: created.contains(&note),
-                commands: contributors.get(&note).cloned().unwrap_or_default(),
+                // A note the batch left as it was has no contributing
+                // command, even if a command named it on the way.
+                commands: if created.contains(&note) || touched.contains(&note) {
+                    contributors.get(&note).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                },
             })
         })
         .collect();

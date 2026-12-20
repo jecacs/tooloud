@@ -103,9 +103,9 @@ recorded 286-test baseline when it still applies.
 Read docs/code-quality.md, the checkpoint and shared fixture in
 docs/development.md, docs/plan/core.md (M0.4), ADRs 0003, 0004 and
 0005, docs/architecture/06-command-system.md and the M0.3 evidence,
-including its choices C1-C16 and its architecture review. Preserve concert key input, the temporary
-spelling policy E10 and the distinction between confirming an override
-and intentional respelling.
+including its choices C1-C16 and its architecture review. Preserve
+concert key input, the temporary spelling policy E10 and the distinction
+between confirming an override and intentional respelling.
 
 First write a failing public-API test. From one base revision, preview
 proposal A moving g1 to fret 2 and proposal B moving it to fret 3 in

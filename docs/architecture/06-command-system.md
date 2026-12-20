@@ -18,7 +18,7 @@ flowchart TB
     receipt -->|New| version{Expected revision matches?}
     version -->|No| reject
     version -->|Yes| kind{New edit or history?}
-    kind -->|New edit| candidate[Apply commands to one candidate. Raw IDs reach only entities present at batch entry]
+    kind -->|New edit| candidate[Apply commands to one candidate. Raw IDs reach only entities present at batch entry and still there]
     candidate --> validate[Validate the complete batch]
     validate --> valid{Required checks pass?}
     valid -->|No| reject

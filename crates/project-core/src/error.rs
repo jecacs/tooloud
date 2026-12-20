@@ -198,7 +198,9 @@ pub enum StructureError {
     /// [`Project::MAX_STRING_CONFLICTS`](crate::Project::MAX_STRING_CONFLICTS)
     /// pairs instead of reporting an incomplete result.
     TooManyStringConflicts {
-        /// The part where the count passed the limit.
+        /// The part where the running count, taken over the parts in score
+        /// order, passed the limit. It need not be the part that a batch
+        /// changed, since every part's conflicts count.
         part: PartId,
         /// The most pairs a project may hold.
         limit: usize,

@@ -302,6 +302,25 @@ fn located(source: NoteSource, created: bool, commands: &[usize]) -> UnplayableN
     }
 }
 
+/// The event and note identities that the next insertion receives on a
+/// control service over `start` after `prior` requests, whatever their
+/// outcome. A collision test checks with it that the identity it names is the
+/// one the batch really issues, so it fails visibly instead of passing
+/// vacuously if the allocator changes.
+fn issued_after(start: &Project, prior: &[Request]) -> (EventId, NoteId) {
+    let mut control = CommandService::open(start.clone(), session());
+    for earlier in prior {
+        let _ = control.submit(earlier.clone());
+    }
+    let probe = insert_note(guitar_voice(), at(BAR_2, 0, 1), quarter_note(), 1, 0);
+    let revision = control.revision();
+    inserted(
+        &control
+            .submit(request(revision, 0xFFFF, edit([probe])))
+            .unwrap(),
+    )
+}
+
 /// Inserts a note entered by fret in G major.
 fn insert_note(
     voice: VoiceSlot,
@@ -1419,6 +1438,33 @@ mod playability {
         );
         assert_eq!(service.snapshot(), &start);
     }
+    #[test]
+    fn a_note_that_ends_as_it_was_is_located_without_commands() {
+        let mut service = CommandService::open(two_voice_project(), session());
+        let batch = Action::Edit {
+            commands: vec![g1_to_fret(2), g1_to_fret(0), f4_against_g1()],
+            playability: Playability::Require,
+        };
+
+        let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+        let Err(CommandError::Unplayable { notes, .. }) = refused else {
+            panic!("the new note must conflict with g1, got {refused:?}");
+        };
+        let [new, old] = notes.as_slice() else {
+            panic!("both notes must be located, got {notes:?}");
+        };
+        assert_eq!((new.created, new.commands.as_slice()), (true, &[2][..]));
+        // g1 went to fret 2 and back, so no command changed it.
+        assert_eq!(
+            old,
+            &located(
+                quarter_source(G1, G1_EVENT, guitar_voice(), BAR_1, 0),
+                false,
+                &[]
+            )
+        );
+    }
 }
 
 mod identities {
@@ -1597,6 +1643,10 @@ mod identities {
 
         // The first attempt issues 0x5302 and 0x5303, the identical retry
         // 0x5304 and 0x5305.
+        assert_eq!(
+            issued_after(&start, std::slice::from_ref(&attempt)).1,
+            missing
+        );
         for _ in 0..2 {
             let refused = service.submit(attempt.clone());
 
@@ -1623,6 +1673,10 @@ mod identities {
             ]),
         );
 
+        assert_eq!(
+            issued_after(&g1_project(), std::slice::from_ref(&attempt)).0,
+            missing
+        );
         for _ in 0..2 {
             let refused = service.submit(attempt.clone());
 
@@ -1639,6 +1693,24 @@ mod identities {
         accept(&mut service, 3, Action::Undo);
         let held = observe(&service);
         let missing = note_id(0x5305);
+        let fret_edit =
+            |operation, revision, fret| request(revision, operation, edit([g1_to_fret(fret)]));
+        let history = [
+            fret_edit(1, Revision::INITIAL, 2),
+            fret_edit(2, Revision::new(1), 3),
+            request(Revision::new(2), 3, Action::Undo),
+            request(
+                Revision::new(3),
+                4,
+                edit([
+                    g1_to_fret(4),
+                    insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                ]),
+            ),
+        ];
+        // After the history, operation 4's insertion would issue 0x5302 and
+        // 0x5303; the next one 0x5304 and 0x5305.
+        assert_eq!(issued_after(&g1_project(), &history).1, missing);
 
         // Operation 4 issues 0x5302 and 0x5303, operation 5 0x5304 and
         // 0x5305. The fret edit of g1 builds the index before the insertion.
@@ -1664,6 +1736,8 @@ mod identities {
     fn a_raw_note_cannot_address_a_chord_tone_added_in_the_same_batch() {
         let mut service = CommandService::open(g1_project(), session());
         let tone = note_id(0x5302);
+        // Adding the tone issues 0x5302, as an insertion would issue for its event.
+        assert_eq!(issued_after(&g1_project(), &[]).0, event_id(0x5302));
         let batch = edit([
             Command::AddChordTone {
                 event: EventRef::Existing(event_id(G1_EVENT)),
@@ -1688,6 +1762,7 @@ mod identities {
     fn a_raw_event_cannot_address_an_event_inserted_in_the_same_batch() {
         let mut service = CommandService::open(g1_project(), session());
         let inserted = event_id(0x5302);
+        assert_eq!(issued_after(&g1_project(), &[]).0, inserted);
         let batch = edit([
             insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
             Command::DeleteEvent {
@@ -2884,9 +2959,11 @@ mod batches {
             (service.snapshot(), service.revision()),
             (&start, Revision::new(2))
         );
+        assert_eq!(service.redo_stack().len(), 1);
         let redo = request(Revision::new(2), 3, Action::Redo);
         let redone = service.submit(redo.clone()).unwrap();
         assert_eq!(service.submit(redo), Ok(redone));
+        assert_eq!(service.undo_stack().len(), 1);
         assert_eq!(
             (service.snapshot(), service.revision()),
             (&changed, Revision::new(3))
@@ -4107,6 +4184,63 @@ mod sharing {
             &[Diagnostic::FingeringConflict { note: note_id(G1) }]
         );
         assert!(ptr::eq(
+            start.diagnostics().as_ptr(),
+            edited.diagnostics().as_ptr()
+        ));
+    }
+    #[test]
+    fn findings_replaced_by_as_many_others_are_neither_shared_nor_missed() {
+        // g1 keeps an imported stop that sounds F4. E4 on the open first string
+        // follows on beat 2.
+        let conflicting = event(
+            G1_EVENT,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            fretted(G1, natural(Step::E, 4), 1, 1),
+        );
+        let next = event(
+            SECOND_EVENT,
+            at(BAR_1, 1, 1),
+            quarter_note(),
+            fretted(SECOND_NOTE, natural(Step::E, 4), 1, 0),
+        );
+        let start = project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [conflicting, next]), voice(2, [])],
+        )]);
+        assert_eq!(
+            start.diagnostics(),
+            &[Diagnostic::FingeringConflict { note: note_id(G1) }]
+        );
+        // Deleting g1 removes its finding; F4 against the E4 adds another.
+        let swap = |playability| Action::Edit {
+            commands: vec![
+                Command::DeleteEvent {
+                    event: EventRef::Existing(event_id(G1_EVENT)),
+                },
+                insert_note(guitar_slot(2), at(BAR_1, 1, 1), quarter_note(), 1, 1),
+            ],
+            playability,
+        };
+        let against_next = |found: &[Diagnostic]| matches!(found, [Diagnostic::StringConflict { other, .. }] if *other == note_id(SECOND_NOTE));
+        let mut strict = CommandService::open(start.clone(), session());
+        let mut lenient = CommandService::open(start.clone(), session());
+
+        let refused = strict.submit(request(Revision::INITIAL, 1, swap(Playability::Require)));
+        accept(&mut lenient, 1, swap(Playability::Report));
+
+        assert!(
+            matches!(&refused, Err(CommandError::Unplayable { diagnostics, .. }) if against_next(diagnostics)),
+            "{refused:?}"
+        );
+        let edited = lenient.snapshot();
+        assert!(
+            against_next(edited.diagnostics()),
+            "{:?}",
+            edited.diagnostics()
+        );
+        assert!(!ptr::eq(
             start.diagnostics().as_ptr(),
             edited.diagnostics().as_ptr()
         ));
