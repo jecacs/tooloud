@@ -7,7 +7,7 @@ use crate::score::NoteInContext;
 use crate::validation::{note_facts, validate};
 use crate::{
     Capo, EventId, Fingering, LocalOffset, MeasurePosition, NoteId, OrdinaryLength, PartId,
-    ProjectId, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
+    ProjectId, Revision, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
 };
 
 /// A playability finding about musical data that is valid and kept as it is.
@@ -70,20 +70,33 @@ impl Diagnostic {
 /// whole candidate. A project has no mutating methods. Cloning is cheap and
 /// shares all data with the original.
 ///
-/// A project also records which identity values have been given to entities,
-/// including entities that Undo has since removed. The
-/// [`CommandService`](crate::CommandService) never issues such a value again,
-/// not even in a later session opened on this snapshot. Two projects with the
-/// same music but different records compare unequal. Compare
-/// [`Project::score`] and [`Project::timeline`] to compare the music alone.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A project also carries two records of its history. Its [`Revision`] says
+/// which change of the document published it, and the identity record says
+/// which identity values have been given to entities, including entities that
+/// Undo has since removed. The [`CommandService`](crate::CommandService)
+/// continues both when it opens a session on the snapshot, so revisions keep
+/// increasing and no identity is ever issued twice. Equality compares the
+/// project identity, timeline and score, the music itself. The two records
+/// take no part, so music that Undo restores equals the music it replaced.
+#[derive(Clone, Debug)]
 pub struct Project {
     id: ProjectId,
     timeline: Timeline,
     score: Option<Score>,
     diagnostics: Arc<[Diagnostic]>,
+    revision: Revision,
     identities: IdentitySequence,
 }
+
+impl PartialEq for Project {
+    fn eq(&self, other: &Self) -> bool {
+        // The diagnostics derive from the timeline and score, so they agree
+        // whenever those do.
+        self.id == other.id && self.timeline == other.timeline && self.score == other.score
+    }
+}
+
+impl Eq for Project {}
 
 impl Project {
     /// Validates a candidate and returns it as a project snapshot.
@@ -105,6 +118,7 @@ impl Project {
             timeline,
             score,
             diagnostics: findings.diagnostics.into(),
+            revision: Revision::INITIAL,
             identities: IdentitySequence::after(findings.largest_identity),
         })
     }
@@ -133,14 +147,28 @@ impl Project {
         &self.diagnostics
     }
 
-    /// Returns the identity values still free for new entities.
-    pub(crate) fn identities(&self) -> IdentitySequence {
+    /// Returns the revision of the document that published this snapshot.
+    ///
+    /// A project built by [`Project::new`] is at [`Revision::INITIAL`]. The
+    /// [`CommandService`](crate::CommandService) gives every snapshot it
+    /// publishes the next revision.
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Returns the same project published at another revision.
+    pub(crate) fn with_revision(self, revision: Revision) -> Self {
+        Self { revision, ..self }
+    }
+
+    /// Returns the sequence of identity values still free for new entities.
+    pub(crate) fn identity_sequence(&self) -> IdentitySequence {
         self.identities
     }
 
     /// Returns the same project with every value that `issued` has retired
     /// also retired here.
-    pub(crate) fn with_identities(self, issued: IdentitySequence) -> Self {
+    pub(crate) fn with_identity_sequence(self, issued: IdentitySequence) -> Self {
         Self {
             identities: self.identities.max(issued),
             ..self

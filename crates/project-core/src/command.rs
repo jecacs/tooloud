@@ -60,7 +60,9 @@ pub enum Playability {
     /// stored, and lists its diagnostics in the receipt.
     Report,
     /// Rejects the whole batch when a note it creates or changes has a
-    /// playability diagnostic in the result.
+    /// playability diagnostic in the result. A note counts as changed when it
+    /// differs from the snapshot or its event's written value changed. A note
+    /// that a command names but leaves as it was does not count.
     Require,
 }
 
@@ -208,8 +210,10 @@ pub enum CommandResult {
 
 /// A span of one voice within one measure that a transaction changed.
 ///
-/// A receipt lists one span for each voice and measure it touched, covering
-/// every changed range there, in the order the batch first touched them.
+/// A receipt lists one span for each voice and measure whose music changed,
+/// covering every event added, deleted or changed there, in the order the
+/// batch first touched them. A command that leaves its target as it was adds
+/// no span.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RegionSpan {
     /// The voice slot.

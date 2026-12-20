@@ -26,14 +26,15 @@ use crate::{
     ProjectId, RegionSpan, Rejection, Request, SessionId, StructureError, TransactionId,
 };
 
-/// The revision of the document within one session.
+/// The revision of a project's document.
 ///
-/// A session starts at [`Revision::INITIAL`]. Every committed edit, Undo and
-/// Redo publishes the next revision, even when Undo brings back music that an
-/// earlier revision held. A rejected request or a request that changes nothing
-/// keeps the revision. Revisions order the changes of one session only. A
-/// request also names its [`SessionId`], so a revision of an earlier session
-/// never matches.
+/// A project built by [`Project::new`] is at [`Revision::INITIAL`], and every
+/// snapshot carries the revision that published it. Every committed edit, Undo
+/// and Redo publishes the next revision, even when Undo brings back music that
+/// an earlier revision held. A rejected request or a request that changes
+/// nothing keeps the revision. A session opened on a snapshot continues from
+/// its revision, so one sequence orders the changes of successive sessions,
+/// and a late duplicate from an earlier session finds its revision stale.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Revision(u64);
 
@@ -217,16 +218,13 @@ impl std::error::Error for CommandError {}
 #[derive(Debug)]
 pub struct CommandService {
     session: SessionId,
-    revision: Revision,
+    /// The current snapshot. It also carries the current revision and the
+    /// record of every identity issued so far.
     snapshot: Project,
     undo: Vec<Step>,
     redo: Vec<Step>,
     receipts: HashMap<OperationId, Accepted>,
     transactions: IdentitySequence,
-    /// The identities still free for new entities. Like a database sequence
-    /// it never goes back, even when a batch fails, because a rejection may
-    /// name an identity that the batch issued.
-    issued: IdentitySequence,
 }
 
 /// One undoable transaction: the snapshots before and after it.
@@ -255,7 +253,6 @@ enum Plan {
     /// Publishes a new snapshot at a new revision.
     Publish {
         snapshot: Project,
-        revision: Revision,
         transactions: IdentitySequence,
         history: History,
         outcome: Outcome,
@@ -277,16 +274,17 @@ enum History {
 }
 
 impl CommandService {
-    /// Opens a session on a snapshot, with empty Undo and Redo stacks, no
-    /// receipts and [`Revision::INITIAL`].
+    /// Opens a session on a snapshot, with empty Undo and Redo stacks and no
+    /// receipts. The session continues from the snapshot's revision and
+    /// identity record.
     ///
     /// The caller chooses a session identity that no other session of the
-    /// project has used.
+    /// project has used. Open a later session on the latest snapshot of the
+    /// earlier one, for example the result of [`CommandService::close`], so
+    /// that its revisions and identities continue from there.
     pub fn open(snapshot: Project, session: SessionId) -> Self {
         Self {
             session,
-            revision: Revision::INITIAL,
-            issued: snapshot.identities(),
             snapshot,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -295,13 +293,11 @@ impl CommandService {
         }
     }
 
-    /// Ends the session and returns its final snapshot.
-    ///
-    /// The snapshot also records every identity that the session issued,
-    /// including those of rejected batches, so a later session opened on it
-    /// never issues them again. Undo and Redo end with the session.
+    /// Ends the session and returns its final snapshot, which carries the
+    /// latest revision and every identity the session issued. Undo, Redo and
+    /// the receipts end with the session.
     pub fn close(self) -> Project {
-        self.snapshot.with_identities(self.issued)
+        self.snapshot
     }
 
     /// Returns the identity of the open session.
@@ -311,7 +307,7 @@ impl CommandService {
 
     /// Returns the current revision.
     pub fn revision(&self) -> Revision {
-        self.revision
+        self.snapshot.revision()
     }
 
     /// Returns the current snapshot. Cloning it is cheap, and the clone keeps
@@ -363,10 +359,10 @@ impl CommandService {
                 Err(CommandError::OperationConflict(request.operation))
             };
         }
-        if request.expected != self.revision {
+        if request.expected != self.revision() {
             return Err(CommandError::StaleRevision {
                 expected: request.expected,
-                current: self.revision,
+                current: self.revision(),
             });
         }
         let plan = match &request.action {
@@ -375,9 +371,10 @@ impl CommandService {
                 playability,
             } => {
                 let (plan, issued) = self.plan_edit(commands, *playability);
-                // A batch retires the identities it issued even when it
-                // fails, because its error may name one of them.
-                self.issued = issued;
+                // A batch retires the identities it issued even when it fails
+                // or changes nothing, because its error may name one of them.
+                // The current snapshot records them for any later session.
+                self.snapshot = self.snapshot.clone().with_identity_sequence(issued);
                 plan?
             }
             Action::Undo => self.plan_undo()?,
@@ -394,7 +391,7 @@ impl CommandService {
         commands: &[Command],
         playability: Playability,
     ) -> (Result<Plan, CommandError>, IdentitySequence) {
-        let mut draft = Draft::new(&self.snapshot, self.issued);
+        let mut draft = Draft::new(&self.snapshot);
         for (index, command) in commands.iter().enumerate() {
             if let Err(reason) = draft.apply(command) {
                 let rejected = CommandError::Rejected {
@@ -429,15 +426,14 @@ impl CommandService {
             Some(score),
         )
         .map_err(CommandError::Invalid)?
-        .with_identities(finished.identities);
+        .with_identity_sequence(finished.identities);
         let diagnostics = promised(
             playability,
             involving(candidate.diagnostics(), &finished.touched),
         )?;
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
-            snapshot: candidate,
-            revision,
+            snapshot: candidate.with_revision(revision),
             transactions,
             history: History::Edit {
                 transaction,
@@ -457,8 +453,7 @@ impl CommandService {
         let step = self.undo.last().ok_or(CommandError::NothingToUndo)?;
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
-            snapshot: self.restored(&step.before),
-            revision,
+            snapshot: self.restored(&step.before, revision),
             transactions,
             history: History::Undo,
             outcome: Outcome::Undone {
@@ -474,8 +469,7 @@ impl CommandService {
         let step = self.redo.last().ok_or(CommandError::NothingToRedo)?;
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
-            snapshot: self.restored(&step.after),
-            revision,
+            snapshot: self.restored(&step.after, revision),
             transactions,
             history: History::Redo,
             outcome: Outcome::Redone {
@@ -486,10 +480,14 @@ impl CommandService {
         })
     }
 
-    /// Returns the music of a stored snapshot with every identity issued so
-    /// far still retired, so Undo never frees an identity for reuse.
-    fn restored(&self, stored: &Project) -> Project {
-        stored.clone().with_identities(self.issued)
+    /// Returns the music of a stored snapshot, published at `revision` with
+    /// every identity issued so far still retired, so Undo never frees an
+    /// identity for reuse.
+    fn restored(&self, stored: &Project, revision: Revision) -> Project {
+        stored
+            .clone()
+            .with_identity_sequence(self.snapshot.identity_sequence())
+            .with_revision(revision)
     }
 
     /// Returns the next revision and transaction identity without using them.
@@ -497,7 +495,7 @@ impl CommandService {
         &self,
     ) -> Result<(Revision, IdentitySequence, TransactionId), CommandError> {
         let revision = self
-            .revision
+            .revision()
             .next()
             .ok_or(CommandError::RevisionsExhausted)?;
         let mut transactions = self.transactions;
@@ -514,7 +512,6 @@ impl CommandService {
             Plan::Keep(outcome) => outcome,
             Plan::Publish {
                 snapshot,
-                revision,
                 transactions,
                 history,
                 outcome,
@@ -544,14 +541,13 @@ impl CommandService {
                         }
                     }
                 }
-                self.revision = revision;
                 self.transactions = transactions;
                 outcome
             }
         };
         let receipt = Receipt {
             operation: request.operation,
-            revision: self.revision,
+            revision: self.revision(),
             outcome,
         };
         self.receipts.insert(
@@ -680,7 +676,10 @@ mod tests {
     #[test]
     fn the_last_revision_refuses_further_changes_without_wrapping() {
         let mut service = open(project_with_bars(1, 0x100));
-        service.revision = Revision::new(u64::MAX);
+        service.snapshot = service
+            .snapshot
+            .clone()
+            .with_revision(Revision::new(u64::MAX));
         let held = service.snapshot().clone();
 
         let refused = service.submit(request(&service, 1, edit([fret_one(0x100)])));

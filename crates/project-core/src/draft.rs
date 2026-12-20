@@ -10,6 +10,12 @@
 //! The command service validates the whole candidate with [`Project::new`]
 //! before it publishes anything.
 //!
+//! When the batch ends, each copied voice is compared with the snapshot once.
+//! The comparison decides whether the music changed at all, which notes are
+//! new or changed, and which spans of each voice and measure differ. A note
+//! that a command named but left as it was therefore neither appears in the
+//! region nor counts for the playability promise.
+//!
 //! Targets are found through one index of events and notes. It is built from
 //! the draft on the first lookup and kept up to date as commands insert and
 //! delete, so a batch of many commands costs one pass over the score rather
@@ -53,12 +59,14 @@ pub(crate) struct Draft<'a> {
     /// The identities still free for new events and notes.
     identities: IdentitySequence,
     results: Vec<CommandResult>,
-    region: Vec<RegionSpan>,
-    /// The position in `region` of the span of each voice and measure.
-    spans: HashMap<(VoiceSlot, MeasureId), usize>,
-    /// The notes that commands created or changed.
-    touched: HashSet<NoteId>,
+    /// The voices and measures that commands touched, in the order of the
+    /// first touch.
+    touched_cells: Vec<Cell>,
+    seen_cells: HashSet<Cell>,
 }
+
+/// One voice within one measure.
+type Cell = (VoiceSlot, MeasureId);
 
 /// Where the events and notes of the draft are.
 struct Index {
@@ -74,16 +82,18 @@ pub(crate) struct Finished {
     pub(crate) identities: IdentitySequence,
     /// What each command did, in order.
     pub(crate) results: Vec<CommandResult>,
-    /// The spans that the commands touched.
+    /// The spans whose music changed, in the order the batch first touched
+    /// them.
     pub(crate) region: Vec<RegionSpan>,
-    /// The notes that the commands created or changed.
+    /// The notes that are new or differ from the snapshot. A note of an event
+    /// whose written value changed counts as changed.
     pub(crate) touched: HashSet<NoteId>,
 }
 
 impl<'a> Draft<'a> {
-    /// Starts an empty draft of a snapshot that issues new identities from
-    /// `identities`.
-    pub(crate) fn new(snapshot: &'a Project, identities: IdentitySequence) -> Self {
+    /// Starts an empty draft of a snapshot. New identities continue the
+    /// snapshot's identity record.
+    pub(crate) fn new(snapshot: &'a Project) -> Self {
         let measures = snapshot
             .timeline()
             .measures()
@@ -96,11 +106,10 @@ impl<'a> Draft<'a> {
             measures,
             voices: HashMap::new(),
             index: None,
-            identities,
+            identities: snapshot.identity_sequence(),
             results: Vec::new(),
-            region: Vec::new(),
-            spans: HashMap::new(),
-            touched: HashSet::new(),
+            touched_cells: Vec::new(),
+            seen_cells: HashSet::new(),
         }
     }
 
@@ -169,18 +178,36 @@ impl<'a> Draft<'a> {
     /// shared with the snapshot.
     pub(crate) fn finish(self) -> Finished {
         let mut changed: HashMap<VoiceKey, Vec<Event>> = HashMap::new();
+        let mut spans: HashMap<Cell, (LocalOffset, LocalOffset)> = HashMap::new();
+        let mut touched = HashSet::new();
         for (key, events) in self.voices {
-            if events.as_slice() != voice_at(self.parts, key).events() {
+            let original = voice_at(self.parts, key).events();
+            if events.as_slice() != original {
+                let slot = slot_of(self.parts, key);
+                compare(original, &events, slot, &mut spans, &mut touched);
                 changed.insert(key, events);
             }
         }
+        let region = self
+            .touched_cells
+            .into_iter()
+            .filter_map(|cell| {
+                let &(start, end) = spans.get(&cell)?;
+                Some(RegionSpan {
+                    voice: cell.0,
+                    measure: cell.1,
+                    start,
+                    end,
+                })
+            })
+            .collect();
         let score = (!changed.is_empty()).then(|| rebuild(self.parts, changed));
         Finished {
             score,
             identities: self.identities,
             results: self.results,
-            region: self.region,
-            touched: self.touched,
+            region,
+            touched,
         }
     }
 
@@ -221,14 +248,11 @@ impl<'a> Draft<'a> {
         let at = free_place(&self.measures, events, time, &event)
             .map_err(|other| Rejection::Overlap { voice: slot, other })?;
         self.identities = identities;
-        self.mark(voice, measure, position.offset(), event.end());
+        self.mark(voice, measure);
         self.register(voice, time, &event);
         voice_events(&mut self.voices, self.parts, voice).insert(at, event);
         self.results.push(match note {
-            Some(note) => {
-                self.touched.insert(note);
-                CommandResult::NoteInserted { event: id, note }
-            }
+            Some(note) => CommandResult::NoteInserted { event: id, note },
             None => CommandResult::RestInserted { event: id },
         });
         Ok(())
@@ -237,26 +261,21 @@ impl<'a> Draft<'a> {
     /// Adds a note to an event that is not a rest.
     fn add_tone(&mut self, target: EventRef, input: NoteInput) -> Result<(), Rejection> {
         let (voice, time, id) = self.locate(target)?;
+        let (_, event) = self.event(voice, time, id)?;
+        if event.is_rest() {
+            return Err(Rejection::RestHasNoNotes(id));
+        }
         let mut identities = self.identities;
         let note = self.new_note(voice, issue(&mut identities)?, input)?;
         let note_id = note.id();
         let (at, event) = self.event(voice, time, id)?;
-        if event.is_rest() {
-            return Err(Rejection::RestHasNoNotes(id));
-        }
         let event = event.with_added_note(note);
         self.identities = identities;
-        self.mark(
-            voice,
-            event.position().measure(),
-            event.position().offset(),
-            event.end(),
-        );
+        self.mark(voice, event.position().measure());
         if let Some(index) = &mut self.index {
             index.notes.insert(note_id, id);
         }
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
-        self.touched.insert(note_id);
         self.results.push(CommandResult::ChordToneAdded {
             event: id,
             note: note_id,
@@ -286,14 +305,8 @@ impl<'a> Draft<'a> {
             .ok_or(Rejection::UnknownNote(id))?;
         let note = checked(instrument, edit(instrument, current)?).map_err(Rejection::Note)?;
         let event = event.with_replaced_note(note);
-        self.mark(
-            voice,
-            event.position().measure(),
-            event.position().offset(),
-            event.end(),
-        );
+        self.mark(voice, event.position().measure());
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
-        self.touched.insert(id);
         self.results.push(result);
         Ok(())
     }
@@ -303,7 +316,6 @@ impl<'a> Draft<'a> {
     fn change_duration(&mut self, target: EventRef, value: WrittenValue) -> Result<(), Rejection> {
         let (voice, time, id) = self.locate(target)?;
         let (at, event) = self.event(voice, time, id)?;
-        let previous_end = event.end();
         let event = event.with_written_value(value).map_err(Rejection::Value)?;
         let position = event.position();
         let &(_, measure_length) = self
@@ -324,13 +336,7 @@ impl<'a> Draft<'a> {
                 other: next.id(),
             });
         }
-        self.mark(
-            voice,
-            position.measure(),
-            position.offset(),
-            previous_end.max(event.end()),
-        );
-        self.touched.extend(event.notes().iter().map(Note::id));
+        self.mark(voice, position.measure());
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.results
             .push(CommandResult::DurationChanged { event: id });
@@ -349,15 +355,7 @@ impl<'a> Draft<'a> {
                 index.notes.remove(note);
             }
         }
-        for note in &notes {
-            self.touched.remove(note);
-        }
-        self.mark(
-            voice,
-            event.position().measure(),
-            event.position().offset(),
-            event.end(),
-        );
+        self.mark(voice, event.position().measure());
         self.results
             .push(CommandResult::EventDeleted { event: id, notes });
         Ok(())
@@ -422,6 +420,8 @@ impl<'a> Draft<'a> {
     ) -> Result<(usize, &Event), Rejection> {
         let events = voice_events(&mut self.voices, self.parts, voice);
         let at = search(&self.measures, events, time).map_err(|_| Rejection::UnknownEvent(id))?;
+        // No command moves an event, so the index's time still finds it.
+        debug_assert_eq!(events[at].id(), id, "the index lost track of an event");
         Ok((at, &events[at]))
     }
 
@@ -445,24 +445,12 @@ impl<'a> Draft<'a> {
         }
     }
 
-    /// Adds a range of a voice in a measure to the region of the batch.
-    fn mark(&mut self, voice: VoiceKey, measure: MeasureId, start: LocalOffset, end: LocalOffset) {
-        let slot = slot_of(self.parts, voice);
-        match self.spans.get(&(slot, measure)) {
-            Some(&position) => {
-                let span = &mut self.region[position];
-                span.start = span.start.min(start);
-                span.end = span.end.max(end);
-            }
-            None => {
-                self.spans.insert((slot, measure), self.region.len());
-                self.region.push(RegionSpan {
-                    voice: slot,
-                    measure,
-                    start,
-                    end,
-                });
-            }
+    /// Notes that a command touched a voice in a measure. The comparison in
+    /// [`Draft::finish`] decides which of these spans changed.
+    fn mark(&mut self, voice: VoiceKey, measure: MeasureId) {
+        let cell = (slot_of(self.parts, voice), measure);
+        if self.seen_cells.insert(cell) {
+            self.touched_cells.push(cell);
         }
     }
 }
@@ -549,6 +537,54 @@ fn free_place(
 fn overlaps(earlier: &Event, later: &Event) -> bool {
     earlier.position().measure() == later.position().measure()
         && !follows(earlier.end(), later.position().offset())
+}
+
+/// Records what changed from a voice of the snapshot to its draft: the span of
+/// every added, deleted or changed event, by voice and measure, and every note
+/// that is new or differs. A new written value changes every note of its
+/// event, because each note now lasts another length.
+fn compare(
+    original: &[Event],
+    events: &[Event],
+    slot: VoiceSlot,
+    spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>,
+    touched: &mut HashSet<NoteId>,
+) {
+    let mut before: HashMap<EventId, &Event> =
+        original.iter().map(|event| (event.id(), event)).collect();
+    for event in events {
+        match before.remove(&event.id()) {
+            Some(old) if old == event => {}
+            Some(old) => {
+                widen(spans, slot, old);
+                widen(spans, slot, event);
+                let notes = event.notes().iter();
+                if old.written_value() == event.written_value() {
+                    let differ = notes.filter(|note| !old.notes().contains(note));
+                    touched.extend(differ.map(Note::id));
+                } else {
+                    touched.extend(notes.map(Note::id));
+                }
+            }
+            None => {
+                widen(spans, slot, event);
+                touched.extend(event.notes().iter().map(Note::id));
+            }
+        }
+    }
+    for deleted in before.into_values() {
+        widen(spans, slot, deleted);
+    }
+}
+
+/// Widens the changed span of a voice and measure to cover an event.
+fn widen(spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>, slot: VoiceSlot, event: &Event) {
+    let (onset, end) = (event.position().offset(), event.end());
+    let span = spans
+        .entry((slot, event.position().measure()))
+        .or_insert((onset, end));
+    span.0 = span.0.min(onset);
+    span.1 = span.1.max(end);
 }
 
 /// Issues the identity of a new event or note.

@@ -11,8 +11,8 @@ use librecompose_project_core::{
     LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteInput,
     NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId, Playability, Project, ProjectId,
     Rational, Receipt, RegionSpan, Rejection, Request, Revision, Score, SessionId, SpelledPitch,
-    Staff, StaffId, Step, StringNumber, Timeline, TransactionId, ValueError, Voice, VoiceNumber,
-    VoiceSlot, WrittenPitchEdit, WrittenValue,
+    Staff, StaffId, Step, StringNumber, Timeline, TransactionId, Tuning, ValueError, Voice,
+    VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7003;
@@ -969,6 +969,129 @@ mod playability {
             (natural(Step::E, 4), fingering(1, 1), offset(1, 2))
         );
     }
+
+    #[test]
+    fn a_length_left_as_it_was_promises_nothing_about_its_notes() {
+        let mut service = CommandService::open(conflicting_g1(), session());
+        let required = Action::Edit {
+            commands: vec![change_duration(G1_EVENT, quarter_note())],
+            playability: Playability::Require,
+        };
+
+        let receipt = service
+            .submit(request(Revision::INITIAL, 1, required))
+            .unwrap();
+
+        assert_eq!(receipt.outcome, Outcome::Unchanged);
+    }
+
+    /// `g1` against F4 on its string in voice 2, an imported conflict, with
+    /// B3 on beat 2 of voice 1.
+    fn conflict_beside_b3() -> Project {
+        let f4 = event(
+            0x4303,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            f4_on_first_string(0x5303),
+        );
+        project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [g1_event(), b3_event()]), voice(2, [f4])],
+        )])
+    }
+
+    #[test]
+    fn a_note_that_a_batch_leaves_unchanged_does_not_block_its_promise() {
+        let conflict = [Diagnostic::StringConflict {
+            note: note_id(0x5303),
+            other: note_id(G1),
+        }];
+        let mut service = CommandService::open(conflict_beside_b3(), session());
+        assert_eq!(service.snapshot().diagnostics(), &conflict);
+        let required = Action::Edit {
+            commands: vec![
+                Command::ChangeWrittenPitch {
+                    note: note_id(G1),
+                    written: natural(Step::E, 5),
+                    string: None,
+                },
+                Command::ChangeFret {
+                    note: note_id(SECOND_NOTE),
+                    fingering: fingering(2, 1),
+                    key: g_major(),
+                },
+            ],
+            playability: Playability::Require,
+        };
+
+        let receipt = service
+            .submit(request(Revision::INITIAL, 1, required))
+            .unwrap();
+
+        assert!(matches!(
+            &receipt.outcome,
+            Outcome::Edited { diagnostics, .. } if diagnostics.is_empty()
+        ));
+        assert_eq!(service.snapshot().diagnostics(), &conflict);
+        let moved = service
+            .snapshot()
+            .describe_note(note_id(SECOND_NOTE))
+            .unwrap();
+        assert_eq!(
+            (moved.sounding, moved.fingering),
+            (natural(Step::C, 4), fingering(2, 1))
+        );
+    }
+
+    /// `g1` with E4 at fret 5 of the second string in voice 2, sounding at
+    /// the same time on another string.
+    fn e4_beside_g1() -> Project {
+        let e4 = event(
+            0x4303,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            fretted(0x5303, natural(Step::E, 4), 2, 5),
+        );
+        project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [g1_event()]), voice(2, [e4])],
+        )])
+    }
+
+    /// Moves the voice-2 E4 onto the open first string, which `g1` uses.
+    fn onto_g1s_string() -> Command {
+        Command::ChangeFret {
+            note: note_id(0x5303),
+            fingering: fingering(1, 0),
+            key: g_major(),
+        }
+    }
+
+    #[test]
+    fn a_note_moved_onto_a_sounding_string_is_reported_or_refused() {
+        let conflict = [Diagnostic::StringConflict {
+            note: note_id(0x5303),
+            other: note_id(G1),
+        }];
+        let mut lenient = CommandService::open(e4_beside_g1(), session());
+        let mut strict = CommandService::open(e4_beside_g1(), session());
+        let required = Action::Edit {
+            commands: vec![onto_g1s_string()],
+            playability: Playability::Require,
+        };
+
+        let receipt = accept(&mut lenient, 1, edit([onto_g1s_string()]));
+        let refused = strict.submit(request(Revision::INITIAL, 1, required));
+
+        assert!(matches!(
+            &receipt.outcome,
+            Outcome::Edited { diagnostics, .. } if diagnostics.as_slice() == conflict
+        ));
+        assert_eq!(refused, Err(CommandError::Unplayable(conflict.to_vec())));
+        assert_eq!(strict.snapshot(), &e4_beside_g1());
+    }
 }
 
 mod identities {
@@ -1030,7 +1153,8 @@ mod identities {
             service.snapshot().clone(),
             SessionId::new(SESSION + 1).unwrap(),
         );
-        let mut later_request = request(Revision::INITIAL, 1, add(5).1);
+        // The later session continues the revision of the snapshot it opens.
+        let mut later_request = request(later.revision(), 1, add(5).1);
         later_request.session = later.session();
         let third = inserted(&later.submit(later_request).unwrap());
 
@@ -1074,6 +1198,51 @@ mod identities {
             }]
         );
         assert_eq!(moved.revision, Revision::new(1));
+    }
+
+    #[test]
+    fn new_identities_follow_the_largest_identity_even_when_it_is_an_event() {
+        // The event identity exceeds every note identity of the project.
+        let late_event = event(0x5302, at(BAR_1, 0, 1), quarter_note(), g1_note());
+        let project = project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [late_event]), voice(2, [])],
+        )]);
+        let mut service = CommandService::open(project, session());
+
+        let add = insert_note(guitar_slot(2), at(BAR_1, 1, 1), quarter_note(), 2, 0);
+        let receipt = accept(&mut service, 1, edit([add]));
+
+        let (event, note) = inserted(&receipt);
+        assert_ne!(event, event_id(0x5302));
+        assert_ne!(note, note_id(G1));
+    }
+
+    #[test]
+    fn identities_stay_retired_after_several_undo_steps() {
+        let mut service = CommandService::open(two_voice_project(), session());
+        let add_at = |beat| {
+            edit([insert_note(
+                guitar_slot(2),
+                at(BAR_1, beat, 1),
+                quarter_note(),
+                2,
+                0,
+            )])
+        };
+        let first = inserted(&accept(&mut service, 1, add_at(1)));
+        let second = inserted(&accept(&mut service, 2, add_at(2)));
+        accept(&mut service, 3, Action::Undo);
+        accept(&mut service, 4, Action::Undo);
+        assert_eq!(service.snapshot(), &two_voice_project());
+
+        let third = inserted(&accept(&mut service, 5, add_at(3)));
+
+        for earlier in [first, second] {
+            assert_ne!(third.0, earlier.0);
+            assert_ne!(third.1, earlier.1);
+        }
     }
 }
 
@@ -1720,7 +1889,7 @@ mod history {
         let mut fresh = CommandService::open(result.clone(), later_session());
 
         assert_eq!(fresh.session(), later_session());
-        assert_eq!(fresh.revision(), Revision::INITIAL);
+        assert_eq!(fresh.revision(), Revision::new(2));
         assert!(undo_stack(&fresh).is_empty());
         assert!(redo_stack(&fresh).is_empty());
         assert_eq!(fresh.snapshot(), &result);
@@ -1731,7 +1900,7 @@ mod history {
         assert_eq!(
             fresh.submit(request_in(
                 later_session(),
-                Revision::INITIAL,
+                Revision::new(2),
                 1,
                 Action::Undo
             )),
@@ -2143,6 +2312,28 @@ mod batches {
         }
         assert_eq!(observe(&service), before);
     }
+
+    #[test]
+    fn the_region_leaves_out_music_that_ends_unchanged() {
+        let mut service = CommandService::open(g1_project(), session());
+        let there_and_back = [g1_to_fret(2), g1_to_fret(0)];
+        let rest_in_bar_two = insert_rest(guitar_voice(), at(BAR_2, 0, 1), quarter_note());
+
+        let receipt = accept(
+            &mut service,
+            1,
+            edit(there_and_back.into_iter().chain([rest_in_bar_two])),
+        );
+
+        assert_eq!(
+            region_of(&receipt),
+            &[span(guitar_voice(), BAR_2, offset(0, 1), offset(1, 1))]
+        );
+        assert_eq!(
+            service.snapshot().describe_note(note_id(G1)),
+            Some(expected_g1())
+        );
+    }
 }
 
 mod events {
@@ -2541,6 +2732,34 @@ mod events {
             rejected(0, Rejection::Value(ValueError::ArithmeticOverflow))
         );
         assert_eq!(observe(&service), before);
+    }
+
+    #[test]
+    fn a_chord_tone_for_a_rest_is_refused_for_the_rest_before_its_stop_is_checked() {
+        let mut service = CommandService::open(g1_project(), session());
+        let batch = edit([
+            insert_rest(guitar_voice(), at(BAR_1, 1, 1), quarter_note()),
+            Command::AddChordTone {
+                event: EventRef::Inserted(0),
+                input: NoteInput::Fret {
+                    fingering: fingering(7, 0),
+                    key: g_major(),
+                },
+            },
+        ]);
+
+        let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+        assert!(
+            matches!(
+                refused,
+                Err(CommandError::Rejected {
+                    command: 1,
+                    reason: Rejection::RestHasNoNotes(_),
+                })
+            ),
+            "{refused:?}"
+        );
     }
 }
 
@@ -3013,6 +3232,31 @@ mod written_pitch {
             );
         }
     }
+
+    #[test]
+    fn a_fret_whose_written_pitch_cannot_be_written_is_refused_by_its_command() {
+        // A one-string instrument tuned to C8 (MIDI 108). Fret 15 sounds
+        // MIDI 123, whose written pitch an octave higher lies past MIDI 127.
+        let tuning = Tuning::new([natural(Step::C, 8)]).unwrap();
+        let high = InstrumentAssignment::guitar(tuning, Fret::new(22), Capo::NONE).unwrap();
+        let c8 = event(
+            G1_EVENT,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            fretted(G1, natural(Step::C, 8), 1, 0),
+        );
+        let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice(1, [c8])]);
+        let part = Part::new(PartId::new(GUITAR).unwrap(), high, [staff]);
+        let mut service = CommandService::open(project_of([part]), session());
+
+        let refused = service.submit(request(Revision::INITIAL, 1, edit([g1_to_fret(15)])));
+
+        assert_eq!(
+            refused,
+            rejected(0, Rejection::Note(EditError::UnrepresentableWrittenPitch))
+        );
+        assert_eq!(service.revision(), Revision::INITIAL);
+    }
 }
 
 mod sharing {
@@ -3119,5 +3363,167 @@ mod sharing {
         accept(&mut service, 3, Action::Redo);
         let redone = events_of(service.snapshot(), guitar_voice()).as_ptr();
         assert!(ptr::eq(redone, events_of(&edited, guitar_voice()).as_ptr()));
+    }
+
+    #[test]
+    fn a_rest_a_chord_and_a_shorter_event_share_every_untouched_branch() {
+        let start = two_guitar_project();
+        let mut service = CommandService::open(start.clone(), session());
+        let batch = edit([
+            insert_rest(guitar_voice(), at(BAR_1, 2, 1), quarter_note()),
+            insert_note(guitar_voice(), at(BAR_1, 3, 1), quarter_note(), 1, 0),
+            Command::AddChordTone {
+                event: EventRef::Inserted(1),
+                input: NoteInput::Fret {
+                    fingering: fingering(2, 0),
+                    key: g_major(),
+                },
+            },
+            change_duration(G1_EVENT, eighth_note()),
+        ]);
+
+        accept(&mut service, 1, batch);
+
+        let edited = service.snapshot();
+        assert!(ptr::eq(
+            start.timeline().measures().as_ptr(),
+            edited.timeline().measures().as_ptr()
+        ));
+        assert!(ptr::eq(
+            second_guitar_staves(&start).as_ptr(),
+            second_guitar_staves(edited).as_ptr()
+        ));
+        let (old_staff, new_staff) = (first_guitar_staff(&start), first_guitar_staff(edited));
+        assert!(ptr::eq(
+            old_staff.voices()[1].events().as_ptr(),
+            new_staff.voices()[1].events().as_ptr()
+        ));
+        let (old_events, new_events) = (
+            old_staff.voices()[0].events(),
+            new_staff.voices()[0].events(),
+        );
+        assert_eq!(new_events.len(), 4);
+        // B3 kept its event, so its notes are shared too.
+        assert_eq!(new_events[1].id(), event_id(SECOND_EVENT));
+        assert!(ptr::eq(
+            old_events[1].notes().as_ptr(),
+            new_events[1].notes().as_ptr()
+        ));
+        assert_eq!(start, two_guitar_project());
+        assert_eq!(start.revision(), Revision::INITIAL);
+    }
+}
+
+mod sessions {
+    use super::*;
+
+    #[test]
+    fn a_session_continues_the_revision_of_the_snapshot_it_opens() {
+        let mut first = CommandService::open(g1_project(), session());
+        accept(&mut first, 1, g1_to_fret_two());
+        accept(&mut first, 2, Action::Undo);
+        let closed = first.close();
+
+        let second = CommandService::open(closed.clone(), later_session());
+
+        assert_eq!(closed.revision(), Revision::new(2));
+        assert_eq!(second.revision(), Revision::new(2));
+        assert_eq!(g1_project().revision(), Revision::INITIAL);
+    }
+
+    #[test]
+    fn a_late_duplicate_from_an_earlier_session_is_stale_under_a_reused_session() {
+        let mut first = CommandService::open(g1_project(), session());
+        let fret_two = request(Revision::INITIAL, 1, g1_to_fret_two());
+        first.submit(fret_two.clone()).unwrap();
+        first
+            .submit(request(Revision::new(1), 2, edit([g1_to_fret(3)])))
+            .unwrap();
+
+        // The next session reuses the session identity by mistake.
+        let mut second = CommandService::open(first.close(), session());
+        let late = second.submit(fret_two);
+
+        assert_eq!(
+            late,
+            Err(CommandError::StaleRevision {
+                expected: Revision::INITIAL,
+                current: Revision::new(2),
+            })
+        );
+        assert_eq!(
+            second.snapshot().describe_note(note_id(G1)),
+            Some(g1_at_fret_three())
+        );
+    }
+
+    #[test]
+    fn the_current_snapshot_retires_an_identity_named_by_a_rejected_batch() {
+        let mut service = CommandService::open(two_voice_project(), session());
+        let beat_two = at(BAR_1, 1, 1);
+        let clash = edit([
+            insert_note(guitar_slot(2), beat_two, quarter_note(), 2, 0),
+            insert_rest(guitar_slot(2), beat_two, quarter_note()),
+        ]);
+        let refused = service.submit(request(Revision::INITIAL, 1, clash));
+        let Err(CommandError::Rejected {
+            reason: Rejection::Overlap {
+                other: provisional, ..
+            },
+            ..
+        }) = refused
+        else {
+            panic!("the rest must overlap the new note, got {refused:?}");
+        };
+        assert_eq!(service.snapshot(), &two_voice_project());
+
+        let mut later = CommandService::open(service.snapshot().clone(), later_session());
+        let add = edit([insert_note(guitar_slot(2), beat_two, quarter_note(), 2, 0)]);
+        let receipt = later
+            .submit(request_in(later_session(), later.revision(), 1, add))
+            .unwrap();
+
+        assert_ne!(inserted(&receipt).0, provisional);
+    }
+
+    #[test]
+    fn the_current_snapshot_retires_identities_of_a_batch_that_changed_nothing() {
+        let beat_two = at(BAR_1, 1, 1);
+        let add = || edit([insert_note(guitar_slot(2), beat_two, quarter_note(), 2, 0)]);
+        let mut control = CommandService::open(two_voice_project(), session());
+        let first_issued = inserted(&accept(&mut control, 1, add()));
+        let mut service = CommandService::open(two_voice_project(), session());
+        let cancelled = edit([
+            insert_note(guitar_slot(2), beat_two, quarter_note(), 2, 0),
+            Command::DeleteEvent {
+                event: EventRef::Inserted(0),
+            },
+        ]);
+        assert_eq!(
+            accept(&mut service, 1, cancelled).outcome,
+            Outcome::Unchanged
+        );
+
+        let mut later = CommandService::open(service.snapshot().clone(), later_session());
+        let receipt = later
+            .submit(request_in(later_session(), later.revision(), 1, add()))
+            .unwrap();
+
+        let issued = inserted(&receipt);
+        assert_ne!(issued.0, first_issued.0);
+        assert_ne!(issued.1, first_issued.1);
+    }
+
+    #[test]
+    fn undoing_an_insertion_gives_a_snapshot_equal_to_the_start() {
+        let start = two_voice_project();
+        let mut service = CommandService::open(start.clone(), session());
+        let add = insert_note(guitar_slot(2), at(BAR_1, 1, 1), quarter_note(), 2, 0);
+        accept(&mut service, 1, edit([add]));
+
+        accept(&mut service, 2, Action::Undo);
+
+        assert_eq!(service.snapshot(), &start);
+        assert_eq!(service.snapshot().revision(), Revision::new(2));
     }
 }
