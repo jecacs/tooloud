@@ -6,6 +6,7 @@
 
 mod error;
 mod identity;
+mod instrument;
 mod musical_time;
 mod pitch;
 mod project;
@@ -15,6 +16,7 @@ mod timeline;
 
 pub use error::{StructureError, ValueError};
 pub use identity::{MeasureId, ProjectId};
+pub use instrument::{Capo, Fingering, Fret, StringNumber, Tuning};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, Project};

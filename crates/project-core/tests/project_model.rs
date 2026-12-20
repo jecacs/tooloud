@@ -6,9 +6,9 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    Alteration, LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue, OrdinaryLength,
-    Project, ProjectId, Rational, SpelledPitch, Step, StructureError, Timeline, ValueError,
-    WrittenValue,
+    Alteration, Capo, Fingering, Fret, LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue,
+    OrdinaryLength, Project, ProjectId, Rational, SpelledPitch, Step, StringNumber, StructureError,
+    Timeline, Tuning, ValueError, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7001;
@@ -93,6 +93,38 @@ mod one_note {
 
             assert_eq!(value.midi(), midi, "{step:?} {alteration:?} {octave}");
         }
+    }
+
+    #[test]
+    fn standard_guitar_tuning_numbers_strings_from_the_highest() {
+        let tuning = Tuning::standard_guitar();
+
+        let expected = [
+            pitch(Step::E, Alteration::Natural, 4),
+            pitch(Step::B, Alteration::Natural, 3),
+            pitch(Step::G, Alteration::Natural, 3),
+            pitch(Step::D, Alteration::Natural, 3),
+            pitch(Step::A, Alteration::Natural, 2),
+            pitch(Step::E, Alteration::Natural, 2),
+        ];
+        assert_eq!(tuning.open_strings(), expected);
+        let midi: Vec<_> = tuning
+            .open_strings()
+            .iter()
+            .map(|open| open.midi())
+            .collect();
+        assert_eq!(midi, [64, 59, 55, 50, 45, 40]);
+    }
+
+    #[test]
+    fn a_fingering_keeps_string_and_fret_separate() {
+        let fingering = Fingering::new(StringNumber::new(2).unwrap(), Fret::new(5));
+
+        assert_eq!(fingering.string().get(), 2);
+        assert_eq!(fingering.fret().get(), 5);
+        assert_eq!(Fret::OPEN, Fret::new(0));
+        assert_eq!(Capo::NONE.fret(), 0);
+        assert_eq!(Capo::at_fret(2).fret(), 2);
     }
 
     #[test]
@@ -263,6 +295,12 @@ mod invalid_structure {
             result,
             Err(StructureError::DuplicateMeasure(measure_id(BAR_1)))
         );
+    }
+
+    #[test]
+    fn string_zero_cannot_be_constructed() {
+        assert_eq!(StringNumber::new(0), Err(ValueError::ZeroStringNumber));
+        assert_eq!(StringNumber::new(1).map(StringNumber::get), Ok(1));
     }
 
     #[test]
