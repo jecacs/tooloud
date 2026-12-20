@@ -1,6 +1,6 @@
 # Working on Too Loud
 
-This is the application repository. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Work from the checkout root containing `Cargo.toml`, normally `tooloud/`. The Rust package is still named `librecompose-project-core`. Follow the current assignment. A roadmap entry alone does not start feature work or authorize a rename, publication or device operation.
+This is the application repository. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Work from the checkout root containing `Cargo.toml`, normally `tooloud/`. The Rust package is still named `librecompose-project-core`. Follow the current assignment. A roadmap entry alone does not start feature work or authorize a rename, release or device operation. Use the [delivery rule](#deliver-completed-features) for assigned features.
 
 ## Resume in a fresh session
 
@@ -15,6 +15,15 @@ This is the application repository. The GitHub repository is [jecacs/tooloud](ht
 - Assign each file to one editor. Agree on shared types before parallelizing independent fixtures or modules.
 - Once edits settle, run the common checks and relevant package tests. Inspect the actual diff, including new files. Have an independent reviewer check the final behavior and evidence. Address findings, repeat affected checks and obtain a recheck.
 - Follow the [close and resume procedure](docs/development.md#how-to-close-a-package) after a pass, pause or blocker. Record what changed, what ran, what remains and the next concrete action. Keep local, committed, pushed and released states distinct.
+
+## Deliver completed features
+
+The owner authorizes the lead to **commit each completed feature and push it to `main` on `jecacs/tooloud`** without asking again. Follow any later task-specific instruction. A review-only request, an unfinished feature or a failed required check does not trigger a push.
+
+- Work from current `main`. A local topic branch is optional. Include the feature, its tests and its documentation. Keep unrelated work out of the commits and the outgoing history.
+- Finish the acceptance checks, documentation and independent review once. Reuse the results for unchanged work. After a fix or integration change, repeat only affected checks and review. A commit, fast-forward or push alone requires no second full test run.
+- Commit the completed changes, integrate any topic branch into local `main` and run `git push origin main`. Prefer a fast-forward. If upstream advanced, preserve its work, reconcile safely and check the affected result. Never force-push. If a push outcome is uncertain, inspect the remote before retrying.
+- Confirm the delivered commit is on the remote `main` and report its hash. If integration or publication is blocked, preserve the work and report what remains local. This authorization covers feature delivery to Git. Releases, deployments and other external actions require their own authorization.
 
 ## Code quality and explanations
 

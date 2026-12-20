@@ -96,10 +96,9 @@ Use the existing tooloud checkout or a clean clone of
 https://github.com/jecacs/tooloud.git. Read AGENTS.md first. Prefer
 CLion or RustRover MCP when connected to this checkout. Otherwise use
 local tools. Inspect Git status and history and preserve inherited work.
-Start a dedicated local branch m0.3-command-history from main containing
-the reviewed M0.2 fixes (7eb65a9) and ADR 0005. Resume that branch if it
-already exists and contains this base. Check the actual code and reproduce
-the 176-test baseline in debug and release before editing.
+Start from current main containing the reviewed M0.2 fixes and ADR 0005
+(306199e). A local topic branch is optional. Check the actual code and
+use the recorded 176-test baseline when it still applies.
 
 Read docs/code-quality.md, the checkpoint and shared fixture in
 docs/development.md, docs/plan/core.md (M0.3), ADRs 0003 and 0005,
@@ -159,11 +158,13 @@ cargo test --workspace --locked --offline --release
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
 git diff --check
 
-Review the complete branch diff against the starting commit, including
+Review the complete feature diff against the starting commit, including
 new files. Obtain independent review, resolve findings and repeat affected
 checks and review. Update the checkpoint, handoff, affected diagrams and
 docs/compatibility/m0.3-command-history.md with actual test evidence,
-remaining limits and the next action. Use small local commits. Report
-the branch, base and commit hashes, public API, costs, test results and
-review findings. Stop before M0.4. Do not merge or push.
+remaining limits and the next action. Follow the standing delivery rule
+in AGENTS.md. Once M0.3 passes acceptance and review, commit the feature,
+integrate it into main and push origin main without further confirmation.
+Reuse checks on unchanged work. Verify the remote commit and report its
+hash, public API, costs, test results and review findings. Stop before M0.4.
 ```
