@@ -106,12 +106,29 @@ impl Fingering {
 }
 
 /// The sounding pitches of the open strings, starting with string 1.
+///
+/// String numbers are positions in this list, so an alternative tuning such
+/// as drop D changes the pitch of string 6 but never renumbers a string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Tuning {
     open_strings: Arc<[SpelledPitch]>,
 }
 
 impl Tuning {
+    /// Creates a tuning from the open-string pitches, string 1 first.
+    ///
+    /// Returns [`ValueError::EmptyTuning`] without strings and
+    /// [`ValueError::TooManyStrings`] for more strings than a
+    /// [`StringNumber`] can address.
+    pub fn new(open_strings: impl IntoIterator<Item = SpelledPitch>) -> Result<Self, ValueError> {
+        let open_strings: Arc<[SpelledPitch]> = open_strings.into_iter().collect();
+        match open_strings.len() {
+            0 => Err(ValueError::EmptyTuning),
+            count if count > usize::from(u8::MAX) => Err(ValueError::TooManyStrings(count)),
+            _ => Ok(Self { open_strings }),
+        }
+    }
+
     /// Six-string guitar in standard tuning: E4, B3, G3, D3, A2, E2.
     pub fn standard_guitar() -> Self {
         Self {
@@ -133,27 +150,54 @@ impl Tuning {
     }
 }
 
-/// What a part plays: tuning, capo and written transposition.
+/// What a part plays: tuning, frets, capo and written transposition.
 ///
-/// M0.1 has one initial assignment that covers the whole part. When the
-/// instrument, tuning or capo change inside a part, lookups will take the
-/// position of the note.
+/// The assignment owns every rule that relates a string and fret to a pitch:
+/// the open-string tuning, the capo and the highest fret. Frets are counted
+/// from the capo, so the physical fret is the capo plus the relative fret. It
+/// may not exceed the highest physical fret, counted from the nut.
+///
+/// One initial assignment covers the whole part. When the instrument, tuning
+/// or capo change inside a part, lookups will take the position of the note.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstrumentAssignment {
     tuning: Tuning,
+    highest_fret: Fret,
     capo: Capo,
     transposition: Transposition,
 }
 
+/// The highest fret of [`InstrumentAssignment::standard_guitar`].
+const STANDARD_GUITAR_HIGHEST_FRET: Fret = Fret::new(22);
+
 impl InstrumentAssignment {
-    /// A six-string guitar in standard tuning, written an octave above its
-    /// sounding pitch.
-    pub fn standard_guitar(capo: Capo) -> Self {
-        Self {
-            tuning: Tuning::standard_guitar(),
+    /// A guitar-family instrument written an octave above its sounding pitch.
+    ///
+    /// `highest_fret` is the highest physical fret, counted from the nut.
+    /// Returns [`ValueError::CapoBeyondFretboard`] when the capo clamps a
+    /// higher fret.
+    pub fn guitar(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+        if capo.fret() > highest_fret.get() {
+            return Err(ValueError::CapoBeyondFretboard { capo, highest_fret });
+        }
+        Ok(Self {
+            tuning,
+            highest_fret,
             capo,
             transposition: Transposition::OCTAVE_DOWN,
-        }
+        })
+    }
+
+    /// A six-string, 22-fret guitar in standard tuning, written an octave
+    /// above its sounding pitch.
+    ///
+    /// Returns [`ValueError::CapoBeyondFretboard`] for a capo above fret 22.
+    pub fn standard_guitar(capo: Capo) -> Result<Self, ValueError> {
+        Self::guitar(
+            Tuning::standard_guitar(),
+            STANDARD_GUITAR_HIGHEST_FRET,
+            capo,
+        )
     }
 
     /// Returns the open-string tuning.
@@ -164,6 +208,17 @@ impl InstrumentAssignment {
     /// Returns the capo position.
     pub fn capo(&self) -> Capo {
         self.capo
+    }
+
+    /// Returns the highest physical fret, counted from the nut.
+    pub fn highest_fret(&self) -> Fret {
+        self.highest_fret
+    }
+
+    /// Reports whether the capo plus the relative fret stays within the
+    /// fretboard. The sum is widened, so it cannot overflow.
+    pub(crate) fn fits_fretboard(&self, fret: Fret) -> bool {
+        u16::from(self.capo.fret()) + u16::from(fret.get()) <= u16::from(self.highest_fret.get())
     }
 
     /// Derives the written pitch of a sounding pitch.

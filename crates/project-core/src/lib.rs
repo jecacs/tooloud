@@ -60,7 +60,7 @@
 //! )?;
 //! let voice = Voice::new(VoiceNumber::new(1)?, [event]);
 //! let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
-//! let guitar = InstrumentAssignment::standard_guitar(Capo::NONE);
+//! let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
 //! let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
 //!
 //! let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;

@@ -25,6 +25,15 @@ pub enum Diagnostic {
         /// The note whose fingering conflicts with its pitch.
         note: NoteId,
     },
+    /// The capo plus the relative fret reach past the highest fret.
+    ///
+    /// Imported music may name a fret the instrument definition lacks. The
+    /// note keeps its pitch and fingering, so the musician can choose another
+    /// stop or another instrument definition.
+    FretOutOfRange {
+        /// The note whose stop lies past the fretboard.
+        note: NoteId,
+    },
 }
 
 /// One immutable project snapshot.
@@ -130,7 +139,7 @@ fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
         midi: note.sounding().midi(),
         fingering: note.fingering(),
         capo: instrument.capo(),
-        diagnostics: facts.diagnostic.into_iter().collect(),
+        diagnostics: facts.diagnostics,
     })
 }
 

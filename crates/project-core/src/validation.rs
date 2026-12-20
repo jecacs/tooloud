@@ -28,7 +28,10 @@ pub(crate) fn validate(
 /// What the instrument of a part derives for one of its notes.
 pub(crate) struct NoteFacts {
     pub(crate) written: SpelledPitch,
-    pub(crate) diagnostic: Option<Diagnostic>,
+    /// Playability findings in a fixed order: the fretboard range first,
+    /// then a conflict between pitch and fingering. Empty for most notes, so
+    /// it rarely allocates.
+    pub(crate) diagnostics: Vec<Diagnostic>,
 }
 
 /// Derives the written pitch and the playability of a note on an instrument.
@@ -48,13 +51,20 @@ pub(crate) fn note_facts(
         },
     )?;
     let written = written_pitch(instrument, note)?;
-    // An ordinary note sounds the pitch its string and fret stop. A mismatch
-    // stays representable: it is reported, never corrected or rejected.
-    let diagnostic = (stopped != u16::from(note.sounding().midi()))
-        .then_some(Diagnostic::FingeringConflict { note: note.id() });
+    // Imported music may exceed the fretboard or name a stop that does not
+    // sound the stored pitch. Both stay representable: they are reported,
+    // never corrected or rejected.
+    let mut diagnostics = Vec::new();
+    if !instrument.fits_fretboard(fingering.fret()) {
+        diagnostics.push(Diagnostic::FretOutOfRange { note: note.id() });
+    }
+    // An ordinary note sounds the pitch its string and fret stop.
+    if stopped != u16::from(note.sounding().midi()) {
+        diagnostics.push(Diagnostic::FingeringConflict { note: note.id() });
+    }
     Ok(NoteFacts {
         written,
-        diagnostic,
+        diagnostics,
     })
 }
 
@@ -199,7 +209,7 @@ impl<'a> Validator<'a> {
                 return Err(StructureError::DuplicateNote(note.id()));
             }
             self.diagnostics
-                .extend(note_facts(instrument, note)?.diagnostic);
+                .extend(note_facts(instrument, note)?.diagnostics);
         }
         Ok(index)
     }

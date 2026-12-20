@@ -123,7 +123,7 @@ fn guitar_score_with(capo: Capo, events: impl IntoIterator<Item = Event>) -> Sco
     let staff = Staff::new(staff_id(GUITAR_STAFF), [voice]);
     let part = Part::new(
         part_id(GUITAR),
-        InstrumentAssignment::standard_guitar(capo),
+        InstrumentAssignment::standard_guitar(capo).unwrap(),
         [staff],
     );
     Score::new([part])
@@ -157,7 +157,7 @@ fn staff(id: u128, voices: impl IntoIterator<Item = Voice>) -> Staff {
 fn guitar_part(id: u128, staves: impl IntoIterator<Item = Staff>) -> Part {
     Part::new(
         part_id(id),
-        InstrumentAssignment::standard_guitar(Capo::NONE),
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
         staves,
     )
 }

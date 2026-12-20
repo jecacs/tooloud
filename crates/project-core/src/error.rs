@@ -9,8 +9,9 @@
 use std::fmt;
 
 use crate::{
-    Alteration, EventId, LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId,
-    Rational, SpelledPitch, StaffId, Step, StringNumber, VoiceSlot, WrittenValue,
+    Alteration, Capo, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
+    OrdinaryLength, PartId, Rational, SpelledPitch, StaffId, Step, StringNumber, VoiceSlot,
+    WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -32,6 +33,17 @@ pub enum ValueError {
     ZeroStringNumber,
     /// Voice number 0 does not exist. Voices are numbered from 1.
     ZeroVoiceNumber,
+    /// A tuning needs at least one string.
+    EmptyTuning,
+    /// A tuning has more strings than a string number can address.
+    TooManyStrings(usize),
+    /// A capo clamps a fret above the highest fret of the instrument.
+    CapoBeyondFretboard {
+        /// The rejected capo.
+        capo: Capo,
+        /// The highest physical fret of the instrument.
+        highest_fret: Fret,
+    },
     /// A spelled pitch lies outside MIDI 0 to 127.
     PitchOutOfRange {
         /// The step name of the rejected pitch.
@@ -70,6 +82,18 @@ impl fmt::Display for ValueError {
             ),
             Self::ZeroStringNumber => formatter.write_str("strings are numbered from 1"),
             Self::ZeroVoiceNumber => formatter.write_str("voices are numbered from 1"),
+            Self::EmptyTuning => formatter.write_str("a tuning needs at least one string"),
+            Self::TooManyStrings(count) => write!(
+                formatter,
+                "a tuning holds at most {} strings, got {count}",
+                u8::MAX
+            ),
+            Self::CapoBeyondFretboard { capo, highest_fret } => write!(
+                formatter,
+                "a capo at fret {} lies beyond the highest fret {}",
+                capo.fret(),
+                highest_fret.get()
+            ),
             Self::PitchOutOfRange {
                 step,
                 alteration,
