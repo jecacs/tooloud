@@ -7,6 +7,7 @@
 mod error;
 mod identity;
 mod musical_time;
+mod pitch;
 mod project;
 mod rational;
 mod score;
@@ -15,6 +16,7 @@ mod timeline;
 pub use error::{StructureError, ValueError};
 pub use identity::{MeasureId, ProjectId};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
+pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, Project};
 pub use rational::Rational;
 pub use score::Score;

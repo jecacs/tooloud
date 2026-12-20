@@ -6,8 +6,9 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue, OrdinaryLength, Project,
-    ProjectId, Rational, StructureError, Timeline, ValueError, WrittenValue,
+    Alteration, LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue, OrdinaryLength,
+    Project, ProjectId, Rational, SpelledPitch, Step, StructureError, Timeline, ValueError,
+    WrittenValue,
 };
 
 const PROJECT: u128 = 0x7001;
@@ -36,6 +37,10 @@ fn offset(numerator: i64, denominator: u64) -> LocalOffset {
     LocalOffset::new(rational(numerator, denominator)).unwrap()
 }
 
+fn pitch(step: Step, alteration: Alteration, octave: i8) -> SpelledPitch {
+    SpelledPitch::new(step, alteration, octave).unwrap()
+}
+
 fn four_four(id: u128) -> Measure {
     Measure::new(measure_id(id), quarters(4, 1))
 }
@@ -59,6 +64,48 @@ mod no_score {
             .collect();
         assert_eq!(grid, [(measure_id(BAR_1), quarters(4, 1))]);
         assert!(project.diagnostics().is_empty());
+    }
+}
+
+mod one_note {
+    use super::*;
+
+    #[test]
+    fn spelled_pitches_derive_midi_numbers() {
+        use Alteration::{DoubleFlat, DoubleSharp, Flat, Natural, Sharp};
+        let cases = [
+            (Step::C, Natural, -1, 0),
+            (Step::C, Natural, 4, 60),
+            (Step::E, Natural, 4, 64),
+            (Step::E, Natural, 5, 76),
+            (Step::F, Sharp, 4, 66),
+            (Step::B, Flat, 3, 58),
+            (Step::C, Sharp, 4, 61),
+            (Step::D, Flat, 4, 61),
+            (Step::B, Sharp, 3, 60),
+            (Step::C, Flat, 4, 59),
+            (Step::D, DoubleFlat, 4, 60),
+            (Step::E, DoubleSharp, 2, 42),
+            (Step::G, Natural, 9, 127),
+        ];
+        for (step, alteration, octave, midi) in cases {
+            let value = pitch(step, alteration, octave);
+
+            assert_eq!(value.midi(), midi, "{step:?} {alteration:?} {octave}");
+        }
+    }
+
+    #[test]
+    fn enharmonic_spellings_remain_distinct_pitches() {
+        let c_sharp = pitch(Step::C, Alteration::Sharp, 4);
+        let d_flat = pitch(Step::D, Alteration::Flat, 4);
+
+        assert_ne!(c_sharp, d_flat);
+        assert_eq!(c_sharp.midi(), d_flat.midi());
+        assert_eq!(
+            (d_flat.step(), d_flat.alteration(), d_flat.octave()),
+            (Step::D, Alteration::Flat, 4)
+        );
     }
 }
 
@@ -172,6 +219,26 @@ mod checked_values {
                 value.length().value(),
                 expected,
                 "{base:?} with {dots} dots"
+            );
+        }
+    }
+
+    #[test]
+    fn pitches_outside_the_midi_range_are_rejected() {
+        let cases = [
+            (Step::C, Alteration::Flat, -1),
+            (Step::G, Alteration::Sharp, 9),
+            (Step::C, Alteration::Natural, i8::MIN),
+            (Step::B, Alteration::DoubleSharp, i8::MAX),
+        ];
+        for (step, alteration, octave) in cases {
+            assert_eq!(
+                SpelledPitch::new(step, alteration, octave),
+                Err(ValueError::PitchOutOfRange {
+                    step,
+                    alteration,
+                    octave
+                })
             );
         }
     }

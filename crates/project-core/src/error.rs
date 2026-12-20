@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use crate::{MeasureId, Rational};
+use crate::{Alteration, MeasureId, Rational, Step};
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -25,6 +25,15 @@ pub enum ValueError {
     NegativeOffset(Rational),
     /// A written value had more augmentation dots than supported.
     TooManyDots(u8),
+    /// A spelled pitch lies outside MIDI 0 to 127.
+    PitchOutOfRange {
+        /// The step name of the rejected pitch.
+        step: Step,
+        /// The alteration of the rejected pitch.
+        alteration: Alteration,
+        /// The octave of the rejected pitch.
+        octave: i8,
+    },
 }
 
 impl fmt::Display for ValueError {
@@ -50,6 +59,14 @@ impl fmt::Display for ValueError {
             Self::TooManyDots(dots) => write!(
                 formatter,
                 "a written value supports at most four dots, got {dots}"
+            ),
+            Self::PitchOutOfRange {
+                step,
+                alteration,
+                octave,
+            } => write!(
+                formatter,
+                "pitch {step:?} {alteration:?} {octave} lies outside MIDI 0 to 127"
             ),
         }
     }
