@@ -174,6 +174,7 @@
 //! the musical origin at one constant tempo. Tempo changes, negative pre-roll,
 //! clip anchors and time stretching require separate contracts.
 
+mod edit;
 mod error;
 mod identity;
 mod instrument;
@@ -187,6 +188,7 @@ mod spelling;
 mod timeline;
 mod validation;
 
+pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{EventId, MeasureId, NoteId, PartId, ProjectId, StaffId};
 pub use instrument::{Capo, Fingering, Fret, InstrumentAssignment, StringNumber, Tuning};

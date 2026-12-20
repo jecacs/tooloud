@@ -229,6 +229,14 @@ impl InstrumentAssignment {
         self.transposition.written_from_sounding(sounding)
     }
 
+    /// Derives the sounding pitch of a written pitch, keeping its spelling.
+    ///
+    /// Returns `None` when the sounding pitch cannot be spelled within a
+    /// double sharp or flat, or lies outside MIDI 0 to 127.
+    pub(crate) fn sounding_pitch(&self, written: SpelledPitch) -> Option<SpelledPitch> {
+        self.transposition.sounding_from_written(written)
+    }
+
     /// Returns the MIDI-style number that every spelling of the written pitch
     /// shares. It may lie outside 0 to 127.
     pub(crate) fn written_pitch_number(&self, sounding: SpelledPitch) -> i32 {
@@ -247,6 +255,29 @@ impl InstrumentAssignment {
                 + u16::from(self.capo.fret())
                 + u16::from(fingering.fret().get()),
         )
+    }
+
+    /// Returns the relative fret at which a string stops a MIDI note, or
+    /// `None` when the string is missing, lies above the note, or would need
+    /// a fret past the fretboard.
+    pub(crate) fn fret_for(&self, string: StringNumber, midi: u8) -> Option<Fret> {
+        let open = self.tuning.open_string(string)?;
+        let above_capo = i16::from(midi) - i16::from(open.midi()) - i16::from(self.capo.fret());
+        let fret = Fret::new(u8::try_from(above_capo).ok()?);
+        self.fits_fretboard(fret).then_some(fret)
+    }
+
+    /// Returns every string and fret that stops a MIDI note within the
+    /// fretboard, string 1 first.
+    pub(crate) fn fingerings_for(&self, midi: u8) -> Vec<Fingering> {
+        (1..=u8::MAX)
+            .take(self.tuning.open_strings().len())
+            .filter_map(|number| {
+                let string = StringNumber::new(number).ok()?;
+                let fret = self.fret_for(string, midi)?;
+                Some(Fingering::new(string, fret))
+            })
+            .collect()
     }
 }
 

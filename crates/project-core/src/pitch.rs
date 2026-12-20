@@ -234,6 +234,15 @@ impl Transposition {
         sounding.shifted(-i32::from(self.diatonic), -i32::from(self.chromatic))
     }
 
+    /// Derives the sounding pitch of a written pitch, keeping its spelling.
+    ///
+    /// This inverts [`Self::written_from_sounding`] step for step. Returns
+    /// `None` when the sounding pitch would need more than a double sharp or
+    /// flat, or would lie outside MIDI 0 to 127.
+    pub(crate) fn sounding_from_written(self, written: SpelledPitch) -> Option<SpelledPitch> {
+        written.shifted(i32::from(self.diatonic), i32::from(self.chromatic))
+    }
+
     /// Returns the MIDI-style number of the written pitch, which may lie
     /// outside 0 to 127. Every spelling of the written pitch has this number.
     pub(crate) fn written_number(self, sounding: SpelledPitch) -> i32 {
@@ -301,6 +310,42 @@ mod tests {
         // G9 is MIDI 127, so G10 lies beyond the MIDI range.
         assert_eq!(
             Transposition::OCTAVE_DOWN.written_from_sounding(p(Step::G, Natural, 9)),
+            None
+        );
+    }
+
+    #[test]
+    fn written_pitches_transpose_back_to_their_sounding_spelling() {
+        let cases = [
+            (
+                Transposition::OCTAVE_DOWN,
+                p(Step::E, Natural, 5),
+                p(Step::E, Natural, 4),
+            ),
+            (
+                Transposition::OCTAVE_DOWN,
+                p(Step::F, Sharp, 5),
+                p(Step::F, Sharp, 4),
+            ),
+            (
+                Transposition::OCTAVE_DOWN,
+                p(Step::G, Flat, 5),
+                p(Step::G, Flat, 4),
+            ),
+            (B_FLAT, p(Step::D, Natural, 4), p(Step::C, Natural, 4)),
+            (B_FLAT, p(Step::B, Sharp, 3), p(Step::A, Sharp, 3)),
+            (HORN_IN_F, p(Step::G, Natural, 4), p(Step::C, Natural, 4)),
+        ];
+        for (transposition, written, sounding) in cases {
+            assert_eq!(
+                transposition.sounding_from_written(written),
+                Some(sounding),
+                "{transposition:?} {written:?}"
+            );
+        }
+        // Written C-1 is MIDI 0. Guitar would sound an octave below it.
+        assert_eq!(
+            Transposition::OCTAVE_DOWN.sounding_from_written(p(Step::C, Natural, -1)),
             None
         );
     }

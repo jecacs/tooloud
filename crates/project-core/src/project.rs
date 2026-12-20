@@ -116,16 +116,39 @@ impl Project {
     /// lookup searches the score in order, so its cost grows with the number
     /// of notes before the one requested.
     pub fn describe_note(&self, note: NoteId) -> Option<NoteDescription> {
+        self.find_note(note).and_then(|entry| describe(&entry))
+    }
+
+    /// Finds a note with the part, staff, voice and event that hold it.
+    ///
+    /// The search visits notes in score order and stops at the match.
+    pub(crate) fn find_note(&self, note: NoteId) -> Option<NoteInContext<'_>> {
         self.score
             .as_ref()?
             .notes_in_context()
             .find(|entry| entry.note.id() == note)
-            .and_then(|entry| describe(&entry))
     }
 }
 
 /// Builds the description of a note that belongs to a validated project.
 fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
+    // Validation derived the same facts for every stored note, so a failure
+    // here would mean an invalid project exists. Debug builds stop on it.
+    let description = derive_description(entry);
+    debug_assert!(
+        description.is_ok(),
+        "a validated project holds a note it cannot describe"
+    );
+    description.ok()
+}
+
+/// Derives the description of a note in its context.
+///
+/// The note may be a proposed replacement that no project holds yet, so the
+/// derivation reports a note its instrument cannot describe as an error.
+pub(crate) fn derive_description(
+    entry: &NoteInContext<'_>,
+) -> Result<NoteDescription, StructureError> {
     let NoteInContext {
         part,
         staff,
@@ -134,15 +157,8 @@ fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
         note,
     } = *entry;
     let instrument = part.instrument();
-    // Validation derived the same facts for every stored note, so a failure
-    // here would mean an invalid project exists. Debug builds stop on it.
-    let facts = note_facts(instrument, note);
-    debug_assert!(
-        facts.is_ok(),
-        "a validated project holds a note it cannot describe"
-    );
-    let facts = facts.ok()?;
-    Some(NoteDescription {
+    let facts = note_facts(instrument, note)?;
+    Ok(NoteDescription {
         note: note.id(),
         event: event.id(),
         part: part.id(),

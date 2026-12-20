@@ -5,11 +5,11 @@
 //! it is compared with. Case letters refer to the M0.2 assignment.
 
 use librecompose_project_core::{
-    Alteration, Capo, Diagnostic, Event, EventId, Fingering, Fret, InstrumentAssignment,
-    LocalOffset, Measure, MeasureId, MeasurePosition, NotationNote, Note, NoteId, NoteSource,
-    NoteValue, OrdinaryLength, Part, PartId, PotentialAttack, Project, ProjectId, Rational, Score,
-    SpelledPitch, Staff, StaffId, Step, StringNumber, TabNote, Timeline, Tuning, ValueError, Voice,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    Alteration, Capo, Diagnostic, EditError, Event, EventId, Fingering, Fret, InstrumentAssignment,
+    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, NotationNote, Note, NoteId,
+    NoteReplacement, NoteSource, NoteValue, OrdinaryLength, Part, PartId, PotentialAttack, Project,
+    ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber, TabNote,
+    Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7002;
@@ -120,7 +120,14 @@ fn one_note_project(
     sounding: SpelledPitch,
     stop: Fingering,
 ) -> Project {
-    let note = Note::new(NoteId::new(G1).unwrap(), sounding, stop);
+    project_with_note(
+        instrument,
+        Note::new(NoteId::new(G1).unwrap(), sounding, stop),
+    )
+}
+
+/// A one-bar project whose guitar holds `note` as a quarter at local zero.
+fn project_with_note(instrument: InstrumentAssignment, note: Note) -> Project {
     let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
     let event = Event::new(
         EventId::new(G1_EVENT).unwrap(),
@@ -497,5 +504,552 @@ mod bulk {
 
         assert_eq!(empty_score.describe_notes().count(), 0);
         assert_eq!(audio_only.describe_notes().count(), 0);
+    }
+}
+
+/// The reference project: `g1` sounds E4 on open string 1.
+fn g1_project_with(instrument: InstrumentAssignment) -> Project {
+    one_note_project(instrument, natural(Step::E, 4), fingering(1, 0))
+}
+
+fn g1_project() -> Project {
+    g1_project_with(standard_guitar(0))
+}
+
+fn key(fifths: i8) -> KeySignature {
+    KeySignature::new(fifths).unwrap()
+}
+
+/// The key of the shared musical example: G major, one sharp.
+fn g_major() -> KeySignature {
+    key(1)
+}
+
+fn sharp(step: Step, octave: i8) -> SpelledPitch {
+    pitch(step, Alteration::Sharp, octave)
+}
+
+fn flat(step: Step, octave: i8) -> SpelledPitch {
+    pitch(step, Alteration::Flat, octave)
+}
+
+/// Unwraps a written-pitch edit that keeps the selected string.
+fn replacement(edit: WrittenPitchEdit) -> NoteReplacement {
+    match edit {
+        WrittenPitchEdit::Replacement(replacement) => replacement,
+        other => panic!("expected a replacement, got {other:?}"),
+    }
+}
+
+mod fret_edits {
+    use super::*;
+
+    #[test]
+    fn case_b_fret_two_gives_f_sharp_and_keeps_note_and_event() {
+        let project = g1_project();
+        let before = project.describe_note(note_id(G1)).unwrap();
+
+        let proposal = project
+            .propose_fret_edit(note_id(G1), fingering(1, 2), g_major())
+            .unwrap();
+
+        let note = proposal.note();
+        assert_eq!(note.id(), note_id(G1));
+        assert_eq!(note.sounding(), sharp(Step::F, 4));
+        assert_eq!(note.fingering(), fingering(1, 2));
+        let preview = proposal.preview();
+        assert_eq!(preview.source(), g1_source());
+        assert_eq!(preview.written, sharp(Step::F, 5));
+        assert_eq!(preview.midi, 66);
+        assert!(preview.diagnostics.is_empty());
+        assert_eq!(project.describe_note(note_id(G1)), Some(before));
+    }
+
+    #[test]
+    fn fret_three_gives_g_in_the_reference_key() {
+        let proposal = g1_project()
+            .propose_fret_edit(note_id(G1), fingering(1, 3), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().sounding(), natural(Step::G, 4));
+        assert_eq!(proposal.preview().written, natural(Step::G, 5));
+        assert_eq!(proposal.preview().midi, 67);
+    }
+
+    #[test]
+    fn case_c_string_two_fret_seven_keeps_its_alternative_fingering() {
+        let proposal = g1_project()
+            .propose_fret_edit(note_id(G1), fingering(2, 7), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().fingering(), fingering(2, 7));
+        assert_eq!(proposal.note().sounding(), sharp(Step::F, 4));
+        assert_eq!(proposal.preview().written, sharp(Step::F, 5));
+        assert_eq!(proposal.preview().midi, 66);
+        assert_eq!(proposal.preview().tablature().fingering, fingering(2, 7));
+    }
+
+    #[test]
+    fn case_d_the_capo_is_applied_once() {
+        // With capo 2, open string 1 sounds F♯4 and relative fret 1 sounds G4.
+        let project = one_note_project(standard_guitar(2), sharp(Step::F, 4), fingering(1, 0));
+        let open = project.describe_note(note_id(G1)).unwrap();
+
+        let proposal = project
+            .propose_fret_edit(note_id(G1), fingering(1, 1), g_major())
+            .unwrap();
+
+        assert!(open.diagnostics.is_empty());
+        assert_eq!((open.written, open.midi), (sharp(Step::F, 5), 66));
+        assert_eq!(proposal.note().sounding(), natural(Step::G, 4));
+        assert_eq!(proposal.preview().written, natural(Step::G, 5));
+        assert_eq!(proposal.preview().midi, 67);
+        assert_eq!(proposal.preview().capo, Capo::at_fret(2));
+    }
+
+    #[test]
+    fn case_e_the_open_lowest_string_sounds_e2() {
+        let proposal = g1_project()
+            .propose_fret_edit(note_id(G1), fingering(6, 0), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().sounding(), natural(Step::E, 2));
+        assert_eq!(proposal.preview().written, natural(Step::E, 3));
+        assert_eq!(proposal.preview().midi, 40);
+    }
+
+    #[test]
+    fn a_flat_key_spells_a_new_black_key_with_a_flat() {
+        let proposal = g1_project()
+            .propose_fret_edit(note_id(G1), fingering(1, 2), key(-1))
+            .unwrap();
+
+        assert_eq!(proposal.note().sounding(), flat(Step::G, 4));
+        assert_eq!(proposal.preview().written, flat(Step::G, 5));
+        assert_eq!(proposal.preview().midi, 66);
+    }
+
+    #[test]
+    fn a_new_stop_for_the_same_pitch_keeps_its_spelling() {
+        // F♭4 is E4 spelled differently. String 2 fret 5 stops it too.
+        let project = one_note_project(standard_guitar(0), flat(Step::F, 4), fingering(1, 0));
+
+        let proposal = project
+            .propose_fret_edit(note_id(G1), fingering(2, 5), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().sounding(), flat(Step::F, 4));
+        assert_eq!(proposal.preview().written, flat(Step::F, 5));
+        assert_eq!(proposal.note().fingering(), fingering(2, 5));
+    }
+}
+
+mod overrides {
+    use super::*;
+
+    /// Open string 2 is B3, so fret 2 stops C♯4. Notation respells it D♭5.
+    fn respelled_project() -> Project {
+        let note = Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 2))
+            .with_written_override(flat(Step::D, 5));
+        project_with_note(standard_guitar(0), note)
+    }
+
+    #[test]
+    fn a_stop_that_keeps_the_pitch_keeps_the_override() {
+        // String 3 fret 6 stops C♯4 as well.
+        let proposal = respelled_project()
+            .propose_fret_edit(note_id(G1), fingering(3, 6), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().written_override(), Some(flat(Step::D, 5)));
+        assert_eq!(proposal.note().sounding(), sharp(Step::C, 4));
+        assert_eq!(proposal.preview().written, flat(Step::D, 5));
+    }
+
+    #[test]
+    fn a_pitch_change_drops_the_stale_override() {
+        // Fret 3 on string 2 stops D4, which D♭5 would misname.
+        let proposal = respelled_project()
+            .propose_fret_edit(note_id(G1), fingering(2, 3), g_major())
+            .unwrap();
+
+        assert_eq!(proposal.note().written_override(), None);
+        assert_eq!(proposal.note().sounding(), natural(Step::D, 4));
+        assert_eq!(proposal.preview().written, natural(Step::D, 5));
+    }
+
+    #[test]
+    fn a_written_pitch_edit_replaces_the_override_with_the_request() {
+        let proposal = replacement(
+            respelled_project()
+                .propose_written_pitch(note_id(G1), sharp(Step::C, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note().written_override(), None);
+        assert_eq!(proposal.note().fingering(), fingering(2, 2));
+        assert_eq!(proposal.preview().written, sharp(Step::C, 5));
+    }
+}
+
+mod tunings {
+    use super::*;
+
+    fn drop_d_guitar() -> InstrumentAssignment {
+        InstrumentAssignment::guitar(drop_d_tuning(), Fret::new(22), Capo::NONE).unwrap()
+    }
+
+    #[test]
+    fn case_f_drop_d_sounds_d2_on_the_open_sixth_string() {
+        let project = g1_project_with(drop_d_guitar());
+
+        let sixth = project
+            .propose_fret_edit(note_id(G1), fingering(6, 0), g_major())
+            .unwrap();
+        let fifth = project
+            .propose_fret_edit(note_id(G1), fingering(5, 0), g_major())
+            .unwrap();
+
+        assert_eq!(sixth.note().sounding(), natural(Step::D, 2));
+        assert_eq!(sixth.preview().written, natural(Step::D, 3));
+        assert_eq!(sixth.preview().midi, 38);
+        assert_eq!(fifth.note().sounding(), natural(Step::A, 2));
+        assert_eq!(fifth.preview().midi, 45);
+    }
+
+    #[test]
+    fn a_stored_open_sixth_string_follows_the_declared_tuning() {
+        let drop_d = one_note_project(drop_d_guitar(), natural(Step::D, 2), fingering(6, 0));
+        let standard = one_note_project(standard_guitar(0), natural(Step::D, 2), fingering(6, 0));
+
+        assert!(drop_d.diagnostics().is_empty());
+        assert_eq!(
+            standard.diagnostics(),
+            [Diagnostic::FingeringConflict { note: note_id(G1) }]
+        );
+        let tab = drop_d.describe_notes().next().unwrap().tablature();
+        assert_eq!(tab.fingering, fingering(6, 0));
+    }
+}
+
+mod written_edits {
+    use super::*;
+
+    #[test]
+    fn case_g_written_f_sharp_five_keeps_string_one_at_fret_two() {
+        let project = g1_project();
+
+        let proposal = replacement(
+            project
+                .propose_written_pitch(note_id(G1), sharp(Step::F, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note().id(), note_id(G1));
+        assert_eq!(proposal.note().sounding(), sharp(Step::F, 4));
+        assert_eq!(proposal.note().fingering(), fingering(1, 2));
+        assert_eq!(proposal.preview().written, sharp(Step::F, 5));
+        assert_eq!(proposal.preview().midi, 66);
+        assert_eq!(proposal.preview().source(), g1_source());
+    }
+
+    #[test]
+    fn case_h_written_d5_asks_for_another_string() {
+        let project = g1_project();
+        let before = project.describe_note(note_id(G1));
+
+        let edit = project
+            .propose_written_pitch(note_id(G1), natural(Step::D, 5))
+            .unwrap();
+
+        assert_eq!(
+            edit,
+            WrittenPitchEdit::ChooseString(vec![
+                fingering(2, 3),
+                fingering(3, 7),
+                fingering(4, 12),
+                fingering(5, 17),
+                fingering(6, 22),
+            ])
+        );
+        assert_eq!(project.describe_note(note_id(G1)), before);
+    }
+
+    #[test]
+    fn an_explicit_string_choice_applies_the_requested_pitch() {
+        let proposal = g1_project()
+            .propose_written_pitch_on(note_id(G1), natural(Step::D, 5), string(3))
+            .unwrap();
+
+        assert_eq!(proposal.note().sounding(), natural(Step::D, 4));
+        assert_eq!(proposal.note().fingering(), fingering(3, 7));
+        assert_eq!(proposal.preview().written, natural(Step::D, 5));
+        assert_eq!(proposal.preview().midi, 62);
+    }
+
+    #[test]
+    fn case_i_a_pitch_below_the_lowest_open_string_is_unplayable() {
+        let project = g1_project();
+        let before = project.describe_note(note_id(G1));
+
+        // Written D3 sounds D2, MIDI 38, below the open E2 at MIDI 40.
+        let edit = project
+            .propose_written_pitch(note_id(G1), natural(Step::D, 3))
+            .unwrap();
+
+        assert_eq!(edit, WrittenPitchEdit::Unplayable);
+        assert_eq!(project.describe_note(note_id(G1)), before);
+    }
+
+    #[test]
+    fn case_j_written_f_sharp_and_g_flat_keep_their_spellings() {
+        let project = g1_project();
+
+        let f_sharp = replacement(
+            project
+                .propose_written_pitch(note_id(G1), sharp(Step::F, 5))
+                .unwrap(),
+        );
+        let g_flat = replacement(
+            project
+                .propose_written_pitch(note_id(G1), flat(Step::G, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(f_sharp.preview().written, sharp(Step::F, 5));
+        assert_eq!(g_flat.preview().written, flat(Step::G, 5));
+        assert_eq!(f_sharp.note().sounding(), sharp(Step::F, 4));
+        assert_eq!(g_flat.note().sounding(), flat(Step::G, 4));
+        assert_eq!((f_sharp.preview().midi, g_flat.preview().midi), (66, 66));
+        assert_eq!(f_sharp.note().fingering(), g_flat.note().fingering());
+    }
+
+    #[test]
+    fn a_selected_alternative_string_stays_selected() {
+        // F♯4 on string 2 fret 7. Written G5 stays on string 2, at fret 8.
+        let project = one_note_project(standard_guitar(0), sharp(Step::F, 4), fingering(2, 7));
+
+        let proposal = replacement(
+            project
+                .propose_written_pitch(note_id(G1), natural(Step::G, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note().fingering(), fingering(2, 8));
+        assert_eq!(proposal.preview().midi, 67);
+    }
+}
+
+mod failures {
+    use super::*;
+
+    #[test]
+    fn an_unknown_note_is_reported() {
+        let project = g1_project();
+        let unknown = note_id(0x5999);
+
+        assert_eq!(
+            project.propose_fret_edit(unknown, fingering(1, 2), g_major()),
+            Err(EditError::UnknownNote(unknown))
+        );
+        assert_eq!(
+            project.propose_written_pitch(unknown, sharp(Step::F, 5)),
+            Err(EditError::UnknownNote(unknown))
+        );
+        assert_eq!(
+            project.propose_written_pitch_on(unknown, sharp(Step::F, 5), string(1)),
+            Err(EditError::UnknownNote(unknown))
+        );
+    }
+
+    #[test]
+    fn a_missing_string_is_rejected() {
+        let project = g1_project();
+        let missing = Err(EditError::StringNotOnInstrument {
+            string: string(7),
+            string_count: 6,
+        });
+
+        assert_eq!(
+            project.propose_fret_edit(note_id(G1), fingering(7, 0), g_major()),
+            missing
+        );
+        assert_eq!(
+            project.propose_written_pitch_on(note_id(G1), natural(Step::D, 5), string(7)),
+            missing
+        );
+    }
+
+    #[test]
+    fn a_fret_above_the_highest_fret_is_rejected() {
+        let project = g1_project();
+
+        let highest = project
+            .propose_fret_edit(note_id(G1), fingering(1, 22), g_major())
+            .unwrap();
+
+        assert_eq!(highest.note().sounding(), natural(Step::D, 6));
+        assert_eq!(
+            project.propose_fret_edit(note_id(G1), fingering(1, 23), g_major()),
+            Err(EditError::FretOutOfRange {
+                fingering: fingering(1, 23),
+                capo: Capo::NONE,
+                highest_fret: Fret::new(22),
+            })
+        );
+    }
+
+    #[test]
+    fn capo_and_relative_fret_together_must_stay_on_the_fretboard() {
+        // With capo 2 on a 22-fret guitar, relative fret 20 is physical fret 22.
+        let project = one_note_project(standard_guitar(2), sharp(Step::F, 4), fingering(1, 0));
+
+        let highest = project
+            .propose_fret_edit(note_id(G1), fingering(1, 20), g_major())
+            .unwrap();
+
+        assert_eq!(highest.note().sounding(), natural(Step::D, 6));
+        assert_eq!(
+            project.propose_fret_edit(note_id(G1), fingering(1, 21), g_major()),
+            Err(EditError::FretOutOfRange {
+                fingering: fingering(1, 21),
+                capo: Capo::at_fret(2),
+                highest_fret: Fret::new(22),
+            })
+        );
+    }
+
+    #[test]
+    fn extreme_frets_are_checked_without_overflow() {
+        let project = g1_project();
+        // A 255-fret neck with capo 200 reaches physical fret 255, but string 1
+        // would then sound 255 semitones above E4, far beyond MIDI 127.
+        let long_neck = InstrumentAssignment::guitar(
+            Tuning::standard_guitar(),
+            Fret::new(255),
+            Capo::at_fret(200),
+        )
+        .unwrap();
+        let long_project = g1_project_with(long_neck);
+
+        assert_eq!(
+            project.propose_fret_edit(note_id(G1), fingering(1, 255), g_major()),
+            Err(EditError::FretOutOfRange {
+                fingering: fingering(1, 255),
+                capo: Capo::NONE,
+                highest_fret: Fret::new(22),
+            })
+        );
+        assert_eq!(
+            long_project.propose_fret_edit(note_id(G1), fingering(1, 55), g_major()),
+            Err(EditError::UnrepresentableSoundingPitch)
+        );
+    }
+
+    #[test]
+    fn a_written_pitch_above_the_midi_range_is_rejected() {
+        // One string tuned to G8, MIDI 115, written an octave higher. Fret 1
+        // stops G♯8, which would be written G♯9, MIDI 128.
+        let high_string = Tuning::new([natural(Step::G, 8)]).unwrap();
+        let instrument =
+            InstrumentAssignment::guitar(high_string, Fret::new(22), Capo::NONE).unwrap();
+        let project = one_note_project(instrument, natural(Step::G, 8), fingering(1, 0));
+
+        assert_eq!(
+            project.propose_fret_edit(note_id(G1), fingering(1, 1), g_major()),
+            Err(EditError::UnrepresentableWrittenPitch)
+        );
+    }
+
+    #[test]
+    fn a_written_pitch_sounding_below_the_midi_range_is_rejected() {
+        // Written C-1 is MIDI 0, and guitar sounds an octave lower.
+        assert_eq!(
+            g1_project().propose_written_pitch(note_id(G1), natural(Step::C, -1)),
+            Err(EditError::UnrepresentableSoundingPitch)
+        );
+    }
+
+    #[test]
+    fn a_string_that_cannot_play_the_pitch_is_an_invalid_choice() {
+        // Open string 1 is E4, so it cannot sound D4 without a capo.
+        assert_eq!(
+            g1_project().propose_written_pitch_on(note_id(G1), natural(Step::D, 5), string(1)),
+            Err(EditError::StringCannotPlay { string: string(1) })
+        );
+    }
+
+    #[test]
+    fn rejected_edits_leave_the_project_unchanged() {
+        let project = g1_project();
+        let before: Vec<_> = project.describe_notes().collect();
+
+        let rejected = [
+            project.propose_fret_edit(note_id(G1), fingering(1, 23), g_major()),
+            project.propose_written_pitch_on(note_id(G1), natural(Step::D, 5), string(1)),
+        ];
+
+        assert!(rejected.iter().all(Result::is_err));
+        let after: Vec<_> = project.describe_notes().collect();
+        assert_eq!(after, before);
+        assert!(project.diagnostics().is_empty());
+    }
+}
+
+mod round_trips {
+    use super::*;
+
+    #[test]
+    fn every_fret_on_string_one_returns_through_notation_to_its_stop() {
+        let project = g1_project();
+        for fret in 0..=22 {
+            let by_fret = project
+                .propose_fret_edit(note_id(G1), fingering(1, fret), g_major())
+                .unwrap();
+
+            let by_pitch = replacement(
+                project
+                    .propose_written_pitch(note_id(G1), by_fret.preview().written)
+                    .unwrap(),
+            );
+
+            // One fret is one semitone above the open E4, MIDI 64.
+            assert_eq!(by_fret.preview().midi, 64 + fret);
+            assert_eq!(by_pitch.note().fingering(), fingering(1, fret));
+            assert_eq!(by_pitch.note().sounding(), by_fret.note().sounding());
+            assert_eq!(by_pitch.preview().written, by_fret.preview().written);
+        }
+    }
+
+    #[test]
+    fn capo_relative_frets_return_through_notation() {
+        let project = one_note_project(standard_guitar(2), sharp(Step::F, 4), fingering(1, 0));
+        let by_fret = project
+            .propose_fret_edit(note_id(G1), fingering(1, 1), g_major())
+            .unwrap();
+
+        let by_pitch = replacement(
+            project
+                .propose_written_pitch(note_id(G1), by_fret.preview().written)
+                .unwrap(),
+        );
+
+        assert_eq!(by_pitch.note().fingering(), fingering(1, 1));
+        assert_eq!(by_pitch.preview().written, natural(Step::G, 5));
+    }
+
+    #[test]
+    fn every_view_of_a_proposal_resolves_to_the_source() {
+        let proposal = g1_project()
+            .propose_fret_edit(note_id(G1), fingering(1, 2), g_major())
+            .unwrap();
+        let preview = proposal.preview();
+
+        assert_eq!(preview.notation().source, g1_source());
+        assert_eq!(preview.tablature().source, g1_source());
+        assert_eq!(preview.attack().source, g1_source());
+        assert_eq!(preview.notation().written, sharp(Step::F, 5));
+        assert_eq!(preview.tablature().fingering, fingering(1, 2));
+        assert_eq!(preview.attack().midi, 66);
     }
 }
