@@ -14,7 +14,7 @@ mod timeline;
 
 pub use error::{StructureError, ValueError};
 pub use identity::{MeasureId, ProjectId};
-pub use musical_time::OrdinaryLength;
+pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use project::{Diagnostic, Project};
 pub use rational::Rational;
 pub use score::Score;

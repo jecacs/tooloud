@@ -6,8 +6,8 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    Measure, MeasureId, OrdinaryLength, Project, ProjectId, Rational, StructureError, Timeline,
-    ValueError,
+    LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue, OrdinaryLength, Project,
+    ProjectId, Rational, StructureError, Timeline, ValueError, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7001;
@@ -29,6 +29,11 @@ fn rational(numerator: i64, denominator: u64) -> Rational {
 /// An exact positive length in quarter notes.
 fn quarters(numerator: i64, denominator: u64) -> OrdinaryLength {
     OrdinaryLength::new(rational(numerator, denominator)).unwrap()
+}
+
+/// An exact nonnegative measure-relative offset in quarter notes.
+fn offset(numerator: i64, denominator: u64) -> LocalOffset {
+    LocalOffset::new(rational(numerator, denominator)).unwrap()
 }
 
 fn four_four(id: u128) -> Measure {
@@ -76,6 +81,17 @@ mod coordinates_and_identity {
         assert_eq!(timeline.measures()[1].id(), measure_id(BAR_1));
         assert!(timeline.measure(measure_id(0x1999)).is_none());
     }
+
+    #[test]
+    fn equal_local_offsets_in_two_measures_are_distinct_positions() {
+        let first = MeasurePosition::new(measure_id(BAR_1), LocalOffset::ZERO);
+        let second = MeasurePosition::new(measure_id(BAR_2), LocalOffset::ZERO);
+
+        assert_ne!(first, second);
+        assert_eq!(first.offset(), second.offset());
+        assert_eq!(first.measure(), measure_id(BAR_1));
+        assert_eq!(second.measure(), measure_id(BAR_2));
+    }
 }
 
 mod checked_values {
@@ -110,6 +126,62 @@ mod checked_values {
             Err(ValueError::NonPositiveLength(rational(-1, 4)))
         );
         assert_eq!(quarters(3, 2).value(), rational(3, 2));
+    }
+
+    #[test]
+    fn local_offsets_cannot_be_negative() {
+        assert_eq!(
+            LocalOffset::new(rational(-1, 2)),
+            Err(ValueError::NegativeOffset(rational(-1, 2)))
+        );
+        assert_eq!(LocalOffset::new(Rational::ZERO), Ok(LocalOffset::ZERO));
+        assert_eq!(offset(6, 4).value(), rational(3, 2));
+        assert!(offset(1, 3) < offset(1, 2));
+    }
+
+    #[test]
+    fn unrepresentable_arithmetic_is_reported_instead_of_wrapping() {
+        assert_eq!(
+            rational(7, 2).checked_add(rational(1, 1)),
+            Some(rational(9, 2))
+        );
+        assert_eq!(rational(i64::MAX, 1).checked_add(rational(1, 1)), None);
+        assert_eq!(rational(i64::MIN, 1).checked_add(rational(-1, 1)), None);
+    }
+
+    #[test]
+    fn written_values_have_exact_lengths() {
+        let cases = [
+            (NoteValue::Whole, 0, rational(4, 1)),
+            (NoteValue::Half, 1, rational(3, 1)),
+            (NoteValue::Quarter, 0, rational(1, 1)),
+            (NoteValue::Quarter, 1, rational(3, 2)),
+            (NoteValue::Quarter, 2, rational(7, 4)),
+            (NoteValue::Eighth, 0, rational(1, 2)),
+            (NoteValue::Sixteenth, 0, rational(1, 4)),
+            (NoteValue::ThirtySecond, 0, rational(1, 8)),
+            (NoteValue::SixtyFourth, 0, rational(1, 16)),
+            (NoteValue::HundredTwentyEighth, 4, rational(31, 512)),
+        ];
+        for (base, dots, expected) in cases {
+            let value = WrittenValue::new(base, dots).unwrap();
+
+            assert_eq!(value.base(), base);
+            assert_eq!(value.dots(), dots);
+            assert_eq!(
+                value.length().value(),
+                expected,
+                "{base:?} with {dots} dots"
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_four_dots_are_rejected() {
+        assert_eq!(
+            WrittenValue::new(NoteValue::Quarter, 5),
+            Err(ValueError::TooManyDots(5))
+        );
     }
 }
 

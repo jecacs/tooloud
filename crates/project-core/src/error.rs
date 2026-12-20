@@ -21,6 +21,10 @@ pub enum ValueError {
     ArithmeticOverflow,
     /// An ordinary length or measure length was zero or negative.
     NonPositiveLength(Rational),
+    /// A measure-relative offset was negative.
+    NegativeOffset(Rational),
+    /// A written value had more augmentation dots than supported.
+    TooManyDots(u8),
 }
 
 impl fmt::Display for ValueError {
@@ -37,6 +41,16 @@ impl fmt::Display for ValueError {
                     "length must be positive, got {length} quarter notes"
                 )
             }
+            Self::NegativeOffset(offset) => {
+                write!(
+                    formatter,
+                    "local offset must not be negative, got {offset} quarter notes"
+                )
+            }
+            Self::TooManyDots(dots) => write!(
+                formatter,
+                "a written value supports at most four dots, got {dots}"
+            ),
         }
     }
 }
