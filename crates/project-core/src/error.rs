@@ -8,7 +8,10 @@
 
 use std::fmt;
 
-use crate::{Alteration, MeasureId, Rational, Step};
+use crate::{
+    Alteration, EventId, LocalOffset, MeasureId, NoteId, OrdinaryLength, PartId, Rational,
+    SpelledPitch, StaffId, Step, StringNumber, VoiceSlot,
+};
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +93,69 @@ pub enum StructureError {
     EmptyTimeline,
     /// Two measures of the timeline share an identity.
     DuplicateMeasure(MeasureId),
+    /// Two parts of the score share an identity.
+    DuplicatePart(PartId),
+    /// Two staves of the score share an identity, even in different parts.
+    DuplicateStaff(StaffId),
+    /// A staff has two voices with the same number.
+    DuplicateVoice(VoiceSlot),
+    /// Two events of the score share an identity.
+    DuplicateEvent(EventId),
+    /// Two notes of the score share an identity.
+    DuplicateNote(NoteId),
+    /// An event refers to a measure that the timeline does not contain.
+    MissingMeasure {
+        /// The event with the dangling measure reference.
+        event: EventId,
+        /// The measure that does not exist.
+        measure: MeasureId,
+    },
+    /// An event ends after the actual end of its measure.
+    MeasureOverflow {
+        /// The event that does not fit.
+        event: EventId,
+        /// The measure that contains the event.
+        measure: MeasureId,
+        /// The exclusive end of the event.
+        end: LocalOffset,
+        /// The actual length of the measure.
+        measure_length: OrdinaryLength,
+    },
+    /// An event starts before the previous event of its voice ends.
+    ///
+    /// The events of a voice must be listed in time order without overlap.
+    /// Simultaneous notes belong in another voice or, later, in a chord.
+    EventOutOfSequence {
+        /// The voice that holds both events.
+        voice: VoiceSlot,
+        /// The event listed first.
+        previous: EventId,
+        /// The event that starts too early.
+        event: EventId,
+    },
+    /// A note uses a string that its instrument does not have.
+    StringNotOnInstrument {
+        /// The note with the invalid string.
+        note: NoteId,
+        /// The string the note names.
+        string: StringNumber,
+        /// The number of strings on the instrument.
+        string_count: usize,
+    },
+    /// The written pitch of a note needs more than a double sharp or flat, or
+    /// lies outside MIDI 0 to 127.
+    UnrepresentableWrittenPitch {
+        /// The note whose written pitch cannot be spelled.
+        note: NoteId,
+    },
+    /// A written spelling override names a pitch other than the one the
+    /// transposition gives. An override may only respell that pitch.
+    WrittenOverrideMismatch {
+        /// The note with the override.
+        note: NoteId,
+        /// The rejected written spelling.
+        written: SpelledPitch,
+    },
 }
 
 impl fmt::Display for StructureError {
@@ -99,6 +165,53 @@ impl fmt::Display for StructureError {
             Self::DuplicateMeasure(measure) => {
                 write!(formatter, "measure identity {measure:?} appears twice")
             }
+            Self::DuplicatePart(part) => write!(formatter, "part identity {part:?} appears twice"),
+            Self::DuplicateStaff(staff) => {
+                write!(formatter, "staff identity {staff:?} appears twice")
+            }
+            Self::DuplicateVoice(voice) => write!(formatter, "voice slot {voice:?} appears twice"),
+            Self::DuplicateEvent(event) => {
+                write!(formatter, "event identity {event:?} appears twice")
+            }
+            Self::DuplicateNote(note) => write!(formatter, "note identity {note:?} appears twice"),
+            Self::MissingMeasure { event, measure } => write!(
+                formatter,
+                "event {event:?} refers to measure {measure:?}, which the timeline lacks"
+            ),
+            Self::MeasureOverflow {
+                event,
+                measure,
+                end,
+                measure_length,
+            } => write!(
+                formatter,
+                "event {event:?} ends at {end} quarter notes, beyond the {measure_length} of measure {measure:?}"
+            ),
+            Self::EventOutOfSequence {
+                voice,
+                previous,
+                event,
+            } => write!(
+                formatter,
+                "event {event:?} in voice {voice:?} starts before event {previous:?} ends"
+            ),
+            Self::StringNotOnInstrument {
+                note,
+                string,
+                string_count,
+            } => write!(
+                formatter,
+                "note {note:?} uses string {}, but the instrument has {string_count} strings",
+                string.get()
+            ),
+            Self::UnrepresentableWrittenPitch { note } => write!(
+                formatter,
+                "the written pitch of note {note:?} cannot be spelled within MIDI 0 to 127"
+            ),
+            Self::WrittenOverrideMismatch { note, written } => write!(
+                formatter,
+                "written override {written:?} of note {note:?} is not the transposed pitch"
+            ),
         }
     }
 }

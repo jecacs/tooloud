@@ -1,0 +1,206 @@
+//! Whole-candidate validation of a project.
+//!
+//! Validation runs once, when a project is built. It walks the score in a fixed
+//! order, so the same candidate always yields the same first error and the same
+//! diagnostics. A structural problem rejects the candidate. A playability
+//! finding becomes a diagnostic of the accepted project.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use crate::{
+    Diagnostic, Event, EventId, InstrumentAssignment, Measure, MeasureId, Note, NoteId, Part,
+    PartId, Score, SpelledPitch, Staff, StaffId, StructureError, Timeline, Voice, VoiceSlot,
+};
+
+/// Validates a score against its timeline and returns its diagnostics.
+pub(crate) fn validate(
+    timeline: &Timeline,
+    score: &Score,
+) -> Result<Vec<Diagnostic>, StructureError> {
+    let mut validator = Validator::new(timeline);
+    for part in score.parts() {
+        validator.part(part)?;
+    }
+    Ok(validator.diagnostics)
+}
+
+/// What the instrument of a part derives for one of its notes.
+pub(crate) struct NoteFacts {
+    pub(crate) written: SpelledPitch,
+    pub(crate) diagnostic: Option<Diagnostic>,
+}
+
+/// Derives the written pitch and the playability of a note on an instrument.
+///
+/// Validation and note descriptions both call this function, so they apply
+/// the same rules.
+pub(crate) fn note_facts(
+    instrument: &InstrumentAssignment,
+    note: &Note,
+) -> Result<NoteFacts, StructureError> {
+    let fingering = note.fingering();
+    let stopped = instrument.stopped_pitch_number(fingering).ok_or(
+        StructureError::StringNotOnInstrument {
+            note: note.id(),
+            string: fingering.string(),
+            string_count: instrument.tuning().open_strings().len(),
+        },
+    )?;
+    let written = written_pitch(instrument, note)?;
+    // An ordinary note sounds the pitch its string and fret stop. A mismatch
+    // stays representable: it is reported, never corrected or rejected.
+    let diagnostic = (stopped != u16::from(note.sounding().midi()))
+        .then_some(Diagnostic::FingeringConflict { note: note.id() });
+    Ok(NoteFacts {
+        written,
+        diagnostic,
+    })
+}
+
+/// Derives the written pitch, or checks the override that respells it.
+fn written_pitch(
+    instrument: &InstrumentAssignment,
+    note: &Note,
+) -> Result<SpelledPitch, StructureError> {
+    let sounding = note.sounding();
+    match note.written_override() {
+        None => instrument
+            .written_pitch(sounding)
+            .ok_or(StructureError::UnrepresentableWrittenPitch { note: note.id() }),
+        // An override may change the spelling, never the pitch itself.
+        Some(written) if i32::from(written.midi()) == instrument.written_pitch_number(sounding) => {
+            Ok(written)
+        }
+        Some(written) => Err(StructureError::WrittenOverrideMismatch {
+            note: note.id(),
+            written,
+        }),
+    }
+}
+
+/// The state of one validation pass: identities seen and diagnostics found.
+struct Validator<'a> {
+    /// Each measure with its index in the grid. Built once per pass, so a
+    /// lookup does not scan the timeline for every event.
+    measures: HashMap<MeasureId, (usize, &'a Measure)>,
+    parts: HashSet<PartId>,
+    staves: HashSet<StaffId>,
+    events: HashSet<EventId>,
+    notes: HashSet<NoteId>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Validator<'a> {
+    fn new(timeline: &'a Timeline) -> Self {
+        let measures = timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .map(|(index, measure)| (measure.id(), (index, measure)))
+            .collect();
+        Self {
+            measures,
+            parts: HashSet::new(),
+            staves: HashSet::new(),
+            events: HashSet::new(),
+            notes: HashSet::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn part(&mut self, part: &Part) -> Result<(), StructureError> {
+        if !self.parts.insert(part.id()) {
+            return Err(StructureError::DuplicatePart(part.id()));
+        }
+        for staff in part.staves() {
+            self.staff(part.instrument(), staff)?;
+        }
+        Ok(())
+    }
+
+    fn staff(
+        &mut self,
+        instrument: &InstrumentAssignment,
+        staff: &Staff,
+    ) -> Result<(), StructureError> {
+        if !self.staves.insert(staff.id()) {
+            return Err(StructureError::DuplicateStaff(staff.id()));
+        }
+        let mut numbers = HashSet::new();
+        for voice in staff.voices() {
+            let slot = VoiceSlot::new(staff.id(), voice.number());
+            if !numbers.insert(voice.number()) {
+                return Err(StructureError::DuplicateVoice(slot));
+            }
+            self.voice(instrument, slot, voice)?;
+        }
+        Ok(())
+    }
+
+    fn voice(
+        &mut self,
+        instrument: &InstrumentAssignment,
+        slot: VoiceSlot,
+        voice: &Voice,
+    ) -> Result<(), StructureError> {
+        let mut previous: Option<(usize, &Event)> = None;
+        for event in voice.events() {
+            let index = self.event(instrument, event)?;
+            if let Some((previous_index, previous_event)) = previous {
+                // A later measure always follows the previous event, because
+                // every event fits within its own measure.
+                let follows = match index.cmp(&previous_index) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => event.position().offset() >= previous_event.end(),
+                    Ordering::Less => false,
+                };
+                if !follows {
+                    return Err(StructureError::EventOutOfSequence {
+                        voice: slot,
+                        previous: previous_event.id(),
+                        event: event.id(),
+                    });
+                }
+            }
+            previous = Some((index, event));
+        }
+        Ok(())
+    }
+
+    /// Checks one event and its notes. Returns the grid index of its measure.
+    fn event(
+        &mut self,
+        instrument: &InstrumentAssignment,
+        event: &Event,
+    ) -> Result<usize, StructureError> {
+        if !self.events.insert(event.id()) {
+            return Err(StructureError::DuplicateEvent(event.id()));
+        }
+        let measure_id = event.position().measure();
+        let &(index, measure) =
+            self.measures
+                .get(&measure_id)
+                .ok_or(StructureError::MissingMeasure {
+                    event: event.id(),
+                    measure: measure_id,
+                })?;
+        // The end is exclusive, so an event may end exactly at the bar line.
+        if event.end().value() > measure.actual_length().value() {
+            return Err(StructureError::MeasureOverflow {
+                event: event.id(),
+                measure: measure_id,
+                end: event.end(),
+                measure_length: measure.actual_length(),
+            });
+        }
+        for note in event.notes() {
+            if !self.notes.insert(note.id()) {
+                return Err(StructureError::DuplicateNote(note.id()));
+            }
+            self.diagnostics
+                .extend(note_facts(instrument, note)?.diagnostic);
+        }
+        Ok(index)
+    }
+}

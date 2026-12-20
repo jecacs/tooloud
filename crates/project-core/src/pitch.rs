@@ -222,6 +222,12 @@ impl Transposition {
     pub(crate) fn written_from_sounding(self, sounding: SpelledPitch) -> Option<SpelledPitch> {
         sounding.shifted(-i32::from(self.diatonic), -i32::from(self.chromatic))
     }
+
+    /// Returns the MIDI-style number of the written pitch, which may lie
+    /// outside 0 to 127. Every spelling of the written pitch has this number.
+    pub(crate) fn written_number(self, sounding: SpelledPitch) -> i32 {
+        i32::from(sounding.midi()) - i32::from(self.chromatic)
+    }
 }
 
 #[cfg(test)]

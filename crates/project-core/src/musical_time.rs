@@ -6,6 +6,8 @@
 //! repeat expansion. The constant-tempo frame conversion in the crate root
 //! applies to absolute positions only.
 
+use std::fmt;
+
 use crate::{MeasureId, Rational, ValueError};
 
 /// A nonnegative exact offset from the start of a measure, in quarter notes.
@@ -34,6 +36,12 @@ impl LocalOffset {
     }
 }
 
+impl fmt::Display for LocalOffset {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
 /// A positive exact length in quarter notes.
 ///
 /// This is the effective length of an ordinary (non-grace) event, and the
@@ -57,6 +65,12 @@ impl OrdinaryLength {
     /// Returns the length in quarter notes.
     pub fn value(self) -> Rational {
         self.0
+    }
+}
+
+impl fmt::Display for OrdinaryLength {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
     }
 }
 

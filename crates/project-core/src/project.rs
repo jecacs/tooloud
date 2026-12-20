@@ -3,17 +3,29 @@
 use std::sync::Arc;
 
 use crate::score::NoteInContext;
+use crate::validation::{note_facts, validate};
 use crate::{
     Capo, EventId, Fingering, LocalOffset, MeasurePosition, NoteId, OrdinaryLength, PartId,
     ProjectId, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
 };
 
-/// A playability finding about representable musical data.
+/// A playability finding about musical data that is valid and kept as it is.
 ///
-/// This placeholder has no values yet. Playability diagnostics arrive with
-/// fretted notes.
+/// A diagnostic never rejects a project. It reports music that a player would
+/// find impossible or doubtful, for example an imported fingering that does
+/// not match the pitch, so the musician can inspect and fix it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Diagnostic {}
+pub enum Diagnostic {
+    /// The chosen string and fret do not stop the stored sounding pitch.
+    ///
+    /// For an ordinary note the stopped pitch is the open string raised by
+    /// the capo and the fret. The note keeps its pitch, spelling and
+    /// fingering unchanged.
+    FingeringConflict {
+        /// The note whose fingering conflicts with its pitch.
+        note: NoteId,
+    },
+}
 
 /// One immutable project snapshot.
 ///
@@ -31,16 +43,26 @@ pub struct Project {
 
 impl Project {
     /// Validates a candidate and returns it as a project snapshot.
+    ///
+    /// Rejects the first structural problem found, in a fixed order, with a
+    /// [`StructureError`]. Playability findings do not reject the candidate.
+    /// They are kept as [`Project::diagnostics`]. Failure has no side effects:
+    /// the candidate values are dropped and every existing project is
+    /// unchanged.
     pub fn new(
         id: ProjectId,
         timeline: Timeline,
         score: Option<Score>,
     ) -> Result<Self, StructureError> {
+        let diagnostics = match &score {
+            Some(score) => validate(&timeline, score)?,
+            None => Vec::new(),
+        };
         Ok(Self {
             id,
             timeline,
             score,
-            diagnostics: Arc::new([]),
+            diagnostics: diagnostics.into(),
         })
     }
 
@@ -84,6 +106,9 @@ impl Project {
             note,
         } = *entry;
         let instrument = part.instrument();
+        // Validation derived the same facts for every stored note, so this
+        // cannot fail for a note of a project.
+        let facts = note_facts(instrument, note).ok()?;
         Some(NoteDescription {
             note: note.id(),
             event: event.id(),
@@ -94,11 +119,11 @@ impl Project {
             length: event.length(),
             end: event.end(),
             sounding: note.sounding(),
-            written: instrument.written_pitch(note.sounding())?,
+            written: facts.written,
             midi: note.sounding().midi(),
             fingering: note.fingering(),
             capo: instrument.capo(),
-            diagnostics: Vec::new(),
+            diagnostics: facts.diagnostic.into_iter().collect(),
         })
     }
 }

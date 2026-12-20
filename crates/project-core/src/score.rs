@@ -303,12 +303,14 @@ impl Event {
 ///
 /// The sounding pitch is the musical target. Standard notation, tablature and
 /// playback will all derive from this one note, so the note keeps no separate
-/// written or MIDI pitch.
+/// MIDI pitch. The written pitch derives through the transposition of the part,
+/// and an optional override may respell it, for example as D♭5 instead of C♯5.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Note {
     id: NoteId,
     sounding: SpelledPitch,
     fingering: Fingering,
+    written_override: Option<SpelledPitch>,
 }
 
 impl Note {
@@ -318,6 +320,19 @@ impl Note {
             id,
             sounding,
             fingering,
+            written_override: None,
+        }
+    }
+
+    /// Respells the written pitch of the note.
+    ///
+    /// The override must name the same pitch as the transposed sounding pitch,
+    /// in another spelling. The project rejects any other pitch with
+    /// [`StructureError::WrittenOverrideMismatch`](crate::StructureError).
+    pub fn with_written_override(self, written: SpelledPitch) -> Self {
+        Self {
+            written_override: Some(written),
+            ..self
         }
     }
 
@@ -334,5 +349,10 @@ impl Note {
     /// Returns the chosen string and fret.
     pub fn fingering(&self) -> Fingering {
         self.fingering
+    }
+
+    /// Returns the written spelling override, if the note has one.
+    pub fn written_override(&self) -> Option<SpelledPitch> {
+        self.written_override
     }
 }

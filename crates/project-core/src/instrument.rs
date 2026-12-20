@@ -123,6 +123,14 @@ impl Tuning {
     pub fn open_strings(&self) -> &[SpelledPitch] {
         &self.open_strings
     }
+
+    /// Returns the open pitch of a string, or `None` when the instrument does
+    /// not have that string.
+    pub(crate) fn open_string(&self, string: StringNumber) -> Option<SpelledPitch> {
+        // String numbers start at 1, so the index cannot underflow.
+        let index = usize::from(string.get()) - 1;
+        self.open_strings.get(index).copied()
+    }
 }
 
 /// What a part plays: tuning, capo and written transposition.
@@ -164,6 +172,26 @@ impl InstrumentAssignment {
     /// double sharp or flat, or lies outside MIDI 0 to 127.
     pub(crate) fn written_pitch(&self, sounding: SpelledPitch) -> Option<SpelledPitch> {
         self.transposition.written_from_sounding(sounding)
+    }
+
+    /// Returns the MIDI-style number that every spelling of the written pitch
+    /// shares. It may lie outside 0 to 127.
+    pub(crate) fn written_pitch_number(&self, sounding: SpelledPitch) -> i32 {
+        self.transposition.written_number(sounding)
+    }
+
+    /// Returns the MIDI-style number of the pitch that a string and fret stop:
+    /// the open string raised by the capo and the fret.
+    ///
+    /// The number may exceed 127 for a high fret. Returns `None` when the
+    /// instrument does not have the string.
+    pub(crate) fn stopped_pitch_number(&self, fingering: Fingering) -> Option<u16> {
+        let open = self.tuning.open_string(fingering.string())?;
+        Some(
+            u16::from(open.midi())
+                + u16::from(self.capo.fret())
+                + u16::from(fingering.fret().get()),
+        )
     }
 }
 

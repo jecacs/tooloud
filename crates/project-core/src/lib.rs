@@ -13,6 +13,7 @@ mod project;
 mod rational;
 mod score;
 mod timeline;
+mod validation;
 
 pub use error::{StructureError, ValueError};
 pub use identity::{EventId, MeasureId, NoteId, PartId, ProjectId, StaffId};

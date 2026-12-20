@@ -6,10 +6,11 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, LocalOffset, Measure,
-    MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteValue, OrdinaryLength, Part,
-    PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber,
-    StructureError, Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenValue,
+    Alteration, Capo, Diagnostic, Event, EventId, Fingering, Fret, InstrumentAssignment,
+    LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteValue,
+    OrdinaryLength, Part, PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff,
+    StaffId, Step, StringNumber, StructureError, Timeline, Tuning, ValueError, Voice, VoiceNumber,
+    VoiceSlot, WrittenValue,
 };
 
 // Explicit fixture identities. Each kind of identity has its own namespace.
@@ -18,7 +19,9 @@ const PICKUP: u128 = 0x1000;
 const BAR_1: u128 = 0x1001;
 const BAR_2: u128 = 0x1002;
 const GUITAR: u128 = 0x2001;
+const SECOND_GUITAR: u128 = 0x2002;
 const GUITAR_STAFF: u128 = 0x3001;
+const SECOND_STAFF: u128 = 0x3002;
 const G1_EVENT: u128 = 0x4001;
 const SECOND_EVENT: u128 = 0x4002;
 /// The note labelled `g1` in the shared musical example.
@@ -128,6 +131,40 @@ fn guitar_score(events: impl IntoIterator<Item = Event>) -> Score {
     guitar_score_with(Capo::NONE, events)
 }
 
+/// A note with an explicit sounding pitch, string and fret.
+fn fretted(id: u128, sounding: SpelledPitch, string_number: u8, fret: u8) -> Note {
+    Note::new(
+        note_id(id),
+        sounding,
+        Fingering::new(string(string_number), Fret::new(fret)),
+    )
+}
+
+fn quarter_event(id: u128, position: MeasurePosition, note: Note) -> Event {
+    Event::new(event_id(id), position, quarter_note(), note).unwrap()
+}
+
+fn voice(number: u8, events: impl IntoIterator<Item = Event>) -> Voice {
+    Voice::new(voice_number(number), events)
+}
+
+fn staff(id: u128, voices: impl IntoIterator<Item = Voice>) -> Staff {
+    Staff::new(staff_id(id), voices)
+}
+
+fn guitar_part(id: u128, staves: impl IntoIterator<Item = Staff>) -> Part {
+    Part::new(
+        part_id(id),
+        InstrumentAssignment::standard_guitar(Capo::NONE),
+        staves,
+    )
+}
+
+/// Validates a candidate with the fixture project identity.
+fn build(timeline: Timeline, score: Score) -> Result<Project, StructureError> {
+    Project::new(project_id(), timeline, Some(score))
+}
+
 fn one_bar() -> Timeline {
     Timeline::new([four_four(BAR_1)]).unwrap()
 }
@@ -231,6 +268,38 @@ mod voices {
                 .is_none()
         );
     }
+
+    #[test]
+    fn the_next_event_in_the_voice_can_start_where_g1_ends() {
+        let score = guitar_score([
+            g1_event_at(at(BAR_1, 0, 1)),
+            second_event_at(at(BAR_1, 1, 1)),
+        ]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let second = project.describe_note(note_id(SECOND_NOTE)).unwrap();
+        assert_eq!(second.position, at(BAR_1, 1, 1));
+        assert_eq!(second.voice, guitar_voice());
+    }
+
+    #[test]
+    fn different_voices_may_start_events_together() {
+        let voices = [
+            voice(1, [g1_event_at(at(BAR_1, 0, 1))]),
+            voice(2, [second_event_at(at(BAR_1, 0, 1))]),
+        ];
+        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let second = project.describe_note(note_id(SECOND_NOTE)).unwrap();
+        assert_eq!(
+            second.voice,
+            VoiceSlot::new(staff_id(GUITAR_STAFF), voice_number(2))
+        );
+        assert_eq!(second.position, at(BAR_1, 0, 1));
+    }
 }
 
 mod one_note {
@@ -246,6 +315,34 @@ mod one_note {
         assert_eq!(part.id(), part_id(GUITAR));
         assert_eq!(part.instrument().tuning(), &Tuning::standard_guitar());
         assert_eq!(part.instrument().capo(), Capo::NONE);
+    }
+
+    #[test]
+    fn an_enharmonic_written_spelling_override_is_kept() {
+        // Open string 2 is B3, so fret 2 stops C♯4 (MIDI 61).
+        let c_sharp = pitch(Step::C, Alteration::Sharp, 4);
+        let plain = fretted(G1, c_sharp, 2, 2);
+        let respelled = plain
+            .clone()
+            .with_written_override(pitch(Step::D, Alteration::Flat, 5));
+
+        let derived = build(
+            one_bar(),
+            guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), plain)]),
+        )
+        .unwrap();
+        let overridden = build(
+            one_bar(),
+            guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), respelled)]),
+        )
+        .unwrap();
+
+        let derived = derived.describe_note(note_id(G1)).unwrap();
+        let overridden = overridden.describe_note(note_id(G1)).unwrap();
+        assert_eq!(derived.written, pitch(Step::C, Alteration::Sharp, 5));
+        assert_eq!(overridden.written, pitch(Step::D, Alteration::Flat, 5));
+        assert_eq!((overridden.sounding, overridden.midi), (c_sharp, 61));
+        assert!(overridden.diagnostics.is_empty());
     }
 
     #[test]
@@ -529,6 +626,174 @@ mod invalid_structure {
     }
 
     #[test]
+    fn an_event_in_a_missing_measure_is_rejected() {
+        let score = guitar_score([g1_event_at(at(BAR_2, 0, 1))]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::MissingMeasure {
+                event: event_id(G1_EVENT),
+                measure: measure_id(BAR_2),
+            })
+        );
+    }
+
+    #[test]
+    fn duplicate_part_ids_are_rejected() {
+        let score = Score::new([
+            guitar_part(GUITAR, [staff(GUITAR_STAFF, [])]),
+            guitar_part(GUITAR, [staff(SECOND_STAFF, [])]),
+        ]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::DuplicatePart(part_id(GUITAR)))
+        );
+    }
+
+    #[test]
+    fn duplicate_staff_ids_are_rejected_across_parts() {
+        let score = Score::new([
+            guitar_part(GUITAR, [staff(GUITAR_STAFF, [])]),
+            guitar_part(SECOND_GUITAR, [staff(GUITAR_STAFF, [])]),
+        ]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::DuplicateStaff(staff_id(GUITAR_STAFF)))
+        );
+    }
+
+    #[test]
+    fn duplicate_voice_numbers_in_one_staff_are_rejected() {
+        let staves = [staff(GUITAR_STAFF, [voice(1, []), voice(1, [])])];
+        let score = Score::new([guitar_part(GUITAR, staves)]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::DuplicateVoice(guitar_voice()))
+        );
+    }
+
+    #[test]
+    fn duplicate_event_ids_are_rejected_across_voices() {
+        let reused = quarter_event(
+            G1_EVENT,
+            at(BAR_1, 0, 1),
+            fretted(SECOND_NOTE, pitch(Step::B, Alteration::Natural, 3), 2, 0),
+        );
+        let voices = [voice(1, [g1_event_at(at(BAR_1, 0, 1))]), voice(2, [reused])];
+        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::DuplicateEvent(event_id(G1_EVENT)))
+        );
+    }
+
+    #[test]
+    fn duplicate_note_ids_are_rejected_across_events() {
+        let reused = quarter_event(SECOND_EVENT, at(BAR_1, 1, 1), fretted(G1, e4(), 1, 0));
+        let score = guitar_score([g1_event_at(at(BAR_1, 0, 1)), reused]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::DuplicateNote(note_id(G1)))
+        );
+    }
+
+    #[test]
+    fn identities_of_different_kinds_may_share_a_value() {
+        const SHARED: u128 = 7;
+        let event = quarter_event(SHARED, at(SHARED, 0, 1), fretted(SHARED, e4(), 1, 0));
+        let score = Score::new([guitar_part(SHARED, [staff(SHARED, [voice(1, [event])])])]);
+        let timeline = Timeline::new([four_four(SHARED)]).unwrap();
+
+        let project = Project::new(ProjectId::new(SHARED).unwrap(), timeline, Some(score));
+
+        assert!(project.unwrap().describe_note(note_id(SHARED)).is_some());
+    }
+
+    #[test]
+    fn a_string_beyond_the_instrument_is_rejected() {
+        let note = fretted(G1, e4(), 7, 0);
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::StringNotOnInstrument {
+                note: note_id(G1),
+                string: string(7),
+                string_count: 6,
+            })
+        );
+    }
+
+    #[test]
+    fn overlapping_events_in_one_voice_are_rejected() {
+        let score = guitar_score([
+            g1_event_at(at(BAR_1, 0, 1)),
+            second_event_at(at(BAR_1, 1, 2)),
+        ]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::EventOutOfSequence {
+                voice: guitar_voice(),
+                previous: event_id(G1_EVENT),
+                event: event_id(SECOND_EVENT),
+            })
+        );
+    }
+
+    #[test]
+    fn events_listed_against_the_measure_order_are_rejected() {
+        let timeline = Timeline::new([four_four(BAR_1), four_four(BAR_2)]).unwrap();
+        let score = guitar_score([
+            second_event_at(at(BAR_2, 0, 1)),
+            g1_event_at(at(BAR_1, 3, 1)),
+        ]);
+
+        assert_eq!(
+            build(timeline, score),
+            Err(StructureError::EventOutOfSequence {
+                voice: guitar_voice(),
+                previous: event_id(SECOND_EVENT),
+                event: event_id(G1_EVENT),
+            })
+        );
+    }
+
+    #[test]
+    fn a_written_pitch_beyond_the_midi_range_is_rejected() {
+        // G9 is MIDI 127, the highest representable pitch, and fret 63 on
+        // string 1 stops it. Guitar notation would need G10.
+        let note = fretted(G1, pitch(Step::G, Alteration::Natural, 9), 1, 63);
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::UnrepresentableWrittenPitch { note: note_id(G1) })
+        );
+    }
+
+    #[test]
+    fn a_written_override_must_name_the_derived_pitch() {
+        // Sounding C♯4 is written C♯5 (MIDI 73). D5 is MIDI 74.
+        let note = fretted(G1, pitch(Step::C, Alteration::Sharp, 4), 2, 2)
+            .with_written_override(pitch(Step::D, Alteration::Natural, 5));
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::WrittenOverrideMismatch {
+                note: note_id(G1),
+                written: pitch(Step::D, Alteration::Natural, 5),
+            })
+        );
+    }
+
+    #[test]
     fn voice_number_zero_cannot_be_constructed() {
         assert_eq!(VoiceNumber::new(0), Err(ValueError::ZeroVoiceNumber));
         assert_eq!(VoiceNumber::new(1).map(VoiceNumber::get), Ok(1));
@@ -575,5 +840,164 @@ mod boundaries {
             project.describe_note(note_id(G1)).unwrap().end,
             offset(1, 1)
         );
+    }
+
+    #[test]
+    fn a_quarter_at_seven_halves_overflows_four_four() {
+        let score = guitar_score([g1_event_at(at(BAR_1, 7, 2))]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::MeasureOverflow {
+                event: event_id(G1_EVENT),
+                measure: measure_id(BAR_1),
+                end: offset(9, 2),
+                measure_length: quarters(4, 1),
+            })
+        );
+    }
+
+    #[test]
+    fn a_quarter_starting_on_the_bar_line_overflows() {
+        let score = guitar_score([g1_event_at(at(BAR_1, 4, 1))]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::MeasureOverflow {
+                event: event_id(G1_EVENT),
+                measure: measure_id(BAR_1),
+                end: offset(5, 1),
+                measure_length: quarters(4, 1),
+            })
+        );
+    }
+
+    #[test]
+    fn a_half_note_overflows_a_one_beat_pickup() {
+        let pickup = Measure::new(measure_id(PICKUP), quarters(1, 1));
+        let timeline = Timeline::new([pickup, four_four(BAR_1)]).unwrap();
+        let half = WrittenValue::new(NoteValue::Half, 0).unwrap();
+        let event = Event::new(event_id(G1_EVENT), at(PICKUP, 0, 1), half, g1_note()).unwrap();
+
+        assert_eq!(
+            build(timeline, guitar_score([event])),
+            Err(StructureError::MeasureOverflow {
+                event: event_id(G1_EVENT),
+                measure: measure_id(PICKUP),
+                end: offset(2, 1),
+                measure_length: quarters(1, 1),
+            })
+        );
+    }
+}
+
+mod playability {
+    use super::*;
+
+    #[test]
+    fn a_conflicting_fingering_is_kept_with_a_diagnostic() {
+        // Open string 2 stops B3 (MIDI 59), not the stored E4.
+        let note = fretted(G1, e4(), 2, 0);
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let conflict = Diagnostic::FingeringConflict { note: note_id(G1) };
+        assert_eq!(project.diagnostics(), [conflict]);
+        let g1 = project.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.sounding, e4());
+        assert_eq!(g1.written, pitch(Step::E, Alteration::Natural, 5));
+        assert_eq!(g1.midi, 64);
+        assert_eq!(g1.fingering, Fingering::new(string(2), Fret::OPEN));
+        assert_eq!(g1.diagnostics, [conflict]);
+    }
+
+    #[test]
+    fn another_stop_of_the_same_pitch_is_playable() {
+        // String 2 fret 5 also stops E4.
+        let note = fretted(G1, e4(), 2, 5);
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        assert!(project.diagnostics().is_empty());
+        let g1 = project.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.fingering, Fingering::new(string(2), Fret::new(5)));
+    }
+
+    #[test]
+    fn the_capo_raises_the_stopped_pitch() {
+        // With a capo at fret 2, open string 1 stops F♯4 rather than E4.
+        let capo = Capo::at_fret(2);
+        let f_sharp = fretted(G1, pitch(Step::F, Alteration::Sharp, 4), 1, 0);
+        let playable = guitar_score_with(capo, [quarter_event(G1_EVENT, at(BAR_1, 0, 1), f_sharp)]);
+        let conflicting = guitar_score_with(capo, [g1_event_at(at(BAR_1, 0, 1))]);
+
+        let playable = build(one_bar(), playable).unwrap();
+        let conflicting = build(one_bar(), conflicting).unwrap();
+
+        assert!(playable.diagnostics().is_empty());
+        assert_eq!(playable.describe_note(note_id(G1)).unwrap().capo, capo);
+        assert_eq!(
+            conflicting.diagnostics(),
+            [Diagnostic::FingeringConflict { note: note_id(G1) }]
+        );
+    }
+}
+
+mod snapshot_isolation {
+    use super::*;
+
+    #[test]
+    fn a_valid_replacement_leaves_the_held_snapshot_unchanged() {
+        let held = g1_project();
+        // Move g1 to fret 2: sounding F♯4, written F♯5, MIDI 66.
+        let f_sharp = fretted(G1, pitch(Step::F, Alteration::Sharp, 4), 1, 2);
+        let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), f_sharp)]);
+
+        let replacement = Project::new(held.id(), held.timeline().clone(), Some(score)).unwrap();
+
+        assert_eq!(held.describe_note(note_id(G1)), Some(expected_g1()));
+        let changed = replacement.describe_note(note_id(G1)).unwrap();
+        assert_eq!(changed.sounding, pitch(Step::F, Alteration::Sharp, 4));
+        assert_eq!(changed.written, pitch(Step::F, Alteration::Sharp, 5));
+        assert_eq!(changed.midi, 66);
+        assert_eq!(changed.fingering, Fingering::new(string(1), Fret::new(2)));
+        // The unchanged timeline is shared, not copied.
+        assert!(std::ptr::eq(
+            held.timeline().measures(),
+            replacement.timeline().measures()
+        ));
+    }
+
+    #[test]
+    fn a_failing_candidate_leaves_the_held_snapshot_unchanged() {
+        let held = g1_project();
+        let score = guitar_score([g1_event_at(at(BAR_1, 7, 2))]);
+
+        let candidate = Project::new(held.id(), held.timeline().clone(), Some(score));
+
+        assert!(matches!(
+            candidate,
+            Err(StructureError::MeasureOverflow { .. })
+        ));
+        assert_eq!(held.describe_note(note_id(G1)), Some(expected_g1()));
+        assert!(held.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn a_held_snapshot_can_be_read_on_another_thread() {
+        fn assert_shareable<T: Send + Sync>() {}
+        assert_shareable::<Project>();
+        let held = g1_project();
+
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| held.describe_note(note_id(G1)));
+            let candidate =
+                Project::new(held.id(), held.timeline().clone(), Some(guitar_score([])));
+
+            assert!(candidate.is_ok());
+            assert_eq!(reader.join().unwrap(), Some(expected_g1()));
+        });
     }
 }
