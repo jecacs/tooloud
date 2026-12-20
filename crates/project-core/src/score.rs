@@ -41,6 +41,12 @@ impl Score {
         &self.parts
     }
 
+    /// Finds a part by identity, for example to reach the instrument of a
+    /// tablature view.
+    pub fn part(&self, id: PartId) -> Option<&Part> {
+        self.parts.iter().find(|part| part.id == id)
+    }
+
     /// Finds a voice by its stable slot.
     pub fn voice(&self, slot: VoiceSlot) -> Option<&Voice> {
         self.parts
@@ -145,8 +151,8 @@ impl Part {
 
 /// A source staff, which owns the written music of its voices.
 ///
-/// Standard notation and tablature will be views of this one staff, so they
-/// can never hold diverging copies of a note.
+/// Standard notation and tablature are views of this one staff, so they can
+/// never hold diverging copies of a note.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Staff {
     id: StaffId,
@@ -328,7 +334,7 @@ impl Event {
 /// One musical note: its spelled sounding pitch and its chosen stop.
 ///
 /// The sounding pitch is the musical target. Standard notation, tablature and
-/// playback will all derive from this one note, so the note keeps no separate
+/// playback all derive from this one note, so the note keeps no separate
 /// MIDI pitch. The written pitch derives through the transposition of the part,
 /// and an optional override may respell it, for example as D♭5 instead of C♯5.
 #[derive(Clone, Debug, Eq, PartialEq)]

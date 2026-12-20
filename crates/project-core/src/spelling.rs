@@ -11,7 +11,9 @@ use crate::{Alteration, SpelledPitch, Step, ValueError};
 /// G major and E minor have one sharp, `1`. F major has one flat, `-1`. The
 /// key signature is the smallest context that decides how to spell a pitch
 /// chosen by number. The score does not store keys yet, so the caller passes
-/// the key in effect at the note.
+/// the key in effect at the note. The policy spells sounding pitches, so this
+/// is the concert key. For guitar, written an octave above its sound, the
+/// concert key and the written key are the same.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct KeySignature {
     fifths: i8,
@@ -41,18 +43,11 @@ impl KeySignature {
     /// is raised from below in C major and sharp keys, and lowered from above
     /// in flat keys. Returns `None` above MIDI 127.
     pub fn spell(self, midi: u8) -> Option<SpelledPitch> {
-        if midi > 127 {
-            return None;
-        }
-        let number = i32::from(midi);
-        let pitch_class = number.rem_euclid(12);
+        let pitch_class = i32::from(midi).rem_euclid(12);
         let (step, alteration) = self
             .scale_spelling(pitch_class)
             .unwrap_or_else(|| self.chromatic_spelling(pitch_class));
-        // The spelling names this pitch class, so the division is exact. B♯
-        // and C♭ cross the octave boundary, which the subtraction accounts for.
-        let octave = (number - step.semitones() - alteration.semitones()).div_euclid(12) - 1;
-        SpelledPitch::new(step, alteration, i8::try_from(octave).ok()?).ok()
+        SpelledPitch::from_midi(step, alteration, midi)
     }
 
     /// Returns the step and alteration of the key's scale degree with this
@@ -223,6 +218,38 @@ mod tests {
         }
         assert_eq!(key(7).spell(0), Some(p(Step::B, Sharp, -2)));
         assert_eq!(key(-7).spell(127), Some(p(Step::G, Natural, 9)));
+    }
+
+    #[test]
+    fn each_further_key_adds_the_next_sharp_or_flat_in_fifths_order() {
+        // The k-th sharp key adds the k-th sharp: F, C, G, D, A, E, B.
+        let sharps = [
+            p(Step::F, Sharp, 4),
+            p(Step::C, Sharp, 4),
+            p(Step::G, Sharp, 4),
+            p(Step::D, Sharp, 4),
+            p(Step::A, Sharp, 4),
+            p(Step::E, Sharp, 4),
+            p(Step::B, Sharp, 3),
+        ];
+        // The k-th flat key adds the k-th flat: B, E, A, D, G, C, F.
+        let flats = [
+            p(Step::B, Flat, 4),
+            p(Step::E, Flat, 4),
+            p(Step::A, Flat, 4),
+            p(Step::D, Flat, 4),
+            p(Step::G, Flat, 4),
+            p(Step::C, Flat, 5),
+            p(Step::F, Flat, 4),
+        ];
+        for (count, (sharp, flat)) in (1_i8..).zip(sharps.into_iter().zip(flats)) {
+            assert_eq!(
+                key(count).spell(sharp.midi()),
+                Some(sharp),
+                "{count} sharps"
+            );
+            assert_eq!(key(-count).spell(flat.midi()), Some(flat), "{count} flats");
+        }
     }
 
     #[test]

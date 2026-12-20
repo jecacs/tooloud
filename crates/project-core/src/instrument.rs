@@ -38,7 +38,7 @@ impl StringNumber {
 /// A fret counted from the capo, or from the nut without a capo.
 ///
 /// Fret 0 is the open string, or the capo position when a capo is on. The
-/// instrument definition will limit the highest fret.
+/// part's [`InstrumentAssignment`] limits the highest fret.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Fret(u8);
 

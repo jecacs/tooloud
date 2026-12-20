@@ -183,6 +183,20 @@ impl SpelledPitch {
         self.midi
     }
 
+    /// Spells a MIDI note number with a given step and alteration.
+    ///
+    /// The octave follows from the number, so B♯3 and C4 both name MIDI 60.
+    /// Returns `None` when the step and alteration do not name the pitch class
+    /// of `midi`, or when the result would leave MIDI 0 to 127.
+    pub(crate) fn from_midi(step: Step, alteration: Alteration, midi: u8) -> Option<Self> {
+        let above_c_minus_one = i32::from(midi) - step.semitones() - alteration.semitones();
+        if above_c_minus_one.rem_euclid(12) != 0 {
+            return None;
+        }
+        let octave = i8::try_from(above_c_minus_one.div_euclid(12) - 1).ok()?;
+        Self::new(step, alteration, octave).ok()
+    }
+
     /// Moves the pitch by diatonic steps and semitones.
     ///
     /// The diatonic movement chooses the new step and octave, and the

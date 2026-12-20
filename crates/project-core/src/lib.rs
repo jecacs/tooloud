@@ -19,12 +19,12 @@
 //! number and the written pitch are derived, never stored separately.
 //!
 //! [`Project::new`] validates the whole candidate. A structural problem returns
-//! a [`StructureError`] and builds nothing. A note whose string and fret do not
-//! stop its sounding pitch is valid music: it is kept, and
-//! [`Project::diagnostics`] reports the conflict. Other playability checks, such
-//! as two voices on one string, belong to later packages. Malformed single
-//! values, such as a zero denominator or string 0, are rejected earlier by their
-//! constructors with a [`ValueError`].
+//! a [`StructureError`] and builds nothing. Imported music that a player could
+//! not play as stored stays valid: a stop that does not sound the note's pitch,
+//! or one past the highest fret, is kept, and [`Project::diagnostics`] reports
+//! it. Other playability checks, such as two voices on one string, belong to
+//! later packages. Malformed single values, such as a zero denominator or
+//! string 0, are rejected earlier by their constructors with a [`ValueError`].
 //!
 //! Every collection is shared through an [`Arc`](std::sync::Arc), so cloning a
 //! project is cheap and a new snapshot can reuse unchanged branches. A snapshot
@@ -38,13 +38,14 @@
 //! [`PotentialAttack`] for playback. Every view carries the same note and event
 //! identities and no editable state of its own.
 //!
-//! [`Project::propose_fret_edit`] and [`Project::propose_written_pitch`]
-//! compute the [`NoteReplacement`] that a tablature or notation edit would
-//! produce, without changing the project. The part's [`InstrumentAssignment`]
-//! owns the tuning, the highest fret, the capo and the written transposition.
-//! Frets count from the capo. A [`KeySignature`] spells a pitch chosen by fret.
-//! When a notation edit needs another string, the outcome lists the choices
-//! instead of picking one.
+//! [`Project::propose_fret_edit`] computes the [`NoteReplacement`] that a
+//! tablature edit would produce, without changing the project. The part's
+//! [`InstrumentAssignment`] owns the tuning, the highest fret, the capo and the
+//! written transposition. Frets count from the capo. A [`KeySignature`] spells a
+//! pitch chosen by fret. [`Project::propose_written_pitch`] answers a notation
+//! edit with a [`WrittenPitchEdit`]: a replacement on the selected string, the
+//! strings to choose from, or an unplayable pitch. It never picks another
+//! string itself. [`Project::propose_written_pitch_on`] applies the choice.
 //!
 //! # Example
 //!
