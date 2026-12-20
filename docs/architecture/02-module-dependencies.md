@@ -8,14 +8,20 @@
 
 ```mermaid
 flowchart LR
-    Tests["Rust tests"] --> Beat["BeatPosition"]
-    Beat --> Fraction["Reduced fraction"]
+    Tests["Rust tests"] --> Project["Project snapshot"]
+    Project --> Validation["Whole-candidate validation"]
+    Project --> Timeline["Timeline of measures"]
+    Project --> Score["Optional score"]
+    Score --> Tree["Part, staff, voice, event, note"]
+    Tree --> Values["Typed IDs, measure-relative time, spelled pitch, fingering"]
+    Values --> Rational["Checked rational"]
+    Tests --> Beat["BeatPosition"]
     Beat --> Frame["Absolute frame"]
     Tests --> Block["block_offset"]
     Block --> Local["Block offset"]
 ```
 
-This library has no third-party Cargo dependencies. Its unsigned absolute-time conversion cannot locate a note within a measure.
+This library has no third-party Cargo dependencies. Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
 
 ## Planned dependency direction
 

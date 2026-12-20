@@ -2,13 +2,13 @@
 
 Updated 20 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
-**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). The first implementation assignment is [M0.1 only](docs/plan/core.md#m01-acceptance).
+**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md) is verified locally. The next assignment is [M0.2](docs/plan/core.md#m02) when the owner assigns it.
 
 [Agent workflow](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
 ## Working without previous sessions
 
-The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md) and [the M0.1 checklist](docs/plan/core.md#m01-acceptance). The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
+The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.1 evidence](docs/compatibility/m0.1-project-model.md) and [the M0.2 specification](docs/plan/core.md#m02). The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
 
 ## Transfer checklist
 
@@ -74,7 +74,7 @@ From the repository root, run
 cargo test --workspace --locked --offline --release
 ```
 
-The [Rust library](crates/project-core/src/lib.rs) normalizes nonnegative rational quarter-note positions, converts an absolute position at constant integer tempo to a frame with one rounding step, and locates events in half-open audio blocks. Nine tests passed on Linux in debug and release. A separate copy passed the common checks with an empty Cargo cache and no research trees.
+The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid and an optional score with a guitar part, staff, voice, rhythmic event and note. Time inside a measure is exact. Each note stores a spelled sounding pitch and a string and fret, and derives its written pitch and MIDI number. A fingering that conflicts with the pitch stays in the project with a diagnostic. The library also normalizes nonnegative rational quarter-note positions, converts an absolute position at constant integer tempo to a frame with one rounding step, and locates events in half-open audio blocks. 92 tests passed on Linux in debug and release. See the [M0.1 evidence](docs/compatibility/m0.1-project-model.md).
 
 The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, tempo map, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
 
@@ -82,25 +82,27 @@ The optional sibling `../librecompose-refs/` holds research checkouts. Keep it o
 
 ## Independent review
 
-The [initial review](docs/research/architecture-review.md), [second check](docs/adr/0002-architecture-check.md), [external audit](docs/research/audit-index.md#first-review) and [re-audit](docs/research/audit-index.md#re-audit) are historical inputs. Read [the adjudication](docs/research/final-audit.md) and [the new experiments](docs/research/probes/final-checks.md) for the conclusions. G1 physical loopback with plugins, G2 macOS hardware, G3 power-loss testing, actual WebView interaction and model forwarding remain unverified. These checks do not block the in-memory M0.1.
+The [initial review](docs/research/architecture-review.md), [second check](docs/adr/0002-architecture-check.md), [external audit](docs/research/audit-index.md#first-review) and [re-audit](docs/research/audit-index.md#re-audit) are historical inputs. Read [the adjudication](docs/research/final-audit.md) and [the new experiments](docs/research/probes/final-checks.md) for the conclusions. G1 physical loopback with plugins, G2 macOS hardware, G3 power-loss testing, actual WebView interaction and model forwarding remain unverified. These checks do not block the in-memory M0 packages.
 
 ## Next development session
 
-Use this prompt when assigned the [first change](docs/plan/core.md#m01-acceptance). For later sessions replace the package and expected results using the current checkpoint. See [the eight-bar reference](docs/development.md#shared-musical-example) and [integration order](docs/development.md#integration-order). Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+Use this prompt when assigned [M0.2](docs/plan/core.md#m02). For later sessions replace the package and expected results using the current checkpoint. See [the eight-bar reference](docs/development.md#shared-musical-example) and [integration order](docs/development.md#integration-order). Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
 Continue Too Loud from the directory containing Cargo.toml.
 Prefer CLion MCP or RustRover MCP when connected to this checkout.
 Otherwise continue with local tools and the shell.
 Read AGENTS.md, docs/code-quality.md, the checkpoint in docs/development.md,
-ADR 0003 and docs/plan/core.md. Confirm M0.1 is still pending and inspect local edits.
-When assigned M0.1, work only on its in-memory model and tests.
-Use a project timeline, typed IDs and a stable voice slot. Keep local
-offsets distinct from absolute positions. Model g1 as sounding E4,
-written E5, string 1 fret 0, with one musical identity. Distinguish
-invalid structure from a playable-fingering diagnostic. Test two
-distinct bar starts, the audio-only grid and unchanged prior snapshots.
-Keep the existing constant-tempo helper and tests intact. No changes
-to devices, hosting, storage, CI or MCP are needed. Run the common and
+ADR 0003, docs/plan/core.md and docs/compatibility/m0.1-project-model.md.
+Confirm M0.2 is assigned and inspect local edits. Work only on the M0.2
+projections and their tests. Derive notation and TAB values from the one
+source note g1 without copying it. Number strings from the highest and
+keep display positions out of the model. Propose a replacement for a
+fret edit that keeps the string, and return choices instead of mutating
+when the new pitch no longer fits that string. Fret 2 gives written F♯5
+and MIDI 66. With capo 2, string 1 fret 0 sounds MIDI 66. Define and
+test a deterministic spelling policy for new fret pitches. Keep the M0.1
+model, its tests and the constant-tempo helper intact. No changes to
+devices, hosting, storage, CI or MCP are needed. Run the common and
 release checks, review the change and update the handoff.
 ```

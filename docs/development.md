@@ -4,16 +4,16 @@
 
 ## Current checkpoint
 
-**20 December 2026 · Next assignment is [M0.1 only](plan/core.md#m01).** F0 is complete as an engineering decision. None of the 45 feature packages has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
+**20 December 2026 · [M0.1](plan/core.md#m01) is verified locally. [M0.2](plan/core.md#m02) is next when the owner assigns it.** F0 is complete as an engineering decision. One of the 45 feature packages, M0.1, has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
 
 | Resume field | Last verified state |
 |---|---|
 | Working base | [jecacs/tooloud](https://github.com/jecacs/tooloud), branch `main`, retaining the original root commit `c8c4d00`. The existing local directory and Rust package retain LibreCompose names. Check actual Git state before editing. |
-| Implemented | [Rust time primitives](../crates/project-core/src/lib.rs) for nonnegative rational positions, absolute frames at one constant integer tempo and half-open blocks. No score model, app, native host, product recorder or MCP bridge yet. |
-| Completed | Initial research, [foundation build](#preparation-results), independent reviews and [final engineering decisions](#final-audit-results). The nine baseline tests passed in debug and release on Linux. |
-| First action | In `crates/project-core`, write a failing test that constructs a timeline with a 4/4 measure, first without a score, then with one guitar voice and `g1`. Follow the [M0.1 acceptance checklist](plan/core.md#m01-acceptance). |
-| Stop boundary | Prove construction, diagnostics and snapshot preservation. M0.2 is the next sequential task after independent M0.1 review. Commands, layout, storage, hardware, AI and renaming remain separate. |
-| Blockers | No open owner decision blocks this model. WebView, device and client tests are pending in their own packages. [G1–G3](#qualification-gates) are open. |
+| Implemented | [Rust time primitives](../crates/project-core/src/lib.rs) for nonnegative rational positions, absolute frames at one constant integer tempo and half-open blocks. The [M0.1 project model](compatibility/m0.1-project-model.md): a validated, immutable in-memory project with a measure grid, an optional score, typed identities, exact measure-relative time, spelled pitch and guitar fingering. No projections, commands, app, native host, product recorder or MCP bridge yet. |
+| Completed | Initial research, [foundation build](#preparation-results), independent reviews, [final engineering decisions](#final-audit-results) and [M0.1](compatibility/m0.1-project-model.md), committed locally on branch `m0.1-project-model` and not pushed. 92 tests passed in debug and release on Linux. |
+| First action | When M0.2 is assigned, write a failing test in `crates/project-core` that projects `g1` into notation and TAB values from its one source note. Follow the [M0.2 specification](plan/core.md#m02). |
+| Stop boundary | M0.2 derives musical values for both views and proposes a replacement for a fret edit without mutating the project. Commands, history, layout, storage, hardware, AI and renaming remain separate. |
+| Blockers | No open owner decision blocks M0.2. Confirm the [M0.1 choices](compatibility/m0.1-project-model.md#choices-for-the-owner-to-confirm), especially frets counted from the capo, before TAB builds on them. WebView, device and client tests are pending in their own packages. [G1–G3](#qualification-gates) are open. |
 
 **Product outcome.** Give GPT over MCP or the in-app agent a studio task. It can write editable parts around a take, operate installed VST3 controls, assess the sound, revise it, run an authorized recording session, edit takes, mix and deliver a master. Each step must expose what happened and preserve the musician's main project until approval. The agent can tune guitar and keyboard sounds against a description or reference. A teacher can also listen to a performance, identify a specific difficulty, assign a playable exercise and compare the next attempt. [ADR 0004](adr/0004-ai-studio.md) defines the limits.
 
@@ -35,14 +35,14 @@ Use the directory containing `Cargo.toml`, `AGENTS.md` and `crates/project-core/
 cargo test --workspace --locked --offline --release
 ```
 
-At the F0 checkpoint expect nine tests in each profile. The common script also checks formatting and denies Clippy warnings. A later change may add tests. Report any difference from the recorded baseline and explain why.
+At the M0.1 checkpoint expect 92 tests in each profile: 21 unit tests, including the nine F0 timing tests, 60 acceptance tests, 6 documentation examples and 5 compile-fail examples. The common script also checks formatting and denies Clippy warnings. A later change may add tests. Report any difference from the recorded baseline and explain why.
 
 ## Milestones
 
 | Stage | Demonstrable outcome | Work packages | Status |
 |---|---|---|---|
 | Preparation | Developers can reproduce the baseline without a device or external sources. | [Rust checks](../scripts/check.sh) and [research](research/probes/README.md) | Verified on Linux |
-| M0 · Project core | Exercise a fret edit, two proposals, undo and a tempo change in headless tests. | [M0.1–M0.5](plan/core.md) | Revised M0.1 ready |
+| M0 · Project core | Exercise a fret edit, two proposals, undo and a tempo change in headless tests. | [M0.1–M0.5](plan/core.md) | M0.1 verified, M0.2 ready |
 | M1 · Integrated studio example | Compose, record two inputs, arrange, tune VST3, revise from local measurements, audition A/B, save, recover and export. | [Editor](plan/editor.md), [audio](plan/audio.md), [storage and MCP](plan/project-and-mcp.md), [AI1–AI4](#ai-studio-delivery) | Pending |
 | AI · Studio operation beyond M1 | Qualify both agent interfaces and real listening, then record, edit, mix and deliver a song using the same operations. | [AI5–AI10](plan/ai-studio.md#ai5) alongside M2–M3 | Planned, sequence proposed |
 | Sound design · Reference tones | Dial in an editable guitar or keyboard sound using installed plugins and a fixed performance. | [AI13](plan/tone.md#ai13) | Planned |
@@ -75,8 +75,8 @@ Use one reviewable change per demonstrated behavior. Each row links to detailed 
 
 | Step | State | First deliverable | Acceptance check |
 |---|---|---|---|
-| [M0.1](plan/core.md#m01) | Ready | Minimal project and score | One 4/4 guitar measure on a project timeline. Local offset, typed identities and a consistent ordinary note `g1`. Preserve a conflicting imported fingering as a diagnostic. |
-| [M0.2](plan/core.md#m02) | Planned | Linked projections | Edit from either view without duplicating music. Preserve string choice and apply capo and transposition once. |
+| [M0.1](plan/core.md#m01) | [Verified](compatibility/m0.1-project-model.md) | Minimal project and score | One 4/4 guitar measure on a project timeline. Local offset, typed identities and a consistent ordinary note `g1`. Preserve a conflicting imported fingering as a diagnostic. |
+| [M0.2](plan/core.md#m02) | Ready | Linked projections | Edit from either view without duplicating music. Preserve string choice and apply capo and transposition once. |
 | [M0.3](plan/core.md#m03) | Planned | Commands and history | Insert, edit, undo and redo with monotonic revisions. A rejected batch changes nothing. |
 | [M0.4](plan/core.md#m04) | Planned | Reviewable proposals | Manual and accepted edits agree. Reject stale proposals and changed payloads. An identical retry returns the prior result. |
 | [M0.5](plan/core.md#m05) | Planned | Tempo map and clips | Separate the M0.5a time arithmetic from M0.5b placement. Integrate both tempo segments against an exact oracle. Moving a beat anchor preserves source frames and a time-anchored take. |
@@ -118,7 +118,7 @@ The table gives direct prerequisites for the base integration. See the [AI table
 | [S5](plan/editor.md#s5) | Planned | Combined score, timeline, mixer, recording and audition workspace | S4, A5, A6, P2, B1 |
 | [B2](plan/project-and-mcp.md#b2) | Planned | Scoped dry analysis and separate host listening qualification | B1, A5, A6, S5 |
 
-**Parallel starts.** The next core task is M0.1. If independently assigned, A2a can start with fixed events and A5a with generated inputs in separate areas. Shell startup, layout experiments and licensed fixture collection can also start before S2 integration. After M0.3, extend the command model in S1 while the desktop consumes a fixed projection in S2. Coordinate changes to the Rust model with M0.4–M0.5.
+**Parallel starts.** The next core task is M0.2. If independently assigned, A2a can start with fixed events and A5a with generated inputs in separate areas. Shell startup, layout experiments and licensed fixture collection can also start before S2 integration. After M0.3, extend the command model in S1 while the desktop consumes a fixed projection in S2. Coordinate changes to the Rust model with M0.4–M0.5.
 
 **Merge points.** After S1 and M0.5, S3 can integrate. A1 also needs the A3 fixture contract. P1 additionally needs the A5a registration contract. A5 live can run alongside P2 after its gates. Integrate in S5 before testing actual client audio delivery in B2. Start installed-helper smoke tests when S2 and A2 can launch together.
 
@@ -274,6 +274,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-18 to 19 | F0 · Documented | [External audit](research/audit-index.md#first-review), [re-audit](research/audit-index.md#re-audit), [final results](#final-audit-results) and [ADR 0003](adr/0003-foundations.md) | M0.1 ready for assignment. No product feature verified. |
 | 2026-12-19 | Documentation · Handoff tested | A fresh reader identified the M0.1 scope, tests, stopping point and resume procedure using a source snapshot alone. The common checks and nine release tests passed with empty Cargo storage. [Architecture maps](architecture/README.md) describe design status. | M0.1 remains Ready. No new feature evidence. |
 | 2026-12-20 | Studio scope and licensing · Documented | [ADR 0004](adr/0004-ai-studio.md) and [AI1–AI13](#ai-studio-delivery) extend the studio plan. [Source terms](../LICENSE) separate commercial music production from commercial code reuse. A clean Linux source snapshot passed formatting, Clippy, nine tests in each profile, relative links and parsing of 50 Mermaid diagrams. The 45 packages form an acyclic roadmap. Cargo resolves the new license file. | M0.1 remains Ready. No agent, client, plugin or recording capability has been verified. |
+| 2026-12-20 | M0.1 · Verified locally | [Evidence](compatibility/m0.1-project-model.md): the in-memory project model in `crates/project-core`, 60 acceptance tests, 12 new unit tests and 11 documentation tests. Common checks and release tests passed on Linux. An independent review accepted the change with fixes. Commit `b7289bb` resolved the findings and a recheck passed. Branch `m0.1-project-model`, committed locally, not pushed. | The owner confirms the recorded M0.1 choices. M0.2 waits for assignment. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

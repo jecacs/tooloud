@@ -4,7 +4,7 @@
 
 ## Musical ownership and stable identities
 
-**Accepted** · The planned core owns a timeline even without a score and keeps rhythmic event identity separate from note identity.
+**Implemented** for M0.1 · The [project core](../../crates/project-core/src/lib.rs) owns a timeline even without a score and keeps rhythmic event identity separate from note identity. See the [M0.1 evidence](../compatibility/m0.1-project-model.md).
 
 ```mermaid
 classDiagram
@@ -32,6 +32,7 @@ classDiagram
         EventId id
         MeasureId measure
         LocalOffset onset
+        WrittenValue written
         OrdinaryLength length
     }
     class Note {
@@ -56,7 +57,7 @@ A voice slot is `(StaffId, voice number)` across measures. Two events at local z
 
 ## A candidate preserves the held snapshot
 
-**Accepted** · Immutable `Arc` branches allow a candidate to copy only the changed path while readers retain the prior values.
+**Implemented** for held snapshots · Immutable `Arc` branches allow a candidate to copy only the changed path while readers retain the prior values.
 
 ```mermaid
 flowchart TB
@@ -68,4 +69,4 @@ flowchart TB
     B --> T
 ```
 
-The two `g1` nodes depict versions of one note identity. Snapshot A retains E4 and fret 0 after B is built or rejected. M0.1 must check preservation of held values. M0.3 will check sharing during edits. Last-reference destruction belongs away from a realtime thread.
+The two `g1` nodes depict versions of one note identity. Snapshot A retains E4 and fret 0 after B is built or rejected. M0.1 checks that held values survive both a valid and a failing candidate, and that an unchanged timeline is shared. M0.3 will check sharing during edits. Last-reference destruction belongs away from a realtime thread.

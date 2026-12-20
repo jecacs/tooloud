@@ -2,7 +2,7 @@
 
 [Development plan](../development.md) · [Expected musical results](../development.md#shared-musical-example) · [Project model](../architecture/03-project-domain.md) · [Notation](../architecture/04-score-and-notation.md) · [Time](../architecture/05-time-and-transport.md) · [Commands](../architecture/06-command-system.md)
 
-Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current checkpoint](../development.md#current-checkpoint) for status. Use the existing `crates/project-core` library. Its [time primitives](../../crates/project-core/src/lib.rs) are the only implemented starting point. Keep the tests offline and deterministic. Add modules as behavior arrives. No serialization format, network, renderer, plugin, C ABI or audio device is needed here.
+Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current checkpoint](../development.md#current-checkpoint) for status. Use the existing `crates/project-core` library. Its [time primitives](../../crates/project-core/src/lib.rs) and the verified M0.1 project model are the implemented starting point. Keep the tests offline and deterministic. Add modules as behavior arrives. No serialization format, network, renderer, plugin, C ABI or audio device is needed here.
 
 ## M0.1
 
@@ -15,7 +15,7 @@ Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current 
 
 ### M0.1 acceptance
 
-This first change belongs in `crates/project-core` with its tests. The rows below describe expected behavior. None is a claim that the test exists yet. The [first-change contract](../adr/0003-foundations.md#first-change) and this checklist go together.
+This first change belongs in `crates/project-core` with its tests. The rows below describe expected behavior. The [M0.1 evidence](../compatibility/m0.1-project-model.md#acceptance-tests) names the tests for each row. The [first-change contract](../adr/0003-foundations.md#first-change) and this checklist go together.
 
 | Check | Expected result |
 |---|---|
