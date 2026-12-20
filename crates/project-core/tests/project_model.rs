@@ -1030,15 +1030,17 @@ mod playability {
     #[test]
     fn diagnostics_follow_the_order_of_the_score() {
         // Each part holds one note whose string and fret stop another pitch.
-        let first = quarter_event(G1_EVENT, at(BAR_1, 0, 1), fretted(G1, e4(), 2, 0));
-        let second = quarter_event(
+        // The part with the higher note identity comes first, so score order
+        // differs from identity order.
+        let first = quarter_event(
             SECOND_EVENT,
             at(BAR_1, 0, 1),
             fretted(SECOND_NOTE, pitch(Step::B, Alteration::Natural, 3), 1, 0),
         );
+        let second = quarter_event(G1_EVENT, at(BAR_1, 0, 1), fretted(G1, e4(), 2, 0));
         let score = Score::new([
-            guitar_part(GUITAR, [staff(GUITAR_STAFF, [voice(1, [first])])]),
-            guitar_part(SECOND_GUITAR, [staff(SECOND_STAFF, [voice(1, [second])])]),
+            guitar_part(SECOND_GUITAR, [staff(SECOND_STAFF, [voice(1, [first])])]),
+            guitar_part(GUITAR, [staff(GUITAR_STAFF, [voice(1, [second])])]),
         ]);
 
         let project = build(one_bar(), score).unwrap();
@@ -1046,10 +1048,10 @@ mod playability {
         assert_eq!(
             project.diagnostics(),
             [
-                Diagnostic::FingeringConflict { note: note_id(G1) },
                 Diagnostic::FingeringConflict {
                     note: note_id(SECOND_NOTE)
                 },
+                Diagnostic::FingeringConflict { note: note_id(G1) },
             ]
         );
     }
