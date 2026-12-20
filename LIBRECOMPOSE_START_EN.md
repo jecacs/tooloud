@@ -2,7 +2,7 @@
 
 Updated 20 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
-**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) are verified locally. The next assignment is [M0.3](docs/plan/core.md#m03) when the owner assigns it.
+**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) have passed architecture review. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [M0.3](docs/plan/core.md#m03) is ready to start from main.
 
 [Agent workflow](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
@@ -13,7 +13,7 @@ The repository contains everything needed for the current model assignment once 
 ## Transfer checklist
 
 1. Open `tooloud/` in the development workspace or a default Git clone. For a custom checkout or archive, locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes.
-2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
+2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md), [ADR 0005](docs/adr/0005-project-history.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
 3. Check source and tests using the commands below. The repository retains the original commit `c8c4d00`. That commit alone and the 17 December snapshots predate the final audit. Use the current branch for development and the [audit index](docs/research/audit-index.md) to trace earlier results.
 
 ### Portable copy
@@ -58,10 +58,11 @@ The musician can grant a bounded run on an isolated work version, hear level-mat
 | Source terms | [Too Loud Source License 1.0](LICENSE) allows paid creative work and restricts commercial code reuse and paid forks. Earlier AGPL grants and [third-party terms](THIRD-PARTY-NOTICES.md) survive. Confirm rights and obtain legal review before distribution. |
 | Project model | Rust owns project identity, musical meaning, transactions and history. The UI, MCP and in-app planner share one command path. One note drives notation, TAB and playback. A new edit never rewrites an original take. |
 | Time and storage | Keep exact musical positions, source frames and sample rates separate. Make clip anchoring explicit. Prototype a project directory with append-only media and a recovery journal. Use archives for collection. |
+| History | Undo and Redo last for one open session. Explicit Save preserves a version for later comparison, audition and restore. Crash recovery has its own journal. M0.3 implements only the in-memory command and session behavior. |
 | Audio and agent access | Keep one device clock and copy dry input before handing off DSP. A DSP thread is an experiment. A separate failure domain and hardware evidence are required to claim continuity after a plugin crash. Keep AI, IPC and file writes outside callbacks. A request for an exclusive render while recording returns busy. No edit or job silently stops a take. Local Stop, named Session actions, grant expiry and recorder safety rules apply. |
 | Open choices | Start with a linear executor under the Rust plan. Exclude a second editable session. Qualify plugin isolation and latency before live recording. Evaluate Tauri 2, React/TypeScript, alphaTab and Rust rmcp through independent integration checks. |
 
-[ADR 0001](docs/adr/0001-project-and-engine.md) preserves earlier reasoning. The current [foundation](docs/adr/0003-foundations.md), [studio contract](docs/adr/0004-ai-studio.md) and [license](LICENSE) supersede earlier conflicting guidance. The [studio](docs/research/studio-architecture.md) and [MCP](docs/research/ai-first-mcp.md) studies expand the [initial architecture review](docs/research/architecture-review.md).
+[ADR 0001](docs/adr/0001-project-and-engine.md) preserves earlier reasoning. The current [foundation](docs/adr/0003-foundations.md), [studio contract](docs/adr/0004-ai-studio.md), [history decision](docs/adr/0005-project-history.md) and [license](LICENSE) supersede earlier conflicting guidance. The [studio](docs/research/studio-architecture.md) and [MCP](docs/research/ai-first-mcp.md) studies expand the [initial architecture review](docs/research/architecture-review.md).
 
 ## What runs today
 
@@ -88,26 +89,81 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 Use this prompt when assigned [M0.3](docs/plan/core.md#m03). For later sessions replace the package and expected results using the current checkpoint. See [the eight-bar reference](docs/development.md#shared-musical-example) and [integration order](docs/development.md#integration-order). Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
-Continue Too Loud from the directory containing Cargo.toml.
-Prefer CLion MCP or RustRover MCP when connected to this checkout.
-Otherwise continue with local tools and the shell.
-Read AGENTS.md, docs/code-quality.md, the checkpoint in docs/development.md,
-ADR 0003, docs/plan/core.md and docs/compatibility/m0.2-linked-projections.md.
-Confirm M0.3 is assigned and start from the m0.2-linked-projections
-branch. Inspect local edits. Decision D-07 on Save, Discard and recovery
-is still open: command tests can start, but ask the owner before fixing
-what saving, discarding or recovery mean for undo history. Work only on
-the M0.3 command service and its tests. Add one command entry point that
-takes typed intent with project identity, expected revision and key
-context. Submit g1's fret-2 edit, recompute the replacement on the
-authoritative snapshot, since a NoteReplacement preview alone proves
-neither authority nor freshness, and publish one newer
-revision with a transaction identity and the affected region. Validate a
-whole batch first: a valid command followed by an invalid one changes
-nothing. Keep undo and redo history in the service with stable
-identities. Test a stale revision, a wrong project and an empty history.
-Keep the M0.1 and M0.2 models, their tests and the constant-tempo helper
-intact. No changes to devices, hosting, storage, CI or MCP are needed.
-Run the common and release checks, review the change and update the
-handoff.
+Continue Too Loud. Implement M0.3 only, covering atomic manual edits,
+session Undo and Redo in crates/project-core.
+
+Use the existing tooloud checkout or a clean clone of
+https://github.com/jecacs/tooloud.git. Read AGENTS.md first. Prefer
+CLion or RustRover MCP when connected to this checkout. Otherwise use
+local tools. Inspect Git status and history and preserve inherited work.
+Start a dedicated local branch m0.3-command-history from main containing
+the reviewed M0.2 fixes (7eb65a9) and ADR 0005. Resume that branch if it
+already exists and contains this base. Check the actual code and reproduce
+the 176-test baseline in debug and release before editing.
+
+Read docs/code-quality.md, the checkpoint and shared fixture in
+docs/development.md, docs/plan/core.md (M0.3), ADRs 0003 and 0005,
+docs/architecture/06-command-system.md and the M0.2 evidence. Use the
+retry rules in ADR 0004. D-07 is resolved. Preserve M0.2 behavior,
+including concert key input, explicit fingering choices and the
+distinction between confirming an override and intentional respelling.
+
+First write a failing public-API test. In G major, change g1 from the
+open first string to fret 2. Expect sounding F♯4, written F♯5, MIDI 66,
+unchanged note and event IDs, position and duration, and one transaction.
+Undo restores E4, E5 and MIDI 64 at a newer revision. Retry the original
+request after Undo and verify it returns the first receipt without
+erasing Redo. Redo restores the exact edited content at a newer revision.
+
+Build one Rust command service over immutable snapshots. Accept typed
+intent with project identity, expected revision, operation ID and
+applicable musical context. Compute replacements on the authoritative
+snapshot with the existing M0.2 rules. Never trust a detached preview.
+Check project and session first, then prior operations before a stale
+revision check. Identical retries return the same result. Changed intent
+under an accepted ID conflicts. Keep receipt scope explicit and live only.
+Apply this retry rule to Undo and Redo too. A fresh edit after Undo clears
+Redo. A failed operation or a no-op changes neither stack nor revision.
+
+Implement note and rest insertion, chord-tone addition, fret, written
+pitch and duration changes, event deletion, Undo and Redo. Validate
+ordered batches against one evolving candidate. Commit the whole batch
+once with a newer revision, transaction ID, affected region, diagnostics
+and one undo step. Capture dependencies and resulting changes. Keep
+stable IDs on restoration and never reuse discarded IDs for new entities.
+Handle revision exhaustion explicitly. Preserve untouched Arc branches.
+
+Test wrong project, stale revision, rapid edits, duplicate delivery,
+changed payload, empty history, failed second command, redo invalidation,
+no-op confirmation, enharmonic changes and snapshot preservation. Prove
+that a rejected edit leaves both nonempty history stacks intact. Check a
+rest without an attack, a chord with two note IDs in one event, gaps after
+shortening, and simultaneous notes on one physical string. Keep valid but
+unplayable input with diagnostics. Reject a batch that promises playability
+and cannot satisfy it. Preserve the one-pass projections.
+
+D-07 option C means Undo and Redo belong to one open session. A fresh
+session on an existing snapshot has empty stacks. Permanent saved versions,
+version diff, sound comparison and crash recovery are later packages.
+Do not implement persistence, a Save API, M0.4 agent proposals, UI, MCP,
+tempo maps, native hosting, recording or playback in M0.3.
+
+Follow the repository workflow. Preserve existing tests and the timing
+helper. Give a brief plan and proceed with the implementation. Start with
+failing examples and use independent literal expectations. Run the
+following before handoff.
+
+./scripts/doctor.sh
+./scripts/check.sh
+cargo test --workspace --locked --offline --release
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
+git diff --check
+
+Review the complete branch diff against the starting commit, including
+new files. Obtain independent review, resolve findings and repeat affected
+checks and review. Update the checkpoint, handoff, affected diagrams and
+docs/compatibility/m0.3-command-history.md with actual test evidence,
+remaining limits and the next action. Use small local commits. Report
+the branch, base and commit hashes, public API, costs, test results and
+review findings. Stop before M0.4. Do not merge or push.
 ```

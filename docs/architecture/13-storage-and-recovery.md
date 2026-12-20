@@ -1,34 +1,64 @@
 # Project persistence and take recovery
 
-[Architecture](README.md) · [Storage plan](../plan/project-and-mcp.md#p1)
+[Architecture](README.md) · [Storage plan](../plan/project-and-mcp.md#p1) · [History decision](../adr/0005-project-history.md)
 
-## Recoverable changes and explicit Save
+## Session history and saved versions
 
-**Proposed** · D-07 leaves the save model open. This explicit Save variant keeps P1’s accepted single-writer and atomic receipt requirements.
+**Accepted** · [D-07](../adr/0005-project-history.md) separates session Undo/Redo, permanent saved versions and crash recovery. The diagrams describe the planned contract, not verified persistence.
 
 ```mermaid
 flowchart TB
-    open[Acquire stable writer lock] --> load[Check generation]
-    load --> recover[Restore changes and receipts]
-    recover --> working[Recoverable working history]
+    open[Open saved version or recovered work] --> session[Empty Undo and Redo]
+    session --> working[Working revision]
+    working --> change[Edit, Undo or Redo]
+    change --> newer[Publish newer working revision]
+    newer --> working
+    working --> save[Explicit Save]
+    save --> files[Flush files and metadata]
+    files --> manifest[Atomically publish saved version]
+    manifest --> published{Published?}
+    published -->|Yes| saved[Retain immutable saved version]
+    saved --> keep[Keep Undo and Redo]
+    keep --> working
+    saved --> compare[Desktop diff and qualified A6 audition]
+    saved --> restore[Restore as one undoable change]
+    restore --> newer
+    published -->|No| previous[Keep prior generation]
+    previous --> stop[Stop writes and durable replies]
+    stop --> destination[Offer Save As]
+```
+
+Undo and Redo belong to the current session in the one Rust command service. Save clears neither stack, including Save after Undo. Normal reopen and recovery each start with both stacks empty. M0.3 implements only the in-memory service. P1 selects the storage backend and format without persisting an executable Undo/Redo stack.
+
+Every confirmed explicit Save retains a permanent immutable version of the snapshot that finished saving. Newer edits remain unsaved. Restoring a version is one undoable change through the common command service at a newer working revision and preserves all saved versions. A later explicit Save retains the restored work as another saved version. Desktop review exposes change diffs. Comparable sound audition depends on P2's qualified document, media, mix and plugin-state evidence and [A6](../plan/audio.md#a6) rendering. Missing or stale sound evidence remains visible and cannot establish equivalent sound.
+
+## Recoverable changes and close
+
+**Accepted** · One writer commits each resulting change with its durable receipt. Recovery preserves durably acknowledged work separately from explicit saved versions.
+
+```mermaid
+flowchart TB
+    open[Acquire stable writer lock] --> load[Check generation and dispositions]
+    load --> working[Working revision]
     working --> change[Change and receipt]
     change --> atomic[One recoverable commit]
     atomic --> synced{Sync confirmed?}
     synced -->|Yes| ack[Durable transaction reply]
     ack --> working
     synced -->|No| stop[Stop writes and durable replies]
-    working --> save[Explicit Save]
-    save --> files[Flush files and metadata]
-    files --> manifest[Atomically publish generation]
-    manifest --> published{Published?}
-    published -->|Yes| saved[Explicit save confirmed]
-    saved --> working
-    published -->|No| previous[Keep prior generation]
-    previous --> stop
     stop --> destination[Offer Save As]
+    ack --> crash[Interruption before explicit Save]
+    crash --> offer[Offer separate recovery]
+    offer --> recovered[Recovered work with empty Undo and Redo]
+    working --> close{Close choice}
+    close -->|Save| save[Close after confirmed explicit Save]
+    close -->|Discard| discard[Record discard before closing]
+    close -->|Cancel| working
 ```
 
-Recovery applies recorded resulting changes without rerunning historical command code. Reopening must recover the old or the complete new state across each publication boundary. Unsupported major formats and invalid references fail without overwriting the project. Finalized source media remains immutable and generated caches are disposable. P2 separately records plugin-state freshness.
+Recovery applies recorded resulting changes without rerunning historical command code. It never silently creates a saved version or overwrites the original project. Record an explicit Discard disposition before closing so discarded recovery work is not offered again. Preserve durable receipts and original media. Cancel keeps the working revision, session and both stacks unchanged. An unsaved project's interrupted work is also recoverable until explicitly discarded.
+
+Reopening must recover the old or the complete new state across each publication boundary. Unsupported major formats and invalid references fail without overwriting the project. Finalized source media remains immutable and generated caches are disposable. Recovery produces a separate file and never deletes originals. P2 separately records plugin-state freshness. These paths share one writer and one command service.
 
 The storage backend remains **Open** pending the comparison of local SQLite WAL/FULL with a compact change journal. The diagram describes intended behavior. Power-loss protection remains unproven. Filesystem-specific results and the G3 qualification gate remain required.
 

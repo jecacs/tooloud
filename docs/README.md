@@ -10,14 +10,14 @@ Open the [architecture diagrams](architecture/README.md) to trace a note, take o
 |---|---|---|
 | What works in this checkout? | [Source and tests](../crates/project-core/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
-| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation and [ADR 0004](adr/0004-ai-studio.md) for studio control | A decision changes, with reason and replacement tests |
+| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control and [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery | A decision changes, with reason and replacement tests |
 | How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
 | How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |
 | What proves this package works? | The package specification below and the [shared example](development.md#shared-musical-example) | Acceptance criteria or interfaces change |
 | Which decisions still belong to the owner? | [Decision register](development.md#decisions-and-failure-responses) | The owner decides, or a proposed option changes |
 | Why did we choose this direction? | [Final audit](research/final-audit.md) and its [verification notes](research/probes/final-checks.md) | New evidence warrants an addendum or superseding ADR |
 
-The owner sets scope. The engineering baseline governs implementation within that scope. Where earlier documents disagree, use the rules explicitly superseded by ADR 0003 or ADR 0004 only as history. Resolve unexpected discrepancies against the current code, fixtures and the owner's instructions. Retain dated evidence even when a conclusion changes.
+The owner sets scope. The engineering baseline governs implementation within that scope. Where earlier documents disagree, use the rules explicitly superseded by ADRs 0003, 0004 or 0005 only as history. Resolve unexpected discrepancies against the current code, fixtures and the owner's instructions. Retain dated evidence even when a conclusion changes.
 
 ## Package specifications
 
@@ -45,5 +45,6 @@ IDs stay stable when work moves earlier. For example, A3 establishes the dispatc
 | 19 December | [Re-audit](research/audit-index.md#re-audit), [claim corrections](research/audit-index.md#re-audit) and [summary](research/audit-index.md#re-audit). Challenges to the earlier remedies and the limits of individual experiments. |
 | 19 December | [Final findings](research/final-audit.md), [working foundation](adr/0003-foundations.md) and [reproduction](research/probes/final-checks.md). The starting point for implementation. |
 | 20 December | [Studio control](adr/0004-ai-studio.md), [delivery order](development.md#ai-studio-delivery) and [source terms](../LICENSE). These supersede earlier scope and licensing assumptions. |
+| 20 December | [D-07 decision](adr/0005-project-history.md) and [M0.3 prompt](../LIBRECOMPOSE_START_EN.md#next-development-session). Session Undo/Redo, saved versions and recovery have distinct lifetimes. |
 
 The [audit index](research/audit-index.md) maps public evidence to complete reports in the local archive. The historical reports preserve their original paths. Some links point into the original machine, audit scratch directories or upstream checkouts. Use the relative links in this index to navigate a standalone copy. The [reference pins](research/probes/README.md) identify optional inputs for repeating individual probes. Research commands can have special prerequisites. Read the relevant procedure before running one.

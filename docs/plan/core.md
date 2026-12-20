@@ -47,11 +47,21 @@ The [M0.2 evidence](../compatibility/m0.2-linked-projections.md#acceptance-tests
 
 ## M0.3
 
-**Make manual edits atomic and reversible.** Depends on M0.2.
+**Make manual edits atomic and reversible.** Depends on M0.2. Follow [ADR 0003](../adr/0003-foundations.md#commands-and-durable-identity) and the [D-07 session rules](../adr/0005-project-history.md#session-rules). The [development prompt](../../LIBRECOMPOSE_START_EN.md#next-development-session) gives the starting procedure.
 
 1. Introduce a single command entry point with project identity and expected revision. Start with inserting a note or rest, adding a chord tone, changing fret, pitch or duration and deleting an event. Return the committed revision, transaction identity and affected musical region. Record operation identity and the exact command payload for live retry tests. Keep external request IDs separate from semantic identity.
 2. Validate a whole batch before publishing a change. Different voices may overlap rhythmically. Validate conflicting assignments to the same physical string across voices on one instrument. Within one voice use explicit chords for simultaneous equal lengths. Leave gaps when shortening events. Reject dangling IDs and overflow. Preserve conflicting strings with diagnostics, including during import. Reject a command that explicitly requires a playable result if that condition fails. Describe the affected event and reason in errors.
 3. Keep undo/redo history in the project service. Capture dependencies and resulting changes at commit. Test snapshot sharing and retention before choosing an index. Each success publishes one newer revision. Distinguish acceptance in a live process from a durable receipt once P1 exists. A fresh edit after undo clears the redo branch. Keep stable IDs through restoration. Never reuse discarded IDs for unrelated notes.
+
+**Reference transaction.** Start with `g1` at fret 0 in the [shared example](../development.md#shared-musical-example). Submit the typed fret-2 intent with the concert key of G major. Recompute it on the authoritative snapshot using M0.2. A `NoteReplacement` alone cannot prove freshness. Expect the same note, event, onset and duration with sounding F♯4, written F♯5 and MIDI 66. Both views agree.
+
+| Action | Required observation |
+|---|---|
+| Edit at revision R, then retry after a lost reply | One transaction and one undo step at R+1. Check project and live session before receipt lookup. Return the original result for the identical request before rejecting stale revisions. Changed arguments under the same ID conflict. |
+| Undo the edit, retry the original request, then Redo | Undo restores fret 0 at R+2. The retry returns the prior receipt without changing R+2 or the stacks. Redo restores fret 2 at R+3. Use a fresh operation ID for each distinct action. Retrying Undo or Redo itself must never move history twice. |
+| Undo, then issue a rejected batch or a genuine no-op | Preserve the redo branch. A successful new edit clears it. Test unchanged written overrides and intentional respelling with equal MIDI separately. |
+| Insert a rest, form a chord and shorten an event | A rest creates no note or attack. A chord has one event and distinct note IDs. Shortening leaves a gap. Verify the untouched score branches are shared and the held snapshot is unchanged. |
+| Open a fresh in-memory session on the resulting snapshot | Content and identities survive. The new session starts with empty Undo and Redo stacks. Persistent version comparisons and recovery are [later work](../adr/0005-project-history.md#implementation-and-evidence). |
 
 **Pass** when a valid first command followed by an invalid second command leaves the prior document, revision and both history stacks unchanged. Compare full musical values before and after undo/redo. Test a stale revision, a wrong project, rapid edits against acknowledged revisions and an empty history. Keep selections and layout outside undo state.
 

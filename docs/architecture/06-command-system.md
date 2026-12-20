@@ -4,18 +4,27 @@
 
 ## Atomic edits and reversible history
 
-**Accepted** · M0.3 gives manual edits and desktop-approved proposals one Rust command path with immutable snapshots and one history.
+**Accepted** · M0.3 implements one in-memory command path with immutable snapshots and session history. M0.4 routes approved proposals through that same path. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
 
 ```mermaid
 flowchart TB
     manual[Manual edit] --> entry[Rust command service]
     approved[Desktop-approved proposal] --> entry
-    entry --> kind{New edit or history?}
+    entry --> scope{Project and session match?}
+    scope -->|No| reject[Reject without mutation]
+    scope -->|Yes| receipt{Known operation ID?}
+    receipt -->|Identical request| prior[Return prior result without changes]
+    receipt -->|Changed request| reject
+    receipt -->|New| version{Expected revision matches?}
+    version -->|No| reject
+    version -->|Yes| kind{New edit or history?}
     kind -->|New edit| candidate[Build immutable candidate]
     candidate --> validate[Validate the complete batch]
     validate --> valid{Required checks pass?}
-    valid -->|No| reject[Reject without mutation]
-    valid -->|Yes| commit[Serialized precondition recheck]
+    valid -->|No| reject
+    valid -->|Yes| changed{Musical state changed?}
+    changed -->|No| unchanged[Keep revision and both stacks]
+    changed -->|Yes| commit[Serialized precondition recheck]
     kind -->|Undo or redo| head{Expected history head?}
     head -->|No| reject
     head -->|Yes| restore[Restore content with stable IDs]
@@ -23,9 +32,11 @@ flowchart TB
     commit --> current{Preconditions still hold?}
     current -->|No| reject
     current -->|Yes| publish[Publish one newer revision]
-    publish --> history[Update undo and redo stacks]
+    publish --> history[Update stacks and receipt in the same commit]
     history --> result[Transaction and affected region]
 ```
+
+The serialized commit includes the revision, history and operation result. An identical retry after Undo returns the original receipt without reapplying the edit. The service validates the expected history head for Undo and Redo. Repeated delivery of either action cannot move the stack twice. A new session starts with empty stacks. [Saved versions and recovery](13-storage-and-recovery.md) have separate lifetimes.
 
 Structural errors reject the whole batch. A valid but unplayable fingering remains representable with diagnostics unless the command promises a playable result. Commit rechecks project identity, authorization and dependencies. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
 

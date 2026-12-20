@@ -1,6 +1,6 @@
 # Too Loud architecture
 
-[Start here](../../README.md) · [Current assignment](../development.md#current-checkpoint) · [Engineering decisions](../adr/0003-foundations.md) · [Studio control](../adr/0004-ai-studio.md) · [Dependency map](17-development-roadmap.md)
+[Start here](../../README.md) · [Current assignment](../development.md#current-checkpoint) · [Engineering decisions](../adr/0003-foundations.md) · [Studio control](../adr/0004-ai-studio.md) · [Project history](../adr/0005-project-history.md) · [Dependency map](17-development-roadmap.md)
 
 Too Loud is a planned Linux and macOS workstation for writing scores and TAB, recording performances, delegating studio work to GPT over MCP or an in-app agent, and finishing a master. The [existing Rust crate](../../crates/project-core/src/lib.rs) holds the M0.1 project model, the M0.2 notation and TAB views with pure edit proposals, and a small subset of musical time. The diagrams describe where the project is going.
 
@@ -41,7 +41,7 @@ The first four steps follow the [future integration trace](../research/final-aud
 | [10 · Recording](10-recording-pipeline.md) | When may the writer report confirmed frames? |
 | [11 · Plugin hosting](11-plugin-hosting.md) | How do we tune installed VST3 controls and compare a reference sound? |
 | [12 · Mixer and routing](12-mixer-and-routing.md) | Where do tracks sum and how are parallel paths aligned? |
-| [13 · Storage and recovery](13-storage-and-recovery.md) | What survives interruption between take closure and project save? |
+| [13 · Storage and recovery](13-storage-and-recovery.md) | How do session history, saved versions, unsaved work and take recovery interact? |
 | [14 · Rendering and export](14-rendering-and-export.md) | When is an output safe to publish? |
 | [15 · Desktop UI](15-desktop-ui.md) | How are stale geometry and rejected imports handled? |
 | [16 · Trust boundaries](16-security-boundaries.md) | Which dry or processed data can a model receive? |
