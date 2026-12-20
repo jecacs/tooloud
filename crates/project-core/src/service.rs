@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::draft::Draft;
+use crate::draft::{Draft, Finished};
 use crate::identity::IdentitySequence;
 use crate::{
     Action, Command, CommandResult, Diagnostic, NoteId, OperationId, Playability, Project,
@@ -223,6 +223,10 @@ pub struct CommandService {
     redo: Vec<Step>,
     receipts: HashMap<OperationId, Accepted>,
     transactions: IdentitySequence,
+    /// The identities still free for new entities. Like a database sequence
+    /// it never goes back, even when a batch fails, because a rejection may
+    /// name an identity that the batch issued.
+    issued: IdentitySequence,
 }
 
 /// One undoable transaction: the snapshots before and after it.
@@ -282,12 +286,22 @@ impl CommandService {
         Self {
             session,
             revision: Revision::INITIAL,
+            issued: snapshot.identities(),
             snapshot,
             undo: Vec::new(),
             redo: Vec::new(),
             receipts: HashMap::new(),
             transactions: IdentitySequence::after(0),
         }
+    }
+
+    /// Ends the session and returns its final snapshot.
+    ///
+    /// The snapshot also records every identity that the session issued,
+    /// including those of rejected batches, so a later session opened on it
+    /// never issues them again. Undo and Redo end with the session.
+    pub fn close(self) -> Project {
+        self.snapshot.with_identities(self.issued)
     }
 
     /// Returns the identity of the open session.
@@ -359,7 +373,13 @@ impl CommandService {
             Action::Edit {
                 commands,
                 playability,
-            } => self.plan_edit(commands, *playability)?,
+            } => {
+                let (plan, issued) = self.plan_edit(commands, *playability);
+                // A batch retires the identities it issued even when it
+                // fails, because its error may name one of them.
+                self.issued = issued;
+                plan?
+            }
             Action::Undo => self.plan_undo()?,
             Action::Redo => self.plan_redo()?,
         };
@@ -367,21 +387,34 @@ impl CommandService {
     }
 
     /// Builds and checks the candidate of a batch without changing anything.
+    /// Also returns the identities still free after the batch, whatever its
+    /// outcome.
     fn plan_edit(
         &self,
         commands: &[Command],
         playability: Playability,
-    ) -> Result<Plan, CommandError> {
-        let mut draft = Draft::new(&self.snapshot);
+    ) -> (Result<Plan, CommandError>, IdentitySequence) {
+        let mut draft = Draft::new(&self.snapshot, self.issued);
         for (index, command) in commands.iter().enumerate() {
-            draft
-                .apply(command)
-                .map_err(|reason| CommandError::Rejected {
+            if let Err(reason) = draft.apply(command) {
+                let rejected = CommandError::Rejected {
                     command: index,
                     reason,
-                })?;
+                };
+                return (Err(rejected), draft.identities());
+            }
         }
         let finished = draft.finish();
+        let issued = finished.identities;
+        (self.plan_candidate(finished, playability), issued)
+    }
+
+    /// Checks the result of a batch whose commands all applied.
+    fn plan_candidate(
+        &self,
+        finished: Finished,
+        playability: Playability,
+    ) -> Result<Plan, CommandError> {
         let Some(score) = finished.score else {
             // The music is unchanged, so the snapshot itself is the result.
             promised(
@@ -456,7 +489,7 @@ impl CommandService {
     /// Returns the music of a stored snapshot with every identity issued so
     /// far still retired, so Undo never frees an identity for reuse.
     fn restored(&self, stored: &Project) -> Project {
-        stored.clone().with_identities(self.snapshot.identities())
+        stored.clone().with_identities(self.issued)
     }
 
     /// Returns the next revision and transaction identity without using them.

@@ -79,8 +79,9 @@ pub(crate) struct Finished {
 }
 
 impl<'a> Draft<'a> {
-    /// Starts an empty draft of a snapshot.
-    pub(crate) fn new(snapshot: &'a Project) -> Self {
+    /// Starts an empty draft of a snapshot that issues new identities from
+    /// `identities`.
+    pub(crate) fn new(snapshot: &'a Project, identities: IdentitySequence) -> Self {
         let measures = snapshot
             .timeline()
             .measures()
@@ -93,12 +94,19 @@ impl<'a> Draft<'a> {
             measures,
             voices: HashMap::new(),
             index: None,
-            identities: snapshot.identities(),
+            identities,
             results: Vec::new(),
             region: Vec::new(),
             spans: HashMap::new(),
             touched: HashSet::new(),
         }
+    }
+
+    /// Returns the identities still free after the commands applied so far.
+    /// Identities of commands that applied are retired, even when a later
+    /// command fails, because the failure may name them.
+    pub(crate) fn identities(&self) -> IdentitySequence {
+        self.identities
     }
 
     /// Applies one command to the draft.

@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use crate::identity::IdentityValue;
 use crate::{
     Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Note,
-    NoteId, OrdinaryLength, Part, PartId, Score, SpelledPitch, Staff, StaffId, StructureError,
-    Timeline, Voice, VoiceSlot,
+    NoteId, OrdinaryLength, Part, PartId, Score, SpelledPitch, Staff, StaffId, StringNumber,
+    StructureError, Timeline, Voice, VoiceSlot,
 };
 
 /// What validation finds in a valid candidate.
@@ -132,6 +132,17 @@ struct Validator<'a> {
     notes: HashSet<NoteId>,
     diagnostics: Vec<Diagnostic>,
     largest_identity: u128,
+    /// The strings that the notes of the current part use.
+    strings: Vec<StringUse>,
+}
+
+/// When one note sounds on one string of its instrument.
+struct StringUse {
+    measure: usize,
+    string: StringNumber,
+    onset: LocalOffset,
+    end: LocalOffset,
+    note: NoteId,
 }
 
 impl<'a> Validator<'a> {
@@ -156,6 +167,7 @@ impl<'a> Validator<'a> {
             notes: HashSet::new(),
             diagnostics: Vec::new(),
             largest_identity,
+            strings: Vec::new(),
         }
     }
 
@@ -172,6 +184,8 @@ impl<'a> Validator<'a> {
         for staff in part.staves() {
             self.staff(part.instrument(), staff)?;
         }
+        let strings = std::mem::take(&mut self.strings);
+        self.diagnostics.extend(string_conflicts(strings));
         Ok(())
     }
 
@@ -258,7 +272,40 @@ impl<'a> Validator<'a> {
             self.saw(note.id());
             self.diagnostics
                 .extend(note_facts(instrument, note)?.diagnostics);
+            self.strings.push(StringUse {
+                measure: index,
+                string: note.fingering().string(),
+                onset: event.position().offset(),
+                end: event.end(),
+                note: note.id(),
+            });
         }
         Ok(index)
     }
+}
+
+/// Finds the notes of one instrument that sound on the same string at once.
+///
+/// Every event fits its own measure, so only notes of one measure can
+/// overlap. Sorting by measure, string and onset brings the notes of each
+/// string together in time order. A note then conflicts with every earlier
+/// note on its string that still sounds. The sort is stable, so notes that
+/// start together keep score order and the findings are deterministic.
+fn string_conflicts(mut strings: Vec<StringUse>) -> Vec<Diagnostic> {
+    strings.sort_by_key(|used| (used.measure, used.string.get(), used.onset));
+    let mut conflicts = Vec::new();
+    let mut sounding: Vec<&StringUse> = Vec::new();
+    for current in &strings {
+        sounding.retain(|earlier| {
+            earlier.measure == current.measure
+                && earlier.string == current.string
+                && !follows(earlier.end, current.onset)
+        });
+        conflicts.extend(sounding.iter().map(|earlier| Diagnostic::StringConflict {
+            note: current.note,
+            other: earlier.note,
+        }));
+        sounding.push(current);
+    }
+    conflicts
 }

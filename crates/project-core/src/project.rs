@@ -35,15 +35,31 @@ pub enum Diagnostic {
         /// The note whose stop lies past the fretboard.
         note: NoteId,
     },
+    /// Two notes of one instrument sound on the same string at the same time.
+    ///
+    /// A string sounds one pitch at a time, so a player cannot perform both
+    /// notes as stored. The notes may share a chord or lie in different
+    /// voices or staves of the part. Both keep their pitch, spelling and
+    /// fingering. Only [`Project::diagnostics`] reports this finding, because
+    /// it concerns two notes: a [`NoteDescription`] lists the findings about
+    /// its note alone.
+    StringConflict {
+        /// The note that starts later, or comes later in score order when
+        /// both start together.
+        note: NoteId,
+        /// The earlier note that still sounds on the string.
+        other: NoteId,
+    },
 }
 
 impl Diagnostic {
     /// Returns the notes the finding is about.
     pub fn notes(&self) -> impl Iterator<Item = NoteId> {
-        let note = match *self {
-            Self::FingeringConflict { note } | Self::FretOutOfRange { note } => note,
+        let (note, other) = match *self {
+            Self::FingeringConflict { note } | Self::FretOutOfRange { note } => (note, None),
+            Self::StringConflict { note, other } => (note, Some(other)),
         };
-        std::iter::once(note)
+        std::iter::once(note).chain(other)
     }
 }
 
@@ -109,6 +125,10 @@ impl Project {
     }
 
     /// Returns the playability diagnostics found when the project was validated.
+    ///
+    /// For each part, the findings about single notes come first, in score
+    /// order, followed by the part's string conflicts, ordered by measure,
+    /// string and onset.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
