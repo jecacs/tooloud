@@ -2,9 +2,11 @@
 //!
 //! These calculations are pure. They read a project snapshot and return the
 //! note an edit would produce, together with a preview of how every view would
-//! show it. Nothing changes until a command builds a new project from the
-//! replacement. The replacement keeps the identity of the note and its event,
-//! so its position and rhythm stay as they were.
+//! show it. Nothing changes. A replacement is only a preview: it proves neither
+//! that it is current nor that it is allowed, so a change is requested as a
+//! command, which the service recomputes on its own snapshot. The replacement
+//! keeps the identity of the note and its event, so its position and rhythm
+//! stay as they were.
 //!
 //! The part's [`InstrumentAssignment`] supplies the tuning, capo, fretboard
 //! and transposition, and [`KeySignature`] spells a pitch chosen by fret. No
