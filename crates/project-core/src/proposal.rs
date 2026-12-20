@@ -40,10 +40,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::draft::Cell;
+use crate::project::derive_description;
+use crate::score::NoteInContext;
 use crate::{
     Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GrantId,
-    MeasureId, NoteDescription, NoteId, PartId, Playability, Project, ProposalId, Receipt,
-    RegionSpan, Request, Revision, TransactionId, VoiceSlot,
+    MeasureId, Note, NoteDescription, NoteId, Part, PartId, Playability, Project, ProposalId,
+    Receipt, RegionSpan, Request, Revision, Staff, StaffId, TransactionId, Voice, VoiceSlot,
 };
 
 /// A fact of the project that a proposal reads or writes.
@@ -346,25 +348,19 @@ impl Grant {
         snapshot: &Project,
         writes: &[Dependency],
     ) -> Option<Dependency> {
-        writes
-            .iter()
-            .copied()
-            .find(|&fact| !self.covers(snapshot, fact))
-    }
-
-    fn covers(&self, snapshot: &Project, fact: Dependency) -> bool {
-        match fact {
+        let parts = parts_by_staff(snapshot);
+        writes.iter().copied().find(|&fact| match fact {
             Dependency::Cell { voice, measure } => {
-                let part = part_of(snapshot, voice);
-                self.targets.iter().any(|target| match target {
+                let part = parts.get(&voice.staff()).map(|part| part.id());
+                !self.targets.iter().any(|target| match target {
                     Target::Measures {
                         part: allowed,
                         measures,
                     } => part == Some(*allowed) && measures.contains(&measure),
                 })
             }
-            Dependency::Instrument(_) | Dependency::Grid | Dependency::Document => false,
-        }
+            Dependency::Instrument(_) | Dependency::Grid | Dependency::Document => true,
+        })
     }
 }
 
@@ -418,12 +414,9 @@ pub(crate) fn reads_of(snapshot: &Project, touched: &[Cell]) -> Vec<Dependency> 
             measure,
         });
     }
-    let parts = snapshot.score().map_or(&[][..], |score| score.parts());
+    let parts = parts_by_staff(snapshot);
     for &(slot, measure) in touched {
-        let Some(part) = parts
-            .iter()
-            .find(|part| part.staves().iter().any(|staff| staff.id() == slot.staff()))
-        else {
+        let Some(part) = parts.get(&slot.staff()) else {
             continue;
         };
         for staff in part.staves() {
@@ -440,6 +433,16 @@ pub(crate) fn reads_of(snapshot: &Project, touched: &[Cell]) -> Vec<Dependency> 
         add(Dependency::Grid);
     }
     reads
+}
+
+/// Maps every staff of a snapshot to the part that holds it.
+fn parts_by_staff(snapshot: &Project) -> HashMap<StaffId, &Part> {
+    snapshot
+        .score()
+        .map_or(&[][..], |score| score.parts())
+        .iter()
+        .flat_map(|part| part.staves().iter().map(move |staff| (staff.id(), part)))
+        .collect()
 }
 
 /// Returns the facts a change writes: the voice and measure of each span.
@@ -461,131 +464,130 @@ pub(crate) fn cells_of(region: &[RegionSpan]) -> Vec<Cell> {
         .collect()
 }
 
-/// Returns the part that holds a voice slot.
-fn part_of(snapshot: &Project, voice: VoiceSlot) -> Option<PartId> {
-    snapshot
-        .score()?
-        .parts()
-        .iter()
-        .find(|part| {
-            part.staves()
-                .iter()
-                .any(|staff| staff.id() == voice.staff())
-        })
-        .map(|part| part.id())
-}
-
 /// Compares the base and the candidate in the changed spans, by event and by
-/// note. One pass over each snapshot describes the notes involved.
+/// note.
+///
+/// Only the events of those spans are visited. A voice lists its events by
+/// measure and onset, so the events of one measure lie together and a binary
+/// search finds them. Each note is described in its own context, without a
+/// pass over the score.
 fn diff(
     base: &Project,
     candidate: &Project,
     region: &[RegionSpan],
 ) -> (Vec<EventChange>, Vec<NoteChange>) {
+    let measures: HashMap<MeasureId, usize> = base
+        .timeline()
+        .measures()
+        .iter()
+        .enumerate()
+        .map(|(index, measure)| (measure.id(), index))
+        .collect();
     let mut events = Vec::new();
+    let mut notes = Vec::new();
     for span in region {
-        let before = cell_events(base, span.voice, span.measure);
-        let after = cell_events(candidate, span.voice, span.measure);
-        let mut changes: Vec<EventChange> = Vec::new();
+        let before = in_cell(base, span, &measures);
+        let after = in_cell(candidate, span, &measures);
+        let old_events = before.as_ref().map_or(&[][..], |cell| cell.events);
+        let new_events = after.as_ref().map_or(&[][..], |cell| cell.events);
         let mut remaining: HashMap<EventId, &Event> =
-            before.iter().map(|event| (event.id(), *event)).collect();
-        for event in &after {
+            old_events.iter().map(|event| (event.id(), event)).collect();
+        let mut changes: Vec<(Option<&Event>, Option<&Event>)> = Vec::new();
+        for event in new_events {
             match remaining.remove(&event.id()) {
-                Some(old) if old == *event => {}
-                old => changes.push(EventChange {
-                    voice: span.voice,
-                    before: old.cloned(),
-                    after: Some((*event).clone()),
-                }),
+                Some(old) if old == event => {}
+                old => changes.push((old, Some(event))),
             }
         }
         changes.extend(
-            before
+            old_events
                 .iter()
                 .filter(|event| remaining.contains_key(&event.id()))
-                .map(|event| EventChange {
-                    voice: span.voice,
-                    before: Some((*event).clone()),
-                    after: None,
-                }),
+                .map(|event| (Some(event), None)),
         );
-        changes.sort_by_key(|change| {
-            change
-                .after
-                .as_ref()
-                .or(change.before.as_ref())
-                .map(|event| event.position().offset())
-        });
-        events.extend(changes);
-    }
-    let mut wanted_before = HashSet::new();
-    let mut wanted_after = HashSet::new();
-    let mut order = Vec::new();
-    for change in &events {
-        let old = change.before.as_ref().map_or(&[][..], Event::notes);
-        let new = change.after.as_ref().map_or(&[][..], Event::notes);
-        let same_length = match (&change.before, &change.after) {
-            (Some(old), Some(new)) => old.written_value() == new.written_value(),
-            _ => false,
-        };
-        for note in new {
-            match old.iter().find(|earlier| earlier.id() == note.id()) {
-                Some(earlier) if same_length && earlier == note => {}
-                Some(_) => {
-                    wanted_before.insert(note.id());
-                    wanted_after.insert(note.id());
-                    order.push(note.id());
+        changes.sort_by_key(|(old, new)| new.or(*old).map(|event| event.position().offset()));
+        for (old, new) in changes {
+            events.push(EventChange {
+                voice: span.voice,
+                before: old.cloned(),
+                after: new.cloned(),
+            });
+            let describe_old = |note| describe_in(before.as_ref()?, old?, note);
+            let describe_new = |note| describe_in(after.as_ref()?, new?, note);
+            let old_notes = old.map_or(&[][..], Event::notes);
+            let new_notes = new.map_or(&[][..], Event::notes);
+            let same_length = match (old, new) {
+                (Some(old), Some(new)) => old.written_value() == new.written_value(),
+                _ => false,
+            };
+            for note in new_notes {
+                let earlier = old_notes.iter().find(|earlier| earlier.id() == note.id());
+                match earlier {
+                    Some(earlier) if same_length && earlier == note => {}
+                    _ => notes.push(NoteChange {
+                        before: earlier.and_then(describe_old),
+                        after: describe_new(note),
+                    }),
                 }
-                None => {
-                    wanted_after.insert(note.id());
-                    order.push(note.id());
+            }
+            for note in old_notes {
+                if !new_notes.iter().any(|later| later.id() == note.id()) {
+                    notes.push(NoteChange {
+                        before: describe_old(note),
+                        after: None,
+                    });
                 }
             }
         }
-        for note in old {
-            if !new.iter().any(|later| later.id() == note.id()) {
-                wanted_before.insert(note.id());
-                order.push(note.id());
-            }
-        }
     }
-    let mut described_before = describe(base, &wanted_before);
-    let mut described_after = describe(candidate, &wanted_after);
-    let notes = order
-        .into_iter()
-        .map(|note| NoteChange {
-            before: described_before.remove(&note),
-            after: described_after.remove(&note),
-        })
-        .collect();
     (events, notes)
 }
 
-/// Returns the events of one voice within one measure.
-fn cell_events(project: &Project, voice: VoiceSlot, measure: MeasureId) -> Vec<&Event> {
-    project
-        .score()
-        .and_then(|score| score.voice(voice))
-        .map(|voice| {
-            voice
-                .events()
-                .iter()
-                .filter(|event| event.position().measure() == measure)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The events of one voice within one measure, with the part, staff and voice
+/// that hold them.
+struct InCell<'a> {
+    part: &'a Part,
+    staff: &'a Staff,
+    voice: &'a Voice,
+    events: &'a [Event],
 }
 
-/// Describes the wanted notes of a snapshot in one pass.
-fn describe(project: &Project, wanted: &HashSet<NoteId>) -> HashMap<NoteId, NoteDescription> {
-    if wanted.is_empty() {
-        return HashMap::new();
-    }
-    project
-        .describe_notes()
-        .filter(|description| wanted.contains(&description.note))
-        .map(|description| (description.note, description))
-        .collect()
+/// Finds the events of a span's voice and measure.
+fn in_cell<'a>(
+    project: &'a Project,
+    span: &RegionSpan,
+    measures: &HashMap<MeasureId, usize>,
+) -> Option<InCell<'a>> {
+    let (part, staff) = project.score()?.parts().iter().find_map(|part| {
+        part.staves()
+            .iter()
+            .find(|staff| staff.id() == span.voice.staff())
+            .map(|staff| (part, staff))
+    })?;
+    let voice = staff.voice(span.voice.voice())?;
+    let index = *measures.get(&span.measure)?;
+    let key = |event: &Event| measures.get(&event.position().measure()).copied();
+    let all = voice.events();
+    let first = all.partition_point(|event| key(event) < Some(index));
+    let last = all.partition_point(|event| key(event) <= Some(index));
+    Some(InCell {
+        part,
+        staff,
+        voice,
+        events: &all[first..last],
+    })
+}
+
+/// Describes a note of an event within its cell.
+fn describe_in(cell: &InCell<'_>, event: &Event, note: &Note) -> Option<NoteDescription> {
+    derive_description(&NoteInContext {
+        part: cell.part,
+        staff: cell.staff,
+        voice: cell.voice,
+        event,
+        note,
+    })
+    .ok()
 }
 
 /// The service as an adapter for an agent sees it: bound to one grant, able
