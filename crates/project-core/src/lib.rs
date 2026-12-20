@@ -4,6 +4,22 @@
 //! the musical origin at one constant tempo. Tempo changes, negative pre-roll,
 //! clip anchors and time stretching require separate contracts.
 
+mod error;
+mod identity;
+mod musical_time;
+mod project;
+mod rational;
+mod score;
+mod timeline;
+
+pub use error::{StructureError, ValueError};
+pub use identity::{MeasureId, ProjectId};
+pub use musical_time::OrdinaryLength;
+pub use project::{Diagnostic, Project};
+pub use rational::Rational;
+pub use score::Score;
+pub use timeline::{Measure, Timeline};
+
 use std::fmt;
 use std::num::NonZeroU32;
 
