@@ -4,7 +4,7 @@
 
 ## Current checkpoint
 
-**20 December 2026 · [M0.1](plan/core.md#m01) is verified locally. [M0.2](plan/core.md#m02) is next when the owner assigns it.** F0 is complete as an engineering decision. One of the 45 feature packages, M0.1, has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
+**20 December 2026 · [M0.1](plan/core.md#m01) is verified and accepted by the architecture review. [M0.2](plan/core.md#m02) is assigned.** F0 is complete as an engineering decision. One of the 45 feature packages, M0.1, has been verified. No feature implementation is in progress. This section and the package tables below own delivery status.
 
 | Resume field | Last verified state |
 |---|---|
@@ -13,7 +13,7 @@
 | Completed | Initial research, [foundation build](#preparation-results), independent reviews, [final engineering decisions](#final-audit-results) and [M0.1](compatibility/m0.1-project-model.md), committed locally on branch `m0.1-project-model` and not pushed. 92 tests passed in debug and release on Linux. |
 | First action | When M0.2 is assigned, write a failing test in `crates/project-core` that projects `g1` into notation and TAB values from its one source note. Follow the [M0.2 specification](plan/core.md#m02). |
 | Stop boundary | M0.2 derives musical values for both views and proposes a replacement for a fret edit without mutating the project. Commands, history, layout, storage, hardware, AI and renaming remain separate. |
-| Blockers | No open owner decision blocks M0.2. Confirm the [M0.1 choices](compatibility/m0.1-project-model.md#choices-for-the-owner-to-confirm), especially frets counted from the capo, before TAB builds on them. WebView, device and client tests are pending in their own packages. [G1–G3](#qualification-gates) are open. |
+| Blockers | No open owner decision blocks M0.2. The architecture review [accepted the M0.1 decisions](compatibility/m0.1-project-model.md#architecture-review), including frets counted from the capo. WebView, device and client tests are pending in their own packages. [G1–G3](#qualification-gates) are open. |
 
 **Product outcome.** Give GPT over MCP or the in-app agent a studio task. It can write editable parts around a take, operate installed VST3 controls, assess the sound, revise it, run an authorized recording session, edit takes, mix and deliver a master. Each step must expose what happened and preserve the musician's main project until approval. The agent can tune guitar and keyboard sounds against a description or reference. A teacher can also listen to a performance, identify a specific difficulty, assign a playable exercise and compare the next attempt. [ADR 0004](adr/0004-ai-studio.md) defines the limits.
 
@@ -26,7 +26,7 @@ Use the directory containing `Cargo.toml`, `AGENTS.md` and `crates/project-core/
 1. **Confirm the assignment.** Use the [checkpoint](#current-checkpoint) and the assigned package. Review [ADR 0003](adr/0003-foundations.md) for invariants, [ADR 0004](adr/0004-ai-studio.md) for studio control, the [architecture directory](architecture/README.md) for diagrams and the [decision register](#decisions-and-failure-responses) for anything unresolved. Older audits and chat history are optional.
 2. **Reproduce the starting state.** With Bash, a native linker and the [pinned Rust tools](../rust-toolchain.toml) installed, run the commands below from the root. The current workspace has no external Cargo dependencies. Optional missing research and desktop tools are expected on a clean machine. The [setup section](#setup-and-evidence) covers provisioning.
 3. **Read the actual code.** Follow the [code quality guide](code-quality.md) for the package under review. The current crate is [librecompose-project-core](../crates/project-core/Cargo.toml). Its [library and tests](../crates/project-core/src/lib.rs) are the reference for existing behavior. The [module map](architecture/02-module-dependencies.md) separates it from proposed components.
-4. **Execute only assigned work.** For M0.1 follow the [domain diagram](architecture/03-project-domain.md) and [acceptance table](plan/core.md#m01-acceptance). Start with one 4/4 measure and no score, then add a guitar part, an empty voice and one note. No app, plugin, audio interface, private media, model account, sibling checkout or archived experiment is needed.
+4. **Execute only assigned work.** For M0.2 follow the [notation diagram](architecture/04-score-and-notation.md), the [M0.1 evidence](compatibility/m0.1-project-model.md) and the [M0.2 specification](plan/core.md#m02). Start from the verified M0.1 model. Project `g1` into notation and TAB, then compute proposed replacements for a fret edit and a written-pitch edit. No app, plugin, audio interface, private media, model account, sibling checkout or archived experiment is needed.
 5. **Leave a resumable state.** Run the same checks after the change, inspect the diff and obtain independent review. Use [the session record](#status-and-session-handoff) to transfer results and the first unfinished action. A missing target or failed test stays visible.
 
 ```sh
@@ -35,7 +35,7 @@ Use the directory containing `Cargo.toml`, `AGENTS.md` and `crates/project-core/
 cargo test --workspace --locked --offline --release
 ```
 
-At the M0.1 checkpoint expect 92 tests in each profile: 21 unit tests, including the nine F0 timing tests, 60 acceptance tests, 6 documentation examples and 5 compile-fail examples. The common script also checks formatting and denies Clippy warnings. A later change may add tests. Report any difference from the recorded baseline and explain why.
+At the M0.1 checkpoint expect 94 tests in each profile: 21 unit tests, including the nine F0 timing tests, 62 acceptance tests, 6 documentation examples and 5 compile-fail examples. The common script also checks formatting and denies Clippy warnings. A later change may add tests. Report any difference from the recorded baseline and explain why.
 
 ## Milestones
 
@@ -275,6 +275,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-19 | Documentation · Handoff tested | A fresh reader identified the M0.1 scope, tests, stopping point and resume procedure using a source snapshot alone. The common checks and nine release tests passed with empty Cargo storage. [Architecture maps](architecture/README.md) describe design status. | M0.1 remains Ready. No new feature evidence. |
 | 2026-12-20 | Studio scope and licensing · Documented | [ADR 0004](adr/0004-ai-studio.md) and [AI1–AI13](#ai-studio-delivery) extend the studio plan. [Source terms](../LICENSE) separate commercial music production from commercial code reuse. A clean Linux source snapshot passed formatting, Clippy, nine tests in each profile, relative links and parsing of 50 Mermaid diagrams. The 45 packages form an acyclic roadmap. Cargo resolves the new license file. | M0.1 remains Ready. No agent, client, plugin or recording capability has been verified. |
 | 2026-12-20 | M0.1 · Verified locally | [Evidence](compatibility/m0.1-project-model.md): the in-memory project model in `crates/project-core`, 60 acceptance tests, 12 new unit tests and 11 documentation tests. Common checks and release tests passed on Linux. An independent review accepted the change with fixes. Commit `b7289bb` resolved the findings and a recheck passed. Branch `m0.1-project-model`, committed locally, not pushed. | The owner confirms the recorded M0.1 choices. M0.2 waits for assignment. |
+| 2026-12-20 | M0.1 · Accepted by architecture review | The review [accepted M0.1 and its decisions](compatibility/m0.1-project-model.md#architecture-review). Follow-up `50c36b0` adds regressions for capo plus relative fret and for a dotted eighth that ends on the bar line. Each fails against its target mutant. The domain diagram now shows staves owning voices and one note per event. 94 tests pass in each profile. | M0.2 assigned. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

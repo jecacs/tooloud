@@ -24,9 +24,12 @@ classDiagram
     class Staff {
         StaffId id
     }
+    class Voice {
+        VoiceNumber number
+    }
     class VoiceSlot {
         StaffId staff
-        voiceNumber
+        VoiceNumber voice
     }
     class Event {
         EventId id
@@ -39,21 +42,23 @@ classDiagram
         NoteId id
         spelledSoundingPitch
         chosenFingering
+        optional writtenOverride
     }
     Project *-- Timeline
     Timeline *-- "*" Measure : ordered grid
     Project *-- "0..1" Score
     Score *-- "*" Part
     Part *-- "*" Staff
-    Staff *-- "*" VoiceSlot
-    VoiceSlot *-- "*" Event
+    Staff *-- "*" Voice
+    Voice ..> VoiceSlot : identified by
+    Voice *-- "*" Event : time order
     Event --> "1" Measure : local position
-    Event *-- "*" Note : chord tones
+    Event *-- "1" Note : one note until M0.3
 ```
 
 Project, measure, part, staff, event and note IDs are typed opaque 128-bit values. `g1` names a fixture note ID. IDs survive edits and undo and are never reused for unrelated objects.
 
-A voice slot is `(StaffId, voice number)` across measures. Two events at local zero in different measures have distinct locations. A renderer object or vector index never identifies an edit target. The diagram describes ownership. The storage schema remains open.
+A staff owns its voices, and a voice owns its events in time order. A voice slot identifies a voice by `(StaffId, voice number)` across measures. It is an identity, not a container. An event holds exactly one note in M0.1. Chord tones that share one event arrive with M0.3. Two events at local zero in different measures have distinct locations. A renderer object or vector index never identifies an edit target. The diagram describes ownership. The storage schema remains open.
 
 ## A candidate preserves the held snapshot
 
