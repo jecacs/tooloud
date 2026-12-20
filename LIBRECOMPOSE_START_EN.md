@@ -74,7 +74,7 @@ From the repository root, run
 cargo test --workspace --locked --offline --release
 ```
 
-The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid and an optional score with guitar parts, staves, voices, rhythmic events and notes. Time inside a measure is exact. Each note stores a spelled sounding pitch and a string and fret, and derives its written pitch and MIDI number. A fingering that conflicts with the pitch, or a stop past the highest fret, stays in the project with a diagnostic. One pass projects every note into notation, tablature and one potential attack, all naming the same source note. Pure calculations propose the note that a fret edit or a written-pitch edit would produce, spell new fret pitches through a key signature and list string choices instead of picking one. The library also normalizes nonnegative rational quarter-note positions, converts an absolute position at constant integer tempo to a frame with one rounding step, and locates events in half-open audio blocks. 159 tests passed on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) evidence.
+The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid and an optional score with guitar parts, staves, voices, rhythmic events and notes. Time inside a measure is exact. Each note stores a spelled sounding pitch and a string and fret, and derives its written pitch and MIDI number. A fingering that conflicts with the pitch, or a stop past the highest fret, stays in the project with a diagnostic. One pass projects every note into notation, tablature and one potential attack, all naming the same source note. Pure calculations propose the note that a fret edit or a written-pitch edit would produce, spell new fret pitches through a key signature and list string choices instead of picking one. Confirming the written pitch already shown keeps the note's spelling and written override. A note whose stop already sounds its pitch within the fretboard comes back unchanged. The library also normalizes nonnegative rational quarter-note positions, converts an absolute position at constant integer tempo to a frame with one rounding step, and locates events in half-open audio blocks. 176 tests passed on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) evidence, including the M0.2 architecture review.
 
 The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, tempo map, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
 
@@ -94,11 +94,15 @@ Prefer CLion MCP or RustRover MCP when connected to this checkout.
 Otherwise continue with local tools and the shell.
 Read AGENTS.md, docs/code-quality.md, the checkpoint in docs/development.md,
 ADR 0003, docs/plan/core.md and docs/compatibility/m0.2-linked-projections.md.
-Confirm M0.3 is assigned, check decision D-07, start from the
-m0.2-linked-projections branch and inspect local edits. Work only on the
-M0.3 command service and its tests. Add one command entry point with
-project identity and expected revision. Apply g1's fret-2 NoteReplacement,
-with the key signature carried in the command, and publish one newer
+Confirm M0.3 is assigned and start from the m0.2-linked-projections
+branch. Inspect local edits. Decision D-07 on Save, Discard and recovery
+is still open: command tests can start, but ask the owner before fixing
+what saving, discarding or recovery mean for undo history. Work only on
+the M0.3 command service and its tests. Add one command entry point that
+takes typed intent with project identity, expected revision and key
+context. Submit g1's fret-2 edit, recompute the replacement on the
+authoritative snapshot, since a NoteReplacement preview alone proves
+neither authority nor freshness, and publish one newer
 revision with a transaction identity and the affected region. Validate a
 whole batch first: a valid command followed by an invalid one changes
 nothing. Keep undo and redo history in the service with stable
