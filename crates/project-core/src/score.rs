@@ -1,8 +1,338 @@
-//! The optional score of a project.
+//! The optional score of a project: parts, staves, voices, events and notes.
+//!
+//! The score is a tree of immutable values. A part owns its source staves, a
+//! staff its voices, a voice its rhythmic events and an event its notes. A note
+//! therefore cannot exist without its event, voice, staff and part, so these
+//! parent references can never dangle. The one reference that leaves the tree,
+//! the measure of each event, is checked against the timeline when a
+//! [`Project`](crate::Project) is built.
+//!
+//! Every collection is an `Arc` slice. Cloning any value of the tree is cheap
+//! and shares its children, so a new snapshot can reuse unchanged branches.
+//!
+//! Constructors here check only what a value can check on its own. Relations
+//! between values, such as a duplicate identity or an event that overflows its
+//! measure, are checked when the project is built.
+
+use std::num::NonZeroU8;
+use std::sync::Arc;
+
+use crate::{
+    EventId, Fingering, InstrumentAssignment, LocalOffset, MeasurePosition, NoteId, OrdinaryLength,
+    PartId, SpelledPitch, StaffId, ValueError, WrittenValue,
+};
 
 /// The written music of a project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Score {
+    parts: Arc<[Part]>,
+}
+
+impl Score {
+    /// Creates a score from its parts.
+    pub fn new(parts: impl IntoIterator<Item = Part>) -> Self {
+        Self {
+            parts: parts.into_iter().collect(),
+        }
+    }
+
+    /// Returns the parts.
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// Finds a voice by its stable slot.
+    pub fn voice(&self, slot: VoiceSlot) -> Option<&Voice> {
+        self.parts
+            .iter()
+            .flat_map(|part| part.staves.iter())
+            .find(|staff| staff.id == slot.staff)
+            .and_then(|staff| staff.voice(slot.voice))
+    }
+
+    /// Visits every note in score order together with the values that hold it.
+    pub(crate) fn notes_in_context(&self) -> impl Iterator<Item = NoteInContext<'_>> {
+        self.parts.iter().flat_map(|part| {
+            part.staves.iter().flat_map(move |staff| {
+                staff.voices.iter().flat_map(move |voice| {
+                    voice.events.iter().flat_map(move |event| {
+                        event.notes().iter().map(move |note| NoteInContext {
+                            part,
+                            staff,
+                            voice,
+                            event,
+                            note,
+                        })
+                    })
+                })
+            })
+        })
+    }
+}
+
+/// A note together with the part, staff, voice and event that hold it.
+pub(crate) struct NoteInContext<'a> {
+    pub(crate) part: &'a Part,
+    pub(crate) staff: &'a Staff,
+    pub(crate) voice: &'a Voice,
+    pub(crate) event: &'a Event,
+    pub(crate) note: &'a Note,
+}
+
+/// The music for one instrument: its assignment and its source staves.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Part {
+    id: PartId,
+    instrument: InstrumentAssignment,
+    staves: Arc<[Staff]>,
+}
+
+impl Part {
+    /// Creates a part with one initial instrument assignment.
+    pub fn new(
+        id: PartId,
+        instrument: InstrumentAssignment,
+        staves: impl IntoIterator<Item = Staff>,
+    ) -> Self {
+        Self {
+            id,
+            instrument,
+            staves: staves.into_iter().collect(),
+        }
+    }
+
+    /// Returns the part identity.
+    pub fn id(&self) -> PartId {
+        self.id
+    }
+
+    /// Returns the instrument assignment that covers the whole part.
+    pub fn instrument(&self) -> &InstrumentAssignment {
+        &self.instrument
+    }
+
+    /// Returns the source staves.
+    pub fn staves(&self) -> &[Staff] {
+        &self.staves
+    }
+}
+
+/// A source staff, which owns the written music of its voices.
 ///
-/// This placeholder has no values yet, so a project cannot hold a score. The
-/// next increment adds parts, staves, voices, events and notes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Score {}
+/// Standard notation and tablature will be views of this one staff, so they
+/// can never hold diverging copies of a note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Staff {
+    id: StaffId,
+    voices: Arc<[Voice]>,
+}
+
+impl Staff {
+    /// Creates a staff with its voices.
+    pub fn new(id: StaffId, voices: impl IntoIterator<Item = Voice>) -> Self {
+        Self {
+            id,
+            voices: voices.into_iter().collect(),
+        }
+    }
+
+    /// Returns the staff identity.
+    pub fn id(&self) -> StaffId {
+        self.id
+    }
+
+    /// Returns the voices.
+    pub fn voices(&self) -> &[Voice] {
+        &self.voices
+    }
+
+    /// Finds a voice by number.
+    pub fn voice(&self, number: VoiceNumber) -> Option<&Voice> {
+        self.voices.iter().find(|voice| voice.number == number)
+    }
+}
+
+/// The number of a voice within its staff, starting at 1.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct VoiceNumber(NonZeroU8);
+
+impl VoiceNumber {
+    /// Creates a voice number, rejecting 0 with
+    /// [`ValueError::ZeroVoiceNumber`].
+    pub const fn new(number: u8) -> Result<Self, ValueError> {
+        match NonZeroU8::new(number) {
+            Some(number) => Ok(Self(number)),
+            None => Err(ValueError::ZeroVoiceNumber),
+        }
+    }
+
+    /// Returns the voice number, starting at 1.
+    pub fn get(self) -> u8 {
+        self.0.get()
+    }
+}
+
+/// The stable identity of a voice: its staff and its voice number.
+///
+/// A slot spans every measure. No measure allocates its own voice identity,
+/// and moving music to another slot is an edit.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct VoiceSlot {
+    staff: StaffId,
+    voice: VoiceNumber,
+}
+
+impl VoiceSlot {
+    /// Pairs a staff with a voice number.
+    pub fn new(staff: StaffId, voice: VoiceNumber) -> Self {
+        Self { staff, voice }
+    }
+
+    /// Returns the staff.
+    pub fn staff(self) -> StaffId {
+        self.staff
+    }
+
+    /// Returns the voice number.
+    pub fn voice(self) -> VoiceNumber {
+        self.voice
+    }
+}
+
+/// One rhythmic stream of a staff across every measure.
+///
+/// A new voice has no events. Events are listed in time order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Voice {
+    number: VoiceNumber,
+    events: Arc<[Event]>,
+}
+
+impl Voice {
+    /// Creates a voice with its events in time order.
+    pub fn new(number: VoiceNumber, events: impl IntoIterator<Item = Event>) -> Self {
+        Self {
+            number,
+            events: events.into_iter().collect(),
+        }
+    }
+
+    /// Returns the voice number within its staff.
+    pub fn number(&self) -> VoiceNumber {
+        self.number
+    }
+
+    /// Returns the events in time order.
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+}
+
+/// A rhythmic event: an onset in a measure, a written value and its notes.
+///
+/// The event identity is separate from the note identity, so a chord can later
+/// add notes that share this event. M0.1 events hold exactly one note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Event {
+    id: EventId,
+    position: MeasurePosition,
+    written_value: WrittenValue,
+    end: LocalOffset,
+    note: Note,
+}
+
+impl Event {
+    /// Creates an event that holds one note.
+    ///
+    /// The effective length is the length of the written value. Returns
+    /// [`ValueError::ArithmeticOverflow`] when the end of the event, its onset
+    /// plus its length, cannot be represented. Whether the event fits its
+    /// measure is checked against the timeline when the project is built.
+    pub fn new(
+        id: EventId,
+        position: MeasurePosition,
+        written_value: WrittenValue,
+        note: Note,
+    ) -> Result<Self, ValueError> {
+        let end = position
+            .offset()
+            .value()
+            .checked_add(written_value.length().value())
+            .ok_or(ValueError::ArithmeticOverflow)?;
+        Ok(Self {
+            id,
+            position,
+            written_value,
+            end: LocalOffset::new(end)?,
+            note,
+        })
+    }
+
+    /// Returns the event identity.
+    pub fn id(&self) -> EventId {
+        self.id
+    }
+
+    /// Returns the measure and local onset.
+    pub fn position(&self) -> MeasurePosition {
+        self.position
+    }
+
+    /// Returns the written note value.
+    pub fn written_value(&self) -> WrittenValue {
+        self.written_value
+    }
+
+    /// Returns the effective length in quarter notes.
+    pub fn length(&self) -> OrdinaryLength {
+        self.written_value.length()
+    }
+
+    /// Returns the exclusive end offset within the measure.
+    pub fn end(&self) -> LocalOffset {
+        self.end
+    }
+
+    /// Returns the notes of the event. M0.1 events hold exactly one note.
+    pub fn notes(&self) -> &[Note] {
+        std::slice::from_ref(&self.note)
+    }
+}
+
+/// One musical note: its spelled sounding pitch and its chosen stop.
+///
+/// The sounding pitch is the musical target. Standard notation, tablature and
+/// playback will all derive from this one note, so the note keeps no separate
+/// written or MIDI pitch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Note {
+    id: NoteId,
+    sounding: SpelledPitch,
+    fingering: Fingering,
+}
+
+impl Note {
+    /// Creates a note from its spelled sounding pitch and chosen stop.
+    pub fn new(id: NoteId, sounding: SpelledPitch, fingering: Fingering) -> Self {
+        Self {
+            id,
+            sounding,
+            fingering,
+        }
+    }
+
+    /// Returns the note identity.
+    pub fn id(&self) -> NoteId {
+        self.id
+    }
+
+    /// Returns the spelled sounding pitch.
+    pub fn sounding(&self) -> SpelledPitch {
+        self.sounding
+    }
+
+    /// Returns the chosen string and fret.
+    pub fn fingering(&self) -> Fingering {
+        self.fingering
+    }
+}

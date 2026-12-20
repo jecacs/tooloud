@@ -15,13 +15,13 @@ mod score;
 mod timeline;
 
 pub use error::{StructureError, ValueError};
-pub use identity::{MeasureId, ProjectId};
-pub use instrument::{Capo, Fingering, Fret, StringNumber, Tuning};
+pub use identity::{EventId, MeasureId, NoteId, PartId, ProjectId, StaffId};
+pub use instrument::{Capo, Fingering, Fret, InstrumentAssignment, StringNumber, Tuning};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
-pub use project::{Diagnostic, Project};
+pub use project::{Diagnostic, NoteDescription, Project};
 pub use rational::Rational;
-pub use score::Score;
+pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
 pub use timeline::{Measure, Timeline};
 
 use std::fmt;

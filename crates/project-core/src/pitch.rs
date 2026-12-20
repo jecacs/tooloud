@@ -1,4 +1,4 @@
-//! Spelled pitch.
+//! Spelled pitch and written transposition.
 //!
 //! A note stores its spelled sounding pitch. Its MIDI number and its written
 //! pitch are derived from that spelling, so a note never keeps a second,
@@ -26,6 +26,33 @@ pub enum Step {
 }
 
 impl Step {
+    /// Returns the position of the step in its octave, from C = 0 to B = 6.
+    const fn index(self) -> i32 {
+        match self {
+            Self::C => 0,
+            Self::D => 1,
+            Self::E => 2,
+            Self::F => 3,
+            Self::G => 4,
+            Self::A => 5,
+            Self::B => 6,
+        }
+    }
+
+    /// Returns the step at a position from 0 to 6.
+    const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::C),
+            1 => Some(Self::D),
+            2 => Some(Self::E),
+            3 => Some(Self::F),
+            4 => Some(Self::G),
+            5 => Some(Self::A),
+            6 => Some(Self::B),
+            _ => None,
+        }
+    }
+
     /// Returns the semitones of the natural step above C in the same octave.
     const fn semitones(self) -> i32 {
         match self {
@@ -68,6 +95,18 @@ impl Alteration {
             Self::Natural => 0,
             Self::Sharp => 1,
             Self::DoubleSharp => 2,
+        }
+    }
+
+    /// Returns the alteration for -2 to 2 semitones.
+    const fn from_semitones(semitones: i32) -> Option<Self> {
+        match semitones {
+            -2 => Some(Self::DoubleFlat),
+            -1 => Some(Self::Flat),
+            0 => Some(Self::Natural),
+            1 => Some(Self::Sharp),
+            2 => Some(Self::DoubleSharp),
+            _ => None,
         }
     }
 }
@@ -131,5 +170,121 @@ impl SpelledPitch {
     /// Returns the MIDI note number, from 0 to 127.
     pub fn midi(self) -> u8 {
         self.midi
+    }
+
+    /// Moves the pitch by diatonic steps and semitones.
+    ///
+    /// The diatonic movement chooses the new step and octave, and the
+    /// chromatic movement the alteration needed to reach the target semitone.
+    /// Returns `None` when that alteration exceeds a double sharp or flat, or
+    /// the result lies outside MIDI 0 to 127.
+    fn shifted(self, diatonic: i32, chromatic: i32) -> Option<Self> {
+        let steps = i32::from(self.octave) * 7 + self.step.index() + diatonic;
+        let octave = steps.div_euclid(7);
+        let step = Step::from_index(steps.rem_euclid(7))?;
+        let natural = (octave + 1) * 12 + step.semitones();
+        let target = i32::from(self.midi) + chromatic;
+        let alteration = Alteration::from_semitones(target - natural)?;
+        Self::new(step, alteration, i8::try_from(octave).ok()?).ok()
+    }
+}
+
+/// The interval from written to sounding pitch, in diatonic steps and semitones.
+///
+/// As in MusicXML, the interval is added to the written pitch to give the
+/// sounding pitch. Guitar music is written an octave above its sound, so its
+/// interval is seven steps and twelve semitones down. Counting steps as well
+/// as semitones keeps the spelling: a B-flat instrument writes sounding A♯3 as
+/// B♯3, never as C4. A semitone count alone would lose that distinction.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct Transposition {
+    diatonic: i8,
+    chromatic: i8,
+}
+
+impl Transposition {
+    /// Sounds an octave below the written pitch, as guitar does.
+    pub(crate) const OCTAVE_DOWN: Self = Self::new(-7, -12);
+
+    /// Creates an interval of `diatonic` steps and `chromatic` semitones from
+    /// written to sounding pitch.
+    pub(crate) const fn new(diatonic: i8, chromatic: i8) -> Self {
+        Self {
+            diatonic,
+            chromatic,
+        }
+    }
+
+    /// Derives the written pitch of a sounding pitch.
+    ///
+    /// Returns `None` when the written pitch would need more than a double
+    /// sharp or flat, or would lie outside MIDI 0 to 127.
+    pub(crate) fn written_from_sounding(self, sounding: SpelledPitch) -> Option<SpelledPitch> {
+        sounding.shifted(-i32::from(self.diatonic), -i32::from(self.chromatic))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Alteration, SpelledPitch, Step, Transposition};
+    use Alteration::{DoubleSharp, Flat, Natural, Sharp};
+
+    /// B-flat instruments sound a major second below the written pitch.
+    const B_FLAT: Transposition = Transposition::new(-1, -2);
+    /// Horn in F sounds a perfect fifth below the written pitch.
+    const HORN_IN_F: Transposition = Transposition::new(-4, -7);
+
+    fn p(step: Step, alteration: Alteration, octave: i8) -> SpelledPitch {
+        SpelledPitch::new(step, alteration, octave).expect("valid test pitch")
+    }
+
+    #[test]
+    fn guitar_is_written_an_octave_above_its_sounding_pitch() {
+        let cases = [
+            (p(Step::E, Natural, 4), p(Step::E, Natural, 5)),
+            (p(Step::F, Sharp, 4), p(Step::F, Sharp, 5)),
+            (p(Step::B, Flat, 2), p(Step::B, Flat, 3)),
+            (p(Step::C, Sharp, 4), p(Step::C, Sharp, 5)),
+            (p(Step::D, Flat, 4), p(Step::D, Flat, 5)),
+        ];
+        for (sounding, written) in cases {
+            assert_eq!(
+                Transposition::OCTAVE_DOWN.written_from_sounding(sounding),
+                Some(written)
+            );
+        }
+    }
+
+    #[test]
+    fn diatonic_transposition_keeps_the_spelling() {
+        let cases = [
+            (B_FLAT, p(Step::C, Natural, 4), p(Step::D, Natural, 4)),
+            (B_FLAT, p(Step::B, Flat, 3), p(Step::C, Natural, 4)),
+            (B_FLAT, p(Step::A, Sharp, 3), p(Step::B, Sharp, 3)),
+            (B_FLAT, p(Step::E, Flat, 4), p(Step::F, Natural, 4)),
+            (HORN_IN_F, p(Step::C, Natural, 4), p(Step::G, Natural, 4)),
+            (HORN_IN_F, p(Step::B, Flat, 3), p(Step::F, Natural, 4)),
+        ];
+        for (transposition, sounding, written) in cases {
+            assert_eq!(
+                transposition.written_from_sounding(sounding),
+                Some(written),
+                "{transposition:?} {sounding:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unrepresentable_written_pitches_are_reported() {
+        // E double sharp written a major second higher needs F triple sharp.
+        assert_eq!(
+            B_FLAT.written_from_sounding(p(Step::E, DoubleSharp, 4)),
+            None
+        );
+        // G9 is MIDI 127, so G10 lies beyond the MIDI range.
+        assert_eq!(
+            Transposition::OCTAVE_DOWN.written_from_sounding(p(Step::G, Natural, 9)),
+            None
+        );
     }
 }

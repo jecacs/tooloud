@@ -27,6 +27,8 @@ pub enum ValueError {
     TooManyDots(u8),
     /// String number 0 does not exist. Strings are numbered from 1.
     ZeroStringNumber,
+    /// Voice number 0 does not exist. Voices are numbered from 1.
+    ZeroVoiceNumber,
     /// A spelled pitch lies outside MIDI 0 to 127.
     PitchOutOfRange {
         /// The step name of the rejected pitch.
@@ -63,6 +65,7 @@ impl fmt::Display for ValueError {
                 "a written value supports at most four dots, got {dots}"
             ),
             Self::ZeroStringNumber => formatter.write_str("strings are numbered from 1"),
+            Self::ZeroVoiceNumber => formatter.write_str("voices are numbered from 1"),
             Self::PitchOutOfRange {
                 step,
                 alteration,

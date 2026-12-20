@@ -6,14 +6,24 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    Alteration, Capo, Fingering, Fret, LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue,
-    OrdinaryLength, Project, ProjectId, Rational, SpelledPitch, Step, StringNumber, StructureError,
-    Timeline, Tuning, ValueError, WrittenValue,
+    Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, LocalOffset, Measure,
+    MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteValue, OrdinaryLength, Part,
+    PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber,
+    StructureError, Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
+// Explicit fixture identities. Each kind of identity has its own namespace.
 const PROJECT: u128 = 0x7001;
+const PICKUP: u128 = 0x1000;
 const BAR_1: u128 = 0x1001;
 const BAR_2: u128 = 0x1002;
+const GUITAR: u128 = 0x2001;
+const GUITAR_STAFF: u128 = 0x3001;
+const G1_EVENT: u128 = 0x4001;
+const SECOND_EVENT: u128 = 0x4002;
+/// The note labelled `g1` in the shared musical example.
+const G1: u128 = 0x5001;
+const SECOND_NOTE: u128 = 0x5002;
 
 fn project_id() -> ProjectId {
     ProjectId::new(PROJECT).unwrap()
@@ -45,6 +55,113 @@ fn four_four(id: u128) -> Measure {
     Measure::new(measure_id(id), quarters(4, 1))
 }
 
+fn part_id(value: u128) -> PartId {
+    PartId::new(value).unwrap()
+}
+
+fn staff_id(value: u128) -> StaffId {
+    StaffId::new(value).unwrap()
+}
+
+fn event_id(value: u128) -> EventId {
+    EventId::new(value).unwrap()
+}
+
+fn note_id(value: u128) -> NoteId {
+    NoteId::new(value).unwrap()
+}
+
+fn voice_number(number: u8) -> VoiceNumber {
+    VoiceNumber::new(number).unwrap()
+}
+
+fn string(number: u8) -> StringNumber {
+    StringNumber::new(number).unwrap()
+}
+
+fn quarter_note() -> WrittenValue {
+    WrittenValue::new(NoteValue::Quarter, 0).unwrap()
+}
+
+/// A position `numerator / denominator` quarter notes into a measure.
+fn at(measure: u128, numerator: i64, denominator: u64) -> MeasurePosition {
+    MeasurePosition::new(measure_id(measure), offset(numerator, denominator))
+}
+
+fn e4() -> SpelledPitch {
+    pitch(Step::E, Alteration::Natural, 4)
+}
+
+/// `g1`: an ordinary note sounding E4, played on open string 1.
+fn g1_note() -> Note {
+    Note::new(note_id(G1), e4(), Fingering::new(string(1), Fret::OPEN))
+}
+
+/// The quarter-note event that holds `g1`.
+fn g1_event_at(position: MeasurePosition) -> Event {
+    Event::new(event_id(G1_EVENT), position, quarter_note(), g1_note()).unwrap()
+}
+
+/// A second quarter note, sounding B3 on open string 2.
+fn second_event_at(position: MeasurePosition) -> Event {
+    let note = Note::new(
+        note_id(SECOND_NOTE),
+        pitch(Step::B, Alteration::Natural, 3),
+        Fingering::new(string(2), Fret::OPEN),
+    );
+    Event::new(event_id(SECOND_EVENT), position, quarter_note(), note).unwrap()
+}
+
+/// One guitar part in standard tuning with one staff and voice 1.
+fn guitar_score_with(capo: Capo, events: impl IntoIterator<Item = Event>) -> Score {
+    let voice = Voice::new(voice_number(1), events);
+    let staff = Staff::new(staff_id(GUITAR_STAFF), [voice]);
+    let part = Part::new(
+        part_id(GUITAR),
+        InstrumentAssignment::standard_guitar(capo),
+        [staff],
+    );
+    Score::new([part])
+}
+
+fn guitar_score(events: impl IntoIterator<Item = Event>) -> Score {
+    guitar_score_with(Capo::NONE, events)
+}
+
+fn one_bar() -> Timeline {
+    Timeline::new([four_four(BAR_1)]).unwrap()
+}
+
+/// The M0.1 fixture: one 4/4 bar holding `g1` as a quarter note at local zero.
+fn g1_project() -> Project {
+    let score = guitar_score([g1_event_at(at(BAR_1, 0, 1))]);
+    Project::new(project_id(), one_bar(), Some(score)).unwrap()
+}
+
+fn guitar_voice() -> VoiceSlot {
+    VoiceSlot::new(staff_id(GUITAR_STAFF), voice_number(1))
+}
+
+/// The expected facts about `g1`, written as literals rather than derived.
+fn expected_g1() -> NoteDescription {
+    NoteDescription {
+        note: note_id(G1),
+        event: event_id(G1_EVENT),
+        part: part_id(GUITAR),
+        voice: guitar_voice(),
+        position: at(BAR_1, 0, 1),
+        written_value: quarter_note(),
+        length: quarters(1, 1),
+        end: offset(1, 1),
+        sounding: e4(),
+        written: pitch(Step::E, Alteration::Natural, 5),
+        midi: 64,
+        fingering: Fingering::new(string(1), Fret::OPEN),
+        capo: Capo::NONE,
+        diagnostics: Vec::new(),
+    }
+}
+
 mod no_score {
     use super::*;
 
@@ -65,10 +182,76 @@ mod no_score {
         assert_eq!(grid, [(measure_id(BAR_1), quarters(4, 1))]);
         assert!(project.diagnostics().is_empty());
     }
+
+    #[test]
+    fn removing_the_score_keeps_measure_ids_and_lengths() {
+        let with_score = g1_project();
+
+        let audio_only =
+            Project::new(with_score.id(), with_score.timeline().clone(), None).unwrap();
+
+        assert!(audio_only.score().is_none());
+        assert_eq!(audio_only.timeline(), with_score.timeline());
+        let measure = audio_only.timeline().measure(measure_id(BAR_1)).unwrap();
+        assert_eq!(measure.actual_length(), quarters(4, 1));
+        assert!(audio_only.describe_note(note_id(G1)).is_none());
+    }
+}
+
+mod voices {
+    use super::*;
+
+    #[test]
+    fn a_new_voice_contains_no_events() {
+        let project = Project::new(project_id(), one_bar(), Some(guitar_score([]))).unwrap();
+
+        let voice = project.score().unwrap().voice(guitar_voice()).unwrap();
+
+        assert_eq!(voice.number(), voice_number(1));
+        assert!(voice.events().is_empty());
+        assert!(project.diagnostics().is_empty());
+    }
+
+    #[test]
+    fn adding_g1_creates_one_event_and_one_note_in_the_voice_slot() {
+        let project = g1_project();
+
+        let score = project.score().unwrap();
+        let voice = score.voice(guitar_voice()).unwrap();
+
+        assert_eq!(voice.events().len(), 1);
+        let event = &voice.events()[0];
+        assert_eq!(event.id(), event_id(G1_EVENT));
+        assert_eq!(event.notes().len(), 1);
+        assert_eq!(event.notes()[0].id(), note_id(G1));
+        assert_ne!(event.id(), EventId::new(G1).unwrap());
+        assert!(
+            score
+                .voice(VoiceSlot::new(staff_id(GUITAR_STAFF), voice_number(2)))
+                .is_none()
+        );
+    }
 }
 
 mod one_note {
     use super::*;
+
+    #[test]
+    fn g1_sounds_e4_is_written_e5_and_plays_midi_64() {
+        let project = g1_project();
+
+        assert_eq!(project.describe_note(note_id(G1)), Some(expected_g1()));
+        assert!(project.diagnostics().is_empty());
+        let part = &project.score().unwrap().parts()[0];
+        assert_eq!(part.id(), part_id(GUITAR));
+        assert_eq!(part.instrument().tuning(), &Tuning::standard_guitar());
+        assert_eq!(part.instrument().capo(), Capo::NONE);
+    }
+
+    #[test]
+    fn an_unknown_note_has_no_description() {
+        assert!(g1_project().describe_note(note_id(0x5999)).is_none());
+    }
 
     #[test]
     fn spelled_pitches_derive_midi_numbers() {
@@ -159,6 +342,42 @@ mod coordinates_and_identity {
         assert_eq!(found.id(), measure_id(BAR_1));
         assert_eq!(timeline.measures()[1].id(), measure_id(BAR_1));
         assert!(timeline.measure(measure_id(0x1999)).is_none());
+    }
+
+    #[test]
+    fn two_measures_hold_distinct_events_at_local_zero() {
+        let timeline = Timeline::new([four_four(BAR_1), four_four(BAR_2)]).unwrap();
+        let score = guitar_score([
+            g1_event_at(at(BAR_1, 0, 1)),
+            second_event_at(at(BAR_2, 0, 1)),
+        ]);
+
+        let project = Project::new(project_id(), timeline, Some(score)).unwrap();
+
+        let first = project.describe_note(note_id(G1)).unwrap();
+        let second = project.describe_note(note_id(SECOND_NOTE)).unwrap();
+        assert_eq!(first.position, at(BAR_1, 0, 1));
+        assert_eq!(second.position, at(BAR_2, 0, 1));
+        assert_ne!(first.position, second.position);
+        assert_eq!(first.position.offset(), second.position.offset());
+        assert_eq!(first.voice, second.voice);
+    }
+
+    #[test]
+    fn a_preceding_measure_keeps_note_event_voice_slot_and_offset() {
+        let without_pickup = g1_project();
+        let pickup = Measure::new(measure_id(PICKUP), quarters(1, 1));
+        let timeline = Timeline::new([pickup, four_four(BAR_1)]).unwrap();
+        let score = guitar_score([g1_event_at(at(BAR_1, 0, 1))]);
+
+        let with_pickup = Project::new(project_id(), timeline, Some(score)).unwrap();
+
+        assert_eq!(with_pickup.timeline().measures()[1].id(), measure_id(BAR_1));
+        assert_eq!(
+            with_pickup.describe_note(note_id(G1)),
+            without_pickup.describe_note(note_id(G1))
+        );
+        assert_eq!(with_pickup.describe_note(note_id(G1)), Some(expected_g1()));
     }
 
     #[test]
@@ -276,6 +495,18 @@ mod checked_values {
     }
 
     #[test]
+    fn an_event_whose_end_is_unrepresentable_is_rejected() {
+        let onset = MeasurePosition::new(
+            measure_id(BAR_1),
+            LocalOffset::new(rational(i64::MAX, 1)).unwrap(),
+        );
+
+        let result = Event::new(event_id(G1_EVENT), onset, quarter_note(), g1_note());
+
+        assert_eq!(result, Err(ValueError::ArithmeticOverflow));
+    }
+
+    #[test]
     fn more_than_four_dots_are_rejected() {
         assert_eq!(
             WrittenValue::new(NoteValue::Quarter, 5),
@@ -298,6 +529,12 @@ mod invalid_structure {
     }
 
     #[test]
+    fn voice_number_zero_cannot_be_constructed() {
+        assert_eq!(VoiceNumber::new(0), Err(ValueError::ZeroVoiceNumber));
+        assert_eq!(VoiceNumber::new(1).map(VoiceNumber::get), Ok(1));
+    }
+
+    #[test]
     fn string_zero_cannot_be_constructed() {
         assert_eq!(StringNumber::new(0), Err(ValueError::ZeroStringNumber));
         assert_eq!(StringNumber::new(1).map(StringNumber::get), Ok(1));
@@ -308,6 +545,35 @@ mod invalid_structure {
         assert_eq!(
             Timeline::new(Vec::<Measure>::new()),
             Err(StructureError::EmptyTimeline)
+        );
+    }
+}
+
+mod boundaries {
+    use super::*;
+
+    #[test]
+    fn a_quarter_at_three_ends_exactly_at_the_end_of_four_four() {
+        let score = guitar_score([g1_event_at(at(BAR_1, 3, 1))]);
+
+        let project = Project::new(project_id(), one_bar(), Some(score)).unwrap();
+
+        let g1 = project.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.position.offset(), offset(3, 1));
+        assert_eq!(g1.end, offset(4, 1));
+    }
+
+    #[test]
+    fn a_quarter_fills_a_one_beat_pickup() {
+        let pickup = Measure::new(measure_id(PICKUP), quarters(1, 1));
+        let timeline = Timeline::new([pickup, four_four(BAR_1)]).unwrap();
+        let score = guitar_score([g1_event_at(at(PICKUP, 0, 1))]);
+
+        let project = Project::new(project_id(), timeline, Some(score)).unwrap();
+
+        assert_eq!(
+            project.describe_note(note_id(G1)).unwrap().end,
+            offset(1, 1)
         );
     }
 }

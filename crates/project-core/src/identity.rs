@@ -41,3 +41,24 @@ identity! {
     /// in the grid. Inserting an earlier measure keeps this identity.
     MeasureId
 }
+
+identity! {
+    /// Identifies a part, the music for one instrument or player.
+    PartId
+}
+
+identity! {
+    /// Identifies a source staff. Its notation and tablature views share it.
+    StaffId
+}
+
+identity! {
+    /// Identifies a rhythmic event: one onset and length in a voice. A chord
+    /// will keep one event identity for all of its notes.
+    EventId
+}
+
+identity! {
+    /// Identifies one musical note. It survives pitch and fingering edits.
+    NoteId
+}

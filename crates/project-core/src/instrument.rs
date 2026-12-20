@@ -9,6 +9,7 @@
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
+use crate::pitch::Transposition;
 use crate::{Alteration, SpelledPitch, Step, ValueError};
 
 /// A string of a fretted instrument.
@@ -121,6 +122,48 @@ impl Tuning {
     /// Returns the open-string pitches, string 1 first.
     pub fn open_strings(&self) -> &[SpelledPitch] {
         &self.open_strings
+    }
+}
+
+/// What a part plays: tuning, capo and written transposition.
+///
+/// M0.1 has one initial assignment that covers the whole part. When the
+/// instrument, tuning or capo change inside a part, lookups will take the
+/// position of the note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstrumentAssignment {
+    tuning: Tuning,
+    capo: Capo,
+    transposition: Transposition,
+}
+
+impl InstrumentAssignment {
+    /// A six-string guitar in standard tuning, written an octave above its
+    /// sounding pitch.
+    pub fn standard_guitar(capo: Capo) -> Self {
+        Self {
+            tuning: Tuning::standard_guitar(),
+            capo,
+            transposition: Transposition::OCTAVE_DOWN,
+        }
+    }
+
+    /// Returns the open-string tuning.
+    pub fn tuning(&self) -> &Tuning {
+        &self.tuning
+    }
+
+    /// Returns the capo position.
+    pub fn capo(&self) -> Capo {
+        self.capo
+    }
+
+    /// Derives the written pitch of a sounding pitch.
+    ///
+    /// Returns `None` when the transposed pitch cannot be spelled within a
+    /// double sharp or flat, or lies outside MIDI 0 to 127.
+    pub(crate) fn written_pitch(&self, sounding: SpelledPitch) -> Option<SpelledPitch> {
+        self.transposition.written_from_sounding(sounding)
     }
 }
 
