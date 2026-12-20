@@ -328,7 +328,7 @@ impl Note {
     ///
     /// The override must name the same pitch as the transposed sounding pitch,
     /// in another spelling. The project rejects any other pitch with
-    /// [`StructureError::WrittenOverrideMismatch`](crate::StructureError).
+    /// [`StructureError::WrittenOverrideMismatch`](crate::StructureError::WrittenOverrideMismatch).
     pub fn with_written_override(self, written: SpelledPitch) -> Self {
         Self {
             written_override: Some(written),

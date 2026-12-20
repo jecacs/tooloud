@@ -189,7 +189,7 @@ impl<'a> Validator<'a> {
         if event.end().value() > measure.actual_length().value() {
             return Err(StructureError::MeasureOverflow {
                 event: event.id(),
-                measure: measure_id,
+                position: event.position(),
                 end: event.end(),
                 measure_length: measure.actual_length(),
             });

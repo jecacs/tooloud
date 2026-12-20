@@ -19,10 +19,12 @@
 //! number and the written pitch are derived, never stored separately.
 //!
 //! [`Project::new`] validates the whole candidate. A structural problem returns
-//! a [`StructureError`] and builds nothing. Valid music that a player could not
-//! play as written is kept, and [`Project::diagnostics`] reports it. Malformed
-//! single values, such as a zero denominator or string 0, are rejected earlier
-//! by their constructors with a [`ValueError`].
+//! a [`StructureError`] and builds nothing. A note whose string and fret do not
+//! stop its sounding pitch is valid music: it is kept, and
+//! [`Project::diagnostics`] reports the conflict. Other playability checks, such
+//! as two voices on one string, belong to later packages. Malformed single
+//! values, such as a zero denominator or string 0, are rejected earlier by their
+//! constructors with a [`ValueError`].
 //!
 //! Every collection is shared through an [`Arc`](std::sync::Arc), so cloning a
 //! project is cheap and a new snapshot can reuse unchanged branches. A snapshot
@@ -105,7 +107,7 @@
 //! ```
 //!
 //! Positions in two different measures have no order of their own. Only the
-//! timeline orders measures. Offsets within a measure do compare:
+//! timeline orders measures. Offsets within one measure do compare:
 //!
 //! ```compile_fail,E0369
 //! # use librecompose_project_core::{LocalOffset, MeasureId, MeasurePosition};
@@ -115,10 +117,12 @@
 //! ```
 //!
 //! ```
-//! # use librecompose_project_core::{LocalOffset, MeasureId, MeasurePosition};
-//! let first = MeasurePosition::new(MeasureId::new(1).unwrap(), LocalOffset::ZERO);
-//! let second = MeasurePosition::new(MeasureId::new(2).unwrap(), LocalOffset::ZERO);
-//! assert!(first.offset() <= second.offset());
+//! # use librecompose_project_core::{LocalOffset, MeasureId, MeasurePosition, Rational};
+//! let bar = MeasureId::new(1).unwrap();
+//! let beat_two = LocalOffset::new(Rational::new(1, 1).unwrap()).unwrap();
+//! let downbeat = MeasurePosition::new(bar, LocalOffset::ZERO);
+//! let second_beat = MeasurePosition::new(bar, beat_two);
+//! assert!(downbeat.offset() < second_beat.offset());
 //! ```
 //!
 //! Fields are private. A value is built only through its checking constructor,

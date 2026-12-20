@@ -24,9 +24,11 @@ const GUITAR_STAFF: u128 = 0x3001;
 const SECOND_STAFF: u128 = 0x3002;
 const G1_EVENT: u128 = 0x4001;
 const SECOND_EVENT: u128 = 0x4002;
+const THIRD_EVENT: u128 = 0x4003;
 /// The note labelled `g1` in the shared musical example.
 const G1: u128 = 0x5001;
 const SECOND_NOTE: u128 = 0x5002;
+const THIRD_NOTE: u128 = 0x5003;
 
 fn project_id() -> ProjectId {
     ProjectId::new(PROJECT).unwrap()
@@ -261,11 +263,34 @@ mod voices {
         assert_eq!(event.id(), event_id(G1_EVENT));
         assert_eq!(event.notes().len(), 1);
         assert_eq!(event.notes()[0].id(), note_id(G1));
-        assert_ne!(event.id(), EventId::new(G1).unwrap());
         assert!(
             score
                 .voice(VoiceSlot::new(staff_id(GUITAR_STAFF), voice_number(2)))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn the_first_event_of_an_empty_voice_can_start_at_local_zero() {
+        let empty = Project::new(project_id(), one_bar(), Some(guitar_score([]))).unwrap();
+
+        let filled = Project::new(
+            empty.id(),
+            empty.timeline().clone(),
+            Some(guitar_score([g1_event_at(at(BAR_1, 0, 1))])),
+        )
+        .unwrap();
+
+        let g1 = filled.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.position.offset(), LocalOffset::ZERO);
+        assert!(
+            empty
+                .score()
+                .unwrap()
+                .voice(guitar_voice())
+                .unwrap()
+                .events()
+                .is_empty()
         );
     }
 
@@ -281,6 +306,45 @@ mod voices {
         let second = project.describe_note(note_id(SECOND_NOTE)).unwrap();
         assert_eq!(second.position, at(BAR_1, 1, 1));
         assert_eq!(second.voice, guitar_voice());
+    }
+
+    #[test]
+    fn a_rest_may_separate_two_events_of_a_voice() {
+        let score = guitar_score([
+            g1_event_at(at(BAR_1, 0, 1)),
+            second_event_at(at(BAR_1, 2, 1)),
+        ]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let second = project.describe_note(note_id(SECOND_NOTE)).unwrap();
+        assert_eq!(second.position, at(BAR_1, 2, 1));
+    }
+
+    #[test]
+    fn each_staff_has_its_own_voice_one() {
+        let first_staff = staff(GUITAR_STAFF, [voice(1, [g1_event_at(at(BAR_1, 0, 1))])]);
+        let second_staff = staff(SECOND_STAFF, [voice(1, [second_event_at(at(BAR_1, 0, 1))])]);
+        let score = Score::new([
+            guitar_part(GUITAR, [first_staff]),
+            guitar_part(SECOND_GUITAR, [second_staff]),
+        ]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let score = project.score().unwrap();
+        let first = score.voice(guitar_voice()).unwrap();
+        let second = score
+            .voice(VoiceSlot::new(staff_id(SECOND_STAFF), voice_number(1)))
+            .unwrap();
+        assert_eq!(first.events()[0].id(), event_id(G1_EVENT));
+        assert_eq!(second.events()[0].id(), event_id(SECOND_EVENT));
+        let second_note = project.describe_note(note_id(SECOND_NOTE)).unwrap();
+        assert_eq!(second_note.part, part_id(SECOND_GUITAR));
+        assert_eq!(
+            second_note.voice,
+            VoiceSlot::new(staff_id(SECOND_STAFF), voice_number(1))
+        );
     }
 
     #[test]
@@ -609,6 +673,10 @@ mod checked_values {
             WrittenValue::new(NoteValue::Quarter, 5),
             Err(ValueError::TooManyDots(5))
         );
+        assert_eq!(
+            ValueError::TooManyDots(5).to_string(),
+            "a written value supports at most 4 dots, got 5"
+        );
     }
 }
 
@@ -747,6 +815,29 @@ mod invalid_structure {
     }
 
     #[test]
+    fn a_third_event_listed_out_of_order_is_rejected() {
+        let third = quarter_event(
+            THIRD_EVENT,
+            at(BAR_1, 1, 1),
+            fretted(THIRD_NOTE, pitch(Step::G, Alteration::Natural, 3), 3, 0),
+        );
+        let score = guitar_score([
+            g1_event_at(at(BAR_1, 0, 1)),
+            second_event_at(at(BAR_1, 2, 1)),
+            third,
+        ]);
+
+        assert_eq!(
+            build(one_bar(), score),
+            Err(StructureError::EventOutOfSequence {
+                voice: guitar_voice(),
+                previous: event_id(SECOND_EVENT),
+                event: event_id(THIRD_EVENT),
+            })
+        );
+    }
+
+    #[test]
     fn events_listed_against_the_measure_order_are_rejected() {
         let timeline = Timeline::new([four_four(BAR_1), four_four(BAR_2)]).unwrap();
         let score = guitar_score([
@@ -850,7 +941,7 @@ mod boundaries {
             build(one_bar(), score),
             Err(StructureError::MeasureOverflow {
                 event: event_id(G1_EVENT),
-                measure: measure_id(BAR_1),
+                position: at(BAR_1, 7, 2),
                 end: offset(9, 2),
                 measure_length: quarters(4, 1),
             })
@@ -865,11 +956,22 @@ mod boundaries {
             build(one_bar(), score),
             Err(StructureError::MeasureOverflow {
                 event: event_id(G1_EVENT),
-                measure: measure_id(BAR_1),
+                position: at(BAR_1, 4, 1),
                 end: offset(5, 1),
                 measure_length: quarters(4, 1),
             })
         );
+    }
+
+    #[test]
+    fn an_overflow_error_names_the_onset_end_and_measure_length() {
+        let error = build(one_bar(), guitar_score([g1_event_at(at(BAR_1, 7, 2))])).unwrap_err();
+
+        let message = error.to_string();
+
+        assert!(message.contains("starts at 7/2"), "{message}");
+        assert!(message.contains("ends at 9/2"), "{message}");
+        assert!(message.contains("4 quarter notes"), "{message}");
     }
 
     #[test]
@@ -883,7 +985,7 @@ mod boundaries {
             build(timeline, guitar_score([event])),
             Err(StructureError::MeasureOverflow {
                 event: event_id(G1_EVENT),
-                measure: measure_id(PICKUP),
+                position: at(PICKUP, 0, 1),
                 end: offset(2, 1),
                 measure_length: quarters(1, 1),
             })
@@ -923,6 +1025,33 @@ mod playability {
         assert!(project.diagnostics().is_empty());
         let g1 = project.describe_note(note_id(G1)).unwrap();
         assert_eq!(g1.fingering, Fingering::new(string(2), Fret::new(5)));
+    }
+
+    #[test]
+    fn diagnostics_follow_the_order_of_the_score() {
+        // Each part holds one note whose string and fret stop another pitch.
+        let first = quarter_event(G1_EVENT, at(BAR_1, 0, 1), fretted(G1, e4(), 2, 0));
+        let second = quarter_event(
+            SECOND_EVENT,
+            at(BAR_1, 0, 1),
+            fretted(SECOND_NOTE, pitch(Step::B, Alteration::Natural, 3), 1, 0),
+        );
+        let score = Score::new([
+            guitar_part(GUITAR, [staff(GUITAR_STAFF, [voice(1, [first])])]),
+            guitar_part(SECOND_GUITAR, [staff(SECOND_STAFF, [voice(1, [second])])]),
+        ]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        assert_eq!(
+            project.diagnostics(),
+            [
+                Diagnostic::FingeringConflict { note: note_id(G1) },
+                Diagnostic::FingeringConflict {
+                    note: note_id(SECOND_NOTE)
+                },
+            ]
+        );
     }
 
     #[test]

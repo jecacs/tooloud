@@ -94,38 +94,44 @@ impl Project {
             .as_ref()?
             .notes_in_context()
             .find(|entry| entry.note.id() == note)
-            .and_then(|entry| self.describe(&entry))
+            .and_then(|entry| describe(&entry))
     }
+}
 
-    fn describe(&self, entry: &NoteInContext<'_>) -> Option<NoteDescription> {
-        let NoteInContext {
-            part,
-            staff,
-            voice,
-            event,
-            note,
-        } = *entry;
-        let instrument = part.instrument();
-        // Validation derived the same facts for every stored note, so this
-        // cannot fail for a note of a project.
-        let facts = note_facts(instrument, note).ok()?;
-        Some(NoteDescription {
-            note: note.id(),
-            event: event.id(),
-            part: part.id(),
-            voice: VoiceSlot::new(staff.id(), voice.number()),
-            position: event.position(),
-            written_value: event.written_value(),
-            length: event.length(),
-            end: event.end(),
-            sounding: note.sounding(),
-            written: facts.written,
-            midi: note.sounding().midi(),
-            fingering: note.fingering(),
-            capo: instrument.capo(),
-            diagnostics: facts.diagnostic.into_iter().collect(),
-        })
-    }
+/// Builds the description of a note that belongs to a validated project.
+fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
+    let NoteInContext {
+        part,
+        staff,
+        voice,
+        event,
+        note,
+    } = *entry;
+    let instrument = part.instrument();
+    // Validation derived the same facts for every stored note, so a failure
+    // here would mean an invalid project exists. Debug builds stop on it.
+    let facts = note_facts(instrument, note);
+    debug_assert!(
+        facts.is_ok(),
+        "a validated project holds a note it cannot describe"
+    );
+    let facts = facts.ok()?;
+    Some(NoteDescription {
+        note: note.id(),
+        event: event.id(),
+        part: part.id(),
+        voice: VoiceSlot::new(staff.id(), voice.number()),
+        position: event.position(),
+        written_value: event.written_value(),
+        length: event.length(),
+        end: event.end(),
+        sounding: note.sounding(),
+        written: facts.written,
+        midi: note.sounding().midi(),
+        fingering: note.fingering(),
+        capo: instrument.capo(),
+        diagnostics: facts.diagnostic.into_iter().collect(),
+    })
 }
 
 /// Read-only facts about one note, derived from a project snapshot.

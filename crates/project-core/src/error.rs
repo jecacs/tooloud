@@ -9,8 +9,8 @@
 use std::fmt;
 
 use crate::{
-    Alteration, EventId, LocalOffset, MeasureId, NoteId, OrdinaryLength, PartId, Rational,
-    SpelledPitch, StaffId, Step, StringNumber, VoiceSlot,
+    Alteration, EventId, LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId,
+    Rational, SpelledPitch, StaffId, Step, StringNumber, VoiceSlot, WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -65,7 +65,8 @@ impl fmt::Display for ValueError {
             }
             Self::TooManyDots(dots) => write!(
                 formatter,
-                "a written value supports at most four dots, got {dots}"
+                "a written value supports at most {} dots, got {dots}",
+                WrittenValue::MAX_DOTS
             ),
             Self::ZeroStringNumber => formatter.write_str("strings are numbered from 1"),
             Self::ZeroVoiceNumber => formatter.write_str("voices are numbered from 1"),
@@ -114,8 +115,8 @@ pub enum StructureError {
     MeasureOverflow {
         /// The event that does not fit.
         event: EventId,
-        /// The measure that contains the event.
-        measure: MeasureId,
+        /// The measure and local onset of the event.
+        position: MeasurePosition,
         /// The exclusive end of the event.
         end: LocalOffset,
         /// The actual length of the measure.
@@ -180,12 +181,14 @@ impl fmt::Display for StructureError {
             ),
             Self::MeasureOverflow {
                 event,
-                measure,
+                position,
                 end,
                 measure_length,
             } => write!(
                 formatter,
-                "event {event:?} ends at {end} quarter notes, beyond the {measure_length} of measure {measure:?}"
+                "event {event:?} starts at {} and ends at {end} quarter notes into measure {:?}, which holds {measure_length} quarter notes",
+                position.offset(),
+                position.measure()
             ),
             Self::EventOutOfSequence {
                 voice,
@@ -206,7 +209,7 @@ impl fmt::Display for StructureError {
             ),
             Self::UnrepresentableWrittenPitch { note } => write!(
                 formatter,
-                "the written pitch of note {note:?} cannot be spelled within MIDI 0 to 127"
+                "the written pitch of note {note:?} needs more than a double sharp or flat, or lies outside MIDI 0 to 127"
             ),
             Self::WrittenOverrideMismatch { note, written } => write!(
                 formatter,

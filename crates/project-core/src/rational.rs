@@ -229,6 +229,17 @@ mod tests {
     }
 
     #[test]
+    fn sums_with_large_shared_denominators_are_not_rejected() {
+        // Both fractions have denominator 2^64 - 1. Cross-multiplying without
+        // first dividing by the common factor needs a 128-bit numerator, which
+        // overflows i128, although the exact sum is 2/3.
+        let left = r(6_148_914_691_236_517_208, u64::MAX);
+        let right = r(6_148_914_691_236_517_202, u64::MAX);
+
+        assert_eq!(left.checked_add(right), Some(r(2, 3)));
+    }
+
+    #[test]
     fn unrepresentable_sums_are_rejected() {
         assert_eq!(r(i64::MAX, 1).checked_add(r(1, 1)), None);
         assert_eq!(r(i64::MIN, 1).checked_add(r(-1, 1)), None);
