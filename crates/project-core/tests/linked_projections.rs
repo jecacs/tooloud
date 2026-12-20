@@ -138,6 +138,11 @@ fn project_with_note(instrument: InstrumentAssignment, note: Note) -> Project {
         note,
     )
     .unwrap();
+    project_with_event(instrument, event)
+}
+
+/// A one-bar 4/4 project whose guitar holds `event` in voice 1.
+fn project_with_event(instrument: InstrumentAssignment, event: Event) -> Project {
     let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]);
     let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice]);
     let part = Part::new(PartId::new(GUITAR).unwrap(), instrument, [staff]);
@@ -393,6 +398,53 @@ mod reference {
         assert_eq!(g1.attack().midi, 64);
         assert_eq!(g1.sounding, natural(Step::E, 4));
         assert_eq!(project.diagnostics(), [conflict]);
+    }
+
+    #[test]
+    fn fretboard_diagnostics_reach_both_views() {
+        // String 1 fret 23 lies past a 22-fret neck and does not stop E4.
+        let project = one_note_project(standard_guitar(0), natural(Step::E, 4), fingering(1, 23));
+
+        let note = project.describe_notes().next().unwrap();
+
+        let expected = [
+            Diagnostic::FretOutOfRange { note: note_id(G1) },
+            Diagnostic::FingeringConflict { note: note_id(G1) },
+        ];
+        assert_eq!(note.notation().diagnostics, expected);
+        assert_eq!(note.tablature().diagnostics, expected);
+    }
+
+    #[test]
+    fn projections_and_proposals_keep_a_dotted_eighth_off_the_beat() {
+        // A dotted eighth at local 1/2 lasts 3/4 and ends at 5/4.
+        let dotted_eighth = WrittenValue::new(NoteValue::Eighth, 1).unwrap();
+        let g1 = Note::new(note_id(G1), natural(Step::E, 4), fingering(1, 0));
+        let event = Event::new(event_id(G1_EVENT), at(BAR_1, 1, 2), dotted_eighth, g1).unwrap();
+        let project = project_with_event(standard_guitar(0), event);
+        let expected = NoteSource {
+            position: at(BAR_1, 1, 2),
+            written_value: dotted_eighth,
+            length: quarters(3, 4),
+            end: offset(5, 4),
+            ..g1_source()
+        };
+
+        let described = project.describe_note(note_id(G1)).unwrap();
+        let by_fret = project
+            .propose_fret_edit(note_id(G1), fingering(1, 2), g_major())
+            .unwrap();
+        let by_pitch = replacement(
+            project
+                .propose_written_pitch(note_id(G1), sharp(Step::F, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(described.notation().source, expected);
+        assert_eq!(described.tablature().source, expected);
+        assert_eq!(described.attack().source, expected);
+        assert_eq!(by_fret.preview().source(), expected);
+        assert_eq!(by_pitch.preview().source(), expected);
     }
 }
 
@@ -1011,6 +1063,58 @@ mod written_edits {
     }
 
     #[test]
+    fn written_pitch_follows_the_highest_fret_of_the_actual_neck() {
+        // Written F♯6 sounds F♯5, MIDI 78: fret 14 on string 1. Written E7
+        // sounds E6, MIDI 88: fret 24 on string 1.
+        let twelve_frets =
+            InstrumentAssignment::guitar(Tuning::standard_guitar(), Fret::new(12), Capo::NONE)
+                .unwrap();
+        let twenty_four_frets =
+            InstrumentAssignment::guitar(Tuning::standard_guitar(), Fret::new(24), Capo::NONE)
+                .unwrap();
+        let short = g1_project_with(twelve_frets);
+        let long = g1_project_with(twenty_four_frets);
+
+        assert_eq!(
+            short.propose_written_pitch(note_id(G1), sharp(Step::F, 6)),
+            Ok(WrittenPitchEdit::Unplayable)
+        );
+        assert_eq!(
+            short.propose_written_pitch_on(note_id(G1), sharp(Step::F, 6), string(1)),
+            Err(EditError::StringCannotPlay { string: string(1) })
+        );
+        let highest = replacement(
+            long.propose_written_pitch(note_id(G1), natural(Step::E, 7))
+                .unwrap(),
+        );
+        assert_eq!(highest.note().fingering(), fingering(1, 24));
+    }
+
+    #[test]
+    fn the_last_addressable_string_is_a_choice() {
+        // String 1 is E4 and strings 2 to 255 are D4. Written D5 sounds D4,
+        // which only the 254 open D strings can play within 22 frets.
+        let tuning = Tuning::new(
+            std::iter::once(natural(Step::E, 4))
+                .chain(std::iter::repeat_n(natural(Step::D, 4), 254)),
+        )
+        .unwrap();
+        let instrument = InstrumentAssignment::guitar(tuning, Fret::new(22), Capo::NONE).unwrap();
+        let project = g1_project_with(instrument);
+
+        let WrittenPitchEdit::ChooseString(choices) = project
+            .propose_written_pitch(note_id(G1), natural(Step::D, 5))
+            .unwrap()
+        else {
+            panic!("expected string choices")
+        };
+
+        assert_eq!(choices.len(), 254);
+        assert_eq!(choices.first(), Some(&fingering(2, 0)));
+        assert_eq!(choices.last(), Some(&fingering(255, 0)));
+    }
+
+    #[test]
     fn a_pitch_past_the_highest_fret_of_every_string_is_unplayable() {
         // Written E7 sounds E6, MIDI 88, which string 1 reaches only at fret 24.
         let edit = g1_project()
@@ -1390,5 +1494,17 @@ mod multiple_parts {
                 .part(PartId::new(0x2999).unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_explicit_string_choice_uses_the_capo_of_the_notes_own_part() {
+        // The drop-D guitar has capo 2, so written G5 lands at relative fret 1.
+        let proposal = two_guitars()
+            .propose_written_pitch_on(note_id(0x5002), natural(Step::G, 5), string(1))
+            .unwrap();
+
+        assert_eq!(proposal.note().fingering(), fingering(1, 1));
+        assert_eq!(proposal.preview().midi, 67);
+        assert!(proposal.preview().diagnostics.is_empty());
     }
 }
