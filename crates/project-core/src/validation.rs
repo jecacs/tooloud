@@ -12,7 +12,7 @@ use crate::identity::IdentityValue;
 use crate::{
     Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Media, Note,
     NoteId, OrdinaryLength, Part, PartId, Project, Score, SpelledPitch, Staff, StaffId,
-    StringNumber, StructureError, Timeline, Voice, VoiceSlot,
+    StringNumber, StructureError, Timeline, Track, Voice, VoiceSlot,
 };
 
 /// What validation finds in a valid candidate.
@@ -168,6 +168,9 @@ impl<'a> Validator<'a> {
                 return Err(StructureError::DuplicateTrack(track.id()));
             }
             self.saw(track.id());
+            if track.clips().len() > Track::MAX_CLIPS {
+                return Err(StructureError::TooManyClips(track.id()));
+            }
             for clip in track.clips() {
                 if !clips.insert(clip.id()) {
                     return Err(StructureError::DuplicateClip(clip.id()));

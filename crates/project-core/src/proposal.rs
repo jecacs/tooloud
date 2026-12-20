@@ -408,14 +408,55 @@ pub(crate) enum Heard {
 }
 
 /// A grant of the trusted caller.
+///
+/// The targets are indexed once, when the grant is issued. The occurrence
+/// targets of one part combine: together they cover what one target listing
+/// all their occurrences would cover. Grants never combine with each other.
 #[derive(Clone, Debug)]
 pub(crate) struct Grant {
-    pub(crate) targets: Vec<Target>,
+    measures: HashSet<(PartId, MeasureId)>,
+    occurrences: HashSet<(PartId, Occurrence)>,
+    tempo: bool,
+    form: bool,
+    tracks: HashSet<TrackId>,
     pub(crate) revoked: bool,
 }
 
 impl Grant {
+    /// Indexes the targets of a new grant.
+    pub(crate) fn new(targets: &[Target]) -> Self {
+        let mut grant = Self {
+            measures: HashSet::new(),
+            occurrences: HashSet::new(),
+            tempo: false,
+            form: false,
+            tracks: HashSet::new(),
+            revoked: false,
+        };
+        for target in targets {
+            match target {
+                Target::Measures { part, measures } => grant
+                    .measures
+                    .extend(measures.iter().map(|&measure| (*part, measure))),
+                Target::Occurrences { part, occurrences } => grant
+                    .occurrences
+                    .extend(occurrences.iter().map(|&occurrence| (*part, occurrence))),
+                Target::Tempo => grant.tempo = true,
+                Target::Form => grant.form = true,
+                Target::Track(track) => {
+                    grant.tracks.insert(*track);
+                }
+            }
+        }
+        grant
+    }
+
     /// Returns the first write the grant does not cover, if any.
+    ///
+    /// A written cell is covered by a measure target of its part, or when
+    /// its measure sounds in `sounding`, the occurrences before and after the
+    /// change, and the grant holds every one of them for that part. The
+    /// proposal and its approval share this check.
     pub(crate) fn uncovered(
         &self,
         snapshot: &Project,
@@ -432,29 +473,22 @@ impl Grant {
         }
         writes.iter().copied().find(|&fact| match fact {
             Dependency::Cell { voice, measure } => {
-                let part = parts.get(&voice.staff()).map(|part| part.id());
-                !self.targets.iter().any(|target| match target {
-                    Target::Measures {
-                        part: allowed,
-                        measures,
-                    } => part == Some(*allowed) && measures.contains(&measure),
-                    Target::Occurrences {
-                        part: allowed,
-                        occurrences,
-                    } => {
-                        part == Some(*allowed)
-                            && reached.get(&measure).is_some_and(|reached| {
-                                reached
-                                    .iter()
-                                    .all(|occurrence| occurrences.contains(occurrence))
-                            })
-                    }
-                    Target::Tempo | Target::Form | Target::Track(_) => false,
-                })
+                let Some(part) = parts.get(&voice.staff()).map(|part| part.id()) else {
+                    return true;
+                };
+                let by_measure = self.measures.contains(&(part, measure));
+                // An occurrence target never covers a measure that does not
+                // sound.
+                let by_occurrence = reached.get(&measure).is_some_and(|reached| {
+                    reached
+                        .iter()
+                        .all(|&occurrence| self.occurrences.contains(&(part, occurrence)))
+                });
+                !(by_measure || by_occurrence)
             }
-            Dependency::Tempo => !self.targets.contains(&Target::Tempo),
-            Dependency::Form => !self.targets.contains(&Target::Form),
-            Dependency::Track(track) => !self.targets.contains(&Target::Track(track)),
+            Dependency::Tempo => !self.tempo,
+            Dependency::Form => !self.form,
+            Dependency::Track(track) => !self.tracks.contains(&track),
             Dependency::Instrument(_) | Dependency::Grid | Dependency::Document => true,
         })
     }
@@ -749,10 +783,31 @@ fn describe_in(cell: &InCell<'_>, event: &Event, note: &Note) -> Option<NoteDesc
 /// grant stops even a retry.
 /// A delegate cannot review, approve, edit, undo or redo: those requests are
 /// refused with [`CommandError::Denied`].
-#[derive(Debug)]
+///
+/// **What a live delegate may read.** While its grant is live, a delegate
+/// reads the current snapshot and revision, which it needs to propose, and
+/// the proposals made under its own grant. Every read checks the grant
+/// first, as a request does, so once the grant is revoked, or for an unknown
+/// grant, no read returns project state. Revocation cannot retract a value
+/// returned earlier, such as a cloned snapshot. These reads serve an adapter
+/// in the same process, which the trusted caller hands the delegate to. They
+/// are not a disclosure policy: an adapter for a remote caller decides what
+/// it forwards, never a whole snapshot to a remote caller by default, and B1
+/// adds purpose-specific reads and connection authorization. The debug form
+/// shows the grant alone.
 pub struct Delegate<'a> {
     pub(crate) service: &'a mut CommandService,
     pub(crate) grant: GrantId,
+}
+
+impl std::fmt::Debug for Delegate<'_> {
+    /// Writes the grant alone, never the service it borrows.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Delegate")
+            .field("grant", &self.grant)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Delegate<'_> {
@@ -761,21 +816,40 @@ impl Delegate<'_> {
         self.grant
     }
 
-    /// Returns the current snapshot.
-    pub fn snapshot(&self) -> &Project {
-        self.service.snapshot()
+    /// Returns the current snapshot while the grant is live.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`].
+    pub fn snapshot(&self) -> Result<&Project, CommandError> {
+        self.service.live_grant(self.grant)?;
+        Ok(self.service.snapshot())
     }
 
-    /// Returns the current revision.
-    pub fn revision(&self) -> Revision {
-        self.service.revision()
+    /// Returns the current revision while the grant is live.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`].
+    pub fn revision(&self) -> Result<Revision, CommandError> {
+        self.service.live_grant(self.grant)?;
+        Ok(self.service.revision())
     }
 
-    /// Returns a proposal made under the delegate's grant.
-    pub fn proposal(&self, id: ProposalId) -> Option<&Proposal> {
+    /// Returns a proposal made under the delegate's grant while the grant is
+    /// live.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`]
+    /// first, then [`CommandError::UnknownProposal`] for a proposal of another
+    /// caller, as for a missing one.
+    pub fn proposal(&self, id: ProposalId) -> Result<&Proposal, CommandError> {
+        self.service.live_grant(self.grant)?;
         self.service
             .proposal(id)
             .filter(|proposal| proposal.grant() == Some(self.grant))
+            .ok_or(CommandError::UnknownProposal(id))
     }
 
     /// Submits a request under the grant: [`Action::Propose`] or

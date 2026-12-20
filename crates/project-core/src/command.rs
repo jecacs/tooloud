@@ -442,6 +442,9 @@ pub enum Rejection {
     UnknownSource(SourceId),
     /// No clip has this identity, for example because the batch created it.
     UnknownClip(ClipId),
+    /// The track already holds [`Track::MAX_CLIPS`](crate::Track::MAX_CLIPS)
+    /// clips, so it cannot take another or split one.
+    TooManyClips(TrackId),
     /// The range ends after the last frame of its source.
     RangeBeyondSource {
         /// The source.
@@ -524,6 +527,10 @@ impl fmt::Display for Rejection {
                 write!(formatter, "the project has no source {source:?}")
             }
             Self::UnknownClip(clip) => write!(formatter, "the project has no clip {clip:?}"),
+            Self::TooManyClips(track) => write!(
+                formatter,
+                "track {track:?} already holds the most clips a track may hold"
+            ),
             Self::RangeBeyondSource {
                 source,
                 end,

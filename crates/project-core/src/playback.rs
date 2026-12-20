@@ -78,7 +78,46 @@ pub struct Playback {
     unplaced: Vec<Unplaced>,
 }
 
+/// Why a playback list was not built.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaybackError {
+    /// The list would hold more entries than
+    /// [`Playback::MAX_ENTRIES`]: the count given, or `None` when it does
+    /// not fit a `u64`.
+    TooManyEntries {
+        /// The entries the whole list would hold.
+        entries: Option<u64>,
+    },
+}
+
+impl std::fmt::Display for PlaybackError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyEntries { entries } => write!(
+                formatter,
+                "a playback list holds at most {} entries, this one would hold {}",
+                Playback::MAX_ENTRIES,
+                entries.map_or_else(|| "more than 2^64".to_owned(), |count| count.to_string())
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PlaybackError {}
+
 impl Playback {
+    /// The most entries a playback list may hold, placed or not: 2^21, three
+    /// hours at 190 attacks per second. At 96 bytes each they take about
+    /// 200 MB, and about 300 MB at the peak while the list is sorted. At one
+    /// tempo their exact conversion takes about 5 s; among the costliest
+    /// tempo map of the M0.5 evidence, about 0.1 ms per conversion, a full
+    /// list would take minutes. A note counts once per occurrence of
+    /// its measure and a clip once, so repeats multiply the notes: a bar of
+    /// 768 attacks played the 65,536 times a form allows would need
+    /// 50,331,648 entries. Longer performances need a windowed list, which
+    /// belongs to the transport.
+    pub const MAX_ENTRIES: u64 = 1 << 21;
+
     /// Returns the entries ordered by the frame they start at. Entries that
     /// start on the same frame keep a fixed order: attacks in score order,
     /// then clips in track order.
@@ -116,7 +155,17 @@ impl Project {
     /// on the same frame. An entry whose exact time exceeds its precision
     /// bound, or whose frame leaves the range of an [`OutputFrame`], is listed
     /// in [`Playback::unplaced`] instead, with its [`TempoError`].
-    pub fn playback(&self, rate: SampleRate) -> Playback {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlaybackError::TooManyEntries`] when the list would hold more
+    /// than [`Playback::MAX_ENTRIES`] entries, before building any of it. The
+    /// project itself stays valid and editable.
+    pub fn playback(&self, rate: SampleRate) -> Result<Playback, PlaybackError> {
+        let entries = self.playback_entries();
+        if !fits(entries) {
+            return Err(PlaybackError::TooManyEntries { entries });
+        }
         let timeline = self.timeline();
         let tempo = timeline.tempo();
         let mut events = Vec::new();
@@ -174,7 +223,31 @@ impl Project {
         }
         // A stable sort keeps the order of entries that start together.
         events.sort_by_key(PlaybackEvent::start);
-        Playback { events, unplaced }
+        Ok(Playback { events, unplaced })
+    }
+
+    /// Returns how many entries the playback list holds, placed or not: each
+    /// note once per occurrence of its measure, none for a measure the form
+    /// never plays, and each clip once. Returns `None` when the count does
+    /// not fit a `u64`. Counting visits every note and clip once and expands
+    /// nothing.
+    pub fn playback_entries(&self) -> Option<u64> {
+        let timeline = self.timeline();
+        let mut entries: u64 = 0;
+        for entry in self
+            .score()
+            .iter()
+            .flat_map(|score| score.notes_in_context())
+        {
+            let passes = timeline
+                .occurrences_of(entry.event.position().measure())
+                .len();
+            entries = entries.checked_add(u64::try_from(passes).ok()?)?;
+        }
+        for track in self.media().tracks() {
+            entries = entries.checked_add(u64::try_from(track.clips().len()).ok()?)?;
+        }
+        Some(entries)
     }
 }
 
@@ -194,4 +267,23 @@ fn clip_frames(
     let frame_of = |frame: SourceFrame| origin.checked_add(&source.offset(frame))?.to_frame(rate);
     let range = clip.range();
     Ok((frame_of(range.start())?, frame_of(range.end())?))
+}
+
+/// Whether a list of `entries` entries, `None` past `u64`, fits
+/// [`Playback::MAX_ENTRIES`].
+fn fits(entries: Option<u64>) -> bool {
+    entries.is_some_and(|entries| entries <= Playback::MAX_ENTRIES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Playback, fits};
+
+    #[test]
+    fn the_budget_admits_its_own_size_and_nothing_more() {
+        assert!(fits(Some(0)));
+        assert!(fits(Some(Playback::MAX_ENTRIES)));
+        assert!(!fits(Some(Playback::MAX_ENTRIES + 1)));
+        assert!(!fits(None));
+    }
 }

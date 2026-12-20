@@ -9,8 +9,8 @@ use librecompose_project_core::{
     Alteration, Anchor, Capo, Clip, ClipId, ElapsedTime, Event, EventId, Fingering, Fret,
     InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasurePosition, Media, Note, NoteId,
     NoteValue, Occurrence, OccurrenceLink, OrdinaryLength, OutputFrame, Part, PartId,
-    PerformancePosition, PlaybackEvent, Project, ProjectId, Rational, SampleRate, Score, Source,
-    SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber,
+    PerformancePosition, PlaybackEvent, Project, ProjectId, Rational, Revision, SampleRate, Score,
+    Source, SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber,
     StructureError, TempoChange, TempoError, TempoMap, TempoMark, Timeline, Track, TrackId,
     Unplaced, ValueError, Voice, VoiceNumber, WrittenValue,
 };
@@ -119,7 +119,7 @@ fn seconds(value: i64) -> Anchor {
 }
 
 fn track(clips: impl IntoIterator<Item = Clip>) -> Track {
-    Track::new(TrackId::new(TRACK).unwrap(), clips)
+    Track::new(TrackId::new(TRACK).unwrap(), clips).unwrap()
 }
 
 fn project(timeline: Timeline, score: Option<Score>, media: Media) -> Project {
@@ -153,7 +153,7 @@ fn clip_entries(entries: &[PlaybackEvent]) -> Vec<ClipFrames> {
 
 /// The playback list at `hertz`, which must place every entry.
 fn listed(project: &Project, hertz: u32) -> Vec<PlaybackEvent> {
-    let playback = project.playback(rate(hertz));
+    let playback = project.playback(rate(hertz)).unwrap();
     assert!(playback.unplaced().is_empty(), "{:?}", playback.unplaced());
     playback.events().to_vec()
 }
@@ -385,8 +385,9 @@ mod media {
     #[test]
     fn projects_with_other_media_differ() {
         let timeline = Timeline::new(bars(2)).unwrap();
-        let media =
-            |clips: Vec<Clip>| Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]);
+        let media = |clips: Vec<Clip>| {
+            Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]).unwrap()
+        };
         let empty = project(timeline.clone(), None, media(vec![]));
         let placed = project(
             timeline,
@@ -396,9 +397,156 @@ mod media {
         assert_ne!(empty, placed);
     }
 
+    /// Counts the elements an input hands out.
+    fn counted<'a, T: Clone + 'a>(
+        item: T,
+        reads: &'a std::cell::Cell<usize>,
+    ) -> impl Iterator<Item = T> + 'a {
+        std::iter::repeat(item).inspect(move |_| reads.set(reads.get() + 1))
+    }
+
+    #[test]
+    fn a_track_holds_at_most_max_clips_and_reads_no_further() {
+        let id = TrackId::new(TRACK).unwrap();
+        let one = clip(TAKE, TAKE_SOURCE, 0, 10, seconds(0));
+        let reads = std::cell::Cell::new(0);
+        // A stated length past the limit is refused unread.
+        let stated = (0..usize::MAX).map(|_| {
+            reads.set(reads.get() + 1);
+            one.clone()
+        });
+        assert_eq!(
+            Track::new(id, stated).map(|_| ()),
+            Err(StructureError::TooManyClips(id))
+        );
+        assert_eq!(reads.get(), 0);
+        // So is a stated length of one past the limit.
+        let one_past = (0..=Track::MAX_CLIPS).map(|_| {
+            reads.set(reads.get() + 1);
+            one.clone()
+        });
+        assert_eq!(
+            Track::new(id, one_past).map(|_| ()),
+            Err(StructureError::TooManyClips(id))
+        );
+        assert_eq!(reads.get(), 0);
+        // A generous upper bound is not a stated length: four clips pass.
+        let sparse = (0..4 * Track::MAX_CLIPS)
+            .filter(|index| index % Track::MAX_CLIPS == 0)
+            .map(|_| one.clone());
+        assert_eq!(
+            Track::new(id, sparse).map(|track| track.clips().len()),
+            Ok(4)
+        );
+        // An unknown length is read one past the limit.
+        let unknown = counted(one.clone(), &reads).filter(|_| true);
+        assert_eq!(
+            Track::new(id, unknown).map(|_| ()),
+            Err(StructureError::TooManyClips(id))
+        );
+        assert_eq!(reads.get(), Track::MAX_CLIPS + 1);
+        let at = |count| Track::new(id, std::iter::repeat_n(one.clone(), count));
+        assert_eq!(
+            at(Track::MAX_CLIPS).map(|track| track.clips().len()),
+            Ok(Track::MAX_CLIPS)
+        );
+        assert_eq!(
+            at(Track::MAX_CLIPS + 1).map(|_| ()),
+            Err(StructureError::TooManyClips(id))
+        );
+    }
+
+    #[test]
+    fn media_hold_at_most_max_sources_and_tracks_and_read_no_further() {
+        let take = source(TAKE_SOURCE, 48_000, 96_000);
+        let empty = Track::new(TrackId::new(TRACK).unwrap(), []).unwrap();
+        let reads = std::cell::Cell::new(0);
+        assert_eq!(
+            Media::new(std::iter::repeat_n(take, usize::MAX), []).map(|_| ()),
+            Err(StructureError::TooManySources)
+        );
+        assert_eq!(
+            Media::new([], std::iter::repeat_n(empty.clone(), usize::MAX)).map(|_| ()),
+            Err(StructureError::TooManyTracks)
+        );
+        assert_eq!(
+            Media::new(counted(take, &reads).filter(|_| true), []).map(|_| ()),
+            Err(StructureError::TooManySources)
+        );
+        assert_eq!(reads.get(), Media::MAX_SOURCES + 1);
+        reads.set(0);
+        assert_eq!(
+            Media::new([], counted(empty.clone(), &reads).filter(|_| true)).map(|_| ()),
+            Err(StructureError::TooManyTracks)
+        );
+        assert_eq!(reads.get(), Media::MAX_TRACKS + 1);
+        let sources = |count| Media::new(std::iter::repeat_n(take, count), []);
+        assert_eq!(
+            sources(Media::MAX_SOURCES).map(|media| media.sources().len()),
+            Ok(Media::MAX_SOURCES)
+        );
+        assert_eq!(
+            sources(Media::MAX_SOURCES + 1).map(|_| ()),
+            Err(StructureError::TooManySources)
+        );
+        let tracks = |count| Media::new([], std::iter::repeat_n(empty.clone(), count));
+        assert_eq!(
+            tracks(Media::MAX_TRACKS).map(|media| media.tracks().len()),
+            Ok(Media::MAX_TRACKS)
+        );
+        assert_eq!(
+            tracks(Media::MAX_TRACKS + 1).map(|_| ()),
+            Err(StructureError::TooManyTracks)
+        );
+    }
+
+    #[test]
+    fn a_full_track_refuses_another_clip_or_a_split() {
+        let full: Vec<Clip> = (0..u128::try_from(Track::MAX_CLIPS).unwrap())
+            .map(|index| clip(0x10_0000 + index, TAKE_SOURCE, 0, 10, seconds(0)))
+            .collect();
+        let first = full[0].id();
+        let start = project(
+            Timeline::new(bars(2)).unwrap(),
+            None,
+            Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(full)]).unwrap(),
+        );
+        let mut service = librecompose_project_core::CommandService::open(start.clone(), session());
+        let full_track = Err(librecompose_project_core::CommandError::Rejected {
+            command: 0,
+            reason: librecompose_project_core::Rejection::TooManyClips(track_id()),
+        });
+        let add = || add_clip(TAKE_SOURCE, 10, seconds(1), None);
+        let split = || librecompose_project_core::Command::SplitClip {
+            clip: first,
+            at: SourceFrame::new(5),
+        };
+        for (operation, command) in [(1, add()), (2, split())] {
+            let edit_result = service.submit(request(
+                Revision::INITIAL,
+                operation,
+                edit([command.clone()]),
+            ));
+            assert_eq!(edit_result.map(|_| ()), full_track.clone());
+            let proposal = service.submit(request(
+                Revision::INITIAL,
+                operation + 10,
+                librecompose_project_core::Action::Propose {
+                    commands: vec![command],
+                    playability: librecompose_project_core::Playability::Report,
+                },
+            ));
+            assert_eq!(proposal.map(|_| ()), full_track.clone());
+        }
+        assert_eq!(service.snapshot(), &start);
+        assert_eq!(service.revision(), Revision::INITIAL);
+        assert_eq!(service.undo_stack().len(), 0);
+    }
+
     #[test]
     fn sources_ranges_and_clips_are_checked_with_the_project() {
-        let media = |sources: Vec<Source>, clips: Vec<Clip>| Media::new(sources, [track(clips)]);
+        let media =
+            |sources: Vec<Source>, clips: Vec<Clip>| Media::new(sources, [track(clips)]).unwrap();
         let check = |media: Media| {
             Project::with_media(
                 ProjectId::new(PROJECT).unwrap(),
@@ -477,7 +625,7 @@ mod media {
         let linked = |start| {
             let pass_two = clip(CLIP, LOOP_SOURCE, 0, 48_000, Anchor::Beat(quarters(20)))
                 .with_link(OccurrenceLink::new(second_pass, start));
-            Media::new([source(LOOP_SOURCE, 48_000, 48_000)], [track([pass_two])])
+            Media::new([source(LOOP_SOURCE, 48_000, 48_000)], [track([pass_two])]).unwrap()
         };
         let check = |timeline: Timeline, media| {
             Project::with_media(ProjectId::new(PROJECT).unwrap(), timeline, None, media).map(|_| ())
@@ -508,8 +656,10 @@ mod media {
             [Track::new(
                 TrackId::new(0xFFFF_0001).unwrap(),
                 [clip(0xFFFF_0002, 0xFFFF_0000, 0, 10, seconds(0))],
-            )],
-        );
+            )
+            .unwrap()],
+        )
+        .unwrap();
         let project = project(Timeline::new(bars(1)).unwrap(), None, media.clone());
 
         assert_eq!(project.media(), &media);
@@ -538,7 +688,8 @@ mod playback {
                 source(LOOP_SOURCE, 48_000, 96_000),
             ],
             [track([take, pass_two])],
-        );
+        )
+        .unwrap();
         let music = project(timeline, Some(Score::new([g1_part(bar(2))])), media);
 
         let entries = listed(&music, 48_000);
@@ -571,7 +722,8 @@ mod playback {
         let media = Media::new(
             [source(LOOP_SOURCE, 44_100, 88_200)],
             [track([first, second])],
-        );
+        )
+        .unwrap();
         let at = |tempo: TempoMap, hertz| {
             let timeline = Timeline::new(bars(2)).unwrap().with_tempo(tempo);
             clip_entries(&listed(&project(timeline, None, media.clone()), hertz))
@@ -620,7 +772,7 @@ mod playback {
         let music = project(
             Timeline::new(bars(2)).unwrap(),
             Some(Score::new([g1_part(bar(1))])),
-            Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]),
+            Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]).unwrap(),
         );
 
         let entries = listed(&music, 48_000);
@@ -658,7 +810,8 @@ mod playback {
             Media::new(
                 [source(TAKE_SOURCE, 96_000, 3)],
                 [track([clip(TAKE, TAKE_SOURCE, 0, 3, half_frame)])],
-            ),
+            )
+            .unwrap(),
         );
         assert_eq!(
             clip_entries(&listed(&audio, 48_000)),
@@ -678,9 +831,10 @@ mod playback {
                     clip(TAKE, TAKE_SOURCE, 0, 10, seconds(1)),
                     clip(CLIP, TAKE_SOURCE, 0, 10, far),
                 ])],
-            ),
+            )
+            .unwrap(),
         );
-        let playback = music.playback(rate(48_000));
+        let playback = music.playback(rate(48_000)).unwrap();
         assert_eq!(
             attacks(playback.events()),
             [(NoteId::new(G1).unwrap(), 1, 0)]
@@ -712,9 +866,9 @@ mod playback {
         let slow = project(
             Timeline::new(bars(2)).unwrap().with_tempo(crawl),
             Some(score),
-            Media::new([], []),
+            Media::new([], []).unwrap(),
         );
-        let playback = slow.playback(rate(48_000));
+        let playback = slow.playback(rate(48_000)).unwrap();
         assert!(playback.events().is_empty());
         assert_eq!(
             playback.unplaced(),
@@ -726,6 +880,136 @@ mod playback {
         );
     }
 
+    /// Bar 1 holds `events` equal events on the first `strings` open strings,
+    /// filling 4/4, and plays `passes` times. Bar 2 holds `g1` and never
+    /// plays.
+    fn dense(events: u32, strings: usize, passes: usize, media: Media) -> Project {
+        let opens = [
+            (Step::E, 4),
+            (Step::B, 3),
+            (Step::G, 3),
+            (Step::D, 3),
+            (Step::A, 2),
+            (Step::E, 2),
+        ];
+        let value = match events {
+            32 => NoteValue::ThirtySecond,
+            128 => NoteValue::HundredTwentyEighth,
+            other => panic!("no value fills 4/4 with {other} events"),
+        };
+        let filled = (0..events).map(|index| {
+            let notes = opens
+                .iter()
+                .take(strings)
+                .enumerate()
+                .map(|(string, &(step, octave))| {
+                    Note::new(
+                        NoteId::new(0x1_0000 + u128::from(index) * 8 + string as u128).unwrap(),
+                        SpelledPitch::new(step, Alteration::Natural, octave).unwrap(),
+                        Fingering::new(
+                            StringNumber::new(u8::try_from(string + 1).unwrap()).unwrap(),
+                            Fret::OPEN,
+                        ),
+                    )
+                });
+            let onset =
+                LocalOffset::new(rational(i64::from(index) * 4, u64::from(events))).unwrap();
+            Event::chord(
+                EventId::new(0x2_0000 + u128::from(index)).unwrap(),
+                MeasurePosition::new(bar(1), onset),
+                WrittenValue::new(value, 0).unwrap(),
+                notes,
+            )
+            .unwrap()
+        });
+        let unplayed = Event::new(
+            EventId::new(G1_EVENT).unwrap(),
+            MeasurePosition::new(bar(2), LocalOffset::ZERO),
+            WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+            Note::new(
+                NoteId::new(G1).unwrap(),
+                SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap(),
+                Fingering::new(StringNumber::new(1).unwrap(), Fret::OPEN),
+            ),
+        )
+        .unwrap();
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), filled.chain([unplayed]));
+        let part = Part::new(
+            PartId::new(GUITAR).unwrap(),
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            [Staff::new(StaffId::new(STAFF).unwrap(), [voice])],
+        );
+        let timeline = Timeline::new(bars(2))
+            .unwrap()
+            .with_form(std::iter::repeat_n(bar(1), passes))
+            .unwrap();
+        project(timeline, Some(Score::new([part])), media)
+    }
+
+    #[test]
+    fn a_playback_list_larger_than_its_budget_is_refused_before_expansion() {
+        let budget = librecompose_project_core::Playback::MAX_ENTRIES;
+        let no_media = || Media::new([], []).unwrap();
+        // 32 notes in 65,536 passes, and a note in a bar that never plays:
+        // exactly the budget.
+        let at_budget = dense(32, 1, Timeline::MAX_OCCURRENCES, no_media());
+        assert_eq!(at_budget.playback_entries(), Some(budget));
+        // With one pass less, 32 clips fill the budget again, one of them
+        // anchored beyond every frame: unplaced entries count too. A 33rd
+        // clip passes it.
+        let far = Anchor::Elapsed(ElapsedTime::from_seconds(rational(i64::MAX, 1)));
+        let with_clips = |count: u128| {
+            let clips = (0..count).map(|index| {
+                let anchor = if index == 0 { far.clone() } else { seconds(1) };
+                clip(0x9200 + index, TAKE_SOURCE, 0, 10, anchor)
+            });
+            dense(
+                32,
+                1,
+                Timeline::MAX_OCCURRENCES - 1,
+                Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]).unwrap(),
+            )
+        };
+        assert_eq!(with_clips(32).playback_entries(), Some(budget));
+        let over = with_clips(33);
+        assert_eq!(over.playback_entries(), Some(budget + 1));
+        assert_eq!(
+            over.playback(rate(48_000)).map(|_| ()),
+            Err(librecompose_project_core::PlaybackError::TooManyEntries {
+                entries: Some(budget + 1)
+            })
+        );
+
+        // 128 chords of six open strings in 65,536 passes would list
+        // 50,331,648 attacks. The list is refused, and the score stays
+        // editable.
+        let chords = dense(128, 6, Timeline::MAX_OCCURRENCES, no_media());
+        assert!(chords.diagnostics().is_empty());
+        assert_eq!(chords.playback_entries(), Some(50_331_648));
+        assert_eq!(
+            chords.playback(rate(48_000)).map(|_| ()),
+            Err(librecompose_project_core::PlaybackError::TooManyEntries {
+                entries: Some(50_331_648)
+            })
+        );
+        let mut service = librecompose_project_core::CommandService::open(chords, session());
+        let retuned = librecompose_project_core::Command::ChangeFret {
+            note: NoteId::new(G1).unwrap(),
+            fingering: Fingering::new(StringNumber::new(2).unwrap(), Fret::new(5)),
+            key: librecompose_project_core::KeySignature::new(1).unwrap(),
+        };
+        assert!(
+            service
+                .submit(request(Revision::INITIAL, 1, edit([retuned])))
+                .is_ok()
+        );
+
+        // Within the budget the list is complete: 768 attacks per pass.
+        let small = dense(128, 6, 2, no_media());
+        assert_eq!(small.playback_entries(), Some(1_536));
+        assert_eq!(listed(&small, 48_000).len(), 1_536);
+    }
+
     #[test]
     fn an_audio_only_project_plays_its_clips_in_pre_roll_too() {
         // Two seconds before the origin, a count-in recording starts.
@@ -733,7 +1017,8 @@ mod playback {
         let media = Media::new(
             [source(TAKE_SOURCE, 48_000, 192_000)],
             [track([clip(TAKE, TAKE_SOURCE, 0, 192_000, early)])],
-        );
+        )
+        .unwrap();
         let audio = project(Timeline::new(bars(2)).unwrap(), None, media);
 
         let entries = listed(&audio, 48_000);
@@ -810,7 +1095,8 @@ fn shared_example() -> Project {
             source(LOOP_SOURCE, 44_100, 88_200),
         ],
         [track([])],
-    );
+    )
+    .unwrap();
     project(timeline, Some(Score::new([g1_part(bar(1))])), media)
 }
 
@@ -1093,7 +1379,8 @@ mod commands {
                 96_000,
                 Anchor::Beat(quarters(4)),
             )])],
-        );
+        )
+        .unwrap();
         let start = project(Timeline::new(bars(2)).unwrap(), None, media);
         let mut service = CommandService::open(start.clone(), session());
 
@@ -1272,7 +1559,8 @@ fn repeated_section() -> Project {
             source(LOOP_SOURCE, 48_000, 96_000),
         ],
         [track([])],
-    );
+    )
+    .unwrap();
     project(timeline, Some(Score::new([g1_part(bar(2))])), media)
 }
 
@@ -1568,8 +1856,9 @@ mod repeats {
             Some(Score::new([g1_part(bar(2))])),
             Media::new(
                 [source(TAKE_SOURCE, 48_000, 96_000)],
-                [track([]), Track::new(other_track, [])],
-            ),
+                [track([]), Track::new(other_track, []).unwrap()],
+            )
+            .unwrap(),
         );
         let mut service = CommandService::open(start, session());
         let guitar = PartId::new(GUITAR).unwrap();
@@ -1659,7 +1948,7 @@ mod repeats {
         let start = project(
             Timeline::new(bars(4)).unwrap(),
             Some(Score::new([g1_part(bar(2))])),
-            Media::new([], [track([])]),
+            Media::new([], [track([])]).unwrap(),
         );
         let mut service = CommandService::open(start, session());
         let repeat = || Command::ChangeForm {
@@ -1766,6 +2055,225 @@ mod repeats {
             .describe_note(NoteId::new(G1).unwrap())
             .unwrap();
         assert_eq!(g1.midi, 66);
+    }
+
+    /// Four bars of 4/4 played `passes` times, with `g1` in bar 2.
+    fn played(passes: usize) -> Project {
+        let order: Vec<MeasureId> = (0..passes).flat_map(|_| [1, 2, 3, 4].map(bar)).collect();
+        project(
+            Timeline::new(bars(4)).unwrap().with_form(order).unwrap(),
+            Some(Score::new([g1_part(bar(2))])),
+            Media::new([], [track([])]).unwrap(),
+        )
+    }
+
+    fn passes_of_bar_2(passes: &[u32]) -> librecompose_project_core::Target {
+        librecompose_project_core::Target::Occurrences {
+            part: PartId::new(GUITAR).unwrap(),
+            occurrences: passes.iter().map(|&number| pass(2, number)).collect(),
+        }
+    }
+
+    /// Proposes `commands` under a new grant of `targets`; a refusal must
+    /// leave the snapshot, revision and both stacks as they were.
+    fn propose_under(
+        start: &Project,
+        targets: Vec<librecompose_project_core::Target>,
+        commands: Vec<Command>,
+    ) -> Result<librecompose_project_core::Receipt, CommandError> {
+        let mut service = CommandService::open(start.clone(), session());
+        let grant = service.grant(targets).unwrap();
+        let result = propose_as(&mut service, grant, 1, commands);
+        if result.is_err() {
+            assert_eq!(service.snapshot(), start);
+            assert_eq!(service.revision(), Revision::INITIAL);
+            assert_eq!(service.undo_stack().len(), 0);
+            assert_eq!(service.redo_stack().len(), 0);
+        }
+        result
+    }
+
+    fn refused(result: Result<librecompose_project_core::Receipt, CommandError>) -> bool {
+        matches!(
+            result,
+            Err(CommandError::OutOfScope {
+                dependency: Dependency::Cell { .. },
+                ..
+            })
+        )
+    }
+
+    #[test]
+    fn targets_of_one_grant_combine_their_occurrences_of_a_part() {
+        let start = played(4);
+        let fret = || vec![g1_to_fret(2)];
+        // All 14 ordered splits of the four passes into two nonempty targets.
+        for mask in 1_u32..15 {
+            let left: Vec<u32> = (1..=4).filter(|n| mask & (1 << (n - 1)) != 0).collect();
+            let right: Vec<u32> = (1..=4).filter(|n| mask & (1 << (n - 1)) == 0).collect();
+            let receipt = propose_under(
+                &start,
+                vec![passes_of_bar_2(&left), passes_of_bar_2(&right)],
+                fret(),
+            );
+            assert!(receipt.is_ok(), "{left:?} + {right:?}: {receipt:?}");
+        }
+        // Order, overlaps and repeats within the grant do not matter.
+        for targets in [
+            vec![passes_of_bar_2(&[4, 3, 2, 1])],
+            vec![passes_of_bar_2(&[1, 2, 3]), passes_of_bar_2(&[2, 3, 4])],
+            vec![passes_of_bar_2(&[4, 4]), passes_of_bar_2(&[1, 2, 3, 1])],
+        ] {
+            assert!(propose_under(&start, targets, fret()).is_ok());
+        }
+        // Every pass must be covered, by the guitar's own targets.
+        let other_part = librecompose_project_core::Target::Occurrences {
+            part: PartId::new(0x2999).unwrap(),
+            occurrences: vec![pass(2, 4)],
+        };
+        for targets in [
+            vec![passes_of_bar_2(&[1, 2]), passes_of_bar_2(&[3])],
+            vec![passes_of_bar_2(&[1, 2, 3]), passes_of_bar_2(&[3, 3])],
+            vec![passes_of_bar_2(&[1, 2, 3]), other_part],
+            vec![passes_of_bar_2(&[]), passes_of_bar_2(&[])],
+        ] {
+            assert!(refused(propose_under(&start, targets, fret())));
+        }
+        // A copy of pass 2 cannot stand in for pass 1.
+        assert!(refused(propose_under(
+            &played(2),
+            vec![passes_of_bar_2(&[2]), passes_of_bar_2(&[2])],
+            fret()
+        )));
+        // An unplayed bar is never covered by occurrences.
+        let union = vec![passes_of_bar_2(&[1, 2]), passes_of_bar_2(&[3, 4])];
+        assert!(refused(propose_under(
+            &start,
+            union.clone(),
+            vec![insert_in(3)]
+        )));
+        let unplayed = project(
+            Timeline::new(bars(4))
+                .unwrap()
+                .with_form([1, 2, 1, 2].map(bar))
+                .unwrap(),
+            Some(Score::new([g1_part(bar(2))])),
+            Media::new([], [track([])]).unwrap(),
+        );
+        assert!(refused(propose_under(
+            &unplayed,
+            vec![passes_of_bar_2(&[1]), passes_of_bar_2(&[2])],
+            vec![insert_in(4)]
+        )));
+    }
+
+    #[test]
+    fn separate_grants_never_combine() {
+        let mut service = CommandService::open(played(2), session());
+        let first = service.grant(vec![passes_of_bar_2(&[1])]).unwrap();
+        let second = service.grant(vec![passes_of_bar_2(&[2])]).unwrap();
+        for (operation, grant) in [(1, first), (2, second)] {
+            assert!(refused(propose_as(
+                &mut service,
+                grant,
+                operation,
+                vec![g1_to_fret(2)]
+            )));
+        }
+    }
+
+    #[test]
+    fn a_split_grant_adds_or_removes_passes_like_one_target() {
+        let form = |passes: usize| Command::ChangeForm {
+            order: (0..passes).flat_map(|_| [1, 2, 3, 4].map(bar)).collect(),
+        };
+        // Adding a third pass needs it in the grant.
+        let two = played(2);
+        let adding = || vec![form(3), g1_to_fret(2)];
+        let form_target = librecompose_project_core::Target::Form;
+        assert!(refused(propose_under(
+            &two,
+            vec![
+                form_target.clone(),
+                passes_of_bar_2(&[1]),
+                passes_of_bar_2(&[2])
+            ],
+            adding()
+        )));
+        assert!(
+            propose_under(
+                &two,
+                vec![
+                    form_target.clone(),
+                    passes_of_bar_2(&[1]),
+                    passes_of_bar_2(&[2, 3])
+                ],
+                adding()
+            )
+            .is_ok()
+        );
+        // Removing the fourth pass still needs it.
+        let four = played(4);
+        let removing = || vec![form(3), g1_to_fret(2)];
+        assert!(refused(propose_under(
+            &four,
+            vec![
+                form_target.clone(),
+                passes_of_bar_2(&[1, 2]),
+                passes_of_bar_2(&[3])
+            ],
+            removing()
+        )));
+        assert!(
+            propose_under(
+                &four,
+                vec![
+                    form_target,
+                    passes_of_bar_2(&[1, 2]),
+                    passes_of_bar_2(&[3, 4])
+                ],
+                removing()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn one_target_and_its_split_authorize_the_same_proposal_and_one_approval() {
+        let start = played(2);
+        let mut outcomes = Vec::new();
+        for targets in [
+            vec![passes_of_bar_2(&[1, 2])],
+            vec![passes_of_bar_2(&[1]), passes_of_bar_2(&[2])],
+        ] {
+            let mut service = CommandService::open(start.clone(), session());
+            let grant = service.grant(targets).unwrap();
+            let receipt = propose_as(&mut service, grant, 1, vec![g1_to_fret(2)]).unwrap();
+            let librecompose_project_core::Outcome::Proposed { proposal } = receipt.outcome else {
+                panic!("a proposal, got {:?}", receipt.outcome);
+            };
+            let shown = service.proposal(proposal).unwrap().clone();
+            let review = service
+                .review(proposal, librecompose_project_core::Evidence::ScoreOnly)
+                .unwrap();
+            let approve = request(
+                Revision::INITIAL,
+                2,
+                librecompose_project_core::Action::Approve { proposal, review },
+            );
+            let approved = service.submit(approve.clone()).unwrap();
+            assert_eq!(service.submit(approve), Ok(approved.clone()));
+            assert_eq!(service.undo_stack().len(), 1);
+            outcomes.push((
+                shown.occurrences().to_vec(),
+                shown.reads().to_vec(),
+                shown.writes().to_vec(),
+                approved.revision,
+                service.snapshot().clone(),
+            ));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+        assert_eq!(outcomes[0].0, [pass(2, 1), pass(2, 2)]);
     }
 
     #[test]
@@ -2139,8 +2647,10 @@ mod identities {
             [Track::new(
                 TrackId::new(0x9000_0002).unwrap(),
                 [clip(0x9000_0003, 0x9000_0001, 0, 48_000, seconds(0))],
-            )],
-        );
+            )
+            .unwrap()],
+        )
+        .unwrap();
         let start = project(
             Timeline::new(bars(2)).unwrap(),
             Some(Score::new([g1_part(bar(1))])),
@@ -2172,7 +2682,11 @@ mod identities {
     fn a_new_clip_skips_a_source_or_a_track_with_the_highest_identity() {
         for (source_id, track) in [(0x9000_0002, 0x9000_0001), (0x9000_0001, 0x9000_0002)] {
             let track = TrackId::new(track).unwrap();
-            let media = Media::new([source(source_id, 48_000, 96_000)], [Track::new(track, [])]);
+            let media = Media::new(
+                [source(source_id, 48_000, 96_000)],
+                [Track::new(track, []).unwrap()],
+            )
+            .unwrap();
             let start = project(
                 Timeline::new(bars(2)).unwrap(),
                 Some(Score::new([g1_part(bar(1))])),

@@ -22,8 +22,8 @@
 use std::sync::Arc;
 
 use crate::{
-    ClipId, ElapsedTime, Occurrence, PerformancePosition, SampleRate, SourceId, Timeline, TrackId,
-    ValueError,
+    ClipId, ElapsedTime, Occurrence, PerformancePosition, SampleRate, SourceId, StructureError,
+    Timeline, TrackId, ValueError,
 };
 
 /// A frame of a source, counted from its first frame at the source's own
@@ -284,12 +284,26 @@ pub struct Track {
 }
 
 impl Track {
+    /// The most clips a track may hold.
+    ///
+    /// This bounds the memory of one track, 160 bytes per clip, plus the
+    /// exact time of an elapsed anchor, or about 10 to 16 MB when full for
+    /// ordinary anchors, and the work of every edit of it, which copies and
+    /// compares its clips once: adding a clip to a track of 30,000 takes
+    /// about 11 ms. 65,536 clips are a take every 3 seconds for more than two
+    /// days. The bound is per track; a project has no overall media budget
+    /// yet.
+    pub const MAX_CLIPS: usize = 65_536;
+
     /// Creates a track with its clips in lane order.
-    pub fn new(id: TrackId, clips: impl IntoIterator<Item = Clip>) -> Self {
-        Self {
-            id,
-            clips: clips.into_iter().collect(),
-        }
+    ///
+    /// Returns [`StructureError::TooManyClips`] for more than
+    /// [`MAX_CLIPS`](Self::MAX_CLIPS) clips. Input whose size hint already
+    /// promises too many is refused unread, and other input is read up to
+    /// the first clip past the limit.
+    pub fn new(id: TrackId, clips: impl IntoIterator<Item = Clip>) -> Result<Self, StructureError> {
+        let clips = bounded(clips, Self::MAX_CLIPS).ok_or(StructureError::TooManyClips(id))?;
+        Ok(Self { id, clips })
     }
 
     /// Returns the identity of the track.
@@ -313,16 +327,30 @@ pub struct Media {
 }
 
 impl Media {
+    /// The most sources a project may hold. Each is a 32-byte description of
+    /// immutable audio, so 65,536 take 2 MB while allowing a take or an
+    /// import every minute for over six weeks.
+    pub const MAX_SOURCES: usize = 65_536;
+
+    /// The most audio tracks a project may hold, beyond the track counts of
+    /// common studio software.
+    pub const MAX_TRACKS: usize = 4_096;
+
     /// Collects sources and tracks. The project validates them together with
     /// its timeline.
+    ///
+    /// Returns [`StructureError::TooManySources`] or
+    /// [`StructureError::TooManyTracks`] past [`MAX_SOURCES`](Self::MAX_SOURCES)
+    /// or [`MAX_TRACKS`](Self::MAX_TRACKS). Input whose size hint already
+    /// promises too many is refused unread, and other input is read up to the
+    /// first element past the limit.
     pub fn new(
         sources: impl IntoIterator<Item = Source>,
         tracks: impl IntoIterator<Item = Track>,
-    ) -> Self {
-        Self {
-            sources: sources.into_iter().collect(),
-            tracks: tracks.into_iter().collect(),
-        }
+    ) -> Result<Self, StructureError> {
+        let sources = bounded(sources, Self::MAX_SOURCES).ok_or(StructureError::TooManySources)?;
+        let tracks = bounded(tracks, Self::MAX_TRACKS).ok_or(StructureError::TooManyTracks)?;
+        Ok(Self { sources, tracks })
     }
 
     /// Returns the sources.
@@ -377,4 +405,15 @@ impl Media {
             tracks,
         }
     }
+}
+
+/// Collects at most `limit` elements, or returns `None` for more: unread when
+/// the size hint already promises more, otherwise after reading one past.
+fn bounded<T>(items: impl IntoIterator<Item = T>, limit: usize) -> Option<Arc<[T]>> {
+    let mut items = items.into_iter();
+    if items.size_hint().0 > limit {
+        return None;
+    }
+    let collected: Vec<T> = items.by_ref().take(limit + 1).collect();
+    (collected.len() <= limit).then(|| collected.into())
 }

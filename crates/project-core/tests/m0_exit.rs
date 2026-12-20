@@ -156,7 +156,7 @@ fn add_clip(source: u128, end: u64, anchor: Anchor) -> Command {
 
 /// The playback list at `hertz`, which must place every entry.
 fn listed(project: &Project, hertz: u32) -> Vec<PlaybackEvent> {
-    let playback = project.playback(rate(hertz));
+    let playback = project.playback(rate(hertz)).unwrap();
     assert!(playback.unplaced().is_empty(), "{:?}", playback.unplaced());
     playback.events().to_vec()
 }
@@ -220,8 +220,9 @@ fn shared_example() -> Project {
             Source::new(SourceId::new(TAKE_SOURCE).unwrap(), rate(48_000), 480_000).unwrap(),
             Source::new(SourceId::new(LOOP_SOURCE).unwrap(), rate(44_100), 88_200).unwrap(),
         ],
-        [Track::new(track_id(), [])],
-    );
+        [Track::new(track_id(), []).unwrap()],
+    )
+    .unwrap();
     Project::with_media(
         ProjectId::new(PROJECT).unwrap(),
         timeline,
@@ -768,8 +769,9 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
             Source::new(SourceId::new(TAKE_SOURCE).unwrap(), rate(48_000), 768_000).unwrap(),
             Source::new(SourceId::new(LOOP_SOURCE).unwrap(), rate(48_000), 96_000).unwrap(),
         ],
-        [Track::new(track_id(), [])],
-    );
+        [Track::new(track_id(), []).unwrap()],
+    )
+    .unwrap();
     let start = Project::with_media(
         ProjectId::new(PROJECT).unwrap(),
         timeline,

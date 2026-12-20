@@ -721,13 +721,7 @@ impl CommandService {
         let grant = issued
             .issue()
             .ok_or(CommandError::SessionIdentitiesExhausted)?;
-        self.grants.insert(
-            grant,
-            Grant {
-                targets,
-                revoked: false,
-            },
-        );
+        self.grants.insert(grant, Grant::new(&targets));
         self.issued = issued;
         Ok(grant)
     }
@@ -833,7 +827,7 @@ impl CommandService {
     }
 
     /// Returns a grant that has not been revoked.
-    fn live_grant(&self, grant: GrantId) -> Result<&Grant, CommandError> {
+    pub(crate) fn live_grant(&self, grant: GrantId) -> Result<&Grant, CommandError> {
         let held = self
             .grants
             .get(&grant)

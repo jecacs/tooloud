@@ -414,9 +414,9 @@
 //! let eight_seconds = ElapsedTime::from_seconds(Rational::new(8, 1)?);
 //! let take = Clip::new(ClipId::new(101)?, source.id(), range, Anchor::Elapsed(eight_seconds));
 //! let looped = Clip::new(ClipId::new(102)?, source.id(), range, Anchor::Beat(bar_five));
-//! let media = Media::new([source], [Track::new(TrackId::new(103)?, [take, looped])]);
+//! let media = Media::new([source], [Track::new(TrackId::new(103)?, [take, looped])?])?;
 //! let starts = |project: &Project| -> Vec<i64> {
-//!     let list = project.playback(rate);
+//!     let list = project.playback(rate).expect("within the budget");
 //!     assert!(list.unplaced().is_empty());
 //!     list.events().iter().map(|entry| entry.start().get()).collect()
 //! };
@@ -472,7 +472,7 @@ pub use instrument::{
 pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceFrame, SourceRange, Track};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
-pub use playback::{Playback, PlaybackEvent, Unplaced};
+pub use playback::{Playback, PlaybackError, PlaybackEvent, Unplaced};
 pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use proposal::{Delegate, Dependency, EventChange, Evidence, NoteChange, Proposal, Target};

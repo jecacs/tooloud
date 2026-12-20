@@ -1608,6 +1608,103 @@ mod delegates {
     use super::*;
 
     #[test]
+    fn a_delegate_reads_only_while_its_grant_is_live() {
+        let mut service = CommandService::open(g1_project(), session());
+        let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        let own = proposed(
+            &service
+                .delegate(grant)
+                .submit(request(Revision::INITIAL, 1, propose([g1_to_fret(2)])))
+                .unwrap(),
+        );
+        {
+            let agent = service.delegate(grant);
+            assert_eq!(agent.snapshot(), Ok(&g1_project()));
+            assert_eq!(agent.revision(), Ok(Revision::INITIAL));
+            assert!(agent.proposal(own).unwrap().candidate().is_some());
+        }
+
+        // Revoked, then an independent manual edit at a newer revision.
+        service.revoke_grant(grant).unwrap();
+        service
+            .submit(request(Revision::INITIAL, 2, edit([g1_to_fret(3)])))
+            .unwrap();
+        assert_eq!(service.revision(), Revision::new(1));
+
+        let unknown = GrantId::new(0x9999).unwrap();
+        for (handle, error) in [
+            (grant, CommandError::GrantRevoked(grant)),
+            (unknown, CommandError::UnknownGrant(unknown)),
+        ] {
+            let agent = service.delegate(handle);
+            assert_eq!(agent.snapshot(), Err(error.clone()));
+            assert_eq!(agent.revision(), Err(error.clone()));
+            assert_eq!(agent.proposal(own).map(|_| ()), Err(error));
+        }
+    }
+
+    #[test]
+    fn a_delegate_never_reads_a_proposal_of_another_grant() {
+        let mut service = CommandService::open(g1_project(), session());
+        let author = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        let other = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        let own = proposed(
+            &service
+                .delegate(author)
+                .submit(request(Revision::INITIAL, 1, propose([g1_to_fret(2)])))
+                .unwrap(),
+        );
+        assert!(service.delegate(author).proposal(own).is_ok());
+        assert_eq!(
+            service.delegate(other).proposal(own).map(|_| ()),
+            Err(CommandError::UnknownProposal(own))
+        );
+    }
+
+    #[test]
+    fn a_measure_grant_covers_every_bar_it_lists() {
+        let mut service = CommandService::open(g1_project(), session());
+        let grant = service.grant(guitar_bars(&[BAR_1, BAR_2])).unwrap();
+        let mut agent = service.delegate(grant);
+        for (operation, command) in [
+            (1, g1_to_fret(2)),
+            (2, insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0)),
+        ] {
+            assert!(
+                agent
+                    .submit(request(Revision::INITIAL, operation, propose([command])))
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn the_debug_form_of_a_delegate_shows_its_grant_only() {
+        let mut service = CommandService::open(g1_project(), session());
+        let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        let trusted = propose_now(&mut service, 7_654_321, [g1_to_fret(2)]);
+        let review = service.review(trusted, Evidence::ScoreOnly).unwrap();
+        let agent = service.delegate(grant);
+        let markers = [
+            format!("{:?}", OperationId::new(7_654_321).unwrap()),
+            format!("{trusted:?}"),
+            format!("{review:?}"),
+            "Project".to_owned(),
+            "CommandService".to_owned(),
+        ];
+        let compact = |text: String| text.replace(|c: char| c.is_whitespace() || c == ',', "");
+        for printed in [format!("{agent:?}"), format!("{agent:#?}")] {
+            assert_eq!(
+                compact(printed.clone()),
+                compact(format!("Delegate {{ grant: {grant:?}, .. }}"))
+            );
+            for marker in &markers {
+                assert!(!printed.contains(marker.as_str()), "{marker} in {printed}");
+            }
+        }
+    }
+
+    #[test]
     fn a_delegate_proposes_within_its_grant_but_never_approves() {
         let mut service = CommandService::open(g1_project(), session());
         let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
@@ -1633,7 +1730,7 @@ mod delegates {
                 Err(CommandError::Denied)
             );
         }
-        assert_eq!(agent.snapshot(), &g1_project());
+        assert_eq!(agent.snapshot(), Ok(&g1_project()));
 
         // The trusted caller approves it.
         let approved = service
@@ -1661,7 +1758,7 @@ mod delegates {
                 dependency: cell(1, BAR_1),
             })
         );
-        assert_eq!(agent.snapshot(), &g1_project());
+        assert_eq!(agent.snapshot(), Ok(&g1_project()));
     }
 
     #[test]
@@ -1715,7 +1812,11 @@ mod delegates {
             )),
             Err(CommandError::UnknownProposal(trusted))
         );
-        assert!(agent.proposal(trusted).is_none());
+        assert_eq!(
+            agent.proposal(trusted).map(|_| ()),
+            Err(CommandError::UnknownProposal(trusted))
+        );
+        assert!(agent.proposal(own).is_ok());
         let withdrawn = agent
             .submit(request(
                 Revision::INITIAL,

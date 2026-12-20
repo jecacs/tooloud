@@ -378,6 +378,9 @@ impl<'a> Draft<'a> {
             .ok_or(Rejection::UnknownTrack(track))?
             .clips()
             .to_vec();
+        if clips.len() >= Track::MAX_CLIPS {
+            return Err(Rejection::TooManyClips(track));
+        }
         let frames = self
             .media
             .source(source)
@@ -420,6 +423,9 @@ impl<'a> Draft<'a> {
         let (track, mut clips, index) = self.clip_on_track(clip)?;
         // The split point was chosen against the music it sounds with.
         self.read_placement();
+        if clips.len() >= Track::MAX_CLIPS {
+            return Err(Rejection::TooManyClips(track));
+        }
         let mut identities = self.identities;
         let piece = issue(&mut identities)?;
         let (first, second) = clips

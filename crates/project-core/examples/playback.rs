@@ -78,7 +78,7 @@ fn clip_edits() -> Result<(), Box<dyn Error>> {
             .map(|index| clip(index, seconds(i64::try_from(index)?)?))
             .collect::<Result<Vec<_>, _>>()?;
         let timeline = Timeline::new([Measure::new(MeasureId::new(1)?, four)])?;
-        let media = Media::new([source], [Track::new(track, clips)]);
+        let media = Media::new([source], [Track::new(track, clips)?])?;
         let project = Project::with_media(ProjectId::new(1)?, timeline, None, media)?;
         let mut service = CommandService::open(project, SessionId::new(1)?);
         let started = Instant::now();
@@ -119,7 +119,7 @@ fn clip_edits() -> Result<(), Box<dyn Error>> {
             Ok(clip(index, Anchor::Beat(start))?.with_link(OccurrenceLink::new(occurrence, start)))
         })
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let media = Media::new([source], [Track::new(track, clips)]);
+    let media = Media::new([source], [Track::new(track, clips)?])?;
     let project = Project::with_media(ProjectId::new(1)?, timeline, None, media)?;
     let mut service = CommandService::open(project, SessionId::new(1)?);
     let started = Instant::now();
@@ -194,7 +194,7 @@ fn measure(notes: u64, passes: u64, ritardando: bool) -> Result<(), Box<dyn Erro
     let started = Instant::now();
     let mut entries = 0;
     for _ in 0..RUNS {
-        entries = project.playback(rate).events().len();
+        entries = project.playback(rate)?.events().len();
     }
     let list = started.elapsed().as_secs_f64() * 1e3 / f64::from(RUNS);
     let attacks = notes * passes;
@@ -303,8 +303,8 @@ fn project(notes: u64, passes: u64, ritardando: bool) -> Result<Project, Box<dyn
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
     let media = Media::new(
         [Source::new(source, SampleRate::new(48_000)?, 96_000)?],
-        [Track::new(TrackId::new(0x3_0000_0000)?, clips)],
-    );
+        [Track::new(TrackId::new(0x3_0000_0000)?, clips)?],
+    )?;
     Ok(Project::with_media(
         ProjectId::new(1)?,
         timeline,

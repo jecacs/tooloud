@@ -174,6 +174,15 @@ pub enum StructureError {
     /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES), also
     /// the form of a new timeline, which plays every measure of its grid once.
     FormTooLong,
+    /// A project would hold more sources than
+    /// [`Media::MAX_SOURCES`](crate::Media::MAX_SOURCES).
+    TooManySources,
+    /// A project would hold more audio tracks than
+    /// [`Media::MAX_TRACKS`](crate::Media::MAX_TRACKS).
+    TooManyTracks,
+    /// The track given would hold more clips than
+    /// [`Track::MAX_CLIPS`](crate::Track::MAX_CLIPS).
+    TooManyClips(TrackId),
     /// The end of the performance, the sum of the lengths the form plays,
     /// does not fit the exact representation of a position.
     PerformanceTooLong,
@@ -307,6 +316,21 @@ impl fmt::Display for StructureError {
                 formatter,
                 "a form holds at most {} entries",
                 crate::Timeline::MAX_OCCURRENCES
+            ),
+            Self::TooManySources => write!(
+                formatter,
+                "a project holds at most {} sources",
+                crate::Media::MAX_SOURCES
+            ),
+            Self::TooManyTracks => write!(
+                formatter,
+                "a project holds at most {} audio tracks",
+                crate::Media::MAX_TRACKS
+            ),
+            Self::TooManyClips(track) => write!(
+                formatter,
+                "track {track:?} holds at most {} clips",
+                crate::Track::MAX_CLIPS
             ),
             Self::PerformanceTooLong => {
                 formatter.write_str("the end of the performance cannot be represented")
