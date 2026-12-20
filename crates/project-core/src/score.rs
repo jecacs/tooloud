@@ -262,15 +262,17 @@ impl Voice {
 
 /// A rhythmic event: an onset in a measure, a written value and its notes.
 ///
-/// The event identity is separate from the note identity, so a chord can later
-/// add notes that share this event. M0.1 events hold exactly one note.
+/// The event identity is separate from the note identities. An ordinary note
+/// is an event with one note. A chord is one event whose notes share its onset
+/// and length, each with its own identity. A rest is an event without notes:
+/// it occupies its time in the voice but sounds nothing.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Event {
     id: EventId,
     position: MeasurePosition,
     written_value: WrittenValue,
     end: LocalOffset,
-    note: Note,
+    notes: Arc<[Note]>,
 }
 
 impl Event {
@@ -286,6 +288,50 @@ impl Event {
         written_value: WrittenValue,
         note: Note,
     ) -> Result<Self, ValueError> {
+        Self::holding(id, position, written_value, Arc::from([note]))
+    }
+
+    /// Creates a rest: an event that occupies its time without a note.
+    ///
+    /// Returns [`ValueError::ArithmeticOverflow`] when the end of the rest
+    /// cannot be represented.
+    pub fn rest(
+        id: EventId,
+        position: MeasurePosition,
+        written_value: WrittenValue,
+    ) -> Result<Self, ValueError> {
+        Self::holding(id, position, written_value, Arc::from([]))
+    }
+
+    /// Creates a chord: one event whose notes sound together.
+    ///
+    /// The notes keep the given order. Returns [`ValueError::EmptyChord`]
+    /// without notes, because an event without notes is a
+    /// [rest](Event::rest), and [`ValueError::ArithmeticOverflow`] when the
+    /// end cannot be represented. Duplicate note identities are rejected when
+    /// the project is built. Two notes on one string stay valid and are
+    /// reported as [`Diagnostic::StringConflict`](crate::Diagnostic::StringConflict).
+    pub fn chord(
+        id: EventId,
+        position: MeasurePosition,
+        written_value: WrittenValue,
+        notes: impl IntoIterator<Item = Note>,
+    ) -> Result<Self, ValueError> {
+        let notes: Arc<[Note]> = notes.into_iter().collect();
+        if notes.is_empty() {
+            return Err(ValueError::EmptyChord);
+        }
+        Self::holding(id, position, written_value, notes)
+    }
+
+    /// Creates an event with its notes, checking that its end is
+    /// representable.
+    fn holding(
+        id: EventId,
+        position: MeasurePosition,
+        written_value: WrittenValue,
+        notes: Arc<[Note]>,
+    ) -> Result<Self, ValueError> {
         let end = position
             .offset()
             .value()
@@ -296,7 +342,7 @@ impl Event {
             position,
             written_value,
             end: LocalOffset::new(end)?,
-            note,
+            notes,
         })
     }
 
@@ -325,9 +371,56 @@ impl Event {
         self.end
     }
 
-    /// Returns the notes of the event. M0.1 events hold exactly one note.
+    /// Returns the notes of the event in stored order. A rest has none.
     pub fn notes(&self) -> &[Note] {
-        std::slice::from_ref(&self.note)
+        &self.notes
+    }
+
+    /// Returns whether the event is a rest, an event without notes.
+    pub fn is_rest(&self) -> bool {
+        self.notes.is_empty()
+    }
+
+    /// Returns the same event with another written value, keeping its
+    /// identity, onset and notes.
+    pub(crate) fn with_written_value(
+        &self,
+        written_value: WrittenValue,
+    ) -> Result<Self, ValueError> {
+        Self::holding(
+            self.id,
+            self.position,
+            written_value,
+            Arc::clone(&self.notes),
+        )
+    }
+
+    /// Returns the same event with one more note after its present notes.
+    pub(crate) fn with_added_note(&self, note: Note) -> Self {
+        let notes = self.notes.iter().cloned().chain([note]).collect();
+        Self {
+            notes,
+            ..self.clone()
+        }
+    }
+
+    /// Returns the same event with the note of the same identity replaced.
+    pub(crate) fn with_replaced_note(&self, note: Note) -> Self {
+        let notes = self
+            .notes
+            .iter()
+            .map(|present| {
+                if present.id() == note.id() {
+                    note.clone()
+                } else {
+                    present.clone()
+                }
+            })
+            .collect();
+        Self {
+            notes,
+            ..self.clone()
+        }
     }
 }
 

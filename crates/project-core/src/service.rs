@@ -1,0 +1,556 @@
+//! The command service: the one path that changes a project.
+//!
+//! A [`CommandService`] holds one open session of a project: the current
+//! snapshot, its [`Revision`], the Undo and Redo stacks and the receipts of
+//! accepted operations. Every change goes through [`CommandService::submit`],
+//! which checks the request, computes the change on the service's own
+//! snapshot and publishes all of it or nothing.
+//!
+//! The checks run in a fixed order. A request for another project or session
+//! is refused first, so a receipt never answers a request outside its scope.
+//! Then a known operation identity returns its original receipt when the
+//! request is identical, or a conflict when it differs. Only a new operation
+//! must name the current revision. Undo and Redo follow the same rules.
+//!
+//! `submit` takes `&mut self`, so Rust lets one caller at a time change the
+//! session. The checks and the publication therefore form one serialized step.
+//! A caller that shares the service across threads puts it behind a lock.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use crate::draft::Draft;
+use crate::identity::IdentitySequence;
+use crate::{
+    Action, Command, CommandResult, Diagnostic, NoteId, OperationId, Playability, Project,
+    ProjectId, RegionSpan, Rejection, Request, SessionId, StructureError, TransactionId,
+};
+
+/// The revision of the document within one session.
+///
+/// A session starts at [`Revision::INITIAL`]. Every committed edit, Undo and
+/// Redo publishes the next revision, even when Undo brings back music that an
+/// earlier revision held. A rejected request or a request that changes nothing
+/// keeps the revision. Revisions order the changes of one session only. A
+/// request also names its [`SessionId`], so a revision of an earlier session
+/// never matches.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Revision(u64);
+
+impl Revision {
+    /// The revision of the snapshot a session opens with.
+    pub const INITIAL: Self = Self(0);
+
+    /// Creates a revision from its number.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the revision number.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Returns the next revision, or `None` past the last representable one.
+    fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
+    }
+}
+
+/// The record of an accepted operation, returned again for an identical retry.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Receipt {
+    /// The operation the receipt answers.
+    pub operation: OperationId,
+    /// The revision after the operation: a new one after a commit, the
+    /// revision of the request when nothing changed.
+    pub revision: Revision,
+    /// What happened.
+    pub outcome: Outcome,
+}
+
+impl Receipt {
+    /// Returns the transaction of a committed change, or `None` when nothing
+    /// changed.
+    pub fn transaction(&self) -> Option<TransactionId> {
+        match self.outcome {
+            Outcome::Unchanged => None,
+            Outcome::Edited { transaction, .. }
+            | Outcome::Undone { transaction, .. }
+            | Outcome::Redone { transaction, .. } => Some(transaction),
+        }
+    }
+}
+
+/// What an accepted operation did.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    /// The batch would leave the music exactly as it was, including every
+    /// spelling, stop and written override. No revision, transaction or undo
+    /// step was created.
+    Unchanged,
+    /// The batch was committed as one transaction and one undo step. A
+    /// pending Redo was cleared.
+    Edited {
+        /// The new transaction.
+        transaction: TransactionId,
+        /// The spans the batch changed.
+        region: Vec<RegionSpan>,
+        /// What each command did, in the order of the commands.
+        results: Vec<CommandResult>,
+        /// The playability diagnostics of the result that involve a note the
+        /// batch created or changed.
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// Undo restored the music from before a transaction.
+    Undone {
+        /// The new transaction that records the Undo.
+        transaction: TransactionId,
+        /// The spans that the undone transaction changed.
+        region: Vec<RegionSpan>,
+        /// The transaction whose change was undone.
+        undone: TransactionId,
+    },
+    /// Redo restored the music from after a transaction.
+    Redone {
+        /// The new transaction that records the Redo.
+        transaction: TransactionId,
+        /// The spans that the redone transaction changed.
+        region: Vec<RegionSpan>,
+        /// The transaction whose change was redone.
+        redone: TransactionId,
+    },
+}
+
+/// Why the service refused a request. The refusal has no effect: the snapshot,
+/// revision, both stacks and every receipt stay as they were.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandError {
+    /// The request names another project.
+    WrongProject(ProjectId),
+    /// The request names a session other than the open one, for example a
+    /// session that ended. Its outcome there is unknown here, so the client
+    /// must read the current state before it asks again.
+    WrongSession(SessionId),
+    /// The operation identity was accepted earlier with a different request.
+    OperationConflict(OperationId),
+    /// A new operation was based on a revision that is no longer current.
+    StaleRevision {
+        /// The revision the request named.
+        expected: Revision,
+        /// The current revision.
+        current: Revision,
+    },
+    /// The Undo stack is empty.
+    NothingToUndo,
+    /// The Redo stack is empty.
+    NothingToRedo,
+    /// One command of the batch could not apply.
+    Rejected {
+        /// The index of the failed command in the batch.
+        command: usize,
+        /// Why it failed.
+        reason: Rejection,
+    },
+    /// The batch required a playable result, but these diagnostics involve
+    /// notes it creates or changes.
+    Unplayable(Vec<Diagnostic>),
+    /// The candidate failed validation as a whole. The checks of each command
+    /// make this unexpected.
+    Invalid(StructureError),
+    /// The session has published its last representable revision.
+    RevisionsExhausted,
+    /// The session has issued every transaction identity.
+    TransactionsExhausted,
+}
+
+impl fmt::Display for CommandError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongProject(project) => {
+                write!(formatter, "the session does not hold project {project:?}")
+            }
+            Self::WrongSession(session) => {
+                write!(formatter, "session {session:?} is not the open session")
+            }
+            Self::OperationConflict(operation) => write!(
+                formatter,
+                "operation {operation:?} was accepted with a different request"
+            ),
+            Self::StaleRevision { expected, current } => write!(
+                formatter,
+                "the request is based on revision {}, but the current revision is {}",
+                expected.get(),
+                current.get()
+            ),
+            Self::NothingToUndo => formatter.write_str("there is nothing to undo"),
+            Self::NothingToRedo => formatter.write_str("there is nothing to redo"),
+            Self::Rejected { command, reason } => {
+                write!(formatter, "command {command} of the batch failed: {reason}")
+            }
+            Self::Unplayable(diagnostics) => write!(
+                formatter,
+                "the batch required a playable result, but {} diagnostics involve its notes",
+                diagnostics.len()
+            ),
+            Self::Invalid(error) => write!(formatter, "the result is invalid: {error}"),
+            Self::RevisionsExhausted => {
+                formatter.write_str("the session has used every revision number")
+            }
+            Self::TransactionsExhausted => {
+                formatter.write_str("the session has issued every transaction identity")
+            }
+        }
+    }
+}
+
+impl std::error::Error for CommandError {}
+
+/// One open session of a project and the only path that changes it.
+///
+/// The service owns the current snapshot and publishes each change as a new
+/// immutable snapshot. A snapshot obtained earlier keeps its values. Undo and
+/// Redo belong to the session: a service opened on any snapshot, including
+/// the latest snapshot of an earlier session, starts with empty stacks.
+/// Receipts also live only as long as the session. Durable receipts belong to
+/// persistent storage.
+#[derive(Debug)]
+pub struct CommandService {
+    session: SessionId,
+    revision: Revision,
+    snapshot: Project,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    receipts: HashMap<OperationId, Accepted>,
+    transactions: IdentitySequence,
+}
+
+/// One undoable transaction: the snapshots before and after it.
+///
+/// Both snapshots share every untouched branch with their neighbours in the
+/// history, so a step costs about the size of the branches it changed.
+#[derive(Debug)]
+struct Step {
+    transaction: TransactionId,
+    before: Project,
+    after: Project,
+    region: Vec<RegionSpan>,
+}
+
+/// An accepted request and its receipt.
+#[derive(Debug)]
+struct Accepted {
+    request: Request,
+    receipt: Receipt,
+}
+
+/// The effect of an operation that passed every check, ready to commit.
+enum Plan {
+    /// Records the receipt and changes nothing else.
+    Keep(Outcome),
+    /// Publishes a new snapshot at a new revision.
+    Publish {
+        snapshot: Project,
+        revision: Revision,
+        transactions: IdentitySequence,
+        history: History,
+        outcome: Outcome,
+    },
+}
+
+/// How a published change moves the history.
+enum History {
+    /// Pushes a step from the current to the published snapshot and clears
+    /// Redo.
+    Edit {
+        transaction: TransactionId,
+        region: Vec<RegionSpan>,
+    },
+    /// Moves the top step from Undo to Redo.
+    Undo,
+    /// Moves the top step from Redo to Undo.
+    Redo,
+}
+
+impl CommandService {
+    /// Opens a session on a snapshot, with empty Undo and Redo stacks, no
+    /// receipts and [`Revision::INITIAL`].
+    ///
+    /// The caller chooses a session identity that no other session of the
+    /// project has used.
+    pub fn open(snapshot: Project, session: SessionId) -> Self {
+        Self {
+            session,
+            revision: Revision::INITIAL,
+            snapshot,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            receipts: HashMap::new(),
+            transactions: IdentitySequence::after(0),
+        }
+    }
+
+    /// Returns the identity of the open session.
+    pub fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// Returns the current revision.
+    pub fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    /// Returns the current snapshot. Cloning it is cheap, and the clone keeps
+    /// its values whatever the service does later.
+    pub fn snapshot(&self) -> &Project {
+        &self.snapshot
+    }
+
+    /// Returns the transactions that Undo would undo, oldest first. The last
+    /// one is undone next.
+    pub fn undo_stack(&self) -> impl ExactSizeIterator<Item = TransactionId> + '_ {
+        self.undo.iter().map(|step| step.transaction)
+    }
+
+    /// Returns the transactions that Redo would redo, in the order they were
+    /// undone. The last one is redone next.
+    pub fn redo_stack(&self) -> impl ExactSizeIterator<Item = TransactionId> + '_ {
+        self.redo.iter().map(|step| step.transaction)
+    }
+
+    /// Checks and performs one request: a batch of commands, Undo or Redo.
+    ///
+    /// A batch applies its commands in order to one candidate. The service
+    /// publishes the candidate as one transaction and one undo step only when
+    /// every command applied and the whole candidate is valid. A batch that
+    /// leaves the music unchanged gets an [`Outcome::Unchanged`] receipt and
+    /// keeps the revision and both stacks. A fresh commit clears Redo.
+    ///
+    /// An identical retry of an accepted operation returns the original
+    /// receipt, even after Undo or later edits, and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CommandError`] and changes nothing when the project or
+    /// session differ, the operation identity was used for another request,
+    /// the revision is stale, the history is empty, a command fails, the
+    /// promised playability fails or a sequence is exhausted.
+    pub fn submit(&mut self, request: Request) -> Result<Receipt, CommandError> {
+        if request.project != self.snapshot.id() {
+            return Err(CommandError::WrongProject(request.project));
+        }
+        if request.session != self.session {
+            return Err(CommandError::WrongSession(request.session));
+        }
+        if let Some(accepted) = self.receipts.get(&request.operation) {
+            return if accepted.request == request {
+                Ok(accepted.receipt.clone())
+            } else {
+                Err(CommandError::OperationConflict(request.operation))
+            };
+        }
+        if request.expected != self.revision {
+            return Err(CommandError::StaleRevision {
+                expected: request.expected,
+                current: self.revision,
+            });
+        }
+        let plan = match &request.action {
+            Action::Edit {
+                commands,
+                playability,
+            } => self.plan_edit(commands, *playability)?,
+            Action::Undo => self.plan_undo()?,
+            Action::Redo => self.plan_redo()?,
+        };
+        Ok(self.commit(request, plan))
+    }
+
+    /// Builds and checks the candidate of a batch without changing anything.
+    fn plan_edit(
+        &self,
+        commands: &[Command],
+        playability: Playability,
+    ) -> Result<Plan, CommandError> {
+        let mut draft = Draft::new(&self.snapshot);
+        for (index, command) in commands.iter().enumerate() {
+            draft
+                .apply(command)
+                .map_err(|reason| CommandError::Rejected {
+                    command: index,
+                    reason,
+                })?;
+        }
+        let finished = draft.finish();
+        let Some(score) = finished.score else {
+            // The music is unchanged, so the snapshot itself is the result.
+            promised(
+                playability,
+                involving(self.snapshot.diagnostics(), &finished.touched),
+            )?;
+            return Ok(Plan::Keep(Outcome::Unchanged));
+        };
+        let candidate = Project::new(
+            self.snapshot.id(),
+            self.snapshot.timeline().clone(),
+            Some(score),
+        )
+        .map_err(CommandError::Invalid)?
+        .with_identities(finished.identities);
+        let diagnostics = promised(
+            playability,
+            involving(candidate.diagnostics(), &finished.touched),
+        )?;
+        let (revision, transactions, transaction) = self.next_transaction()?;
+        Ok(Plan::Publish {
+            snapshot: candidate,
+            revision,
+            transactions,
+            history: History::Edit {
+                transaction,
+                region: finished.region.clone(),
+            },
+            outcome: Outcome::Edited {
+                transaction,
+                region: finished.region,
+                results: finished.results,
+                diagnostics,
+            },
+        })
+    }
+
+    /// Plans to restore the music from before the top Undo step.
+    fn plan_undo(&self) -> Result<Plan, CommandError> {
+        let step = self.undo.last().ok_or(CommandError::NothingToUndo)?;
+        let (revision, transactions, transaction) = self.next_transaction()?;
+        Ok(Plan::Publish {
+            snapshot: self.restored(&step.before),
+            revision,
+            transactions,
+            history: History::Undo,
+            outcome: Outcome::Undone {
+                transaction,
+                region: step.region.clone(),
+                undone: step.transaction,
+            },
+        })
+    }
+
+    /// Plans to restore the music from after the top Redo step.
+    fn plan_redo(&self) -> Result<Plan, CommandError> {
+        let step = self.redo.last().ok_or(CommandError::NothingToRedo)?;
+        let (revision, transactions, transaction) = self.next_transaction()?;
+        Ok(Plan::Publish {
+            snapshot: self.restored(&step.after),
+            revision,
+            transactions,
+            history: History::Redo,
+            outcome: Outcome::Redone {
+                transaction,
+                region: step.region.clone(),
+                redone: step.transaction,
+            },
+        })
+    }
+
+    /// Returns the music of a stored snapshot with every identity issued so
+    /// far still retired, so Undo never frees an identity for reuse.
+    fn restored(&self, stored: &Project) -> Project {
+        stored.clone().with_identities(self.snapshot.identities())
+    }
+
+    /// Returns the next revision and transaction identity without using them.
+    fn next_transaction(
+        &self,
+    ) -> Result<(Revision, IdentitySequence, TransactionId), CommandError> {
+        let revision = self
+            .revision
+            .next()
+            .ok_or(CommandError::RevisionsExhausted)?;
+        let mut transactions = self.transactions;
+        let transaction = transactions
+            .issue()
+            .ok_or(CommandError::TransactionsExhausted)?;
+        Ok((revision, transactions, transaction))
+    }
+
+    /// Applies a checked plan and records its receipt. Nothing here can fail,
+    /// so the snapshot, revision, history and receipt change together.
+    fn commit(&mut self, request: Request, plan: Plan) -> Receipt {
+        let outcome = match plan {
+            Plan::Keep(outcome) => outcome,
+            Plan::Publish {
+                snapshot,
+                revision,
+                transactions,
+                history,
+                outcome,
+            } => {
+                let before = std::mem::replace(&mut self.snapshot, snapshot);
+                match history {
+                    History::Edit {
+                        transaction,
+                        region,
+                    } => {
+                        self.undo.push(Step {
+                            transaction,
+                            before,
+                            after: self.snapshot.clone(),
+                            region,
+                        });
+                        self.redo.clear();
+                    }
+                    History::Undo => {
+                        if let Some(step) = self.undo.pop() {
+                            self.redo.push(step);
+                        }
+                    }
+                    History::Redo => {
+                        if let Some(step) = self.redo.pop() {
+                            self.undo.push(step);
+                        }
+                    }
+                }
+                self.revision = revision;
+                self.transactions = transactions;
+                outcome
+            }
+        };
+        let receipt = Receipt {
+            operation: request.operation,
+            revision: self.revision,
+            outcome,
+        };
+        self.receipts.insert(
+            request.operation,
+            Accepted {
+                request,
+                receipt: receipt.clone(),
+            },
+        );
+        receipt
+    }
+}
+
+/// Returns the diagnostics that name at least one of the notes.
+fn involving(diagnostics: &[Diagnostic], notes: &HashSet<NoteId>) -> Vec<Diagnostic> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.notes().any(|note| notes.contains(&note)))
+        .copied()
+        .collect()
+}
+
+/// Keeps the diagnostics of touched notes, or refuses them when the batch
+/// promised a playable result.
+fn promised(
+    playability: Playability,
+    diagnostics: Vec<Diagnostic>,
+) -> Result<Vec<Diagnostic>, CommandError> {
+    match playability {
+        Playability::Require if !diagnostics.is_empty() => {
+            Err(CommandError::Unplayable(diagnostics))
+        }
+        _ => Ok(diagnostics),
+    }
+}

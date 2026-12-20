@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::identity::IdentitySequence;
 use crate::score::NoteInContext;
 use crate::validation::{note_facts, validate};
 use crate::{
@@ -36,18 +37,36 @@ pub enum Diagnostic {
     },
 }
 
+impl Diagnostic {
+    /// Returns the notes the finding is about.
+    pub fn notes(&self) -> impl Iterator<Item = NoteId> {
+        let note = match *self {
+            Self::FingeringConflict { note } | Self::FretOutOfRange { note } => note,
+        };
+        std::iter::once(note)
+    }
+}
+
 /// One immutable project snapshot.
 ///
 /// A project owns its timeline, so the measure grid exists without a score.
 /// The only way to obtain a project is [`Project::new`], which validates the
 /// whole candidate. A project has no mutating methods. Cloning is cheap and
 /// shares all data with the original.
+///
+/// A project also records which identity values have been given to entities,
+/// including entities that Undo has since removed. The
+/// [`CommandService`](crate::CommandService) never issues such a value again,
+/// not even in a later session opened on this snapshot. Two projects with the
+/// same music but different records compare unequal. Compare
+/// [`Project::score`] and [`Project::timeline`] to compare the music alone.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Project {
     id: ProjectId,
     timeline: Timeline,
     score: Option<Score>,
     diagnostics: Arc<[Diagnostic]>,
+    identities: IdentitySequence,
 }
 
 impl Project {
@@ -57,21 +76,20 @@ impl Project {
     /// [`StructureError`]. Playability findings do not reject the candidate.
     /// They are kept as [`Project::diagnostics`]. Failure has no side effects:
     /// the candidate values are dropped and every existing project is
-    /// unchanged.
+    /// unchanged. Identities issued later for new entities follow the largest
+    /// identity value in the candidate.
     pub fn new(
         id: ProjectId,
         timeline: Timeline,
         score: Option<Score>,
     ) -> Result<Self, StructureError> {
-        let diagnostics = match &score {
-            Some(score) => validate(&timeline, score)?,
-            None => Vec::new(),
-        };
+        let findings = validate(&timeline, score.as_ref())?;
         Ok(Self {
             id,
             timeline,
             score,
-            diagnostics: diagnostics.into(),
+            diagnostics: findings.diagnostics.into(),
+            identities: IdentitySequence::after(findings.largest_identity),
         })
     }
 
@@ -93,6 +111,20 @@ impl Project {
     /// Returns the playability diagnostics found when the project was validated.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// Returns the identity values still free for new entities.
+    pub(crate) fn identities(&self) -> IdentitySequence {
+        self.identities
+    }
+
+    /// Returns the same project with every value that `issued` has retired
+    /// also retired here.
+    pub(crate) fn with_identities(self, issued: IdentitySequence) -> Self {
+        Self {
+            identities: self.identities.max(issued),
+            ..self
+        }
     }
 
     /// Derives a read-only description of every note, in score order.

@@ -6,10 +6,26 @@
 //! vector index, renderer object or display order never identifies an edit
 //! target. Fixtures supply deterministic values. The nil value 0 is reserved,
 //! which also lets `Option<Id>` use the same 16 bytes as `Id`.
+//!
+//! The same opaque form identifies a command session, a requested operation
+//! and an accepted transaction. Those identities name requests and changes
+//! rather than musical entities.
 
 use std::num::NonZeroU128;
 
 use crate::ValueError;
+
+/// Access to the value behind an identity, for this crate only.
+///
+/// The command service uses the value to issue fresh identities. Outside the
+/// crate an identity stays opaque.
+pub(crate) trait IdentityValue: Copy {
+    /// Returns the 128-bit value.
+    fn value(self) -> NonZeroU128;
+
+    /// Wraps a value that the caller has checked is free for this kind.
+    fn from_value(value: NonZeroU128) -> Self;
+}
 
 macro_rules! identity {
     ($(#[$attribute:meta])* $name:ident) => {
@@ -26,6 +42,16 @@ macro_rules! identity {
                     Some(value) => Ok(Self(value)),
                     None => Err(ValueError::NilIdentity),
                 }
+            }
+        }
+
+        impl IdentityValue for $name {
+            fn value(self) -> NonZeroU128 {
+                self.0
+            }
+
+            fn from_value(value: NonZeroU128) -> Self {
+                Self(value)
             }
         }
     };
@@ -54,11 +80,78 @@ identity! {
 
 identity! {
     /// Identifies a rhythmic event: one onset and length in a voice. A chord
-    /// will keep one event identity for all of its notes.
+    /// keeps one event identity for all of its notes, and a rest is an event
+    /// without notes.
     EventId
 }
 
 identity! {
     /// Identifies one musical note. It survives pitch and fingering edits.
     NoteId
+}
+
+identity! {
+    /// Identifies one open session of a
+    /// [`CommandService`](crate::CommandService): its revisions, its Undo and
+    /// Redo history and its receipts.
+    ///
+    /// The caller chooses a value that no other session of the project has
+    /// used, so a request or retry meant for an earlier session never matches
+    /// this one.
+    SessionId
+}
+
+identity! {
+    /// Identifies one requested operation across retries.
+    ///
+    /// The client chooses a fresh value for each action it intends and sends
+    /// the same value again when it retries after a lost reply. A transport
+    /// request ID cannot stand in for it.
+    OperationId
+}
+
+identity! {
+    /// Identifies one accepted change: a committed edit, Undo or Redo.
+    ///
+    /// The command service issues it when it commits. It is unique within its
+    /// session.
+    TransactionId
+}
+
+/// The identity values a project can still give to new entities.
+///
+/// Every value below the next one is in use or retired, so issuing from the
+/// sequence never repeats a value, not even one whose entity Undo removed.
+/// One sequence serves every kind of entity, which keeps each kind unique.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct IdentitySequence {
+    /// The next value to issue, or `None` once all 128-bit values are used.
+    next: Option<NonZeroU128>,
+}
+
+impl IdentitySequence {
+    /// Starts a sequence after the largest value in use.
+    pub(crate) fn after(largest: u128) -> Self {
+        Self {
+            next: largest.checked_add(1).and_then(NonZeroU128::new),
+        }
+    }
+
+    /// Issues the next value. Returns `None` when no value is left.
+    pub(crate) fn issue<I: IdentityValue>(&mut self) -> Option<I> {
+        let issued = self.next?;
+        self.next = issued.checked_add(1);
+        Some(I::from_value(issued))
+    }
+
+    /// Returns the later of two sequences, so a value retired by either stays
+    /// retired.
+    pub(crate) fn max(self, other: Self) -> Self {
+        let next = match (self.next, other.next) {
+            (Some(own), Some(other)) => Some(own.max(other)),
+            // An exhausted sequence has retired every value.
+            _ => None,
+        };
+        Self { next }
+    }
 }

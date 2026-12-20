@@ -29,6 +29,8 @@ pub enum ValueError {
     NegativeOffset(Rational),
     /// A written value had more augmentation dots than supported.
     TooManyDots(u8),
+    /// A chord needs at least one note. An event without notes is a rest.
+    EmptyChord,
     /// String number 0 does not exist. Strings are numbered from 1.
     ZeroStringNumber,
     /// Voice number 0 does not exist. Voices are numbered from 1.
@@ -85,6 +87,8 @@ impl fmt::Display for ValueError {
                 "a written value supports at most {} dots, got {dots}",
                 WrittenValue::MAX_DOTS
             ),
+            Self::EmptyChord => formatter
+                .write_str("a chord needs at least one note; an event without notes is a rest"),
             Self::ZeroStringNumber => formatter.write_str("strings are numbered from 1"),
             Self::ZeroVoiceNumber => formatter.write_str("voices are numbered from 1"),
             Self::EmptyTuning => formatter.write_str("a tuning needs at least one string"),

@@ -8,21 +8,50 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use crate::identity::IdentityValue;
 use crate::{
-    Diagnostic, Event, EventId, InstrumentAssignment, Measure, MeasureId, Note, NoteId, Part,
-    PartId, Score, SpelledPitch, Staff, StaffId, StructureError, Timeline, Voice, VoiceSlot,
+    Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Note,
+    NoteId, OrdinaryLength, Part, PartId, Score, SpelledPitch, Staff, StaffId, StructureError,
+    Timeline, Voice, VoiceSlot,
 };
 
-/// Validates a score against its timeline and returns its diagnostics.
+/// What validation finds in a valid candidate.
+pub(crate) struct Findings {
+    /// Playability findings in a fixed order.
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    /// The largest identity value of any measure, part, staff, event or note.
+    pub(crate) largest_identity: u128,
+}
+
+/// Validates a score against its timeline and returns what it finds.
 pub(crate) fn validate(
     timeline: &Timeline,
-    score: &Score,
-) -> Result<Vec<Diagnostic>, StructureError> {
+    score: Option<&Score>,
+) -> Result<Findings, StructureError> {
     let mut validator = Validator::new(timeline);
-    for part in score.parts() {
+    for part in score.iter().flat_map(|score| score.parts()) {
         validator.part(part)?;
     }
-    Ok(validator.diagnostics)
+    Ok(Findings {
+        diagnostics: validator.diagnostics,
+        largest_identity: validator.largest_identity,
+    })
+}
+
+/// Returns whether an event that ends at `end` fits a measure.
+///
+/// The end is exclusive, so an event may end exactly at the bar line.
+pub(crate) fn fits_measure(end: LocalOffset, measure_length: OrdinaryLength) -> bool {
+    end.value() <= measure_length.value()
+}
+
+/// Returns whether an event at `onset` may follow an event of the same voice
+/// and measure that ends at `previous_end`.
+///
+/// Events of one voice never overlap. They may touch, because an end is
+/// exclusive.
+pub(crate) fn follows(previous_end: LocalOffset, onset: LocalOffset) -> bool {
+    onset >= previous_end
 }
 
 /// What the instrument of a part derives for one of its notes.
@@ -102,6 +131,7 @@ struct Validator<'a> {
     events: HashSet<EventId>,
     notes: HashSet<NoteId>,
     diagnostics: Vec<Diagnostic>,
+    largest_identity: u128,
 }
 
 impl<'a> Validator<'a> {
@@ -112,6 +142,12 @@ impl<'a> Validator<'a> {
             .enumerate()
             .map(|(index, measure)| (measure.id(), (index, measure)))
             .collect();
+        let largest_identity = timeline
+            .measures()
+            .iter()
+            .map(|measure| measure.id().value().get())
+            .max()
+            .unwrap_or(0);
         Self {
             measures,
             parts: HashSet::new(),
@@ -119,13 +155,20 @@ impl<'a> Validator<'a> {
             events: HashSet::new(),
             notes: HashSet::new(),
             diagnostics: Vec::new(),
+            largest_identity,
         }
+    }
+
+    /// Records an identity value, so new identities are issued after it.
+    fn saw(&mut self, identity: impl IdentityValue) {
+        self.largest_identity = self.largest_identity.max(identity.value().get());
     }
 
     fn part(&mut self, part: &Part) -> Result<(), StructureError> {
         if !self.parts.insert(part.id()) {
             return Err(StructureError::DuplicatePart(part.id()));
         }
+        self.saw(part.id());
         for staff in part.staves() {
             self.staff(part.instrument(), staff)?;
         }
@@ -140,6 +183,7 @@ impl<'a> Validator<'a> {
         if !self.staves.insert(staff.id()) {
             return Err(StructureError::DuplicateStaff(staff.id()));
         }
+        self.saw(staff.id());
         let mut numbers = HashSet::new();
         for voice in staff.voices() {
             let slot = VoiceSlot::new(staff.id(), voice.number());
@@ -165,7 +209,7 @@ impl<'a> Validator<'a> {
                 // every event fits within its own measure.
                 let follows = match index.cmp(&previous_index) {
                     Ordering::Greater => true,
-                    Ordering::Equal => event.position().offset() >= previous_event.end(),
+                    Ordering::Equal => follows(previous_event.end(), event.position().offset()),
                     Ordering::Less => false,
                 };
                 if !follows {
@@ -190,6 +234,7 @@ impl<'a> Validator<'a> {
         if !self.events.insert(event.id()) {
             return Err(StructureError::DuplicateEvent(event.id()));
         }
+        self.saw(event.id());
         let measure_id = event.position().measure();
         let &(index, measure) =
             self.measures
@@ -198,8 +243,7 @@ impl<'a> Validator<'a> {
                     event: event.id(),
                     measure: measure_id,
                 })?;
-        // The end is exclusive, so an event may end exactly at the bar line.
-        if event.end().value() > measure.actual_length().value() {
+        if !fits_measure(event.end(), measure.actual_length()) {
             return Err(StructureError::MeasureOverflow {
                 event: event.id(),
                 position: event.position(),
@@ -211,6 +255,7 @@ impl<'a> Validator<'a> {
             if !self.notes.insert(note.id()) {
                 return Err(StructureError::DuplicateNote(note.id()));
             }
+            self.saw(note.id());
             self.diagnostics
                 .extend(note_facts(instrument, note)?.diagnostics);
         }

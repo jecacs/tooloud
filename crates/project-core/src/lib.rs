@@ -203,6 +203,8 @@
 //! the musical origin at one constant tempo. Tempo changes, negative pre-roll,
 //! clip anchors and time stretching require separate contracts.
 
+mod command;
+mod draft;
 mod edit;
 mod error;
 mod identity;
@@ -213,13 +215,20 @@ mod project;
 mod projection;
 mod rational;
 mod score;
+mod service;
 mod spelling;
 mod timeline;
 mod validation;
 
+pub use command::{
+    Action, Command, CommandResult, EventRef, NoteInput, Playability, RegionSpan, Rejection,
+    Request,
+};
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
-pub use identity::{EventId, MeasureId, NoteId, PartId, ProjectId, StaffId};
+pub use identity::{
+    EventId, MeasureId, NoteId, OperationId, PartId, ProjectId, SessionId, StaffId, TransactionId,
+};
 pub use instrument::{
     Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
 };
@@ -229,6 +238,7 @@ pub use project::{Diagnostic, NoteDescription, Project};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
+pub use service::{CommandError, CommandService, Outcome, Receipt, Revision};
 pub use spelling::KeySignature;
 pub use timeline::{Measure, Timeline};
 
