@@ -374,6 +374,7 @@ mod command;
 mod draft;
 mod edit;
 mod error;
+mod exact;
 mod identity;
 mod instrument;
 mod musical_time;
@@ -385,6 +386,7 @@ mod rational;
 mod score;
 mod service;
 mod spelling;
+mod tempo;
 mod timeline;
 mod validation;
 
@@ -410,6 +412,10 @@ pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
 pub use service::{CommandError, CommandService, Outcome, Receipt, UnplayableNote};
 pub use spelling::KeySignature;
+pub use tempo::{
+    ElapsedTime, OutputFrame, PerformancePosition, SampleRate, TempoChange, TempoError, TempoMap,
+    TempoMark,
+};
 pub use timeline::{Measure, Timeline};
 
 use std::fmt;

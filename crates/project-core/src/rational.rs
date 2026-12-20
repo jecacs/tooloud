@@ -71,6 +71,18 @@ impl Rational {
         let denominator = right_scale.checked_mul(right_denominator)?;
         reduce(numerator, denominator)
     }
+
+    /// Multiplies two values exactly.
+    ///
+    /// Returns `None` when the reduced product does not fit the `i64 / u64`
+    /// representation. The result never wraps or rounds.
+    pub fn checked_mul(self, other: Self) -> Option<Self> {
+        // The magnitude of each numerator is at most 2^63 and each denominator
+        // is below 2^64, so neither product can overflow 128 bits.
+        let numerator = i128::from(self.numerator) * i128::from(other.numerator);
+        let denominator = u128::from(self.denominator.get()) * u128::from(other.denominator.get());
+        reduce(numerator, denominator)
+    }
 }
 
 impl Ord for Rational {
@@ -286,6 +298,66 @@ mod tests {
                         assert_eq!(parts(sum), model_reduce(a * d + c * b, b * d));
                         assert_eq!(left.cmp(&right), (a * d).cmp(&(c * b)));
                         assert_eq!(left == right, a * d == c * b);
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 25 * 12 * 25 * 12);
+    }
+
+    #[test]
+    fn multiplication_is_exact_and_reduced() {
+        assert_eq!(r(2, 3).checked_mul(r(3, 4)), Some(r(1, 2)));
+        assert_eq!(r(-3, 2).checked_mul(r(2, 3)), Some(r(-1, 1)));
+        assert_eq!(r(-3, 2).checked_mul(r(-1, 3)), Some(r(1, 2)));
+        assert_eq!(r(5, 7).checked_mul(Rational::ZERO), Some(Rational::ZERO));
+        assert_eq!(r(i64::MIN, 1).checked_mul(r(1, 1)), Some(r(i64::MIN, 1)));
+        assert_eq!(r(i64::MIN, 1).checked_mul(r(-1, 2)), Some(r(TWO_POW_62, 1)));
+        // Large factors cancel to one.
+        assert_eq!(
+            r(i64::MAX, 3).checked_mul(r(3, i64::MAX.unsigned_abs())),
+            Some(r(1, 1))
+        );
+        assert_eq!(
+            r(i64::MIN, u64::MAX).checked_mul(r(-1, TWO_POW_63)),
+            Some(r(1, u64::MAX))
+        );
+    }
+
+    #[test]
+    fn unrepresentable_products_are_rejected() {
+        // 2^63 exceeds the numerator by one.
+        assert_eq!(r(i64::MIN, 1).checked_mul(r(-1, 1)), None);
+        assert_eq!(r(i64::MAX, 1).checked_mul(r(2, 1)), None);
+        assert_eq!(r(i64::MIN, 1).checked_mul(r(i64::MIN, 1)), None);
+        assert_eq!(r(1, u64::MAX).checked_mul(r(1, 2)), None);
+        assert_eq!(r(1, u64::MAX).checked_mul(r(1, u64::MAX)), None);
+    }
+
+    /// Compares every product of small fractions with a separate model:
+    /// multiplication in i64 and an independent gcd.
+    #[test]
+    fn small_products_match_an_independent_model() {
+        fn model_gcd(left: i64, right: i64) -> i64 {
+            if right == 0 {
+                left.abs()
+            } else {
+                model_gcd(right, left % right)
+            }
+        }
+
+        let mut checked = 0;
+        for a in -12_i64..=12 {
+            for b in 1_i64..=12 {
+                for c in -12_i64..=12 {
+                    for d in 1_i64..=12 {
+                        let product = r(a, b.unsigned_abs())
+                            .checked_mul(r(c, d.unsigned_abs()))
+                            .expect("small products fit");
+                        let divisor = model_gcd(a * c, b * d);
+                        let expected = ((a * c) / divisor, ((b * d) / divisor).unsigned_abs());
+                        assert_eq!(parts(product), expected);
                         checked += 1;
                     }
                 }
