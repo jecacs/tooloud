@@ -131,6 +131,19 @@ impl PartialEq for Project {
 impl Eq for Project {}
 
 impl Project {
+    /// The most pairs of notes that may share a string at once in one
+    /// project.
+    ///
+    /// Each pair is one [`Diagnostic::StringConflict`]. Simultaneous notes on
+    /// one string make pairs that grow with the square of their count, so the
+    /// limit bounds the memory and work of validation, also for malformed
+    /// input that a chord limit alone cannot bound across voices and staves.
+    /// Imported music with up to this many conflicting pairs stays valid and
+    /// reported. 4,096 findings take 192 KiB, far more conflicts than a
+    /// player could resolve by hand, yet the validation of a project at the
+    /// limit stays in the order of milliseconds.
+    pub const MAX_STRING_CONFLICTS: usize = 4_096;
+
     /// Validates a candidate and returns it as a project snapshot.
     ///
     /// Rejects the first structural problem found, in a fixed order, with a
@@ -177,6 +190,20 @@ impl Project {
     /// string and onset.
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
+    }
+
+    /// Returns the same project sharing `other`'s diagnostics when both lists
+    /// are equal, so an edit that leaves every finding as it was keeps no
+    /// second copy of them.
+    pub(crate) fn sharing_diagnostics(self, other: &Project) -> Self {
+        if self.diagnostics == other.diagnostics {
+            Self {
+                diagnostics: Arc::clone(&other.diagnostics),
+                ..self
+            }
+        } else {
+            self
+        }
     }
 
     /// Returns the revision of the document that published this snapshot.

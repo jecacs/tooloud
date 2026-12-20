@@ -16,6 +16,14 @@
 //! that a command named but left as it was therefore neither appears in the
 //! region nor counts for the playability promise.
 //!
+//! A raw identity, a [`NoteId`] or [`EventRef::Existing`], names only an
+//! entity of the snapshot the batch started from that still exists at that
+//! step. The batch keeps track of the events and notes it created, so an
+//! identity it issued, which a caller may have seen in an earlier rejection
+//! or may reach by chance, never binds to one of them. A new event is named
+//! with [`EventRef::Inserted`]. A new note cannot be edited by the batch that
+//! created it.
+//!
 //! Targets are found through one index of events and notes. It is built from
 //! the draft on the first lookup and kept up to date as commands insert and
 //! delete, so a batch of many commands costs one pass over the score rather
@@ -63,6 +71,13 @@ pub(crate) struct Draft<'a> {
     /// first touch.
     touched_cells: Vec<Cell>,
     seen_cells: HashSet<Cell>,
+    /// The events and notes that this batch created. A raw identity never
+    /// names them.
+    created_events: HashSet<EventId>,
+    created_notes: HashSet<NoteId>,
+    /// For each note, the commands that created it, changed it or changed the
+    /// length of its event, in order.
+    contributors: HashMap<NoteId, Vec<usize>>,
 }
 
 /// One voice within one measure.
@@ -88,6 +103,11 @@ pub(crate) struct Finished {
     /// The notes that are new or differ from the snapshot. A note of an event
     /// whose written value changed counts as changed.
     pub(crate) touched: HashSet<NoteId>,
+    /// The notes that the batch created.
+    pub(crate) created_notes: HashSet<NoteId>,
+    /// For each note, the commands that created it, changed it or changed the
+    /// length of its event, in order.
+    pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
 }
 
 impl<'a> Draft<'a> {
@@ -110,6 +130,9 @@ impl<'a> Draft<'a> {
             results: Vec::new(),
             touched_cells: Vec::new(),
             seen_cells: HashSet::new(),
+            created_events: HashSet::new(),
+            created_notes: HashSet::new(),
+            contributors: HashMap::new(),
         }
     }
 
@@ -207,6 +230,8 @@ impl<'a> Draft<'a> {
             results: self.results,
             region,
             touched,
+            created_notes: self.created_notes,
+            contributors: self.contributors,
         }
     }
 
@@ -248,6 +273,11 @@ impl<'a> Draft<'a> {
             .map_err(|other| Rejection::Overlap { voice: slot, other })?;
         self.identities = identities;
         self.mark(voice, measure);
+        self.created_events.insert(id);
+        if let Some(note) = note {
+            self.created_notes.insert(note);
+            self.contributors.insert(note, vec![self.results.len()]);
+        }
         self.register(voice, time, &event);
         voice_events(&mut self.voices, self.parts, voice).insert(at, event);
         self.results.push(match note {
@@ -268,8 +298,10 @@ impl<'a> Draft<'a> {
         let note = self.new_note(voice, issue(&mut identities)?, input)?;
         let note_id = note.id();
         let (at, event) = self.event(voice, time, id)?;
-        let event = event.with_added_note(note);
+        let event = event.with_added_note(note).map_err(Rejection::Value)?;
         self.identities = identities;
+        self.created_notes.insert(note_id);
+        self.contributors.insert(note_id, vec![self.results.len()]);
         self.mark(voice, event.position().measure());
         if let Some(index) = &mut self.index {
             index.notes.insert(note_id, id);
@@ -289,6 +321,9 @@ impl<'a> Draft<'a> {
         result: CommandResult,
         edit: impl FnOnce(&InstrumentAssignment, &Note) -> Result<Note, Rejection>,
     ) -> Result<(), Rejection> {
+        if self.created_notes.contains(&id) {
+            return Err(Rejection::UnknownNote(id));
+        }
         let index = self.index();
         let event_id = *index.notes.get(&id).ok_or(Rejection::UnknownNote(id))?;
         let &(voice, time) = index
@@ -306,6 +341,8 @@ impl<'a> Draft<'a> {
         let event = event.with_replaced_note(note);
         self.mark(voice, event.position().measure());
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
+        let command = self.results.len();
+        self.contributors.entry(id).or_default().push(command);
         self.results.push(result);
         Ok(())
     }
@@ -336,6 +373,13 @@ impl<'a> Draft<'a> {
             });
         }
         self.mark(voice, position.measure());
+        let command = self.results.len();
+        for note in event.notes() {
+            self.contributors
+                .entry(note.id())
+                .or_default()
+                .push(command);
+        }
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.results
             .push(CommandResult::DurationChanged { event: id });
@@ -393,6 +437,9 @@ impl<'a> Draft<'a> {
     /// Finds an event by identity or by the command that inserted it.
     fn locate(&mut self, target: EventRef) -> Result<(VoiceKey, TimeKey, EventId), Rejection> {
         let id = match target {
+            EventRef::Existing(id) if self.created_events.contains(&id) => {
+                return Err(Rejection::UnknownEvent(id));
+            }
             EventRef::Existing(id) => id,
             EventRef::Inserted(command) => match self.results.get(command) {
                 Some(

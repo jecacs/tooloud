@@ -22,8 +22,9 @@ use std::fmt;
 use crate::draft::{Draft, Finished};
 use crate::identity::IdentitySequence;
 use crate::{
-    Action, Command, CommandResult, Diagnostic, NoteId, OperationId, Playability, Project,
-    ProjectId, RegionSpan, Rejection, Request, Revision, SessionId, StructureError, TransactionId,
+    Action, Command, CommandResult, Diagnostic, NoteId, NoteSource, OperationId, Playability,
+    Project, ProjectId, RegionSpan, Rejection, Request, Revision, SessionId, StructureError,
+    TransactionId,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -91,6 +92,27 @@ pub enum Outcome {
     },
 }
 
+/// A note that a refused playability finding names, located in the rejected
+/// candidate.
+///
+/// A rejected batch publishes nothing, and the identities of the notes and
+/// events it created were provisional: the service retired them, and no
+/// snapshot holds them. The note's place and the commands that made it what it
+/// is identify it instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnplayableNote {
+    /// The note, its event, part, voice slot, position and rhythm in the
+    /// rejected candidate.
+    pub source: NoteSource,
+    /// Whether the batch created the note. A note it did not create keeps its
+    /// identity in the current snapshot.
+    pub created: bool,
+    /// The commands of the batch, by index, that created the note, changed it
+    /// or changed the length of its event, in order. Empty for a note that
+    /// the batch did not touch.
+    pub commands: Vec<usize>,
+}
+
 /// Why the service refused a request.
 ///
 /// The refusal changes no music, revision, stack or receipt. A rejected batch
@@ -124,8 +146,16 @@ pub enum CommandError {
         reason: Rejection,
     },
     /// The batch required a playable result, but these diagnostics involve
-    /// notes it creates or changes.
-    Unplayable(Vec<Diagnostic>),
+    /// notes it creates or changes. A finding about two notes can have
+    /// several contributing commands, so no single command is blamed.
+    Unplayable {
+        /// The findings about notes the batch creates or changes, in the
+        /// order of [`Project::diagnostics`].
+        diagnostics: Vec<Diagnostic>,
+        /// Every note that the findings name, located in the rejected
+        /// candidate, in the order the findings first name them.
+        notes: Vec<UnplayableNote>,
+    },
     /// The candidate failed validation as a whole. The checks of each command
     /// make this unexpected.
     Invalid(StructureError),
@@ -160,7 +190,7 @@ impl fmt::Display for CommandError {
             Self::Rejected { command, reason } => {
                 write!(formatter, "command {command} of the batch failed: {reason}")
             }
-            Self::Unplayable(diagnostics) => write!(
+            Self::Unplayable { diagnostics, .. } => write!(
                 formatter,
                 "the batch required a playable result, but {} diagnostics involve its notes",
                 diagnostics.len()
@@ -385,11 +415,8 @@ impl CommandService {
         playability: Playability,
     ) -> Result<Plan, CommandError> {
         let Some(score) = finished.score else {
-            // The music is unchanged, so the snapshot itself is the result.
-            promised(
-                playability,
-                involving(self.snapshot.diagnostics(), &finished.touched),
-            )?;
+            // The music is unchanged, so no note changed and the promise of a
+            // playable result holds.
             return Ok(Plan::Keep(Outcome::Unchanged));
         };
         let candidate = Project::new(
@@ -398,11 +425,17 @@ impl CommandService {
             Some(score),
         )
         .map_err(CommandError::Invalid)?
-        .with_identity_sequence(finished.identities);
-        let diagnostics = promised(
-            playability,
-            involving(candidate.diagnostics(), &finished.touched),
-        )?;
+        .with_identity_sequence(finished.identities)
+        .sharing_diagnostics(&self.snapshot);
+        let diagnostics = involving(candidate.diagnostics(), &finished.touched);
+        if playability == Playability::Require && !diagnostics.is_empty() {
+            return Err(unplayable(
+                &candidate,
+                diagnostics,
+                &finished.created_notes,
+                &finished.contributors,
+            ));
+        }
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish {
             snapshot: candidate.with_revision(revision),
@@ -542,18 +575,41 @@ fn involving(diagnostics: &[Diagnostic], notes: &HashSet<NoteId>) -> Vec<Diagnos
         .collect()
 }
 
-/// Keeps the diagnostics of touched notes, or refuses them when the batch
-/// promised a playable result.
-fn promised(
-    playability: Playability,
+/// Refuses a batch that promised a playable result and locates every note
+/// that the findings name.
+///
+/// The identities of notes and events that the batch created were provisional
+/// and appear in no snapshot, so each note also gets its place in the
+/// rejected candidate and the commands that made it what it is. One pass over
+/// the candidate finds them all.
+fn unplayable(
+    candidate: &Project,
     diagnostics: Vec<Diagnostic>,
-) -> Result<Vec<Diagnostic>, CommandError> {
-    match playability {
-        Playability::Require if !diagnostics.is_empty() => {
-            Err(CommandError::Unplayable(diagnostics))
-        }
-        _ => Ok(diagnostics),
-    }
+    created: &HashSet<NoteId>,
+    contributors: &HashMap<NoteId, Vec<usize>>,
+) -> CommandError {
+    let mut named = HashSet::new();
+    let order: Vec<NoteId> = diagnostics
+        .iter()
+        .flat_map(Diagnostic::notes)
+        .filter(|note| named.insert(*note))
+        .collect();
+    let mut sources: HashMap<NoteId, NoteSource> = candidate
+        .describe_notes()
+        .filter(|description| named.contains(&description.note))
+        .map(|description| (description.note, description.source()))
+        .collect();
+    let notes = order
+        .into_iter()
+        .filter_map(|note| {
+            Some(UnplayableNote {
+                source: sources.remove(&note)?,
+                created: created.contains(&note),
+                commands: contributors.get(&note).cloned().unwrap_or_default(),
+            })
+        })
+        .collect();
+    CommandError::Unplayable { diagnostics, notes }
 }
 
 #[cfg(test)]

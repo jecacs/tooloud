@@ -158,7 +158,9 @@ pub enum EventRef {
     /// An event of the project, named by its identity.
     Existing(EventId),
     /// The event that an earlier command of the same batch inserted, named by
-    /// the index of that command. Its identity is issued only at commit.
+    /// the index of that command. This is the only way to name a new event
+    /// within its batch: its identity is issued while the batch applies, and
+    /// a raw identity never reaches it before the batch commits.
     Inserted(usize),
 }
 

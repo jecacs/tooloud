@@ -11,7 +11,8 @@
 //! measure by a [`VoiceSlot`]: the staff identity and a [`VoiceNumber`]. A voice
 //! lists its rhythmic [`Event`]s in time order, and an event holds its
 //! [`Note`]s. Events and notes have separate identities: a chord is one event
-//! with several notes, and a rest is an event without notes.
+//! with several notes, at most [`Event::MAX_NOTES`], and a rest is an event
+//! without notes.
 //!
 //! Each event sits at a [`MeasurePosition`]: a measure identity and a
 //! [`LocalOffset`] in quarter notes from the start of that measure. A note
@@ -22,7 +23,9 @@
 //! a [`StructureError`] and builds nothing. Imported music that a player could
 //! not play as stored stays valid: a stop that does not sound the note's pitch,
 //! one past the highest fret, or two notes of one part sounding on the same
-//! string at once, is kept, and [`Project::diagnostics`] reports it. Malformed
+//! string at once, is kept, and [`Project::diagnostics`] reports it. A project
+//! reports at most [`Project::MAX_STRING_CONFLICTS`] pairs of notes sharing a
+//! string and refuses music with more, so validation stays bounded. Malformed
 //! single values, such as a zero denominator or string 0, are rejected earlier
 //! by their constructors with a [`ValueError`].
 //!
@@ -315,7 +318,7 @@ pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
-pub use service::{CommandError, CommandService, Outcome, Receipt};
+pub use service::{CommandError, CommandService, Outcome, Receipt, UnplayableNote};
 pub use spelling::KeySignature;
 pub use timeline::{Measure, Timeline};
 

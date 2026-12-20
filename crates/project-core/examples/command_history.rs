@@ -10,7 +10,7 @@
 //! column times [`Project::new`] on the unchanged score alone, for
 //! comparison. The voice copy column is the size of the edited voice's event
 //! list. The resident column reads the resident set size from
-//! `/proc/self/statm` on Linux, divided by the number of retained steps, and
+//! `/proc/self/status` on Linux, divided by the number of retained steps, and
 //! prints `n/a` elsewhere. The allocator reuses freed memory, so it is only a
 //! rough check of the copy. Timings vary between runs and machines. Compare
 //! their growth, not single values.
@@ -193,9 +193,11 @@ fn project(notes: u64, voices: u64) -> Result<Project, Box<dyn Error>> {
     )?)
 }
 
-/// Returns the resident set size of this process on Linux.
+/// Returns the resident set size of this process on Linux, from the
+/// kibibytes that `/proc/self/status` reports, so no page size is assumed.
 fn resident_bytes() -> Option<u64> {
-    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    Some(pages * 4096)
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kibibytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kibibytes * 1024)
 }

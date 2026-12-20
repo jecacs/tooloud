@@ -5,14 +5,17 @@
 //! it is compared with. Identities that the service creates are read from its
 //! receipts, because a new identity is opaque.
 
+use std::cell::Cell;
+
 use librecompose_project_core::{
     Action, Alteration, Capo, Command, CommandError, CommandResult, CommandService, Diagnostic,
     EditError, Event, EventId, EventRef, Fingering, Fret, InstrumentAssignment, KeySignature,
     LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteInput,
-    NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId, Playability, Project, ProjectId,
-    Rational, Receipt, RegionSpan, Rejection, Request, Revision, Score, SessionId, SpelledPitch,
-    Staff, StaffId, Step, StringNumber, Timeline, TransactionId, Tuning, ValueError, Voice,
-    VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
+    NoteSource, NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId, Playability,
+    Project, ProjectId, Rational, Receipt, RegionSpan, Rejection, Request, Revision, Score,
+    SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, StructureError, Timeline,
+    TransactionId, Tuning, UnplayableNote, ValueError, Voice, VoiceNumber, VoiceSlot,
+    WrittenPitchEdit, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7003;
@@ -274,6 +277,29 @@ fn undo_stack(service: &CommandService) -> Vec<TransactionId> {
 
 fn redo_stack(service: &CommandService) -> Vec<TransactionId> {
     service.redo_stack().collect()
+}
+
+/// Where a quarter note of the guitar part stands, as a literal.
+fn quarter_source(note: u128, event: u128, voice: VoiceSlot, bar: u128, beat: i64) -> NoteSource {
+    NoteSource {
+        note: note_id(note),
+        event: event_id(event),
+        part: PartId::new(GUITAR).unwrap(),
+        voice,
+        position: at(bar, beat, 1),
+        written_value: quarter_note(),
+        length: quarters(1, 1),
+        end: offset(beat + 1, 1),
+    }
+}
+
+/// A note that a refused playability finding names.
+fn located(source: NoteSource, created: bool, commands: &[usize]) -> UnplayableNote {
+    UnplayableNote {
+        source,
+        created,
+        commands: commands.to_vec(),
+    }
 }
 
 /// Inserts a note entered by fret in G major.
@@ -808,6 +834,110 @@ mod string_conflicts {
 
         assert_eq!(named, [note_id(SECOND_NOTE), note_id(G1)]);
     }
+
+    /// `count` simultaneous quarter notes on the open first string: one chord
+    /// in voice 1 or one note in each of `count` voices.
+    fn on_one_string(count: u128, in_voices: bool) -> Result<Project, StructureError> {
+        let e4 = |index: u128| fretted(0x6000 + index, natural(Step::E, 4), 1, 0);
+        let voices: Vec<Voice> = if in_voices {
+            (0..count)
+                .map(|index| {
+                    let number = u8::try_from(index + 1).unwrap();
+                    voice(
+                        number,
+                        [event(
+                            0x7000 + index,
+                            at(BAR_1, 0, 1),
+                            quarter_note(),
+                            e4(index),
+                        )],
+                    )
+                })
+                .collect()
+        } else {
+            let chord = Event::chord(
+                event_id(G1_EVENT),
+                at(BAR_1, 0, 1),
+                quarter_note(),
+                (0..count).map(e4),
+            )
+            .unwrap();
+            vec![voice(1, [chord])]
+        };
+        let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), voices);
+        let part = Part::new(
+            PartId::new(GUITAR).unwrap(),
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            [staff],
+        );
+        let bars = [BAR_1, BAR_2].map(|bar| Measure::new(measure_id(bar), quarters(4, 1)));
+        Project::new(
+            ProjectId::new(PROJECT).unwrap(),
+            Timeline::new(bars).unwrap(),
+            Some(Score::new([part])),
+        )
+    }
+
+    #[test]
+    fn string_conflicts_past_their_budget_refuse_the_project() {
+        let over = Err(StructureError::TooManyStringConflicts {
+            part: PartId::new(GUITAR).unwrap(),
+            limit: 4_096,
+        });
+
+        // 91 notes on one string make 91 * 90 / 2 = 4,095 pairs, 92 make 4,186.
+        let within = on_one_string(91, false).unwrap();
+        assert_eq!(Project::MAX_STRING_CONFLICTS, 4_096);
+        assert_eq!(within.diagnostics().len(), 4_095);
+        assert_eq!(on_one_string(92, false).map(|_| ()), over.clone());
+        assert_eq!(on_one_string(92, true).map(|_| ()), over);
+    }
+
+    #[test]
+    fn a_batch_past_the_conflict_budget_is_refused_whatever_it_promises() {
+        let start = on_one_string(91, false).unwrap();
+        let tone = Command::AddChordTone {
+            event: EventRef::Existing(event_id(G1_EVENT)),
+            input: NoteInput::Fret {
+                fingering: fingering(1, 1),
+                key: g_major(),
+            },
+        };
+        let over = Err(CommandError::Invalid(
+            StructureError::TooManyStringConflicts {
+                part: PartId::new(GUITAR).unwrap(),
+                limit: 4_096,
+            },
+        ));
+
+        for playability in [Playability::Report, Playability::Require] {
+            let mut service = CommandService::open(start.clone(), session());
+            let batch = Action::Edit {
+                commands: vec![tone.clone()],
+                playability,
+            };
+
+            let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+            assert_eq!(refused, over);
+            assert_eq!(service.snapshot(), &start);
+            assert_eq!(service.revision(), Revision::INITIAL);
+        }
+    }
+
+    #[test]
+    fn exactly_the_budget_of_string_conflicts_is_kept() {
+        // 91 notes on string 1 make 4,095 pairs and two on string 2 one more.
+        let e4 = |index: u128| fretted(0x6000 + index, natural(Step::E, 4), 1, 0);
+        let b3 = |index: u128| fretted(0x6100 + index, natural(Step::B, 3), 2, 0);
+        let notes = (0..91).map(e4).chain((0..2).map(b3));
+        let chord =
+            Event::chord(event_id(G1_EVENT), at(BAR_1, 0, 1), quarter_note(), notes).unwrap();
+
+        let project = project_of([guitar(GUITAR, GUITAR_STAFF, [voice(1, [chord])])]);
+
+        assert_eq!(project.diagnostics().len(), Project::MAX_STRING_CONFLICTS);
+    }
 }
 
 mod playability {
@@ -869,13 +999,31 @@ mod playability {
 
         let refused = service.submit(request(Revision::INITIAL, 1, required));
 
-        let Err(CommandError::Unplayable(diagnostics)) = refused else {
+        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
             panic!("the conflict must refuse the batch, got {refused:?}");
         };
         assert!(matches!(
             diagnostics.as_slice(),
             [Diagnostic::StringConflict { other, .. }] if *other == note_id(G1)
         ));
+        // The new note is located by its command and position, g1 by its
+        // identity in the snapshot.
+        let [new, old] = notes.as_slice() else {
+            panic!("both notes must be located, got {notes:?}");
+        };
+        assert_eq!((new.created, new.commands.as_slice()), (true, &[0][..]));
+        assert_eq!(
+            (new.source.voice, new.source.position),
+            (guitar_slot(2), at(BAR_1, 0, 1))
+        );
+        assert_eq!(
+            old,
+            &located(
+                quarter_source(G1, G1_EVENT, guitar_voice(), BAR_1, 0),
+                false,
+                &[]
+            )
+        );
         assert_eq!(service.revision(), Revision::INITIAL);
         assert_eq!(service.snapshot(), &start);
         assert!(undo_stack(&service).is_empty());
@@ -957,7 +1105,19 @@ mod playability {
         let refused = strict.submit(request(Revision::INITIAL, 1, required));
         let receipt = accept(&mut lenient, 1, shorter());
 
-        assert_eq!(refused, Err(CommandError::Unplayable(conflict.to_vec())));
+        let shortened = NoteSource {
+            written_value: eighth_note(),
+            length: quarters(1, 2),
+            end: offset(1, 2),
+            ..quarter_source(G1, G1_EVENT, guitar_voice(), BAR_1, 0)
+        };
+        assert_eq!(
+            refused,
+            Err(CommandError::Unplayable {
+                diagnostics: conflict.to_vec(),
+                notes: vec![located(shortened, false, &[0])],
+            })
+        );
         assert_eq!(strict.revision(), Revision::INITIAL);
         assert!(matches!(
             &receipt.outcome,
@@ -1089,7 +1249,24 @@ mod playability {
             &receipt.outcome,
             Outcome::Edited { diagnostics, .. } if diagnostics.as_slice() == conflict
         ));
-        assert_eq!(refused, Err(CommandError::Unplayable(conflict.to_vec())));
+        assert_eq!(
+            refused,
+            Err(CommandError::Unplayable {
+                diagnostics: conflict.to_vec(),
+                notes: vec![
+                    located(
+                        quarter_source(0x5303, 0x4303, guitar_slot(2), BAR_1, 0),
+                        false,
+                        &[0]
+                    ),
+                    located(
+                        quarter_source(G1, G1_EVENT, guitar_voice(), BAR_1, 0),
+                        false,
+                        &[]
+                    ),
+                ],
+            })
+        );
         assert_eq!(strict.snapshot(), &e4_beside_g1());
     }
 
@@ -1139,6 +1316,108 @@ mod playability {
             Outcome::Edited { diagnostics, .. } if diagnostics.is_empty()
         ));
         assert_eq!(service.snapshot().diagnostics(), &conflict);
+    }
+
+    #[test]
+    fn two_new_notes_in_conflict_are_traced_to_their_commands() {
+        let mut service = CommandService::open(g1_project(), session());
+        let batch = Action::Edit {
+            commands: vec![
+                insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                Command::AddChordTone {
+                    event: EventRef::Inserted(0),
+                    input: NoteInput::Fret {
+                        fingering: fingering(1, 1),
+                        key: g_major(),
+                    },
+                },
+            ],
+            playability: Playability::Require,
+        };
+
+        let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+            panic!("the two new notes must conflict, got {refused:?}");
+        };
+        let [Diagnostic::StringConflict { note, other }] = diagnostics.as_slice() else {
+            panic!("one conflict expected, got {diagnostics:?}");
+        };
+        let [tone, inserted] = notes.as_slice() else {
+            panic!("both notes must be located, got {notes:?}");
+        };
+        assert_eq!((tone.source.note, inserted.source.note), (*note, *other));
+        assert_eq!((tone.created, tone.commands.as_slice()), (true, &[1][..]));
+        assert_eq!(
+            (inserted.created, inserted.commands.as_slice()),
+            (true, &[0][..])
+        );
+        assert_eq!(tone.source.event, inserted.source.event);
+        for located in [tone, inserted] {
+            assert_eq!(
+                (
+                    located.source.voice,
+                    located.source.position,
+                    located.source.end
+                ),
+                (guitar_voice(), at(BAR_1, 1, 1), offset(2, 1))
+            );
+            assert!(
+                service
+                    .snapshot()
+                    .describe_note(located.source.note)
+                    .is_none()
+            );
+        }
+        assert_eq!(service.revision(), Revision::INITIAL);
+    }
+
+    #[test]
+    fn a_longer_event_that_creates_a_conflict_is_traced_to_its_command() {
+        let f4 = event(
+            0x4303,
+            at(BAR_1, 1, 1),
+            quarter_note(),
+            f4_on_first_string(0x5303),
+        );
+        let start = project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [g1_event()]), voice(2, [f4])],
+        )]);
+        assert!(start.diagnostics().is_empty());
+        let mut service = CommandService::open(start.clone(), session());
+        let required = Action::Edit {
+            commands: vec![change_duration(G1_EVENT, half_note())],
+            playability: Playability::Require,
+        };
+
+        let refused = service.submit(request(Revision::INITIAL, 1, required));
+
+        let lengthened = NoteSource {
+            written_value: half_note(),
+            length: quarters(2, 1),
+            end: offset(2, 1),
+            ..quarter_source(G1, G1_EVENT, guitar_voice(), BAR_1, 0)
+        };
+        assert_eq!(
+            refused,
+            Err(CommandError::Unplayable {
+                diagnostics: vec![Diagnostic::StringConflict {
+                    note: note_id(0x5303),
+                    other: note_id(G1),
+                }],
+                notes: vec![
+                    located(
+                        quarter_source(0x5303, 0x4303, guitar_slot(2), BAR_1, 1),
+                        false,
+                        &[]
+                    ),
+                    located(lengthened, false, &[0]),
+                ],
+            })
+        );
+        assert_eq!(service.snapshot(), &start);
     }
 }
 
@@ -1291,6 +1570,167 @@ mod identities {
             assert_ne!(third.0, earlier.0);
             assert_ne!(third.1, earlier.1);
         }
+    }
+
+    // The fixture's largest identity is g1's 0x5301, so the sequential
+    // allocator issues 0x5302 and up. Each collision test names on purpose a
+    // missing identity that a batch issues to a new entity. A raw identity
+    // must only reach entities of the snapshot the batch started from.
+
+    #[test]
+    fn a_retry_cannot_bind_a_missing_note_to_a_new_one() {
+        let start = g1_project();
+        let mut service = CommandService::open(start.clone(), session());
+        let missing = note_id(0x5305);
+        let batch = Action::Edit {
+            commands: vec![
+                insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                Command::ChangeFret {
+                    note: missing,
+                    fingering: fingering(1, 2),
+                    key: g_major(),
+                },
+            ],
+            playability: Playability::Require,
+        };
+        let attempt = request(Revision::INITIAL, 1, batch);
+
+        // The first attempt issues 0x5302 and 0x5303, the identical retry
+        // 0x5304 and 0x5305.
+        for _ in 0..2 {
+            let refused = service.submit(attempt.clone());
+
+            assert_eq!(refused, rejected(1, Rejection::UnknownNote(missing)));
+            assert_eq!(service.snapshot(), &start);
+            assert_eq!(service.revision(), Revision::INITIAL);
+            assert!(undo_stack(&service).is_empty() && redo_stack(&service).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_retry_cannot_bind_a_missing_event_to_a_new_one() {
+        let mut service = CommandService::open(g1_project(), session());
+        let missing = event_id(0x5304);
+        let attempt = request(
+            Revision::INITIAL,
+            1,
+            edit([
+                insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                Command::ChangeDuration {
+                    event: EventRef::Existing(missing),
+                    value: half_note(),
+                },
+            ]),
+        );
+
+        for _ in 0..2 {
+            let refused = service.submit(attempt.clone());
+
+            assert_eq!(refused, rejected(1, Rejection::UnknownEvent(missing)));
+            assert_eq!(service.revision(), Revision::INITIAL);
+        }
+    }
+
+    #[test]
+    fn a_raw_note_cannot_bind_a_new_one_after_the_index_exists_or_under_new_operations() {
+        let mut service = CommandService::open(g1_project(), session());
+        accept(&mut service, 1, edit([g1_to_fret(2)]));
+        accept(&mut service, 2, edit([g1_to_fret(3)]));
+        accept(&mut service, 3, Action::Undo);
+        let held = observe(&service);
+        let missing = note_id(0x5305);
+
+        // Operation 4 issues 0x5302 and 0x5303, operation 5 0x5304 and
+        // 0x5305. The fret edit of g1 builds the index before the insertion.
+        for operation in [4, 5] {
+            let batch = edit([
+                g1_to_fret(4),
+                insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                Command::ChangeFret {
+                    note: missing,
+                    fingering: fingering(1, 2),
+                    key: g_major(),
+                },
+            ]);
+
+            let refused = service.submit(request(held.revision, operation, batch));
+
+            assert_eq!(refused, rejected(2, Rejection::UnknownNote(missing)));
+            assert_eq!(observe(&service), held);
+        }
+    }
+
+    #[test]
+    fn a_raw_note_cannot_address_a_chord_tone_added_in_the_same_batch() {
+        let mut service = CommandService::open(g1_project(), session());
+        let tone = note_id(0x5302);
+        let batch = edit([
+            Command::AddChordTone {
+                event: EventRef::Existing(event_id(G1_EVENT)),
+                input: NoteInput::Fret {
+                    fingering: fingering(2, 0),
+                    key: g_major(),
+                },
+            },
+            Command::ChangeWrittenPitch {
+                note: tone,
+                written: natural(Step::C, 5),
+                string: None,
+            },
+        ]);
+
+        let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+        assert_eq!(refused, rejected(1, Rejection::UnknownNote(tone)));
+    }
+
+    #[test]
+    fn a_raw_event_cannot_address_an_event_inserted_in_the_same_batch() {
+        let mut service = CommandService::open(g1_project(), session());
+        let inserted = event_id(0x5302);
+        let batch = edit([
+            insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+            Command::DeleteEvent {
+                event: EventRef::Existing(inserted),
+            },
+        ]);
+
+        let refused = service.submit(request(Revision::INITIAL, 1, batch));
+
+        assert_eq!(refused, rejected(1, Rejection::UnknownEvent(inserted)));
+    }
+
+    #[test]
+    fn identities_issued_by_a_committed_batch_can_be_targeted_by_the_next() {
+        let mut service = CommandService::open(g1_project(), session());
+        let added = inserted(&accept(
+            &mut service,
+            1,
+            edit([insert_note(
+                guitar_voice(),
+                at(BAR_1, 1, 1),
+                quarter_note(),
+                1,
+                0,
+            )]),
+        ));
+        let update = edit([
+            Command::ChangeDuration {
+                event: EventRef::Existing(added.0),
+                value: half_note(),
+            },
+            Command::ChangeFret {
+                note: added.1,
+                fingering: fingering(1, 3),
+                key: g_major(),
+            },
+        ]);
+
+        accept(&mut service, 2, update);
+
+        let changed = service.snapshot().describe_note(added.1).unwrap();
+        assert_eq!((changed.midi, changed.length), (67, quarters(2, 1)));
+        assert_eq!(service.revision(), Revision::new(2));
     }
 }
 
@@ -2417,6 +2857,77 @@ mod batches {
             ]
         );
     }
+
+    #[test]
+    fn an_inserted_reference_survives_undo_redo_and_their_retries() {
+        let start = g1_project();
+        let mut service = CommandService::open(start.clone(), session());
+        let batch = request(
+            Revision::INITIAL,
+            1,
+            edit([
+                insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0),
+                Command::ChangeDuration {
+                    event: EventRef::Inserted(0),
+                    value: half_note(),
+                },
+            ]),
+        );
+        let receipt = service.submit(batch.clone()).unwrap();
+        let changed = service.snapshot().clone();
+        let undo = request(Revision::new(1), 2, Action::Undo);
+        let undone = service.submit(undo.clone()).unwrap();
+
+        assert_eq!(service.submit(undo), Ok(undone));
+        assert_eq!(service.submit(batch), Ok(receipt));
+        assert_eq!(
+            (service.snapshot(), service.revision()),
+            (&start, Revision::new(2))
+        );
+        let redo = request(Revision::new(2), 3, Action::Redo);
+        let redone = service.submit(redo.clone()).unwrap();
+        assert_eq!(service.submit(redo), Ok(redone));
+        assert_eq!(
+            (service.snapshot(), service.revision()),
+            (&changed, Revision::new(3))
+        );
+    }
+
+    #[test]
+    fn an_overlap_inside_a_batch_keeps_both_nonempty_stacks() {
+        let mut service = CommandService::open(g1_project(), session());
+        accept(&mut service, 1, edit([g1_to_fret(2)]));
+        accept(&mut service, 2, edit([g1_to_fret(3)]));
+        accept(&mut service, 3, Action::Undo);
+        let held = observe(&service);
+        let beat_two = insert_note(guitar_voice(), at(BAR_1, 1, 1), quarter_note(), 1, 0);
+        let clash = request(
+            held.revision,
+            4,
+            edit([g1_to_fret(4), beat_two.clone(), beat_two, g1_to_fret(7)]),
+        );
+
+        for _ in 0..2 {
+            let refused = service.submit(clash.clone());
+
+            assert!(
+                matches!(
+                    refused,
+                    Err(CommandError::Rejected {
+                        command: 2,
+                        reason: Rejection::Overlap { .. },
+                    })
+                ),
+                "{refused:?}"
+            );
+            assert_eq!(observe(&service), held);
+        }
+        accept(&mut service, 5, Action::Redo);
+        assert_eq!(
+            service.snapshot().describe_note(note_id(G1)).unwrap().midi,
+            67
+        );
+    }
 }
 
 mod events {
@@ -2843,6 +3354,77 @@ mod events {
             ),
             "{refused:?}"
         );
+    }
+
+    /// One note of each string, `count` notes in all, at the start of bar 1.
+    fn chord_of(count: u128) -> Event {
+        let notes = (0..count).map(|index| {
+            let string = u8::try_from(index % 6).unwrap() + 1;
+            let open = [
+                natural(Step::E, 4),
+                natural(Step::B, 3),
+                natural(Step::G, 3),
+                natural(Step::D, 3),
+                natural(Step::A, 2),
+                natural(Step::E, 2),
+            ];
+            fretted(0x6000 + index, open[usize::from(string - 1)], string, 0)
+        });
+        Event::chord(event_id(G1_EVENT), at(BAR_1, 0, 1), quarter_note(), notes).unwrap()
+    }
+
+    #[test]
+    fn a_chord_holds_at_most_one_hundred_twenty_eight_notes() {
+        let note = g1_note();
+        let quarter = || (event_id(G1_EVENT), at(BAR_1, 0, 1), quarter_note());
+
+        let declared_reads = Cell::new(0);
+        let declared = Event::chord(
+            quarter().0,
+            quarter().1,
+            quarter().2,
+            std::iter::repeat_n(note.clone(), usize::MAX)
+                .inspect(|_| declared_reads.set(declared_reads.get() + 1)),
+        );
+        let reads = Cell::new(0);
+        let hidden = std::iter::repeat(note.clone())
+            .inspect(|_| reads.set(reads.get() + 1))
+            .filter(|_| true);
+        let unknown = Event::chord(quarter().0, quarter().1, quarter().2, hidden);
+        let full = Event::chord(
+            quarter().0,
+            quarter().1,
+            quarter().2,
+            (0..128).map(|index| fretted(0x6000 + index, natural(Step::E, 4), 1, 0)),
+        );
+
+        assert_eq!(Event::MAX_NOTES, 128);
+        assert_eq!(declared, Err(ValueError::TooManyNotes));
+        assert_eq!(declared_reads.get(), 0);
+        assert_eq!(unknown, Err(ValueError::TooManyNotes));
+        assert_eq!(reads.get(), 129);
+        assert_eq!(full.map(|event| event.notes().len()), Ok(128));
+    }
+
+    #[test]
+    fn a_chord_tone_past_the_limit_is_refused() {
+        let start = project_of([guitar(GUITAR, GUITAR_STAFF, [voice(1, [chord_of(128)])])]);
+        let mut service = CommandService::open(start.clone(), session());
+        let tone = Command::AddChordTone {
+            event: EventRef::Existing(event_id(G1_EVENT)),
+            input: NoteInput::Fret {
+                fingering: fingering(2, 1),
+                key: g_major(),
+            },
+        };
+
+        let refused = service.submit(request(Revision::INITIAL, 1, edit([tone])));
+
+        assert_eq!(
+            refused,
+            rejected(0, Rejection::Value(ValueError::TooManyNotes))
+        );
+        assert_eq!(service.snapshot(), &start);
     }
 }
 
@@ -3495,6 +4077,40 @@ mod sharing {
         assert_eq!(start, two_guitar_project());
         assert_eq!(start.revision(), Revision::INITIAL);
     }
+
+    #[test]
+    fn an_edit_that_leaves_every_finding_as_it_was_shares_the_diagnostics() {
+        // g1 keeps an imported stop that sounds F4 instead of its E4.
+        let conflicting = event(
+            G1_EVENT,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            fretted(G1, natural(Step::E, 4), 1, 1),
+        );
+        let start = project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [conflicting, b3_event()])],
+        )]);
+        let mut service = CommandService::open(start.clone(), session());
+        let b3_to_c4 = Command::ChangeFret {
+            note: note_id(SECOND_NOTE),
+            fingering: fingering(2, 1),
+            key: g_major(),
+        };
+
+        accept(&mut service, 1, edit([b3_to_c4]));
+
+        let edited = service.snapshot();
+        assert_eq!(
+            edited.diagnostics(),
+            &[Diagnostic::FingeringConflict { note: note_id(G1) }]
+        );
+        assert!(ptr::eq(
+            start.diagnostics().as_ptr(),
+            edited.diagnostics().as_ptr()
+        ));
+    }
 }
 
 mod sessions {
@@ -3608,5 +4224,19 @@ mod sessions {
 
         assert_eq!(service.snapshot(), &start);
         assert_eq!(service.snapshot().revision(), Revision::new(2));
+    }
+
+    #[test]
+    fn a_request_from_an_earlier_session_is_refused_by_the_next() {
+        let mut first = CommandService::open(g1_project(), session());
+        let fret_two = request(Revision::INITIAL, 1, g1_to_fret_two());
+        first.submit(fret_two.clone()).unwrap();
+        let mut second = CommandService::open(first.close(), later_session());
+
+        let refused = second.submit(fret_two);
+
+        assert_eq!(refused, Err(CommandError::WrongSession(session())));
+        assert_eq!(second.revision(), Revision::new(1));
+        assert!(undo_stack(&second).is_empty() && redo_stack(&second).is_empty());
     }
 }

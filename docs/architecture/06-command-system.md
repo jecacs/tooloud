@@ -18,7 +18,7 @@ flowchart TB
     receipt -->|New| version{Expected revision matches?}
     version -->|No| reject
     version -->|Yes| kind{New edit or history?}
-    kind -->|New edit| candidate[Build immutable candidate]
+    kind -->|New edit| candidate[Apply commands to one candidate. Raw IDs reach only entities present at batch entry]
     candidate --> validate[Validate the complete batch]
     validate --> valid{Required checks pass?}
     valid -->|No| reject
@@ -38,7 +38,7 @@ flowchart TB
 
 The serialized commit includes the revision, history and operation result. In M0.3 one `submit(&mut self, request)` call performs every check, builds and validates the candidate and then commits in a step that cannot fail, so the precondition check and the publication cannot be separated. An identical retry after Undo returns the original receipt without reapplying the edit. The expected revision is the expected history head for Undo and Redo. Repeated delivery of either action cannot move the stack twice. A new session starts with empty stacks. [Saved versions and recovery](13-storage-and-recovery.md) have separate lifetimes.
 
-Structural errors reject the whole batch. Each command is checked as it applies to the evolving candidate, so the error names the failing command and the entities involved, and the whole candidate is validated before publication. A valid but unplayable fingering, or two notes on one string at once, remains representable with diagnostics unless the batch promises a playable result. Commit rechecks project identity, authorization and dependencies. M0.3 has no authorization and treats the whole document as the dependency of every request, so any newer revision makes a new request stale. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
+Structural errors reject the whole batch. Each command is checked as it applies to the evolving candidate, so the error names the failing command and the entities involved, and the whole candidate is validated before publication. A raw identity reaches only an entity of the snapshot the batch started from. A new event is named by the command that inserted it. A valid but unplayable fingering, or two notes on one string at once, remains representable with diagnostics unless the batch promises a playable result. A refused promise returns the findings with every note they name, located in the rejected candidate with the commands that made it. An event holds at most 128 notes, and a project at most 4,096 pairs of notes sharing a string at once. Past either limit the batch is refused, never accepted on an incomplete check. Commit rechecks project identity, authorization and dependencies. M0.3 has no authorization and treats the whole document as the dependency of every request, so any newer revision makes a new request stale. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
 
 ## Musical validity and audition freshness
 

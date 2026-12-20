@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use crate::identity::IdentityValue;
 use crate::{
     Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Note,
-    NoteId, OrdinaryLength, Part, PartId, Score, SpelledPitch, Staff, StaffId, StringNumber,
-    StructureError, Timeline, Voice, VoiceSlot,
+    NoteId, OrdinaryLength, Part, PartId, Project, Score, SpelledPitch, Staff, StaffId,
+    StringNumber, StructureError, Timeline, Voice, VoiceSlot,
 };
 
 /// What validation finds in a valid candidate.
@@ -134,6 +134,8 @@ struct Validator<'a> {
     largest_identity: u128,
     /// The strings that the notes of the current part use.
     strings: Vec<StringUse>,
+    /// The string conflicts found so far in the whole project.
+    string_conflicts: usize,
 }
 
 /// When one note sounds on one string of its instrument.
@@ -168,6 +170,7 @@ impl<'a> Validator<'a> {
             diagnostics: Vec::new(),
             largest_identity,
             strings: Vec::new(),
+            string_conflicts: 0,
         }
     }
 
@@ -185,7 +188,8 @@ impl<'a> Validator<'a> {
             self.staff(part.instrument(), staff)?;
         }
         let strings = std::mem::take(&mut self.strings);
-        self.diagnostics.extend(string_conflicts(strings));
+        let conflicts = string_conflicts(strings, part.id(), &mut self.string_conflicts)?;
+        self.diagnostics.extend(conflicts);
         Ok(())
     }
 
@@ -291,7 +295,18 @@ impl<'a> Validator<'a> {
 /// string together in time order. A note then conflicts with every earlier
 /// note on its string that still sounds. The sort is stable, so notes that
 /// start together keep score order and the findings are deterministic.
-fn string_conflicts(mut strings: Vec<StringUse>) -> Vec<Diagnostic> {
+///
+/// The project's count of pairs, `found`, is checked against
+/// [`Project::MAX_STRING_CONFLICTS`] before each note adds its pairs. Every
+/// note scanned while it still sounds adds one pair, so the work after the
+/// sort stays within the number of notes plus the limit, and a part past the
+/// limit fails with [`StructureError::TooManyStringConflicts`] instead of an
+/// incomplete list.
+fn string_conflicts(
+    mut strings: Vec<StringUse>,
+    part: PartId,
+    found: &mut usize,
+) -> Result<Vec<Diagnostic>, StructureError> {
     strings.sort_by_key(|used| (used.measure, used.string.get(), used.onset));
     let mut conflicts = Vec::new();
     let mut sounding: Vec<&StringUse> = Vec::new();
@@ -301,11 +316,18 @@ fn string_conflicts(mut strings: Vec<StringUse>) -> Vec<Diagnostic> {
                 && earlier.string == current.string
                 && !follows(earlier.end, current.onset)
         });
+        *found += sounding.len();
+        if *found > Project::MAX_STRING_CONFLICTS {
+            return Err(StructureError::TooManyStringConflicts {
+                part,
+                limit: Project::MAX_STRING_CONFLICTS,
+            });
+        }
         conflicts.extend(sounding.iter().map(|earlier| Diagnostic::StringConflict {
             note: current.note,
             other: earlier.note,
         }));
         sounding.push(current);
     }
-    conflicts
+    Ok(conflicts)
 }

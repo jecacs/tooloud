@@ -31,6 +31,9 @@ pub enum ValueError {
     TooManyDots(u8),
     /// A chord needs at least one note. An event without notes is a rest.
     EmptyChord,
+    /// An event would hold more than [`Event::MAX_NOTES`](crate::Event::MAX_NOTES)
+    /// notes.
+    TooManyNotes,
     /// String number 0 does not exist. Strings are numbered from 1.
     ZeroStringNumber,
     /// Voice number 0 does not exist. Voices are numbered from 1.
@@ -86,6 +89,11 @@ impl fmt::Display for ValueError {
                 formatter,
                 "a written value supports at most {} dots, got {dots}",
                 WrittenValue::MAX_DOTS
+            ),
+            Self::TooManyNotes => write!(
+                formatter,
+                "an event holds at most {} notes",
+                crate::Event::MAX_NOTES
             ),
             Self::EmptyChord => formatter
                 .write_str("a chord needs at least one note; an event without notes is a rest"),
@@ -180,6 +188,21 @@ pub enum StructureError {
         /// The number of strings on the instrument.
         string_count: usize,
     },
+    /// More pairs of notes share a string at once than validation reports.
+    ///
+    /// Each such pair is one
+    /// [`Diagnostic::StringConflict`](crate::Diagnostic::StringConflict).
+    /// Simultaneous notes on one string make a number of pairs that grows with
+    /// the square of their count, across chords, voices and staves alike, so
+    /// validation stops at
+    /// [`Project::MAX_STRING_CONFLICTS`](crate::Project::MAX_STRING_CONFLICTS)
+    /// pairs instead of reporting an incomplete result.
+    TooManyStringConflicts {
+        /// The part where the count passed the limit.
+        part: PartId,
+        /// The most pairs a project may hold.
+        limit: usize,
+    },
     /// The written pitch of a note needs more than a double sharp or flat, or
     /// lies outside MIDI 0 to 127.
     UnrepresentableWrittenPitch {
@@ -243,6 +266,10 @@ impl fmt::Display for StructureError {
                 formatter,
                 "note {note:?} uses string {}, but the instrument has {string_count} strings",
                 string.get()
+            ),
+            Self::TooManyStringConflicts { part, limit } => write!(
+                formatter,
+                "part {part:?} brings the project past {limit} pairs of notes that share a string at once"
             ),
             Self::UnrepresentableWrittenPitch { note } => write!(
                 formatter,

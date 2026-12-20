@@ -276,6 +276,15 @@ pub struct Event {
 }
 
 impl Event {
+    /// The most notes one event can hold.
+    ///
+    /// This bounds the memory and work of a chord. It is not a rule of
+    /// playability, which validation reports separately. 128 is the number of
+    /// MIDI note numbers, so a larger chord would have to repeat a pitch. It
+    /// leaves room for imported chords with conflicting notes on one string
+    /// and for instruments with more strings or keys than a guitar.
+    pub const MAX_NOTES: usize = 128;
+
     /// Creates an event that holds one note.
     ///
     /// The effective length is the length of the written value. Returns
@@ -307,21 +316,32 @@ impl Event {
     ///
     /// The notes keep the given order. Returns [`ValueError::EmptyChord`]
     /// without notes, because an event without notes is a
-    /// [rest](Event::rest), and [`ValueError::ArithmeticOverflow`] when the
-    /// end cannot be represented. Duplicate note identities are rejected when
-    /// the project is built. Two notes on one string stay valid and are
-    /// reported as [`Diagnostic::StringConflict`](crate::Diagnostic::StringConflict).
+    /// [rest](Event::rest), [`ValueError::TooManyNotes`] for more than
+    /// [`Event::MAX_NOTES`] notes, and [`ValueError::ArithmeticOverflow`] when
+    /// the end cannot be represented. Input whose size hint already promises
+    /// too many notes is rejected unread, and other input is read up to the
+    /// first note past the limit and no further. Duplicate note identities
+    /// are rejected when the project is built. Two notes on one string stay
+    /// valid and are reported as
+    /// [`Diagnostic::StringConflict`](crate::Diagnostic::StringConflict).
     pub fn chord(
         id: EventId,
         position: MeasurePosition,
         written_value: WrittenValue,
         notes: impl IntoIterator<Item = Note>,
     ) -> Result<Self, ValueError> {
-        let notes: Arc<[Note]> = notes.into_iter().collect();
+        let mut notes = notes.into_iter();
+        if notes.size_hint().0 > Self::MAX_NOTES {
+            return Err(ValueError::TooManyNotes);
+        }
+        let notes: Vec<Note> = notes.by_ref().take(Self::MAX_NOTES + 1).collect();
+        if notes.len() > Self::MAX_NOTES {
+            return Err(ValueError::TooManyNotes);
+        }
         if notes.is_empty() {
             return Err(ValueError::EmptyChord);
         }
-        Self::holding(id, position, written_value, notes)
+        Self::holding(id, position, written_value, notes.into())
     }
 
     /// Creates an event with its notes, checking that its end is
@@ -395,13 +415,18 @@ impl Event {
         )
     }
 
-    /// Returns the same event with one more note after its present notes.
-    pub(crate) fn with_added_note(&self, note: Note) -> Self {
+    /// Returns the same event with one more note after its present notes, or
+    /// [`ValueError::TooManyNotes`] when it already holds
+    /// [`Event::MAX_NOTES`].
+    pub(crate) fn with_added_note(&self, note: Note) -> Result<Self, ValueError> {
+        if self.notes.len() >= Self::MAX_NOTES {
+            return Err(ValueError::TooManyNotes);
+        }
         let notes = self.notes.iter().cloned().chain([note]).collect();
-        Self {
+        Ok(Self {
             notes,
             ..self.clone()
-        }
+        })
     }
 
     /// Returns the same event with the note of the same identity replaced.
