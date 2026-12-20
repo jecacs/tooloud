@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::identity::IdentityValue;
 use crate::{
-    Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Note,
+    Diagnostic, Event, EventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, Media, Note,
     NoteId, OrdinaryLength, Part, PartId, Project, Score, SpelledPitch, Staff, StaffId,
     StringNumber, StructureError, Timeline, Voice, VoiceSlot,
 };
@@ -27,11 +27,13 @@ pub(crate) struct Findings {
 pub(crate) fn validate(
     timeline: &Timeline,
     score: Option<&Score>,
+    media: &Media,
 ) -> Result<Findings, StructureError> {
     let mut validator = Validator::new(timeline);
     for part in score.iter().flat_map(|score| score.parts()) {
         validator.part(part)?;
     }
+    validator.media(timeline, media)?;
     Ok(Findings {
         diagnostics: validator.diagnostics,
         largest_identity: validator.largest_identity,
@@ -148,6 +150,55 @@ struct StringUse {
 }
 
 impl<'a> Validator<'a> {
+    /// Checks the sources and clips: unique identities, a clip plays a source
+    /// the project holds and stays within its frames, and a link names an
+    /// occurrence the form still starts where the link says.
+    fn media(&mut self, timeline: &Timeline, media: &Media) -> Result<(), StructureError> {
+        let mut sources = HashMap::with_capacity(media.sources().len());
+        for source in media.sources() {
+            if sources.insert(source.id(), source.frames()).is_some() {
+                return Err(StructureError::DuplicateSource(source.id()));
+            }
+            self.saw(source.id());
+        }
+        let mut tracks = HashSet::new();
+        let mut clips = HashSet::new();
+        for track in media.tracks() {
+            if !tracks.insert(track.id()) {
+                return Err(StructureError::DuplicateTrack(track.id()));
+            }
+            self.saw(track.id());
+            for clip in track.clips() {
+                if !clips.insert(clip.id()) {
+                    return Err(StructureError::DuplicateClip(clip.id()));
+                }
+                self.saw(clip.id());
+                let &frames = sources
+                    .get(&clip.source())
+                    .ok_or(StructureError::MissingSource {
+                        clip: clip.id(),
+                        source: clip.source(),
+                    })?;
+                if clip.range().end() > frames {
+                    return Err(StructureError::RangeBeyondSource {
+                        clip: clip.id(),
+                        end: clip.range().end(),
+                        frames,
+                    });
+                }
+                if let Some(link) = clip.link()
+                    && timeline.start_of(link.occurrence()) != Some(link.start())
+                {
+                    return Err(StructureError::StaleOccurrenceLink {
+                        clip: clip.id(),
+                        occurrence: link.occurrence(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn new(timeline: &'a Timeline) -> Self {
         let measures = timeline
             .measures()

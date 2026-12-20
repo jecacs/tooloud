@@ -274,6 +274,14 @@ pub struct TempoMark {
 }
 
 impl TempoMark {
+    /// A quarter note at 120 per minute, the tempo that MIDI assumes when a
+    /// file names none. A timeline plays at it until given a tempo map.
+    pub const DEFAULT: Self = Self {
+        beat: WrittenValue::QUARTER,
+        per_minute: Rational::integer(120),
+        quarters_per_minute: Rational::integer(120),
+    };
+
     /// Creates a marking of `per_minute` beats of `beat` per minute.
     ///
     /// Returns [`TempoError::NonPositiveTempo`] for a number that is not
@@ -487,6 +495,13 @@ impl TempoMap {
         let started = self.changes.partition_point(|change| change.at <= at);
         let index = started.checked_sub(1)?;
         self.changes.get(index).zip(self.starts.get(index))
+    }
+}
+
+impl Default for TempoMap {
+    /// Returns a map with [`TempoMark::DEFAULT`] throughout.
+    fn default() -> Self {
+        Self::constant(TempoMark::DEFAULT)
     }
 }
 

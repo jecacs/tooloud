@@ -25,6 +25,14 @@ impl Rational {
         denominator: NonZeroU64::MIN,
     };
 
+    /// The whole number `value`, which is always in lowest terms.
+    pub(crate) const fn integer(value: i64) -> Self {
+        Self {
+            numerator: value,
+            denominator: NonZeroU64::MIN,
+        }
+    }
+
     /// Creates the reduced fraction `numerator / denominator`.
     ///
     /// Returns [`ValueError::ZeroDenominator`] for a zero denominator. Every

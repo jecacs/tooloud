@@ -377,8 +377,10 @@ mod error;
 mod exact;
 mod identity;
 mod instrument;
+mod media;
 mod musical_time;
 mod pitch;
+mod playback;
 mod project;
 mod projection;
 mod proposal;
@@ -397,14 +399,16 @@ pub use command::{
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{
-    EventId, GrantId, MeasureId, NoteId, OperationId, PartId, ProjectId, ProposalId, ReviewId,
-    SessionId, StaffId, TransactionId,
+    ClipId, EventId, GrantId, MeasureId, NoteId, OperationId, PartId, ProjectId, ProposalId,
+    ReviewId, SessionId, SourceId, StaffId, TrackId, TransactionId,
 };
 pub use instrument::{
     Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
 };
+pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceRange, Track};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
+pub use playback::PlaybackEvent;
 pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use proposal::{Delegate, Dependency, EventChange, Evidence, NoteChange, Proposal, Target};
@@ -416,7 +420,7 @@ pub use tempo::{
     ElapsedTime, OutputFrame, PerformancePosition, SampleRate, TempoChange, TempoError, TempoMap,
     TempoMark,
 };
-pub use timeline::{Measure, Timeline};
+pub use timeline::{Measure, Occurrence, Timeline};
 
 use std::fmt;
 use std::num::NonZeroU32;

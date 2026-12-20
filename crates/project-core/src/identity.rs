@@ -143,6 +143,22 @@ identity! {
     GrantId
 }
 
+identity! {
+    /// Identifies an immutable media source, such as a recorded take.
+    SourceId
+}
+
+identity! {
+    /// Identifies an audio track, a lane of clips.
+    TrackId
+}
+
+identity! {
+    /// Identifies a clip: a range of one source placed on the timeline. Each
+    /// piece of a split clip has its own identity.
+    ClipId
+}
+
 /// The identity values a project can still give to new entities.
 ///
 /// Every value below the next one is in use or retired, so issuing from the

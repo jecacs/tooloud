@@ -156,6 +156,13 @@ pub struct WrittenValue {
 }
 
 impl WrittenValue {
+    /// An undotted quarter note, one quarter note long.
+    pub(crate) const QUARTER: Self = Self {
+        base: NoteValue::Quarter,
+        dots: 0,
+        length: OrdinaryLength(Rational::integer(1)),
+    };
+
     /// The largest supported number of augmentation dots.
     pub const MAX_DOTS: u8 = 4;
 

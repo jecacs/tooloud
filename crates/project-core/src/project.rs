@@ -6,7 +6,7 @@ use crate::identity::IdentitySequence;
 use crate::score::NoteInContext;
 use crate::validation::{note_facts, validate};
 use crate::{
-    Capo, EventId, Fingering, LocalOffset, MeasurePosition, NoteId, OrdinaryLength, PartId,
+    Capo, EventId, Fingering, LocalOffset, MeasurePosition, Media, NoteId, OrdinaryLength, PartId,
     ProjectId, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
 };
 
@@ -117,6 +117,7 @@ pub struct Project {
     id: ProjectId,
     timeline: Timeline,
     score: Option<Score>,
+    media: Media,
     diagnostics: Arc<[Diagnostic]>,
     revision: Revision,
     identities: IdentitySequence,
@@ -126,7 +127,10 @@ impl PartialEq for Project {
     fn eq(&self, other: &Self) -> bool {
         // The diagnostics derive from the timeline and score, so they agree
         // whenever those do.
-        self.id == other.id && self.timeline == other.timeline && self.score == other.score
+        self.id == other.id
+            && self.timeline == other.timeline
+            && self.score == other.score
+            && self.media == other.media
     }
 }
 
@@ -159,11 +163,29 @@ impl Project {
         timeline: Timeline,
         score: Option<Score>,
     ) -> Result<Self, StructureError> {
-        let findings = validate(&timeline, score.as_ref())?;
+        Self::with_media(id, timeline, score, Media::default())
+    }
+
+    /// Validates a candidate with sources and audio tracks and returns it as
+    /// a project snapshot.
+    ///
+    /// Besides the checks of [`Project::new`], every source, track and clip
+    /// needs its own identity, a clip must play a source the project holds,
+    /// within its frames, and a clip's link must name an occurrence that the
+    /// form starts where the link says. A project made only of recordings has
+    /// no score.
+    pub fn with_media(
+        id: ProjectId,
+        timeline: Timeline,
+        score: Option<Score>,
+        media: Media,
+    ) -> Result<Self, StructureError> {
+        let findings = validate(&timeline, score.as_ref(), &media)?;
         Ok(Self {
             id,
             timeline,
             score,
+            media,
             diagnostics: findings.diagnostics.into(),
             revision: Revision::INITIAL,
             identities: IdentitySequence::after(findings.largest_identity),
@@ -183,6 +205,11 @@ impl Project {
     /// Returns the score, if the project has one.
     pub fn score(&self) -> Option<&Score> {
         self.score.as_ref()
+    }
+
+    /// Returns the sources and audio tracks.
+    pub fn media(&self) -> &Media {
+        &self.media
     }
 
     /// Returns the playability diagnostics found when the project was validated.

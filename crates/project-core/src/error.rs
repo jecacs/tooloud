@@ -9,9 +9,9 @@
 use std::fmt;
 
 use crate::{
-    Alteration, Capo, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    OrdinaryLength, PartId, Rational, SpelledPitch, StaffId, Step, StringCount, StringNumber,
-    VoiceSlot, WrittenValue,
+    Alteration, Capo, ClipId, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
+    Occurrence, OrdinaryLength, PartId, Rational, SourceId, SpelledPitch, StaffId, Step,
+    StringCount, StringNumber, TrackId, VoiceSlot, WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -38,6 +38,20 @@ pub enum ValueError {
     ZeroStringNumber,
     /// Voice number 0 does not exist. Voices are numbered from 1.
     ZeroVoiceNumber,
+    /// Pass 0 of a measure does not exist. Passes are counted from 1.
+    ZeroPass,
+    /// A source needs at least one frame.
+    EmptySource,
+    /// A source holds more frames than
+    /// [`Source::MAX_FRAMES`](crate::Source::MAX_FRAMES).
+    SourceTooLong(u64),
+    /// A source range must start before it ends.
+    EmptySourceRange {
+        /// The first frame.
+        start: u64,
+        /// The exclusive end frame.
+        end: u64,
+    },
     /// A tuning needs at least one string.
     EmptyTuning,
     /// A tuning has more strings than a string number can address. The
@@ -99,6 +113,17 @@ impl fmt::Display for ValueError {
                 .write_str("a chord needs at least one note; an event without notes is a rest"),
             Self::ZeroStringNumber => formatter.write_str("strings are numbered from 1"),
             Self::ZeroVoiceNumber => formatter.write_str("voices are numbered from 1"),
+            Self::ZeroPass => formatter.write_str("passes are counted from 1"),
+            Self::EmptySource => formatter.write_str("a source needs at least one frame"),
+            Self::SourceTooLong(frames) => write!(
+                formatter,
+                "a source holds at most {} frames, got {frames}",
+                crate::Source::MAX_FRAMES
+            ),
+            Self::EmptySourceRange { start, end } => write!(
+                formatter,
+                "a source range must start before it ends, got {start} to {end}"
+            ),
             Self::EmptyTuning => formatter.write_str("a tuning needs at least one string"),
             Self::TooManyStrings(count) => write!(
                 formatter,
@@ -139,6 +164,46 @@ pub enum StructureError {
     EmptyTimeline,
     /// Two measures of the timeline share an identity.
     DuplicateMeasure(MeasureId),
+    /// A form must play at least one measure.
+    EmptyForm,
+    /// A form plays a measure that the grid does not contain.
+    UnknownFormMeasure(MeasureId),
+    /// A form has more entries than
+    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES).
+    FormTooLong,
+    /// The end of the performance, the sum of the lengths the form plays,
+    /// does not fit the exact representation of a position.
+    PerformanceTooLong,
+    /// Two sources share an identity.
+    DuplicateSource(SourceId),
+    /// Two audio tracks share an identity.
+    DuplicateTrack(TrackId),
+    /// Two clips share an identity, even on different tracks.
+    DuplicateClip(ClipId),
+    /// A clip plays a source the project does not hold.
+    MissingSource {
+        /// The clip.
+        clip: ClipId,
+        /// The source it names.
+        source: SourceId,
+    },
+    /// A clip's range ends after the last frame of its source.
+    RangeBeyondSource {
+        /// The clip.
+        clip: ClipId,
+        /// The exclusive end of its range.
+        end: u64,
+        /// The number of frames the source holds.
+        frames: u64,
+    },
+    /// A clip links to an occurrence that the form no longer starts where the
+    /// link says. The link must be resolved before the form can change.
+    StaleOccurrenceLink {
+        /// The clip.
+        clip: ClipId,
+        /// The occurrence it links to.
+        occurrence: Occurrence,
+    },
     /// Two parts of the score share an identity.
     DuplicatePart(PartId),
     /// Two staves of the score share an identity, even in different parts.
@@ -228,6 +293,40 @@ impl fmt::Display for StructureError {
             Self::DuplicateMeasure(measure) => {
                 write!(formatter, "measure identity {measure:?} appears twice")
             }
+            Self::EmptyForm => formatter.write_str("a form needs at least one measure"),
+            Self::UnknownFormMeasure(measure) => {
+                write!(
+                    formatter,
+                    "the form plays measure {measure:?}, which the grid lacks"
+                )
+            }
+            Self::FormTooLong => write!(
+                formatter,
+                "a form holds at most {} entries",
+                crate::Timeline::MAX_OCCURRENCES
+            ),
+            Self::PerformanceTooLong => {
+                formatter.write_str("the end of the performance cannot be represented")
+            }
+            Self::DuplicateSource(source) => {
+                write!(formatter, "source identity {source:?} appears twice")
+            }
+            Self::DuplicateTrack(track) => {
+                write!(formatter, "track identity {track:?} appears twice")
+            }
+            Self::DuplicateClip(clip) => write!(formatter, "clip identity {clip:?} appears twice"),
+            Self::MissingSource { clip, source } => write!(
+                formatter,
+                "clip {clip:?} plays source {source:?}, which the project lacks"
+            ),
+            Self::RangeBeyondSource { clip, end, frames } => write!(
+                formatter,
+                "clip {clip:?} plays up to frame {end}, but its source holds {frames} frames"
+            ),
+            Self::StaleOccurrenceLink { clip, occurrence } => write!(
+                formatter,
+                "clip {clip:?} links to {occurrence:?}, which the form no longer places there"
+            ),
             Self::DuplicatePart(part) => write!(formatter, "part identity {part:?} appears twice"),
             Self::DuplicateStaff(staff) => {
                 write!(formatter, "staff identity {staff:?} appears twice")

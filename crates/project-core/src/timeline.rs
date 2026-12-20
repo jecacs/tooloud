@@ -1,13 +1,25 @@
-//! The project timeline and its ordered measure grid.
+//! The project timeline: the measure grid, the order a performance plays the
+//! measures in, and the tempo map.
 //!
 //! The project owns the timeline, so the grid exists even when the project has
-//! no score, for example in an audio-only project. The timeline is the future
-//! home of the tempo map. M0.1 uses one measure grid shared by every part.
+//! no score, for example in an audio-only project. The grid lists the measures
+//! in written order. The form lists them in the order a performance plays
+//! them, so a repeated section appears twice. Each entry of the form is an
+//! [`Occurrence`] of its measure: the measure and its pass, counted from 1.
+//! Occurrences lie end to end on the linear performance axis, which starts at
+//! [`PerformancePosition::ORIGIN`], and the [`TempoMap`] turns positions on
+//! that axis into elapsed time. Without an explicit form a timeline plays its
+//! measures once in written order, and without a tempo map at
+//! [`TempoMark::DEFAULT`](crate::TempoMark::DEFAULT).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::{MeasureId, OrdinaryLength, StructureError};
+use crate::{
+    LocalOffset, MeasureId, OrdinaryLength, PerformancePosition, Rational, StructureError,
+    TempoMap, ValueError,
+};
 
 /// One measure of the grid, identified independently of its index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,20 +48,66 @@ impl Measure {
     }
 }
 
-/// The ordered measure grid of a project.
+/// One performance of a written measure: the measure and the pass, counted
+/// from 1, in which the form plays it.
 ///
-/// The order of the measures is the written order. Cloning a timeline is cheap:
-/// the measures are shared, never copied.
+/// A note written once in a repeated measure sounds once per occurrence. An
+/// occurrence names a place in the performance, not in the written score.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Occurrence {
+    measure: MeasureId,
+    pass: NonZeroU32,
+}
+
+impl Occurrence {
+    /// Names the `pass`-th performance of a measure.
+    ///
+    /// Returns [`ValueError::ZeroPass`] for pass 0, since passes count from 1.
+    pub fn new(measure: MeasureId, pass: u32) -> Result<Self, ValueError> {
+        let pass = NonZeroU32::new(pass).ok_or(ValueError::ZeroPass)?;
+        Ok(Self { measure, pass })
+    }
+
+    /// Returns the measure.
+    pub fn measure(self) -> MeasureId {
+        self.measure
+    }
+
+    /// Returns the pass, counted from 1.
+    pub fn pass(self) -> u32 {
+        self.pass.get()
+    }
+}
+
+/// The grid, form and tempo map of a project.
+///
+/// Cloning a timeline is cheap: its lists are shared, never copied. Two
+/// timelines are equal when their grid, form and tempo changes are, so a
+/// changed tempo or form is a change of the music.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Timeline {
     measures: Arc<[Measure]>,
+    /// The occurrences in performance order with their starts.
+    form: Arc<[(Occurrence, PerformancePosition)]>,
+    /// The exclusive end of the performance.
+    end: PerformancePosition,
+    tempo: TempoMap,
 }
 
 impl Timeline {
-    /// Creates a timeline from measures in written order.
+    /// The most entries a form may have.
     ///
-    /// Rejects an empty grid with [`StructureError::EmptyTimeline`] and a
-    /// repeated identity with [`StructureError::DuplicateMeasure`].
+    /// This bounds the memory of a form and the work of expanding it. 65,536
+    /// entries play a 64-measure song more than a thousand times.
+    pub const MAX_OCCURRENCES: usize = 65_536;
+
+    /// Creates a timeline from measures in written order, played once in that
+    /// order at [`TempoMark::DEFAULT`](crate::TempoMark::DEFAULT).
+    ///
+    /// Rejects an empty grid with [`StructureError::EmptyTimeline`], a
+    /// repeated identity with [`StructureError::DuplicateMeasure`] and a
+    /// performance whose end cannot be represented with
+    /// [`StructureError::PerformanceTooLong`].
     pub fn new(measures: impl IntoIterator<Item = Measure>) -> Result<Self, StructureError> {
         let measures: Arc<[Measure]> = measures.into_iter().collect();
         if measures.is_empty() {
@@ -61,7 +119,49 @@ impl Timeline {
                 return Err(StructureError::DuplicateMeasure(measure.id));
             }
         }
-        Ok(Self { measures })
+        let order: Vec<MeasureId> = measures.iter().map(Measure::id).collect();
+        let (form, end) = expand(&measures, &order)?;
+        Ok(Self {
+            measures,
+            form,
+            end,
+            tempo: TempoMap::default(),
+        })
+    }
+
+    /// Returns the same grid and tempo map played in another order.
+    ///
+    /// The order lists measure identities as a performance plays them, for
+    /// example the four measures of a repeated section twice. A measure may
+    /// appear any number of times, also never. Rejects an empty order with
+    /// [`StructureError::EmptyForm`], a measure the grid lacks with
+    /// [`StructureError::UnknownFormMeasure`], more than
+    /// [`MAX_OCCURRENCES`](Self::MAX_OCCURRENCES) entries with
+    /// [`StructureError::FormTooLong`], reading at most one entry past the
+    /// limit, and an unrepresentable end with
+    /// [`StructureError::PerformanceTooLong`].
+    pub fn with_form(
+        self,
+        order: impl IntoIterator<Item = MeasureId>,
+    ) -> Result<Self, StructureError> {
+        let mut order = order.into_iter();
+        if order.size_hint().0 > Self::MAX_OCCURRENCES {
+            return Err(StructureError::FormTooLong);
+        }
+        let order: Vec<MeasureId> = order.by_ref().take(Self::MAX_OCCURRENCES + 1).collect();
+        if order.len() > Self::MAX_OCCURRENCES {
+            return Err(StructureError::FormTooLong);
+        }
+        if order.is_empty() {
+            return Err(StructureError::EmptyForm);
+        }
+        let (form, end) = expand(&self.measures, &order)?;
+        Ok(Self { form, end, ..self })
+    }
+
+    /// Returns the same grid and form played with another tempo map.
+    pub fn with_tempo(self, tempo: TempoMap) -> Self {
+        Self { tempo, ..self }
     }
 
     /// Returns the measures in written order.
@@ -73,4 +173,84 @@ impl Timeline {
     pub fn measure(&self, id: MeasureId) -> Option<&Measure> {
         self.measures.iter().find(|measure| measure.id == id)
     }
+
+    /// Returns the occurrences in performance order, each with the position
+    /// where it starts.
+    pub fn occurrences(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (Occurrence, PerformancePosition)> + '_ {
+        self.form.iter().copied()
+    }
+
+    /// Returns the measure identities in the order a performance plays them.
+    pub fn form(&self) -> impl ExactSizeIterator<Item = MeasureId> + '_ {
+        self.form.iter().map(|(occurrence, _)| occurrence.measure)
+    }
+
+    /// Returns where an occurrence starts, or `None` when the form does not
+    /// play the measure that often.
+    pub fn start_of(&self, occurrence: Occurrence) -> Option<PerformancePosition> {
+        self.form
+            .iter()
+            .find(|(candidate, _)| *candidate == occurrence)
+            .map(|&(_, start)| start)
+    }
+
+    /// Returns the position of an offset within an occurrence, or `None`
+    /// when the form lacks the occurrence or the sum cannot be represented.
+    pub fn position(
+        &self,
+        occurrence: Occurrence,
+        offset: LocalOffset,
+    ) -> Option<PerformancePosition> {
+        self.start_of(occurrence)?.checked_add(offset.value())
+    }
+
+    /// Returns the exclusive end of the performance: the end of its last
+    /// occurrence.
+    pub fn end(&self) -> PerformancePosition {
+        self.end
+    }
+
+    /// Returns the tempo map.
+    pub fn tempo(&self) -> &TempoMap {
+        &self.tempo
+    }
+}
+
+/// Lays an order of measures end to end from the origin, numbering the
+/// passes of each measure. Returns the occurrences with their starts and the
+/// exclusive end.
+fn expand(
+    measures: &[Measure],
+    order: &[MeasureId],
+) -> Result<
+    (
+        Arc<[(Occurrence, PerformancePosition)]>,
+        PerformancePosition,
+    ),
+    StructureError,
+> {
+    let lengths: HashMap<MeasureId, Rational> = measures
+        .iter()
+        .map(|measure| (measure.id, measure.actual_length.value()))
+        .collect();
+    let mut passes: HashMap<MeasureId, NonZeroU32> = HashMap::new();
+    let mut start = PerformancePosition::ORIGIN;
+    let mut form = Vec::with_capacity(order.len());
+    for &measure in order {
+        let length = *lengths
+            .get(&measure)
+            .ok_or(StructureError::UnknownFormMeasure(measure))?;
+        let pass = match passes.get(&measure) {
+            None => NonZeroU32::MIN,
+            Some(previous) => previous.checked_add(1).ok_or(StructureError::FormTooLong)?,
+        };
+        passes.insert(measure, pass);
+        form.push((Occurrence { measure, pass }, start));
+        start = start
+            .checked_add(length)
+            .ok_or(StructureError::PerformanceTooLong)?;
+    }
+    Ok((form.into(), start))
 }
