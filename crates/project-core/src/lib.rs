@@ -180,6 +180,7 @@ mod instrument;
 mod musical_time;
 mod pitch;
 mod project;
+mod projection;
 mod rational;
 mod score;
 mod spelling;
@@ -192,6 +193,7 @@ pub use instrument::{Capo, Fingering, Fret, InstrumentAssignment, StringNumber, 
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, NoteDescription, Project};
+pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
 pub use spelling::KeySignature;

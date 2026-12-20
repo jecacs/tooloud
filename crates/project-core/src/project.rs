@@ -95,9 +95,26 @@ impl Project {
         &self.diagnostics
     }
 
+    /// Derives a read-only description of every note, in score order.
+    ///
+    /// One lazy pass visits parts, staves, voices, events and notes in their
+    /// stored order and reuses each part's instrument for its notes, so the
+    /// cost is linear in the size of the score and nothing is collected in
+    /// between. Use this to project a whole score or passage rather than
+    /// calling [`Project::describe_note`] for every note, which searches from
+    /// the start each time and makes the total cost quadratic.
+    pub fn describe_notes(&self) -> impl Iterator<Item = NoteDescription> + '_ {
+        self.score
+            .iter()
+            .flat_map(Score::notes_in_context)
+            .filter_map(|entry| describe(&entry))
+    }
+
     /// Derives a read-only description of one note.
     ///
-    /// Returns `None` when the project has no note with this identity.
+    /// Returns `None` when the project has no note with this identity. The
+    /// lookup searches the score in order, so its cost grows with the number
+    /// of notes before the one requested.
     pub fn describe_note(&self, note: NoteId) -> Option<NoteDescription> {
         self.score
             .as_ref()?
@@ -177,4 +194,75 @@ pub struct NoteDescription {
     pub capo: Capo,
     /// Playability diagnostics about this note.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::score::visits;
+    use crate::{
+        Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, LocalOffset,
+        Measure, MeasureId, MeasurePosition, Note, NoteId, NoteValue, OrdinaryLength, Part, PartId,
+        Project, ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber,
+        Timeline, Voice, VoiceNumber, WrittenValue,
+    };
+
+    /// A one-voice guitar part with `bars` measures of four quarter notes.
+    fn project_with_bars(bars: u64) -> Project {
+        let length = OrdinaryLength::new(Rational::new(4, 1).unwrap()).unwrap();
+        let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
+        let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+        let open_first = Fingering::new(StringNumber::new(1).unwrap(), Fret::OPEN);
+        let mut measures = Vec::new();
+        let mut events = Vec::new();
+        for bar in 0..bars {
+            let measure = MeasureId::new(u128::from(bar) + 1).unwrap();
+            measures.push(Measure::new(measure, length));
+            for beat in 0..4 {
+                let index = u128::from(bar * 4 + beat) + 1;
+                let onset =
+                    LocalOffset::new(Rational::new(i64::try_from(beat).unwrap(), 1).unwrap());
+                let note = Note::new(NoteId::new(index).unwrap(), e4, open_first);
+                let position = MeasurePosition::new(measure, onset.unwrap());
+                events.push(
+                    Event::new(EventId::new(index).unwrap(), position, quarter, note).unwrap(),
+                );
+            }
+        }
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events);
+        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]);
+        let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
+        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]);
+        let timeline = Timeline::new(measures).unwrap();
+        Project::new(
+            ProjectId::new(1).unwrap(),
+            timeline,
+            Some(Score::new([part])),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn describing_all_notes_visits_each_note_once() {
+        let project = project_with_bars(16);
+        visits::take();
+
+        let described = project.describe_notes().count();
+
+        assert_eq!(described, 64);
+        assert_eq!(visits::take(), 64);
+    }
+
+    #[test]
+    fn describing_notes_one_by_one_visits_a_quadratic_number_of_notes() {
+        let project = project_with_bars(16);
+        let identities: Vec<_> = project.describe_notes().map(|note| note.note).collect();
+        visits::take();
+
+        for identity in identities {
+            assert!(project.describe_note(identity).is_some());
+        }
+
+        // The k-th note is found after visiting k notes: 1 + 2 + ... + 64.
+        assert_eq!(visits::take(), 64 * 65 / 2);
+    }
 }

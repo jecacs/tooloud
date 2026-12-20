@@ -56,17 +56,43 @@ impl Score {
             part.staves.iter().flat_map(move |staff| {
                 staff.voices.iter().flat_map(move |voice| {
                     voice.events.iter().flat_map(move |event| {
-                        event.notes().iter().map(move |note| NoteInContext {
-                            part,
-                            staff,
-                            voice,
-                            event,
-                            note,
+                        event.notes().iter().map(move |note| {
+                            #[cfg(test)]
+                            visits::record();
+                            NoteInContext {
+                                part,
+                                staff,
+                                voice,
+                                event,
+                                note,
+                            }
                         })
                     })
                 })
             })
         })
+    }
+}
+
+/// Counts the notes that [`Score::notes_in_context`] visits, in unit tests
+/// only, so a test can show how often a traversal touches each note. Release
+/// and integration builds contain no counter.
+#[cfg(test)]
+pub(crate) mod visits {
+    use std::cell::Cell;
+
+    thread_local! {
+        static VISITED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Records one visited note on this thread.
+    pub(crate) fn record() {
+        VISITED.with(|visited| visited.set(visited.get() + 1));
+    }
+
+    /// Returns the notes visited on this thread since the last call.
+    pub(crate) fn take() -> usize {
+        VISITED.with(|visited| visited.replace(0))
     }
 }
 
