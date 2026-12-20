@@ -28,14 +28,26 @@
 //! caller, records a review and approves. A review says what the musician
 //! inspected: the score alone, or an audition of the sound, which also binds
 //! the revision it was heard at and the sound state outside the project. An
+//! audition is possible only while the proposal's base is the current
+//! revision, because only then is the candidate it renders what an approval
+//! publishes. Review, proposal and grant identities are not capabilities: the
+//! boundary is who holds the service, so an adapter never receives one. An
 //! approval publishes the reviewed change at most once. When unrelated work
 //! was published since the base, it applies only the reviewed voices and
 //! measures to the current snapshot, never the old full candidate.
 //!
 //! **Delegates.** An adapter for an agent receives a [`Delegate`] bound to a
 //! grant. It can propose and discard within the grant's targets and do nothing
-//! else. The grant is checked before any other step of every request, also
-//! before a retry is answered from its receipt.
+//! else. After the project and session, the grant is checked before every
+//! other step of a request, also before a retry is answered from its receipt.
+//! Each caller has its own operation identities, and a delegate cannot tell a
+//! proposal of another caller from a missing one. A retry of the trusted
+//! caller is answered from its receipt even after the grant of the proposal
+//! it approved was revoked: the approval happened.
+//!
+//! Previews of single edits, such as `Project::propose_fret_edit`, compute a
+//! replacement note and keep nothing. A proposal here is kept by the service
+//! with its candidate and facts until it is approved or discarded.
 
 use std::collections::{HashMap, HashSet};
 
@@ -77,8 +89,10 @@ pub enum Evidence {
     ScoreOnly,
     /// The sound of the candidate, heard against the current project and the
     /// current sound state outside it, such as the mix and plugin settings.
-    /// Any later transaction or recorded sound change makes it stale, even
-    /// when the proposal itself stays fresh.
+    /// It needs the proposal's base to be the current revision, because only
+    /// then is the candidate what an approval publishes. Any later
+    /// transaction or recorded sound change makes it stale, even when the
+    /// proposal itself stays fresh.
     Audition,
 }
 
@@ -126,7 +140,7 @@ pub struct Proposal {
     commands: Vec<Command>,
     playability: Playability,
     grant: Option<GrantId>,
-    candidate: Project,
+    candidate: Option<Project>,
     results: Vec<CommandResult>,
     region: Vec<RegionSpan>,
     events: Vec<EventChange>,
@@ -163,10 +177,12 @@ impl Proposal {
         self.grant
     }
 
-    /// Returns the candidate: the base snapshot with the change applied. It
-    /// carries the base revision and is never published as it is.
-    pub fn candidate(&self) -> &Project {
-        &self.candidate
+    /// Returns the candidate while the proposal is open: the base snapshot
+    /// with the change applied, carrying the base revision. An approval at
+    /// the base publishes it at a new revision. After approval or discard the
+    /// service releases it, and this returns `None`.
+    pub fn candidate(&self) -> Option<&Project> {
+        self.candidate.as_ref()
     }
 
     /// Returns what each command did, with the identities reserved for new
@@ -238,6 +254,12 @@ pub(crate) enum State {
 }
 
 impl Pending {
+    /// Releases the candidate of a proposal that can no longer be approved.
+    /// Its diff, results and facts stay for inspection.
+    pub(crate) fn release(&mut self) {
+        self.proposal.candidate = None;
+    }
+
     /// Builds the record of a new proposal from a checked batch.
     pub(crate) fn new(built: Built, versions: &Versions, base: &Project) -> Self {
         let reads = reads_of(base, &built.touched_cells);
@@ -255,7 +277,7 @@ impl Pending {
                 commands: built.commands,
                 playability: built.playability,
                 grant: built.grant,
-                candidate: built.candidate,
+                candidate: Some(built.candidate),
                 results: built.results,
                 region: built.region,
                 events,
@@ -417,6 +439,8 @@ pub(crate) fn reads_of(snapshot: &Project, touched: &[Cell]) -> Vec<Dependency> 
     let parts = parts_by_staff(snapshot);
     for &(slot, measure) in touched {
         let Some(part) = parts.get(&slot.staff()) else {
+            // The service cannot name what this cell depends on.
+            add(Dependency::Document);
             continue;
         };
         for staff in part.staves() {
@@ -594,8 +618,9 @@ fn describe_in(cell: &InCell<'_>, event: &Event, note: &Note) -> Option<NoteDesc
 /// to propose and discard within it and nothing else.
 ///
 /// A delegate borrows the service, so its requests take the same serialized
-/// path as those of the trusted caller. The grant is checked first, before a
-/// retry is answered from its receipt, so a revoked grant stops even a retry.
+/// path as those of the trusted caller. After the project and session, the
+/// grant is checked before a retry is answered from its receipt, so a revoked
+/// grant stops even a retry.
 /// A delegate cannot review, approve, edit, undo or redo: those requests are
 /// refused with [`CommandError::Denied`].
 #[derive(Debug)]
@@ -636,7 +661,9 @@ impl Delegate<'_> {
     /// # Errors
     ///
     /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`]
-    /// before any other check, [`CommandError::Denied`] for any other action
+    /// before any check after the project and session,
+    /// [`CommandError::UnknownProposal`] for a proposal of another caller, as
+    /// for a missing one, [`CommandError::Denied`] for any other action
     /// and [`CommandError::OutOfScope`] for a proposal that would write
     /// outside the grant, as well as every error of
     /// [`CommandService::submit`].

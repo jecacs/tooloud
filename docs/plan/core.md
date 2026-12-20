@@ -84,6 +84,8 @@ Build an in-memory proposal service over the command entry point. Bind a proposa
 
 Prove that a changed guitar tuning or newly filled gap rejects the affected proposal. An unrelated piano annotation can pass when dependencies are demonstrably disjoint. A changed mix invalidates a reviewed audition independently of score validity. Use the conservative revision check when unsure. Cover duplicate delivery within the live project here. [P1](project-and-mcp.md#p1) defines durable replay boundaries and [B1](project-and-mcp.md#b1) tests real reconnects and revocation.
 
+The [M0.4 evidence](../compatibility/m0.4-proposals.md#acceptance-tests) names the tests for each case, the measured costs and the choices for the owner to confirm.
+
 **Next consumer.** Give [AI1](ai-studio.md#ai1) the same candidate builder, dependencies and trusted commit boundary. Keep an immutable base plus a distinct candidate identity. Test that changing only the candidate invalidates its old approval. Do not add a planner, a plugin, wire types or a second history to M0.
 
 ## M0.5

@@ -11,8 +11,8 @@ use librecompose_project_core::{
     KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteChange,
     NoteDescription, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Outcome, Part,
     PartId, Playability, Project, ProjectId, ProposalId, Rational, Receipt, RegionSpan, Request,
-    ReviewId, Revision, Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, Target,
-    Timeline, TransactionId, Voice, VoiceNumber, VoiceSlot, WrittenValue,
+    ReviewId, Revision, Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber,
+    StructureError, Target, Timeline, TransactionId, Voice, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7004;
@@ -104,6 +104,57 @@ fn g1_project() -> Project {
         ProjectId::new(PROJECT).unwrap(),
         Timeline::new(bars).unwrap(),
         Some(Score::new([guitar])),
+    )
+    .unwrap()
+}
+
+/// A second staff of the guitar and a second part with one staff.
+const SECOND_STAFF: u128 = 0x3402;
+const SECOND_PART: u128 = 0x2402;
+const OTHER_STAFF: u128 = 0x3403;
+
+fn second_staff() -> VoiceSlot {
+    VoiceSlot::new(
+        StaffId::new(SECOND_STAFF).unwrap(),
+        VoiceNumber::new(1).unwrap(),
+    )
+}
+
+fn other_part() -> VoiceSlot {
+    VoiceSlot::new(
+        StaffId::new(OTHER_STAFF).unwrap(),
+        VoiceNumber::new(1).unwrap(),
+    )
+}
+
+/// [`g1_project`] whose guitar also has an empty second staff, beside an
+/// empty second guitar part.
+fn staves_project() -> Project {
+    let first = Staff::new(
+        StaffId::new(GUITAR_STAFF).unwrap(),
+        [
+            Voice::new(VoiceNumber::new(1).unwrap(), [g1_event()]),
+            Voice::new(VoiceNumber::new(2).unwrap(), []),
+        ],
+    );
+    let second = Staff::new(
+        StaffId::new(SECOND_STAFF).unwrap(),
+        [Voice::new(VoiceNumber::new(1).unwrap(), [])],
+    );
+    let other = Staff::new(
+        StaffId::new(OTHER_STAFF).unwrap(),
+        [Voice::new(VoiceNumber::new(1).unwrap(), [])],
+    );
+    let guitar = || InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
+    let parts = [
+        Part::new(PartId::new(GUITAR).unwrap(), guitar(), [first, second]),
+        Part::new(PartId::new(SECOND_PART).unwrap(), guitar(), [other]),
+    ];
+    let bars = [BAR_1, BAR_2].map(|bar| Measure::new(measure_id(bar), quarters(4, 1)));
+    Project::new(
+        ProjectId::new(PROJECT).unwrap(),
+        Timeline::new(bars).unwrap(),
+        Some(Score::new(parts)),
     )
     .unwrap()
 }
@@ -301,7 +352,9 @@ mod reference {
         assert_eq!(preview_a.region(), [g1_span()]);
         assert!(preview_a.diagnostics().is_empty());
         assert_eq!(
-            preview_a.candidate().describe_note(note_id(G1)),
+            preview_a
+                .candidate()
+                .and_then(|candidate| candidate.describe_note(note_id(G1))),
             Some(g1_at_fret_two())
         );
         let preview_b = service.proposal(b).unwrap();
@@ -576,6 +629,32 @@ mod identities {
     }
 
     #[test]
+    fn an_approval_keeps_the_reservations_of_later_proposals_retired() {
+        let mut service = CommandService::open(staves_project(), session());
+        let first = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        let later = propose_now(
+            &mut service,
+            2,
+            [insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0)],
+        );
+        let reserved = inserted(service.proposal(later).unwrap().results());
+        approve_now(&mut service, 3, first).unwrap();
+
+        // A manual insertion in the other part leaves `later` fresh.
+        let manual = accept(
+            &mut service,
+            4,
+            edit([insert_note(other_part(), at(BAR_2, 0, 1), 2, 0)]),
+        );
+
+        let issued = inserted(results_of(&manual));
+        assert_ne!(issued.0, reserved.0);
+        assert_ne!(issued.1, reserved.1);
+        let approved = approve_now(&mut service, 5, later).unwrap();
+        assert_eq!(inserted(results_of(&approved)), reserved);
+    }
+
+    #[test]
     fn a_service_opened_on_an_older_clone_forks_the_identity_record() {
         let start = g1_project();
         let mut service = CommandService::open(start.clone(), session());
@@ -796,6 +875,120 @@ mod approval {
             Err(CommandError::UnknownProposal(proposal))
         );
         assert!(later.proposal(proposal).is_none());
+    }
+
+    #[test]
+    fn the_review_is_checked_before_freshness() {
+        let mut service = CommandService::open(g1_project(), session());
+        let proposal = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        let review = service.review(proposal, Evidence::ScoreOnly).unwrap();
+        service.revoke_review(review).unwrap();
+        accept(&mut service, 2, edit([g1_to_fret(3)]));
+
+        assert_eq!(
+            service.submit(request(
+                Revision::new(1),
+                3,
+                Action::Approve { proposal, review },
+            )),
+            Err(CommandError::ReviewRevoked(review))
+        );
+    }
+
+    #[test]
+    fn a_fresh_proposal_can_meet_the_conflict_budget_at_approval() {
+        // The second part holds a chord of 91 E4 on one string: 4,095 pairs,
+        // one below the budget.
+        let e4 = natural(Step::E, 4);
+        let chord = Event::chord(
+            event_id(0x4900),
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            (0..91).map(|index| Note::new(note_id(0x5900 + index), e4, fingering(1, 0))),
+        )
+        .unwrap();
+        let base = staves_project();
+        let parts: Vec<Part> = base
+            .score()
+            .unwrap()
+            .parts()
+            .iter()
+            .map(|part| {
+                if part.id() == PartId::new(SECOND_PART).unwrap() {
+                    let staff = Staff::new(
+                        StaffId::new(OTHER_STAFF).unwrap(),
+                        [Voice::new(VoiceNumber::new(1).unwrap(), [chord.clone()])],
+                    );
+                    Part::new(part.id(), part.instrument().clone(), [staff])
+                } else {
+                    part.clone()
+                }
+            })
+            .collect();
+        let start =
+            Project::new(base.id(), base.timeline().clone(), Some(Score::new(parts))).unwrap();
+        assert_eq!(start.diagnostics().len(), 4_095);
+        let mut service = CommandService::open(start, session());
+        // One more pair: F4 on the first string with g1.
+        let proposal = propose_now(
+            &mut service,
+            1,
+            [insert_note(guitar_slot(2), at(BAR_1, 0, 1), 1, 1)],
+        );
+        let review = service.review(proposal, Evidence::ScoreOnly).unwrap();
+        // Unrelated work in bar 2 adds another pair, which the proposal did
+        // not read: the budget counts the whole project.
+        accept(
+            &mut service,
+            2,
+            edit([
+                insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0),
+                insert_note(guitar_slot(2), at(BAR_2, 0, 1), 2, 1),
+            ]),
+        );
+        let held = service.snapshot().clone();
+
+        let refused = service.submit(request(
+            Revision::new(1),
+            3,
+            Action::Approve { proposal, review },
+        ));
+
+        assert!(
+            matches!(
+                refused,
+                Err(CommandError::Invalid(
+                    StructureError::TooManyStringConflicts { .. }
+                ))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(service.snapshot(), &held);
+        assert_eq!(service.revision(), Revision::new(1));
+        assert_eq!(service.changed(proposal), Ok(vec![]));
+    }
+
+    #[test]
+    fn an_approved_or_discarded_proposal_releases_its_candidate() {
+        let mut service = CommandService::open(g1_project(), session());
+        let approved = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        let discarded = propose_now(&mut service, 2, [g1_to_fret(3)]);
+        assert!(service.proposal(approved).unwrap().candidate().is_some());
+
+        approve_now(&mut service, 3, approved).unwrap();
+        accept(
+            &mut service,
+            4,
+            Action::Discard {
+                proposal: discarded,
+            },
+        );
+
+        for proposal in [approved, discarded] {
+            let kept = service.proposal(proposal).unwrap();
+            assert!(kept.candidate().is_none());
+            assert_eq!(kept.notes().len(), 1);
+        }
     }
 
     #[test]
@@ -1034,6 +1227,99 @@ mod dependencies {
     }
 
     #[test]
+    fn a_note_on_another_staff_of_the_part_makes_a_proposal_stale() {
+        let mut service = CommandService::open(staves_project(), session());
+        let proposal = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        let other_staff = Dependency::Cell {
+            voice: second_staff(),
+            measure: measure_id(BAR_1),
+        };
+        let reads = service.proposal(proposal).unwrap().reads().to_vec();
+        assert!(reads.contains(&other_staff), "{reads:?}");
+        // Another part may share no string with the guitar.
+        accept(
+            &mut service,
+            2,
+            edit([insert_note(other_part(), at(BAR_1, 0, 1), 1, 1)]),
+        );
+        assert_eq!(service.changed(proposal), Ok(vec![]));
+
+        // The guitar's second staff now sounds on its first string with g1.
+        accept(
+            &mut service,
+            3,
+            edit([insert_note(second_staff(), at(BAR_1, 0, 1), 1, 1)]),
+        );
+
+        assert_eq!(service.changed(proposal), Ok(vec![other_staff]));
+        assert_eq!(
+            service.review(proposal, Evidence::ScoreOnly),
+            Err(CommandError::StaleProposal {
+                proposal,
+                changed: vec![other_staff],
+            })
+        );
+    }
+
+    #[test]
+    fn an_approval_that_writes_two_bars_makes_a_proposal_reading_either_stale() {
+        let mut service = CommandService::open(g1_project(), session());
+        let wide = propose_now(
+            &mut service,
+            1,
+            [
+                g1_to_fret(2),
+                insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0),
+            ],
+        );
+        let narrow = propose_now(
+            &mut service,
+            2,
+            [insert_note(guitar_voice(), at(BAR_2, 1, 1), 3, 0)],
+        );
+        let narrow_review = service.review(narrow, Evidence::ScoreOnly).unwrap();
+        approve_now(&mut service, 3, wide).unwrap();
+
+        // Applying the narrow proposal now would drop the note the wide one
+        // wrote in bar 2.
+        assert_eq!(
+            service.submit(request(
+                Revision::new(1),
+                4,
+                Action::Approve {
+                    proposal: narrow,
+                    review: narrow_review,
+                },
+            )),
+            Err(CommandError::StaleProposal {
+                proposal: narrow,
+                changed: vec![cell(1, BAR_2)],
+            })
+        );
+    }
+
+    #[test]
+    fn a_cell_touched_but_left_as_it_was_is_read() {
+        let mut service = CommandService::open(g1_project(), session());
+        let proposal = propose_now(
+            &mut service,
+            1,
+            [
+                g1_to_fret(3),
+                g1_to_fret(0),
+                insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0),
+            ],
+        );
+        let built = service.proposal(proposal).unwrap();
+        assert_eq!(built.writes(), [cell(1, BAR_2)]);
+        assert!(built.reads().contains(&cell(1, BAR_1)));
+
+        accept(&mut service, 2, edit([g1_to_fret(2)]));
+
+        assert_eq!(service.changed(proposal), Ok(vec![cell(1, BAR_1)]));
+    }
+
+    #[test]
     fn an_unchanged_batch_writes_nothing_and_keeps_proposals_fresh() {
         let mut service = CommandService::open(g1_project(), session());
         let proposal = propose_now(&mut service, 1, [g1_to_fret(2)]);
@@ -1083,6 +1369,62 @@ mod diff {
         assert_eq!(
             change.after.as_ref().map(|event| event.written_value()),
             Some(half)
+        );
+    }
+
+    #[test]
+    fn events_within_a_span_are_listed_by_onset() {
+        let mut service = CommandService::open(g1_project(), session());
+        // The new rest at beat 2 comes before the deleted g1 at beat 0 in
+        // the order the comparison meets them.
+        let batch = [
+            Command::DeleteEvent {
+                event: EventRef::Existing(event_id(G1_EVENT)),
+            },
+            Command::InsertRest {
+                voice: guitar_voice(),
+                position: at(BAR_1, 2, 1),
+                value: quarter_note(),
+            },
+        ];
+
+        let proposal = propose_now(&mut service, 1, batch);
+
+        let listed: Vec<_> = service
+            .proposal(proposal)
+            .unwrap()
+            .events()
+            .iter()
+            .map(|change| {
+                let event = change.after.as_ref().or(change.before.as_ref());
+                (
+                    event.map(|event| event.position()),
+                    change.before.is_some(),
+                    change.after.is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (Some(at(BAR_1, 0, 1)), true, false),
+                (Some(at(BAR_1, 2, 1)), false, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_candidate_carries_the_revision_it_was_built_on() {
+        let mut service = CommandService::open(g1_project(), session());
+        accept(&mut service, 1, edit([g1_to_fret(3)]));
+
+        let proposal = propose_now(&mut service, 2, [g1_to_fret(2)]);
+
+        let built = service.proposal(proposal).unwrap();
+        assert_eq!(built.base(), Revision::new(1));
+        assert_eq!(
+            built.candidate().map(Project::revision),
+            Some(Revision::new(1))
         );
     }
 
@@ -1177,6 +1519,31 @@ mod evidence {
         // can approve it.
         let approved = approve_now(&mut service, 4, proposal).unwrap();
         assert_eq!(approved.revision, Revision::new(2));
+    }
+
+    #[test]
+    fn an_audition_needs_a_proposal_built_on_the_current_revision() {
+        let mut service = CommandService::open(g1_project(), session());
+        let proposal = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        accept(
+            &mut service,
+            2,
+            edit([insert_note(guitar_voice(), at(BAR_2, 0, 1), 2, 0)]),
+        );
+
+        // The candidate lacks the new note, so it is not what an approval
+        // would publish, and no one could have heard that.
+        assert_eq!(
+            service.review(proposal, Evidence::Audition),
+            Err(CommandError::AuditionNotCurrent {
+                proposal,
+                base: Revision::INITIAL,
+                current: Revision::new(1),
+            })
+        );
+        let rebuilt = propose_now(&mut service, 3, [g1_to_fret(2)]);
+        assert!(service.review(rebuilt, Evidence::Audition).is_ok());
+        assert!(service.review(proposal, Evidence::ScoreOnly).is_ok());
     }
 
     #[test]
@@ -1343,7 +1710,7 @@ mod delegates {
                 3,
                 Action::Discard { proposal: trusted },
             )),
-            Err(CommandError::Denied)
+            Err(CommandError::UnknownProposal(trusted))
         );
         assert!(agent.proposal(trusted).is_none());
         let withdrawn = agent
@@ -1357,15 +1724,103 @@ mod delegates {
     }
 
     #[test]
-    fn one_operation_identity_cannot_answer_both_callers() {
+    fn each_caller_has_its_own_operation_identities() {
         let mut service = CommandService::open(g1_project(), session());
         let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
         let ask = request(Revision::INITIAL, 1, propose([g1_to_fret(2)]));
-        service.submit(ask.clone()).unwrap();
+        let trusted = service.submit(ask.clone()).unwrap();
+
+        // The delegate's operation 1 is its own: it neither receives nor
+        // conflicts with the trusted caller's receipt.
+        let delegated = service.delegate(grant).submit(ask.clone()).unwrap();
+
+        assert_ne!(proposed(&delegated), proposed(&trusted));
+        assert_eq!(service.submit(ask.clone()), Ok(trusted));
+        assert_eq!(service.delegate(grant).submit(ask), Ok(delegated));
+    }
+
+    #[test]
+    fn a_foreign_proposal_looks_missing_to_a_delegate() {
+        let mut service = CommandService::open(g1_project(), session());
+        let trusted = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        let grant = service.grant(guitar_bars(&[BAR_2])).unwrap();
+        let missing = ProposalId::new(0xDEAD).unwrap();
+        let mut agent = service.delegate(grant);
+
+        for (operation_value, proposal) in [(1, trusted), (2, missing)] {
+            assert_eq!(
+                agent.submit(request(
+                    Revision::INITIAL,
+                    operation_value,
+                    Action::Discard { proposal },
+                )),
+                Err(CommandError::UnknownProposal(proposal))
+            );
+        }
+    }
+
+    #[test]
+    fn the_project_and_session_come_before_the_grant_and_the_grant_before_the_action() {
+        let mut service = CommandService::open(g1_project(), session());
+        let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        service.revoke_grant(grant).unwrap();
+        let other = SessionId::new(SESSION + 5).unwrap();
+
+        let wrong_session = request_in(other, Revision::INITIAL, 1, propose([g1_to_fret(2)]));
+        assert_eq!(
+            service.delegate(grant).submit(wrong_session),
+            Err(CommandError::WrongSession(other))
+        );
+        // An action a delegate may never take still meets the grant first.
+        assert_eq!(
+            service
+                .delegate(grant)
+                .submit(request(Revision::INITIAL, 2, Action::Undo)),
+            Err(CommandError::GrantRevoked(grant))
+        );
+    }
+
+    #[test]
+    fn a_trusted_retry_after_revocation_returns_the_receipt() {
+        let mut service = CommandService::open(g1_project(), session());
+        let grant = service.grant(guitar_bars(&[BAR_1])).unwrap();
+        let proposal = proposed(
+            &service
+                .delegate(grant)
+                .submit(request(Revision::INITIAL, 1, propose([g1_to_fret(2)])))
+                .unwrap(),
+        );
+        let review = service.review(proposal, Evidence::ScoreOnly).unwrap();
+        let approve = request(Revision::INITIAL, 2, Action::Approve { proposal, review });
+        let approved = service.submit(approve.clone()).unwrap();
+
+        service.revoke_grant(grant).unwrap();
+
+        // The approval happened, so its retry is answered from the receipt.
+        assert_eq!(service.submit(approve), Ok(approved));
+    }
+
+    #[test]
+    fn a_grant_on_another_part_covers_nothing_of_this_part() {
+        let mut service = CommandService::open(staves_project(), session());
+        let grant = service
+            .grant(vec![Target::Measures {
+                part: PartId::new(SECOND_PART).unwrap(),
+                measures: vec![measure_id(BAR_1)],
+            }])
+            .unwrap();
+
+        let refused =
+            service
+                .delegate(grant)
+                .submit(request(Revision::INITIAL, 1, propose([g1_to_fret(2)])));
 
         assert_eq!(
-            service.delegate(grant).submit(ask),
-            Err(CommandError::OperationConflict(operation(1)))
+            refused,
+            Err(CommandError::OutOfScope {
+                grant,
+                dependency: cell(1, BAR_1),
+            })
         );
     }
 

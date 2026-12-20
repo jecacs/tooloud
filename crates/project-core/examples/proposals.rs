@@ -9,10 +9,11 @@
 //! as an edit would, then derives its diff and the facts it read. An approval
 //! on an unchanged revision publishes that candidate. After a disjoint edit
 //! in the last bar it applies the reviewed bar to the current snapshot and
-//! validates the result again. The resident column reads the resident set
-//! size from `/proc/self/status` on Linux, divided by the number of kept
-//! proposals, and prints `n/a` elsewhere. Timings vary between runs and
-//! machines. Compare their growth, not single values.
+//! validates the result again. The last column is the size of the voice that
+//! each open proposal's candidate copies: the session keeps it until the
+//! proposal is approved or discarded, and every other branch is shared.
+//! Timings vary between runs and machines. Compare their growth, not single
+//! values.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -30,7 +31,7 @@ const STEPS: u32 = 128;
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!(
-        "| Notes | Voices | Events per voice | Propose (µs) | Review (µs) | Approve at the base (µs) | Approve after a disjoint edit (µs) | Resident growth per kept proposal (KiB) |"
+        "| Notes | Voices | Events per voice | Propose (µs) | Review (µs) | Approve at the base (µs) | Approve after a disjoint edit (µs) | Voice copy per open proposal (KiB) |"
     );
     println!("|---:|---:|---:|---:|---:|---:|---:|---:|");
     for notes in [1_024, 4_096, 16_384] {
@@ -49,7 +50,6 @@ fn measure(notes: u64, voices: u64) -> Result<(), Box<dyn Error>> {
     let mut operation = 0;
 
     // Proposals that stay open, kept by the session.
-    let resident_before = resident_bytes();
     let started = Instant::now();
     let mut kept = Vec::new();
     for step in 0..STEPS {
@@ -57,9 +57,6 @@ fn measure(notes: u64, voices: u64) -> Result<(), Box<dyn Error>> {
         kept.push(propose(&mut service, &mut operation, refret(0, fret)?)?);
     }
     let propose_time = per_step(started.elapsed());
-    let retained = resident_bytes()
-        .zip(resident_before)
-        .map(|(after, before)| after.saturating_sub(before) as f64 / f64::from(STEPS) / 1024.0);
     let started = Instant::now();
     for &proposal in &kept {
         service.review(proposal, Evidence::ScoreOnly)?;
@@ -98,9 +95,9 @@ fn measure(notes: u64, voices: u64) -> Result<(), Box<dyn Error>> {
         after_edit += started.elapsed();
     }
 
-    let retained = retained.map_or_else(|| "n/a".to_owned(), |kib| format!("{kib:.1}"));
+    let copied = (per_voice as f64) * (size_of::<Event>() as f64) / 1024.0;
     println!(
-        "| {notes} | {voices} | {per_voice} | {propose_time:.1} | {review_time:.1} | {:.1} | {:.1} | {retained} |",
+        "| {notes} | {voices} | {per_voice} | {propose_time:.1} | {review_time:.1} | {:.1} | {:.1} | {copied:.1} |",
         per_step(at_base),
         per_step(after_edit)
     );
@@ -206,13 +203,4 @@ fn project(notes: u64, voices: u64) -> Result<Project, Box<dyn Error>> {
         Timeline::new(measures)?,
         Some(Score::new(parts)),
     )?)
-}
-
-/// Returns the resident set size of this process on Linux, from the
-/// kibibytes that `/proc/self/status` reports, so no page size is assumed.
-fn resident_bytes() -> Option<u64> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
-    let kibibytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kibibytes * 1024)
 }

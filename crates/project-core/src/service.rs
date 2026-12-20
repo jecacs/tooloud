@@ -139,7 +139,8 @@ pub struct UnplayableNote {
 ///
 /// The refusal changes no music, revision, stack, receipt, proposal, review
 /// or grant. A rejected batch or proposal still retires the identities it
-/// issued, because the error may name them.
+/// issued: its error may name them, and no issued identity is ever issued
+/// again.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandError {
     /// The request names another project.
@@ -253,6 +254,18 @@ pub enum CommandError {
     /// changed since, so the approval cannot count as heard. A score-only
     /// review can still approve the proposal while it is fresh.
     AuditionStale(ReviewId),
+    /// An audition renders the proposal's candidate, which is what an
+    /// approval would publish only while nothing was published since the
+    /// base. Build a new proposal on the current revision to hear it, or
+    /// review the score only.
+    AuditionNotCurrent {
+        /// The proposal.
+        proposal: ProposalId,
+        /// Its base revision.
+        base: Revision,
+        /// The current revision.
+        current: Revision,
+    },
 }
 
 impl fmt::Display for CommandError {
@@ -331,6 +344,16 @@ impl fmt::Display for CommandError {
                 formatter,
                 "the audition of review {review:?} no longer matches what would be published"
             ),
+            Self::AuditionNotCurrent {
+                proposal,
+                base,
+                current,
+            } => write!(
+                formatter,
+                "proposal {proposal:?} was built on revision {}, but the current revision is {}",
+                base.get(),
+                current.get()
+            ),
         }
     }
 }
@@ -359,12 +382,19 @@ pub struct CommandService {
     snapshot: Project,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    receipts: HashMap<OperationId, Accepted>,
+    /// The receipts of accepted operations, by caller: the trusted caller,
+    /// or the grant of a delegate. Each caller has its own operation
+    /// identities, so no caller learns what another has asked.
+    receipts: HashMap<(Option<GrantId>, OperationId), Accepted>,
     transactions: IdentitySequence,
     /// The identities of proposals, reviews and grants issued in the session.
     issued: IdentitySequence,
     proposals: HashMap<ProposalId, Pending>,
     reviews: HashMap<ReviewId, Review>,
+    /// The latest review of each proposal, the only one an approval accepts.
+    latest: HashMap<ProposalId, ReviewId>,
+    /// The auditions that a sound change outside the project would spoil.
+    auditions: Vec<ReviewId>,
     grants: HashMap<GrantId, Grant>,
     /// The version of every fact the session has written.
     versions: Versions,
@@ -384,12 +414,10 @@ struct Step {
     writes: Vec<Dependency>,
 }
 
-/// An accepted request, the delegate grant it came under, if any, and its
-/// receipt.
+/// An accepted request and its receipt.
 #[derive(Debug)]
 struct Accepted {
     request: Request,
-    delegate: Option<GrantId>,
     receipt: Receipt,
 }
 
@@ -471,6 +499,8 @@ impl CommandService {
             issued: IdentitySequence::after(0),
             proposals: HashMap::new(),
             reviews: HashMap::new(),
+            latest: HashMap::new(),
+            auditions: Vec::new(),
             grants: HashMap::new(),
             versions: Versions::new(opened),
         }
@@ -559,7 +589,9 @@ impl CommandService {
     /// Returns [`CommandError::UnknownProposal`], [`CommandError::ProposalDiscarded`]
     /// or [`CommandError::ProposalConsumed`] for a proposal that cannot be
     /// approved, [`CommandError::GrantRevoked`] when its grant was revoked,
-    /// [`CommandError::StaleProposal`] when a fact it read has changed, and
+    /// [`CommandError::StaleProposal`] when a fact it read has changed,
+    /// [`CommandError::AuditionNotCurrent`] for an audition of a proposal
+    /// whose base is no longer the current revision, and
     /// [`CommandError::SessionIdentitiesExhausted`].
     pub fn review(
         &mut self,
@@ -574,6 +606,16 @@ impl CommandService {
         if !changed.is_empty() {
             return Err(CommandError::StaleProposal { proposal, changed });
         }
+        // An audition renders the candidate, which is what an approval
+        // publishes only while nothing was published since the base.
+        let base = pending.proposal.base();
+        if evidence == Evidence::Audition && base != self.revision() {
+            return Err(CommandError::AuditionNotCurrent {
+                proposal,
+                base,
+                current: self.revision(),
+            });
+        }
         let mut issued = self.issued;
         let review = issued
             .issue()
@@ -585,12 +627,13 @@ impl CommandService {
                 current: true,
             },
         };
-        for earlier in self
-            .reviews
-            .values_mut()
-            .filter(|earlier| earlier.proposal == proposal)
+        if let Some(earlier) = self.latest.insert(proposal, review)
+            && let Some(replaced) = self.reviews.get_mut(&earlier)
         {
-            earlier.revoked = true;
+            replaced.revoked = true;
+        }
+        if evidence == Evidence::Audition {
+            self.auditions.push(review);
         }
         self.reviews.insert(
             review,
@@ -623,11 +666,33 @@ impl CommandService {
     /// mix or a plugin setting, so that every audition reviewed before is
     /// stale. Score-only reviews keep their meaning.
     pub fn record_sound_change(&mut self) {
-        for review in self.reviews.values_mut() {
-            if let Heard::Audition { current, .. } = &mut review.heard {
+        for review in self.auditions.drain(..) {
+            if let Some(Review {
+                heard: Heard::Audition { current, .. },
+                ..
+            }) = self.reviews.get_mut(&review)
+            {
                 *current = false;
             }
         }
+    }
+
+    /// Returns the facts a proposal read that have changed since its base,
+    /// in the order it read them, without recording anything. An empty list
+    /// means its facts are fresh, whatever the proposal's state: an approval
+    /// also needs an open proposal, a live review and a live grant, and an
+    /// approved proposal lists the facts its own approval wrote.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownProposal`] for a proposal the session
+    /// does not hold.
+    pub fn changed(&self, proposal: ProposalId) -> Result<Vec<Dependency>, CommandError> {
+        let pending = self
+            .proposals
+            .get(&proposal)
+            .ok_or(CommandError::UnknownProposal(proposal))?;
+        Ok(pending.changed(&self.versions, self.revision()))
     }
 
     /// Issues a grant that lets a [`Delegate`] propose changes within the
@@ -701,8 +766,8 @@ impl CommandService {
                 return Err(CommandError::Denied);
             }
         }
-        if let Some(accepted) = self.receipts.get(&request.operation) {
-            return if accepted.request == request && accepted.delegate == delegate {
+        if let Some(accepted) = self.receipts.get(&(delegate, request.operation)) {
+            return if accepted.request == request {
                 Ok(accepted.receipt.clone())
             } else {
                 Err(CommandError::OperationConflict(request.operation))
@@ -982,20 +1047,24 @@ impl CommandService {
             };
             return Ok((Plan::Keep(Outcome::Unchanged), consume));
         }
+        // An open proposal keeps its candidate. A transplant that finds a
+        // voice or measure missing meets a change no fact names.
+        let unnamed = CommandError::StaleProposal {
+            proposal,
+            changed: vec![Dependency::Document],
+        };
+        let reviewed_candidate = reviewed.candidate().ok_or(unnamed.clone())?;
         let candidate = if reviewed.base() == self.revision() {
             // Nothing was published since the base: the reviewed candidate
             // is exactly what the approval publishes.
-            reviewed.candidate().clone()
+            reviewed_candidate.clone()
         } else {
             let score = transplant(
                 &self.snapshot,
-                reviewed.candidate(),
+                reviewed_candidate,
                 &cells_of(reviewed.region()),
             )
-            .ok_or(CommandError::StaleProposal {
-                proposal,
-                changed: Vec::new(),
-            })?;
+            .ok_or(unnamed)?;
             Project::new(
                 self.snapshot.id(),
                 self.snapshot.timeline().clone(),
@@ -1048,8 +1117,10 @@ impl CommandService {
             .proposals
             .get(&proposal)
             .ok_or(CommandError::UnknownProposal(proposal))?;
+        // A proposal of another caller is unknown to a delegate, so the
+        // refusal reveals nothing about it.
         if delegate.is_some() && known.proposal.grant() != delegate {
-            return Err(CommandError::Denied);
+            return Err(CommandError::UnknownProposal(proposal));
         }
         self.open_proposal(proposal)?;
         Ok((
@@ -1187,11 +1258,13 @@ impl CommandService {
             } => {
                 if let Some(pending) = self.proposals.get_mut(&proposal) {
                     pending.state = State::Consumed(transaction);
+                    pending.release();
                 }
             }
             Settle::Discard(proposal) => {
                 if let Some(pending) = self.proposals.get_mut(&proposal) {
                     pending.state = State::Discarded;
+                    pending.release();
                 }
             }
         }
@@ -1201,10 +1274,9 @@ impl CommandService {
             outcome,
         };
         self.receipts.insert(
-            request.operation,
+            (delegate, request.operation),
             Accepted {
                 request,
-                delegate,
                 receipt: receipt.clone(),
             },
         );

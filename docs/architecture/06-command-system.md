@@ -4,27 +4,37 @@
 
 ## Atomic edits and reversible history
 
-**Implemented** for M0.3 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3 evidence](../compatibility/m0.3-command-history.md). M0.4 routes approved proposals through that same path. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
+**Implemented** for M0.3 and M0.4 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3 evidence](../compatibility/m0.3-command-history.md). M0.4 routes proposals and their approval through that same path. See the [M0.4 evidence](../compatibility/m0.4-proposals.md). [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
 
 ```mermaid
 flowchart TB
-    manual[Manual edit] --> entry[Rust command service]
-    approved[Desktop-approved proposal] --> entry
+    desktop["Desktop: manual edit, proposal, approval, Undo"] --> entry[Rust command service]
+    agent[Delegate of an adapter under a grant] --> entry
     entry --> scope{Project and session match?}
     scope -->|No| reject[Reject without mutation]
-    scope -->|Yes| receipt{Known operation ID?}
+    scope -->|Yes| caller{From a delegate?}
+    caller -->|Yes| allowed{Grant live and the action a proposal or discard?}
+    allowed -->|No| reject
+    allowed -->|Yes| receipt
+    caller -->|No| receipt{Known operation of this caller?}
     receipt -->|Identical request| prior[Return prior result without changes]
     receipt -->|Changed request| reject
     receipt -->|New| version{Expected revision matches?}
     version -->|No| reject
-    version -->|Yes| kind{New edit or history?}
-    kind -->|New edit| candidate[Apply commands to one candidate. Raw IDs reach only entities present at batch entry and still there]
+    version -->|Yes| kind{Edit, proposal, approval, discard or history?}
+    kind -->|Edit or proposal| candidate[Apply commands to one candidate. Raw IDs reach only entities present at batch entry and still there]
     candidate --> validate[Validate the complete batch]
     validate --> valid{Required checks pass?}
     valid -->|No| reject
-    valid -->|Yes| changed{Musical state changed?}
+    valid -->|Proposal| keep[Keep the proposal with the facts it read and their versions]
+    valid -->|Edit| changed{Musical state changed?}
     changed -->|No| unchanged[Keep revision and both stacks]
     changed -->|Yes| commit[Serialized precondition recheck]
+    kind -->|Approval| reviewed{Proposal open, review live, grant covers it, facts fresh, audition current?}
+    reviewed -->|No| reject
+    reviewed -->|Yes| delta[Apply only the reviewed changes to the current snapshot and validate]
+    delta --> commit
+    kind -->|Discard| withdraw[Withdraw an open proposal. Its identities stay retired]
     kind -->|Undo or redo| head{Expected history head?}
     head -->|No| reject
     head -->|Yes| restore[Restore content with stable IDs]
@@ -32,17 +42,17 @@ flowchart TB
     commit --> current{Preconditions still hold?}
     current -->|No| reject
     current -->|Yes| publish[Publish one newer revision]
-    publish --> history[Update stacks and receipt in the same commit]
+    publish --> history[Update stacks, versions, proposals and receipt in the same commit]
     history --> result[Transaction and affected region]
 ```
 
 The serialized commit includes the revision, history and operation result. In M0.3 one `submit(&mut self, request)` call performs every check, builds and validates the candidate and then commits in a step that cannot fail, so the precondition check and the publication cannot be separated. An identical retry after Undo returns the original receipt without reapplying the edit. The expected revision is the expected history head for Undo and Redo. Repeated delivery of either action cannot move the stack twice. A new session starts with empty stacks. [Saved versions and recovery](13-storage-and-recovery.md) have separate lifetimes.
 
-Structural errors reject the whole batch. Each command is checked as it applies to the evolving candidate, so a command that cannot apply is named by its index with the entities involved, and the whole candidate is validated before publication. A refusal that only the whole candidate shows, the conflict budget or a broken playability promise, names no single command. A raw identity reaches only an entity of the snapshot the batch started from. A new event is named by the command that inserted it. A valid but unplayable fingering, or two notes on one string at once, remains representable with diagnostics unless the batch promises a playable result. A refused promise returns the findings with every note they name, located in the rejected candidate with the commands that made it. An event holds at most 128 notes, and a project at most 4,096 pairs of notes sharing a string at once. Past either limit the batch is refused, never accepted on an incomplete check. Commit rechecks project identity, authorization and dependencies. M0.3 has no authorization and treats the whole document as the dependency of every request, so any newer revision makes a new request stale. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
+Structural errors reject the whole batch. Each command is checked as it applies to the evolving candidate, so a command that cannot apply is named by its index with the entities involved, and the whole candidate is validated before publication. A refusal that only the whole candidate shows, the conflict budget or a broken playability promise, names no single command. A raw identity reaches only an entity of the snapshot the batch started from. A new event is named by the command that inserted it. A valid but unplayable fingering, or two notes on one string at once, remains representable with diagnostics unless the batch promises a playable result. A refused promise returns the findings with every note they name, located in the rejected candidate with the commands that made it. An event holds at most 128 notes, and a project at most 4,096 pairs of notes sharing a string at once. Past either limit the batch is refused, never accepted on an incomplete check. Commit rechecks project identity, authorization and dependencies. A new manual request still treats the whole document as its dependency, so any newer revision makes it stale. An approval checks the facts its proposal read instead, so it can pass after demonstrably disjoint work. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
 
 ## Musical validity and audition freshness
 
-**Accepted** · M0.4 tracks musical dependencies separately from the evidence used to approve a local audition.
+**Implemented** for score facts in M0.4 · Tempo, occurrences and audio placement join with M0.5. The sound outside the project is a recorded change until mixer and plugin state exist. M0.4 tracks musical dependencies separately from the evidence used to approve a local audition.
 
 ```mermaid
 flowchart TB
@@ -66,7 +76,7 @@ flowchart TB
     gate -->|No| reject[Reject without mutation]
 ```
 
-Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, empty ranges, measure order, repeats, tuning, ties and tempo. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated piano annotation can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content.
+Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, empty ranges, measure order, repeats, tuning, ties and tempo. In M0.4 a proposal reads every voice and measure it touches, the other voices of its part in those measures, the instrument and the grid, and a fact's version is the revision that last wrote it. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated edit elsewhere can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content, and a targeted Undo names the transaction it means.
 
 ## Bounded work on isolated versions
 
