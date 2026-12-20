@@ -65,6 +65,8 @@ The [M0.2 evidence](../compatibility/m0.2-linked-projections.md#acceptance-tests
 
 **Pass** when a valid first command followed by an invalid second command leaves the prior document, revision and both history stacks unchanged. Compare full musical values before and after undo/redo. Test a stale revision, a wrong project, rapid edits against acknowledged revisions and an empty history. Keep selections and layout outside undo state.
 
+The [M0.3 evidence](../compatibility/m0.3-command-history.md#acceptance-tests) names the tests for each case, the measured costs and the choices for the owner to confirm.
+
 ## M0.4
 
 **Review two alternatives and commit exactly one.** Depends on M0.3.

@@ -587,3 +587,177 @@ fn promised(
         _ => Ok(diagnostics),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::score::visits;
+    use crate::{
+        Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, KeySignature,
+        LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteValue, OrdinaryLength, Part,
+        PartId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber, Timeline, Voice,
+        VoiceNumber, VoiceSlot, WrittenValue,
+    };
+
+    const SESSION: u128 = 0x6401;
+
+    fn fingering(string: u8, fret: u8) -> Fingering {
+        Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret))
+    }
+
+    /// A one-voice guitar part with `bars` measures of four quarter notes,
+    /// each E4 on the open first string. Note and event `n` use identity
+    /// `first + n`.
+    fn project_with_bars(bars: u64, first: u128) -> Project {
+        let length = OrdinaryLength::new(Rational::new(4, 1).unwrap()).unwrap();
+        let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
+        let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+        let mut measures = Vec::new();
+        let mut events = Vec::new();
+        for bar in 0..bars {
+            let measure = MeasureId::new(u128::from(bar) + 1).unwrap();
+            measures.push(Measure::new(measure, length));
+            for beat in 0..4 {
+                let id = first + u128::from(bar * 4 + beat);
+                let onset = Rational::new(i64::try_from(beat).unwrap(), 1).unwrap();
+                let position = MeasurePosition::new(measure, LocalOffset::new(onset).unwrap());
+                let note = Note::new(crate::NoteId::new(id).unwrap(), e4, fingering(1, 0));
+                events
+                    .push(Event::new(EventId::new(id).unwrap(), position, quarter, note).unwrap());
+            }
+        }
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events);
+        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]);
+        let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
+        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]);
+        Project::new(
+            ProjectId::new(1).unwrap(),
+            Timeline::new(measures).unwrap(),
+            Some(Score::new([part])),
+        )
+        .unwrap()
+    }
+
+    fn request(service: &CommandService, operation: u128, action: Action) -> Request {
+        Request {
+            project: service.snapshot().id(),
+            session: service.session(),
+            expected: service.revision(),
+            operation: OperationId::new(operation).unwrap(),
+            action,
+        }
+    }
+
+    fn edit(commands: impl IntoIterator<Item = Command>) -> Action {
+        Action::Edit {
+            commands: commands.into_iter().collect(),
+            playability: Playability::Report,
+        }
+    }
+
+    /// Moves the note with identity `note` to fret 1 of the first string.
+    fn fret_one(note: u128) -> Command {
+        Command::ChangeFret {
+            note: crate::NoteId::new(note).unwrap(),
+            fingering: fingering(1, 1),
+            key: KeySignature::new(0).unwrap(),
+        }
+    }
+
+    fn insert_in_bar_one_at(beat: i64) -> Command {
+        let onset = LocalOffset::new(Rational::new(beat, 1).unwrap()).unwrap();
+        Command::InsertRest {
+            voice: VoiceSlot::new(StaffId::new(1).unwrap(), VoiceNumber::new(1).unwrap()),
+            position: MeasurePosition::new(MeasureId::new(1).unwrap(), onset),
+            value: WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+        }
+    }
+
+    fn open(project: Project) -> CommandService {
+        CommandService::open(project, SessionId::new(SESSION).unwrap())
+    }
+
+    #[test]
+    fn the_last_revision_refuses_further_changes_without_wrapping() {
+        let mut service = open(project_with_bars(1, 0x100));
+        service.revision = Revision::new(u64::MAX);
+        let held = service.snapshot().clone();
+
+        let refused = service.submit(request(&service, 1, edit([fret_one(0x100)])));
+
+        assert_eq!(refused, Err(CommandError::RevisionsExhausted));
+        assert_eq!(service.revision(), Revision::new(u64::MAX));
+        assert_eq!(service.snapshot(), &held);
+        assert_eq!(service.undo_stack().len(), 0);
+        assert!(service.receipts.is_empty());
+    }
+
+    #[test]
+    fn the_last_transaction_identity_refuses_further_changes() {
+        let mut service = open(project_with_bars(1, 0x100));
+        service
+            .submit(request(&service, 1, edit([fret_one(0x100)])))
+            .unwrap();
+        service.transactions = IdentitySequence::after(u128::MAX);
+        let held = service.snapshot().clone();
+
+        let refused = service.submit(request(&service, 2, Action::Undo));
+
+        assert_eq!(refused, Err(CommandError::TransactionsExhausted));
+        assert_eq!(service.revision(), Revision::new(1));
+        assert_eq!(service.snapshot(), &held);
+        assert_eq!(service.undo_stack().len(), 1);
+    }
+
+    #[test]
+    fn a_project_without_free_identities_still_edits_existing_notes() {
+        let mut service = open(project_with_bars(1, u128::MAX - 3));
+
+        let refused = service.submit(request(&service, 1, edit([insert_in_bar_one_at(0)])));
+        let changed = service.submit(request(&service, 2, edit([fret_one(u128::MAX)])));
+
+        assert_eq!(
+            refused,
+            Err(CommandError::Rejected {
+                command: 0,
+                reason: Rejection::IdentitiesExhausted,
+            })
+        );
+        assert_eq!(changed.unwrap().revision, Revision::new(1));
+    }
+
+    #[test]
+    fn a_batch_finds_its_targets_with_one_pass_over_the_score() {
+        let mut service = open(project_with_bars(16, 0x100));
+        let every_note = (0..64).map(|note| fret_one(0x100 + note));
+        visits::take();
+
+        service
+            .submit(request(&service, 1, edit(every_note)))
+            .unwrap();
+
+        // One index of the 64 notes, instead of one search per command,
+        // which would visit 1 + 2 + ... + 64 = 2,080 notes.
+        assert_eq!(visits::take(), 64);
+    }
+
+    #[test]
+    fn an_insertion_checks_its_voice_without_indexing_the_score() {
+        let mut service = open(project_with_bars(16, 0x100));
+        visits::take();
+
+        // Every beat is taken, so the rest overlaps the first note.
+        let refused = service
+            .submit(request(&service, 1, edit([insert_in_bar_one_at(0)])))
+            .unwrap_err();
+
+        assert!(matches!(
+            refused,
+            CommandError::Rejected {
+                command: 0,
+                reason: Rejection::Overlap { .. },
+            }
+        ));
+        assert_eq!(visits::take(), 0);
+    }
+}

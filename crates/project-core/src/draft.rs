@@ -2,7 +2,7 @@
 //!
 //! The commands of a batch apply in order to one draft of the score. A
 //! command sees the result of the commands before it. The draft copies a voice
-//! only when a command touches it, into an ordered map from time to event, and
+//! only when a command touches it, as its list of events in time order, and
 //! leaves every other branch shared with the snapshot. Each command is checked
 //! as it applies: its targets exist, its events fit their measures and do not
 //! overlap their neighbours, and its notes follow the same rules as an edit
@@ -13,13 +13,13 @@
 //! Targets are found through one index of events and notes. It is built from
 //! the draft on the first lookup and kept up to date as commands insert and
 //! delete, so a batch of many commands costs one pass over the score rather
-//! than one search per command.
+//! than one search per command. Within a voice an event is found by binary
+//! search on its measure and onset.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::Bound;
+use std::collections::{HashMap, HashSet};
 
 use crate::edit::{Rewritten, checked, fretted, refretted, rewritten, rewritten_on, written_note};
-use crate::identity::IdentitySequence;
+use crate::identity::{IdentitySequence, IdentityValue};
 use crate::validation::{fits_measure, follows};
 use crate::{
     Command, CommandResult, Event, EventId, EventRef, InstrumentAssignment, LocalOffset, MeasureId,
@@ -38,14 +38,16 @@ type VoiceKey = (usize, usize, usize);
 /// in time order.
 type TimeKey = (usize, LocalOffset);
 
+/// The grid index and length of each measure.
+type Measures = HashMap<MeasureId, (usize, OrdinaryLength)>;
+
 /// The candidate of one batch.
 pub(crate) struct Draft<'a> {
     /// The parts of the snapshot, empty when it has no score.
     parts: &'a [Part],
-    /// The grid index and length of each measure.
-    measures: HashMap<MeasureId, (usize, OrdinaryLength)>,
+    measures: Measures,
     /// The voices that commands touched, each with its events in time order.
-    voices: HashMap<VoiceKey, BTreeMap<TimeKey, Event>>,
+    voices: HashMap<VoiceKey, Vec<Event>>,
     /// Where each event and note is, built on the first lookup.
     index: Option<Index>,
     /// The identities still free for new events and notes.
@@ -168,9 +170,8 @@ impl<'a> Draft<'a> {
     pub(crate) fn finish(self) -> Finished {
         let mut changed: HashMap<VoiceKey, Vec<Event>> = HashMap::new();
         for (key, events) in self.voices {
-            let original = voice_at(self.parts, key).events();
-            if !events.values().eq(original.iter()) {
-                changed.insert(key, events.into_values().collect());
+            if events.as_slice() != voice_at(self.parts, key).events() {
+                changed.insert(key, events);
             }
         }
         let score = (!changed.is_empty()).then(|| rebuild(self.parts, changed));
@@ -216,13 +217,13 @@ impl<'a> Draft<'a> {
             });
         }
         let time = (measure_index, position.offset());
-        if let Some(other) = self.overlap(voice, time, event.end(), Bound::Included(time)) {
-            return Err(Rejection::Overlap { voice: slot, other });
-        }
+        let events = voice_events(&mut self.voices, self.parts, voice);
+        let at = free_place(&self.measures, events, time, &event)
+            .map_err(|other| Rejection::Overlap { voice: slot, other })?;
         self.identities = identities;
         self.mark(voice, measure, position.offset(), event.end());
         self.register(voice, time, &event);
-        self.voice_mut(voice).insert(time, event);
+        voice_events(&mut self.voices, self.parts, voice).insert(at, event);
         self.results.push(match note {
             Some(note) => {
                 self.touched.insert(note);
@@ -239,7 +240,7 @@ impl<'a> Draft<'a> {
         let mut identities = self.identities;
         let note = self.new_note(voice, issue(&mut identities)?, input)?;
         let note_id = note.id();
-        let event = self.event(voice, time, id)?;
+        let (at, event) = self.event(voice, time, id)?;
         if event.is_rest() {
             return Err(Rejection::RestHasNoNotes(id));
         }
@@ -254,7 +255,7 @@ impl<'a> Draft<'a> {
         if let Some(index) = &mut self.index {
             index.notes.insert(note_id, id);
         }
-        self.voice_mut(voice).insert(time, event);
+        voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.touched.insert(note_id);
         self.results.push(CommandResult::ChordToneAdded {
             event: id,
@@ -277,7 +278,7 @@ impl<'a> Draft<'a> {
             .get(&event_id)
             .ok_or(Rejection::UnknownNote(id))?;
         let instrument = voice_part(self.parts, voice).instrument();
-        let event = self.event(voice, time, event_id)?;
+        let (at, event) = self.event(voice, time, event_id)?;
         let current = event
             .notes()
             .iter()
@@ -291,7 +292,7 @@ impl<'a> Draft<'a> {
             event.position().offset(),
             event.end(),
         );
-        self.voice_mut(voice).insert(time, event);
+        voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.touched.insert(id);
         self.results.push(result);
         Ok(())
@@ -301,7 +302,7 @@ impl<'a> Draft<'a> {
     /// its measure and end before the next event of its voice.
     fn change_duration(&mut self, target: EventRef, value: WrittenValue) -> Result<(), Rejection> {
         let (voice, time, id) = self.locate(target)?;
-        let event = self.event(voice, time, id)?;
+        let (at, event) = self.event(voice, time, id)?;
         let previous_end = event.end();
         let event = event.with_written_value(value).map_err(Rejection::Value)?;
         let position = event.position();
@@ -316,10 +317,11 @@ impl<'a> Draft<'a> {
                 measure_length,
             });
         }
-        if let Some(other) = self.overlap(voice, time, event.end(), Bound::Excluded(time)) {
+        let events = voice_events(&mut self.voices, self.parts, voice);
+        if let Some(next) = events.get(at + 1).filter(|next| overlaps(&event, next)) {
             return Err(Rejection::Overlap {
                 voice: slot_of(self.parts, voice),
-                other,
+                other: next.id(),
             });
         }
         self.mark(
@@ -329,7 +331,7 @@ impl<'a> Draft<'a> {
             previous_end.max(event.end()),
         );
         self.touched.extend(event.notes().iter().map(Note::id));
-        self.voice_mut(voice).insert(time, event);
+        voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.results
             .push(CommandResult::DurationChanged { event: id });
         Ok(())
@@ -338,10 +340,8 @@ impl<'a> Draft<'a> {
     /// Deletes an event and its notes, leaving its time empty.
     fn delete(&mut self, target: EventRef) -> Result<(), Rejection> {
         let (voice, time, id) = self.locate(target)?;
-        let event = self
-            .voice_mut(voice)
-            .remove(&time)
-            .ok_or(Rejection::UnknownEvent(id))?;
+        let (at, _) = self.event(voice, time, id)?;
+        let event = voice_events(&mut self.voices, self.parts, voice).remove(at);
         let notes: Vec<NoteId> = event.notes().iter().map(Note::id).collect();
         if let Some(index) = &mut self.index {
             index.events.remove(&id);
@@ -413,47 +413,16 @@ impl<'a> Draft<'a> {
         Ok((voice, time, id))
     }
 
-    /// Returns the event at a time of a voice.
-    fn event(&mut self, voice: VoiceKey, time: TimeKey, id: EventId) -> Result<&Event, Rejection> {
-        self.voice_mut(voice)
-            .get(&time)
-            .ok_or(Rejection::UnknownEvent(id))
-    }
-
-    /// Returns the event that an event from `time` to `end` would overlap in
-    /// its voice. Only events of the same measure can overlap, because every
-    /// event fits its own measure. `from` says whether an event at `time`
-    /// itself counts.
-    fn overlap(
+    /// Returns the position and the event at a time of a voice.
+    fn event(
         &mut self,
         voice: VoiceKey,
         time: TimeKey,
-        end: LocalOffset,
-        from: Bound<TimeKey>,
-    ) -> Option<EventId> {
-        let events = self.voice_mut(voice);
-        let before = events
-            .range(..time)
-            .next_back()
-            .filter(|((measure, _), event)| *measure == time.0 && !follows(event.end(), time.1));
-        let after = events
-            .range((from, Bound::Unbounded))
-            .next()
-            .filter(|((measure, onset), _)| *measure == time.0 && !follows(end, *onset));
-        before.or(after).map(|(_, event)| event.id())
-    }
-
-    /// Returns the events of a voice, copying it into the draft on first use.
-    fn voice_mut(&mut self, key: VoiceKey) -> &mut BTreeMap<TimeKey, Event> {
-        let parts = self.parts;
-        let measures = &self.measures;
-        self.voices.entry(key).or_insert_with(|| {
-            voice_at(parts, key)
-                .events()
-                .iter()
-                .filter_map(|event| Some((time_key(measures, event)?, event.clone())))
-                .collect()
-        })
+        id: EventId,
+    ) -> Result<(usize, &Event), Rejection> {
+        let events = voice_events(&mut self.voices, self.parts, voice);
+        let at = search(&self.measures, events, time).map_err(|_| Rejection::UnknownEvent(id))?;
+        Ok((at, &events[at]))
     }
 
     /// Returns the index of events and notes, building it on first use.
@@ -501,23 +470,24 @@ impl<'a> Draft<'a> {
 impl Index {
     /// Indexes every event and note of the draft in one pass: the touched
     /// voices from the draft and the others from the snapshot.
-    fn build(
-        parts: &[Part],
-        measures: &HashMap<MeasureId, (usize, OrdinaryLength)>,
-        voices: &HashMap<VoiceKey, BTreeMap<TimeKey, Event>>,
-    ) -> Self {
+    fn build(parts: &[Part], measures: &Measures, voices: &HashMap<VoiceKey, Vec<Event>>) -> Self {
+        // Sizing the maps for the snapshot's events avoids rehashing them as
+        // they grow. A chord adds notes beyond that, which the map absorbs.
+        let events: usize = parts
+            .iter()
+            .flat_map(Part::staves)
+            .flat_map(Staff::voices)
+            .map(|voice| voice.events().len())
+            .sum();
         let mut index = Self {
-            events: HashMap::new(),
-            notes: HashMap::new(),
+            events: HashMap::with_capacity(events),
+            notes: HashMap::with_capacity(events),
         };
         for (part_index, part) in parts.iter().enumerate() {
             for (staff_index, staff) in part.staves().iter().enumerate() {
                 for (voice_index, voice) in staff.voices().iter().enumerate() {
                     let key = (part_index, staff_index, voice_index);
-                    let events: Box<dyn Iterator<Item = &Event>> = match voices.get(&key) {
-                        Some(draft) => Box::new(draft.values()),
-                        None => Box::new(voice.events().iter()),
-                    };
+                    let events = voices.get(&key).map_or(voice.events(), Vec::as_slice);
                     for event in events {
                         let Some(time) = time_key(measures, event) else {
                             continue;
@@ -536,19 +506,59 @@ impl Index {
     }
 }
 
+/// Returns the events of a voice, copying them into the draft on first use.
+fn voice_events<'v>(
+    voices: &'v mut HashMap<VoiceKey, Vec<Event>>,
+    parts: &[Part],
+    key: VoiceKey,
+) -> &'v mut Vec<Event> {
+    voices
+        .entry(key)
+        .or_insert_with(|| voice_at(parts, key).events().to_vec())
+}
+
+/// Finds a time in a voice: `Ok` with the position of the event there, or
+/// `Err` with the position a new event at that time would take.
+fn search(measures: &Measures, events: &[Event], time: TimeKey) -> Result<usize, usize> {
+    events.binary_search_by(|event| time_key(measures, event).cmp(&Some(time)))
+}
+
+/// Returns where a new event goes in its voice, or the event it would
+/// overlap there.
+fn free_place(
+    measures: &Measures,
+    events: &[Event],
+    time: TimeKey,
+    event: &Event,
+) -> Result<usize, EventId> {
+    match search(measures, events, time) {
+        Ok(taken) => Err(events[taken].id()),
+        Err(at) => {
+            let before = at.checked_sub(1).map(|previous| &events[previous]);
+            match (before, events.get(at)) {
+                (Some(before), _) if overlaps(before, event) => Err(before.id()),
+                (_, Some(after)) if overlaps(event, after) => Err(after.id()),
+                _ => Ok(at),
+            }
+        }
+    }
+}
+
+/// Returns whether an earlier event of a voice overlaps a later one. Only
+/// events of the same measure can, because each fits its own measure.
+fn overlaps(earlier: &Event, later: &Event) -> bool {
+    earlier.position().measure() == later.position().measure()
+        && !follows(earlier.end(), later.position().offset())
+}
+
 /// Issues the identity of a new event or note.
-fn issue<I: crate::identity::IdentityValue>(
-    identities: &mut IdentitySequence,
-) -> Result<I, Rejection> {
+fn issue<I: IdentityValue>(identities: &mut IdentitySequence) -> Result<I, Rejection> {
     identities.issue().ok_or(Rejection::IdentitiesExhausted)
 }
 
 /// Returns the time key of an event of a validated snapshot, whose measure is
 /// always on the grid.
-fn time_key(
-    measures: &HashMap<MeasureId, (usize, OrdinaryLength)>,
-    event: &Event,
-) -> Option<TimeKey> {
+fn time_key(measures: &Measures, event: &Event) -> Option<TimeKey> {
     let &(index, _) = measures.get(&event.position().measure())?;
     Some((index, event.position().offset()))
 }

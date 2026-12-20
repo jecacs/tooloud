@@ -10,8 +10,8 @@
 //! source [`Staff`]s. A staff has [`Voice`]s, each identified across every
 //! measure by a [`VoiceSlot`]: the staff identity and a [`VoiceNumber`]. A voice
 //! lists its rhythmic [`Event`]s in time order, and an event holds its
-//! [`Note`]s. Events and notes have separate identities, so a chord can later
-//! share one event.
+//! [`Note`]s. Events and notes have separate identities: a chord is one event
+//! with several notes, and a rest is an event without notes.
 //!
 //! Each event sits at a [`MeasurePosition`]: a measure identity and a
 //! [`LocalOffset`] in quarter notes from the start of that measure. A note
@@ -21,10 +21,10 @@
 //! [`Project::new`] validates the whole candidate. A structural problem returns
 //! a [`StructureError`] and builds nothing. Imported music that a player could
 //! not play as stored stays valid: a stop that does not sound the note's pitch,
-//! or one past the highest fret, is kept, and [`Project::diagnostics`] reports
-//! it. Other playability checks, such as two voices on one string, belong to
-//! later packages. Malformed single values, such as a zero denominator or
-//! string 0, are rejected earlier by their constructors with a [`ValueError`].
+//! one past the highest fret, or two notes of one part sounding on the same
+//! string at once, is kept, and [`Project::diagnostics`] reports it. Malformed
+//! single values, such as a zero denominator or string 0, are rejected earlier
+//! by their constructors with a [`ValueError`].
 //!
 //! Every collection is shared through an [`Arc`](std::sync::Arc), so cloning a
 //! project is cheap and a new snapshot can reuse unchanged branches. A snapshot
@@ -98,6 +98,83 @@
 //! assert_eq!(proposal.preview().written, SpelledPitch::new(Step::F, Alteration::Sharp, 5)?);
 //! assert_eq!(proposal.preview().midi, 66);
 //! assert_eq!(project.describe_note(g1).expect("unchanged").midi, 64);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Commands and history
+//!
+//! A [`CommandService`] holds one open session of a project and is the only
+//! path that changes it. A [`Request`] names the project, the [`SessionId`],
+//! the [`Revision`] the client last saw and an [`OperationId`], and asks for an
+//! [`Action`]: a batch of [`Command`]s, Undo or Redo. The service computes each
+//! command on its own snapshot with the same rules as the proposals above, and
+//! publishes the whole batch as one transaction and one undo step, or nothing.
+//! A [`Receipt`] reports the new revision, the transaction, the affected
+//! region and what each command did. An identical retry returns the original
+//! receipt, and a stale or conflicting request is refused with a
+//! [`CommandError`].
+//!
+//! ```
+//! use librecompose_project_core::{
+//!     Action, Alteration, Capo, Command, CommandService, Event, EventId, Fingering, Fret,
+//!     InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
+//!     Note, NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId, Playability,
+//!     Project, ProjectId, Rational, Request, Revision, Score, SessionId, SpelledPitch, Staff,
+//!     StaffId, Step, StringNumber, Timeline, Voice, VoiceNumber, WrittenValue,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let bar = MeasureId::new(0x1001)?;
+//! # let four_quarters = OrdinaryLength::new(Rational::new(4, 1)?)?;
+//! # let timeline = Timeline::new([Measure::new(bar, four_quarters)])?;
+//! # let g1 = NoteId::new(0x5001)?;
+//! # let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4)?;
+//! # let open_first_string = Fingering::new(StringNumber::new(1)?, Fret::OPEN);
+//! # let event = Event::new(
+//! #     EventId::new(0x4001)?,
+//! #     MeasurePosition::new(bar, LocalOffset::ZERO),
+//! #     WrittenValue::new(NoteValue::Quarter, 0)?,
+//! #     Note::new(g1, e4, open_first_string),
+//! # )?;
+//! # let voice = Voice::new(VoiceNumber::new(1)?, [event]);
+//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! # let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
+//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
+//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//! // `project` holds g1 as in the example above.
+//! let mut service = CommandService::open(project.clone(), SessionId::new(1)?);
+//! let fret_two = Request {
+//!     project: project.id(),
+//!     session: service.session(),
+//!     expected: Revision::INITIAL,
+//!     operation: OperationId::new(1)?,
+//!     action: Action::Edit {
+//!         commands: vec![Command::ChangeFret {
+//!             note: g1,
+//!             fingering: Fingering::new(StringNumber::new(1)?, Fret::new(2)),
+//!             key: KeySignature::new(1)?,
+//!         }],
+//!         playability: Playability::Report,
+//!     },
+//! };
+//! let receipt = service.submit(fret_two.clone())?;
+//! assert_eq!(receipt.revision, Revision::new(1));
+//! assert_eq!(service.snapshot().describe_note(g1).map(|note| note.midi), Some(66));
+//!
+//! let undo = Request {
+//!     expected: Revision::new(1),
+//!     operation: OperationId::new(2)?,
+//!     action: Action::Undo,
+//!     ..fret_two.clone()
+//! };
+//! service.submit(undo)?;
+//! assert_eq!(service.revision(), Revision::new(2));
+//! assert_eq!(service.snapshot(), &project);
+//!
+//! // A retry after a lost reply returns the first receipt and changes nothing.
+//! assert_eq!(service.submit(fret_two)?, receipt);
+//! assert_eq!(service.redo_stack().count(), 1);
 //! # Ok(())
 //! # }
 //! ```

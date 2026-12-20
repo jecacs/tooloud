@@ -4,7 +4,7 @@
 
 ## Atomic edits and reversible history
 
-**Accepted** · M0.3 implements one in-memory command path with immutable snapshots and session history. M0.4 routes approved proposals through that same path. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
+**Implemented** for M0.3 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3 evidence](../compatibility/m0.3-command-history.md). M0.4 routes approved proposals through that same path. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
 
 ```mermaid
 flowchart TB
@@ -36,9 +36,9 @@ flowchart TB
     history --> result[Transaction and affected region]
 ```
 
-The serialized commit includes the revision, history and operation result. An identical retry after Undo returns the original receipt without reapplying the edit. The service validates the expected history head for Undo and Redo. Repeated delivery of either action cannot move the stack twice. A new session starts with empty stacks. [Saved versions and recovery](13-storage-and-recovery.md) have separate lifetimes.
+The serialized commit includes the revision, history and operation result. In M0.3 one `submit(&mut self, request)` call performs every check, builds and validates the candidate and then commits in a step that cannot fail, so the precondition check and the publication cannot be separated. An identical retry after Undo returns the original receipt without reapplying the edit. The expected revision is the expected history head for Undo and Redo. Repeated delivery of either action cannot move the stack twice. A new session starts with empty stacks. [Saved versions and recovery](13-storage-and-recovery.md) have separate lifetimes.
 
-Structural errors reject the whole batch. A valid but unplayable fingering remains representable with diagnostics unless the command promises a playable result. Commit rechecks project identity, authorization and dependencies. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
+Structural errors reject the whole batch. Each command is checked as it applies to the evolving candidate, so the error names the failing command and the entities involved, and the whole candidate is validated before publication. A valid but unplayable fingering, or two notes on one string at once, remains representable with diagnostics unless the batch promises a playable result. Commit rechecks project identity, authorization and dependencies. M0.3 has no authorization and treats the whole document as the dependency of every request, so any newer revision makes a new request stale. Rejection preserves the document, revision and both history stacks. A fresh edit after undo clears redo. Selections and layout remain outside history, and discarded IDs are never reused for unrelated objects.
 
 ## Musical validity and audition freshness
 
