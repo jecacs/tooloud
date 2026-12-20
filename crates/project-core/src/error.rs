@@ -37,7 +37,8 @@ pub enum ValueError {
     EmptyTuning,
     /// A tuning has more strings than a string number can address. The
     /// [`StringCount`] is exact when the size hint of the unread input fixes
-    /// the length, and a lower bound otherwise.
+    /// the length and the total fits in a `usize`, and a lower bound
+    /// otherwise.
     TooManyStrings(StringCount),
     /// A key signature has more than seven sharps or flats.
     KeySignatureOutOfRange(i8),

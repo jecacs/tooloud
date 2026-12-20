@@ -110,8 +110,8 @@ impl Fingering {
 ///
 /// [`Tuning::new`] reads at most one string past the limit, so it may not see
 /// the whole input. The count is [`StringCount::Exactly`] when the size hint
-/// of the unread input fixes its length, and [`StringCount::AtLeast`], a lower
-/// bound, otherwise.
+/// of the unread input fixes its length and the total fits in a `usize`, and
+/// [`StringCount::AtLeast`], a lower bound, otherwise.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StringCount {
     /// The input holds exactly this many strings.

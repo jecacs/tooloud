@@ -172,7 +172,7 @@ impl Project {
     /// is chosen or changed on the caller's behalf. Confirming the written
     /// pitch that the views already show, with the same spelling, keeps the
     /// note's sounding spelling and written override. A note whose stop
-    /// already sounds that pitch within the fretboard comes back unchanged.
+    /// already sounds its pitch within the fretboard comes back unchanged.
     /// Otherwise the stop is found as for any other written pitch. The cost
     /// is one search for the note and one check per string.
     ///
@@ -211,7 +211,7 @@ impl Project {
     ///
     /// As in [`Project::propose_written_pitch`], confirming the written pitch
     /// that the views already show keeps the note's sounding spelling and
-    /// written override, so only the stop changes.
+    /// written override, so only the stop may change.
     ///
     /// # Errors
     ///
