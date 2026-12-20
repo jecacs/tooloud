@@ -182,9 +182,8 @@ impl<'a> Draft<'a> {
         let mut touched = HashSet::new();
         for (key, events) in self.voices {
             let original = voice_at(self.parts, key).events();
-            if events.as_slice() != original {
-                let slot = slot_of(self.parts, key);
-                compare(original, &events, slot, &mut spans, &mut touched);
+            let slot = slot_of(self.parts, key);
+            if compare(original, &events, slot, &mut spans, &mut touched) {
                 changed.insert(key, events);
             }
         }
@@ -542,14 +541,36 @@ fn overlaps(earlier: &Event, later: &Event) -> bool {
 /// Records what changed from a voice of the snapshot to its draft: the span of
 /// every added, deleted or changed event, by voice and measure, and every note
 /// that is new or differs. A new written value changes every note of its
-/// event, because each note now lasts another length.
+/// event, because each note now lasts another length. Returns whether anything
+/// changed.
+///
+/// Most batches change a few events of a long voice. The equal events at both
+/// ends are skipped by direct comparison, which is cheap because an untouched
+/// event shares its notes with the snapshot. Only the events in between are
+/// matched by identity.
 fn compare(
     original: &[Event],
     events: &[Event],
     slot: VoiceSlot,
     spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>,
     touched: &mut HashSet<NoteId>,
-) {
+) -> bool {
+    let prefix = original
+        .iter()
+        .zip(events)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let suffix = original[prefix..]
+        .iter()
+        .rev()
+        .zip(events[prefix..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let original = &original[prefix..original.len() - suffix];
+    let events = &events[prefix..events.len() - suffix];
+    if original.is_empty() && events.is_empty() {
+        return false;
+    }
     let mut before: HashMap<EventId, &Event> =
         original.iter().map(|event| (event.id(), event)).collect();
     for event in events {
@@ -575,6 +596,7 @@ fn compare(
     for deleted in before.into_values() {
         widen(spans, slot, deleted);
     }
+    true
 }
 
 /// Widens the changed span of a voice and measure to cover an event.
