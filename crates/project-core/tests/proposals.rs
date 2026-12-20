@@ -1083,6 +1083,9 @@ mod dependencies {
                 cell(2, BAR_2),
                 Dependency::Instrument(PartId::new(GUITAR).unwrap()),
                 Dependency::Grid,
+                // The form places the bar's occurrences, which the review
+                // shows.
+                Dependency::Form,
             ]
         );
         assert_eq!(built.writes(), [cell(1, BAR_2)]);

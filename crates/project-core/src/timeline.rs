@@ -79,6 +79,9 @@ impl Occurrence {
     }
 }
 
+/// The occurrences of a form in performance order, each with its start.
+type Form = Arc<[(Occurrence, PerformancePosition)]>;
+
 /// The grid, form and tempo map of a project.
 ///
 /// Cloning a timeline is cheap: its lists are shared, never copied. Two
@@ -88,7 +91,7 @@ impl Occurrence {
 pub struct Timeline {
     measures: Arc<[Measure]>,
     /// The occurrences in performance order with their starts.
-    form: Arc<[(Occurrence, PerformancePosition)]>,
+    form: Form,
     /// The exclusive end of the performance.
     end: PerformancePosition,
     tempo: TempoMap,
@@ -224,13 +227,7 @@ impl Timeline {
 fn expand(
     measures: &[Measure],
     order: &[MeasureId],
-) -> Result<
-    (
-        Arc<[(Occurrence, PerformancePosition)]>,
-        PerformancePosition,
-    ),
-    StructureError,
-> {
+) -> Result<(Form, PerformancePosition), StructureError> {
     let lengths: HashMap<MeasureId, Rational> = measures
         .iter()
         .map(|measure| (measure.id, measure.actual_length.value()))

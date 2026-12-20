@@ -36,9 +36,11 @@ use crate::edit::{Rewritten, checked, fretted, refretted, rewritten, rewritten_o
 use crate::identity::{IdentitySequence, IdentityValue};
 use crate::validation::{fits_measure, follows};
 use crate::{
-    Command, CommandResult, Event, EventId, EventRef, InstrumentAssignment, LocalOffset, MeasureId,
-    MeasurePosition, Note, NoteId, NoteInput, OrdinaryLength, Part, Project, RegionSpan, Rejection,
-    Score, Staff, Voice, VoiceSlot, WrittenValue,
+    Anchor, Clip, ClipId, Command, CommandResult, Dependency, Event, EventId, EventRef,
+    InstrumentAssignment, LocalOffset, MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput,
+    Occurrence, OccurrenceLink, OrdinaryLength, Part, PerformancePosition, PlacementChange,
+    Project, RegionSpan, Rejection, Score, SourceId, SourceRange, Staff, TempoChange, TempoMap,
+    TempoMark, Timeline, Track, TrackId, Voice, VoiceSlot, WrittenValue,
 };
 
 /// A voice by the indices of its part, staff and voice in the snapshot.
@@ -79,6 +81,19 @@ pub(crate) struct Draft<'a> {
     /// length of its event at their step, in order. A step that left both as
     /// they were is not among them.
     contributors: HashMap<NoteId, Vec<usize>>,
+    /// The timeline and media of the snapshot.
+    base_timeline: &'a Timeline,
+    base_media: &'a Media,
+    /// The timeline after the commands so far, with its tempo map and form.
+    timeline: Timeline,
+    /// The media after the commands so far.
+    media: Media,
+    /// The clips that this batch created. A raw identity never names them.
+    created_clips: HashSet<ClipId>,
+    /// The facts other than voices and measures that commands read, in the
+    /// order of the first read.
+    reads: Vec<Dependency>,
+    seen_reads: HashSet<Dependency>,
 }
 
 /// One voice within one measure.
@@ -114,6 +129,16 @@ pub(crate) struct Finished {
     /// length of its event at their step, in order. A step that left both as
     /// they were is not among them.
     pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
+    /// The changed timeline, or `None` when its tempo map and form did not
+    /// change.
+    pub(crate) timeline: Option<Timeline>,
+    /// The changed media, or `None` when no clip changed.
+    pub(crate) media: Option<Media>,
+    /// What changed in the timing and the clips, tempo first, then the form,
+    /// then the clips in track order.
+    pub(crate) placement: Vec<PlacementChange>,
+    /// The facts other than voices and measures that the commands read.
+    pub(crate) reads: Vec<Dependency>,
 }
 
 impl<'a> Draft<'a> {
@@ -139,6 +164,13 @@ impl<'a> Draft<'a> {
             created_events: HashSet::new(),
             created_notes: HashSet::new(),
             contributors: HashMap::new(),
+            base_timeline: snapshot.timeline(),
+            base_media: snapshot.media(),
+            timeline: snapshot.timeline().clone(),
+            media: snapshot.media().clone(),
+            created_clips: HashSet::new(),
+            reads: Vec::new(),
+            seen_reads: HashSet::new(),
         }
     }
 
@@ -200,6 +232,18 @@ impl<'a> Draft<'a> {
             ),
             Command::ChangeDuration { event, value } => self.change_duration(event, value),
             Command::DeleteEvent { event } => self.delete(event),
+            Command::SetTempo { at, mark } => self.set_tempo(at, mark),
+            Command::RemoveTempo { at } => self.remove_tempo(at),
+            Command::ChangeForm { ref order } => self.change_form(order),
+            Command::AddClip {
+                track,
+                source,
+                range,
+                ref anchor,
+                link,
+            } => self.add_clip(track, source, range, anchor, link),
+            Command::SplitClip { clip, at } => self.split_clip(clip, at),
+            Command::UnlinkClip { clip } => self.unlink_clip(clip),
         }
     }
 
@@ -230,6 +274,14 @@ impl<'a> Draft<'a> {
             })
             .collect();
         let score = (!changed.is_empty()).then(|| rebuild(self.parts, changed));
+        let placement = placement(
+            self.base_timeline,
+            &self.timeline,
+            self.base_media,
+            &self.media,
+        );
+        let timeline = (self.timeline != *self.base_timeline).then_some(self.timeline);
+        let media = (self.media != *self.base_media).then_some(self.media);
         Finished {
             score,
             identities: self.identities,
@@ -239,6 +291,185 @@ impl<'a> Draft<'a> {
             touched_cells: self.touched_cells,
             created_notes: self.created_notes,
             contributors: self.contributors,
+            timeline,
+            media,
+            placement,
+            reads: self.reads,
+        }
+    }
+
+    /// Sets the tempo from a position on, replacing a change there.
+    fn set_tempo(&mut self, at: PerformancePosition, mark: TempoMark) -> Result<(), Rejection> {
+        self.read(Dependency::Tempo);
+        let mut changes = self.timeline.tempo().changes().to_vec();
+        let change = TempoChange::new(at, mark);
+        match changes.binary_search_by(|existing| existing.at().cmp(&at)) {
+            Ok(index) => changes[index] = change,
+            Err(index) => changes.insert(index, change),
+        }
+        self.retime(changes)?;
+        self.results.push(CommandResult::TempoSet { at });
+        Ok(())
+    }
+
+    /// Removes the tempo change at a position other than the origin.
+    fn remove_tempo(&mut self, at: PerformancePosition) -> Result<(), Rejection> {
+        self.read(Dependency::Tempo);
+        if at == PerformancePosition::ORIGIN {
+            return Err(Rejection::OriginTempo);
+        }
+        let mut changes = self.timeline.tempo().changes().to_vec();
+        let index = changes
+            .binary_search_by(|existing| existing.at().cmp(&at))
+            .map_err(|_| Rejection::NoTempoChange(at))?;
+        changes.remove(index);
+        self.retime(changes)?;
+        self.results.push(CommandResult::TempoRemoved { at });
+        Ok(())
+    }
+
+    /// Gives the draft's timeline a map of these changes.
+    fn retime(&mut self, changes: Vec<TempoChange>) -> Result<(), Rejection> {
+        let tempo = TempoMap::new(changes).map_err(Rejection::Tempo)?;
+        self.timeline = self.timeline.clone().with_tempo(tempo);
+        Ok(())
+    }
+
+    /// Plays the measures in another order, unless a link would lose its
+    /// occurrence.
+    fn change_form(&mut self, order: &[MeasureId]) -> Result<(), Rejection> {
+        // A new order moves every later occurrence, so the batch depends on
+        // the whole document.
+        self.read(Dependency::Document);
+        let timeline = self
+            .timeline
+            .clone()
+            .with_form(order.iter().copied())
+            .map_err(Rejection::Form)?;
+        for clip in self.media.tracks().iter().flat_map(|track| track.clips()) {
+            if let Some(link) = clip.link()
+                && timeline.start_of(link.occurrence()) != Some(link.start())
+            {
+                return Err(Rejection::LinkedOccurrence {
+                    clip: clip.id(),
+                    occurrence: link.occurrence(),
+                });
+            }
+        }
+        self.timeline = timeline;
+        self.results.push(CommandResult::FormChanged);
+        Ok(())
+    }
+
+    /// Places a range of a source on a track as a new clip.
+    fn add_clip(
+        &mut self,
+        track: TrackId,
+        source: SourceId,
+        range: SourceRange,
+        anchor: &Anchor,
+        link: Option<Occurrence>,
+    ) -> Result<(), Rejection> {
+        self.read(Dependency::Track(track));
+        let mut clips = self
+            .media
+            .track(track)
+            .ok_or(Rejection::UnknownTrack(track))?
+            .clips()
+            .to_vec();
+        let frames = self
+            .media
+            .source(source)
+            .ok_or(Rejection::UnknownSource(source))?
+            .frames();
+        if range.end() > frames {
+            return Err(Rejection::RangeBeyondSource {
+                source,
+                end: range.end(),
+                frames,
+            });
+        }
+        let link = match link {
+            None => None,
+            Some(occurrence) => {
+                self.read(Dependency::Form);
+                let start = self
+                    .timeline
+                    .start_of(occurrence)
+                    .ok_or(Rejection::MissingOccurrence(occurrence))?;
+                Some(OccurrenceLink::new(occurrence, start))
+            }
+        };
+        let mut identities = self.identities;
+        let id = issue(&mut identities)?;
+        let clip = Clip::new(id, source, range, anchor.clone());
+        clips.push(match link {
+            Some(link) => clip.with_link(link),
+            None => clip,
+        });
+        self.media = self.media.with_track(track, clips);
+        self.identities = identities;
+        self.created_clips.insert(id);
+        self.results
+            .push(CommandResult::ClipAdded { track, clip: id });
+        Ok(())
+    }
+
+    /// Splits a clip in two pieces that keep its anchor and link.
+    fn split_clip(&mut self, clip: ClipId, at: u64) -> Result<(), Rejection> {
+        let (track, mut clips, index) = self.clip_on_track(clip)?;
+        let mut identities = self.identities;
+        let piece = issue(&mut identities)?;
+        let (first, second) = clips
+            .get(index)
+            .and_then(|whole| whole.split(at, piece))
+            .ok_or(Rejection::SplitOutsideClip { clip, at })?;
+        clips.splice(index..=index, [first, second]);
+        self.media = self.media.with_track(track, clips);
+        self.identities = identities;
+        self.created_clips.insert(piece);
+        self.results.push(CommandResult::ClipSplit { clip, piece });
+        Ok(())
+    }
+
+    /// Removes a clip's link to an occurrence.
+    fn unlink_clip(&mut self, clip: ClipId) -> Result<(), Rejection> {
+        let (track, mut clips, index) = self.clip_on_track(clip)?;
+        if let Some(whole) = clips.get_mut(index) {
+            *whole = whole.unlinked();
+        }
+        self.media = self.media.with_track(track, clips);
+        self.results.push(CommandResult::ClipUnlinked { clip });
+        Ok(())
+    }
+
+    /// Finds a clip of the snapshot that still exists, with a copy of its
+    /// track's clips and its index there.
+    fn clip_on_track(&mut self, clip: ClipId) -> Result<(TrackId, Vec<Clip>, usize), Rejection> {
+        if self.created_clips.contains(&clip) {
+            return Err(Rejection::UnknownClip(clip));
+        }
+        let (track, index) = self
+            .media
+            .tracks()
+            .iter()
+            .find_map(|track| {
+                track
+                    .clips()
+                    .iter()
+                    .position(|candidate| candidate.id() == clip)
+                    .map(|index| (track, index))
+            })
+            .ok_or(Rejection::UnknownClip(clip))?;
+        let (id, clips) = (track.id(), track.clips().to_vec());
+        self.read(Dependency::Track(id));
+        Ok((id, clips, index))
+    }
+
+    /// Records that a command read a fact other than a voice and measure.
+    fn read(&mut self, fact: Dependency) {
+        if self.seen_reads.insert(fact) {
+            self.reads.push(fact);
         }
     }
 
@@ -556,6 +787,55 @@ impl Index {
         }
         index
     }
+}
+
+/// Lists what changed in the timing and the clips from a snapshot's timeline
+/// and media to a draft's: the earliest tempo change, a new form and every
+/// clip added, changed or removed, by track.
+fn placement(
+    base_timeline: &Timeline,
+    timeline: &Timeline,
+    base_media: &Media,
+    media: &Media,
+) -> Vec<PlacementChange> {
+    let mut changes = Vec::new();
+    let (old, new) = (base_timeline.tempo().changes(), timeline.tempo().changes());
+    if old != new {
+        let first = old
+            .iter()
+            .zip(new)
+            .find(|(before, after)| before != after)
+            .map(|(before, after)| before.at().min(after.at()))
+            .or_else(|| {
+                old.get(new.len())
+                    .or(new.get(old.len()))
+                    .map(|change| change.at())
+            })
+            .unwrap_or(PerformancePosition::ORIGIN);
+        changes.push(PlacementChange::Tempo { from: first });
+    }
+    if !base_timeline.form().eq(timeline.form()) {
+        changes.push(PlacementChange::Form);
+    }
+    if base_media != media {
+        for track in media.tracks() {
+            let before = base_media.track(track.id()).map_or(&[][..], Track::clips);
+            let after = track.clips();
+            let added_or_changed = after.iter().filter(|clip| !before.contains(clip));
+            let removed = before
+                .iter()
+                .filter(|clip| after.iter().all(|kept| kept.id() != clip.id()));
+            changes.extend(
+                added_or_changed
+                    .chain(removed)
+                    .map(|clip| PlacementChange::Clip {
+                        track: track.id(),
+                        clip: clip.id(),
+                    }),
+            );
+        }
+    }
+    changes
 }
 
 /// Builds the score of `current` with the music of `reviewed` in the given

@@ -393,8 +393,8 @@ mod timeline;
 mod validation;
 
 pub use command::{
-    Action, Command, CommandResult, EventRef, NoteInput, Playability, RegionSpan, Rejection,
-    Request,
+    Action, Command, CommandResult, EventRef, NoteInput, PlacementChange, Playability, RegionSpan,
+    Rejection, Request,
 };
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};

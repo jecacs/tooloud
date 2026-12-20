@@ -32,8 +32,9 @@ use crate::identity::IdentitySequence;
 use crate::proposal::{Built, Grant, Heard, Pending, Review, State, Versions, cells_of, writes_of};
 use crate::{
     Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GrantId, NoteId,
-    NoteSource, OperationId, Playability, Project, ProjectId, Proposal, ProposalId, RegionSpan,
-    Rejection, Request, ReviewId, Revision, SessionId, StructureError, Target, TransactionId,
+    NoteSource, OperationId, PlacementChange, Playability, Project, ProjectId, Proposal,
+    ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision, SessionId, StructureError,
+    Target, TransactionId,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -80,6 +81,8 @@ pub enum Outcome {
         /// The playability diagnostics of the result that involve a note the
         /// batch created or changed.
         diagnostics: Vec<Diagnostic>,
+        /// What changed in the timing and the clips.
+        placement: Vec<PlacementChange>,
     },
     /// Undo restored the music from before a transaction.
     Undone {
@@ -89,6 +92,8 @@ pub enum Outcome {
         region: Vec<RegionSpan>,
         /// The transaction whose change was undone.
         undone: TransactionId,
+        /// What the undone transaction changed in the timing and the clips.
+        placement: Vec<PlacementChange>,
     },
     /// Redo restored the music from after a transaction.
     Redone {
@@ -98,6 +103,8 @@ pub enum Outcome {
         region: Vec<RegionSpan>,
         /// The transaction whose change was redone.
         redone: TransactionId,
+        /// What the redone transaction changed in the timing and the clips.
+        placement: Vec<PlacementChange>,
     },
     /// A proposal was built and kept for review. Nothing was published.
     Proposed {
@@ -410,6 +417,7 @@ struct Step {
     before: Project,
     after: Project,
     region: Vec<RegionSpan>,
+    placement: Vec<PlacementChange>,
     /// The facts the transaction wrote. Undo and Redo write them again.
     writes: Vec<Dependency>,
 }
@@ -426,14 +434,18 @@ enum Plan {
     /// Records the receipt and changes no music.
     Keep(Outcome),
     /// Publishes a new snapshot at a new revision.
-    Publish {
-        snapshot: Project,
-        transactions: IdentitySequence,
-        history: History,
-        outcome: Outcome,
-        /// The facts the publication writes.
-        writes: Vec<Dependency>,
-    },
+    Publish(Box<Publication>),
+}
+
+/// A new snapshot to publish at a new revision, with its effect on the
+/// history. Boxed, because a snapshot is much larger than a kept outcome.
+struct Publication {
+    snapshot: Project,
+    transactions: IdentitySequence,
+    history: History,
+    outcome: Outcome,
+    /// The facts the publication writes.
+    writes: Vec<Dependency>,
 }
 
 /// How a published change moves the history.
@@ -443,6 +455,7 @@ enum History {
     Edit {
         transaction: TransactionId,
         region: Vec<RegionSpan>,
+        placement: Vec<PlacementChange>,
     },
     /// Moves the top step from Undo to Redo.
     Undo,
@@ -883,23 +896,31 @@ impl CommandService {
         mut finished: Finished,
         playability: Playability,
     ) -> Result<Checked, CommandError> {
-        let Some(score) = finished.score.take() else {
-            // The music is unchanged, so no note changed and the promise of a
+        if finished.score.is_none() && finished.timeline.is_none() && finished.media.is_none() {
+            // Nothing changed, so no note changed and the promise of a
             // playable result holds.
             return Ok(Checked {
                 candidate: None,
                 diagnostics: Vec::new(),
                 finished,
             });
+        }
+        let score = match finished.score.take() {
+            Some(score) => Some(score),
+            None => self.snapshot.score().cloned(),
         };
-        let candidate = Project::new(
-            self.snapshot.id(),
-            self.snapshot.timeline().clone(),
-            Some(score),
-        )
-        .map_err(CommandError::Invalid)?
-        .with_identity_sequence(finished.identities)
-        .sharing_diagnostics(&self.snapshot);
+        let timeline = finished
+            .timeline
+            .take()
+            .unwrap_or_else(|| self.snapshot.timeline().clone());
+        let media = finished
+            .media
+            .take()
+            .unwrap_or_else(|| self.snapshot.media().clone());
+        let candidate = Project::with_media(self.snapshot.id(), timeline, score, media)
+            .map_err(CommandError::Invalid)?
+            .with_identity_sequence(finished.identities)
+            .sharing_diagnostics(&self.snapshot);
         let diagnostics = involving(candidate.diagnostics(), &finished.touched);
         if playability == Playability::Require && !diagnostics.is_empty() {
             return Err(unplayable(
@@ -926,6 +947,7 @@ impl CommandService {
         self.plan_publication(
             candidate,
             finished.region,
+            finished.placement,
             finished.results,
             checked.diagnostics,
         )
@@ -936,25 +958,28 @@ impl CommandService {
         &self,
         candidate: Project,
         region: Vec<RegionSpan>,
+        placement: Vec<PlacementChange>,
         results: Vec<CommandResult>,
         diagnostics: Vec<Diagnostic>,
     ) -> Result<Plan, CommandError> {
         let (revision, transactions, transaction) = self.next_transaction()?;
-        Ok(Plan::Publish {
+        Ok(Plan::Publish(Box::new(Publication {
             snapshot: candidate.with_revision(revision),
             transactions,
-            writes: writes_of(&region),
+            writes: writes_of(&region, &placement),
             history: History::Edit {
                 transaction,
                 region: region.clone(),
+                placement: placement.clone(),
             },
             outcome: Outcome::Edited {
                 transaction,
                 region,
                 results,
                 diagnostics,
+                placement,
             },
-        })
+        })))
     }
 
     /// Plans to keep a checked batch as a proposal of the trusted caller or
@@ -967,7 +992,8 @@ impl CommandService {
         checked: Checked,
     ) -> Result<(Plan, Settle), CommandError> {
         if let Some(grant) = grant {
-            self.within(grant, &writes_of(&checked.finished.region))?;
+            let finished = &checked.finished;
+            self.within(grant, &writes_of(&finished.region, &finished.placement))?;
         }
         let mut issued = self.issued;
         let id = issued
@@ -987,6 +1013,8 @@ impl CommandService {
             candidate,
             results: finished.results,
             region: finished.region,
+            placement: finished.placement,
+            reads: finished.reads,
             diagnostics: checked.diagnostics,
             touched: finished.touched,
             touched_cells: finished.touched_cells,
@@ -1059,18 +1087,9 @@ impl CommandService {
             // is exactly what the approval publishes.
             reviewed_candidate.clone()
         } else {
-            let score = transplant(
-                &self.snapshot,
-                reviewed_candidate,
-                &cells_of(reviewed.region()),
-            )
-            .ok_or(unnamed)?;
-            Project::new(
-                self.snapshot.id(),
-                self.snapshot.timeline().clone(),
-                Some(score),
-            )
-            .map_err(CommandError::Invalid)?
+            self.rebased(reviewed, reviewed_candidate)
+                .ok_or(unnamed)?
+                .map_err(CommandError::Invalid)?
         }
         .with_identity_sequence(self.snapshot.identity_sequence())
         .sharing_diagnostics(&self.snapshot);
@@ -1087,12 +1106,13 @@ impl CommandService {
         let plan = self.plan_publication(
             candidate,
             reviewed.region().to_vec(),
+            reviewed.placement().to_vec(),
             reviewed.results().to_vec(),
             diagnostics,
         )?;
         let transaction = match &plan {
-            Plan::Publish { outcome, .. } => match outcome {
-                Outcome::Edited { transaction, .. } => Some(*transaction),
+            Plan::Publish(publication) => match publication.outcome {
+                Outcome::Edited { transaction, .. } => Some(transaction),
                 _ => None,
             },
             Plan::Keep(_) => None,
@@ -1103,6 +1123,48 @@ impl CommandService {
                 proposal,
                 transaction,
             },
+        ))
+    }
+
+    /// Applies only what a proposal changed to the current snapshot: its
+    /// voices and measures, its tempo map, its form and the clips of its
+    /// tracks. Every other branch stays as the current snapshot has it.
+    /// Returns `None` when a changed voice, measure or track no longer exists.
+    fn rebased(
+        &self,
+        reviewed: &Proposal,
+        candidate: &Project,
+    ) -> Option<Result<Project, StructureError>> {
+        let cells = cells_of(reviewed.region());
+        let score = if cells.is_empty() {
+            self.snapshot.score().cloned()
+        } else {
+            Some(transplant(&self.snapshot, candidate, &cells)?)
+        };
+        let mut timeline = self.snapshot.timeline().clone();
+        let mut media = self.snapshot.media().clone();
+        for fact in reviewed.writes() {
+            match *fact {
+                Dependency::Tempo => {
+                    timeline = timeline.with_tempo(candidate.timeline().tempo().clone());
+                }
+                Dependency::Form => match timeline.with_form(candidate.timeline().form()) {
+                    Ok(reordered) => timeline = reordered,
+                    Err(error) => return Some(Err(error)),
+                },
+                Dependency::Track(track) => {
+                    let clips = candidate.media().track(track)?.clips().to_vec();
+                    media.track(track)?;
+                    media = media.with_track(track, clips);
+                }
+                _ => {}
+            }
+        }
+        Some(Project::with_media(
+            self.snapshot.id(),
+            timeline,
+            score,
+            media,
         ))
     }
 
@@ -1141,7 +1203,7 @@ impl CommandService {
         }
         let step = top.ok_or(CommandError::NothingToUndo)?;
         let (revision, transactions, transaction) = self.next_transaction()?;
-        Ok(Plan::Publish {
+        Ok(Plan::Publish(Box::new(Publication {
             snapshot: self.restored(&step.before, revision),
             transactions,
             history: History::Undo,
@@ -1149,16 +1211,17 @@ impl CommandService {
                 transaction,
                 region: step.region.clone(),
                 undone: step.transaction,
+                placement: step.placement.clone(),
             },
             writes: step.writes.clone(),
-        })
+        })))
     }
 
     /// Plans to restore the music from after the top Redo step.
     fn plan_redo(&self) -> Result<Plan, CommandError> {
         let step = self.redo.last().ok_or(CommandError::NothingToRedo)?;
         let (revision, transactions, transaction) = self.next_transaction()?;
-        Ok(Plan::Publish {
+        Ok(Plan::Publish(Box::new(Publication {
             snapshot: self.restored(&step.after, revision),
             transactions,
             history: History::Redo,
@@ -1166,9 +1229,10 @@ impl CommandService {
                 transaction,
                 region: step.region.clone(),
                 redone: step.transaction,
+                placement: step.placement.clone(),
             },
             writes: step.writes.clone(),
-        })
+        })))
     }
 
     /// Returns the music of a stored snapshot, published at `revision` with
@@ -1208,24 +1272,27 @@ impl CommandService {
     ) -> Receipt {
         let outcome = match plan {
             Plan::Keep(outcome) => outcome,
-            Plan::Publish {
-                snapshot,
-                transactions,
-                history,
-                outcome,
-                writes,
-            } => {
+            Plan::Publish(publication) => {
+                let Publication {
+                    snapshot,
+                    transactions,
+                    history,
+                    outcome,
+                    writes,
+                } = *publication;
                 let before = std::mem::replace(&mut self.snapshot, snapshot);
                 match history {
                     History::Edit {
                         transaction,
                         region,
+                        placement,
                     } => {
                         self.undo.push(Step {
                             transaction,
                             before,
                             after: self.snapshot.clone(),
                             region,
+                            placement,
                             writes: writes.clone(),
                         });
                         self.redo.clear();
@@ -1475,16 +1542,17 @@ mod tests {
         // Publish the retuned part through the ordinary commit, writing the
         // instrument as a retune transaction would.
         let (revision, transactions, transaction) = service.next_transaction().unwrap();
-        let plan = Plan::Publish {
+        let plan = Plan::Publish(Box::new(Publication {
             snapshot: retuned(service.snapshot()).with_revision(revision),
             transactions,
             history: History::Edit {
                 transaction,
                 region: Vec::new(),
+                placement: Vec::new(),
             },
             outcome: Outcome::Unchanged,
             writes: vec![Dependency::Instrument(PartId::new(1).unwrap())],
-        };
+        }));
         let retune = request(&service, 2, edit([]));
         service.commit(retune, None, plan, Settle::Nothing);
 

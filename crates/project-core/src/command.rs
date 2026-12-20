@@ -11,9 +11,11 @@
 use std::fmt;
 
 use crate::{
-    EditError, EventId, Fingering, KeySignature, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    OperationId, OrdinaryLength, ProjectId, ProposalId, ReviewId, Revision, SessionId,
-    SpelledPitch, StringNumber, TransactionId, ValueError, VoiceSlot, WrittenValue,
+    Anchor, ClipId, EditError, EventId, Fingering, KeySignature, LocalOffset, MeasureId,
+    MeasurePosition, NoteId, Occurrence, OperationId, OrdinaryLength, PerformancePosition,
+    ProjectId, ProposalId, ReviewId, Revision, SessionId, SourceId, SourceRange, SpelledPitch,
+    StringNumber, StructureError, TempoError, TempoMark, TrackId, TransactionId, ValueError,
+    VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -163,6 +165,59 @@ pub enum Command {
         /// The event to delete.
         event: EventRef,
     },
+    /// Sets the tempo from a position on, adding a change there or replacing
+    /// the change already there. Everything after it plays at another time,
+    /// while the written music stays as it is.
+    SetTempo {
+        /// Where the tempo starts, on the linear performance axis.
+        at: PerformancePosition,
+        /// The tempo as written.
+        mark: TempoMark,
+    },
+    /// Removes the tempo change at a position, so the tempo before it goes
+    /// on. The change at the origin cannot be removed.
+    RemoveTempo {
+        /// The position of the change.
+        at: PerformancePosition,
+    },
+    /// Plays the measures in another order, for example without a repeat.
+    /// A clip whose link names an occurrence that the new order removes or
+    /// moves must be unlinked first, so no recording moves silently.
+    ChangeForm {
+        /// The measures in the order the performance plays them.
+        order: Vec<MeasureId>,
+    },
+    /// Places a range of a source on an audio track. The service issues the
+    /// clip's identity.
+    AddClip {
+        /// The track that receives the clip.
+        track: TrackId,
+        /// The source to play.
+        source: SourceId,
+        /// The frames of the source to play.
+        range: SourceRange,
+        /// Where the source's first frame sits.
+        anchor: Anchor,
+        /// The written occurrence the clip belongs to, linked where the form
+        /// places it now.
+        link: Option<Occurrence>,
+    },
+    /// Splits a clip at a source frame into two pieces that keep its anchor
+    /// and link, so they go on sounding as one. The first piece keeps the
+    /// clip's identity and the service issues the second's.
+    SplitClip {
+        /// The clip to split.
+        clip: ClipId,
+        /// The source frame where the second piece starts, strictly inside
+        /// the clip's range.
+        at: u64,
+    },
+    /// Removes a clip's link to a written occurrence. The clip stays where
+    /// its anchor puts it.
+    UnlinkClip {
+        /// The clip.
+        clip: ClipId,
+    },
 }
 
 /// How a new note is entered.
@@ -240,6 +295,37 @@ pub enum CommandResult {
         /// Its deleted notes, in stored order. A rest had none.
         notes: Vec<NoteId>,
     },
+    /// A tempo was set from a position on.
+    TempoSet {
+        /// Where it starts.
+        at: PerformancePosition,
+    },
+    /// The tempo change at a position was removed.
+    TempoRemoved {
+        /// Where it was.
+        at: PerformancePosition,
+    },
+    /// The measures play in another order.
+    FormChanged,
+    /// A clip was placed on a track.
+    ClipAdded {
+        /// The track.
+        track: TrackId,
+        /// The new clip.
+        clip: ClipId,
+    },
+    /// A clip was split in two.
+    ClipSplit {
+        /// The first piece, which keeps the clip's identity.
+        clip: ClipId,
+        /// The second piece.
+        piece: ClipId,
+    },
+    /// A clip's link to an occurrence was removed.
+    ClipUnlinked {
+        /// The clip.
+        clip: ClipId,
+    },
 }
 
 /// A span of one voice within one measure that a transaction changed.
@@ -258,6 +344,29 @@ pub struct RegionSpan {
     pub start: LocalOffset,
     /// The exclusive end of the changed range.
     pub end: LocalOffset,
+}
+
+/// A change of when or how the music plays, beyond the written notes.
+///
+/// A receipt lists these next to its [`RegionSpan`]s, so a client knows which
+/// timing and which clips to show again.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PlacementChange {
+    /// The tempo changed from this performance position on, so everything
+    /// after it plays at another time.
+    Tempo {
+        /// The earliest position whose tempo changed.
+        from: PerformancePosition,
+    },
+    /// The order in which the measures play changed.
+    Form,
+    /// A clip of a track was added, removed, split or unlinked.
+    Clip {
+        /// The track.
+        track: TrackId,
+        /// The clip.
+        clip: ClipId,
+    },
 }
 
 /// Why one command of a batch could not apply. The batch changes nothing.
@@ -307,6 +416,48 @@ pub enum Rejection {
     /// Every identity value has been issued, so no new event or note can be
     /// created in this project.
     IdentitiesExhausted,
+    /// The tempo map that the command would leave is invalid, for example
+    /// beyond the exact precision a map supports.
+    Tempo(TempoError),
+    /// No tempo change lies at this position.
+    NoTempoChange(PerformancePosition),
+    /// The tempo change at the origin cannot be removed. Set another tempo
+    /// there instead.
+    OriginTempo,
+    /// The order of measures is invalid.
+    Form(StructureError),
+    /// The new order would remove or move an occurrence that a clip links
+    /// to. Unlink the clip first.
+    LinkedOccurrence {
+        /// The clip.
+        clip: ClipId,
+        /// The occurrence it links to.
+        occurrence: Occurrence,
+    },
+    /// The form does not play this occurrence.
+    MissingOccurrence(Occurrence),
+    /// The project has no audio track with this identity.
+    UnknownTrack(TrackId),
+    /// The project has no source with this identity.
+    UnknownSource(SourceId),
+    /// No clip has this identity, for example because the batch created it.
+    UnknownClip(ClipId),
+    /// The range ends after the last frame of its source.
+    RangeBeyondSource {
+        /// The source.
+        source: SourceId,
+        /// The exclusive end of the range.
+        end: u64,
+        /// The number of frames the source holds.
+        frames: u64,
+    },
+    /// A split must fall strictly inside the clip's range.
+    SplitOutsideClip {
+        /// The clip.
+        clip: ClipId,
+        /// The requested source frame.
+        at: u64,
+    },
 }
 
 impl fmt::Display for Rejection {
@@ -354,6 +505,35 @@ impl fmt::Display for Rejection {
             }
             Self::IdentitiesExhausted => {
                 formatter.write_str("the project has issued every identity value")
+            }
+            Self::Tempo(error) => write!(formatter, "the tempo map would be invalid: {error}"),
+            Self::NoTempoChange(at) => write!(formatter, "no tempo change lies at quarter {at}"),
+            Self::OriginTempo => {
+                formatter.write_str("the tempo at the origin can be replaced but not removed")
+            }
+            Self::Form(error) => write!(formatter, "the order of measures is invalid: {error}"),
+            Self::LinkedOccurrence { clip, occurrence } => write!(
+                formatter,
+                "clip {clip:?} links to {occurrence:?}, which the new order removes or moves"
+            ),
+            Self::MissingOccurrence(occurrence) => {
+                write!(formatter, "the form does not play {occurrence:?}")
+            }
+            Self::UnknownTrack(track) => write!(formatter, "the project has no track {track:?}"),
+            Self::UnknownSource(source) => {
+                write!(formatter, "the project has no source {source:?}")
+            }
+            Self::UnknownClip(clip) => write!(formatter, "the project has no clip {clip:?}"),
+            Self::RangeBeyondSource {
+                source,
+                end,
+                frames,
+            } => write!(
+                formatter,
+                "a range up to frame {end} exceeds the {frames} frames of source {source:?}"
+            ),
+            Self::SplitOutsideClip { clip, at } => {
+                write!(formatter, "frame {at} does not lie inside clip {clip:?}")
             }
         }
     }

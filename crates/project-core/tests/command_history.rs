@@ -647,10 +647,13 @@ mod reference {
             region,
             results,
             diagnostics,
+            placement,
         } = &first.outcome
         else {
             panic!("the fret edit must commit, got {:?}", first.outcome);
         };
+        // A fret edit changes no timing and no clip.
+        assert!(placement.is_empty());
         let transaction = *transaction;
         assert_eq!(region, &[g1_span()]);
         assert_eq!(results, &[CommandResult::FretChanged { note: note_id(G1) }]);
@@ -686,10 +689,12 @@ mod reference {
             transaction: undo_transaction,
             region,
             undone: undone_transaction,
+            placement,
         } = &undone.outcome
         else {
             panic!("the undo must commit, got {:?}", undone.outcome);
         };
+        assert!(placement.is_empty());
         assert_eq!(*undone_transaction, transaction);
         assert_ne!(*undo_transaction, transaction);
         assert_eq!(region, &[g1_span()]);
@@ -719,10 +724,12 @@ mod reference {
             transaction: redo_transaction,
             region,
             redone: redone_transaction,
+            placement,
         } = &redone.outcome
         else {
             panic!("the redo must commit, got {:?}", redone.outcome);
         };
+        assert!(placement.is_empty());
         assert_eq!(*redone_transaction, transaction);
         assert_ne!(*redo_transaction, transaction);
         assert_ne!(*redo_transaction, *undo_transaction);
