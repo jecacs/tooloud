@@ -12,7 +12,7 @@ The repository contains everything needed for the current model assignment once 
 
 ## Transfer checklist
 
-1. Locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes. A default Git clone creates `tooloud/`. The original workspace uses `librecompose/`. Locate the manifest in any supplied archive.
+1. Open `tooloud/` in the development workspace or a default Git clone. For a custom checkout or archive, locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes.
 2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
 3. Check source and tests using the commands below. The repository retains the original commit `c8c4d00`. That commit alone and the 17 December snapshots predate the final audit. Use the current branch for development and the [audit index](docs/research/audit-index.md) to trace earlier results.
 
@@ -28,11 +28,10 @@ The earlier audit's hash lists describe the files it received on 17–18 Decembe
 
 The owner selected **Too Loud** and intends to use `tooloud.app`. The working tagline is **Compose. Record. Mix. Master.** Purchase of the new domain has not been confirmed in this handoff. The earlier `librecompose.org` purchase is separate. Domain availability and price checks were point-in-time observations.
 
-The owner requested a new GitHub repository under the product name. Use [jecacs/tooloud](https://github.com/jecacs/tooloud) for the source and main branch. The existing local workspace still opens at `librecompose/`. The remaining technical identifiers below are proposals. Domain registration, DNS and application packaging are separate work.
+Use [jecacs/tooloud](https://github.com/jecacs/tooloud) for the source and main branch. The local checkout now matches the repository name, `tooloud/`. The remaining technical identifiers below are proposals. Domain registration, DNS and application packaging are separate work.
 
 | Area | Current | Proposed |
 |---|---|---|
-| Existing local directory | `librecompose/` | `tooloud/` when explicitly migrated |
 | Rust package | `librecompose-project-core` | `tooloud-project-core` |
 | Desktop, engine and bridge | No product executables yet | `tooloud`, `tooloud-engine`, `tooloud-mcp` |
 | Desktop ID and project suffix | No shipped format or bundle | `app.tooloud.studio`, `.tooloud` |

@@ -1,6 +1,6 @@
 # Working on Too Loud
 
-This is the application repository. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The original local directory and the Rust package retain the LibreCompose name. Follow the current assignment. A roadmap entry alone does not start feature work or authorize a rename, publication or device operation.
+This is the application repository. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Work from the checkout root containing `Cargo.toml`, normally `tooloud/`. The Rust package is still named `librecompose-project-core`. Follow the current assignment. A roadmap entry alone does not start feature work or authorize a rename, publication or device operation.
 
 ## Resume in a fresh session
 
