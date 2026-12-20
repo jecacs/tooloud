@@ -1,5 +1,171 @@
 //! Common project primitives independent of the UI, renderer and audio engine.
 //!
+//! # Project model
+//!
+//! A [`Project`] is one validated, immutable snapshot. It owns a [`Timeline`],
+//! the ordered grid of [`Measure`]s, and an optional [`Score`]. A project made
+//! only of recordings keeps its grid without a score.
+//!
+//! The score is a tree. A [`Part`] has one [`InstrumentAssignment`] and its
+//! source [`Staff`]s. A staff has [`Voice`]s, each identified across every
+//! measure by a [`VoiceSlot`]: the staff identity and a [`VoiceNumber`]. A voice
+//! lists its rhythmic [`Event`]s in time order, and an event holds its
+//! [`Note`]s. Events and notes have separate identities, so a chord can later
+//! share one event.
+//!
+//! Each event sits at a [`MeasurePosition`]: a measure identity and a
+//! [`LocalOffset`] in quarter notes from the start of that measure. A note
+//! stores its spelled sounding pitch and its chosen string and fret. The MIDI
+//! number and the written pitch are derived, never stored separately.
+//!
+//! [`Project::new`] validates the whole candidate. A structural problem returns
+//! a [`StructureError`] and builds nothing. Valid music that a player could not
+//! play as written is kept, and [`Project::diagnostics`] reports it. Malformed
+//! single values, such as a zero denominator or string 0, are rejected earlier
+//! by their constructors with a [`ValueError`].
+//!
+//! Every collection is shared through an [`Arc`](std::sync::Arc), so cloning a
+//! project is cheap and a new snapshot can reuse unchanged branches. A snapshot
+//! can be read on several threads at once.
+//!
+//! # Example
+//!
+//! The note `g1` of the shared musical example is a quarter note at the start
+//! of a 4/4 measure, played on the open first string of a guitar in standard
+//! tuning. It sounds E4, is written E5 and plays MIDI note 64.
+//!
+//! ```
+//! use librecompose_project_core::{
+//!     Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, LocalOffset,
+//!     Measure, MeasureId, MeasurePosition, Note, NoteId, NoteValue, OrdinaryLength, Part,
+//!     PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step,
+//!     StringNumber, Timeline, Voice, VoiceNumber, WrittenValue,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bar = MeasureId::new(0x1001)?;
+//! let four_quarters = OrdinaryLength::new(Rational::new(4, 1)?)?;
+//! let timeline = Timeline::new([Measure::new(bar, four_quarters)])?;
+//!
+//! let g1 = NoteId::new(0x5001)?;
+//! let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4)?;
+//! let open_first_string = Fingering::new(StringNumber::new(1)?, Fret::OPEN);
+//! let event = Event::new(
+//!     EventId::new(0x4001)?,
+//!     MeasurePosition::new(bar, LocalOffset::ZERO),
+//!     WrittenValue::new(NoteValue::Quarter, 0)?,
+//!     Note::new(g1, e4, open_first_string),
+//! )?;
+//! let voice = Voice::new(VoiceNumber::new(1)?, [event]);
+//! let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! let guitar = InstrumentAssignment::standard_guitar(Capo::NONE);
+//! let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
+//!
+//! let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//!
+//! let note = project.describe_note(g1).expect("g1 belongs to the project");
+//! assert_eq!(note.written, SpelledPitch::new(Step::E, Alteration::Natural, 5)?);
+//! assert_eq!(note.midi, 64);
+//! assert!(project.diagnostics().is_empty());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Guarantees enforced by types
+//!
+//! Some invalid states cannot be written at all. Each example below fails to
+//! compile, next to a similar one that compiles.
+//!
+//! Each kind of identity is its own type, so a note identity cannot stand in
+//! for an event identity:
+//!
+//! ```compile_fail,E0308
+//! # use librecompose_project_core::{EventId, NoteId};
+//! let event: EventId = NoteId::new(1).unwrap();
+//! ```
+//!
+//! ```
+//! # use librecompose_project_core::{EventId, NoteId};
+//! let event: EventId = EventId::new(1).unwrap();
+//! let note: NoteId = NoteId::new(1).unwrap();
+//! ```
+//!
+//! A local offset has no frame conversion. Only an absolute [`BeatPosition`]
+//! converts to a frame at one constant tempo:
+//!
+//! ```compile_fail,E0599
+//! # use librecompose_project_core::LocalOffset;
+//! let frame = LocalOffset::ZERO.to_frame(120, 48_000);
+//! ```
+//!
+//! ```
+//! # use librecompose_project_core::BeatPosition;
+//! assert_eq!(BeatPosition::new(1, 1)?.to_frame(120, 48_000)?, 24_000);
+//! # Ok::<(), librecompose_project_core::TimeError>(())
+//! ```
+//!
+//! Positions in two different measures have no order of their own. Only the
+//! timeline orders measures. Offsets within a measure do compare:
+//!
+//! ```compile_fail,E0369
+//! # use librecompose_project_core::{LocalOffset, MeasureId, MeasurePosition};
+//! let first = MeasurePosition::new(MeasureId::new(1).unwrap(), LocalOffset::ZERO);
+//! let second = MeasurePosition::new(MeasureId::new(2).unwrap(), LocalOffset::ZERO);
+//! let earlier = first < second;
+//! ```
+//!
+//! ```
+//! # use librecompose_project_core::{LocalOffset, MeasureId, MeasurePosition};
+//! let first = MeasurePosition::new(MeasureId::new(1).unwrap(), LocalOffset::ZERO);
+//! let second = MeasurePosition::new(MeasureId::new(2).unwrap(), LocalOffset::ZERO);
+//! assert!(first.offset() <= second.offset());
+//! ```
+//!
+//! Fields are private. A value is built only through its checking constructor,
+//! so a fraction cannot be stored unreduced:
+//!
+//! ```compile_fail,E0451
+//! # use librecompose_project_core::Rational;
+//! let half = Rational { numerator: 2, denominator: std::num::NonZeroU64::new(4).unwrap() };
+//! ```
+//!
+//! ```
+//! # use librecompose_project_core::Rational;
+//! let half = Rational::new(2, 4).unwrap();
+//! assert_eq!((half.numerator(), half.denominator()), (1, 2));
+//! ```
+//!
+//! A project has no setters and its fields are private, so a validated project
+//! cannot be changed afterwards. A change produces a new candidate instead:
+//!
+//! ```compile_fail,E0616
+//! # use librecompose_project_core::{Measure, MeasureId, OrdinaryLength, Project, ProjectId, Rational, Timeline};
+//! # let bar = MeasureId::new(1).unwrap();
+//! # let length = OrdinaryLength::new(Rational::new(4, 1).unwrap()).unwrap();
+//! # let timeline = Timeline::new([Measure::new(bar, length)]).unwrap();
+//! let mut project = Project::new(ProjectId::new(1).unwrap(), timeline.clone(), None).unwrap();
+//! project.timeline = timeline;
+//! ```
+//!
+//! ```
+//! # use librecompose_project_core::{Measure, MeasureId, OrdinaryLength, Project, ProjectId, Rational, Timeline};
+//! # let bar = MeasureId::new(1).unwrap();
+//! # let length = OrdinaryLength::new(Rational::new(4, 1).unwrap()).unwrap();
+//! # let timeline = Timeline::new([Measure::new(bar, length)]).unwrap();
+//! let project = Project::new(ProjectId::new(1).unwrap(), timeline.clone(), None).unwrap();
+//! let candidate = Project::new(project.id(), timeline, None).unwrap();
+//! assert_eq!(project, candidate);
+//! ```
+//!
+//! String and voice numbers start at 1. Their types cannot hold zero, and the
+//! constructors return [`ValueError::ZeroStringNumber`] and
+//! [`ValueError::ZeroVoiceNumber`]. A note cannot exist outside an event, nor an
+//! event outside a voice, so those parent references cannot dangle. The one
+//! reference that leaves the score, the measure of an event, is checked by
+//! [`Project::new`].
+//!
+//! # Absolute time at one constant tempo
+//!
 //! The initial timing primitive describes non-negative absolute positions from
 //! the musical origin at one constant tempo. Tempo changes, negative pre-roll,
 //! clip anchors and time stretching require separate contracts.
