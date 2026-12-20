@@ -30,18 +30,35 @@
 //! project is cheap and a new snapshot can reuse unchanged branches. A snapshot
 //! can be read on several threads at once.
 //!
+//! # Views and proposed edits
+//!
+//! [`Project::describe_notes`] describes every note in one pass, in score
+//! order. Each [`NoteDescription`] yields a [`NotationNote`] with the written
+//! pitch, a [`TabNote`] with the string, relative fret and capo, and exactly one
+//! [`PotentialAttack`] for playback. Every view carries the same note and event
+//! identities and no editable state of its own.
+//!
+//! [`Project::propose_fret_edit`] and [`Project::propose_written_pitch`]
+//! compute the [`NoteReplacement`] that a tablature or notation edit would
+//! produce, without changing the project. The part's [`InstrumentAssignment`]
+//! owns the tuning, the highest fret, the capo and the written transposition.
+//! Frets count from the capo. A [`KeySignature`] spells a pitch chosen by fret.
+//! When a notation edit needs another string, the outcome lists the choices
+//! instead of picking one.
+//!
 //! # Example
 //!
 //! The note `g1` of the shared musical example is a quarter note at the start
 //! of a 4/4 measure, played on the open first string of a guitar in standard
-//! tuning. It sounds E4, is written E5 and plays MIDI note 64.
+//! tuning. It sounds E4, is written E5 and plays MIDI note 64. Moving it to fret
+//! 2 in G major proposes F♯4, written F♯5, and leaves the project unchanged.
 //!
 //! ```
 //! use librecompose_project_core::{
-//!     Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, LocalOffset,
-//!     Measure, MeasureId, MeasurePosition, Note, NoteId, NoteValue, OrdinaryLength, Part,
-//!     PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step,
-//!     StringNumber, Timeline, Voice, VoiceNumber, WrittenValue,
+//!     Alteration, Capo, Event, EventId, Fingering, Fret, InstrumentAssignment, KeySignature,
+//!     LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, NoteValue,
+//!     OrdinaryLength, Part, PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff,
+//!     StaffId, Step, StringNumber, Timeline, Voice, VoiceNumber, WrittenValue,
 //! };
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -69,6 +86,17 @@
 //! assert_eq!(note.written, SpelledPitch::new(Step::E, Alteration::Natural, 5)?);
 //! assert_eq!(note.midi, 64);
 //! assert!(project.diagnostics().is_empty());
+//!
+//! let tab = note.tablature();
+//! assert_eq!((tab.source.note, tab.fingering), (g1, open_first_string));
+//!
+//! let fret_two = Fingering::new(StringNumber::new(1)?, Fret::new(2));
+//! let g_major = KeySignature::new(1)?;
+//! let proposal = project.propose_fret_edit(g1, fret_two, g_major)?;
+//! assert_eq!(proposal.note().id(), g1);
+//! assert_eq!(proposal.preview().written, SpelledPitch::new(Step::F, Alteration::Sharp, 5)?);
+//! assert_eq!(proposal.preview().midi, 66);
+//! assert_eq!(project.describe_note(g1).expect("unchanged").midi, 64);
 //! # Ok(())
 //! # }
 //! ```

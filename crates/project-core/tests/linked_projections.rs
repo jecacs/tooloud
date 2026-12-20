@@ -679,6 +679,15 @@ mod overrides {
     }
 
     #[test]
+    fn notation_shows_the_override_while_tablature_keeps_the_stop() {
+        let projected = respelled_project().describe_notes().next().unwrap();
+
+        assert_eq!(projected.notation().written, flat(Step::D, 5));
+        assert_eq!(projected.tablature().fingering, fingering(2, 2));
+        assert_eq!(projected.attack().midi, 61);
+    }
+
+    #[test]
     fn a_written_pitch_edit_replaces_the_override_with_the_request() {
         let proposal = replacement(
             respelled_project()
@@ -860,6 +869,13 @@ mod failures {
             project.propose_written_pitch_on(unknown, sharp(Step::F, 5), string(1)),
             Err(EditError::UnknownNote(unknown))
         );
+    }
+
+    #[test]
+    fn a_request_cannot_name_string_zero() {
+        // A fingering holds a StringNumber, which cannot be zero, so no edit
+        // request can reach the project with string 0.
+        assert_eq!(StringNumber::new(0), Err(ValueError::ZeroStringNumber));
     }
 
     #[test]
