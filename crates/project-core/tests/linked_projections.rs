@@ -8,9 +8,11 @@ use librecompose_project_core::{
     Alteration, Capo, Diagnostic, EditError, Event, EventId, Fingering, Fret, InstrumentAssignment,
     KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, NotationNote, Note, NoteId,
     NoteReplacement, NoteSource, NoteValue, OrdinaryLength, Part, PartId, PotentialAttack, Project,
-    ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringNumber, TabNote,
-    Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
+    ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringCount, StringNumber,
+    TabNote, Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit,
+    WrittenValue,
 };
+use std::cell::Cell;
 
 const PROJECT: u128 = 0x7002;
 const BAR_1: u128 = 0x1101;
@@ -197,9 +199,65 @@ mod instrument {
 
         assert_eq!(
             Tuning::new(std::iter::repeat_n(low_e, 256)),
-            Err(ValueError::TooManyStrings(256))
+            Err(ValueError::TooManyStrings(StringCount::Exactly(256)))
         );
         assert!(Tuning::new(std::iter::repeat_n(low_e, 255)).is_ok());
+    }
+
+    #[test]
+    fn a_declared_excess_is_rejected_before_any_string_is_read() {
+        // Collecting usize::MAX strings would ask for more memory than exists.
+        let reads = Cell::new(0);
+        let exact = std::iter::repeat_n(natural(Step::E, 2), usize::MAX)
+            .inspect(|_| reads.set(reads.get() + 1));
+        let endless =
+            std::iter::repeat(natural(Step::E, 2)).inspect(|_| reads.set(reads.get() + 1));
+
+        assert_eq!(
+            Tuning::new(exact),
+            Err(ValueError::TooManyStrings(StringCount::Exactly(usize::MAX)))
+        );
+        assert_eq!(
+            Tuning::new(endless),
+            Err(ValueError::TooManyStrings(StringCount::AtLeast(usize::MAX)))
+        );
+        assert_eq!(reads.get(), 0);
+    }
+
+    #[test]
+    fn an_unknown_length_is_read_only_up_to_the_first_excess_string() {
+        // A filter hides the length, so the tuning must read to find it.
+        let reads = Cell::new(0);
+        let unknown = std::iter::repeat_n(natural(Step::E, 2), 300)
+            .filter(|_| true)
+            .inspect(|_| reads.set(reads.get() + 1));
+
+        assert_eq!(
+            Tuning::new(unknown),
+            Err(ValueError::TooManyStrings(StringCount::AtLeast(256)))
+        );
+        assert_eq!(reads.get(), 256);
+    }
+
+    #[test]
+    fn an_unknown_length_within_the_limit_is_read_completely() {
+        let unknown = std::iter::repeat_n(natural(Step::E, 2), 255).filter(|_| true);
+        let nothing = std::iter::repeat_n(natural(Step::E, 2), 0).filter(|_| true);
+
+        assert_eq!(Tuning::new(unknown).unwrap().open_strings().len(), 255);
+        assert_eq!(Tuning::new(nothing), Err(ValueError::EmptyTuning));
+    }
+
+    #[test]
+    fn a_tuning_error_says_whether_its_count_is_exact() {
+        assert_eq!(
+            ValueError::TooManyStrings(StringCount::Exactly(256)).to_string(),
+            "a tuning holds at most 255 strings, got exactly 256"
+        );
+        assert_eq!(
+            ValueError::TooManyStrings(StringCount::AtLeast(256)).to_string(),
+            "a tuning holds at most 255 strings, got at least 256"
+        );
     }
 
     #[test]

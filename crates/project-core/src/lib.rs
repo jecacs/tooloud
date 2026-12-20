@@ -220,7 +220,9 @@ mod validation;
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{EventId, MeasureId, NoteId, PartId, ProjectId, StaffId};
-pub use instrument::{Capo, Fingering, Fret, InstrumentAssignment, StringNumber, Tuning};
+pub use instrument::{
+    Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
+};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, NoteDescription, Project};

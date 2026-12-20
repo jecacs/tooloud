@@ -6,6 +6,7 @@
 //! pitch. Harmonics, bends and dead notes will break that equality on purpose,
 //! so the model never derives the sounding pitch from the stop alone.
 
+use std::fmt;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
@@ -105,6 +106,42 @@ impl Fingering {
     }
 }
 
+/// How many strings a rejected tuning holds.
+///
+/// An input that declares its exact length is reported with
+/// [`StringCount::Exactly`]. An input whose length is unknown is read only up
+/// to the first string past the limit, so its error reports a lower bound with
+/// [`StringCount::AtLeast`].
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StringCount {
+    /// The input holds exactly this many strings.
+    Exactly(usize),
+    /// The input holds at least this many strings.
+    AtLeast(usize),
+}
+
+impl fmt::Display for StringCount {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exactly(count) => write!(formatter, "exactly {count}"),
+            Self::AtLeast(count) => write!(formatter, "at least {count}"),
+        }
+    }
+}
+
+/// The most strings that a [`StringNumber`] can address.
+const MAX_STRINGS: usize = u8::MAX as usize;
+
+/// Counts an input from the strings already read and the size hint of the
+/// rest. The count is exact only when the rest declares its exact length.
+fn string_count(read: usize, (lower, upper): (usize, Option<usize>)) -> StringCount {
+    match read.checked_add(lower) {
+        Some(total) if upper == Some(lower) => StringCount::Exactly(total),
+        Some(total) => StringCount::AtLeast(total),
+        None => StringCount::AtLeast(usize::MAX),
+    }
+}
+
 /// The sounding pitches of the open strings, starting with string 1.
 ///
 /// String numbers are positions in this list, so an alternative tuning such
@@ -120,13 +157,33 @@ impl Tuning {
     /// Returns [`ValueError::EmptyTuning`] without strings and
     /// [`ValueError::TooManyStrings`] for more strings than a
     /// [`StringNumber`] can address.
+    ///
+    /// The input is checked before anything is allocated for it. An input
+    /// whose size hint already promises more than 255 strings is rejected
+    /// without reading it, so an exact or endless oversized input costs
+    /// nothing. Any other input is read up to the first string past the
+    /// limit and never further. The error reports an exact count when the
+    /// input declares its length, and a lower bound otherwise. A size hint
+    /// that breaks the iterator contract can only cause a spurious rejection.
     pub fn new(open_strings: impl IntoIterator<Item = SpelledPitch>) -> Result<Self, ValueError> {
-        let open_strings: Arc<[SpelledPitch]> = open_strings.into_iter().collect();
-        match open_strings.len() {
-            0 => Err(ValueError::EmptyTuning),
-            count if count > usize::from(u8::MAX) => Err(ValueError::TooManyStrings(count)),
-            _ => Ok(Self { open_strings }),
+        let mut open_strings = open_strings.into_iter();
+        let declared = open_strings.size_hint();
+        if declared.0 > MAX_STRINGS {
+            return Err(ValueError::TooManyStrings(string_count(0, declared)));
         }
+        // Taking one string past the limit tells a full tuning from an
+        // excessive one without draining the rest of the input.
+        let read: Vec<SpelledPitch> = open_strings.by_ref().take(MAX_STRINGS + 1).collect();
+        if read.len() > MAX_STRINGS {
+            let count = string_count(read.len(), open_strings.size_hint());
+            return Err(ValueError::TooManyStrings(count));
+        }
+        if read.is_empty() {
+            return Err(ValueError::EmptyTuning);
+        }
+        Ok(Self {
+            open_strings: read.into(),
+        })
     }
 
     /// Six-string guitar in standard tuning: E4, B3, G3, D3, A2, E2.

@@ -10,8 +10,8 @@ use std::fmt;
 
 use crate::{
     Alteration, Capo, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    OrdinaryLength, PartId, Rational, SpelledPitch, StaffId, Step, StringNumber, VoiceSlot,
-    WrittenValue,
+    OrdinaryLength, PartId, Rational, SpelledPitch, StaffId, Step, StringCount, StringNumber,
+    VoiceSlot, WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -36,7 +36,7 @@ pub enum ValueError {
     /// A tuning needs at least one string.
     EmptyTuning,
     /// A tuning has more strings than a string number can address.
-    TooManyStrings(usize),
+    TooManyStrings(StringCount),
     /// A key signature has more than seven sharps or flats.
     KeySignatureOutOfRange(i8),
     /// A capo clamps a fret above the highest fret of the instrument.
