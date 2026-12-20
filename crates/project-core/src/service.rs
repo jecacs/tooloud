@@ -107,10 +107,12 @@ pub struct UnplayableNote {
     /// Whether the batch created the note. A note it did not create keeps its
     /// identity in the current snapshot.
     pub created: bool,
-    /// The commands of the batch, by index, that created the note, edited it
-    /// or changed the length of its event, in order, for a note that the
-    /// batch created or changed. Empty for a note that ends as it was in the
-    /// snapshot, even if a command edited it on the way.
+    /// The commands of the batch, by index, that created the note or changed
+    /// it or the length of its event at their step, in order, for a note that
+    /// the batch created or changed. A command that left the note and its
+    /// length as they were at its step is not listed. A note that ends as it
+    /// was in the snapshot lists none, even if a command changed it on the
+    /// way.
     pub commands: Vec<usize>,
 }
 

@@ -71,7 +71,9 @@ impl Diagnostic {
 /// an earlier revision held. A rejected request or a request that changes
 /// nothing keeps the revision. A session opened on a snapshot continues from
 /// its revision, so one sequence orders the changes of successive sessions,
-/// and a late duplicate from an earlier session finds its revision stale.
+/// and a late duplicate of a request that advanced the revision finds it
+/// stale. A duplicate of an accepted request that changed nothing does not, so
+/// every session needs a fresh [`SessionId`](crate::SessionId).
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Revision(u64);
 

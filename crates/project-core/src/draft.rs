@@ -75,8 +75,9 @@ pub(crate) struct Draft<'a> {
     /// names them.
     created_events: HashSet<EventId>,
     created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it, edited it or changed the
-    /// length of its event, in order.
+    /// For each note, the commands that created it or changed it or the
+    /// length of its event at their step, in order. A step that left both as
+    /// they were is not among them.
     contributors: HashMap<NoteId, Vec<usize>>,
 }
 
@@ -105,8 +106,9 @@ pub(crate) struct Finished {
     pub(crate) touched: HashSet<NoteId>,
     /// The notes that the batch created.
     pub(crate) created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it, edited it or changed the
-    /// length of its event, in order.
+    /// For each note, the commands that created it or changed it or the
+    /// length of its event at their step, in order. A step that left both as
+    /// they were is not among them.
     pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
 }
 
@@ -338,11 +340,16 @@ impl<'a> Draft<'a> {
             .find(|note| note.id() == id)
             .ok_or(Rejection::UnknownNote(id))?;
         let note = checked(instrument, edit(instrument, current)?).map_err(Rejection::Note)?;
+        // A step that leaves the note exactly as it was explains nothing
+        // about it. A respelling with the same MIDI number is a change.
+        let changed = note != *current;
         let event = event.with_replaced_note(note);
         self.mark(voice, event.position().measure());
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
-        let command = self.results.len();
-        self.contributors.entry(id).or_default().push(command);
+        if changed {
+            let command = self.results.len();
+            self.contributors.entry(id).or_default().push(command);
+        }
         self.results.push(result);
         Ok(())
     }
@@ -351,8 +358,12 @@ impl<'a> Draft<'a> {
     /// its measure and end before the next event of its voice.
     fn change_duration(&mut self, target: EventRef, value: WrittenValue) -> Result<(), Rejection> {
         let (voice, time, id) = self.locate(target)?;
-        let (at, event) = self.event(voice, time, id)?;
-        let event = event.with_written_value(value).map_err(Rejection::Value)?;
+        let (at, current) = self.event(voice, time, id)?;
+        // The same written value keeps every note as it was at this step.
+        let changed = current.written_value() != value;
+        let event = current
+            .with_written_value(value)
+            .map_err(Rejection::Value)?;
         let position = event.position();
         let &(_, measure_length) = self
             .measures
@@ -373,12 +384,14 @@ impl<'a> Draft<'a> {
             });
         }
         self.mark(voice, position.measure());
-        let command = self.results.len();
-        for note in event.notes() {
-            self.contributors
-                .entry(note.id())
-                .or_default()
-                .push(command);
+        if changed {
+            let command = self.results.len();
+            for note in event.notes() {
+                self.contributors
+                    .entry(note.id())
+                    .or_default()
+                    .push(command);
+            }
         }
         voice_events(&mut self.voices, self.parts, voice)[at] = event;
         self.results
