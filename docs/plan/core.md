@@ -98,4 +98,6 @@ The [M0.4 evidence](../compatibility/m0.4-proposals.md#acceptance-tests) names t
 
 **Pass** the eight-bar frame expectations at 48 kHz, then repeat at 44.1 kHz. At 44.1 kHz bars 5 and 6 start at 352,800 and 463,050, with exclusive end 793,800. Add a fractional-frame tempo boundary that exposes per-segment rounding, an event exactly on a boundary and a source at a different rate. Changing the first tempo must separate the two anchors without stretching either clip. Re-run the proposal and history checks for a tempo edit.
 
+The [M0.5 evidence](../compatibility/m0.5-time-and-placement.md#acceptance-tests) names the tests for each case, the measured costs and the choices for the owner to confirm.
+
 **M0 exit.** Demonstrate the [shared example](../development.md#shared-musical-example) in one headless scenario using the public Rust operations. S1 supplies the multi-staff piano extension for M1. M0 can use a second pitched event for the answer. Preserve a deterministic expected event list and transaction outcomes for subsequent adapters.

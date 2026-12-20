@@ -179,7 +179,7 @@ impl<'a> Validator<'a> {
                         clip: clip.id(),
                         source: clip.source(),
                     })?;
-                if clip.range().end() > frames {
+                if !clip.range().fits(frames) {
                     return Err(StructureError::RangeBeyondSource {
                         clip: clip.id(),
                         end: clip.range().end(),
@@ -187,7 +187,7 @@ impl<'a> Validator<'a> {
                     });
                 }
                 if let Some(link) = clip.link()
-                    && timeline.start_of(link.occurrence()) != Some(link.start())
+                    && !link.holds(timeline)
                 {
                     return Err(StructureError::StaleOccurrenceLink {
                         clip: clip.id(),

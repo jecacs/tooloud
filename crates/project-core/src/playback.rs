@@ -6,13 +6,13 @@
 //! wherever its anchor puts its source, also when the music around it repeats,
 //! so a continuous take is never duplicated. Every position is converted to
 //! elapsed time exactly and rounded to a frame once, so the list does not
-//! depend on how a device later splits it into blocks.
-
-use std::collections::HashMap;
+//! depend on how a device later splits it into blocks. An entry whose frame
+//! cannot be represented, such as a clip anchored beyond the range of `i64`
+//! frames, is listed apart as [`Unplaced`] and leaves the others in place.
 
 use crate::{
-    Anchor, ClipId, ElapsedTime, EventId, MeasureId, NoteId, Occurrence, OutputFrame,
-    PerformancePosition, Project, SampleRate, SourceId, SourceRange, TempoError, TrackId,
+    Anchor, Clip, ClipId, EventId, NoteId, Occurrence, OutputFrame, PerformancePosition, Project,
+    SampleRate, Source, SourceFrame, SourceId, SourceRange, TempoError, TempoMap, TrackId,
 };
 
 /// One entry of a performance: a note attack or a clip.
@@ -48,6 +48,53 @@ pub enum PlaybackEvent {
     },
 }
 
+/// An entry that a playback list cannot place, with the reason.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Unplaced {
+    /// A note attack in one occurrence of its measure.
+    Attack {
+        /// The note.
+        note: NoteId,
+        /// The occurrence it would sound in.
+        occurrence: Occurrence,
+        /// Why its frame cannot be represented.
+        error: TempoError,
+    },
+    /// A clip.
+    Clip {
+        /// The track that holds the clip.
+        track: TrackId,
+        /// The clip.
+        clip: ClipId,
+        /// Why its frames cannot be represented.
+        error: TempoError,
+    },
+}
+
+/// What a performance plays at one output rate, and what it cannot place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Playback {
+    events: Vec<PlaybackEvent>,
+    unplaced: Vec<Unplaced>,
+}
+
+impl Playback {
+    /// Returns the entries ordered by the frame they start at. Entries that
+    /// start on the same frame keep a fixed order: attacks in score order,
+    /// then clips in track order.
+    pub fn events(&self) -> &[PlaybackEvent] {
+        &self.events
+    }
+
+    /// Returns the entries whose frames cannot be represented, attacks in
+    /// score order and then clips in track order. It is empty unless a tempo
+    /// or an anchor puts music beyond the range of `i64` frames or the
+    /// precision bound of exact time.
+    pub fn unplaced(&self) -> &[Unplaced] {
+        &self.unplaced
+    }
+}
+
 impl PlaybackEvent {
     /// Returns the output frame where the entry starts.
     pub fn start(&self) -> OutputFrame {
@@ -64,47 +111,41 @@ impl Project {
     ///
     /// Entries that start on the same frame keep a fixed order: attacks in
     /// score order, then clips in track order. A clip's frames come from the
-    /// exact elapsed time of its anchor plus its source offset at the source's
-    /// rate, rounded once, so the pieces of a split clip meet on the same
-    /// frame.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`TempoError`] when an exact conversion exceeds its precision
-    /// bound, a position cannot be represented or a frame leaves the range of
-    /// an [`OutputFrame`].
-    pub fn playback(&self, rate: SampleRate) -> Result<Vec<PlaybackEvent>, TempoError> {
+    /// exact elapsed time of its anchor plus [`Source::offset`] of its first
+    /// and end frames, each rounded once, so the pieces of a split clip meet
+    /// on the same frame. An entry whose exact time exceeds its precision
+    /// bound, or whose frame leaves the range of an [`OutputFrame`], is listed
+    /// in [`Playback::unplaced`] instead, with its [`TempoError`].
+    pub fn playback(&self, rate: SampleRate) -> Playback {
         let timeline = self.timeline();
         let tempo = timeline.tempo();
-        let mut occurrences: HashMap<MeasureId, Vec<(Occurrence, PerformancePosition)>> =
-            HashMap::new();
-        for (occurrence, start) in timeline.occurrences() {
-            occurrences
-                .entry(occurrence.measure())
-                .or_default()
-                .push((occurrence, start));
-        }
-        let mut entries = Vec::new();
+        let mut events = Vec::new();
+        let mut unplaced = Vec::new();
         for entry in self
             .score()
             .iter()
             .flat_map(|score| score.notes_in_context())
         {
             let position = entry.event.position();
-            for &(occurrence, start) in occurrences
-                .get(&position.measure())
-                .map_or(&[][..], Vec::as_slice)
-            {
-                let at = start
+            for (occurrence, start) in timeline.occurrences_of(position.measure()) {
+                let placed = start
                     .checked_add(position.offset().value())
-                    .ok_or(TempoError::ArithmeticOverflow)?;
-                entries.push(PlaybackEvent::Attack {
-                    note: entry.note.id(),
-                    event: entry.event.id(),
-                    occurrence,
-                    position: at,
-                    frame: tempo.frame(at, rate)?,
-                });
+                    .ok_or(TempoError::ArithmeticOverflow)
+                    .and_then(|at| Ok((at, tempo.frame(at, rate)?)));
+                match placed {
+                    Ok((at, frame)) => events.push(PlaybackEvent::Attack {
+                        note: entry.note.id(),
+                        event: entry.event.id(),
+                        occurrence,
+                        position: at,
+                        frame,
+                    }),
+                    Err(error) => unplaced.push(Unplaced::Attack {
+                        note: entry.note.id(),
+                        occurrence,
+                        error,
+                    }),
+                }
             }
         }
         let media = self.media();
@@ -114,29 +155,43 @@ impl Project {
                 let Some(source) = media.source(clip.source()) else {
                     continue;
                 };
-                let origin = match clip.anchor() {
-                    Anchor::Beat(position) => tempo.elapsed(*position)?,
-                    Anchor::Elapsed(elapsed) => elapsed.clone(),
-                };
-                let frame_of = |source_frame: u64| {
-                    let offset =
-                        i64::try_from(source_frame).map_err(|_| TempoError::FrameOutOfRange)?;
-                    origin
-                        .checked_add(&ElapsedTime::from_frames(offset, source.rate()))?
-                        .to_frame(rate)
-                };
-                let range = clip.range();
-                entries.push(PlaybackEvent::Clip {
-                    track: track.id(),
-                    clip: clip.id(),
-                    source: source.id(),
-                    range,
-                    start: frame_of(range.start())?,
-                    end: frame_of(range.end())?,
-                });
+                match clip_frames(tempo, source, clip, rate) {
+                    Ok((start, end)) => events.push(PlaybackEvent::Clip {
+                        track: track.id(),
+                        clip: clip.id(),
+                        source: source.id(),
+                        range: clip.range(),
+                        start,
+                        end,
+                    }),
+                    Err(error) => unplaced.push(Unplaced::Clip {
+                        track: track.id(),
+                        clip: clip.id(),
+                        error,
+                    }),
+                }
             }
         }
-        entries.sort_by_key(PlaybackEvent::start);
-        Ok(entries)
+        // A stable sort keeps the order of entries that start together.
+        events.sort_by_key(PlaybackEvent::start);
+        Playback { events, unplaced }
     }
+}
+
+/// Returns the output frames where a clip starts and stops: the exact time of
+/// its anchor plus the offsets of its first and end source frames, each
+/// rounded once.
+fn clip_frames(
+    tempo: &TempoMap,
+    source: &Source,
+    clip: &Clip,
+    rate: SampleRate,
+) -> Result<(OutputFrame, OutputFrame), TempoError> {
+    let origin = match clip.anchor() {
+        Anchor::Beat(position) => tempo.elapsed(*position)?,
+        Anchor::Elapsed(elapsed) => elapsed.clone(),
+    };
+    let frame_of = |frame: SourceFrame| origin.checked_add(&source.offset(frame))?.to_frame(rate);
+    let range = clip.range();
+    Ok((frame_of(range.start())?, frame_of(range.end())?))
 }

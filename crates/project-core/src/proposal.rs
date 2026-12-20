@@ -14,8 +14,14 @@
 //! never supplies them. A batch reads every voice and measure its commands
 //! touched, also while empty, every other voice of the same part in those
 //! measures, because two notes of one instrument may share a string, the
-//! part's instrument and the measure grid. It writes the voices and measures
-//! whose music changed. Each fact has a version: the revision of the last
+//! part's instrument, the measure grid and the form, which places the
+//! occurrences its review shows. A tempo change reads the tempo map and the
+//! form, and a clip that is added or split also reads its track, because its
+//! review shows where it sounds against the written music. Unlinking a clip
+//! reads its track only. A change of form
+//! reads the whole document, since it moves every later occurrence. A batch
+//! writes the voices and measures whose music changed and the tempo map, the
+//! form or the tracks it changed. Each fact has a version: the revision of the last
 //! transaction of the session that wrote it. Edits, approvals, Undo and Redo
 //! all advance the versions of what they write, so a version never returns to
 //! an earlier value, even when Undo restores identical music. A proposal stays
@@ -33,8 +39,9 @@
 //! publishes. Review, proposal and grant identities are not capabilities: the
 //! boundary is who holds the service, so an adapter never receives one. An
 //! approval publishes the reviewed change at most once. When unrelated work
-//! was published since the base, it applies only the reviewed voices and
-//! measures to the current snapshot, never the old full candidate.
+//! was published since the base, it applies only what was reviewed to the
+//! current snapshot: the voices and measures, the tempo map and the clips of
+//! the tracks the proposal changed, never the old full candidate.
 //!
 //! **Delegates.** An adapter for an agent receives a [`Delegate`] bound to a
 //! grant. It can propose and discard within the grant's targets and do nothing
@@ -56,9 +63,9 @@ use crate::project::derive_description;
 use crate::score::NoteInContext;
 use crate::{
     Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GrantId,
-    MeasureId, Note, NoteDescription, NoteId, Occurrence, Part, PartId, PlacementChange,
-    Playability, Project, ProposalId, Receipt, RegionSpan, Request, Revision, Staff, StaffId,
-    Timeline, TrackId, TransactionId, Voice, VoiceSlot,
+    MeasureId, Note, NoteDescription, NoteId, Occurrence, Part, PartId, PerformancePosition,
+    PlacementChange, Playability, Project, ProposalId, Receipt, RegionSpan, Request, Revision,
+    Staff, StaffId, Timeline, TrackId, TransactionId, Voice, VoiceSlot,
 };
 
 /// A fact of the project that a proposal reads or writes.
@@ -115,8 +122,10 @@ pub enum Target {
     },
     /// Every voice of a part within the listed occurrences only. A written
     /// note sounds in every occurrence of its measure, so this covers a
-    /// change to a measure only when it lists all of that measure's
-    /// occurrences: a one-pass grant cannot change a note both passes share.
+    /// change to a measure only when the measure sounds and the grant lists
+    /// every occurrence it sounds in, before and after the change: a one-pass
+    /// grant cannot change a note both passes share, and no occurrence grant
+    /// covers a measure the form never plays.
     Occurrences {
         /// The part.
         part: PartId,
@@ -301,7 +310,7 @@ impl Pending {
     pub(crate) fn new(built: Built, versions: &Versions, base: &Project) -> Self {
         let reads = reads_of(base, &built.touched_cells, &built.reads);
         let writes = writes_of(&built.region, &built.placement);
-        let occurrences = occurrences_of(base.timeline(), &writes);
+        let occurrences = occurrences_of(base.timeline(), built.candidate.timeline(), &writes);
         let current = base.revision();
         let (events, notes) = diff(base, &built.candidate, &built.region);
         Self {
@@ -410,10 +419,17 @@ impl Grant {
     pub(crate) fn uncovered(
         &self,
         snapshot: &Project,
+        sounding: &[Occurrence],
         writes: &[Dependency],
     ) -> Option<Dependency> {
         let parts = parts_by_staff(snapshot);
-        let timeline = snapshot.timeline();
+        let mut reached: HashMap<MeasureId, Vec<Occurrence>> = HashMap::new();
+        for &occurrence in sounding {
+            reached
+                .entry(occurrence.measure())
+                .or_default()
+                .push(occurrence);
+        }
         writes.iter().copied().find(|&fact| match fact {
             Dependency::Cell { voice, measure } => {
                 let part = parts.get(&voice.staff()).map(|part| part.id());
@@ -427,10 +443,11 @@ impl Grant {
                         occurrences,
                     } => {
                         part == Some(*allowed)
-                            && timeline
-                                .occurrences()
-                                .filter(|(occurrence, _)| occurrence.measure() == measure)
-                                .all(|(occurrence, _)| occurrences.contains(&occurrence))
+                            && reached.get(&measure).is_some_and(|reached| {
+                                reached
+                                    .iter()
+                                    .all(|occurrence| occurrences.contains(occurrence))
+                            })
                     }
                     Target::Tempo | Target::Form | Target::Track(_) => false,
                 })
@@ -558,9 +575,14 @@ pub(crate) fn writes_of(region: &[RegionSpan], placement: &[PlacementChange]) ->
     writes
 }
 
-/// Returns the occurrences of the measures that a change writes, in
-/// performance order.
-fn occurrences_of(timeline: &Timeline, writes: &[Dependency]) -> Vec<Occurrence> {
+/// Returns every occurrence in which a measure that a change writes sounds,
+/// before or after the change: those of the candidate in its performance
+/// order, then any that only the base plays, in its order.
+pub(crate) fn occurrences_of(
+    base: &Timeline,
+    candidate: &Timeline,
+    writes: &[Dependency],
+) -> Vec<Occurrence> {
     let measures: HashSet<MeasureId> = writes
         .iter()
         .filter_map(|fact| match *fact {
@@ -568,11 +590,20 @@ fn occurrences_of(timeline: &Timeline, writes: &[Dependency]) -> Vec<Occurrence>
             _ => None,
         })
         .collect();
-    timeline
-        .occurrences()
-        .map(|(occurrence, _)| occurrence)
-        .filter(|occurrence| measures.contains(&occurrence.measure()))
-        .collect()
+    let in_order = |timeline: &Timeline| {
+        let mut found: Vec<(PerformancePosition, Occurrence)> = measures
+            .iter()
+            .flat_map(|&measure| timeline.occurrences_of(measure))
+            .map(|(occurrence, start)| (start, occurrence))
+            .collect();
+        // Every occurrence of one timeline starts at its own position.
+        found.sort_unstable_by_key(|&(start, _)| start);
+        found.into_iter().map(|(_, occurrence)| occurrence)
+    };
+    let mut occurrences: Vec<Occurrence> = in_order(candidate).collect();
+    let after: HashSet<Occurrence> = occurrences.iter().copied().collect();
+    occurrences.extend(in_order(base).filter(|occurrence| !after.contains(occurrence)));
+    occurrences
 }
 
 /// Returns the cells of a change, for a transplant.

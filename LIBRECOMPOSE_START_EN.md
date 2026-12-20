@@ -2,13 +2,13 @@
 
 Updated 20 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
-**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) have passed architecture review. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [M0.3](docs/compatibility/m0.3-command-history.md) added the command service and session history. [M0.4](docs/compatibility/m0.4-proposals.md) added reviewable proposals that the desktop approves once. [M0.5](docs/plan/core.md#m05) and the M0 exit are in progress.
+**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md) and [M0.2](docs/compatibility/m0.2-linked-projections.md) have passed architecture review. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [M0.3](docs/compatibility/m0.3-command-history.md) added the command service and session history. [M0.4](docs/compatibility/m0.4-proposals.md) added reviewable proposals that the desktop approves once. [M0.5](docs/compatibility/m0.5-time-and-placement.md) added exact time, tempo maps and the placement of recordings, and the M0 exit passes: M0 is complete.
 
 [Agent workflow](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
 ## Working without previous sessions
 
-The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.4 evidence](docs/compatibility/m0.4-proposals.md) and [the M0.5 specification](docs/plan/core.md#m05). The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
+The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.5 evidence](docs/compatibility/m0.5-time-and-placement.md) and the specification of the package the owner assigns. The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
 
 ## Transfer checklist
 
@@ -74,9 +74,9 @@ From the repository root, run
 cargo test --workspace --locked --offline --release
 ```
 
-The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid and an optional score with guitar parts, staves, voices, rhythmic events and notes. An event holds one note, several for a chord, or none for a rest. Time inside a measure is exact. Each note stores a spelled sounding pitch and a string and fret, and derives its written pitch and MIDI number. A fingering that conflicts with the pitch, a stop past the highest fret, or two notes sounding on one string at once stays in the project with a diagnostic. One pass projects every note into notation, tablature and one potential attack, all naming the same source note. Pure calculations propose the note that a fret edit or a written-pitch edit would produce, spell new fret pitches through a key signature and list string choices instead of picking one. Confirming the written pitch already shown keeps the note's spelling and written override. A note whose stop already sounds its pitch within the fretboard comes back unchanged. A command service is the one path that changes a project. It applies a typed batch of note, rest, chord-tone, fret, written-pitch, duration and deletion commands as one transaction, or rejects the whole batch. A command that cannot apply is named by its index. A broken playability promise locates the notes and the commands behind them, and the conflict budget names the part where it was passed. It checks project, session, revision and operation identity, answers a retry with the original receipt and keeps Undo and Redo for the session. The same service previews a batch as a proposal on an isolated candidate, shows its changes note by note, records what it read and publishes it once when the desktop approves a review of it, refusing a proposal whose facts have changed since. An agent's adapter can only propose, within a grant. The library also normalizes nonnegative rational quarter-note positions, converts an absolute position at constant integer tempo to a frame with one rounding step, and locates events in half-open audio blocks. Chords hold at most 128 notes, and a project reports at most 4,096 pairs of notes sharing a string before it refuses the music explicitly. 349 tests passed on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md), [M0.2](docs/compatibility/m0.2-linked-projections.md), [M0.3](docs/compatibility/m0.3-command-history.md) and [M0.4](docs/compatibility/m0.4-proposals.md) evidence.
+The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid and an optional score with guitar parts, staves, voices, rhythmic events and notes. An event holds one note, several for a chord, or none for a rest. Time inside a measure is exact. Each note stores a spelled sounding pitch and a string and fret, and derives its written pitch and MIDI number. A fingering that conflicts with the pitch, a stop past the highest fret, or two notes sounding on one string at once stays in the project with a diagnostic. One pass projects every note into notation, tablature and one potential attack, all naming the same source note. Pure calculations propose the note that a fret edit or a written-pitch edit would produce, spell new fret pitches through a key signature and list string choices instead of picking one. Confirming the written pitch already shown keeps the note's spelling and written override. A note whose stop already sounds its pitch within the fretboard comes back unchanged. A command service is the one path that changes a project. It applies a typed batch of note, rest, chord-tone, fret, written-pitch, duration and deletion commands as one transaction, or rejects the whole batch. A command that cannot apply is named by its index. A broken playability promise locates the notes and the commands behind them, and the conflict budget names the part where it was passed. It checks project, session, revision and operation identity, answers a retry with the original receipt and keeps Undo and Redo for the session. The same service previews a batch as a proposal on an isolated candidate, shows its changes note by note, records what it read and publishes it once when the desktop approves a review of it, refusing a proposal whose facts have changed since. An agent's adapter can only propose, within a grant. A timeline plays its measures in a form of occurrences on a linear performance axis, at an exact step-tempo map that turns any position, also in pre-roll, into elapsed time and a frame rounded once. Immutable sources are placed as clips anchored at a beat or an elapsed time, and tempo, form and clip changes take the same proposals and history as notes. The project lists every note attack per occurrence and every clip in output frames, and reports apart any entry it cannot place. The first constant-tempo helper and half-open audio blocks remain. Chords hold at most 128 notes, and a project reports at most 4,096 pairs of notes sharing a string before it refuses the music explicitly. 460 tests passed on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md), [M0.2](docs/compatibility/m0.2-linked-projections.md), [M0.3](docs/compatibility/m0.3-command-history.md), [M0.4](docs/compatibility/m0.4-proposals.md) and [M0.5](docs/compatibility/m0.5-time-and-placement.md) evidence.
 
-The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, tempo map, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
+The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
 
 The optional sibling `../librecompose-refs/` holds research checkouts. Keep it outside the product build and Git history.
 
@@ -86,71 +86,38 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-Use this prompt to resume [M0.5](docs/plan/core.md#m05) and the M0 exit, the rest of the owner's combined assignment after M0.4. For later sessions replace the package and expected results using the current checkpoint. See [the eight-bar reference](docs/development.md#shared-musical-example) and [integration order](docs/development.md#integration-order). Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+M0 is complete. Use this prompt when the owner assigns the next package, for example [S1](docs/plan/editor.md#s1) or the A2a and A3 experiments from the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
-Continue Too Loud. Implement M0.5 and close M0 with its exit scenario,
-in crates/project-core.
+Continue Too Loud. Implement <package> only, as specified in
+docs/plan/<file>.md, in the existing Rust workspace.
 
 Use the existing tooloud checkout or a clean clone of
 https://github.com/jecacs/tooloud.git. Read AGENTS.md first. Prefer
 CLion or RustRover MCP when connected to this checkout and reliable,
 and check the files on disk after any IDE write that timed out.
 Inspect Git status and history and preserve inherited work. Start from
-current main containing the verified M0.4 proposals. Check the actual
-code and the recorded test baseline.
+current main containing the complete M0. Check the actual code and the
+recorded test baseline.
 
 Read docs/code-quality.md, the checkpoint and shared example in
-docs/development.md, docs/plan/core.md (M0.5 and the M0 exit), ADRs
-0003-0005, docs/architecture/05-time-and-transport.md,
-docs/architecture/06-command-system.md and the M0.3 and M0.4 evidence,
-including their choices C1-C16 and R1-R15.
+docs/development.md, the package specification and its direct
+prerequisites, ADRs 0003-0005, the affected architecture diagrams and
+the M0.3, M0.4 and M0.5 evidence, including their choices C1-C16,
+R1-R15 and T1-T16. Keep one Rust project authority, one command path
+and one session history.
 
-M0.5a: an immutable ordered step-tempo map with a defined origin,
-signed pre-roll and checked conversions. A new segment owns its
-boundary. Keep beat unit, dots and marking apart from normalized
-quarters per minute: a dotted quarter at 60 is 90 QPM. Integrate
-exactly, round each absolute position once with floor(x + 1/2),
-including negative times, then assign frames to half-open blocks.
-Never sum rounded segments. Keep the constant-tempo helper and its
-tests. Keep written offsets, performance quarters, elapsed time, output
-frames and source frames distinct. Expect, as literals: one quarter at
-113 and one at 131 QPM end at 47,471 frames at 48 kHz; five quarters at
-61 and one at 62 end at 282,517 at 48 kHz and 259,563 at 44.1 kHz; at
-176 QPM and 44.1 kHz, +11/2 and -11/2 quarters give 82,688 and -82,687.
-The 61 one-quarter steps from 120 to 60 QPM need a 169-bit numerator. A
-precision or resource limit must be explicit, bounded and tested.
-
-M0.5b: synthetic immutable sources with identity, rate and frame
-extent; clips with validated source regions and beat or elapsed
-anchors; written occurrence links that are revision-bound and separate;
-splits that keep one placement origin and continuous source offsets,
-also after a tempo edit and across sample rates. Route tempo and
-placement changes through the same candidate, receipt, validation,
-history and proposal path. A tempo-only change in an audio-only project
-publishes once and undoes correctly.
-
-M0 exit: one public scenario on the eight-bar example with the M0 piano
-substitute, proposals, a lost-response retry, the rest and chord, a
-rejected mixed batch and both anchors. At 48 kHz bars 5 and 6 start at
-384,000 and 504,000 and the piece ends at 864,000; at 44.1 kHz at
-352,800, 463,050 and 793,800. After approving a first tempo of 96, the
-take anchored at 8 seconds stays at 384,000 and the clip at quarter 16
-moves to 480,000. A repeated section plays written bar 2 at quarters 4
-and 20, frames 96,000 and 480,000, plays a pass-two clip once, never
-duplicates a continuous take, invalidates the link of a removed
-occurrence and refuses a one-pass grant for a shared note. Keep a
-deterministic event list.
-
-Do not implement GUI, MCP, AI planners, audio playback, recording,
-plugin hosting or persistence. Follow the repository workflow, run the
-checks below, obtain independent review, update the checkpoint,
-handoff, diagrams and docs/compatibility/m0.5-time-and-placement.md,
-and deliver under the standing rule. Stop after M0.
+Give a brief plan and proceed. Start with failing examples and use
+independent literal expectations. Run the following before handoff.
 
 ./scripts/doctor.sh
 ./scripts/check.sh
 cargo test --workspace --locked --offline --release
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
 git diff --check
+
+Review the complete feature diff, obtain independent review, resolve
+findings and repeat affected checks. Update the checkpoint, handoff,
+affected diagrams and the package evidence. Follow the standing
+delivery rule in AGENTS.md and stop at the package boundary.
 ```

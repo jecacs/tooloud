@@ -13,9 +13,9 @@ use std::fmt;
 use crate::{
     Anchor, ClipId, EditError, EventId, Fingering, KeySignature, LocalOffset, MeasureId,
     MeasurePosition, NoteId, Occurrence, OperationId, OrdinaryLength, PerformancePosition,
-    ProjectId, ProposalId, ReviewId, Revision, SessionId, SourceId, SourceRange, SpelledPitch,
-    StringNumber, StructureError, TempoError, TempoMark, TrackId, TransactionId, ValueError,
-    VoiceSlot, WrittenValue,
+    ProjectId, ProposalId, ReviewId, Revision, SessionId, SourceFrame, SourceId, SourceRange,
+    SpelledPitch, StringNumber, StructureError, TempoError, TempoMark, TrackId, TransactionId,
+    ValueError, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -210,7 +210,7 @@ pub enum Command {
         clip: ClipId,
         /// The source frame where the second piece starts, strictly inside
         /// the clip's range.
-        at: u64,
+        at: SourceFrame,
     },
     /// Removes a clip's link to a written occurrence. The clip stays where
     /// its anchor puts it.
@@ -360,7 +360,7 @@ pub enum PlacementChange {
     },
     /// The order in which the measures play changed.
     Form,
-    /// A clip of a track was added, removed, split or unlinked.
+    /// A clip of a track was added, split or unlinked.
     Clip {
         /// The track.
         track: TrackId,
@@ -447,7 +447,7 @@ pub enum Rejection {
         /// The source.
         source: SourceId,
         /// The exclusive end of the range.
-        end: u64,
+        end: SourceFrame,
         /// The number of frames the source holds.
         frames: u64,
     },
@@ -456,7 +456,7 @@ pub enum Rejection {
         /// The clip.
         clip: ClipId,
         /// The requested source frame.
-        at: u64,
+        at: SourceFrame,
     },
 }
 
@@ -530,10 +530,15 @@ impl fmt::Display for Rejection {
                 frames,
             } => write!(
                 formatter,
-                "a range up to frame {end} exceeds the {frames} frames of source {source:?}"
+                "a range up to frame {} exceeds the {frames} frames of source {source:?}",
+                end.get()
             ),
             Self::SplitOutsideClip { clip, at } => {
-                write!(formatter, "frame {at} does not lie inside clip {clip:?}")
+                write!(
+                    formatter,
+                    "frame {} does not lie inside clip {clip:?}",
+                    at.get()
+                )
             }
         }
     }

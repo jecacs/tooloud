@@ -399,12 +399,14 @@ mod blocks {
         assert_eq!(late.offset_in(frame(82_688), 256), Some(0));
         assert_eq!(late.offset_in(frame(82_432), 256), None);
         assert_eq!(late.offset_in(frame(82_433), 256), Some(255));
+        assert_eq!(late.offset_in(frame(82_689), 256), None);
         let early = map.frame(quarters(-11, 2), rate(44_100)).unwrap();
         assert_eq!(early, frame(-82_687));
         assert_eq!(early.offset_in(frame(-82_687), 256), Some(0));
         assert_eq!(early.offset_in(frame(-82_688), 256), Some(1));
         assert_eq!(early.offset_in(frame(-82_942), 256), Some(255));
         assert_eq!(early.offset_in(frame(-82_943), 256), None);
+        assert_eq!(early.offset_in(frame(-82_686), 256), None);
     }
 
     #[test]
@@ -427,6 +429,7 @@ mod blocks {
         assert_eq!(frame(0).offset_in(frame(0), 0), None);
         assert_eq!(frame(-1).offset_in(frame(-256), 256), Some(255));
         assert_eq!(frame(0).offset_in(frame(-256), 256), None);
+        assert_eq!(frame(99).offset_in(frame(100), 256), None);
     }
 
     #[test]
@@ -443,7 +446,7 @@ mod blocks {
     }
 }
 
-/// Elapsed time compares by value and converts losslessly from frames.
+/// Elapsed time compares by value and converts losslessly from output frames.
 mod elapsed_time {
     use std::collections::HashSet;
 
@@ -461,7 +464,7 @@ mod elapsed_time {
     fn frames_round_trip_at_their_own_rate() {
         for hertz in [1, 44_100, 48_000, 192_000, u32::MAX] {
             for frames in [0, 1, -1, 23_999, 82_687, -82_687, i64::MAX, i64::MIN] {
-                let time = ElapsedTime::from_frames(frames, rate(hertz));
+                let time = ElapsedTime::from_frame(OutputFrame::new(frames), rate(hertz));
                 assert_eq!(
                     time.to_frame(rate(hertz)),
                     Ok(OutputFrame::new(frames)),
@@ -474,15 +477,21 @@ mod elapsed_time {
     #[test]
     fn equal_times_are_equal_whatever_their_source() {
         let half = ElapsedTime::from_seconds(rational(1, 2));
-        assert_eq!(ElapsedTime::from_frames(24_000, rate(48_000)), half);
-        assert_eq!(ElapsedTime::from_frames(22_050, rate(44_100)), half);
+        assert_eq!(
+            ElapsedTime::from_frame(OutputFrame::new(24_000), rate(48_000)),
+            half
+        );
+        assert_eq!(
+            ElapsedTime::from_frame(OutputFrame::new(22_050), rate(44_100)),
+            half
+        );
         assert_eq!(ElapsedTime::from_seconds(rational(2, 4)), half);
         let distinct: HashSet<ElapsedTime> = [
             half.clone(),
-            ElapsedTime::from_frames(24_000, rate(48_000)),
+            ElapsedTime::from_frame(OutputFrame::new(24_000), rate(48_000)),
             ElapsedTime::zero(),
             ElapsedTime::from_seconds(Rational::ZERO),
-            ElapsedTime::from_frames(0, rate(7)),
+            ElapsedTime::from_frame(OutputFrame::new(0), rate(7)),
         ]
         .into_iter()
         .collect();
@@ -493,7 +502,7 @@ mod elapsed_time {
             "-15/8"
         );
         assert_eq!(
-            ElapsedTime::from_frames(96_000, rate(48_000)).to_string(),
+            ElapsedTime::from_frame(OutputFrame::new(96_000), rate(48_000)).to_string(),
             "2"
         );
     }
@@ -501,15 +510,15 @@ mod elapsed_time {
     #[test]
     fn times_are_ordered_by_value() {
         let ascending = [
-            ElapsedTime::from_frames(i64::MIN, rate(1)),
+            ElapsedTime::from_frame(OutputFrame::new(i64::MIN), rate(1)),
             ElapsedTime::from_seconds(rational(-1, 2)),
             ElapsedTime::from_seconds(rational(-1, 3)),
             ElapsedTime::zero(),
-            ElapsedTime::from_frames(1, rate(48_000)),
+            ElapsedTime::from_frame(OutputFrame::new(1), rate(48_000)),
             ElapsedTime::from_seconds(rational(1, 3)),
             ElapsedTime::from_seconds(rational(1, 2)),
             ElapsedTime::from_seconds(rational(2, 3)),
-            ElapsedTime::from_frames(i64::MAX, rate(1)),
+            ElapsedTime::from_frame(OutputFrame::new(i64::MAX), rate(1)),
         ];
         for pair in ascending.windows(2) {
             assert!(pair[0] < pair[1], "{} < {}", pair[0], pair[1]);
@@ -532,7 +541,7 @@ mod elapsed_time {
         // 1,000 frames of a 44.1 kHz source after a take at 8 seconds land
         // on one output frame at 48 kHz.
         let take = ElapsedTime::from_seconds(rational(8, 1));
-        let offset = ElapsedTime::from_frames(1_000, rate(44_100));
+        let offset = ElapsedTime::from_seconds(rational(1_000, 44_100));
         assert_eq!(
             take.checked_add(&offset).unwrap().to_frame(rate(48_000)),
             Ok(OutputFrame::new(385_088))
@@ -550,7 +559,8 @@ mod elapsed_time {
             Err(TempoError::FrameOutOfRange)
         );
         assert_eq!(
-            ElapsedTime::from_frames(i64::MAX, rate(48_000)).to_frame(rate(96_000)),
+            ElapsedTime::from_frame(OutputFrame::new(i64::MAX), rate(48_000))
+                .to_frame(rate(96_000)),
             Err(TempoError::FrameOutOfRange)
         );
         let slow = TempoMap::constant(quarter_tempo(1, 1_000));
@@ -642,6 +652,19 @@ mod validation {
     }
 
     #[test]
+    fn too_many_changes_are_refused_before_the_origin_is_checked() {
+        let late = (1..=4_097).map(|index| change(at(index), 120));
+        assert_eq!(TempoMap::new(late), Err(TempoError::TooManyChanges));
+        let unknown_length = (1..=4_097)
+            .map(|index| change(at(index), 120))
+            .filter(|_| true);
+        assert_eq!(
+            TempoMap::new(unknown_length),
+            Err(TempoError::TooManyChanges)
+        );
+    }
+
+    #[test]
     fn a_sample_rate_is_nonzero() {
         assert_eq!(SampleRate::new(0), Err(TempoError::ZeroSampleRate));
         assert_eq!(SampleRate::new(48_000).map(SampleRate::hertz), Ok(48_000));
@@ -671,6 +694,7 @@ mod validation {
             TempoError::TooManyChanges,
             TempoError::ArithmeticOverflow,
             TempoError::PrecisionExceeded,
+            TempoError::ChangeBeyondPrecision(at(633)),
             TempoError::FrameOutOfRange,
         ];
         let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
@@ -679,6 +703,7 @@ mod validation {
         assert!(messages[4].contains("7/2"));
         assert!(messages[5].contains("4096"));
         assert!(messages[7].contains("4096"));
+        assert!(messages[8].contains("633") && messages[8].contains("4096"));
         for error in &errors {
             let error: &dyn std::error::Error = error;
             assert!(error.source().is_none());
@@ -734,6 +759,30 @@ mod precision {
     }
 
     #[test]
+    fn the_order_of_changes_is_checked_before_their_times() {
+        // Change 633 would pass the bound, but the duplicate at 698 is found
+        // first.
+        let changes = (0..699)
+            .map(|index| TempoChange::new(at(index), quarter_tempo(12_000 + index, 100)))
+            .chain([TempoChange::new(at(698), quarter_tempo(60, 1))]);
+        assert_eq!(
+            TempoMap::new(changes),
+            Err(TempoError::DuplicateChange(at(698)))
+        );
+    }
+
+    #[test]
+    fn the_debug_form_of_a_map_shows_its_changes_only() {
+        // The exact times at the changes run to thousands of digits here.
+        let map = accelerando(633).unwrap();
+        let changes = format!("{:?}", map.changes());
+        assert_eq!(
+            format!("{map:?}"),
+            format!("TempoMap {{ changes: {changes}, .. }}")
+        );
+    }
+
+    #[test]
     fn the_bound_is_public() {
         assert_eq!(ElapsedTime::MAX_BITS, 4_096);
     }
@@ -755,8 +804,11 @@ mod precision {
             map.frame(quarters(1_265, 2), rate(48_000)),
             Err(TempoError::PrecisionExceeded)
         );
-        // So does a further change.
-        assert_eq!(accelerando(634), Err(TempoError::PrecisionExceeded));
+        // So does a further change, which the error names.
+        assert_eq!(
+            accelerando(634),
+            Err(TempoError::ChangeBeyondPrecision(at(633)))
+        );
 
         let latest = map.elapsed(at(632)).unwrap();
         let fine = ElapsedTime::from_seconds(rational(1, (1 << 61) - 1));

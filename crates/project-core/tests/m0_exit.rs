@@ -15,9 +15,9 @@ use librecompose_project_core::{
     Note, NoteId, NoteInput, NoteValue, Occurrence, OperationId, OrdinaryLength, Outcome, Part,
     PartId, PerformancePosition, PlacementChange, Playability, PlaybackEvent, Project, ProjectId,
     ProposalId, Rational, Receipt, Rejection, Request, Revision, SampleRate, Score, SessionId,
-    Source, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber, Target,
-    TempoChange, TempoError, TempoMap, TempoMark, Timeline, Track, TrackId, TransactionId, Voice,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    Source, SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber,
+    Target, TempoChange, TempoError, TempoMap, TempoMark, Timeline, Track, TrackId, TransactionId,
+    Voice, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7006;
@@ -148,10 +148,17 @@ fn add_clip(source: u128, end: u64, anchor: Anchor) -> Command {
     Command::AddClip {
         track: track_id(),
         source: SourceId::new(source).unwrap(),
-        range: SourceRange::new(0, end).unwrap(),
+        range: SourceRange::new(SourceFrame::new(0), SourceFrame::new(end)).unwrap(),
         anchor,
         link: None,
     }
+}
+
+/// The playback list at `hertz`, which must place every entry.
+fn listed(project: &Project, hertz: u32) -> Vec<PlaybackEvent> {
+    let playback = project.playback(rate(hertz));
+    assert!(playback.unplaced().is_empty(), "{:?}", playback.unplaced());
+    playback.events().to_vec()
 }
 
 fn set_tempo(at: PerformancePosition, per_minute: i64) -> Command {
@@ -288,10 +295,12 @@ impl Studio {
             .get()
     }
 
+    fn listed(&self, hertz: u32) -> Vec<PlaybackEvent> {
+        listed(self.snapshot(), hertz)
+    }
+
     fn clips(&self, hertz: u32) -> Vec<(ClipId, i64, i64)> {
-        self.snapshot()
-            .playback(rate(hertz))
-            .unwrap()
+        self.listed(hertz)
             .into_iter()
             .filter_map(|entry| match entry {
                 PlaybackEvent::Clip {
@@ -614,6 +623,7 @@ fn the_shared_example_runs_end_to_end() {
     // A mixed batch with a valid fret edit and an invalid tempo or clip edit
     // changes neither the music, the timing, the revision nor the stacks.
     let held = studio.snapshot().clone();
+    let revision = studio.service.revision();
     let stacks = (
         studio.service.undo_stack().collect::<Vec<_>>(),
         studio.service.redo_stack().collect::<Vec<_>>(),
@@ -637,12 +647,13 @@ fn the_shared_example_runs_end_to_end() {
             command: 1,
             reason: Rejection::RangeBeyondSource {
                 source: SourceId::new(LOOP_SOURCE).unwrap(),
-                end: 88_201,
+                end: SourceFrame::new(88_201),
                 frames: 88_200,
             },
         })
     );
     assert_eq!(studio.snapshot(), &held);
+    assert_eq!(studio.service.revision(), revision);
     assert_eq!(
         studio.snapshot().timeline().tempo(),
         held.timeline().tempo()
@@ -675,7 +686,7 @@ fn the_shared_example_runs_end_to_end() {
         attack(e4, 2, 0, 120_000),
         attack(c3, 2, 0, 120_000),
     ];
-    let entries = studio.snapshot().playback(rate(48_000)).unwrap();
+    let entries = studio.listed(48_000);
     let attacks: Vec<_> = entries
         .iter()
         .filter_map(|entry| match entry {
@@ -771,14 +782,14 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
     let continuous = Command::AddClip {
         track: track_id(),
         source: SourceId::new(TAKE_SOURCE).unwrap(),
-        range: SourceRange::new(0, 768_000).unwrap(),
+        range: SourceRange::new(SourceFrame::new(0), SourceFrame::new(768_000)).unwrap(),
         anchor: Anchor::Elapsed(ElapsedTime::zero()),
         link: None,
     };
     let pass_two = Command::AddClip {
         track: track_id(),
         source: SourceId::new(LOOP_SOURCE).unwrap(),
-        range: SourceRange::new(0, 96_000).unwrap(),
+        range: SourceRange::new(SourceFrame::new(0), SourceFrame::new(96_000)).unwrap(),
         anchor: Anchor::Beat(quarters(20)),
         link: Some(pass(2, 2)),
     };
@@ -796,7 +807,7 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
     };
 
     // Written bar 2 sounds at quarters 4 and 20: 2 s and 10 s.
-    let entries = service.snapshot().playback(rate(48_000)).unwrap();
+    let entries = listed(service.snapshot(), 48_000);
     let summary: Vec<(i64, Option<u32>, Option<ClipId>)> = entries
         .iter()
         .map(|entry| match entry {
@@ -852,7 +863,7 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
             edit([Command::UnlinkClip { clip: loop_clip }, once]),
         ))
         .unwrap();
-    let entries = service.snapshot().playback(rate(48_000)).unwrap();
+    let entries = listed(service.snapshot(), 48_000);
     let starts: Vec<i64> = entries.iter().map(|entry| entry.start().get()).collect();
     assert_eq!(starts, [0, 96_000, 480_000]);
 }

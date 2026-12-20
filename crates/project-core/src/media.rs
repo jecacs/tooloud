@@ -1,8 +1,10 @@
 //! Recorded and synthetic media placed on the timeline.
 //!
 //! A [`Source`] is immutable audio: an identity, a sample rate and a number of
-//! frames. No edit changes a source. A [`Clip`] plays a [`SourceRange`] of one
-//! source. Its [`Anchor`] says where the source's first frame sits: at a
+//! frames. No edit changes a source. A [`SourceFrame`] counts the frames of
+//! one source at its own rate, apart from the output frames of a performance,
+//! and only [`Source::offset`] turns it into time. A [`Clip`] plays a
+//! [`SourceRange`] of one source. Its [`Anchor`] says where the source's first frame sits: at a
 //! position on the linear performance axis, so the clip follows tempo changes,
 //! or at an elapsed time, so it keeps its time. Either way the source plays at
 //! its own rate and is never stretched. Because the anchor places the source's
@@ -20,8 +22,32 @@
 use std::sync::Arc;
 
 use crate::{
-    ClipId, ElapsedTime, Occurrence, PerformancePosition, SampleRate, SourceId, TrackId, ValueError,
+    ClipId, ElapsedTime, Occurrence, PerformancePosition, SampleRate, SourceId, Timeline, TrackId,
+    ValueError,
 };
+
+/// A frame of a source, counted from its first frame at the source's own
+/// rate.
+///
+/// Source frames are a domain of their own: an
+/// [`OutputFrame`](crate::OutputFrame) counts frames of the performance at
+/// the output rate, whereas a source frame never changes with the tempo, the
+/// output rate or the clip's anchor. [`Source::offset`] converts it into
+/// time with the rate of its source.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SourceFrame(u64);
+
+impl SourceFrame {
+    /// Creates a source frame from its index.
+    pub const fn new(frame: u64) -> Self {
+        Self(frame)
+    }
+
+    /// Returns the frame index.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// Immutable audio: its identity, sample rate and length in frames.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -32,8 +58,9 @@ pub struct Source {
 }
 
 impl Source {
-    /// The most frames a source may hold, so that every frame offset converts
-    /// to a signed elapsed time. At 192 kHz this is over a million years.
+    /// The most frames a source may hold, as many as an
+    /// [`OutputFrame`](crate::OutputFrame) can count. At 192 kHz this is over
+    /// a million years.
     pub const MAX_FRAMES: u64 = i64::MAX.unsigned_abs();
 
     /// Describes a source of `frames` frames at `rate`.
@@ -64,14 +91,24 @@ impl Source {
     pub fn frames(&self) -> u64 {
         self.frames
     }
+
+    /// Returns how long after the source's first frame `frame` sounds,
+    /// exactly, at the source's own rate.
+    ///
+    /// A clip's anchor places the first frame, so frame `f` of its source
+    /// sounds at the anchor's elapsed time plus this offset, whatever the
+    /// output rate.
+    pub fn offset(&self, frame: SourceFrame) -> ElapsedTime {
+        ElapsedTime::of_frames(frame.0.into(), self.rate)
+    }
 }
 
 /// A half-open, nonempty range of source frames, from `start` up to but not
 /// including `end`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SourceRange {
-    start: u64,
-    end: u64,
+    start: SourceFrame,
+    end: SourceFrame,
 }
 
 impl SourceRange {
@@ -79,7 +116,7 @@ impl SourceRange {
     ///
     /// Returns [`ValueError::EmptySourceRange`] unless `start` is below
     /// `end`. Whether the range fits its source is checked with the project.
-    pub fn new(start: u64, end: u64) -> Result<Self, ValueError> {
+    pub fn new(start: SourceFrame, end: SourceFrame) -> Result<Self, ValueError> {
         if start >= end {
             return Err(ValueError::EmptySourceRange { start, end });
         }
@@ -87,18 +124,23 @@ impl SourceRange {
     }
 
     /// Returns the first frame.
-    pub fn start(&self) -> u64 {
+    pub fn start(&self) -> SourceFrame {
         self.start
     }
 
     /// Returns the exclusive end frame.
-    pub fn end(&self) -> u64 {
+    pub fn end(&self) -> SourceFrame {
         self.end
     }
 
     /// Returns the number of frames.
     pub fn frames(&self) -> u64 {
-        self.end - self.start
+        self.end.0 - self.start.0
+    }
+
+    /// Whether the range lies within a source of `frames` frames.
+    pub(crate) fn fits(self, frames: u64) -> bool {
+        self.end.0 <= frames
     }
 }
 
@@ -140,6 +182,12 @@ impl OccurrenceLink {
     /// Returns where the form placed the occurrence when the link was made.
     pub fn start(&self) -> PerformancePosition {
         self.start
+    }
+
+    /// Whether the form of `timeline` still starts the occurrence where the
+    /// link says.
+    pub(crate) fn holds(&self, timeline: &Timeline) -> bool {
+        timeline.start_of(self.occurrence) == Some(self.start)
     }
 }
 
@@ -211,7 +259,7 @@ impl Clip {
     /// clip itself up to `at`, and a piece with identity `piece` from `at`.
     /// Both keep the anchor and the link, so they continue each other.
     /// Returns `None` unless `at` lies strictly inside the range.
-    pub(crate) fn split(&self, at: u64, piece: ClipId) -> Option<(Self, Self)> {
+    pub(crate) fn split(&self, at: SourceFrame, piece: ClipId) -> Option<(Self, Self)> {
         let first = SourceRange::new(self.range.start, at).ok()?;
         let second = SourceRange::new(at, self.range.end).ok()?;
         Some((

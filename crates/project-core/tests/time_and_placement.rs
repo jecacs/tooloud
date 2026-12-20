@@ -10,9 +10,9 @@ use librecompose_project_core::{
     InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasurePosition, Media, Note, NoteId,
     NoteValue, Occurrence, OccurrenceLink, OrdinaryLength, OutputFrame, Part, PartId,
     PerformancePosition, PlaybackEvent, Project, ProjectId, Rational, SampleRate, Score, Source,
-    SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber, StructureError,
-    TempoChange, TempoMap, TempoMark, Timeline, Track, TrackId, ValueError, Voice, VoiceNumber,
-    WrittenValue,
+    SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber,
+    StructureError, TempoChange, TempoError, TempoMap, TempoMark, Timeline, Track, TrackId,
+    Unplaced, ValueError, Voice, VoiceNumber, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7005;
@@ -104,9 +104,14 @@ fn clip(id: u128, source: u128, start: u64, end: u64, anchor: Anchor) -> Clip {
     Clip::new(
         ClipId::new(id).unwrap(),
         SourceId::new(source).unwrap(),
-        SourceRange::new(start, end).unwrap(),
+        frames(start, end),
         anchor,
     )
+}
+
+/// The source frames `start..end`.
+fn frames(start: u64, end: u64) -> SourceRange {
+    SourceRange::new(SourceFrame::new(start), SourceFrame::new(end)).unwrap()
 }
 
 fn seconds(value: i64) -> Anchor {
@@ -138,12 +143,19 @@ fn clip_entries(entries: &[PlaybackEvent]) -> Vec<ClipFrames> {
                 ..
             } => Some((
                 *clip,
-                (range.start(), range.end()),
+                (range.start().get(), range.end().get()),
                 (start.get(), end.get()),
             )),
             PlaybackEvent::Attack { .. } => None,
         })
         .collect()
+}
+
+/// The playback list at `hertz`, which must place every entry.
+fn listed(project: &Project, hertz: u32) -> Vec<PlaybackEvent> {
+    let playback = project.playback(rate(hertz));
+    assert!(playback.unplaced().is_empty(), "{:?}", playback.unplaced());
+    playback.events().to_vec()
 }
 
 /// The attacks of a playback list as (note, occurrence pass, frame).
@@ -269,6 +281,55 @@ mod timeline {
     }
 
     #[test]
+    fn another_form_keeps_the_tempo_map() {
+        let timeline = Timeline::new(bars(8))
+            .unwrap()
+            .with_tempo(shared_example_tempo());
+        let repeated = timeline
+            .clone()
+            .with_form([1, 2, 1, 2, 3, 4, 5, 6, 7, 8].map(bar))
+            .unwrap();
+        assert_eq!(repeated.tempo(), timeline.tempo());
+        assert_eq!(
+            repeated.start_of(Occurrence::new(bar(2), 2).unwrap()),
+            Some(quarters(12))
+        );
+    }
+
+    #[test]
+    fn a_grid_holds_no_more_measures_than_a_form_may_play() {
+        let four = OrdinaryLength::new(rational(4, 1)).unwrap();
+        let grid = |count: u128| (1..=count).map(move |number| Measure::new(bar(number), four));
+        let most = u128::try_from(Timeline::MAX_OCCURRENCES).unwrap();
+        assert_eq!(
+            Timeline::new(grid(most)).map(|timeline| timeline.occurrences().len()),
+            Ok(Timeline::MAX_OCCURRENCES)
+        );
+        assert_eq!(
+            Timeline::new(grid(most + 1)),
+            Err(StructureError::FormTooLong)
+        );
+        // Measures of unknown number are read up to one past the limit.
+        let reads = std::cell::Cell::new(0);
+        let endless = (1_u128..)
+            .map(|number| {
+                reads.set(reads.get() + 1);
+                Measure::new(bar(number), four)
+            })
+            .filter(|_| true);
+        assert_eq!(Timeline::new(endless), Err(StructureError::FormTooLong));
+        assert_eq!(reads.get(), Timeline::MAX_OCCURRENCES + 1);
+        // A grid whose size hint already promises too many is not read.
+        let declared = std::cell::Cell::new(0);
+        let promised = (1..=most + 1).map(|number| {
+            declared.set(declared.get() + 1);
+            Measure::new(bar(number), four)
+        });
+        assert_eq!(Timeline::new(promised), Err(StructureError::FormTooLong));
+        assert_eq!(declared.get(), 0);
+    }
+
+    #[test]
     fn a_new_tempo_or_form_changes_the_music() {
         let start = Timeline::new(bars(4)).unwrap();
         let slower = start
@@ -289,6 +350,53 @@ mod media {
     use super::*;
 
     #[test]
+    fn a_source_frame_converts_to_time_at_the_source_rate() {
+        let take = source(TAKE_SOURCE, 44_100, 88_200);
+        assert_eq!(take.offset(SourceFrame::new(0)), ElapsedTime::zero());
+        assert_eq!(
+            take.offset(SourceFrame::new(22_050)),
+            ElapsedTime::from_seconds(rational(1, 2))
+        );
+        // Frame 1,000 of a 44.1 kHz take that starts at 8 seconds sounds at
+        // 8 + 1,000/44,100 seconds, frame 385,088.435… at 48 kHz.
+        let start = ElapsedTime::from_seconds(rational(8, 1));
+        assert_eq!(
+            start
+                .checked_add(&take.offset(SourceFrame::new(1_000)))
+                .and_then(|time| time.to_frame(rate(48_000))),
+            Ok(OutputFrame::new(385_088))
+        );
+        assert!(SourceFrame::new(1) < SourceFrame::new(2));
+    }
+
+    #[test]
+    fn a_source_holds_at_most_max_frames() {
+        let take = |frames| Source::new(SourceId::new(TAKE_SOURCE).unwrap(), rate(48_000), frames);
+        assert_eq!(
+            take(Source::MAX_FRAMES).map(|source| source.frames()),
+            Ok(Source::MAX_FRAMES)
+        );
+        assert_eq!(
+            take(Source::MAX_FRAMES + 1),
+            Err(ValueError::SourceTooLong(Source::MAX_FRAMES + 1))
+        );
+    }
+
+    #[test]
+    fn projects_with_other_media_differ() {
+        let timeline = Timeline::new(bars(2)).unwrap();
+        let media =
+            |clips: Vec<Clip>| Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]);
+        let empty = project(timeline.clone(), None, media(vec![]));
+        let placed = project(
+            timeline,
+            None,
+            media(vec![clip(TAKE, TAKE_SOURCE, 0, 10, seconds(0))]),
+        );
+        assert_ne!(empty, placed);
+    }
+
+    #[test]
     fn sources_ranges_and_clips_are_checked_with_the_project() {
         let media = |sources: Vec<Source>, clips: Vec<Clip>| Media::new(sources, [track(clips)]);
         let check = |media: Media| {
@@ -307,8 +415,11 @@ mod media {
             Err(ValueError::EmptySource)
         );
         assert_eq!(
-            SourceRange::new(5, 5),
-            Err(ValueError::EmptySourceRange { start: 5, end: 5 })
+            SourceRange::new(SourceFrame::new(5), SourceFrame::new(5)),
+            Err(ValueError::EmptySourceRange {
+                start: SourceFrame::new(5),
+                end: SourceFrame::new(5)
+            })
         );
         assert_eq!(
             check(media(vec![take(), take()], vec![])),
@@ -333,7 +444,7 @@ mod media {
             )),
             Err(StructureError::RangeBeyondSource {
                 clip: id(TAKE),
-                end: 96_001,
+                end: SourceFrame::new(96_001),
                 frames: 96_000,
             })
         );
@@ -430,7 +541,7 @@ mod playback {
         );
         let music = project(timeline, Some(Score::new([g1_part(bar(2))])), media);
 
-        let entries = music.playback(rate(48_000)).unwrap();
+        let entries = listed(&music, 48_000);
 
         let g1 = NoteId::new(G1).unwrap();
         assert_eq!(attacks(&entries), [(g1, 1, 96_000), (g1, 2, 480_000)]);
@@ -463,11 +574,7 @@ mod playback {
         );
         let at = |tempo: TempoMap, hertz| {
             let timeline = Timeline::new(bars(2)).unwrap().with_tempo(tempo);
-            clip_entries(
-                &project(timeline, None, media.clone())
-                    .playback(rate(hertz))
-                    .unwrap(),
-            )
+            clip_entries(&listed(&project(timeline, None, media.clone()), hertz))
         };
 
         // At 120 the origin is 0.5 s: 24,000 frames at 48 kHz. 33,333 source
@@ -501,6 +608,125 @@ mod playback {
     }
 
     #[test]
+    fn entries_on_one_frame_keep_score_order_then_track_order() {
+        // 48 clips, every other one at the origin with g1, the rest at 1 s.
+        let clips: Vec<Clip> = (0..48)
+            .map(|index| {
+                let second = i64::try_from(index % 2).unwrap();
+                clip(0x9100 + index, TAKE_SOURCE, 0, 10, seconds(second))
+            })
+            .collect();
+        let order: Vec<ClipId> = clips.iter().map(Clip::id).collect();
+        let music = project(
+            Timeline::new(bars(2)).unwrap(),
+            Some(Score::new([g1_part(bar(1))])),
+            Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]),
+        );
+
+        let entries = listed(&music, 48_000);
+
+        assert!(matches!(entries[0], PlaybackEvent::Attack { .. }));
+        let starting_at = |frame: i64| -> Vec<ClipId> {
+            entries
+                .iter()
+                .filter(|entry| entry.start() == OutputFrame::new(frame))
+                .filter_map(|entry| match entry {
+                    PlaybackEvent::Clip { clip, .. } => Some(*clip),
+                    PlaybackEvent::Attack { .. } => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            starting_at(0),
+            order.iter().copied().step_by(2).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            starting_at(48_000),
+            order.iter().copied().skip(1).step_by(2).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_clip_end_is_rounded_from_its_exact_time() {
+        // A 96 kHz source anchored half a 48 kHz frame after the origin. Its
+        // first frame sounds at frame 0.5, rounded up to 1, and its end, three
+        // source frames or 1.5 output frames later, at exactly frame 2.
+        let half_frame = Anchor::Elapsed(ElapsedTime::from_seconds(rational(1, 96_000)));
+        let audio = project(
+            Timeline::new(bars(1)).unwrap(),
+            None,
+            Media::new(
+                [source(TAKE_SOURCE, 96_000, 3)],
+                [track([clip(TAKE, TAKE_SOURCE, 0, 3, half_frame)])],
+            ),
+        );
+        assert_eq!(
+            clip_entries(&listed(&audio, 48_000)),
+            [(id(TAKE), (0, 3), (1, 2))]
+        );
+    }
+
+    #[test]
+    fn an_entry_beyond_every_frame_is_listed_apart() {
+        let far = Anchor::Elapsed(ElapsedTime::from_seconds(rational(i64::MAX, 1)));
+        let music = project(
+            Timeline::new(bars(2)).unwrap(),
+            Some(Score::new([g1_part(bar(1))])),
+            Media::new(
+                [source(TAKE_SOURCE, 48_000, 96_000)],
+                [track([
+                    clip(TAKE, TAKE_SOURCE, 0, 10, seconds(1)),
+                    clip(CLIP, TAKE_SOURCE, 0, 10, far),
+                ])],
+            ),
+        );
+        let playback = music.playback(rate(48_000));
+        assert_eq!(
+            attacks(playback.events()),
+            [(NoteId::new(G1).unwrap(), 1, 0)]
+        );
+        assert_eq!(
+            clip_entries(playback.events()),
+            [(id(TAKE), (0, 10), (48_000, 48_010))]
+        );
+        assert_eq!(
+            playback.unplaced(),
+            [Unplaced::Clip {
+                track: track_id(),
+                clip: id(CLIP),
+                error: TempoError::FrameOutOfRange,
+            }]
+        );
+
+        // From quarter 2 on, a quarter lasts 60 · (2^64 − 1) s, so bar 2 lies
+        // beyond every frame while bar 1 plays.
+        let crawl = TempoMap::new([
+            TempoChange::new(PerformancePosition::ORIGIN, quarter_tempo(120)),
+            TempoChange::new(
+                quarters(2),
+                TempoMark::quarter(rational(1, u64::MAX)).unwrap(),
+            ),
+        ])
+        .unwrap();
+        let score = Score::new([g1_part(bar(2))]);
+        let slow = project(
+            Timeline::new(bars(2)).unwrap().with_tempo(crawl),
+            Some(score),
+            Media::new([], []),
+        );
+        let playback = slow.playback(rate(48_000));
+        assert!(playback.events().is_empty());
+        assert_eq!(
+            playback.unplaced(),
+            [Unplaced::Attack {
+                note: NoteId::new(G1).unwrap(),
+                occurrence: Occurrence::new(bar(2), 1).unwrap(),
+                error: TempoError::FrameOutOfRange,
+            }]
+        );
+    }
+
+    #[test]
     fn an_audio_only_project_plays_its_clips_in_pre_roll_too() {
         // Two seconds before the origin, a count-in recording starts.
         let early = Anchor::Elapsed(ElapsedTime::from_seconds(rational(-2, 1)));
@@ -510,7 +736,7 @@ mod playback {
         );
         let audio = project(Timeline::new(bars(2)).unwrap(), None, media);
 
-        let entries = audio.playback(rate(48_000)).unwrap();
+        let entries = listed(&audio, 48_000);
 
         assert_eq!(
             clip_entries(&entries),
@@ -597,7 +823,7 @@ fn add_clip(
     librecompose_project_core::Command::AddClip {
         track: track_id(),
         source: SourceId::new(source_id).unwrap(),
-        range: SourceRange::new(0, end).unwrap(),
+        range: frames(0, end),
         anchor,
         link,
     }
@@ -637,7 +863,7 @@ fn placement_of(
 }
 
 fn clips_at(project: &Project, hertz: u32) -> Vec<ClipFrames> {
-    clip_entries(&project.playback(rate(hertz)).unwrap())
+    clip_entries(&listed(project, hertz))
 }
 
 mod commands {
@@ -778,6 +1004,85 @@ mod commands {
     }
 
     #[test]
+    fn a_tempo_change_reports_the_earliest_position_it_moves() {
+        // A change before the one at bar 5 moves the music from its own
+        // position on.
+        let mut service = CommandService::open(shared_example(), session());
+        let inserted = accept(&mut service, 1, edit([set_tempo(quarters(8), 100)]));
+        assert_eq!(
+            placement_of(&inserted),
+            [PlacementChange::Tempo { from: quarters(8) }]
+        );
+        // Removing the last change moves the music from where it was.
+        let mut service = CommandService::open(shared_example(), session());
+        let removed = accept(
+            &mut service,
+            1,
+            edit([librecompose_project_core::Command::RemoveTempo { at: quarters(16) }]),
+        );
+        assert_eq!(
+            placement_of(&removed),
+            [PlacementChange::Tempo { from: quarters(16) }]
+        );
+    }
+
+    #[test]
+    fn a_batch_can_split_a_clip_and_add_another() {
+        let mut service = CommandService::open(shared_example(), session());
+        let [take, _] = added(&accept(&mut service, 1, edit(take_and_loop())))[..] else {
+            panic!("two clips must be added");
+        };
+        let receipt = accept(
+            &mut service,
+            2,
+            edit([
+                librecompose_project_core::Command::SplitClip {
+                    clip: take,
+                    at: SourceFrame::new(48_000),
+                },
+                add_clip(LOOP_SOURCE, 88_200, seconds(20), None),
+            ]),
+        );
+        let librecompose_project_core::Outcome::Edited { results, .. } = &receipt.outcome else {
+            panic!("the batch must commit");
+        };
+        let [
+            librecompose_project_core::CommandResult::ClipSplit { piece, .. },
+            librecompose_project_core::CommandResult::ClipAdded { clip: new, .. },
+        ] = results[..]
+        else {
+            panic!("a split and an addition, got {results:?}");
+        };
+        assert_ne!(piece, new);
+        assert_eq!(service.snapshot().media().tracks()[0].clips().len(), 4);
+    }
+
+    #[test]
+    fn a_link_made_in_a_batch_uses_the_form_the_batch_made() {
+        let mut service = CommandService::open(shared_example(), session());
+        let second_pass = Occurrence::new(bar(2), 2).unwrap();
+        accept(
+            &mut service,
+            1,
+            edit([
+                librecompose_project_core::Command::ChangeForm {
+                    order: [1, 2, 1, 2, 3, 4, 5, 6, 7, 8].map(bar).to_vec(),
+                },
+                add_clip(
+                    LOOP_SOURCE,
+                    88_200,
+                    Anchor::Beat(quarters(12)),
+                    Some(second_pass),
+                ),
+            ]),
+        );
+        assert_eq!(
+            service.snapshot().media().tracks()[0].clips()[0].link(),
+            Some(OccurrenceLink::new(second_pass, quarters(12)))
+        );
+    }
+
+    #[test]
     fn a_tempo_change_in_an_audio_only_project_publishes_once_and_undoes() {
         let media = Media::new(
             [source(TAKE_SOURCE, 48_000, 96_000)],
@@ -837,7 +1142,7 @@ mod commands {
             2,
             edit([librecompose_project_core::Command::SplitClip {
                 clip: whole,
-                at: 44_100,
+                at: SourceFrame::new(44_100),
             }]),
         );
 
@@ -881,7 +1186,7 @@ mod commands {
             4,
             edit([librecompose_project_core::Command::SplitClip {
                 clip: whole,
-                at: 44_100,
+                at: SourceFrame::new(44_100),
             }]),
         ));
         assert_eq!(
@@ -890,7 +1195,7 @@ mod commands {
                 command: 0,
                 reason: Rejection::SplitOutsideClip {
                     clip: whole,
-                    at: 44_100
+                    at: SourceFrame::new(44_100)
                 },
             })
         );
@@ -913,7 +1218,7 @@ mod commands {
             ),
             refusal(Rejection::RangeBeyondSource {
                 source: SourceId::new(TAKE_SOURCE).unwrap(),
-                end: 480_001,
+                end: SourceFrame::new(480_001),
                 frames: 480_000,
             })
         );
@@ -941,7 +1246,7 @@ mod commands {
         let predicted = added(&accept(&mut control, 1, edit([new_clip()])))[0];
         let split = librecompose_project_core::Command::SplitClip {
             clip: predicted,
-            at: 5,
+            at: SourceFrame::new(5),
         };
         assert_eq!(
             try_edit(&mut service, 4, vec![new_clip(), split]),
@@ -1019,6 +1324,44 @@ mod repeats {
         Occurrence::new(bar(number), pass).unwrap()
     }
 
+    /// The voice that holds `g1`.
+    fn guitar_voice() -> VoiceSlot {
+        VoiceSlot::new(
+            librecompose_project_core::StaffId::new(STAFF).unwrap(),
+            VoiceNumber::new(1).unwrap(),
+        )
+    }
+
+    /// Inserts G4 as a quarter at the start of a bar of `g1`'s voice.
+    fn insert_in(number: u128) -> Command {
+        Command::InsertNote {
+            voice: guitar_voice(),
+            position: MeasurePosition::new(bar(number), LocalOffset::ZERO),
+            value: WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+            input: librecompose_project_core::NoteInput::Fret {
+                fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(3)),
+                key: librecompose_project_core::KeySignature::new(1).unwrap(),
+            },
+        }
+    }
+
+    fn propose_as(
+        service: &mut CommandService,
+        grant: librecompose_project_core::GrantId,
+        operation: u128,
+        commands: Vec<Command>,
+    ) -> Result<librecompose_project_core::Receipt, CommandError> {
+        let current = service.revision();
+        service.delegate(grant).submit(request(
+            current,
+            operation,
+            librecompose_project_core::Action::Propose {
+                commands,
+                playability: librecompose_project_core::Playability::Report,
+            },
+        ))
+    }
+
     #[test]
     fn a_pass_two_clip_plays_once_and_its_link_must_be_resolved_before_the_repeat_goes() {
         let mut service = CommandService::open(repeated_section(), session());
@@ -1043,7 +1386,7 @@ mod repeats {
             linked.link(),
             Some(OccurrenceLink::new(pass(2, 2), quarters(20)))
         );
-        let entries = service.snapshot().playback(rate(48_000)).unwrap();
+        let entries = listed(service.snapshot(), 48_000);
         let g1 = NoteId::new(G1).unwrap();
         assert_eq!(attacks(&entries), [(g1, 1, 96_000), (g1, 2, 480_000)]);
         assert_eq!(
@@ -1087,7 +1430,7 @@ mod repeats {
                 }
             ]
         );
-        let entries = service.snapshot().playback(rate(48_000)).unwrap();
+        let entries = listed(service.snapshot(), 48_000);
         assert_eq!(attacks(&entries), [(g1, 1, 96_000)]);
         assert_eq!(
             clip_entries(&entries)[1],
@@ -1147,6 +1490,285 @@ mod repeats {
     }
 
     #[test]
+    fn split_pieces_keep_the_link_and_each_must_be_unlinked() {
+        let mut service = CommandService::open(repeated_section(), session());
+        let placed = accept(
+            &mut service,
+            1,
+            edit([add_clip(
+                LOOP_SOURCE,
+                96_000,
+                Anchor::Beat(quarters(20)),
+                Some(pass(2, 2)),
+            )]),
+        );
+        let [whole] = added(&placed)[..] else {
+            panic!("one clip must be added");
+        };
+        let split = accept(
+            &mut service,
+            2,
+            edit([Command::SplitClip {
+                clip: whole,
+                at: SourceFrame::new(48_000),
+            }]),
+        );
+        let librecompose_project_core::Outcome::Edited { results, .. } = &split.outcome else {
+            panic!("the split must commit");
+        };
+        let [librecompose_project_core::CommandResult::ClipSplit { piece, .. }] = results[..]
+        else {
+            panic!("one split, got {results:?}");
+        };
+        let link = OccurrenceLink::new(pass(2, 2), quarters(20));
+        assert_eq!(
+            service.snapshot().media().tracks()[0]
+                .clips()
+                .iter()
+                .map(Clip::link)
+                .collect::<Vec<_>>(),
+            [Some(link), Some(link)]
+        );
+        let once = || Command::ChangeForm {
+            order: [1, 2, 3, 4].map(bar).to_vec(),
+        };
+        let refused = |service: &mut CommandService, operation, clip| {
+            let current = service.revision();
+            assert_eq!(
+                service.submit(request(current, operation, edit([once()]))),
+                Err(CommandError::Rejected {
+                    command: 0,
+                    reason: Rejection::LinkedOccurrence {
+                        clip,
+                        occurrence: pass(2, 2),
+                    },
+                })
+            );
+        };
+        refused(&mut service, 3, whole);
+        accept(&mut service, 4, edit([Command::UnlinkClip { clip: whole }]));
+        refused(&mut service, 5, piece);
+        accept(
+            &mut service,
+            6,
+            edit([Command::UnlinkClip { clip: piece }, once()]),
+        );
+    }
+
+    #[test]
+    fn grants_cover_only_the_form_tracks_parts_and_played_occurrences_they_name() {
+        // Bars 1 and 2 played twice; bars 3 and 4 are written but never
+        // played. A second, empty track.
+        let other_track = TrackId::new(0x8502).unwrap();
+        let start = project(
+            Timeline::new(bars(4))
+                .unwrap()
+                .with_form([1, 2, 1, 2].map(bar))
+                .unwrap(),
+            Some(Score::new([g1_part(bar(2))])),
+            Media::new(
+                [source(TAKE_SOURCE, 48_000, 96_000)],
+                [track([]), Track::new(other_track, [])],
+            ),
+        );
+        let mut service = CommandService::open(start, session());
+        let guitar = PartId::new(GUITAR).unwrap();
+        let voice = guitar_voice();
+        let ask = |operation, commands: Vec<Command>| {
+            request(
+                Revision::INITIAL,
+                operation,
+                librecompose_project_core::Action::Propose {
+                    commands,
+                    playability: librecompose_project_core::Playability::Report,
+                },
+            )
+        };
+        let cell = |number| Dependency::Cell {
+            voice,
+            measure: bar(number),
+        };
+        let mut grant = |targets| service.grant(targets).unwrap();
+        let tempo = grant(vec![librecompose_project_core::Target::Tempo]);
+        let first_track = grant(vec![librecompose_project_core::Target::Track(track_id())]);
+        let elsewhere = grant(vec![librecompose_project_core::Target::Occurrences {
+            part: PartId::new(0x2999).unwrap(),
+            occurrences: vec![pass(2, 1), pass(2, 2)],
+        }]);
+        let one_pass = grant(vec![librecompose_project_core::Target::Occurrences {
+            part: guitar,
+            occurrences: vec![pass(2, 2)],
+        }]);
+        let nothing = grant(vec![librecompose_project_core::Target::Occurrences {
+            part: guitar,
+            occurrences: vec![],
+        }]);
+        let both = grant(vec![librecompose_project_core::Target::Occurrences {
+            part: guitar,
+            occurrences: vec![pass(2, 1), pass(2, 2)],
+        }]);
+        let out_of = |grant, dependency| Err(CommandError::OutOfScope { grant, dependency });
+
+        let form = Command::ChangeForm {
+            order: [1, 2, 3, 4].map(bar).to_vec(),
+        };
+        assert_eq!(
+            service.delegate(tempo).submit(ask(1, vec![form])),
+            out_of(tempo, Dependency::Form)
+        );
+        let on_other_track = Command::AddClip {
+            track: other_track,
+            source: SourceId::new(TAKE_SOURCE).unwrap(),
+            range: frames(0, 10),
+            anchor: seconds(0),
+            link: None,
+        };
+        assert_eq!(
+            service
+                .delegate(first_track)
+                .submit(ask(2, vec![on_other_track])),
+            out_of(first_track, Dependency::Track(other_track))
+        );
+        assert_eq!(
+            service
+                .delegate(elsewhere)
+                .submit(ask(3, vec![g1_to_fret(2)])),
+            out_of(elsewhere, cell(2))
+        );
+        // A measure the form never plays has no occurrence to grant.
+        assert_eq!(
+            service
+                .delegate(one_pass)
+                .submit(ask(4, vec![insert_in(4)])),
+            out_of(one_pass, cell(4))
+        );
+        assert_eq!(
+            service.delegate(nothing).submit(ask(5, vec![insert_in(3)])),
+            out_of(nothing, cell(3))
+        );
+        assert!(
+            service
+                .delegate(both)
+                .submit(ask(6, vec![g1_to_fret(2)]))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_batch_that_repeats_a_bar_and_changes_it_shows_and_needs_every_pass() {
+        let start = project(
+            Timeline::new(bars(4)).unwrap(),
+            Some(Score::new([g1_part(bar(2))])),
+            Media::new([], [track([])]),
+        );
+        let mut service = CommandService::open(start, session());
+        let repeat = || Command::ChangeForm {
+            order: [1, 2, 3, 4, 1, 2, 3, 4].map(bar).to_vec(),
+        };
+        let proposal = propose_now(&mut service, 1, [repeat(), g1_to_fret(2)]);
+        assert_eq!(
+            service.proposal(proposal).unwrap().occurrences(),
+            [pass(2, 1), pass(2, 2)]
+        );
+        let first_pass = service
+            .grant(vec![
+                librecompose_project_core::Target::Form,
+                librecompose_project_core::Target::Occurrences {
+                    part: PartId::new(GUITAR).unwrap(),
+                    occurrences: vec![pass(2, 1)],
+                },
+            ])
+            .unwrap();
+        let ask = request(
+            Revision::INITIAL,
+            2,
+            librecompose_project_core::Action::Propose {
+                commands: vec![repeat(), g1_to_fret(3)],
+                playability: librecompose_project_core::Playability::Report,
+            },
+        );
+        assert_eq!(
+            service.delegate(first_pass).submit(ask),
+            Err(CommandError::OutOfScope {
+                grant: first_pass,
+                dependency: Dependency::Cell {
+                    voice: VoiceSlot::new(
+                        librecompose_project_core::StaffId::new(STAFF).unwrap(),
+                        VoiceNumber::new(1).unwrap(),
+                    ),
+                    measure: bar(2),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_batch_that_drops_a_pass_and_changes_the_bar_shows_and_needs_both_passes() {
+        let mut service = CommandService::open(repeated_section(), session());
+        let once = || Command::ChangeForm {
+            order: [1, 2, 3, 4].map(bar).to_vec(),
+        };
+        let proposal = propose_now(&mut service, 1, [once(), g1_to_fret(2)]);
+        // The candidate plays bar 2 once; the second pass is only in the base.
+        assert_eq!(
+            service.proposal(proposal).unwrap().occurrences(),
+            [pass(2, 1), pass(2, 2)]
+        );
+        let first_pass = service
+            .grant(vec![
+                librecompose_project_core::Target::Form,
+                librecompose_project_core::Target::Occurrences {
+                    part: PartId::new(GUITAR).unwrap(),
+                    occurrences: vec![pass(2, 1)],
+                },
+            ])
+            .unwrap();
+        assert_eq!(
+            propose_as(&mut service, first_pass, 2, vec![once(), g1_to_fret(3)]),
+            Err(CommandError::OutOfScope {
+                grant: first_pass,
+                dependency: Dependency::Cell {
+                    voice: guitar_voice(),
+                    measure: bar(2),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_review_lists_the_occurrences_of_several_bars_in_performance_order() {
+        let mut service = CommandService::open(repeated_section(), session());
+        let proposal = propose_now(&mut service, 1, [insert_in(3), g1_to_fret(2)]);
+        assert_eq!(
+            service.proposal(proposal).unwrap().occurrences(),
+            [pass(2, 1), pass(3, 1), pass(2, 2), pass(3, 2)]
+        );
+    }
+
+    #[test]
+    fn a_proposal_under_an_occurrence_grant_is_approved_by_the_trusted_caller() {
+        let mut service = CommandService::open(repeated_section(), session());
+        let both = service
+            .grant(vec![librecompose_project_core::Target::Occurrences {
+                part: PartId::new(GUITAR).unwrap(),
+                occurrences: vec![pass(2, 1), pass(2, 2)],
+            }])
+            .unwrap();
+        let receipt = propose_as(&mut service, both, 1, vec![g1_to_fret(2)]).unwrap();
+        let librecompose_project_core::Outcome::Proposed { proposal } = receipt.outcome else {
+            panic!("the delegate must propose, got {:?}", receipt.outcome);
+        };
+
+        approve_now(&mut service, 2, proposal).unwrap();
+
+        let g1 = service
+            .snapshot()
+            .describe_note(NoteId::new(G1).unwrap())
+            .unwrap();
+        assert_eq!(g1.midi, 66);
+    }
+
+    #[test]
     fn a_form_proposal_depends_on_the_whole_document() {
         let mut service = CommandService::open(repeated_section(), session());
         let once = Command::ChangeForm {
@@ -1201,7 +1823,7 @@ mod proposals {
                 command: 2,
                 reason: Rejection::RangeBeyondSource {
                     source: SourceId::new(LOOP_SOURCE).unwrap(),
-                    end: 88_201,
+                    end: SourceFrame::new(88_201),
                     frames: 88_200,
                 },
             })
@@ -1234,7 +1856,7 @@ mod proposals {
         let fret = propose_now(&mut service, 3, [g1_to_fret(2)]);
         assert_eq!(
             service.proposal(slower).unwrap().reads(),
-            [Dependency::Tempo]
+            [Dependency::Tempo, Dependency::Form]
         );
         assert_eq!(
             service.proposal(slower).unwrap().placement(),
@@ -1279,6 +1901,180 @@ mod proposals {
             frame(service.snapshot().timeline(), quarters(16), 48_000),
             480_000
         );
+    }
+
+    fn reads_of(
+        service: &mut CommandService,
+        operation: u128,
+        command: Command,
+    ) -> Vec<Dependency> {
+        let proposal = propose_now(service, operation, [command]);
+        service.proposal(proposal).unwrap().reads().to_vec()
+    }
+
+    #[test]
+    fn tempo_and_clip_commands_read_the_tempo_map_the_form_and_their_track() {
+        let mut service = CommandService::open(shared_example(), session());
+        let [take, _] = added(&accept(&mut service, 1, edit(take_and_loop())))[..] else {
+            panic!("two clips must be added");
+        };
+        let placement = [Dependency::Tempo, Dependency::Form];
+        let on_track = [
+            Dependency::Track(track_id()),
+            Dependency::Tempo,
+            Dependency::Form,
+        ];
+
+        assert_eq!(
+            reads_of(&mut service, 2, set_tempo(quarters(16), 100)),
+            placement
+        );
+        assert_eq!(
+            reads_of(&mut service, 3, Command::RemoveTempo { at: quarters(16) }),
+            placement
+        );
+        assert_eq!(
+            reads_of(
+                &mut service,
+                4,
+                add_clip(TAKE_SOURCE, 10, seconds(30), None)
+            ),
+            on_track
+        );
+        assert_eq!(
+            reads_of(
+                &mut service,
+                5,
+                add_clip(
+                    TAKE_SOURCE,
+                    10,
+                    Anchor::Beat(quarters(4)),
+                    Some(Occurrence::new(bar(2), 1).unwrap())
+                )
+            ),
+            on_track
+        );
+        assert_eq!(
+            reads_of(
+                &mut service,
+                6,
+                Command::SplitClip {
+                    clip: take,
+                    at: SourceFrame::new(48_000),
+                }
+            ),
+            on_track
+        );
+        assert_eq!(
+            reads_of(&mut service, 7, Command::UnlinkClip { clip: take }),
+            [Dependency::Track(track_id())]
+        );
+    }
+
+    #[test]
+    fn a_tempo_or_clip_proposal_is_stale_once_the_music_moves_under_it() {
+        // Bar 5 at 100 and a take at 8 s, reviewed while bar 5 starts at
+        // quarter 16 and 8 s. Then bars 1 and 2 are repeated by hand, so
+        // quarter 16 starts bar 3.
+        let mut service = CommandService::open(shared_example(), session());
+        let faster = propose_now(&mut service, 1, [set_tempo(quarters(16), 100)]);
+        let take = propose_now(
+            &mut service,
+            2,
+            [add_clip(TAKE_SOURCE, 96_000, seconds(8), None)],
+        );
+        accept(
+            &mut service,
+            3,
+            edit([Command::ChangeForm {
+                order: [1, 2, 1, 2, 3, 4, 5, 6, 7, 8].map(bar).to_vec(),
+            }]),
+        );
+        assert_eq!(service.changed(faster), Ok(vec![Dependency::Form]));
+        assert_eq!(service.changed(take), Ok(vec![Dependency::Form]));
+        assert_eq!(
+            approve_now(&mut service, 4, faster),
+            Err(CommandError::StaleProposal {
+                proposal: faster,
+                changed: vec![Dependency::Form],
+            })
+        );
+
+        // A first tempo of 96 moves bar 5 to 10 s, away from the take.
+        let mut service = CommandService::open(shared_example(), session());
+        let take = propose_now(
+            &mut service,
+            1,
+            [add_clip(TAKE_SOURCE, 96_000, seconds(8), None)],
+        );
+        accept(
+            &mut service,
+            2,
+            edit([set_tempo(PerformancePosition::ORIGIN, 96)]),
+        );
+        assert_eq!(
+            approve_now(&mut service, 3, take),
+            Err(CommandError::StaleProposal {
+                proposal: take,
+                changed: vec![Dependency::Tempo],
+            })
+        );
+    }
+
+    #[test]
+    fn an_approval_keeps_disjoint_timing_and_clips_and_applies_its_own_track() {
+        // A fret proposal, then a manual tempo and a manual take.
+        let mut service = CommandService::open(shared_example(), session());
+        let fret = propose_now(&mut service, 1, [g1_to_fret(2)]);
+        accept(
+            &mut service,
+            2,
+            edit([set_tempo(PerformancePosition::ORIGIN, 96)]),
+        );
+        let take = added(&accept(
+            &mut service,
+            3,
+            edit([add_clip(TAKE_SOURCE, 96_000, seconds(8), None)]),
+        ));
+        approve_now(&mut service, 4, fret).unwrap();
+        let published = service.snapshot();
+        let g1 = NoteId::new(G1).unwrap();
+        assert_eq!(published.describe_note(g1).unwrap().midi, 66);
+        assert_eq!(
+            published.timeline().tempo().changes()[0].mark(),
+            quarter_tempo(96)
+        );
+        let clips = |project: &Project| -> Vec<ClipId> {
+            project.media().tracks()[0]
+                .clips()
+                .iter()
+                .map(Clip::id)
+                .collect()
+        };
+        assert_eq!(clips(published), take);
+
+        // A clip proposal, then a manual fret edit: the approval adds the
+        // reviewed clip and keeps the edit.
+        let mut service = CommandService::open(shared_example(), session());
+        let placing = propose_now(
+            &mut service,
+            1,
+            [add_clip(TAKE_SOURCE, 96_000, seconds(8), None)],
+        );
+        let reserved: Vec<ClipId> = service
+            .proposal(placing)
+            .unwrap()
+            .results()
+            .iter()
+            .filter_map(|result| match result {
+                librecompose_project_core::CommandResult::ClipAdded { clip, .. } => Some(*clip),
+                _ => None,
+            })
+            .collect();
+        accept(&mut service, 2, edit([g1_to_fret(2)]));
+        approve_now(&mut service, 3, placing).unwrap();
+        assert_eq!(clips(service.snapshot()), reserved);
+        assert_eq!(service.snapshot().describe_note(g1).unwrap().midi, 66);
     }
 
     #[test]
@@ -1326,6 +2122,97 @@ mod proposals {
                 grant: tempo,
                 dependency: Dependency::Track(track_id()),
             })
+        );
+    }
+}
+
+mod identities {
+    use super::*;
+    use librecompose_project_core::{Action, CommandService, Revision};
+
+    #[test]
+    fn a_new_clip_skips_every_identity_of_the_media() {
+        // The media's identities are larger than any of the score, so a
+        // record that ignored them would issue one of them again.
+        let media = Media::new(
+            [source(0x9000_0001, 48_000, 96_000)],
+            [Track::new(
+                TrackId::new(0x9000_0002).unwrap(),
+                [clip(0x9000_0003, 0x9000_0001, 0, 48_000, seconds(0))],
+            )],
+        );
+        let start = project(
+            Timeline::new(bars(2)).unwrap(),
+            Some(Score::new([g1_part(bar(1))])),
+            media,
+        );
+        let mut service = CommandService::open(start, session());
+        let add = librecompose_project_core::Command::AddClip {
+            track: TrackId::new(0x9000_0002).unwrap(),
+            source: SourceId::new(0x9000_0001).unwrap(),
+            range: frames(48_000, 96_000),
+            anchor: seconds(1),
+            link: None,
+        };
+
+        let receipt = accept(&mut service, 1, edit([add]));
+
+        let [new] = added(&receipt)[..] else {
+            panic!("one clip must be added");
+        };
+        assert!(
+            ![0x9000_0001, 0x9000_0002, 0x9000_0003]
+                .map(id)
+                .contains(&new)
+        );
+        assert_eq!(receipt.revision, Revision::new(1));
+    }
+
+    #[test]
+    fn a_new_clip_skips_a_source_or_a_track_with_the_highest_identity() {
+        for (source_id, track) in [(0x9000_0002, 0x9000_0001), (0x9000_0001, 0x9000_0002)] {
+            let track = TrackId::new(track).unwrap();
+            let media = Media::new([source(source_id, 48_000, 96_000)], [Track::new(track, [])]);
+            let start = project(
+                Timeline::new(bars(2)).unwrap(),
+                Some(Score::new([g1_part(bar(1))])),
+                media,
+            );
+            let mut service = CommandService::open(start, session());
+            let add = librecompose_project_core::Command::AddClip {
+                track,
+                source: SourceId::new(source_id).unwrap(),
+                range: frames(0, 48_000),
+                anchor: seconds(0),
+                link: None,
+            };
+            let receipt = accept(&mut service, 1, edit([add]));
+            assert_eq!(added(&receipt), [id(0x9000_0003)]);
+        }
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_new_clip_keep_its_identity() {
+        let mut service = CommandService::open(shared_example(), session());
+        let start = service.snapshot().clone();
+        let placed = accept(&mut service, 1, edit(take_and_loop()));
+        let clips = added(&placed);
+        let placed_media = service.snapshot().media().clone();
+
+        accept(&mut service, 2, Action::Undo);
+        assert_eq!(service.snapshot(), &start);
+        let redone = accept(&mut service, 3, Action::Redo);
+
+        assert_eq!(service.snapshot().media(), &placed_media);
+        assert_eq!(
+            placement_of(&redone),
+            clips
+                .iter()
+                .map(|&clip| librecompose_project_core::PlacementChange::Clip {
+                    track: track_id(),
+                    clip
+                })
+                .collect::<Vec<_>>()
         );
     }
 }

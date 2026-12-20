@@ -288,8 +288,9 @@
 //! let note: NoteId = NoteId::new(1).unwrap();
 //! ```
 //!
-//! A local offset has no frame conversion. Only an absolute [`BeatPosition`]
-//! converts to a frame at one constant tempo:
+//! A local offset has no frame conversion. An absolute [`BeatPosition`]
+//! converts to a frame at one constant tempo, and a [`PerformancePosition`]
+//! through a [`TempoMap`]:
 //!
 //! ```compile_fail,E0599
 //! # use librecompose_project_core::LocalOffset;
@@ -364,11 +365,74 @@
 //! reference that leaves the score, the measure of an event, is checked by
 //! [`Project::new`].
 //!
-//! # Absolute time at one constant tempo
+//! # Time and placement
 //!
-//! The initial timing primitive describes non-negative absolute positions from
-//! the musical origin at one constant tempo. Tempo changes, negative pre-roll,
-//! clip anchors and time stretching require separate contracts.
+//! Written music and performed time stay apart. A [`MeasurePosition`] names a
+//! place in the written score. The [`Timeline`]'s form plays the measures in
+//! order, so each measure has one [`Occurrence`] per pass, laid end to end on
+//! the linear performance axis of [`PerformancePosition`]s in quarter notes,
+//! negative in pre-roll. The [`TempoMap`] integrates exact [`ElapsedTime`]
+//! across its steps, and a position becomes an [`OutputFrame`] at a
+//! [`SampleRate`] by rounding that exact time once, half up. A [`Source`] is
+//! immutable audio that counts its own [`SourceFrame`]s at its own rate, apart
+//! from output frames. A [`Clip`] places a [`SourceRange`] of it
+//! with an [`Anchor`] at a performance position, which follows the tempo, or
+//! at an elapsed time, which keeps its time. [`Project::playback`] lists every
+//! note attack per occurrence and every clip, and the tempo, form and clips
+//! change through the same commands, proposals and history as the notes.
+//!
+//! The shared example plays eight bars at 120 quarter notes per minute, then
+//! at 96 from bar 5. A take anchored at 8 s and a loop anchored at quarter 16
+//! both start at bar 5. A first tempo of 96 moves the loop but not the take:
+//!
+//! ```
+//! use librecompose_project_core::{
+//!     Anchor, Clip, ClipId, ElapsedTime, Measure, MeasureId, Media, Occurrence,
+//!     OrdinaryLength, PerformancePosition, Project, ProjectId, Rational, SampleRate, Source,
+//!     SourceFrame, SourceId, SourceRange, TempoChange, TempoMap, TempoMark, Timeline, Track, TrackId,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let four = OrdinaryLength::new(Rational::new(4, 1)?)?;
+//! let bars: Vec<Measure> = (1..=8)
+//!     .map(|number| Ok(Measure::new(MeasureId::new(number)?, four)))
+//!     .collect::<Result<_, librecompose_project_core::ValueError>>()?;
+//! let quarters = |value| PerformancePosition::new(Rational::new(value, 1).expect("whole"));
+//! let tempo = |per_minute| TempoMark::quarter(Rational::new(per_minute, 1).expect("whole"));
+//! let map = TempoMap::new([
+//!     TempoChange::new(PerformancePosition::ORIGIN, tempo(120)?),
+//!     TempoChange::new(quarters(16), tempo(96)?),
+//! ])?;
+//! let timeline = Timeline::new(bars)?.with_tempo(map);
+//! let rate = SampleRate::new(48_000)?;
+//! let bar_five = timeline.start_of(Occurrence::new(MeasureId::new(5)?, 1)?).expect("played");
+//! assert_eq!(timeline.tempo().frame(bar_five, rate)?.get(), 384_000);
+//! assert_eq!(timeline.tempo().frame(timeline.end(), rate)?.get(), 864_000);
+//!
+//! let source = Source::new(SourceId::new(100)?, rate, 96_000)?;
+//! let range = SourceRange::new(SourceFrame::new(0), SourceFrame::new(96_000))?;
+//! let eight_seconds = ElapsedTime::from_seconds(Rational::new(8, 1)?);
+//! let take = Clip::new(ClipId::new(101)?, source.id(), range, Anchor::Elapsed(eight_seconds));
+//! let looped = Clip::new(ClipId::new(102)?, source.id(), range, Anchor::Beat(bar_five));
+//! let media = Media::new([source], [Track::new(TrackId::new(103)?, [take, looped])]);
+//! let starts = |project: &Project| -> Vec<i64> {
+//!     let list = project.playback(rate);
+//!     assert!(list.unplaced().is_empty());
+//!     list.events().iter().map(|entry| entry.start().get()).collect()
+//! };
+//! let project = Project::with_media(ProjectId::new(1)?, timeline.clone(), None, media.clone())?;
+//! assert_eq!(starts(&project), [384_000, 384_000]);
+//!
+//! // Bar 5 moves to 16 × 0.625 s = 10 s. The take stays at 8 s.
+//! let slower = timeline.with_tempo(TempoMap::constant(tempo(96)?));
+//! let project = Project::with_media(ProjectId::new(1)?, slower, None, media)?;
+//! assert_eq!(starts(&project), [384_000, 480_000]);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`BeatPosition::to_frame`] remains the first timing primitive: a
+//! nonnegative absolute position at one constant integer tempo, rounded once.
 
 mod command;
 mod draft;
@@ -405,10 +469,10 @@ pub use identity::{
 pub use instrument::{
     Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
 };
-pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceRange, Track};
+pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceFrame, SourceRange, Track};
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
-pub use playback::PlaybackEvent;
+pub use playback::{Playback, PlaybackEvent, Unplaced};
 pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use proposal::{Delegate, Dependency, EventChange, Evidence, NoteChange, Proposal, Target};

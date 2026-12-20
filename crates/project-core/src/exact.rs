@@ -20,14 +20,15 @@
 //! The algorithms are the schoolbook ones, chosen to be short and easy to
 //! check. For `n`-bit operands stored in 64-bit limbs, addition, subtraction
 //! and comparison cost O(n/64) limb operations and multiplication O((n/64)²).
-//! Division shifts, compares and subtracts once per quotient bit, over the
-//! length of the divisor. The greatest common divisor divides once and then
-//! subtracts and shifts once per bit of the smaller operand. An operation on
-//! two fractions therefore costs at most O(n²/64) limb operations, a few
-//! hundred thousand at the bound. Adding the duration of one tempo segment, a
-//! fraction of a few hundred bits at most, to a long elapsed time costs
-//! O(n·m/64) for an `m`-bit duration, because the common divisor, and every
-//! division after it, involves the short denominator only.
+//! A divisor of one limb divides one limb at a time, in O(n/64). A longer
+//! divisor shifts, compares and subtracts once per quotient bit, over its
+//! own length. The greatest common divisor divides once and then subtracts
+//! and shifts at most twice per bit of the smaller operand. An operation on
+//! two long fractions therefore costs O(n²/64) limb operations, about a
+//! quarter of a million at the bound. Adding the duration of one tempo
+//! segment to a long elapsed time is the common case and costs O(n/64) when
+//! the duration's denominator fits one limb, because the common divisor, and
+//! every division after it, then involves one limb only.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -229,15 +230,50 @@ impl Natural {
 
     /// Returns the quotient and the remainder of a division.
     ///
-    /// This is long division in base two. The remainder starts with the bits
-    /// of `self` that lie above the quotient, then takes one bit at a time and
-    /// subtracts the divisor where it fits. That costs one shift, comparison
-    /// and subtraction over the length of the divisor per quotient bit. A zero
-    /// divisor returns a zero quotient and `self` as the remainder.
+    /// A divisor of one limb, such as a tempo, a rate or a common divisor of
+    /// two such values, divides one limb at a time. Longer divisors use long
+    /// division in base two. A zero divisor returns a zero quotient and `self`
+    /// as the remainder.
     fn div_rem(&self, divisor: &Self) -> (Self, Self) {
         if divisor.is_zero() || *self < *divisor {
             return (Self::default(), self.clone());
         }
+        if let [limb] = divisor.limbs[..] {
+            let (quotient, remainder) = self.div_rem_limb(limb);
+            return (quotient, Self::from_u128(remainder.into()));
+        }
+        self.long_division(divisor)
+    }
+
+    /// Divides by a nonzero divisor of one limb, from the most significant
+    /// limb down.
+    ///
+    /// Each step divides the remainder so far, shifted up by one limb, plus
+    /// the next limb, in 128 bits. The remainder stays below the divisor, so
+    /// every quotient limb fits in 64 bits. This costs one 128-bit division
+    /// per limb of `self`.
+    fn div_rem_limb(&self, divisor: u64) -> (Self, u64) {
+        let wide = u128::from(divisor);
+        let mut remainder = 0_u128;
+        let mut quotient = vec![0; self.limbs.len()];
+        for (slot, limb) in quotient.iter_mut().zip(&self.limbs).rev() {
+            let current = (remainder << 64) | u128::from(*limb);
+            // The truncating cast is exact: current is below wide · 2^64.
+            *slot = (current / wide) as u64;
+            remainder = current % wide;
+        }
+        // The remainder is below the divisor, so it fits one limb.
+        (Self::from_limbs(quotient), remainder as u64)
+    }
+
+    /// Long division in base two, for a nonzero divisor that is not larger
+    /// than `self`.
+    ///
+    /// The remainder starts with the bits of `self` that lie above the
+    /// quotient, then takes one bit at a time and subtracts the divisor where
+    /// it fits. That costs one shift, comparison and subtraction over the
+    /// length of the divisor per quotient bit.
+    fn long_division(&self, divisor: &Self) -> (Self, Self) {
         // The quotient has at most `shift + 1` bits. The bits above them form
         // a number with fewer bits than the divisor, so the remainder starts
         // smaller than the divisor and one subtraction per step suffices.
@@ -260,8 +296,9 @@ impl Natural {
     /// One division first reduces a much longer operand to the length of the
     /// shorter one. Stein's binary algorithm continues from there: it removes
     /// common factors of two and then subtracts the smaller odd value from
-    /// the larger one and shifts out the zeros, which shortens the operands
-    /// by at least one bit per step.
+    /// the larger one and shifts out the zeros, which shortens one operand by
+    /// at least one bit per step. That takes at most twice as many steps as
+    /// the shorter operand has bits.
     fn gcd(&self, other: &Self) -> Self {
         let (larger, smaller) = if self >= other {
             (self, other)
@@ -389,10 +426,12 @@ impl Fraction {
         }
     }
 
-    /// Checks the bound on reduced parts, and gives zero its unsigned form.
+    /// Checks the bound on the reduced parts of a nonzero result. The
+    /// operations return [`zero`](Self::zero) themselves, which also needs
+    /// the denominator 1.
     fn bounded(negative: bool, numerator: Natural, denominator: Natural) -> Option<Self> {
-        (numerator.bits() <= LIMIT && denominator.bits() <= LIMIT).then(|| Self {
-            negative: negative && !numerator.is_zero(),
+        (numerator.bits() <= LIMIT && denominator.bits() <= LIMIT).then_some(Self {
+            negative,
             numerator,
             denominator,
         })
@@ -785,6 +824,31 @@ mod tests {
         assert_eq!(first.gcd(&n(1)), n(1));
         assert_eq!(first.mul(&n(6)).gcd(&n(4)), n(2));
         assert_eq!(first.gcd(&first), first);
+    }
+
+    #[test]
+    fn division_by_one_limb_matches_long_division_in_base_two() {
+        let mut generator = Generator(3);
+        for _ in 0..3_000 {
+            let dividend = generator.natural(150);
+            let divisor = match generator.next() % 4 {
+                0 => 1,
+                1 => u64::MAX,
+                2 => generator.next() >> (generator.next() % 64),
+                _ => generator.next(),
+            }
+            .max(1);
+            let wide = n(divisor.into());
+            let (quotient, remainder) = dividend.div_rem_limb(divisor);
+            assert!(remainder < divisor);
+            assert_eq!(quotient.mul(&wide).add(&n(remainder.into())), dividend);
+            let long = if dividend < wide {
+                (n(0), dividend.clone())
+            } else {
+                dividend.long_division(&wide)
+            };
+            assert_eq!((quotient, n(remainder.into())), long);
+        }
     }
 
     #[test]

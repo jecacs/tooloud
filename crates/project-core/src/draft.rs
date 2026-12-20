@@ -39,8 +39,8 @@ use crate::{
     Anchor, Clip, ClipId, Command, CommandResult, Dependency, Event, EventId, EventRef,
     InstrumentAssignment, LocalOffset, MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput,
     Occurrence, OccurrenceLink, OrdinaryLength, Part, PerformancePosition, PlacementChange,
-    Project, RegionSpan, Rejection, Score, SourceId, SourceRange, Staff, TempoChange, TempoMap,
-    TempoMark, Timeline, Track, TrackId, Voice, VoiceSlot, WrittenValue,
+    Project, RegionSpan, Rejection, Score, SourceFrame, SourceId, SourceRange, Staff, TempoChange,
+    TempoMap, TempoMark, Timeline, Track, TrackId, Voice, VoiceSlot, WrittenValue,
 };
 
 /// A voice by the indices of its part, staff and voice in the snapshot.
@@ -300,7 +300,7 @@ impl<'a> Draft<'a> {
 
     /// Sets the tempo from a position on, replacing a change there.
     fn set_tempo(&mut self, at: PerformancePosition, mark: TempoMark) -> Result<(), Rejection> {
-        self.read(Dependency::Tempo);
+        self.read_placement();
         let mut changes = self.timeline.tempo().changes().to_vec();
         let change = TempoChange::new(at, mark);
         match changes.binary_search_by(|existing| existing.at().cmp(&at)) {
@@ -314,7 +314,7 @@ impl<'a> Draft<'a> {
 
     /// Removes the tempo change at a position other than the origin.
     fn remove_tempo(&mut self, at: PerformancePosition) -> Result<(), Rejection> {
-        self.read(Dependency::Tempo);
+        self.read_placement();
         if at == PerformancePosition::ORIGIN {
             return Err(Rejection::OriginTempo);
         }
@@ -348,7 +348,7 @@ impl<'a> Draft<'a> {
             .map_err(Rejection::Form)?;
         for clip in self.media.tracks().iter().flat_map(|track| track.clips()) {
             if let Some(link) = clip.link()
-                && timeline.start_of(link.occurrence()) != Some(link.start())
+                && !link.holds(&timeline)
             {
                 return Err(Rejection::LinkedOccurrence {
                     clip: clip.id(),
@@ -371,6 +371,7 @@ impl<'a> Draft<'a> {
         link: Option<Occurrence>,
     ) -> Result<(), Rejection> {
         self.read(Dependency::Track(track));
+        self.read_placement();
         let mut clips = self
             .media
             .track(track)
@@ -382,7 +383,7 @@ impl<'a> Draft<'a> {
             .source(source)
             .ok_or(Rejection::UnknownSource(source))?
             .frames();
-        if range.end() > frames {
+        if !range.fits(frames) {
             return Err(Rejection::RangeBeyondSource {
                 source,
                 end: range.end(),
@@ -392,7 +393,6 @@ impl<'a> Draft<'a> {
         let link = match link {
             None => None,
             Some(occurrence) => {
-                self.read(Dependency::Form);
                 let start = self
                     .timeline
                     .start_of(occurrence)
@@ -416,8 +416,10 @@ impl<'a> Draft<'a> {
     }
 
     /// Splits a clip in two pieces that keep its anchor and link.
-    fn split_clip(&mut self, clip: ClipId, at: u64) -> Result<(), Rejection> {
+    fn split_clip(&mut self, clip: ClipId, at: SourceFrame) -> Result<(), Rejection> {
         let (track, mut clips, index) = self.clip_on_track(clip)?;
+        // The split point was chosen against the music it sounds with.
+        self.read_placement();
         let mut identities = self.identities;
         let piece = issue(&mut identities)?;
         let (first, second) = clips
@@ -471,6 +473,14 @@ impl<'a> Draft<'a> {
         if self.seen_reads.insert(fact) {
             self.reads.push(fact);
         }
+    }
+
+    /// Records that a command placed something against the music: a tempo
+    /// change or a clip. The tempo map and the form decide which written bars
+    /// it meets, so its review depends on both.
+    fn read_placement(&mut self) {
+        self.read(Dependency::Tempo);
+        self.read(Dependency::Form);
     }
 
     /// Inserts a note or, without input, a rest as a new event.
@@ -818,16 +828,20 @@ fn placement(
         changes.push(PlacementChange::Form);
     }
     if base_media != media {
+        // No command removes a clip, so a changed track lists each clip that
+        // is new or differs, found by identity.
         for track in media.tracks() {
             let before = base_media.track(track.id()).map_or(&[][..], Track::clips);
             let after = track.clips();
-            let added_or_changed = after.iter().filter(|clip| !before.contains(clip));
-            let removed = before
-                .iter()
-                .filter(|clip| after.iter().all(|kept| kept.id() != clip.id()));
+            if before == after {
+                continue;
+            }
+            let earlier: HashMap<ClipId, &Clip> =
+                before.iter().map(|clip| (clip.id(), clip)).collect();
             changes.extend(
-                added_or_changed
-                    .chain(removed)
+                after
+                    .iter()
+                    .filter(|clip| earlier.get(&clip.id()) != Some(clip))
                     .map(|clip| PlacementChange::Clip {
                         track: track.id(),
                         clip: clip.id(),

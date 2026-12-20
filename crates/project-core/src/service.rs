@@ -29,12 +29,14 @@ use std::fmt;
 
 use crate::draft::{Draft, Finished, transplant};
 use crate::identity::IdentitySequence;
-use crate::proposal::{Built, Grant, Heard, Pending, Review, State, Versions, cells_of, writes_of};
+use crate::proposal::{
+    Built, Grant, Heard, Pending, Review, State, Versions, cells_of, occurrences_of, writes_of,
+};
 use crate::{
     Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GrantId, NoteId,
-    NoteSource, OperationId, PlacementChange, Playability, Project, ProjectId, Proposal,
-    ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision, SessionId, StructureError,
-    Target, TransactionId,
+    NoteSource, Occurrence, OperationId, PlacementChange, Playability, Project, ProjectId,
+    Proposal, ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision, SessionId,
+    StructureError, Target, TransactionId,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -842,9 +844,18 @@ impl CommandService {
         Ok(held)
     }
 
-    /// Checks that a live grant covers every fact a change writes.
-    fn within(&self, grant: GrantId, writes: &[Dependency]) -> Result<(), CommandError> {
-        match self.live_grant(grant)?.uncovered(&self.snapshot, writes) {
+    /// Checks that a live grant covers every fact a change writes, and every
+    /// occurrence its written measures sound in.
+    fn within(
+        &self,
+        grant: GrantId,
+        writes: &[Dependency],
+        sounding: &[Occurrence],
+    ) -> Result<(), CommandError> {
+        match self
+            .live_grant(grant)?
+            .uncovered(&self.snapshot, sounding, writes)
+        {
             Some(dependency) => Err(CommandError::OutOfScope { grant, dependency }),
             None => Ok(()),
         }
@@ -993,7 +1004,13 @@ impl CommandService {
     ) -> Result<(Plan, Settle), CommandError> {
         if let Some(grant) = grant {
             let finished = &checked.finished;
-            self.within(grant, &writes_of(&finished.region, &finished.placement))?;
+            let writes = writes_of(&finished.region, &finished.placement);
+            let after = checked
+                .candidate
+                .as_ref()
+                .map_or(self.snapshot.timeline(), Project::timeline);
+            let sounding = occurrences_of(self.snapshot.timeline(), after, &writes);
+            self.within(grant, &writes, &sounding)?;
         }
         let mut issued = self.issued;
         let id = issued
@@ -1037,8 +1054,9 @@ impl CommandService {
     /// serialized step as the publication: the proposal is open, the review
     /// is its live review, the grant still covers its writes, every fact it
     /// read keeps its version and an audition still matches. When other work
-    /// was published since the base, only the reviewed voices and measures
-    /// are applied to the current snapshot.
+    /// was published since the base, only what was reviewed is applied to the
+    /// current snapshot: the voices and measures, the tempo map and the clips
+    /// of the tracks the proposal changed.
     fn plan_approval(
         &self,
         proposal: ProposalId,
@@ -1057,7 +1075,7 @@ impl CommandService {
         }
         let reviewed = &pending.proposal;
         if let Some(grant) = reviewed.grant() {
-            self.within(grant, reviewed.writes())?;
+            self.within(grant, reviewed.writes(), reviewed.occurrences())?;
         }
         let changed = pending.changed(&self.versions, self.revision());
         if !changed.is_empty() {
@@ -1127,9 +1145,9 @@ impl CommandService {
     }
 
     /// Applies only what a proposal changed to the current snapshot: its
-    /// voices and measures, its tempo map, its form and the clips of its
-    /// tracks. Every other branch stays as the current snapshot has it.
-    /// Returns `None` when a changed voice, measure or track no longer exists.
+    /// voices and measures, its tempo map and the clips of its tracks. Every
+    /// other branch stays as the current snapshot has it. Returns `None` when
+    /// a changed voice, measure or track no longer exists.
     fn rebased(
         &self,
         reviewed: &Proposal,
@@ -1148,10 +1166,9 @@ impl CommandService {
                 Dependency::Tempo => {
                     timeline = timeline.with_tempo(candidate.timeline().tempo().clone());
                 }
-                Dependency::Form => match timeline.with_form(candidate.timeline().form()) {
-                    Ok(reordered) => timeline = reordered,
-                    Err(error) => return Some(Err(error)),
-                },
+                // A form change reads the whole document, so it is fresh
+                // only at its base and never reaches a transplant.
+                Dependency::Form => return None,
                 Dependency::Track(track) => {
                     let clips = candidate.media().track(track)?.clips().to_vec();
                     media.track(track)?;

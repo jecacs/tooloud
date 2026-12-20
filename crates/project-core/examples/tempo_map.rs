@@ -68,8 +68,8 @@ fn main() -> Result<(), Failure> {
     near_bound_sum()
 }
 
-/// Times the costliest public operation: adding two exact times whose
-/// denominators are both near the bound and share few factors.
+/// Times adding two exact times whose denominators are both near the bound
+/// and share few factors, and writing one of them in decimal.
 fn near_bound_sum() -> Result<(), Failure> {
     let map = TempoMap::new(
         (0..633)
@@ -88,12 +88,18 @@ fn near_bound_sum() -> Result<(), Failure> {
         Ok(sum) => format!("a sum of about {} bits", estimated_bits(&sum.to_string())),
         Err(error) => error.to_string(),
     };
+    let started = Instant::now();
+    for _ in 0..repeats {
+        black_box(black_box(&first).to_string());
+    }
+    let written = started.elapsed().as_secs_f64() * 1e6 / f64::from(repeats);
     println!();
     println!(
         "Adding two exact times of about {} and {} bits: {mean:.1} µs, giving {outcome}.",
         estimated_bits(&first.to_string()),
         estimated_bits(&second.to_string()),
     );
+    println!("Writing the first of them in decimal: {written:.1} µs.");
     Ok(())
 }
 
@@ -112,6 +118,24 @@ fn cases() -> Result<Vec<Case>, Failure> {
     let near_bound = (0..633)
         .map(|index| change(whole(index)?, Rational::new(12_000 + index, 100)?))
         .collect::<Result<Vec<_>, _>>()?;
+    // The accelerando up to change 620, then its tempi over again, so that
+    // most of the 4,096 exact times stay between 3,900 and 4,096 bits.
+    let heaviest = (0..i64::try_from(TempoMap::MAX_CHANGES)?)
+        .map(|index| change(whole(index)?, Rational::new(12_000 + index % 620, 100)?))
+        .collect::<Result<Vec<_>, _>>()?;
+    // A change every 1,000/Q quarters, Q a 40-bit prime, cycling through 130
+    // tempi near 120 whose numerators are 31-bit primes. Each segment then
+    // lasts a fraction whose reduced denominator needs two 64-bit words, the
+    // case that divides a bit at a time.
+    let grid: u64 = 943_783_788_697;
+    let primes = primes_below(1 << 31, 130);
+    let two_words = (0..i64::try_from(TempoMap::MAX_CHANGES)?)
+        .map(|index| {
+            let numerator = primes[usize::try_from(index)? % primes.len()];
+            let tempo = Rational::new(i64::try_from(numerator)?, numerator / 120)?;
+            change(Rational::new(index * 1_000, grid)?, tempo)
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
     Ok(vec![
         Case {
             name: "Constant 120 QPM",
@@ -145,7 +169,42 @@ fn cases() -> Result<Vec<Case>, Failure> {
             changes: near_bound,
             builds: 5,
         },
+        Case {
+            name: "4,096 changes near the bound: that accelerando to 620, then its tempi again",
+            positions: spread(4_095)?,
+            changes: heaviest,
+            builds: 3,
+        },
+        Case {
+            name: "4,096 changes on a grid of 1,000/Q quarters with 31-bit prime tempi",
+            // Halfway between changes 0, 8, 16 and so on, up to change 7,992 / 2.
+            positions: (0..1_000)
+                .map(|step| {
+                    Ok(PerformancePosition::new(Rational::new(
+                        (8 * step + 1) * 500,
+                        grid,
+                    )?))
+                })
+                .collect::<Result<Vec<_>, Failure>>()?,
+            changes: two_words,
+            builds: 2,
+        },
     ])
+}
+
+/// Returns the `count` largest primes below `limit`, by trial division.
+fn primes_below(limit: u64, count: usize) -> Vec<u64> {
+    let is_prime = |candidate: u64| {
+        candidate > 1
+            && (2..)
+                .take_while(|divisor| divisor * divisor <= candidate)
+                .all(|divisor| !candidate.is_multiple_of(divisor))
+    };
+    (2..limit)
+        .rev()
+        .filter(|&candidate| is_prime(candidate))
+        .take(count)
+        .collect()
 }
 
 /// 1,000 positions in even steps from four quarters before the origin to

@@ -10,8 +10,8 @@ use std::fmt;
 
 use crate::{
     Alteration, Capo, ClipId, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    Occurrence, OrdinaryLength, PartId, Rational, SourceId, SpelledPitch, StaffId, Step,
-    StringCount, StringNumber, TrackId, VoiceSlot, WrittenValue,
+    Occurrence, OrdinaryLength, PartId, Rational, SourceFrame, SourceId, SpelledPitch, StaffId,
+    Step, StringCount, StringNumber, TrackId, VoiceSlot, WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -48,9 +48,9 @@ pub enum ValueError {
     /// A source range must start before it ends.
     EmptySourceRange {
         /// The first frame.
-        start: u64,
+        start: SourceFrame,
         /// The exclusive end frame.
-        end: u64,
+        end: SourceFrame,
     },
     /// A tuning needs at least one string.
     EmptyTuning,
@@ -122,7 +122,9 @@ impl fmt::Display for ValueError {
             ),
             Self::EmptySourceRange { start, end } => write!(
                 formatter,
-                "a source range must start before it ends, got {start} to {end}"
+                "a source range must start before it ends, got {} to {}",
+                start.get(),
+                end.get()
             ),
             Self::EmptyTuning => formatter.write_str("a tuning needs at least one string"),
             Self::TooManyStrings(count) => write!(
@@ -169,7 +171,8 @@ pub enum StructureError {
     /// A form plays a measure that the grid does not contain.
     UnknownFormMeasure(MeasureId),
     /// A form has more entries than
-    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES).
+    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES), also
+    /// the form of a new timeline, which plays every measure of its grid once.
     FormTooLong,
     /// The end of the performance, the sum of the lengths the form plays,
     /// does not fit the exact representation of a position.
@@ -192,7 +195,7 @@ pub enum StructureError {
         /// The clip.
         clip: ClipId,
         /// The exclusive end of its range.
-        end: u64,
+        end: SourceFrame,
         /// The number of frames the source holds.
         frames: u64,
     },
@@ -321,7 +324,8 @@ impl fmt::Display for StructureError {
             ),
             Self::RangeBeyondSource { clip, end, frames } => write!(
                 formatter,
-                "clip {clip:?} plays up to frame {end}, but its source holds {frames} frames"
+                "clip {clip:?} plays up to frame {}, but its source holds {frames} frames",
+                end.get()
             ),
             Self::StaleOccurrenceLink { clip, occurrence } => write!(
                 formatter,

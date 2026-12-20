@@ -10,11 +10,8 @@
 //! | Written position | [`MeasurePosition`](crate::MeasurePosition) | A measure and a [`LocalOffset`](crate::LocalOffset) in quarter notes from its start. It has no time of its own. |
 //! | Performance position | [`PerformancePosition`] | Signed quarter notes on the linear axis of the performance, with repeats expanded. Zero is the origin and negative positions lie in pre-roll. |
 //! | Elapsed time | [`ElapsedTime`] | Exact signed seconds since the origin, integrated through a [`TempoMap`]. |
-//! | Output frame | [`OutputFrame`] | A signed frame at one output [`SampleRate`], rounded once from the elapsed time. |
-//!
-//! Recorded sources will count frames at their own rate.
-//! [`ElapsedTime::from_frames`] already converts such a count into elapsed
-//! time without loss.
+//! | Output frame | [`OutputFrame`] | A signed frame at one output [`SampleRate`], rounded once from the elapsed time. [`ElapsedTime::from_frame`] converts it back exactly. |
+//! | Source frame | [`SourceFrame`](crate::SourceFrame) | A frame of an immutable [`Source`](crate::Source), counted from its first frame at the source's own rate. [`Source::offset`](crate::Source::offset) gives its exact time after that first frame. |
 //!
 //! # Tempo map
 //!
@@ -50,8 +47,13 @@
 //!
 //! [`TempoMap::new`] computes the exact elapsed time at every change once. A
 //! conversion then finds its segment by binary search and adds a single
-//! segment to that time. Exact arithmetic costs time roughly quadratic in the
-//! bits involved and allocates, so these conversions belong to compiling a
+//! segment to that time. When the duration of that segment, reduced, has a
+//! denominator of one 64-bit word, as with integer and decimal tempi on
+//! ordinary grids, the addition costs time linear in the bits of the elapsed
+//! time. A longer denominator divides a bit at a time, and other exact
+//! operations cost up to quadratic time: a map of 4,096 changes on a grid of
+//! 40-bit steps with 31-bit tempi, whose times near the bound, builds in about
+//! 0.4 s. All of them allocate, so these conversions belong to compiling a
 //! performance, never to the device callback.
 //!
 //! # Example
@@ -133,8 +135,8 @@ impl PerformancePosition {
         self.0
     }
 
-    /// Returns the position `quarters` quarter notes later, or `None` when
-    /// it cannot be represented.
+    /// Returns the position `quarters` quarter notes later, or earlier for
+    /// negative `quarters`, or `None` when it cannot be represented.
     pub fn checked_add(self, quarters: Rational) -> Option<Self> {
         self.0.checked_add(quarters).map(Self)
     }
@@ -167,9 +169,11 @@ impl ElapsedTime {
     /// 30 quarter notes per minute needs 345 bits. Tempi with decimals grow
     /// faster: an accelerando from 60.0 to 180.0 in steps of 0.1, one per
     /// quarter, needs 2,585 bits. The bound covers such maps while keeping
-    /// each exact operation to at most a few hundred thousand word
-    /// operations. A result that would need more fails with
-    /// [`TempoError::PrecisionExceeded`].
+    /// each exact operation short: adding two times of about 4,090 bits with
+    /// unrelated denominators, the costliest, takes under 0.2 ms on the
+    /// platform measured. A result that would need more fails with
+    /// [`TempoError::PrecisionExceeded`], or with
+    /// [`TempoError::ChangeBeyondPrecision`] while a map is built.
     pub const MAX_BITS: u32 = exact::MAX_BITS;
 
     /// The origin, zero seconds.
@@ -182,15 +186,21 @@ impl ElapsedTime {
         Self(Fraction::from_rational(seconds))
     }
 
-    /// Converts `frames` frames at `rate` into time without loss.
+    /// Returns the exact time of output frame `frame` at `rate`, `frame /
+    /// rate` seconds.
     ///
-    /// [`to_frame`](Self::to_frame) at the same rate returns `frames`
-    /// unchanged.
-    pub fn from_frames(frames: i64, rate: SampleRate) -> Self {
-        Self(Fraction::from_ratio(
-            frames.into(),
-            NonZeroU128::from(rate.0),
-        ))
+    /// [`to_frame`](Self::to_frame) at the same rate returns `frame`
+    /// unchanged. A source counts its own frames: convert those with
+    /// [`Source::offset`](crate::Source::offset), which knows the source's
+    /// rate.
+    pub fn from_frame(frame: OutputFrame, rate: SampleRate) -> Self {
+        Self::of_frames(frame.0.into(), rate)
+    }
+
+    /// Returns the exact time that `frames` frames last at `rate`, negative
+    /// for negative `frames`.
+    pub(crate) fn of_frames(frames: i128, rate: SampleRate) -> Self {
+        Self(Fraction::from_ratio(frames, NonZeroU128::from(rate.0)))
     }
 
     /// Adds two times exactly.
@@ -229,7 +239,9 @@ impl fmt::Display for ElapsedTime {
 ///
 /// Frame zero is the performance origin, and negative frames lie in pre-roll.
 /// A frame is rounded once from an [`ElapsedTime`], so an event keeps its
-/// frame whatever the block size of the device.
+/// frame whatever the block size of the device. A frame does not carry its
+/// rate: a performance is rendered at one output rate, and frames rendered at
+/// different rates must not be compared.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct OutputFrame(i64);
 
@@ -363,11 +375,10 @@ impl TempoChange {
 /// to the next change, and the first one also before the origin, in pre-roll.
 /// The map computes the exact elapsed time at each change when it is built.
 /// Cloning shares the changes and those times through an [`Arc`] instead of
-/// copying them. Two maps are equal when their changes are.
-#[derive(Clone, Debug)]
+/// copying them. Two maps are equal when their changes are, and their debug
+/// form shows the changes only.
+#[derive(Clone)]
 pub struct TempoMap {
-    /// The marking at the origin, which also holds in pre-roll.
-    origin: TempoMark,
     /// The changes in increasing order of position, the first at the origin.
     changes: Arc<[TempoChange]>,
     /// The exact elapsed time at each change, in the same order.
@@ -396,8 +407,8 @@ impl TempoMap {
     /// - [`TempoError::DuplicateChange`] or [`TempoError::OutOfOrder`] for the
     ///   first change whose position equals or precedes that of the change
     ///   before it.
-    /// - [`TempoError::PrecisionExceeded`] when the exact elapsed time at a
-    ///   change needs more than [`ElapsedTime::MAX_BITS`] bits.
+    /// - [`TempoError::ChangeBeyondPrecision`] for the first change whose
+    ///   exact elapsed time needs more than [`ElapsedTime::MAX_BITS`] bits.
     pub fn new(changes: impl IntoIterator<Item = TempoChange>) -> Result<Self, TempoError> {
         let mut changes = changes.into_iter();
         if changes.size_hint().0 > Self::MAX_CHANGES {
@@ -407,10 +418,9 @@ impl TempoMap {
         if changes.len() > Self::MAX_CHANGES {
             return Err(TempoError::TooManyChanges);
         }
-        let origin = match changes.first() {
-            Some(first) if first.at == PerformancePosition::ORIGIN => first.mark,
-            _ => return Err(TempoError::MissingOrigin),
-        };
+        if changes.first().map(|first| first.at) != Some(PerformancePosition::ORIGIN) {
+            return Err(TempoError::MissingOrigin);
+        }
         let pairs = || changes.iter().zip(changes.iter().skip(1));
         for (previous, next) in pairs() {
             match next.at.cmp(&previous.at) {
@@ -425,11 +435,10 @@ impl TempoMap {
         for (previous, next) in pairs() {
             start = seconds_between(previous.at, next.at, previous.mark)
                 .and_then(|duration| start.checked_add(&duration))
-                .ok_or(TempoError::PrecisionExceeded)?;
+                .ok_or(TempoError::ChangeBeyondPrecision(next.at))?;
             starts.push(start.clone());
         }
         Ok(Self {
-            origin,
             changes: changes.into(),
             starts: starts.into(),
         })
@@ -438,7 +447,6 @@ impl TempoMap {
     /// Creates a map with one tempo throughout, including pre-roll.
     pub fn constant(mark: TempoMark) -> Self {
         Self {
-            origin: mark,
             changes: Arc::from([TempoChange::new(PerformancePosition::ORIGIN, mark)]),
             starts: Arc::from([Fraction::zero()]),
         }
@@ -453,8 +461,7 @@ impl TempoMap {
     /// before it, so a position on a change gets the new marking. Before the
     /// origin the first marking holds.
     pub fn mark_at(&self, at: PerformancePosition) -> TempoMark {
-        self.in_force(at)
-            .map_or(self.origin, |(change, _)| change.mark)
+        self.in_force(at).0.mark
     }
 
     /// Returns the exact elapsed time at `at`, integrating every segment
@@ -464,13 +471,9 @@ impl TempoMap {
     /// [`TempoError::PrecisionExceeded`] when the exact time needs more than
     /// [`ElapsedTime::MAX_BITS`] bits.
     pub fn elapsed(&self, at: PerformancePosition) -> Result<ElapsedTime, TempoError> {
-        let seconds = match self.in_force(at) {
-            Some((change, start)) => seconds_between(change.at, at, change.mark)
-                .and_then(|since_change| start.checked_add(&since_change)),
-            // In pre-roll the first tempo runs backwards from the origin.
-            None => seconds_between(PerformancePosition::ORIGIN, at, self.origin),
-        };
-        seconds
+        let (change, start) = self.in_force(at);
+        seconds_between(change.at, at, change.mark)
+            .and_then(|since_change| start.checked_add(&since_change))
             .map(ElapsedTime)
             .ok_or(TempoError::PrecisionExceeded)
     }
@@ -489,12 +492,13 @@ impl TempoMap {
     }
 
     /// Returns the last change at or before `at` with the exact elapsed time
-    /// at its position, or `None` before the origin, where no change has
-    /// started yet.
-    fn in_force(&self, at: PerformancePosition) -> Option<(&TempoChange, &Fraction)> {
+    /// at its position. Before the origin that is the first change, whose
+    /// tempo runs backwards from the origin, at time zero, into pre-roll.
+    fn in_force(&self, at: PerformancePosition) -> (&TempoChange, &Fraction) {
         let started = self.changes.partition_point(|change| change.at <= at);
-        let index = started.checked_sub(1)?;
-        self.changes.get(index).zip(self.starts.get(index))
+        // Every map has a change at the origin, so the index is in range.
+        let index = started.saturating_sub(1);
+        (&self.changes[index], &self.starts[index])
     }
 }
 
@@ -502,6 +506,17 @@ impl Default for TempoMap {
     /// Returns a map with [`TempoMark::DEFAULT`] throughout.
     fn default() -> Self {
         Self::constant(TempoMark::DEFAULT)
+    }
+}
+
+impl fmt::Debug for TempoMap {
+    /// Writes the changes, as equality compares them. The exact times at the
+    /// changes derive from them and can run to thousands of digits each.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TempoMap")
+            .field("changes", &self.changes)
+            .finish_non_exhaustive()
     }
 }
 
@@ -547,12 +562,15 @@ pub enum TempoError {
     /// A tempo map would hold more than
     /// [`TempoMap::MAX_CHANGES`] changes.
     TooManyChanges,
-    /// A speed in quarter notes per minute does not fit the `i64 / u64`
-    /// representation of a [`Rational`].
+    /// A speed in quarter notes per minute, or a performance position, does
+    /// not fit the `i64 / u64` representation of a [`Rational`].
     ArithmeticOverflow,
     /// An exact elapsed time would need more than
     /// [`ElapsedTime::MAX_BITS`] bits in its numerator or denominator.
     PrecisionExceeded,
+    /// The exact elapsed time at the change of a tempo map at the position
+    /// given would need more than [`ElapsedTime::MAX_BITS`] bits.
+    ChangeBeyondPrecision(PerformancePosition),
     /// A frame lies outside the range of `i64`.
     FrameOutOfRange,
 }
@@ -580,11 +598,17 @@ impl fmt::Display for TempoError {
                 "a tempo map holds at most {} changes",
                 TempoMap::MAX_CHANGES
             ),
-            Self::ArithmeticOverflow => formatter
-                .write_str("a speed in quarter notes per minute exceeds the representable range"),
+            Self::ArithmeticOverflow => formatter.write_str(
+                "a speed in quarter notes per minute or a position exceeds the representable range",
+            ),
             Self::PrecisionExceeded => write!(
                 formatter,
                 "an exact elapsed time needs more than {} bits",
+                ElapsedTime::MAX_BITS
+            ),
+            Self::ChangeBeyondPrecision(at) => write!(
+                formatter,
+                "the exact time of the tempo change at quarter note {at} needs more than {} bits",
                 ElapsedTime::MAX_BITS
             ),
             Self::FrameOutOfRange => formatter.write_str("a frame lies outside the range of i64"),
