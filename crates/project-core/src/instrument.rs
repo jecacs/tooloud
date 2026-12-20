@@ -108,10 +108,10 @@ impl Fingering {
 
 /// How many strings a rejected tuning holds.
 ///
-/// An input that declares its exact length is reported with
-/// [`StringCount::Exactly`]. An input whose length is unknown is read only up
-/// to the first string past the limit, so its error reports a lower bound with
-/// [`StringCount::AtLeast`].
+/// [`Tuning::new`] reads at most one string past the limit, so it may not see
+/// the whole input. The count is [`StringCount::Exactly`] when the size hint
+/// of the unread input fixes its length, and [`StringCount::AtLeast`], a lower
+/// bound, otherwise.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum StringCount {
     /// The input holds exactly this many strings.
@@ -159,12 +159,14 @@ impl Tuning {
     /// [`StringNumber`] can address.
     ///
     /// The input is checked before anything is allocated for it. An input
-    /// whose size hint already promises more than 255 strings is rejected
-    /// without reading it, so an exact or endless oversized input costs
-    /// nothing. Any other input is read up to the first string past the
-    /// limit and never further. The error reports an exact count when the
-    /// input declares its length, and a lower bound otherwise. A size hint
-    /// that breaks the iterator contract can only cause a spurious rejection.
+    /// whose size hint already promises more than 255 strings, such as an
+    /// endless [`std::iter::repeat`], is rejected without being read. Any
+    /// other input is read up to the first string past the limit and never
+    /// further, so an endless input that hides its length costs at most 256
+    /// reads. [`StringCount`] says whether the reported count is exact. A
+    /// size hint that breaks the iterator contract can cause a spurious
+    /// rejection or a wrong count, but never more than 255 accepted strings
+    /// or a read past the 256th.
     pub fn new(open_strings: impl IntoIterator<Item = SpelledPitch>) -> Result<Self, ValueError> {
         let mut open_strings = open_strings.into_iter();
         let declared = open_strings.size_hint();

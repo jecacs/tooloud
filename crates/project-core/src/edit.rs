@@ -171,8 +171,10 @@ impl Project {
     /// lists the strings that can play it, or reports it unplayable. Nothing
     /// is chosen or changed on the caller's behalf. Confirming the written
     /// pitch that the views already show, with the same spelling, keeps the
-    /// whole note, including its sounding spelling and override. The cost is
-    /// one search for the note and one check per string.
+    /// note's sounding spelling and written override. A note whose stop
+    /// already sounds that pitch within the fretboard comes back unchanged.
+    /// Otherwise the stop is found as for any other written pitch. The cost
+    /// is one search for the note and one check per string.
     ///
     /// # Errors
     ///
@@ -206,6 +208,10 @@ impl Project {
     /// Proposes the note that a notation edit to `written` would produce on an
     /// explicitly chosen string, for example after
     /// [`WrittenPitchEdit::ChooseString`].
+    ///
+    /// As in [`Project::propose_written_pitch`], confirming the written pitch
+    /// that the views already show keeps the note's sounding spelling and
+    /// written override, so only the stop changes.
     ///
     /// # Errors
     ///
