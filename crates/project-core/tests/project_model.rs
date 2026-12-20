@@ -920,6 +920,32 @@ mod boundaries {
     }
 
     #[test]
+    fn a_dotted_eighth_at_thirteen_quarters_ends_on_the_bar_line() {
+        let dotted_eighth = WrittenValue::new(NoteValue::Eighth, 1).unwrap();
+
+        let event = Event::new(
+            event_id(G1_EVENT),
+            at(BAR_1, 13, 4),
+            dotted_eighth,
+            g1_note(),
+        )
+        .unwrap();
+
+        assert_eq!(event.written_value().base(), NoteValue::Eighth);
+        assert_eq!(event.written_value().dots(), 1);
+        assert_eq!(event.written_value().length(), quarters(3, 4));
+        assert_eq!(event.length(), quarters(3, 4));
+        assert_eq!(event.end(), offset(4, 1));
+        let project = build(one_bar(), guitar_score([event])).unwrap();
+        let g1 = project.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.position, at(BAR_1, 13, 4));
+        assert_eq!(g1.written_value.base(), NoteValue::Eighth);
+        assert_eq!(g1.written_value.dots(), 1);
+        assert_eq!(g1.length, quarters(3, 4));
+        assert_eq!(g1.end, offset(4, 1));
+    }
+
+    #[test]
     fn a_quarter_fills_a_one_beat_pickup() {
         let pickup = Measure::new(measure_id(PICKUP), quarters(1, 1));
         let timeline = Timeline::new([pickup, four_four(BAR_1)]).unwrap();
@@ -1054,6 +1080,27 @@ mod playability {
                 Diagnostic::FingeringConflict { note: note_id(G1) },
             ]
         );
+    }
+
+    #[test]
+    fn capo_and_relative_fret_add_up() {
+        // Capo 2 plus relative fret 1 on string 1 stops G4, three semitones
+        // above the open E4. Taking the larger of capo and fret would stop F♯4.
+        let g4 = pitch(Step::G, Alteration::Natural, 4);
+        let capo = Capo::at_fret(2);
+        let note = fretted(G1, g4, 1, 1);
+        let score = guitar_score_with(capo, [quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
+
+        let project = build(one_bar(), score).unwrap();
+
+        let g1 = project.describe_note(note_id(G1)).unwrap();
+        assert_eq!(g1.sounding, g4);
+        assert_eq!(g1.written, pitch(Step::G, Alteration::Natural, 5));
+        assert_eq!(g1.midi, 67);
+        assert_eq!(g1.capo, capo);
+        assert_eq!(g1.fingering, Fingering::new(string(1), Fret::new(1)));
+        assert!(g1.diagnostics.is_empty());
+        assert!(project.diagnostics().is_empty());
     }
 
     #[test]
