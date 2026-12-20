@@ -159,6 +159,12 @@ fn project_with_event(instrument: InstrumentAssignment, event: Event) -> Project
 mod instrument {
     use super::*;
 
+    /// `count` open low E strings that declare their length and add each
+    /// string read to `reads`.
+    fn counted(reads: &Cell<usize>, count: usize) -> impl Iterator<Item = SpelledPitch> {
+        std::iter::repeat_n(natural(Step::E, 2), count).inspect(move |_| reads.set(reads.get() + 1))
+    }
+
     #[test]
     fn a_standard_guitar_has_twenty_two_frets() {
         let guitar = standard_guitar(0);
@@ -211,17 +217,18 @@ mod instrument {
 
     #[test]
     fn a_declared_excess_is_rejected_before_any_string_is_read() {
-        // Collecting usize::MAX strings would ask for more memory than exists.
+        // Collecting usize::MAX strings would ask for more memory than exists,
+        // and 256 is the first count past the limit.
         let reads = Cell::new(0);
-        let exact = std::iter::repeat_n(natural(Step::E, 2), usize::MAX)
-            .inspect(|_| reads.set(reads.get() + 1));
         let endless =
             std::iter::repeat(natural(Step::E, 2)).inspect(|_| reads.set(reads.get() + 1));
 
-        assert_eq!(
-            Tuning::new(exact),
-            Err(ValueError::TooManyStrings(StringCount::Exactly(usize::MAX)))
-        );
+        for count in [256, 1_000, usize::MAX] {
+            assert_eq!(
+                Tuning::new(counted(&reads, count)),
+                Err(ValueError::TooManyStrings(StringCount::Exactly(count)))
+            );
+        }
         assert_eq!(
             Tuning::new(endless),
             Err(ValueError::TooManyStrings(StringCount::AtLeast(usize::MAX)))
@@ -233,15 +240,46 @@ mod instrument {
     fn an_unknown_length_is_read_only_up_to_the_first_excess_string() {
         // A filter hides the length, so the tuning must read to find it.
         let reads = Cell::new(0);
-        let unknown = std::iter::repeat_n(natural(Step::E, 2), 300)
-            .filter(|_| true)
-            .inspect(|_| reads.set(reads.get() + 1));
+        let unknown = counted(&reads, 300).filter(|_| true);
 
         assert_eq!(
             Tuning::new(unknown),
             Err(ValueError::TooManyStrings(StringCount::AtLeast(256)))
         );
         assert_eq!(reads.get(), 256);
+    }
+
+    #[test]
+    fn a_length_that_becomes_known_while_reading_is_reported_exactly() {
+        // A filter hides the length, but after 256 strings nothing is left.
+        let hidden = std::iter::repeat_n(natural(Step::E, 2), 256).filter(|_| true);
+        // 100 hidden strings, then 200 declared ones: 300 in all.
+        let mixed = std::iter::repeat_n(natural(Step::E, 2), 100)
+            .filter(|_| true)
+            .chain(std::iter::repeat_n(natural(Step::E, 2), 200));
+
+        assert_eq!(
+            Tuning::new(hidden),
+            Err(ValueError::TooManyStrings(StringCount::Exactly(256)))
+        );
+        assert_eq!(
+            Tuning::new(mixed),
+            Err(ValueError::TooManyStrings(StringCount::Exactly(300)))
+        );
+    }
+
+    #[test]
+    fn a_count_past_usize_max_is_only_a_lower_bound() {
+        // 255 strings, then usize::MAX more: more than a usize can count.
+        let parts = [
+            std::iter::repeat_n(natural(Step::E, 2), 255),
+            std::iter::repeat_n(natural(Step::E, 2), usize::MAX),
+        ];
+
+        assert_eq!(
+            Tuning::new(parts.into_iter().flatten()),
+            Err(ValueError::TooManyStrings(StringCount::AtLeast(usize::MAX)))
+        );
     }
 
     #[test]
@@ -843,6 +881,35 @@ mod overrides {
         assert_eq!(
             respelled_project().propose_written_pitch_on(note_id(G1), flat(Step::D, 5), string(1)),
             Err(EditError::StringCannotPlay { string: string(1) })
+        );
+    }
+
+    #[test]
+    fn confirming_the_displayed_pitch_moves_a_conflicting_stop_onto_it() {
+        // String 2 fret 3 stops D4, not the stored C♯4.
+        let conflicting = Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 3))
+            .with_written_override(flat(Step::D, 5));
+        let project = project_with_note(standard_guitar(0), conflicting);
+
+        let proposal = replacement(
+            project
+                .propose_written_pitch(note_id(G1), flat(Step::D, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note(), &respelled_note());
+        assert!(proposal.preview().diagnostics.is_empty());
+    }
+
+    #[test]
+    fn confirming_the_displayed_pitch_still_checks_the_fretboard() {
+        // E6 needs fret 24 on string 1, past a 22-fret neck, and no other
+        // string reaches it.
+        let project = one_note_project(standard_guitar(0), natural(Step::E, 6), fingering(1, 24));
+
+        assert_eq!(
+            project.propose_written_pitch(note_id(G1), natural(Step::E, 7)),
+            Ok(WrittenPitchEdit::Unplayable)
         );
     }
 
