@@ -26,6 +26,17 @@ pub enum Step {
 }
 
 impl Step {
+    /// Every step, from C to B.
+    pub(crate) const ALL: [Self; 7] = [
+        Self::C,
+        Self::D,
+        Self::E,
+        Self::F,
+        Self::G,
+        Self::A,
+        Self::B,
+    ];
+
     /// Returns the position of the step in its octave, from C = 0 to B = 6.
     const fn index(self) -> i32 {
         match self {
@@ -54,7 +65,7 @@ impl Step {
     }
 
     /// Returns the semitones of the natural step above C in the same octave.
-    const fn semitones(self) -> i32 {
+    pub(crate) const fn semitones(self) -> i32 {
         match self {
             Self::C => 0,
             Self::D => 2,
@@ -88,7 +99,7 @@ pub enum Alteration {
 
 impl Alteration {
     /// Returns the alteration in semitones.
-    const fn semitones(self) -> i32 {
+    pub(crate) const fn semitones(self) -> i32 {
         match self {
             Self::DoubleFlat => -2,
             Self::Flat => -1,

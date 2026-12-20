@@ -182,6 +182,7 @@ mod pitch;
 mod project;
 mod rational;
 mod score;
+mod spelling;
 mod timeline;
 mod validation;
 
@@ -193,6 +194,7 @@ pub use pitch::{Alteration, SpelledPitch, Step};
 pub use project::{Diagnostic, NoteDescription, Project};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
+pub use spelling::KeySignature;
 pub use timeline::{Measure, Timeline};
 
 use std::fmt;

@@ -37,6 +37,8 @@ pub enum ValueError {
     EmptyTuning,
     /// A tuning has more strings than a string number can address.
     TooManyStrings(usize),
+    /// A key signature has more than seven sharps or flats.
+    KeySignatureOutOfRange(i8),
     /// A capo clamps a fret above the highest fret of the instrument.
     CapoBeyondFretboard {
         /// The rejected capo.
@@ -87,6 +89,10 @@ impl fmt::Display for ValueError {
                 formatter,
                 "a tuning holds at most {} strings, got {count}",
                 u8::MAX
+            ),
+            Self::KeySignatureOutOfRange(fifths) => write!(
+                formatter,
+                "a key signature holds at most seven sharps or flats, got {fifths} fifths"
             ),
             Self::CapoBeyondFretboard { capo, highest_fret } => write!(
                 formatter,
