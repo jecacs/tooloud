@@ -69,7 +69,10 @@ pub(crate) fn note_facts(
 }
 
 /// Derives the written pitch, or checks the override that respells it.
-fn written_pitch(
+///
+/// This is the written pitch that notation shows. Edits compare a request
+/// with it to tell a confirmation from a respelling.
+pub(crate) fn written_pitch(
     instrument: &InstrumentAssignment,
     note: &Note,
 ) -> Result<SpelledPitch, StructureError> {

@@ -14,6 +14,7 @@ use std::fmt;
 
 use crate::project::derive_description;
 use crate::score::NoteInContext;
+use crate::validation::written_pitch;
 use crate::{
     Capo, Fingering, Fret, InstrumentAssignment, KeySignature, Note, NoteDescription, NoteId,
     Project, SpelledPitch, StringNumber, StructureError,
@@ -152,11 +153,7 @@ impl Project {
         let stopped = stopped_midi(entry.part.instrument(), fingering)?;
         let current = entry.note;
         let replacement = if stopped == current.sounding().midi() {
-            let moved = Note::new(current.id(), current.sounding(), fingering);
-            match current.written_override() {
-                Some(written) => moved.with_written_override(written),
-                None => moved,
-            }
+            restrung(current, fingering)
         } else {
             let sounding = key
                 .spell(stopped)
@@ -172,8 +169,10 @@ impl Project {
     /// transposition and keeps its spelling. When the selected string plays it
     /// within the fretboard, the note keeps its string. Otherwise the outcome
     /// lists the strings that can play it, or reports it unplayable. Nothing
-    /// is chosen or changed on the caller's behalf. The cost is one search for
-    /// the note and one check per string.
+    /// is chosen or changed on the caller's behalf. Confirming the written
+    /// pitch that the views already show, with the same spelling, keeps the
+    /// whole note, including its sounding spelling and override. The cost is
+    /// one search for the note and one check per string.
     ///
     /// # Errors
     ///
@@ -260,24 +259,44 @@ fn missing_string(instrument: &InstrumentAssignment, string: StringNumber) -> Ed
     }
 }
 
-/// Builds a replacement that keeps the requested written spelling.
+/// Builds a replacement for a requested written pitch on a chosen stop.
 ///
-/// The transposition gives back the requested spelling whenever it can spell
-/// it. Otherwise the request becomes the written override, which names the
-/// same pitch.
+/// Asking for the written pitch the views already show, in the same spelling,
+/// is no respelling: the note keeps its sounding spelling and override, and
+/// only its stop may change, exactly as a tablature edit to that stop would.
+/// Comparing only the pitch would lose a deliberate enharmonic respelling, so
+/// the whole spelling must match. Any other request takes the requested
+/// spelling. The transposition gives it back whenever it can spell it, and
+/// otherwise the request becomes the written override, which names the same
+/// pitch.
 fn written_replacement(
     entry: &NoteInContext<'_>,
     written: SpelledPitch,
     sounding: SpelledPitch,
     fingering: Fingering,
 ) -> Result<NoteReplacement, EditError> {
-    let note = Note::new(entry.note.id(), sounding, fingering);
-    let note = if entry.part.instrument().written_pitch(sounding) == Some(written) {
-        note
+    let instrument = entry.part.instrument();
+    let current = entry.note;
+    let note = if written_pitch(instrument, current).ok() == Some(written) {
+        restrung(current, fingering)
     } else {
-        note.with_written_override(written)
+        let respelled = Note::new(current.id(), sounding, fingering);
+        if instrument.written_pitch(sounding) == Some(written) {
+            respelled
+        } else {
+            respelled.with_written_override(written)
+        }
     };
     replace(entry, note)
+}
+
+/// Moves a note to another stop and keeps its sounding spelling and override.
+fn restrung(note: &Note, fingering: Fingering) -> Note {
+    let moved = Note::new(note.id(), note.sounding(), fingering);
+    match note.written_override() {
+        Some(written) => moved.with_written_override(written),
+        None => moved,
+    }
 }
 
 /// Pairs a replacement note with its description in place of the source note.

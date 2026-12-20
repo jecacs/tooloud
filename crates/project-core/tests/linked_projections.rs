@@ -736,11 +736,79 @@ mod fret_edits {
 mod overrides {
     use super::*;
 
+    /// C♯4 on string 2 fret 2, which notation shows as D♭5.
+    fn respelled_note() -> Note {
+        Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 2))
+            .with_written_override(flat(Step::D, 5))
+    }
+
     /// Open string 2 is B3, so fret 2 stops C♯4. Notation respells it D♭5.
     fn respelled_project() -> Project {
-        let note = Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 2))
-            .with_written_override(flat(Step::D, 5));
-        project_with_note(standard_guitar(0), note)
+        project_with_note(standard_guitar(0), respelled_note())
+    }
+
+    #[test]
+    fn confirming_the_displayed_written_pitch_keeps_the_whole_note() {
+        let project = respelled_project();
+
+        let proposal = replacement(
+            project
+                .propose_written_pitch(note_id(G1), flat(Step::D, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note(), &respelled_note());
+        assert_eq!(
+            proposal.preview(),
+            &project.describe_note(note_id(G1)).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_string_only_move_agrees_between_notation_and_tablature() {
+        let project = respelled_project();
+
+        let from_notation = project
+            .propose_written_pitch_on(note_id(G1), flat(Step::D, 5), string(3))
+            .unwrap();
+        let from_tablature = project
+            .propose_fret_edit(note_id(G1), fingering(3, 6), g_major())
+            .unwrap();
+
+        assert_eq!(from_tablature.note().sounding(), sharp(Step::C, 4));
+        assert_eq!(
+            from_tablature.note().written_override(),
+            Some(flat(Step::D, 5))
+        );
+        assert_eq!(from_tablature.note().fingering(), fingering(3, 6));
+        assert_eq!(from_notation.note(), from_tablature.note());
+        assert_eq!(from_notation.preview(), from_tablature.preview());
+    }
+
+    #[test]
+    fn confirming_the_displayed_pitch_still_checks_an_explicit_string() {
+        // Open string 1 is E4, so it cannot sound C♯4 without a capo.
+        assert_eq!(
+            respelled_project().propose_written_pitch_on(note_id(G1), flat(Step::D, 5), string(1)),
+            Err(EditError::StringCannotPlay { string: string(1) })
+        );
+    }
+
+    #[test]
+    fn a_new_spelling_of_the_same_pitch_is_an_intentional_respelling() {
+        // C♯4 without an override is written C♯5. Asking for D♭5 respells it.
+        let project = one_note_project(standard_guitar(0), sharp(Step::C, 4), fingering(2, 2));
+
+        let proposal = replacement(
+            project
+                .propose_written_pitch(note_id(G1), flat(Step::D, 5))
+                .unwrap(),
+        );
+
+        assert_eq!(proposal.note().sounding(), flat(Step::D, 4));
+        assert_eq!(proposal.note().written_override(), None);
+        assert_eq!(proposal.preview().written, flat(Step::D, 5));
+        assert_eq!(proposal.note().fingering(), fingering(2, 2));
     }
 
     #[test]
