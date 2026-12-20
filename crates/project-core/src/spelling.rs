@@ -250,6 +250,12 @@ mod tests {
             );
             assert_eq!(key(-count).spell(flat.midi()), Some(flat), "{count} flats");
         }
+        // A key adds no accidental too early: B major has no E♯, D♭ major no
+        // C♭, F♯ major no B♯ and G♭ major no F♭.
+        assert_eq!(key(5).spell(65), Some(p(Step::F, Natural, 4)));
+        assert_eq!(key(-5).spell(71), Some(p(Step::B, Natural, 4)));
+        assert_eq!(key(6).spell(60), Some(p(Step::C, Natural, 4)));
+        assert_eq!(key(-6).spell(64), Some(p(Step::E, Natural, 4)));
     }
 
     #[test]
