@@ -1,5 +1,9 @@
 //! Measures describing every note of a score in one pass against one lookup
-//! per note.
+//! per note identity.
+//!
+//! Both loops only count the descriptions. Neither consumes the notation,
+//! tablature or attack views, so the timings measure traversal and
+//! description, not the cost of using the views or rendering them.
 //!
 //! Run in release mode from the repository root:
 //!
