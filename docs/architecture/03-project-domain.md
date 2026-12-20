@@ -21,6 +21,11 @@ classDiagram
     class Part {
         PartId id
     }
+    class InstrumentAssignment {
+        Tuning tuning
+        Fret highestFret
+        Capo capo
+    }
     class Staff {
         StaffId id
     }
@@ -48,6 +53,7 @@ classDiagram
     Timeline *-- "*" Measure : ordered grid
     Project *-- "0..1" Score
     Score *-- "*" Part
+    Part *-- "1" InstrumentAssignment : one initial assignment
     Part *-- "*" Staff
     Staff *-- "*" Voice
     Voice ..> VoiceSlot : identified by

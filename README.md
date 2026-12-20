@@ -4,7 +4,7 @@
 
 Too Loud is an AI-first digital audio workstation in development for Linux and macOS. The goal is to write standard notation and linked tablature, import Guitar Pro scores, record multiple tracks, play instruments through VST3, and mix and master a release. The musician should be able to delegate a studio task to GPT over MCP or an in-app agent, compare the result and keep selected changes in one undoable edit. Editing and recording must also work offline without an AI account.
 
-**Current state** — development foundation. The Rust workspace holds a validated in-memory project with one guitar note, exact musical time and audio block boundaries. The [research probes](docs/research/probes/README.md) are separate experiments. There is no desktop app, audio host, recorder or Too Loud MCP server to launch yet.
+**Current state** — development foundation. The Rust workspace holds a validated in-memory project with linked notation and TAB views of guitar notes, pure edit proposals, exact musical time and audio block boundaries. The [research probes](docs/research/probes/README.md) are separate experiments. There is no desktop app, audio host, recorder or Too Loud MCP server to launch yet.
 
 ## What you should be able to ask
 

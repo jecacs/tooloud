@@ -2,7 +2,7 @@
 
 [Development plan](../development.md) · [Expected musical results](../development.md#shared-musical-example) · [Project model](../architecture/03-project-domain.md) · [Notation](../architecture/04-score-and-notation.md) · [Time](../architecture/05-time-and-transport.md) · [Commands](../architecture/06-command-system.md)
 
-Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current checkpoint](../development.md#current-checkpoint) for status. Use the existing `crates/project-core` library. Its [time primitives](../../crates/project-core/src/lib.rs) and the verified M0.1 project model are the implemented starting point. Keep the tests offline and deterministic. Add modules as behavior arrives. No serialization format, network, renderer, plugin, C ABI or audio device is needed here.
+Use [ADR 0003](../adr/0003-foundations.md) for the value types and [the current checkpoint](../development.md#current-checkpoint) for status. Use the existing `crates/project-core` library. Its [time primitives](../../crates/project-core/src/lib.rs), the verified M0.1 project model and the verified M0.2 projections are the implemented starting point. Keep the tests offline and deterministic. Add modules as behavior arrives. No serialization format, network, renderer, plugin, C ABI or audio device is needed here.
 
 ## M0.1
 
@@ -42,6 +42,8 @@ This first change belongs in `crates/project-core` with its tests. The rows belo
 - Cover standard and alternate tuning, strings 1 and 6, open strings, a capo and octave transposition. Preserve spelling when reading written input. Define and test a deterministic spelling policy for an ambiguous new fret pitch.
 
 **Pass** when fret 2 yields F♯5 and MIDI 66 for `g1` in the reference key, and the same sounding pitch at string 2 fret 7 keeps its alternative fingering. With capo 2, string 1 fret 0 sounds MIDI 66. Both views resolve to the original ID. Traversing the source yields one potential attack. Actual audio event counts are checked in [A1](audio.md#a1).
+
+The [M0.2 evidence](../compatibility/m0.2-linked-projections.md#acceptance-tests) names the tests for each case and records the choices for the owner to confirm.
 
 ## M0.3
 

@@ -4,7 +4,7 @@
 
 ## One note feeds every projection
 
-**Accepted** · Notation, TAB and playback derive from the same source note and never create independent editable copies.
+**Implemented** for M0.2 · Notation, TAB and playback derive from the same source note and never create independent editable copies. See the [M0.2 evidence](../compatibility/m0.2-linked-projections.md).
 
 ```mermaid
 flowchart TB
@@ -19,11 +19,11 @@ flowchart TB
 
 On standard guitar with capo 0, `g1` stores spelled sounding E4 and the chosen string 1 fret 0. Positioned transposition gives written E5. MIDI 64 is derived. One traversal yields one potential attack before repeat expansion.
 
-A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. Both views refresh from the acknowledged snapshot. Their hit-test geometry also carries document revision and layout generation, so a resize cannot change musical identity or make an obsolete rectangle current. See [S2](../plan/editor.md#s2).
+A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement without publishing it. M0.3 publishes it through the command path. Both views refresh from the acknowledged snapshot. Their hit-test geometry also carries document revision and layout generation, so a resize cannot change musical identity or make an obsolete rectangle current. See [S2](../plan/editor.md#s2).
 
 ## Invalid structure and conflicting fingering differ
 
-**Accepted** · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability diagnostics.
+**Implemented** for M0.1 validation and M0.2 edit proposals · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability diagnostics. Publishing a command that promises playability belongs to M0.3.
 
 ```mermaid
 flowchart TB
