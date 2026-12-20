@@ -1736,16 +1736,22 @@ mod identities {
     fn a_raw_note_cannot_address_a_chord_tone_added_in_the_same_batch() {
         let mut service = CommandService::open(g1_project(), session());
         let tone = note_id(0x5302);
-        // Adding the tone issues 0x5302, as an insertion would issue for its event.
-        assert_eq!(issued_after(&g1_project(), &[]).0, event_id(0x5302));
-        let batch = edit([
-            Command::AddChordTone {
-                event: EventRef::Existing(event_id(G1_EVENT)),
-                input: NoteInput::Fret {
-                    fingering: fingering(2, 0),
-                    key: g_major(),
-                },
+        let add_tone = Command::AddChordTone {
+            event: EventRef::Existing(event_id(G1_EVENT)),
+            input: NoteInput::Fret {
+                fingering: fingering(2, 0),
+                key: g_major(),
             },
+        };
+        // On a control service the same tone receives 0x5302.
+        let mut control = CommandService::open(g1_project(), session());
+        let added = accept(&mut control, 1, edit([add_tone.clone()]));
+        assert!(matches!(
+            results_of(&added),
+            [CommandResult::ChordToneAdded { note, .. }] if *note == tone
+        ));
+        let batch = edit([
+            add_tone,
             Command::ChangeWrittenPitch {
                 note: tone,
                 written: natural(Step::C, 5),

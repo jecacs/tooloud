@@ -75,7 +75,7 @@ pub(crate) struct Draft<'a> {
     /// names them.
     created_events: HashSet<EventId>,
     created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it, changed it or changed the
+    /// For each note, the commands that created it, edited it or changed the
     /// length of its event, in order.
     contributors: HashMap<NoteId, Vec<usize>>,
 }
@@ -105,7 +105,7 @@ pub(crate) struct Finished {
     pub(crate) touched: HashSet<NoteId>,
     /// The notes that the batch created.
     pub(crate) created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it, changed it or changed the
+    /// For each note, the commands that created it, edited it or changed the
     /// length of its event, in order.
     pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
 }
