@@ -7,7 +7,7 @@ use crate::score::NoteInContext;
 use crate::validation::{note_facts, validate};
 use crate::{
     Capo, EventId, Fingering, LocalOffset, MeasurePosition, NoteId, OrdinaryLength, PartId,
-    ProjectId, Revision, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
+    ProjectId, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
 };
 
 /// A playability finding about musical data that is valid and kept as it is.
@@ -60,6 +60,38 @@ impl Diagnostic {
             Self::StringConflict { note, other } => (note, Some(other)),
         };
         std::iter::once(note).chain(other)
+    }
+}
+
+/// The revision of a project's document.
+///
+/// A project built by [`Project::new`] is at [`Revision::INITIAL`], and every
+/// snapshot carries the revision that published it. Every committed edit, Undo
+/// and Redo publishes the next revision, even when Undo brings back music that
+/// an earlier revision held. A rejected request or a request that changes
+/// nothing keeps the revision. A session opened on a snapshot continues from
+/// its revision, so one sequence orders the changes of successive sessions,
+/// and a late duplicate from an earlier session finds its revision stale.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Revision(u64);
+
+impl Revision {
+    /// The revision of the snapshot a session opens with.
+    pub const INITIAL: Self = Self(0);
+
+    /// Creates a revision from its number.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the revision number.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Returns the next revision, or `None` past the last representable one.
+    pub(crate) fn next(self) -> Option<Self> {
+        self.0.checked_add(1).map(Self)
     }
 }
 

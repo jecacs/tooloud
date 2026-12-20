@@ -1092,6 +1092,54 @@ mod playability {
         assert_eq!(refused, Err(CommandError::Unplayable(conflict.to_vec())));
         assert_eq!(strict.snapshot(), &e4_beside_g1());
     }
+
+    #[test]
+    fn moving_one_chord_tone_promises_nothing_about_the_others() {
+        // The chord's E4 conflicts with F4 in voice 2, as imported. Only its
+        // B3 moves.
+        let chord = Event::chord(
+            event_id(G1_EVENT),
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            [g1_note(), fretted(SECOND_NOTE, natural(Step::B, 3), 2, 0)],
+        )
+        .unwrap();
+        let f4 = event(
+            0x4303,
+            at(BAR_1, 0, 1),
+            quarter_note(),
+            f4_on_first_string(0x5303),
+        );
+        let project = project_of([guitar(
+            GUITAR,
+            GUITAR_STAFF,
+            [voice(1, [chord]), voice(2, [f4])],
+        )]);
+        let conflict = [Diagnostic::StringConflict {
+            note: note_id(0x5303),
+            other: note_id(G1),
+        }];
+        assert_eq!(project.diagnostics(), &conflict);
+        let mut service = CommandService::open(project, session());
+        let required = Action::Edit {
+            commands: vec![Command::ChangeFret {
+                note: note_id(SECOND_NOTE),
+                fingering: fingering(2, 1),
+                key: g_major(),
+            }],
+            playability: Playability::Require,
+        };
+
+        let receipt = service
+            .submit(request(Revision::INITIAL, 1, required))
+            .unwrap();
+
+        assert!(matches!(
+            &receipt.outcome,
+            Outcome::Edited { diagnostics, .. } if diagnostics.is_empty()
+        ));
+        assert_eq!(service.snapshot().diagnostics(), &conflict);
+    }
 }
 
 mod identities {
@@ -2332,6 +2380,41 @@ mod batches {
         assert_eq!(
             service.snapshot().describe_note(note_id(G1)),
             Some(expected_g1())
+        );
+    }
+
+    #[test]
+    fn the_region_stays_exact_across_unchanged_events_between_changes() {
+        let b3 = |id, measure, beat| {
+            event(
+                id,
+                at(measure, beat, 1),
+                quarter_note(),
+                fretted(id + 0x1000, natural(Step::B, 3), 2, 0),
+            )
+        };
+        let events = [
+            g1_event(),
+            b3(0x4303, BAR_1, 3),
+            b3(0x4304, BAR_2, 0),
+            b3(0x4305, BAR_2, 3),
+        ];
+        let start = project_of([guitar(GUITAR, GUITAR_STAFF, [voice(1, events)])]);
+        let mut service = CommandService::open(start, session());
+        let last_b3_to_c4 = Command::ChangeFret {
+            note: note_id(0x5305),
+            fingering: fingering(2, 1),
+            key: g_major(),
+        };
+
+        let receipt = accept(&mut service, 1, edit([g1_to_fret(2), last_b3_to_c4]));
+
+        assert_eq!(
+            region_of(&receipt),
+            &[
+                span(guitar_voice(), BAR_1, offset(0, 1), offset(1, 1)),
+                span(guitar_voice(), BAR_2, offset(3, 1), offset(4, 1)),
+            ]
         );
     }
 }

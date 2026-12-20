@@ -311,11 +311,11 @@ pub use instrument::{
 };
 pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
 pub use pitch::{Alteration, SpelledPitch, Step};
-pub use project::{Diagnostic, NoteDescription, Project};
+pub use project::{Diagnostic, NoteDescription, Project, Revision};
 pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
 pub use rational::Rational;
 pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
-pub use service::{CommandError, CommandService, Outcome, Receipt, Revision};
+pub use service::{CommandError, CommandService, Outcome, Receipt};
 pub use spelling::KeySignature;
 pub use timeline::{Measure, Timeline};
 

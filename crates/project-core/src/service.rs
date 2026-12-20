@@ -23,40 +23,8 @@ use crate::draft::{Draft, Finished};
 use crate::identity::IdentitySequence;
 use crate::{
     Action, Command, CommandResult, Diagnostic, NoteId, OperationId, Playability, Project,
-    ProjectId, RegionSpan, Rejection, Request, SessionId, StructureError, TransactionId,
+    ProjectId, RegionSpan, Rejection, Request, Revision, SessionId, StructureError, TransactionId,
 };
-
-/// The revision of a project's document.
-///
-/// A project built by [`Project::new`] is at [`Revision::INITIAL`], and every
-/// snapshot carries the revision that published it. Every committed edit, Undo
-/// and Redo publishes the next revision, even when Undo brings back music that
-/// an earlier revision held. A rejected request or a request that changes
-/// nothing keeps the revision. A session opened on a snapshot continues from
-/// its revision, so one sequence orders the changes of successive sessions,
-/// and a late duplicate from an earlier session finds its revision stale.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Revision(u64);
-
-impl Revision {
-    /// The revision of the snapshot a session opens with.
-    pub const INITIAL: Self = Self(0);
-
-    /// Creates a revision from its number.
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// Returns the revision number.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-
-    /// Returns the next revision, or `None` past the last representable one.
-    fn next(self) -> Option<Self> {
-        self.0.checked_add(1).map(Self)
-    }
-}
 
 /// The record of an accepted operation, returned again for an identical retry.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,8 +91,10 @@ pub enum Outcome {
     },
 }
 
-/// Why the service refused a request. The refusal has no effect: the snapshot,
-/// revision, both stacks and every receipt stay as they were.
+/// Why the service refused a request.
+///
+/// The refusal changes no music, revision, stack or receipt. A rejected batch
+/// still retires the identities it issued, because the error may name them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandError {
     /// The request names another project.
@@ -159,7 +129,8 @@ pub enum CommandError {
     /// The candidate failed validation as a whole. The checks of each command
     /// make this unexpected.
     Invalid(StructureError),
-    /// The session has published its last representable revision.
+    /// The project's revision sequence has reached its last representable
+    /// revision.
     RevisionsExhausted,
     /// The session has issued every transaction identity.
     TransactionsExhausted,
@@ -196,7 +167,7 @@ impl fmt::Display for CommandError {
             ),
             Self::Invalid(error) => write!(formatter, "the result is invalid: {error}"),
             Self::RevisionsExhausted => {
-                formatter.write_str("the session has used every revision number")
+                formatter.write_str("the project has used every revision number")
             }
             Self::TransactionsExhausted => {
                 formatter.write_str("the session has issued every transaction identity")
@@ -341,10 +312,11 @@ impl CommandService {
     ///
     /// # Errors
     ///
-    /// Returns a [`CommandError`] and changes nothing when the project or
-    /// session differ, the operation identity was used for another request,
-    /// the revision is stale, the history is empty, a command fails, the
-    /// promised playability fails or a sequence is exhausted.
+    /// Returns a [`CommandError`] when the project or session differ, the
+    /// operation identity was used for another request, the revision is
+    /// stale, the history is empty, a command fails, the promised playability
+    /// fails or a sequence is exhausted. A refusal changes no music, revision,
+    /// stack or receipt.
     pub fn submit(&mut self, request: Request) -> Result<Receipt, CommandError> {
         if request.project != self.snapshot.id() {
             return Err(CommandError::WrongProject(request.project));
