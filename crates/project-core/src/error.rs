@@ -9,9 +9,10 @@
 use std::fmt;
 
 use crate::{
-    Alteration, Capo, ClipId, EventId, Fret, LocalOffset, MeasureId, MeasurePosition, NoteId,
-    Occurrence, OrdinaryLength, PartId, Rational, SourceFrame, SourceId, SpelledPitch, StaffId,
-    Step, StringCount, StringNumber, TrackId, VoiceSlot, WrittenValue,
+    Alteration, Capo, Clef, ClipId, EventId, Fret, GraceEventId, KeySignature, LocalOffset,
+    MeasureId, MeasurePosition, NoteId, Occurrence, OrdinaryLength, PartId, PercussionSoundId,
+    Rational, SourceFrame, SourceId, SpelledPitch, StaffId, Step, StringCount, StringNumber,
+    TrackId, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// A value that cannot represent a valid musical coordinate, identity or pitch.
@@ -77,6 +78,62 @@ pub enum ValueError {
         /// The octave of the rejected pitch.
         octave: i8,
     },
+    /// A percussion sound name was empty or whitespace-only.
+    EmptyPercussionName,
+    /// A percussion sound name exceeded
+    /// [`PercussionSound::MAX_NAME_LEN`](crate::PercussionSound::MAX_NAME_LEN) bytes.
+    PercussionNameTooLong,
+    /// A MIDI note number lay outside 0 to 127.
+    MidiOutOfRange(u8),
+    /// A percussion kit needs at least one sound.
+    EmptyPercussionKit,
+    /// A percussion kit holds at most
+    /// [`PercussionKit::MAX_SOUNDS`](crate::PercussionKit::MAX_SOUNDS) sounds.
+    TooManyPercussionSounds,
+    /// Two sounds in one percussion kit shared an identity.
+    DuplicatePercussionSound(PercussionSoundId),
+    /// A percussion sound identity was not found in the kit.
+    UnknownPercussionSound(PercussionSoundId),
+    /// An unpitched percussion note cannot hold a written pitch override.
+    PercussionHasNoPitch,
+    /// A time signature numerator was zero or its denominator was not a
+    /// supported power of two (1, 2, 4, 8, 16, 32 or 64).
+    InvalidTimeSignature {
+        /// The rejected numerator.
+        numerator: u8,
+        /// The rejected denominator.
+        denominator: u8,
+    },
+    /// A pickup measure was not strictly shorter than its nominal time
+    /// signature.
+    PickupNotShorterThanMeter {
+        /// The actual length supplied.
+        actual: OrdinaryLength,
+        /// The nominal length of the time signature.
+        nominal: OrdinaryLength,
+    },
+    /// A pickup measure requires an explicit time signature.
+    PickupRequiresTimeSignature,
+    /// A tuplet ratio had a zero term or equal actual and normal counts.
+    InvalidTupletRatio {
+        /// The rejected actual note count.
+        actual: u16,
+        /// The rejected normal note count.
+        normal: u16,
+    },
+    /// A repeat count must be at least 2.
+    InvalidRepeatCount(u8),
+    /// A repeat ending must list at least one pass number.
+    EmptyEnding,
+    /// A repeat ending listed more than
+    /// [`Ending::MAX_PASSES`](crate::Ending::MAX_PASSES) pass numbers.
+    TooManyEndingPasses,
+    /// A repeat ending listed pass 0; passes count from 1.
+    ZeroEndingPass,
+    /// A repeat ending listed the same pass number twice.
+    DuplicateEndingPass(u8),
+    /// Transposing a key signature moved outside seven sharps or flats.
+    UnrepresentableTransposedKey,
 }
 
 impl fmt::Display for ValueError {
@@ -150,6 +207,71 @@ impl fmt::Display for ValueError {
                 formatter,
                 "pitch {step:?} {alteration:?} {octave} lies outside MIDI 0 to 127"
             ),
+            Self::EmptyPercussionName => {
+                formatter.write_str("a percussion sound name must not be empty")
+            }
+            Self::PercussionNameTooLong => write!(
+                formatter,
+                "a percussion sound name may be at most {} bytes",
+                crate::PercussionSound::MAX_NAME_LEN
+            ),
+            Self::MidiOutOfRange(midi) => {
+                write!(formatter, "MIDI note {midi} lies outside 0 to 127")
+            }
+            Self::EmptyPercussionKit => {
+                formatter.write_str("a percussion kit needs at least one sound")
+            }
+            Self::TooManyPercussionSounds => write!(
+                formatter,
+                "a percussion kit holds at most {} sounds",
+                crate::PercussionKit::MAX_SOUNDS
+            ),
+            Self::DuplicatePercussionSound(sound) => {
+                write!(
+                    formatter,
+                    "percussion sound {sound:?} appears twice in the kit"
+                )
+            }
+            Self::UnknownPercussionSound(sound) => {
+                write!(formatter, "percussion sound {sound:?} is not in the kit")
+            }
+            Self::PercussionHasNoPitch => {
+                formatter.write_str("an unpitched percussion note has no written pitch override")
+            }
+            Self::InvalidTimeSignature {
+                numerator,
+                denominator,
+            } => write!(
+                formatter,
+                "invalid time signature {numerator}/{denominator}"
+            ),
+            Self::PickupNotShorterThanMeter { actual, nominal } => write!(
+                formatter,
+                "pickup measure length {actual} must be shorter than nominal meter length {nominal}"
+            ),
+            Self::PickupRequiresTimeSignature => {
+                formatter.write_str("a pickup measure requires a time signature")
+            }
+            Self::InvalidTupletRatio { actual, normal } => write!(
+                formatter,
+                "invalid tuplet ratio {actual}:{normal}; counts must be nonzero and distinct"
+            ),
+            Self::InvalidRepeatCount(times) => {
+                write!(formatter, "repeat count must be at least 2, got {times}")
+            }
+            Self::EmptyEnding => formatter.write_str("a repeat ending needs at least one pass"),
+            Self::TooManyEndingPasses => write!(
+                formatter,
+                "a repeat ending holds at most {} pass numbers",
+                crate::Ending::MAX_PASSES
+            ),
+            Self::ZeroEndingPass => formatter.write_str("repeat ending pass numbers start at 1"),
+            Self::DuplicateEndingPass(pass) => {
+                write!(formatter, "repeat ending lists pass {pass} more than once")
+            }
+            Self::UnrepresentableTransposedKey => {
+                formatter.write_str("transposed key signature lies outside seven sharps or flats")
+            }
         }
     }
 }
@@ -218,6 +340,18 @@ pub enum StructureError {
     },
     /// Two parts of the score share an identity.
     DuplicatePart(PartId),
+    /// A score would hold more parts than
+    /// [`Score::MAX_PARTS`](crate::Score::MAX_PARTS).
+    TooManyParts,
+    /// A part would hold more staves than
+    /// [`Part::MAX_STAVES`](crate::Part::MAX_STAVES).
+    TooManyStaves(PartId),
+    /// A staff would hold more voices than
+    /// [`Staff::MAX_VOICES`](crate::Staff::MAX_VOICES).
+    TooManyVoices(StaffId),
+    /// A voice would hold more ordinary events than
+    /// [`Voice::MAX_EVENTS`](crate::Voice::MAX_EVENTS).
+    TooManyEvents(VoiceNumber),
     /// Two staves of the score share an identity, even in different parts.
     DuplicateStaff(StaffId),
     /// A staff has two voices with the same number.
@@ -296,6 +430,219 @@ pub enum StructureError {
         /// The rejected written spelling.
         written: SpelledPitch,
     },
+    /// A note's content kind (fretted, pitched or percussion) does not match
+    /// the instrument assigned to its part.
+    NoteInstrumentMismatch {
+        /// The mismatched note.
+        note: NoteId,
+        /// The part whose instrument disagrees with the note kind.
+        part: PartId,
+    },
+    /// A percussion note names a sound identity that its part's kit lacks.
+    UnknownPercussionSound {
+        /// The note.
+        note: NoteId,
+        /// The missing sound identity.
+        sound: PercussionSoundId,
+    },
+    /// A voice would hold more grace events than
+    /// [`Voice::MAX_GRACE_EVENTS`](crate::Voice::MAX_GRACE_EVENTS).
+    TooManyGraceEvents(VoiceNumber),
+    /// A staff would hold more clef changes than
+    /// [`Staff::MAX_CLEFS`](crate::Staff::MAX_CLEFS).
+    TooManyClefs(StaffId),
+    /// A staff would hold more key changes than
+    /// [`Staff::MAX_KEY_CHANGES`](crate::Staff::MAX_KEY_CHANGES).
+    TooManyKeyChanges(StaffId),
+    /// A staff would hold more dynamic markings than
+    /// [`Staff::MAX_DYNAMICS`](crate::Staff::MAX_DYNAMICS).
+    TooManyDynamics(StaffId),
+    /// A score would hold more ties than [`Score::MAX_TIES`](crate::Score::MAX_TIES).
+    TooManyTies,
+    /// A timeline would hold more written tempo marks than
+    /// [`Timeline::MAX_WRITTEN_TEMPOS`](crate::Timeline::MAX_WRITTEN_TEMPOS).
+    TooManyWrittenTempos,
+    /// A timeline would hold more repeat markers than
+    /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES).
+    TooManyRepeatMarkers,
+    /// Two grace events share an identity.
+    DuplicateGraceEvent(GraceEventId),
+    /// Two grace events in one voice share the same position and sequence slot.
+    DuplicateGracePosition {
+        /// The voice.
+        voice: VoiceSlot,
+        /// The shared position.
+        position: MeasurePosition,
+        /// The shared sequence number.
+        sequence: u16,
+    },
+    /// A grace event is listed before an earlier grace event in its voice.
+    GraceOutOfSequence {
+        /// The voice.
+        voice: VoiceSlot,
+        /// The earlier grace event.
+        previous: GraceEventId,
+        /// The out-of-order grace event.
+        grace: GraceEventId,
+    },
+    /// A grace event refers to a measure that the timeline lacks.
+    MissingGraceMeasure {
+        /// The grace event.
+        grace: GraceEventId,
+        /// The missing measure.
+        measure: MeasureId,
+    },
+    /// A grace event's local offset lies past the end of its measure.
+    GraceOutOfMeasure {
+        /// The grace event.
+        grace: GraceEventId,
+        /// Its position.
+        position: MeasurePosition,
+        /// The actual length of the measure.
+        measure_length: OrdinaryLength,
+    },
+    /// A staff has two clef changes at the same position.
+    DuplicateClefChange {
+        /// The staff.
+        staff: StaffId,
+        /// The duplicated position.
+        position: MeasurePosition,
+    },
+    /// A staff clef change is listed out of timeline order.
+    ClefOutOfOrder {
+        /// The staff.
+        staff: StaffId,
+        /// The out-of-order position.
+        position: MeasurePosition,
+    },
+    /// A clef does not match the part's pitched vs percussion instrument family.
+    ClefOnWrongInstrument {
+        /// The part.
+        part: PartId,
+        /// The staff.
+        staff: StaffId,
+        /// The incompatible clef.
+        clef: Clef,
+    },
+    /// A staff has two key changes in the same measure.
+    DuplicateKeyChange {
+        /// The staff.
+        staff: StaffId,
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// A staff key change is listed out of timeline order.
+    KeyChangeOutOfOrder {
+        /// The staff.
+        staff: StaffId,
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// An unpitched percussion part cannot carry key signatures.
+    KeySignatureOnPercussion {
+        /// The percussion part.
+        part: PartId,
+        /// The staff carrying the key change.
+        staff: StaffId,
+    },
+    /// A written key signature on a transposing staff yields an unrepresentable
+    /// concert key signature outside seven sharps or flats.
+    UnrepresentableConcertKey {
+        /// The part.
+        part: PartId,
+        /// The staff.
+        staff: StaffId,
+        /// The measure.
+        measure: MeasureId,
+        /// The written key signature.
+        written: KeySignature,
+    },
+    /// A staff has two dynamics with the same position and voice scope.
+    DuplicateDynamic {
+        /// The staff.
+        staff: StaffId,
+        /// The position.
+        position: MeasurePosition,
+        /// The voice scope (`None` for staff-wide).
+        voice: Option<VoiceNumber>,
+    },
+    /// A staff dynamic marking is listed out of timeline order.
+    DynamicOutOfOrder {
+        /// The staff.
+        staff: StaffId,
+        /// The out-of-order position.
+        position: MeasurePosition,
+    },
+    /// A dynamic marking targets a voice number the staff does not contain.
+    UnknownDynamicVoice {
+        /// The staff.
+        staff: StaffId,
+        /// The missing voice number.
+        voice: VoiceNumber,
+    },
+    /// A contextual marking refers to a measure that the timeline lacks.
+    UnknownMarkingMeasure(MeasureId),
+    /// A contextual marking lies at or past the end of its measure.
+    MarkingOutOfMeasure {
+        /// The position.
+        position: MeasurePosition,
+        /// The actual length of the measure.
+        measure_length: OrdinaryLength,
+    },
+    /// A tie references a note that is not an ordinary note in the score.
+    UnknownTieNote(NoteId),
+    /// A tie starts and ends on the same note.
+    SelfTie(NoteId),
+    /// A tie connects notes in different voices.
+    CrossVoiceTie {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// A tie involves an unpitched percussion note.
+    PercussionTie {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// A tie connects notes with different sounding MIDI pitches.
+    TiePitchMismatch {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// A tie connects notes that are not rhythmically contiguous in the same
+    /// measure or across an adjacent pair of measures in the form.
+    InvalidTieAdjacency {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// The same tie appears more than once in the score.
+    DuplicateTie {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// Two ties share a source note into the same destination measure, or share
+    /// a destination note from the same source measure.
+    AmbiguousTie {
+        /// The source note.
+        from: NoteId,
+        /// The destination note.
+        to: NoteId,
+    },
+    /// A repeat marker refers to a measure the timeline lacks.
+    UnknownRepeatMeasure(MeasureId),
+    /// Two repeat markers refer to the same measure.
+    DuplicateRepeatMarker(MeasureId),
+    /// Two written tempo marks share the same measure position.
+    DuplicateWrittenTempo(MeasurePosition),
 }
 
 impl fmt::Display for StructureError {
@@ -356,6 +703,27 @@ impl fmt::Display for StructureError {
                 "clip {clip:?} links to {occurrence:?}, which the form no longer places there"
             ),
             Self::DuplicatePart(part) => write!(formatter, "part identity {part:?} appears twice"),
+            Self::TooManyParts => write!(
+                formatter,
+                "a score holds at most {} parts",
+                crate::Score::MAX_PARTS
+            ),
+            Self::TooManyStaves(part) => write!(
+                formatter,
+                "part {part:?} holds at most {} staves",
+                crate::Part::MAX_STAVES
+            ),
+            Self::TooManyVoices(staff) => write!(
+                formatter,
+                "staff {staff:?} holds at most {} voices",
+                crate::Staff::MAX_VOICES
+            ),
+            Self::TooManyEvents(voice) => write!(
+                formatter,
+                "voice {} holds at most {} events",
+                voice.get(),
+                crate::Voice::MAX_EVENTS
+            ),
             Self::DuplicateStaff(staff) => {
                 write!(formatter, "staff identity {staff:?} appears twice")
             }
@@ -407,6 +775,183 @@ impl fmt::Display for StructureError {
             Self::WrittenOverrideMismatch { note, written } => write!(
                 formatter,
                 "written override {written:?} of note {note:?} is not the transposed pitch"
+            ),
+            Self::NoteInstrumentMismatch { note, part } => write!(
+                formatter,
+                "note {note:?} does not match the instrument kind of part {part:?}"
+            ),
+            Self::UnknownPercussionSound { note, sound } => write!(
+                formatter,
+                "note {note:?} names percussion sound {sound:?}, which its kit lacks"
+            ),
+            Self::TooManyGraceEvents(voice) => write!(
+                formatter,
+                "voice {} holds at most {} grace events",
+                voice.get(),
+                crate::Voice::MAX_GRACE_EVENTS
+            ),
+            Self::TooManyClefs(staff) => write!(
+                formatter,
+                "staff {staff:?} holds at most {} clef changes",
+                crate::Staff::MAX_CLEFS
+            ),
+            Self::TooManyKeyChanges(staff) => write!(
+                formatter,
+                "staff {staff:?} holds at most {} key changes",
+                crate::Staff::MAX_KEY_CHANGES
+            ),
+            Self::TooManyDynamics(staff) => write!(
+                formatter,
+                "staff {staff:?} holds at most {} dynamic markings",
+                crate::Staff::MAX_DYNAMICS
+            ),
+            Self::TooManyTies => write!(
+                formatter,
+                "a score holds at most {} ties",
+                crate::Score::MAX_TIES
+            ),
+            Self::TooManyWrittenTempos => write!(
+                formatter,
+                "a timeline holds at most {} written tempo marks",
+                crate::Timeline::MAX_WRITTEN_TEMPOS
+            ),
+            Self::TooManyRepeatMarkers => write!(
+                formatter,
+                "a timeline holds at most {} repeat markers",
+                crate::Timeline::MAX_OCCURRENCES
+            ),
+            Self::DuplicateGraceEvent(grace) => {
+                write!(formatter, "grace event identity {grace:?} appears twice")
+            }
+            Self::DuplicateGracePosition {
+                voice,
+                position,
+                sequence,
+            } => write!(
+                formatter,
+                "voice {voice:?} has two grace events at {position:?} sequence {sequence}"
+            ),
+            Self::GraceOutOfSequence {
+                voice,
+                previous,
+                grace,
+            } => write!(
+                formatter,
+                "grace event {grace:?} in voice {voice:?} appears before {previous:?}"
+            ),
+            Self::MissingGraceMeasure { grace, measure } => write!(
+                formatter,
+                "grace event {grace:?} refers to measure {measure:?}, which the timeline lacks"
+            ),
+            Self::GraceOutOfMeasure {
+                grace,
+                position,
+                measure_length,
+            } => write!(
+                formatter,
+                "grace event {grace:?} at offset {} lies past measure length {measure_length}",
+                position.offset()
+            ),
+            Self::DuplicateClefChange { staff, position } => write!(
+                formatter,
+                "staff {staff:?} has two clef changes at {position:?}"
+            ),
+            Self::ClefOutOfOrder { staff, position } => write!(
+                formatter,
+                "clef change at {position:?} on staff {staff:?} is out of timeline order"
+            ),
+            Self::ClefOnWrongInstrument { part, staff, clef } => write!(
+                formatter,
+                "clef {clef:?} on staff {staff:?} does not match the instrument of part {part:?}"
+            ),
+            Self::DuplicateKeyChange { staff, measure } => write!(
+                formatter,
+                "staff {staff:?} has two key changes in measure {measure:?}"
+            ),
+            Self::KeyChangeOutOfOrder { staff, measure } => write!(
+                formatter,
+                "key change in measure {measure:?} on staff {staff:?} is out of timeline order"
+            ),
+            Self::KeySignatureOnPercussion { part, staff } => write!(
+                formatter,
+                "percussion part {part:?} staff {staff:?} cannot hold key signatures"
+            ),
+            Self::UnrepresentableConcertKey {
+                part,
+                staff,
+                measure,
+                written,
+            } => write!(
+                formatter,
+                "written key {written:?} on part {part:?} staff {staff:?} measure {measure:?} transposes outside seven sharps or flats"
+            ),
+            Self::DuplicateDynamic {
+                staff,
+                position,
+                voice,
+            } => write!(
+                formatter,
+                "staff {staff:?} has two dynamics at {position:?} for voice {voice:?}"
+            ),
+            Self::DynamicOutOfOrder { staff, position } => write!(
+                formatter,
+                "dynamic at {position:?} on staff {staff:?} is out of timeline order"
+            ),
+            Self::UnknownDynamicVoice { staff, voice } => write!(
+                formatter,
+                "dynamic on staff {staff:?} targets unknown voice {}",
+                voice.get()
+            ),
+            Self::UnknownMarkingMeasure(measure) => write!(
+                formatter,
+                "marking refers to measure {measure:?}, which the timeline lacks"
+            ),
+            Self::MarkingOutOfMeasure {
+                position,
+                measure_length,
+            } => write!(
+                formatter,
+                "marking at offset {} lies outside measure length {measure_length}",
+                position.offset()
+            ),
+            Self::UnknownTieNote(note) => write!(
+                formatter,
+                "tie references note {note:?}, which is not an ordinary note in the score"
+            ),
+            Self::SelfTie(note) => write!(formatter, "note {note:?} cannot tie to itself"),
+            Self::CrossVoiceTie { from, to } => write!(
+                formatter,
+                "tie from {from:?} to {to:?} crosses between voices"
+            ),
+            Self::PercussionTie { from, to } => write!(
+                formatter,
+                "tie from {from:?} to {to:?} involves unpitched percussion"
+            ),
+            Self::TiePitchMismatch { from, to } => write!(
+                formatter,
+                "tie from {from:?} to {to:?} connects different sounding pitches"
+            ),
+            Self::InvalidTieAdjacency { from, to } => write!(
+                formatter,
+                "tie from {from:?} to {to:?} is not rhythmically contiguous in the score or form"
+            ),
+            Self::DuplicateTie { from, to } => {
+                write!(formatter, "tie from {from:?} to {to:?} appears twice")
+            }
+            Self::AmbiguousTie { from, to } => {
+                write!(formatter, "tie from {from:?} to {to:?} is ambiguous")
+            }
+            Self::UnknownRepeatMeasure(measure) => write!(
+                formatter,
+                "repeat marker refers to measure {measure:?}, which the timeline lacks"
+            ),
+            Self::DuplicateRepeatMarker(measure) => write!(
+                formatter,
+                "measure {measure:?} has more than one repeat marker"
+            ),
+            Self::DuplicateWrittenTempo(position) => write!(
+                formatter,
+                "more than one written tempo mark sits at {position:?}"
             ),
         }
     }

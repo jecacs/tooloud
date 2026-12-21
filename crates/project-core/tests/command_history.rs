@@ -8,14 +8,14 @@
 use std::cell::Cell;
 
 use librecompose_project_core::{
-    Action, Alteration, Capo, Command, CommandError, CommandResult, CommandService, Diagnostic,
-    EditError, Event, EventId, EventRef, Fingering, Fret, InstrumentAssignment, KeySignature,
-    LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteInput,
-    NoteSource, NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId, Playability,
-    Project, ProjectId, Rational, Receipt, RegionSpan, Rejection, Request, Revision, Score,
-    SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, StructureError, Timeline,
-    TransactionId, Tuning, UnplayableNote, ValueError, Voice, VoiceNumber, VoiceSlot,
-    WrittenPitchEdit, WrittenValue,
+    Action, Alteration, Capo, Command, CommandError, CommandResult, CommandService,
+    DescribedContent, Diagnostic, EditError, Event, EventId, EventRef, Fingering, Fret,
+    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note,
+    NoteDescription, NoteId, NoteInput, NoteSource, NoteValue, OperationId, OrdinaryLength,
+    Outcome, Part, PartId, Playability, Project, ProjectId, Rational, Receipt, RegionSpan,
+    Rejection, Request, Revision, Score, SessionId, SpelledPitch, Staff, StaffId, Step,
+    StringNumber, StructureError, Timeline, TransactionId, Tuning, UnplayableNote, ValueError,
+    Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7003;
@@ -132,7 +132,7 @@ fn guitar_voice() -> VoiceSlot {
 
 /// A note with an explicit sounding pitch, string and fret.
 fn fretted(id: u128, sounding: SpelledPitch, string_number: u8, fret: u8) -> Note {
-    Note::new(note_id(id), sounding, fingering(string_number, fret))
+    Note::fretted(note_id(id), sounding, fingering(string_number, fret))
 }
 
 /// `g1`: E4 on the open first string.
@@ -155,14 +155,14 @@ fn g1_event() -> Event {
 }
 
 fn voice(number: u8, events: impl IntoIterator<Item = Event>) -> Voice {
-    Voice::new(VoiceNumber::new(number).unwrap(), events)
+    Voice::new(VoiceNumber::new(number).unwrap(), events).unwrap()
 }
 
 /// A standard guitar without capo, with one staff.
 fn guitar(part: u128, staff: u128, voices: impl IntoIterator<Item = Voice>) -> Part {
-    let staff = Staff::new(StaffId::new(staff).unwrap(), voices);
+    let staff = Staff::new(StaffId::new(staff).unwrap(), voices).unwrap();
     let instrument = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
-    Part::new(PartId::new(part).unwrap(), instrument, [staff])
+    Part::new(PartId::new(part).unwrap(), instrument, [staff]).unwrap()
 }
 
 /// A project of two 4/4 bars with the given parts, or the structural error
@@ -172,7 +172,7 @@ fn try_project_of(parts: impl IntoIterator<Item = Part>) -> Result<Project, Stru
     Project::new(
         ProjectId::new(PROJECT).unwrap(),
         Timeline::new(bars).unwrap(),
-        Some(Score::new(parts)),
+        Some(Score::new(parts)?),
     )
 }
 
@@ -244,11 +244,13 @@ fn expected_g1() -> NoteDescription {
         written_value: quarter_note(),
         length: quarters(1, 1),
         end: offset(1, 1),
-        sounding: natural(Step::E, 4),
-        written: natural(Step::E, 5),
-        midi: 64,
-        fingering: fingering(1, 0),
-        capo: Capo::NONE,
+        content: DescribedContent::Fretted {
+            sounding: natural(Step::E, 4),
+            written: natural(Step::E, 5),
+            midi: 64,
+            fingering: fingering(1, 0),
+            capo: Capo::NONE,
+        },
         diagnostics: Vec::new(),
     }
 }
@@ -257,10 +259,13 @@ fn expected_g1() -> NoteDescription {
 /// with the same identities, position and duration.
 fn g1_at_fret_two() -> NoteDescription {
     NoteDescription {
-        sounding: sharp(Step::F, 4),
-        written: sharp(Step::F, 5),
-        midi: 66,
-        fingering: fingering(1, 2),
+        content: DescribedContent::Fretted {
+            sounding: sharp(Step::F, 4),
+            written: sharp(Step::F, 5),
+            midi: 66,
+            fingering: fingering(1, 2),
+            capo: Capo::NONE,
+        },
         ..expected_g1()
     }
 }
@@ -543,10 +548,13 @@ fn overflow_at(command: usize) -> Result<Receipt, CommandError> {
 /// position and duration stay.
 fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> NoteDescription {
     NoteDescription {
-        sounding,
-        written,
-        midi,
-        fingering: fingering(1, fret),
+        content: DescribedContent::Fretted {
+            sounding,
+            written,
+            midi,
+            fingering: fingering(1, fret),
+            capo: Capo::NONE,
+        },
         ..expected_g1()
     }
 }
@@ -564,10 +572,13 @@ fn b3_on_beat_two(event: EventId, note: NoteId) -> NoteDescription {
         event,
         position: at(BAR_1, 1, 1),
         end: offset(2, 1),
-        sounding: natural(Step::B, 3),
-        written: natural(Step::B, 4),
-        midi: 59,
-        fingering: fingering(2, 0),
+        content: DescribedContent::Fretted {
+            sounding: natural(Step::B, 3),
+            written: natural(Step::B, 4),
+            midi: 59,
+            fingering: fingering(2, 0),
+            capo: Capo::NONE,
+        },
         ..expected_g1()
     }
 }
@@ -599,7 +610,9 @@ fn c_sharp_note() -> Note {
 
 /// [`c_sharp_note`] respelled by a written override, so notation shows D♭5.
 fn d_flat_override_note() -> Note {
-    c_sharp_note().with_written_override(flat(Step::D, 5))
+    c_sharp_note()
+        .with_written_override(flat(Step::D, 5))
+        .unwrap()
 }
 
 /// The reference fixture with another note in place of `g1`.
@@ -669,11 +682,11 @@ mod reference {
         let views: Vec<NoteDescription> = edited.describe_notes().collect();
         assert_eq!(views.len(), 1);
         let notation = views[0].notation();
-        let tablature = views[0].tablature();
+        let tablature = views[0].tablature().unwrap();
         let attack = views[0].attack();
-        assert_eq!(notation.written, sharp(Step::F, 5));
+        assert_eq!(notation.written(), Some(sharp(Step::F, 5)));
         assert_eq!(tablature.fingering, fingering(1, 2));
-        assert_eq!(attack.midi, 66);
+        assert_eq!(attack.midi(), Some(66));
         assert_eq!(notation.source, tablature.source);
         assert_eq!(attack.source, tablature.source);
         assert_eq!(
@@ -765,8 +778,12 @@ mod string_conflicts {
         );
         let kept = project.describe_note(note_id(SECOND_NOTE)).unwrap();
         assert_eq!(
-            (kept.sounding, kept.fingering, kept.voice),
-            (natural(Step::F, 4), fingering(1, 1), guitar_slot(2))
+            (kept.sounding(), kept.fingering(), kept.voice),
+            (
+                Some(natural(Step::F, 4)),
+                Some(fingering(1, 1)),
+                guitar_slot(2)
+            )
         );
         assert_eq!(project.describe_note(note_id(G1)), Some(expected_g1()));
     }
@@ -1020,8 +1037,8 @@ mod string_conflicts {
         accept(&mut service, 6, Action::Redo);
         let redone = service.snapshot().describe_note(note_id(lone));
         assert_eq!(
-            redone.map(|note| (note.fingering, note.midi)),
-            Some((fingering(1, 3), 67))
+            redone.map(|note| (note.fingering(), note.midi())),
+            Some((Some(fingering(1, 3)), Some(67)))
         );
     }
 }
@@ -1069,8 +1086,12 @@ mod playability {
         assert_eq!(service.snapshot().diagnostics(), &conflict);
         let inserted = service.snapshot().describe_note(*note).unwrap();
         assert_eq!(
-            (inserted.sounding, inserted.fingering, inserted.voice),
-            (natural(Step::F, 4), fingering(1, 1), guitar_slot(2))
+            (inserted.sounding(), inserted.fingering(), inserted.voice),
+            (
+                Some(natural(Step::F, 4)),
+                Some(fingering(1, 1)),
+                guitar_slot(2)
+            )
         );
     }
 
@@ -1085,9 +1106,15 @@ mod playability {
 
         let refused = service.submit(request(Revision::INITIAL, 1, required));
 
-        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+        let Err(CommandError::Unplayable {
+            diagnostics,
+            notes,
+            grace_notes,
+        }) = refused
+        else {
             panic!("the conflict must refuse the batch, got {refused:?}");
         };
+        assert!(grace_notes.is_empty());
         assert!(matches!(
             diagnostics.as_slice(),
             [Diagnostic::StringConflict { other, .. }] if *other == note_id(G1)
@@ -1202,6 +1229,7 @@ mod playability {
             Err(CommandError::Unplayable {
                 diagnostics: conflict.to_vec(),
                 notes: vec![located(shortened, false, &[0])],
+                grace_notes: vec![],
             })
         );
         assert_eq!(strict.revision(), Revision::INITIAL);
@@ -1211,8 +1239,12 @@ mod playability {
         ));
         let kept = lenient.snapshot().describe_note(note_id(G1)).unwrap();
         assert_eq!(
-            (kept.sounding, kept.fingering, kept.end),
-            (natural(Step::E, 4), fingering(1, 1), offset(1, 2))
+            (kept.sounding(), kept.fingering(), kept.end),
+            (
+                Some(natural(Step::E, 4)),
+                Some(fingering(1, 1)),
+                offset(1, 2)
+            )
         );
     }
 
@@ -1285,8 +1317,8 @@ mod playability {
             .describe_note(note_id(SECOND_NOTE))
             .unwrap();
         assert_eq!(
-            (moved.sounding, moved.fingering),
-            (natural(Step::C, 4), fingering(2, 1))
+            (moved.sounding(), moved.fingering()),
+            (Some(natural(Step::C, 4)), Some(fingering(2, 1)))
         );
     }
 
@@ -1351,6 +1383,7 @@ mod playability {
                         &[]
                     ),
                 ],
+                grace_notes: vec![],
             })
         );
         assert_eq!(strict.snapshot(), &e4_beside_g1());
@@ -1423,9 +1456,15 @@ mod playability {
 
         let refused = service.submit(request(Revision::INITIAL, 1, batch));
 
-        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+        let Err(CommandError::Unplayable {
+            diagnostics,
+            notes,
+            grace_notes,
+        }) = refused
+        else {
             panic!("the two new notes must conflict, got {refused:?}");
         };
+        assert!(grace_notes.is_empty());
         let [Diagnostic::StringConflict { note, other }] = diagnostics.as_slice() else {
             panic!("one conflict expected, got {diagnostics:?}");
         };
@@ -1491,6 +1530,7 @@ mod playability {
                     ),
                     located(lengthened, false, &[0]),
                 ],
+                grace_notes: vec![],
             })
         );
         assert_eq!(service.snapshot(), &start);
@@ -1541,9 +1581,15 @@ mod playability {
 
         let refused = service.submit(request(Revision::INITIAL, 1, batch));
 
-        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+        let Err(CommandError::Unplayable {
+            diagnostics,
+            notes,
+            grace_notes,
+        }) = refused
+        else {
             panic!("the new chord must conflict on its string, got {refused:?}");
         };
+        assert!(grace_notes.is_empty());
         assert_eq!(diagnostics.len(), 1);
         let [tone, inserted] = notes.as_slice() else {
             panic!("both new notes must be located, got {notes:?}");
@@ -1579,9 +1625,15 @@ mod playability {
 
         let refused = service.submit(request(Revision::INITIAL, 1, batch));
 
-        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+        let Err(CommandError::Unplayable {
+            diagnostics,
+            notes,
+            grace_notes,
+        }) = refused
+        else {
             panic!("the chord tone must conflict with g1, got {refused:?}");
         };
+        assert!(grace_notes.is_empty());
         let [tone, g1] = notes.as_slice() else {
             panic!("both notes must be located, got {notes:?}");
         };
@@ -2108,7 +2160,7 @@ mod identities {
         accept(&mut service, 2, update);
 
         let changed = service.snapshot().describe_note(added.1).unwrap();
-        assert_eq!((changed.midi, changed.length), (67, quarters(2, 1)));
+        assert_eq!((changed.midi(), changed.length), (Some(67), quarters(2, 1)));
         assert_eq!(service.revision(), Revision::new(2));
     }
 }
@@ -2374,8 +2426,9 @@ mod history {
     /// A chord on beat 2 of bar 1: C♯4 on string 2, respelled D♭5 by an
     /// override, and the open G3 string.
     fn respelled_chord() -> Event {
-        let c_sharp =
-            fretted(SECOND_NOTE, sharp(Step::C, 4), 2, 2).with_written_override(flat(Step::D, 5));
+        let c_sharp = fretted(SECOND_NOTE, sharp(Step::C, 4), 2, 2)
+            .with_written_override(flat(Step::D, 5))
+            .unwrap();
         let g3 = fretted(THIRD_NOTE, natural(Step::G, 3), 3, 0);
         Event::chord(
             event_id(SECOND_EVENT),
@@ -2605,10 +2658,13 @@ mod history {
         assert_eq!(on_a_named_string.outcome, Outcome::Unchanged);
         assert_eq!(observe(&service), before);
         let shown = NoteDescription {
-            sounding: sharp(Step::C, 4),
-            written: flat(Step::D, 5),
-            midi: 61,
-            fingering: fingering(2, 2),
+            content: DescribedContent::Fretted {
+                sounding: sharp(Step::C, 4),
+                written: flat(Step::D, 5),
+                midi: 61,
+                fingering: fingering(2, 2),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(descriptions(service.snapshot()), [shown]);
@@ -2619,15 +2675,23 @@ mod history {
         let start = project_with_g1_as(c_sharp_note());
         let mut service = CommandService::open(start.clone(), session());
         let c_sharp = NoteDescription {
-            sounding: sharp(Step::C, 4),
-            written: sharp(Step::C, 5),
-            midi: 61,
-            fingering: fingering(2, 2),
+            content: DescribedContent::Fretted {
+                sounding: sharp(Step::C, 4),
+                written: sharp(Step::C, 5),
+                midi: 61,
+                fingering: fingering(2, 2),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         let d_flat = NoteDescription {
-            sounding: flat(Step::D, 4),
-            written: flat(Step::D, 5),
+            content: DescribedContent::Fretted {
+                sounding: flat(Step::D, 4),
+                written: flat(Step::D, 5),
+                midi: 61,
+                fingering: fingering(2, 2),
+                capo: Capo::NONE,
+            },
             ..c_sharp.clone()
         };
         assert_eq!(descriptions(&start), std::slice::from_ref(&c_sharp));
@@ -2726,15 +2790,15 @@ mod history {
         assert_eq!(
             (
                 restored.event,
-                restored.sounding,
-                restored.written,
-                restored.fingering
+                restored.sounding(),
+                restored.written(),
+                restored.fingering()
             ),
             (
                 event_id(SECOND_EVENT),
-                sharp(Step::C, 4),
-                flat(Step::D, 5),
-                fingering(2, 2)
+                Some(sharp(Step::C, 4)),
+                Some(flat(Step::D, 5)),
+                Some(fingering(2, 2))
             )
         );
 
@@ -2986,8 +3050,8 @@ mod batches {
             at(BAR_1, 0, 1),
             half_note(),
             [
-                Note::new(note_id(G1), natural(Step::G, 4), fingering(1, 3)),
-                Note::new(b3, natural(Step::B, 3), fingering(2, 0)),
+                Note::fretted(note_id(G1), natural(Step::G, 4), fingering(1, 3)),
+                Note::fretted(b3, natural(Step::B, 3), fingering(2, 0)),
             ],
         )
         .unwrap();
@@ -3000,10 +3064,13 @@ mod batches {
         };
         let b3_in_chord = NoteDescription {
             note: b3,
-            sounding: natural(Step::B, 3),
-            written: natural(Step::B, 4),
-            midi: 59,
-            fingering: fingering(2, 0),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::B, 3),
+                written: natural(Step::B, 4),
+                midi: 59,
+                fingering: fingering(2, 0),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(
@@ -3103,8 +3170,8 @@ mod batches {
             at(BAR_1, 1, 1),
             half_note(),
             [
-                Note::new(*b3, natural(Step::B, 3), fingering(2, 0)),
-                Note::new(*g3, natural(Step::G, 3), fingering(3, 0)),
+                Note::fretted(*b3, natural(Step::B, 3), fingering(2, 0)),
+                Note::fretted(*g3, natural(Step::G, 3), fingering(3, 0)),
             ],
         )
         .unwrap();
@@ -3343,8 +3410,12 @@ mod batches {
         }
         accept(&mut service, 5, Action::Redo);
         assert_eq!(
-            service.snapshot().describe_note(note_id(G1)).unwrap().midi,
-            67
+            service
+                .snapshot()
+                .describe_note(note_id(G1))
+                .unwrap()
+                .midi(),
+            Some(67)
         );
     }
 }
@@ -3440,27 +3511,33 @@ mod events {
             quarter_note(),
             [
                 g1_note(),
-                Note::new(b3, natural(Step::B, 3), fingering(2, 0)),
+                Note::fretted(b3, natural(Step::B, 3), fingering(2, 0)),
             ],
         )
         .unwrap();
         assert_eq!(events_of(service.snapshot(), guitar_voice()), [chord]);
         let b3_in_chord = NoteDescription {
             note: b3,
-            sounding: natural(Step::B, 3),
-            written: natural(Step::B, 4),
-            midi: 59,
-            fingering: fingering(2, 0),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::B, 3),
+                written: natural(Step::B, 4),
+                midi: 59,
+                fingering: fingering(2, 0),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         let described = descriptions(service.snapshot());
         assert_eq!(described, [expected_g1(), b3_in_chord]);
         let attacks: Vec<_> = described.iter().map(NoteDescription::attack).collect();
-        let midi: Vec<u8> = attacks.iter().map(|attack| attack.midi).collect();
+        let midi: Vec<u8> = attacks
+            .iter()
+            .map(|attack| attack.midi().unwrap())
+            .collect();
         assert_eq!(midi, [64, 59]);
         for (note, attack) in described.iter().zip(&attacks) {
             assert_eq!(note.notation().source.event, event_id(G1_EVENT));
-            assert_eq!(note.tablature().source.event, event_id(G1_EVENT));
+            assert_eq!(note.tablature().unwrap().source.event, event_id(G1_EVENT));
             assert_eq!(attack.source.event, event_id(G1_EVENT));
         }
         assert!(service.snapshot().diagnostics().is_empty());
@@ -3538,10 +3615,13 @@ mod events {
             written_value: eighth_note(),
             length: quarters(1, 2),
             end: offset(1, 1),
-            sounding: natural(Step::G, 3),
-            written: natural(Step::G, 4),
-            midi: 55,
-            fingering: fingering(3, 0),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::G, 3),
+                written: natural(Step::G, 4),
+                midi: 55,
+                fingering: fingering(3, 0),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(service.snapshot().describe_note(g3_note), Some(g3));
@@ -3684,10 +3764,13 @@ mod events {
             note,
             event,
             voice: guitar_slot(2),
-            sounding: natural(Step::B, 3),
-            written: natural(Step::B, 4),
-            midi: 59,
-            fingering: fingering(2, 0),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::B, 3),
+                written: natural(Step::B, 4),
+                midi: 59,
+                fingering: fingering(2, 0),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(descriptions(service.snapshot()), [expected_g1(), b3]);
@@ -3898,8 +3981,8 @@ mod shared_example {
             at(BAR_1, 2, 1),
             quarter_note(),
             [
-                Note::new(e4, natural(Step::E, 4), fingering(1, 0)),
-                Note::new(b3, natural(Step::B, 3), fingering(2, 0)),
+                Note::fretted(e4, natural(Step::E, 4), fingering(1, 0)),
+                Note::fretted(b3, natural(Step::B, 3), fingering(2, 0)),
             ],
         )
         .unwrap();
@@ -3918,10 +4001,13 @@ mod shared_example {
         };
         let chord_b3 = NoteDescription {
             note: b3,
-            sounding: natural(Step::B, 3),
-            written: natural(Step::B, 4),
-            midi: 59,
-            fingering: fingering(2, 0),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::B, 3),
+                written: natural(Step::B, 4),
+                midi: 59,
+                fingering: fingering(2, 0),
+                capo: Capo::NONE,
+            },
             ..chord_e4.clone()
         };
         assert_eq!(
@@ -3961,12 +4047,12 @@ mod shared_example {
             .propose_fret_edit(note_id(G1), fingering(1, 3), g_major())
             .unwrap();
         assert_eq!(
-            (proposal_a.preview().written, proposal_a.preview().midi),
-            (sharp(Step::F, 5), 66)
+            (proposal_a.preview().written(), proposal_a.preview().midi()),
+            (Some(sharp(Step::F, 5)), Some(66))
         );
         assert_eq!(
-            (proposal_b.preview().written, proposal_b.preview().midi),
-            (natural(Step::G, 5), 67)
+            (proposal_b.preview().written(), proposal_b.preview().midi()),
+            (Some(natural(Step::G, 5)), Some(67))
         );
         assert_eq!(descriptions(&base), [expected_g1()]);
         let mut service = CommandService::open(base, session());
@@ -4057,10 +4143,13 @@ mod written_pitch {
             [CommandResult::WrittenPitchChanged { note: note_id(G1) }]
         );
         let c4 = NoteDescription {
-            sounding: natural(Step::C, 4),
-            written: natural(Step::C, 5),
-            midi: 60,
-            fingering: fingering(2, 1),
+            content: DescribedContent::Fretted {
+                sounding: natural(Step::C, 4),
+                written: natural(Step::C, 5),
+                midi: 60,
+                fingering: fingering(2, 1),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(descriptions(service.snapshot()), [c4]);
@@ -4163,10 +4252,13 @@ mod written_pitch {
             event,
             position: at(BAR_1, 1, 1),
             end: offset(2, 1),
-            sounding: flat(Step::D, 4),
-            written: flat(Step::D, 5),
-            midi: 61,
-            fingering: fingering(2, 2),
+            content: DescribedContent::Fretted {
+                sounding: flat(Step::D, 4),
+                written: flat(Step::D, 5),
+                midi: 61,
+                fingering: fingering(2, 2),
+                capo: Capo::NONE,
+            },
             ..expected_g1()
         };
         assert_eq!(
@@ -4329,8 +4421,8 @@ mod written_pitch {
             quarter_note(),
             fretted(G1, natural(Step::C, 8), 1, 0),
         );
-        let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice(1, [c8])]);
-        let part = Part::new(PartId::new(GUITAR).unwrap(), high, [staff]);
+        let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice(1, [c8])]).unwrap();
+        let part = Part::new(PartId::new(GUITAR).unwrap(), high, [staff]).unwrap();
         let mut service = CommandService::open(project_of([part]), session());
 
         let refused = service.submit(request(Revision::INITIAL, 1, edit([g1_to_fret(15)])));

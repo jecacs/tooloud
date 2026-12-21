@@ -7,12 +7,13 @@
 
 use librecompose_project_core::{
     Action, Alteration, Capo, Command, CommandError, CommandResult, CommandService, Dependency,
-    Event, EventId, EventRef, Evidence, Fingering, Fret, GrantId, InstrumentAssignment,
-    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteChange,
-    NoteDescription, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Outcome, Part,
-    PartId, Playability, Project, ProjectId, ProposalId, Rational, Receipt, RegionSpan, Request,
-    ReviewId, Revision, Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber,
-    StructureError, Target, Timeline, TransactionId, Voice, VoiceNumber, VoiceSlot, WrittenValue,
+    DescribedContent, Event, EventId, EventRef, Evidence, Fingering, Fret, GrantId,
+    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note,
+    NoteChange, NoteDescription, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength,
+    Outcome, Part, PartId, Playability, Project, ProjectId, ProposalId, Rational, Receipt,
+    RegionSpan, Request, ReviewId, Revision, Score, SessionId, SpelledPitch, Staff, StaffId, Step,
+    StringNumber, StructureError, Target, Timeline, TransactionId, Voice, VoiceNumber, VoiceSlot,
+    WrittenValue,
 };
 
 const PROJECT: u128 = 0x7004;
@@ -82,7 +83,7 @@ fn guitar_voice() -> VoiceSlot {
 
 /// `g1`: E4 on the open first string at the start of bar 1.
 fn g1_event() -> Event {
-    let note = Note::new(note_id(G1), natural(Step::E, 4), fingering(1, 0));
+    let note = Note::fretted(note_id(G1), natural(Step::E, 4), fingering(1, 0));
     Event::new(event_id(G1_EVENT), at(BAR_1, 0, 1), quarter_note(), note).unwrap()
 }
 
@@ -90,20 +91,21 @@ fn g1_event() -> Event {
 /// voice 1 and an empty voice 2.
 fn g1_project() -> Project {
     let voices = [
-        Voice::new(VoiceNumber::new(1).unwrap(), [g1_event()]),
-        Voice::new(VoiceNumber::new(2).unwrap(), []),
+        Voice::new(VoiceNumber::new(1).unwrap(), [g1_event()]).unwrap(),
+        Voice::new(VoiceNumber::new(2).unwrap(), []).unwrap(),
     ];
-    let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), voices);
+    let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), voices).unwrap();
     let guitar = Part::new(
         PartId::new(GUITAR).unwrap(),
         InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
         [staff],
-    );
+    )
+    .unwrap();
     let bars = [BAR_1, BAR_2].map(|bar| Measure::new(measure_id(bar), quarters(4, 1)));
     Project::new(
         ProjectId::new(PROJECT).unwrap(),
         Timeline::new(bars).unwrap(),
-        Some(Score::new([guitar])),
+        Some(Score::new([guitar]).unwrap()),
     )
     .unwrap()
 }
@@ -133,28 +135,31 @@ fn staves_project() -> Project {
     let first = Staff::new(
         StaffId::new(GUITAR_STAFF).unwrap(),
         [
-            Voice::new(VoiceNumber::new(1).unwrap(), [g1_event()]),
-            Voice::new(VoiceNumber::new(2).unwrap(), []),
+            Voice::new(VoiceNumber::new(1).unwrap(), [g1_event()]).unwrap(),
+            Voice::new(VoiceNumber::new(2).unwrap(), []).unwrap(),
         ],
-    );
+    )
+    .unwrap();
     let second = Staff::new(
         StaffId::new(SECOND_STAFF).unwrap(),
-        [Voice::new(VoiceNumber::new(1).unwrap(), [])],
-    );
+        [Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap()],
+    )
+    .unwrap();
     let other = Staff::new(
         StaffId::new(OTHER_STAFF).unwrap(),
-        [Voice::new(VoiceNumber::new(1).unwrap(), [])],
-    );
+        [Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap()],
+    )
+    .unwrap();
     let guitar = || InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
     let parts = [
-        Part::new(PartId::new(GUITAR).unwrap(), guitar(), [first, second]),
-        Part::new(PartId::new(SECOND_PART).unwrap(), guitar(), [other]),
+        Part::new(PartId::new(GUITAR).unwrap(), guitar(), [first, second]).unwrap(),
+        Part::new(PartId::new(SECOND_PART).unwrap(), guitar(), [other]).unwrap(),
     ];
     let bars = [BAR_1, BAR_2].map(|bar| Measure::new(measure_id(bar), quarters(4, 1)));
     Project::new(
         ProjectId::new(PROJECT).unwrap(),
         Timeline::new(bars).unwrap(),
-        Some(Score::new(parts)),
+        Some(Score::new(parts).unwrap()),
     )
     .unwrap()
 }
@@ -224,11 +229,13 @@ fn expected_g1() -> NoteDescription {
         written_value: quarter_note(),
         length: quarters(1, 1),
         end: offset(1, 1),
-        sounding: natural(Step::E, 4),
-        written: natural(Step::E, 5),
-        midi: 64,
-        fingering: fingering(1, 0),
-        capo: Capo::NONE,
+        content: DescribedContent::Fretted {
+            sounding: natural(Step::E, 4),
+            written: natural(Step::E, 5),
+            midi: 64,
+            fingering: fingering(1, 0),
+            capo: Capo::NONE,
+        },
         diagnostics: Vec::new(),
     }
 }
@@ -237,10 +244,13 @@ fn expected_g1() -> NoteDescription {
 /// position and duration stay.
 fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> NoteDescription {
     NoteDescription {
-        sounding,
-        written,
-        midi,
-        fingering: fingering(1, fret),
+        content: DescribedContent::Fretted {
+            sounding,
+            written,
+            midi,
+            fingering: fingering(1, fret),
+            capo: Capo::NONE,
+        },
         ..expected_g1()
     }
 }
@@ -562,10 +572,10 @@ mod identities {
         let snapshot = service.snapshot();
         let note = note_in(snapshot, reserved_first.1).unwrap();
         assert_eq!(
-            (note.event, note.position, note.midi),
+            (note.event, note.position, note.midi().unwrap()),
             (reserved_first.0, at(BAR_2, 0, 1), 59)
         );
-        assert_eq!(note_in(snapshot, issued_manual.1).unwrap().midi, 59);
+        assert_eq!(note_in(snapshot, issued_manual.1).unwrap().midi(), Some(59));
     }
 
     #[test]
@@ -904,7 +914,7 @@ mod approval {
             event_id(0x4900),
             at(BAR_1, 0, 1),
             quarter_note(),
-            (0..91).map(|index| Note::new(note_id(0x5900 + index), e4, fingering(1, 0))),
+            (0..91).map(|index| Note::fretted(note_id(0x5900 + index), e4, fingering(1, 0))),
         )
         .unwrap();
         let base = staves_project();
@@ -917,16 +927,21 @@ mod approval {
                 if part.id() == PartId::new(SECOND_PART).unwrap() {
                     let staff = Staff::new(
                         StaffId::new(OTHER_STAFF).unwrap(),
-                        [Voice::new(VoiceNumber::new(1).unwrap(), [chord.clone()])],
-                    );
-                    Part::new(part.id(), part.instrument().clone(), [staff])
+                        [Voice::new(VoiceNumber::new(1).unwrap(), [chord.clone()]).unwrap()],
+                    )
+                    .unwrap();
+                    Part::new(part.id(), part.instrument().clone(), [staff]).unwrap()
                 } else {
                     part.clone()
                 }
             })
             .collect();
-        let start =
-            Project::new(base.id(), base.timeline().clone(), Some(Score::new(parts))).unwrap();
+        let start = Project::new(
+            base.id(),
+            base.timeline().clone(),
+            Some(Score::new(parts).unwrap()),
+        )
+        .unwrap();
         assert_eq!(start.diagnostics().len(), 4_095);
         let mut service = CommandService::open(start, session());
         // One more pair: F4 on the first string with g1.
@@ -1053,9 +1068,15 @@ mod approval {
             },
         ));
 
-        let Err(CommandError::Unplayable { diagnostics, notes }) = refused else {
+        let Err(CommandError::Unplayable {
+            diagnostics,
+            notes,
+            grace_notes,
+        }) = refused
+        else {
             panic!("the proposal must break its promise, got {refused:?}");
         };
+        assert!(grace_notes.is_empty());
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(notes.len(), 2);
         assert_eq!(service.snapshot(), &g1_project());
@@ -1081,6 +1102,7 @@ mod dependencies {
             [
                 cell(1, BAR_2),
                 cell(2, BAR_2),
+                Dependency::StaffMarkings(StaffId::new(GUITAR_STAFF).unwrap()),
                 Dependency::Instrument(PartId::new(GUITAR).unwrap()),
                 Dependency::Grid,
                 // The form places the bar's occurrences, which the review
@@ -1167,7 +1189,7 @@ mod dependencies {
             Some(g1_at_fret_two())
         );
         let kept = note_in(service.snapshot(), manual_note).unwrap();
-        assert_eq!((kept.position, kept.midi), (at(BAR_2, 0, 1), 59));
+        assert_eq!((kept.position, kept.midi().unwrap()), (at(BAR_2, 0, 1), 59));
 
         // Undo of exactly the approval restores g1 and keeps the manual note.
         let transaction = transaction_of(&approved);
@@ -1464,7 +1486,7 @@ mod diff {
             built.notes()[0]
                 .after
                 .as_ref()
-                .map(|note| (note.note, note.midi)),
+                .map(|note| (note.note, note.midi().unwrap())),
             Some((*tone, 59))
         );
         assert_eq!(built.events().len(), 2);

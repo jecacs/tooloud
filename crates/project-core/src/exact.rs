@@ -413,6 +413,23 @@ impl Fraction {
         }
     }
 
+    /// Converts the exact reduced fraction back to a [`Rational`] when both
+    /// parts fit `i64 / u64`.
+    pub(crate) fn to_rational(&self) -> Option<Rational> {
+        let denominator = self.denominator.to_u64()?;
+        let magnitude = self.numerator.to_u64()?;
+        let numerator = if self.negative {
+            if magnitude == (i64::MAX as u64) + 1 {
+                i64::MIN
+            } else {
+                -i64::try_from(magnitude).ok()?
+            }
+        } else {
+            i64::try_from(magnitude).ok()?
+        };
+        Rational::new(numerator, denominator).ok()
+    }
+
     /// Creates the reduced fraction `numerator / denominator`.
     pub(crate) fn from_ratio(numerator: i128, denominator: NonZeroU128) -> Self {
         // At most 128 bits per part stay far within the bound.

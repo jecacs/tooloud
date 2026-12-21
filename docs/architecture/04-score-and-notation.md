@@ -4,7 +4,7 @@
 
 ## One note feeds every projection
 
-**Implemented** for M0.2 projections and edit proposals · Notation, TAB and playback derive from the same source note and never create independent editable copies. Each view names its source note, so a selection in either view resolves to `g1`. One instrument assignment covers each part, so its transposition applies throughout the part. See the [M0.2 evidence](../compatibility/m0.2-linked-projections.md). **Accepted** for later packages · The shared command path belongs to M0.3. Hit testing in the rendered views belongs to [S2](../plan/editor.md#s2). Instrument changes at a position come later.
+**Implemented** for M0.2 projections, edit proposals and S1 multi-instrument arrangements · Notation, optional TAB (`Option<TabNote>`, present only for fretted instruments) and playback derive from the same source note and never create independent editable copies. Each view names its source note, so a selection in either view resolves to `g1`. One `InstrumentAssignment` (`Fretted`, `Pitched` or `Percussion`) covers each part, so its transposition or percussion kit mapping applies throughout the part. See the [M0.2](../compatibility/m0.2-linked-projections.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence. **Accepted** for later packages · Hit testing in the rendered views belongs to [S2](../plan/editor.md#s2). Mid-part instrument changes come later.
 
 ```mermaid
 flowchart TB
@@ -23,7 +23,7 @@ A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and 
 
 ## Invalid structure and conflicting fingering differ
 
-**Implemented** for M0.1 validation, M0.2 fretboard diagnostics and M0.2 edit proposals · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability diagnostics. In M0.2 a stop is a string and fret, and one instrument assignment covers each part. **Accepted** for M0.3 · Diagnostics for two voices on the same string, and commands that promise playability and publish no partial batch. **Accepted** for later packages · Techniques such as harmonics, reports of unsupported techniques, retuning and instrument changes at a position.
+**Implemented** for M0.1 validation, M0.2 fretboard diagnostics, M0.3 string conflicts and S1 multi-instrument validation, retuning, unmapped percussion and completeness diagnostics · Validate the whole candidate, reject invalid structure and preserve valid musical data with explicit playability, mapping and completeness diagnostics. `Command::RetunePart` requires an explicit fret-preserving or pitch-preserving policy. **Accepted** for later packages · Techniques such as harmonics, reports of unsupported techniques and mid-part instrument changes.
 
 ```mermaid
 flowchart TB

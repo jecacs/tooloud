@@ -1,97 +1,83 @@
-//! The evolving candidate of one batch of commands.
+//! Staging and validating one atomic batch of commands.
 //!
-//! The commands of a batch apply in order to one draft of the score. A
-//! command sees the result of the commands before it. The draft copies a voice
-//! only when a command touches it, as its list of events in time order, and
-//! leaves every other branch shared with the snapshot. Each command is checked
-//! as it applies: its targets exist, its events fit their measures and do not
-//! overlap their neighbours, and its notes follow the same rules as an edit
-//! proposal. A failure therefore names the command and the entities involved.
-//! The command service validates the whole candidate with [`Project::new`]
-//! before it publishes anything.
-//!
-//! When the batch ends, each copied voice is compared with the snapshot once.
-//! The comparison decides whether the music changed at all, which notes are
-//! new or changed, and which spans of each voice and measure differ. A note
-//! that a command named but left as it was therefore neither appears in the
-//! region nor counts for the playability promise.
-//!
-//! A raw identity, a [`NoteId`] or [`EventRef::Existing`], names only an
-//! entity of the snapshot the batch started from that still exists at that
-//! step. The batch keeps track of the events and notes it created, so an
-//! identity it issued, which a caller may have seen in an earlier rejection
-//! or may reach by chance, never binds to one of them. A new event is named
-//! with [`EventRef::Inserted`]. A new note cannot be edited by the batch that
-//! created it.
-//!
-//! Targets are found through one index of events and notes. It is built from
-//! the draft on the first lookup and kept up to date as commands insert and
-//! delete, so a batch of many commands costs one pass over the score rather
-//! than one search per command. Within a voice an event is found by binary
-//! search on its measure and onset.
+//! A [`Draft`] applies commands to a candidate copy without changing the
+//! session snapshot. Voices are keyed by stable [`VoiceSlot`] so structural
+//! edits (adding or deleting parts, staves, voices or measures) never shift
+//! keys. Untouched parts, staves and voices stay shared with the snapshot.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use crate::edit::{Rewritten, checked, fretted, refretted, rewritten, rewritten_on, written_note};
+use crate::edit::{
+    RetunedPitchNote, Rewritten, checked, fretted, percussion_note, pitched_note, refretted,
+    retune_note_preserve_frets, retune_note_preserve_pitches, rewritten, rewritten_on,
+    written_note,
+};
 use crate::identity::{IdentitySequence, IdentityValue};
-use crate::validation::{fits_measure, follows};
+use crate::proposal::writes_of;
+use crate::validation::{fits_measure, follows, note_facts, written_pitch};
 use crate::{
-    Anchor, Clip, ClipId, Command, CommandResult, Dependency, Event, EventId, EventRef,
-    InstrumentAssignment, LocalOffset, MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput,
-    Occurrence, OccurrenceLink, OrdinaryLength, Part, PerformancePosition, PlacementChange,
-    Project, RegionSpan, Rejection, Score, SourceFrame, SourceId, SourceRange, Staff, TempoChange,
-    TempoMap, TempoMark, Timeline, Track, TrackId, Voice, VoiceSlot, WrittenValue,
+    Alteration, Anchor, Clef, ClefChange, Clip, ClipId, Command, CommandResult, CopyScope,
+    Dependency, Dynamic, DynamicMark, EditError, Event, EventId, EventRef, FrettedInstrument,
+    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature,
+    LocalOffset, Measure, MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, Media,
+    Note, NoteId, NoteInput, NoteRef, Occurrence, OccurrenceLink, OrdinaryLength, Part, PartId,
+    PercussionSoundId, PerformancePosition, PlacementChange, Project, RegionSpan, Rejection,
+    RepeatMarker, RetuneAmbiguity, RetunePolicy, Score, SourceFrame, SourceId, SourceRange,
+    SpelledPitch, Staff, StaffId, StringNumber, StructureError, TempoChange, TempoMap, TempoMark,
+    Tie, TimeSignature, Timeline, Track, TrackId, ValueError, Voice, VoiceNumber, VoiceSlot,
+    WrittenTempo, WrittenValue,
 };
 
-/// A voice by the indices of its part, staff and voice in the snapshot.
-///
-/// Commands never add or remove parts, staves or voices, so these indices stay
-/// valid for the whole batch.
-type VoiceKey = (usize, usize, usize);
-
-/// An event by the grid index of its measure and its onset there. Events of
-/// one voice never overlap, so no two of them share a key, and the keys sort
-/// in time order.
+/// An ordinary event by its measure's grid index and local onset.
 type TimeKey = (usize, LocalOffset);
+
+/// A grace event by its measure's grid index, local offset and sequence slot.
+type GraceTimeKey = (usize, LocalOffset, u16);
 
 /// The grid index and length of each measure.
 type Measures = HashMap<MeasureId, (usize, OrdinaryLength)>;
 
+/// Where a note lives in the draft's lazy index.
+#[derive(Clone, Copy)]
+enum NoteHome {
+    Ordinary(EventId),
+    Grace(GraceEventId),
+}
+
 /// The candidate of one batch.
 pub(crate) struct Draft<'a> {
-    /// The parts of the snapshot, empty when it has no score.
-    parts: &'a [Part],
+    base_score_present: bool,
+    base_parts: &'a [Part],
+    base_ties: &'a [Tie],
+    has_score: bool,
+    parts: Vec<Part>,
+    ties: Vec<Tie>,
     measures: Measures,
-    /// The voices that commands touched, each with its events in time order.
-    voices: HashMap<VoiceKey, Vec<Event>>,
-    /// Where each event and note is, built on the first lookup.
+    /// Edited ordinary event lists by stable `VoiceSlot`.
+    voices: HashMap<VoiceSlot, Vec<Event>>,
+    /// Edited grace event lists by stable `VoiceSlot`.
+    grace_voices: HashMap<VoiceSlot, Vec<GraceEvent>>,
+    /// Lazy index of events, grace events and notes, invalidated on structural
+    /// changes.
     index: Option<Index>,
-    /// The identities still free for new events and notes.
     identities: IdentitySequence,
     results: Vec<CommandResult>,
-    /// The voices and measures that commands touched, in the order of the
-    /// first touch.
     touched_cells: Vec<Cell>,
     seen_cells: HashSet<Cell>,
-    /// The events and notes that this batch created. A raw identity never
-    /// names them.
+    created_parts: HashSet<PartId>,
+    created_staves: HashSet<StaffId>,
+    created_measures: HashSet<MeasureId>,
     created_events: HashSet<EventId>,
+    created_grace_events: HashSet<GraceEventId>,
     created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it or changed it or the
-    /// length of its event at their step, in order. A step that left both as
-    /// they were is not among them.
+    created_clips: HashSet<ClipId>,
+    instrument_touched_notes: HashMap<PartId, HashSet<NoteId>>,
     contributors: HashMap<NoteId, Vec<usize>>,
-    /// The timeline and media of the snapshot.
     base_timeline: &'a Timeline,
     base_media: &'a Media,
-    /// The timeline after the commands so far, with its tempo map and form.
     timeline: Timeline,
-    /// The media after the commands so far.
     media: Media,
-    /// The clips that this batch created. A raw identity never names them.
-    created_clips: HashSet<ClipId>,
-    /// The facts other than voices and measures that commands read, in the
-    /// order of the first read.
     reads: Vec<Dependency>,
     seen_reads: HashSet<Dependency>,
 }
@@ -99,92 +85,89 @@ pub(crate) struct Draft<'a> {
 /// One voice within one measure.
 pub(crate) type Cell = (VoiceSlot, MeasureId);
 
-/// Where the events and notes of the draft are.
+/// Where the events, grace events and notes of the draft live.
 struct Index {
-    events: HashMap<EventId, (VoiceKey, TimeKey)>,
-    notes: HashMap<NoteId, EventId>,
+    events: HashMap<EventId, (VoiceSlot, TimeKey)>,
+    graces: HashMap<GraceEventId, (VoiceSlot, GraceTimeKey)>,
+    notes: HashMap<NoteId, NoteHome>,
 }
 
-/// A draft whose commands all applied.
+/// The result of a batch whose commands all applied, ready for validation.
 pub(crate) struct Finished {
-    /// The changed score, or `None` when the music did not change.
-    pub(crate) score: Option<Score>,
+    /// The new score, or `None` when the score did not change.
+    pub(crate) score: Option<Option<Score>>,
     /// The identities still free after the batch.
     pub(crate) identities: IdentitySequence,
-    /// What each command did, in order.
+    /// What each command did, in command order.
     pub(crate) results: Vec<CommandResult>,
-    /// The spans whose music changed, in the order the batch first touched
-    /// them.
+    /// The spans that changed, in the order commands first touched them.
     pub(crate) region: Vec<RegionSpan>,
-    /// The notes that are new or differ from the snapshot. A note of an event
-    /// whose written value changed counts as changed.
+    /// Notes the batch created or changed, for playability reporting.
     pub(crate) touched: HashSet<NoteId>,
-    /// Every voice and measure that a command touched, in the order of the
-    /// first touch, including those whose music ended up unchanged. A
-    /// proposal reads them.
+    /// Every voice and measure that commands touched, including empty ones.
     pub(crate) touched_cells: Vec<Cell>,
-    /// The notes that the batch created.
+    /// Notes the batch created, whose identities are provisional.
     pub(crate) created_notes: HashSet<NoteId>,
-    /// For each note, the commands that created it or changed it or the
-    /// length of its event at their step, in order. A step that left both as
-    /// they were is not among them.
+    /// The commands behind each note that the batch created or changed.
     pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
-    /// The changed timeline, or `None` when its tempo map and form did not
-    /// change.
+    /// The new timeline, or `None` when the timeline did not change.
     pub(crate) timeline: Option<Timeline>,
-    /// The changed media, or `None` when no clip changed.
+    /// The new media, or `None` when the media did not change.
     pub(crate) media: Option<Media>,
-    /// What changed in the timing and the clips, tempo first, then the form,
-    /// then the clips in track order.
+    /// What changed in the timing and the clips.
     pub(crate) placement: Vec<PlacementChange>,
-    /// The facts other than voices and measures that the commands read.
+    /// Facts other than voices and measures that commands read.
     pub(crate) reads: Vec<Dependency>,
+    /// Every fact that this batch would write.
+    pub(crate) writes: Vec<Dependency>,
 }
 
 impl<'a> Draft<'a> {
-    /// Starts an empty draft of a snapshot. New identities continue the
-    /// snapshot's identity record.
+    /// Starts a draft on a validated snapshot.
     pub(crate) fn new(snapshot: &'a Project) -> Self {
-        let measures = snapshot
-            .timeline()
-            .measures()
-            .iter()
-            .enumerate()
-            .map(|(index, measure)| (measure.id(), (index, measure.actual_length())))
-            .collect();
+        let measures = build_measures(snapshot.timeline());
+        let base_score_present = snapshot.score().is_some();
+        let base_parts = snapshot.score().map_or(&[][..], Score::parts);
+        let base_ties = snapshot.score().map_or(&[][..], Score::ties);
         Self {
-            parts: snapshot.score().map_or(&[], Score::parts),
+            base_score_present,
+            base_parts,
+            base_ties,
+            has_score: base_score_present,
+            parts: base_parts.to_vec(),
+            ties: base_ties.to_vec(),
             measures,
             voices: HashMap::new(),
+            grace_voices: HashMap::new(),
             index: None,
             identities: snapshot.identity_sequence(),
             results: Vec::new(),
             touched_cells: Vec::new(),
             seen_cells: HashSet::new(),
+            created_parts: HashSet::new(),
+            created_staves: HashSet::new(),
+            created_measures: HashSet::new(),
             created_events: HashSet::new(),
+            created_grace_events: HashSet::new(),
             created_notes: HashSet::new(),
+            created_clips: HashSet::new(),
+            instrument_touched_notes: HashMap::new(),
             contributors: HashMap::new(),
             base_timeline: snapshot.timeline(),
             base_media: snapshot.media(),
             timeline: snapshot.timeline().clone(),
             media: snapshot.media().clone(),
-            created_clips: HashSet::new(),
             reads: Vec::new(),
             seen_reads: HashSet::new(),
         }
     }
 
     /// Returns the identities still free after the commands applied so far.
-    /// Identities of commands that applied are retired, even when a later
-    /// command fails, because the failure may name them.
     pub(crate) fn identities(&self) -> IdentitySequence {
         self.identities
     }
 
     /// Applies one command to the draft.
-    ///
-    /// On failure the draft may hold part of the command's work. The caller
-    /// discards the whole draft, so nothing of the batch survives.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Rejection> {
         match *command {
             Command::InsertNote {
@@ -206,8 +189,8 @@ impl<'a> Draft<'a> {
             } => self.change_note(
                 note,
                 CommandResult::FretChanged { note },
-                |instrument, current| {
-                    refretted(instrument, current, fingering, key).map_err(Rejection::Note)
+                |part, instrument, current| {
+                    refretted(part, instrument, current, fingering, key).map_err(Rejection::Note)
                 },
             ),
             Command::ChangeWrittenPitch {
@@ -217,11 +200,10 @@ impl<'a> Draft<'a> {
             } => self.change_note(
                 note,
                 CommandResult::WrittenPitchChanged { note },
-                |instrument, current| match string {
-                    Some(string) => {
-                        rewritten_on(instrument, current, written, string).map_err(Rejection::Note)
-                    }
-                    None => match rewritten(instrument, current, written)
+                |part, instrument, current| match string {
+                    Some(string) => rewritten_on(part, instrument, current, written, string)
+                        .map_err(Rejection::Note),
+                    None => match rewritten(part, instrument, current, written)
                         .map_err(Rejection::Note)?
                     {
                         Rewritten::Note(note) => Ok(note),
@@ -230,8 +212,86 @@ impl<'a> Draft<'a> {
                     },
                 },
             ),
+            Command::ChangeAccidental {
+                note,
+                alteration,
+                string,
+            } => self.change_accidental(note, alteration, string),
+            Command::ChangePercussionSound { note, sound } => self.change_note(
+                note,
+                CommandResult::PercussionSoundChanged { note },
+                |_part, instrument, current| {
+                    percussion_note(instrument, current.id(), sound).map_err(Rejection::Note)
+                },
+            ),
             Command::ChangeDuration { event, value } => self.change_duration(event, value),
-            Command::DeleteEvent { event } => self.delete(event),
+            Command::DeleteEvent { event } => self.delete_event(event),
+            Command::DeleteNote { note } => self.delete_note(note),
+            Command::InsertGraceNote {
+                voice,
+                position,
+                sequence,
+                kind,
+                value,
+                input,
+            } => self.insert_grace_note(voice, position, sequence, kind, value, input),
+            Command::DeleteGraceEvent { grace } => self.delete_grace_event(grace),
+            Command::AddTie { from, to } => self.add_tie(from, to),
+            Command::RemoveTie { from, to } => self.remove_tie(from, to),
+            Command::SetClef {
+                staff,
+                position,
+                clef,
+            } => self.set_clef(staff, position, clef),
+            Command::RemoveClef { staff, position } => self.remove_clef(staff, position),
+            Command::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            } => self.set_written_key(staff, measure, key),
+            Command::RemoveWrittenKey { staff, measure } => self.remove_written_key(staff, measure),
+            Command::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
+            } => self.set_dynamic(staff, position, voice, dynamic),
+            Command::RemoveDynamic {
+                staff,
+                position,
+                voice,
+            } => self.remove_dynamic(staff, position, voice),
+            Command::SetWrittenTempo { position, mark } => self.set_written_tempo(position, mark),
+            Command::RemoveWrittenTempo { position } => self.remove_written_tempo(position),
+            Command::SetRepeatMarkers { ref marker } => self.set_repeat_markers(marker),
+            Command::AddPart {
+                ref instrument,
+                staves,
+                voices_per_staff,
+            } => self.add_part(instrument.clone(), staves, voices_per_staff),
+            Command::DeletePart { part } => self.delete_part(part),
+            Command::AddStaff { part, voices } => self.add_staff(part, voices),
+            Command::DeleteStaff { staff } => self.delete_staff(staff),
+            Command::AddVoice { staff, voice } => self.add_voice(staff, voice),
+            Command::InsertMeasure {
+                before,
+                length,
+                time_signature,
+                kind,
+                form,
+            } => self.insert_measure(before, length, time_signature, kind, form),
+            Command::SetMeasureLength {
+                measure,
+                length,
+                time_signature,
+                kind,
+            } => self.set_measure_length(measure, length, time_signature, kind),
+            Command::DeleteMeasure { measure } => self.delete_measure(measure),
+            Command::CopyMeasures {
+                ref source,
+                target_start,
+                ref scope,
+            } => self.copy_measures(source, target_start, scope),
             Command::SetTempo { at, mark } => self.set_tempo(at, mark),
             Command::RemoveTempo { at } => self.remove_tempo(at),
             Command::ChangeForm { ref order } => self.change_form(order),
@@ -244,25 +304,112 @@ impl<'a> Draft<'a> {
             } => self.add_clip(track, source, range, anchor, link),
             Command::SplitClip { clip, at } => self.split_clip(clip, at),
             Command::UnlinkClip { clip } => self.unlink_clip(clip),
+            Command::RetunePart {
+                part,
+                ref instrument,
+                ref policy,
+            } => self.retune_part(part, instrument, policy),
+            Command::RemapPercussion { part, sound, midi } => {
+                self.remap_percussion(part, sound, midi)
+            }
         }
     }
 
-    /// Finishes the draft. Voices whose events ended up as they were stay
-    /// shared with the snapshot.
+    /// Finishes the draft and computes canonical minimal diffs and write sets.
     pub(crate) fn finish(self) -> Finished {
-        let mut changed: HashMap<VoiceKey, Vec<Event>> = HashMap::new();
+        let base_voice_map: HashMap<VoiceSlot, &Voice> = self
+            .base_parts
+            .iter()
+            .flat_map(Part::staves)
+            .flat_map(|staff| {
+                staff
+                    .voices()
+                    .iter()
+                    .map(move |voice| (VoiceSlot::new(staff.id(), voice.number()), voice))
+            })
+            .collect();
+        let base_staff_map: HashMap<StaffId, &Staff> = self
+            .base_parts
+            .iter()
+            .flat_map(Part::staves)
+            .map(|staff| (staff.id(), staff))
+            .collect();
+
+        let mut changed_events: HashMap<VoiceSlot, Vec<Event>> = HashMap::new();
+        let mut changed_graces: HashMap<VoiceSlot, Vec<GraceEvent>> = HashMap::new();
         let mut spans: HashMap<Cell, (LocalOffset, LocalOffset)> = HashMap::new();
-        let mut touched = HashSet::new();
-        for (key, events) in self.voices {
-            let original = voice_at(self.parts, key).events();
-            let slot = slot_of(self.parts, key);
-            if compare(original, &events, slot, &mut spans, &mut touched) {
-                changed.insert(key, events);
+        let mut touched: HashSet<NoteId> = HashSet::new();
+
+        // Traverse current voices in deterministic score order when comparing
+        // edited events and grace events.
+        let mut remaining_voices = self.voices;
+        let mut remaining_graces = self.grace_voices;
+        for part in &self.parts {
+            for staff in part.staves() {
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    if let Some(events) = remaining_voices.remove(&slot) {
+                        let original = base_voice_map.get(&slot).map_or(&[][..], |v| v.events());
+                        if compare(original, &events, slot, &mut spans, &mut touched) {
+                            changed_events.insert(slot, events);
+                        }
+                    }
+                    if let Some(graces) = remaining_graces.remove(&slot) {
+                        let original = base_voice_map
+                            .get(&slot)
+                            .map_or(&[][..], |v| v.grace_events());
+                        if compare_graces(original, &graces, slot, &mut spans, &mut touched) {
+                            changed_graces.insert(slot, graces);
+                        }
+                    }
+                }
             }
         }
-        let region = self
+
+        // Track cells from deleted voices (via DeletePart / DeleteStaff) in
+        // deterministic score order so region, writes and grants reflect every
+        // removed note identically across runs.
+        let mut current_slots: HashSet<VoiceSlot> = HashSet::new();
+        let mut current_staves: HashMap<StaffId, &Staff> = HashMap::new();
+        let mut current_parts: HashMap<PartId, &Part> = HashMap::new();
+        for part in &self.parts {
+            current_parts.insert(part.id(), part);
+            for staff in part.staves() {
+                current_staves.insert(staff.id(), staff);
+                for voice in staff.voices() {
+                    current_slots.insert(VoiceSlot::new(staff.id(), voice.number()));
+                }
+            }
+        }
+        let mut extra_cells: Vec<Cell> = Vec::new();
+        for part in self.base_parts {
+            for staff in part.staves() {
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    if !current_slots.contains(&slot) {
+                        for event in voice.events() {
+                            widen(&mut spans, slot, event);
+                            let cell = (slot, event.position().measure());
+                            if !self.seen_cells.contains(&cell) && !extra_cells.contains(&cell) {
+                                extra_cells.push(cell);
+                            }
+                        }
+                        for grace in voice.grace_events() {
+                            widen_grace(&mut spans, slot, grace);
+                            let cell = (slot, grace.position().measure());
+                            if !self.seen_cells.contains(&cell) && !extra_cells.contains(&cell) {
+                                extra_cells.push(cell);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let region: Vec<RegionSpan> = self
             .touched_cells
             .iter()
+            .chain(extra_cells.iter())
             .filter_map(|&cell| {
                 let &(start, end) = spans.get(&cell)?;
                 Some(RegionSpan {
@@ -273,17 +420,157 @@ impl<'a> Draft<'a> {
                 })
             })
             .collect();
-        let score = (!changed.is_empty()).then(|| rebuild(self.parts, changed));
+
+        // Detect instrument, part-structure, staff-marking, tie, and
+        // score-structure changes in deterministic score order.
+        let mut changed_instruments: Vec<PartId> = Vec::new();
+        let mut changed_part_structures: Vec<PartId> = Vec::new();
+        for base_part in self.base_parts {
+            let part_id = base_part.id();
+            match current_parts.get(&part_id) {
+                Some(part) => {
+                    if part.instrument() != base_part.instrument() {
+                        changed_instruments.push(part_id);
+                        if let Some(notes) = self.instrument_touched_notes.get(&part_id) {
+                            touched.extend(notes.iter().copied());
+                        }
+                    }
+                    if part_skeleton_changed(base_part, part) {
+                        changed_part_structures.push(part_id);
+                    }
+                }
+                None => changed_instruments.push(part_id),
+            }
+        }
+
+        let mut changed_markings: Vec<StaffId> = Vec::new();
+        for part in &self.parts {
+            for staff in part.staves() {
+                if let Some(base_staff) = base_staff_map.get(&staff.id()) {
+                    if staff.clefs() != base_staff.clefs()
+                        || staff.key_changes() != base_staff.key_changes()
+                        || staff.dynamics() != base_staff.dynamics()
+                    {
+                        changed_markings.push(staff.id());
+                    }
+                } else if !staff.clefs().is_empty()
+                    || !staff.key_changes().is_empty()
+                    || !staff.dynamics().is_empty()
+                {
+                    changed_markings.push(staff.id());
+                }
+            }
+        }
+        for part in self.base_parts {
+            for base_staff in part.staves() {
+                let staff_id = base_staff.id();
+                if !current_staves.contains_key(&staff_id)
+                    && (!base_staff.clefs().is_empty()
+                        || !base_staff.key_changes().is_empty()
+                        || !base_staff.dynamics().is_empty())
+                {
+                    changed_markings.push(staff_id);
+                }
+            }
+        }
+
+        let structure_changed = self.has_score != self.base_score_present
+            || skeleton_changed(self.base_parts, &self.parts);
+        let base_tie_set: HashSet<Tie> = self.base_ties.iter().copied().collect();
+        let after_tie_set: HashSet<Tie> = self.ties.iter().copied().collect();
+        let ties_changed = base_tie_set != after_tie_set;
+        let final_ties: &[Tie] = if ties_changed {
+            &self.ties
+        } else {
+            self.base_ties
+        };
+
+        let score_changed = structure_changed
+            || !changed_events.is_empty()
+            || !changed_graces.is_empty()
+            || !changed_instruments.is_empty()
+            || !changed_markings.is_empty()
+            || ties_changed;
+
+        let rebuilt_score = score_changed.then(|| {
+            self.has_score
+                .then(|| rebuild_score(&self.parts, final_ties, changed_events, changed_graces))
+        });
+
+        // Compute tie write dependencies by comparing base ties vs new ties.
+        let mut tie_writes: Vec<Dependency> = Vec::new();
+        if ties_changed {
+            let base_loc = note_locations(self.base_parts);
+            let after_loc = match &rebuilt_score {
+                Some(Some(score)) => note_locations(score.parts()),
+                _ => HashMap::new(),
+            };
+            for &tie in self.base_ties {
+                if !after_tie_set.contains(&tie)
+                    && let (Some(&(voice, from_measure)), Some(&(_, to_measure))) =
+                        (base_loc.get(&tie.from()), base_loc.get(&tie.to()))
+                {
+                    push_unique(
+                        &mut tie_writes,
+                        Dependency::Tie {
+                            voice,
+                            from_measure,
+                            to_measure,
+                        },
+                    );
+                }
+            }
+            for &tie in &self.ties {
+                if !base_tie_set.contains(&tie)
+                    && let (Some(&(voice, from_measure)), Some(&(_, to_measure))) =
+                        (after_loc.get(&tie.from()), after_loc.get(&tie.to()))
+                {
+                    push_unique(
+                        &mut tie_writes,
+                        Dependency::Tie {
+                            voice,
+                            from_measure,
+                            to_measure,
+                        },
+                    );
+                }
+            }
+        }
+
         let placement = placement(
             self.base_timeline,
             &self.timeline,
             self.base_media,
             &self.media,
         );
+        let grid_changed = self.timeline.measures() != self.base_timeline.measures()
+            || self.timeline.repeat_markers() != self.base_timeline.repeat_markers()
+            || self.timeline.written_tempos() != self.base_timeline.written_tempos();
         let timeline = (self.timeline != *self.base_timeline).then_some(self.timeline);
         let media = (self.media != *self.base_media).then_some(self.media);
+
+        let mut writes = writes_of(&region, &placement);
+        for fact in tie_writes {
+            push_unique(&mut writes, fact);
+        }
+        for staff in changed_markings {
+            push_unique(&mut writes, Dependency::StaffMarkings(staff));
+        }
+        for part in changed_instruments {
+            push_unique(&mut writes, Dependency::Instrument(part));
+        }
+        if grid_changed {
+            push_unique(&mut writes, Dependency::Grid);
+        }
+        for part in changed_part_structures {
+            push_unique(&mut writes, Dependency::PartStructure(part));
+        }
+        if structure_changed {
+            push_unique(&mut writes, Dependency::ScoreStructure);
+        }
+
         Finished {
-            score,
+            score: rebuilt_score,
             identities: self.identities,
             results: self.results,
             region,
@@ -295,201 +582,15 @@ impl<'a> Draft<'a> {
             media,
             placement,
             reads: self.reads,
+            writes,
         }
     }
 
-    /// Sets the tempo from a position on, replacing a change there.
-    fn set_tempo(&mut self, at: PerformancePosition, mark: TempoMark) -> Result<(), Rejection> {
-        self.read_placement();
-        let mut changes = self.timeline.tempo().changes().to_vec();
-        let change = TempoChange::new(at, mark);
-        match changes.binary_search_by(|existing| existing.at().cmp(&at)) {
-            Ok(index) => changes[index] = change,
-            Err(index) => changes.insert(index, change),
-        }
-        self.retime(changes)?;
-        self.results.push(CommandResult::TempoSet { at });
-        Ok(())
-    }
+    // -------------------------------------------------------------------------
+    // Note, event, grace, tie, and marking commands
+    // -------------------------------------------------------------------------
 
-    /// Removes the tempo change at a position other than the origin.
-    fn remove_tempo(&mut self, at: PerformancePosition) -> Result<(), Rejection> {
-        self.read_placement();
-        if at == PerformancePosition::ORIGIN {
-            return Err(Rejection::OriginTempo);
-        }
-        let mut changes = self.timeline.tempo().changes().to_vec();
-        let index = changes
-            .binary_search_by(|existing| existing.at().cmp(&at))
-            .map_err(|_| Rejection::NoTempoChange(at))?;
-        changes.remove(index);
-        self.retime(changes)?;
-        self.results.push(CommandResult::TempoRemoved { at });
-        Ok(())
-    }
-
-    /// Gives the draft's timeline a map of these changes.
-    fn retime(&mut self, changes: Vec<TempoChange>) -> Result<(), Rejection> {
-        let tempo = TempoMap::new(changes).map_err(Rejection::Tempo)?;
-        self.timeline = self.timeline.clone().with_tempo(tempo);
-        Ok(())
-    }
-
-    /// Plays the measures in another order, unless a link would lose its
-    /// occurrence.
-    fn change_form(&mut self, order: &[MeasureId]) -> Result<(), Rejection> {
-        // A new order moves every later occurrence, so the batch depends on
-        // the whole document.
-        self.read(Dependency::Document);
-        let timeline = self
-            .timeline
-            .clone()
-            .with_form(order.iter().copied())
-            .map_err(Rejection::Form)?;
-        for clip in self.media.tracks().iter().flat_map(|track| track.clips()) {
-            if let Some(link) = clip.link()
-                && !link.holds(&timeline)
-            {
-                return Err(Rejection::LinkedOccurrence {
-                    clip: clip.id(),
-                    occurrence: link.occurrence(),
-                });
-            }
-        }
-        self.timeline = timeline;
-        self.results.push(CommandResult::FormChanged);
-        Ok(())
-    }
-
-    /// Places a range of a source on a track as a new clip.
-    fn add_clip(
-        &mut self,
-        track: TrackId,
-        source: SourceId,
-        range: SourceRange,
-        anchor: &Anchor,
-        link: Option<Occurrence>,
-    ) -> Result<(), Rejection> {
-        self.read(Dependency::Track(track));
-        self.read_placement();
-        let mut clips = self
-            .media
-            .track(track)
-            .ok_or(Rejection::UnknownTrack(track))?
-            .clips()
-            .to_vec();
-        if clips.len() >= Track::MAX_CLIPS {
-            return Err(Rejection::TooManyClips(track));
-        }
-        let frames = self
-            .media
-            .source(source)
-            .ok_or(Rejection::UnknownSource(source))?
-            .frames();
-        if !range.fits(frames) {
-            return Err(Rejection::RangeBeyondSource {
-                source,
-                end: range.end(),
-                frames,
-            });
-        }
-        let link = match link {
-            None => None,
-            Some(occurrence) => {
-                let start = self
-                    .timeline
-                    .start_of(occurrence)
-                    .ok_or(Rejection::MissingOccurrence(occurrence))?;
-                Some(OccurrenceLink::new(occurrence, start))
-            }
-        };
-        let mut identities = self.identities;
-        let id = issue(&mut identities)?;
-        let clip = Clip::new(id, source, range, anchor.clone());
-        clips.push(match link {
-            Some(link) => clip.with_link(link),
-            None => clip,
-        });
-        self.media = self.media.with_track(track, clips);
-        self.identities = identities;
-        self.created_clips.insert(id);
-        self.results
-            .push(CommandResult::ClipAdded { track, clip: id });
-        Ok(())
-    }
-
-    /// Splits a clip in two pieces that keep its anchor and link.
-    fn split_clip(&mut self, clip: ClipId, at: SourceFrame) -> Result<(), Rejection> {
-        let (track, mut clips, index) = self.clip_on_track(clip)?;
-        // The split point was chosen against the music it sounds with.
-        self.read_placement();
-        if clips.len() >= Track::MAX_CLIPS {
-            return Err(Rejection::TooManyClips(track));
-        }
-        let mut identities = self.identities;
-        let piece = issue(&mut identities)?;
-        let (first, second) = clips
-            .get(index)
-            .and_then(|whole| whole.split(at, piece))
-            .ok_or(Rejection::SplitOutsideClip { clip, at })?;
-        clips.splice(index..=index, [first, second]);
-        self.media = self.media.with_track(track, clips);
-        self.identities = identities;
-        self.created_clips.insert(piece);
-        self.results.push(CommandResult::ClipSplit { clip, piece });
-        Ok(())
-    }
-
-    /// Removes a clip's link to an occurrence.
-    fn unlink_clip(&mut self, clip: ClipId) -> Result<(), Rejection> {
-        let (track, mut clips, index) = self.clip_on_track(clip)?;
-        if let Some(whole) = clips.get_mut(index) {
-            *whole = whole.unlinked();
-        }
-        self.media = self.media.with_track(track, clips);
-        self.results.push(CommandResult::ClipUnlinked { clip });
-        Ok(())
-    }
-
-    /// Finds a clip of the snapshot that still exists, with a copy of its
-    /// track's clips and its index there.
-    fn clip_on_track(&mut self, clip: ClipId) -> Result<(TrackId, Vec<Clip>, usize), Rejection> {
-        if self.created_clips.contains(&clip) {
-            return Err(Rejection::UnknownClip(clip));
-        }
-        let (track, index) = self
-            .media
-            .tracks()
-            .iter()
-            .find_map(|track| {
-                track
-                    .clips()
-                    .iter()
-                    .position(|candidate| candidate.id() == clip)
-                    .map(|index| (track, index))
-            })
-            .ok_or(Rejection::UnknownClip(clip))?;
-        let (id, clips) = (track.id(), track.clips().to_vec());
-        self.read(Dependency::Track(id));
-        Ok((id, clips, index))
-    }
-
-    /// Records that a command read a fact other than a voice and measure.
-    fn read(&mut self, fact: Dependency) {
-        if self.seen_reads.insert(fact) {
-            self.reads.push(fact);
-        }
-    }
-
-    /// Records that a command placed something against the music: a tempo
-    /// change or a clip. The tempo map and the form decide which written bars
-    /// it meets, so its review depends on both.
-    fn read_placement(&mut self) {
-        self.read(Dependency::Tempo);
-        self.read(Dependency::Form);
-    }
-
-    /// Inserts a note or, without input, a rest as a new event.
+    /// Inserts an event with one note, or a rest when `input` is `None`.
     fn insert(
         &mut self,
         slot: VoiceSlot,
@@ -497,23 +598,26 @@ impl<'a> Draft<'a> {
         value: WrittenValue,
         input: Option<NoteInput>,
     ) -> Result<(), Rejection> {
-        let voice = self.voice_key(slot)?;
+        self.require_voice(slot)?;
         let measure = position.measure();
-        let &(measure_index, measure_length) = self
-            .measures
-            .get(&measure)
-            .ok_or(Rejection::UnknownMeasure(measure))?;
+        let (measure_index, measure_length) = self.require_measure(measure)?;
+        if self.voice_events_slice(slot).len() >= Voice::MAX_EVENTS {
+            return Err(Rejection::TooManyEvents(slot));
+        }
         let mut identities = self.identities;
         let id = issue(&mut identities)?;
         let (event, note) = match input {
-            None => (Event::rest(id, position, value), None),
             Some(input) => {
-                let note = self.new_note(voice, issue(&mut identities)?, input)?;
+                let note = self.new_note(slot, issue(&mut identities)?, input)?;
                 let note_id = note.id();
-                (Event::new(id, position, value, note), Some(note_id))
+                let event = Event::new(id, position, value, note).map_err(Rejection::Value)?;
+                (event, Some(note_id))
             }
+            None => (
+                Event::rest(id, position, value).map_err(Rejection::Value)?,
+                None,
+            ),
         };
-        let event = event.map_err(Rejection::Value)?;
         if !fits_measure(event.end(), measure_length) {
             return Err(Rejection::MeasureOverflow {
                 position,
@@ -522,18 +626,17 @@ impl<'a> Draft<'a> {
             });
         }
         let time = (measure_index, position.offset());
-        let events = voice_events(&mut self.voices, self.parts, voice);
-        let at = free_place(&self.measures, events, time, &event)
+        let at = free_place(&self.measures, self.voice_events_slice(slot), time, &event)
             .map_err(|other| Rejection::Overlap { voice: slot, other })?;
         self.identities = identities;
-        self.mark(voice, measure);
+        self.mark(slot, measure);
         self.created_events.insert(id);
         if let Some(note) = note {
             self.created_notes.insert(note);
             self.contributors.insert(note, vec![self.results.len()]);
         }
-        self.register(voice, time, &event);
-        voice_events(&mut self.voices, self.parts, voice).insert(at, event);
+        self.register_event(slot, time, &event);
+        self.voice_events_mut(slot).insert(at, event);
         self.results.push(match note {
             Some(note) => CommandResult::NoteInserted { event: id, note },
             None => CommandResult::RestInserted { event: id },
@@ -541,26 +644,27 @@ impl<'a> Draft<'a> {
         Ok(())
     }
 
-    /// Adds a note to an event that is not a rest.
+    /// Adds a note to an ordinary event that is not a rest.
     fn add_tone(&mut self, target: EventRef, input: NoteInput) -> Result<(), Rejection> {
-        let (voice, time, id) = self.locate(target)?;
-        let (_, event) = self.event(voice, time, id)?;
+        let (slot, time, id) = self.locate_event(target)?;
+        let (_, event) = self.event(slot, time, id)?;
         if event.is_rest() {
             return Err(Rejection::RestHasNoNotes(id));
         }
         let mut identities = self.identities;
-        let note = self.new_note(voice, issue(&mut identities)?, input)?;
+        let note = self.new_note(slot, issue(&mut identities)?, input)?;
         let note_id = note.id();
-        let (at, event) = self.event(voice, time, id)?;
+        let (at, event) = self.event(slot, time, id)?;
         let event = event.with_added_note(note).map_err(Rejection::Value)?;
+        let measure = event.position().measure();
         self.identities = identities;
         self.created_notes.insert(note_id);
         self.contributors.insert(note_id, vec![self.results.len()]);
-        self.mark(voice, event.position().measure());
+        self.mark(slot, measure);
         if let Some(index) = &mut self.index {
-            index.notes.insert(note_id, id);
+            index.notes.insert(note_id, NoteHome::Ordinary(id));
         }
-        voice_events(&mut self.voices, self.parts, voice)[at] = event;
+        self.voice_events_mut(slot)[at] = event;
         self.results.push(CommandResult::ChordToneAdded {
             event: id,
             note: note_id,
@@ -568,36 +672,79 @@ impl<'a> Draft<'a> {
         Ok(())
     }
 
-    /// Replaces a note with the result of an edit to it.
+    /// Changes the accidental of a pitched or fretted note while keeping its
+    /// written step and octave.
+    fn change_accidental(
+        &mut self,
+        note: NoteId,
+        alteration: Alteration,
+        string: Option<StringNumber>,
+    ) -> Result<(), Rejection> {
+        self.change_note(
+            note,
+            CommandResult::AccidentalChanged { note },
+            |part, instrument, current| {
+                let current_written = written_pitch(part, instrument, current)
+                    .map_err(|_| Rejection::Note(EditError::WrongInstrumentKind))?;
+                let target =
+                    SpelledPitch::new(current_written.step(), alteration, current_written.octave())
+                        .map_err(Rejection::Value)?;
+                match string {
+                    Some(string) => rewritten_on(part, instrument, current, target, string)
+                        .map_err(Rejection::Note),
+                    None => match rewritten(part, instrument, current, target)
+                        .map_err(Rejection::Note)?
+                    {
+                        Rewritten::Note(updated) => Ok(updated),
+                        Rewritten::ChooseString(choices) => Err(Rejection::ChooseString(choices)),
+                        Rewritten::Unplayable => Err(Rejection::NoPlayableString),
+                    },
+                }
+            },
+        )
+    }
+
+    /// Replaces an ordinary note with the result of an edit to it.
     fn change_note(
         &mut self,
         id: NoteId,
         result: CommandResult,
-        edit: impl FnOnce(&InstrumentAssignment, &Note) -> Result<Note, Rejection>,
+        edit: impl FnOnce(PartId, &InstrumentAssignment, &Note) -> Result<Note, Rejection>,
     ) -> Result<(), Rejection> {
         if self.created_notes.contains(&id) {
             return Err(Rejection::UnknownNote(id));
         }
-        let index = self.index();
-        let event_id = *index.notes.get(&id).ok_or(Rejection::UnknownNote(id))?;
-        let &(voice, time) = index
+        let home = *self
+            .index()
+            .notes
+            .get(&id)
+            .ok_or(Rejection::UnknownNote(id))?;
+        let NoteHome::Ordinary(event_id) = home else {
+            return Err(Rejection::UnknownNote(id));
+        };
+        let &(slot, time) = self
+            .index()
             .events
             .get(&event_id)
             .ok_or(Rejection::UnknownNote(id))?;
-        let instrument = voice_part(self.parts, voice).instrument();
-        let (at, event) = self.event(voice, time, event_id)?;
+        let part = self
+            .part_of_staff(slot.staff())
+            .ok_or(Rejection::UnknownNote(id))?;
+        let part_id = part.id();
+        let instrument = part.instrument().clone();
+        let (at, event) = self.event(slot, time, event_id)?;
         let current = event
             .notes()
             .iter()
             .find(|note| note.id() == id)
             .ok_or(Rejection::UnknownNote(id))?;
-        let note = checked(instrument, edit(instrument, current)?).map_err(Rejection::Note)?;
-        // A step that leaves the note exactly as it was explains nothing
-        // about it. A respelling with the same MIDI number is a change.
+        let note = checked(part_id, &instrument, edit(part_id, &instrument, current)?)
+            .map_err(Rejection::Note)?;
         let changed = note != *current;
         let event = event.with_replaced_note(note);
-        self.mark(voice, event.position().measure());
-        voice_events(&mut self.voices, self.parts, voice)[at] = event;
+        let measure = event.position().measure();
+        self.mark(slot, measure);
+        self.voice_events_mut(slot)[at] = event;
         if changed {
             let command = self.results.len();
             self.contributors.entry(id).or_default().push(command);
@@ -606,12 +753,10 @@ impl<'a> Draft<'a> {
         Ok(())
     }
 
-    /// Gives an event another written value. A longer event must still fit
-    /// its measure and end before the next event of its voice.
+    /// Gives an event another written value.
     fn change_duration(&mut self, target: EventRef, value: WrittenValue) -> Result<(), Rejection> {
-        let (voice, time, id) = self.locate(target)?;
-        let (at, current) = self.event(voice, time, id)?;
-        // The same written value keeps every note as it was at this step.
+        let (slot, time, id) = self.locate_event(target)?;
+        let (at, current) = self.event(slot, time, id)?;
         let changed = current.written_value() != value;
         let event = current
             .with_written_value(value)
@@ -628,14 +773,14 @@ impl<'a> Draft<'a> {
                 measure_length,
             });
         }
-        let events = voice_events(&mut self.voices, self.parts, voice);
+        let events = self.voice_events_slice(slot);
         if let Some(next) = events.get(at + 1).filter(|next| overlaps(&event, next)) {
             return Err(Rejection::Overlap {
-                voice: slot_of(self.parts, voice),
+                voice: slot,
                 other: next.id(),
             });
         }
-        self.mark(voice, position.measure());
+        self.mark(slot, position.measure());
         if changed {
             let command = self.results.len();
             for note in event.notes() {
@@ -645,62 +790,2132 @@ impl<'a> Draft<'a> {
                     .push(command);
             }
         }
-        voice_events(&mut self.voices, self.parts, voice)[at] = event;
+        self.voice_events_mut(slot)[at] = event;
         self.results
             .push(CommandResult::DurationChanged { event: id });
         Ok(())
     }
 
-    /// Deletes an event and its notes, leaving its time empty.
-    fn delete(&mut self, target: EventRef) -> Result<(), Rejection> {
-        let (voice, time, id) = self.locate(target)?;
-        let (at, _) = self.event(voice, time, id)?;
-        let event = voice_events(&mut self.voices, self.parts, voice).remove(at);
+    /// Deletes an ordinary event, its notes, and any ties attached to them.
+    fn delete_event(&mut self, target: EventRef) -> Result<(), Rejection> {
+        let (slot, time, id) = self.locate_event(target)?;
+        let (at, _) = self.event(slot, time, id)?;
+        let event = self.voice_events_mut(slot).remove(at);
         let notes: Vec<NoteId> = event.notes().iter().map(Note::id).collect();
+        self.remove_ties_for(&notes);
         if let Some(index) = &mut self.index {
             index.events.remove(&id);
             for note in &notes {
                 index.notes.remove(note);
             }
         }
-        self.mark(voice, event.position().measure());
+        self.mark(slot, event.position().measure());
         self.results
             .push(CommandResult::EventDeleted { event: id, notes });
         Ok(())
     }
 
-    /// Derives a new note on the instrument of a voice.
-    fn new_note(&self, voice: VoiceKey, id: NoteId, input: NoteInput) -> Result<Note, Rejection> {
-        let instrument = voice_part(self.parts, voice).instrument();
-        let note = match input {
-            NoteInput::Fret { fingering, key } => fretted(instrument, id, fingering, key),
-            NoteInput::Written { pitch, string } => written_note(instrument, id, pitch, string),
-        };
-        note.and_then(|note| checked(instrument, note))
-            .map_err(Rejection::Note)
+    /// Deletes a single note from an ordinary or grace chord, removing the
+    /// event too when it was the sole note, and cleans up any attached ties.
+    fn delete_note(&mut self, id: NoteId) -> Result<(), Rejection> {
+        if self.created_notes.contains(&id) {
+            return Err(Rejection::UnknownNote(id));
+        }
+        let home = *self
+            .index()
+            .notes
+            .get(&id)
+            .ok_or(Rejection::UnknownNote(id))?;
+        match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, event) = self.event(slot, time, event_id)?;
+                let measure = event.position().measure();
+                let updated = event.without_note(id);
+                let event_deleted = updated.is_none();
+                match updated {
+                    Some(kept) => {
+                        self.voice_events_mut(slot)[at] = kept;
+                    }
+                    None => {
+                        self.voice_events_mut(slot).remove(at);
+                        if let Some(index) = &mut self.index {
+                            index.events.remove(&event_id);
+                        }
+                    }
+                }
+                if let Some(index) = &mut self.index {
+                    index.notes.remove(&id);
+                }
+                self.remove_ties_for(&[id]);
+                self.mark(slot, measure);
+                self.results.push(CommandResult::NoteDeleted {
+                    note: id,
+                    event_deleted,
+                });
+                Ok(())
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, grace) = self.grace(slot, time, grace_id)?;
+                let measure = grace.position().measure();
+                let updated = grace.without_note(id);
+                let event_deleted = updated.is_none();
+                match updated {
+                    Some(kept) => {
+                        self.grace_events_mut(slot)[at] = kept;
+                    }
+                    None => {
+                        self.grace_events_mut(slot).remove(at);
+                        if let Some(index) = &mut self.index {
+                            index.graces.remove(&grace_id);
+                        }
+                    }
+                }
+                if let Some(index) = &mut self.index {
+                    index.notes.remove(&id);
+                }
+                self.mark(slot, measure);
+                self.results.push(CommandResult::NoteDeleted {
+                    note: id,
+                    event_deleted,
+                });
+                Ok(())
+            }
+        }
     }
 
-    /// Finds the voice in a slot.
-    fn voice_key(&self, slot: VoiceSlot) -> Result<VoiceKey, Rejection> {
-        for (part_index, part) in self.parts.iter().enumerate() {
-            for (staff_index, staff) in part.staves().iter().enumerate() {
-                if staff.id() != slot.staff() {
-                    continue;
+    /// Inserts a zero-duration grace event with one note at `(position, sequence)`.
+    fn insert_grace_note(
+        &mut self,
+        slot: VoiceSlot,
+        position: MeasurePosition,
+        sequence: u16,
+        kind: GraceKind,
+        value: WrittenValue,
+        input: NoteInput,
+    ) -> Result<(), Rejection> {
+        self.require_voice(slot)?;
+        let measure = position.measure();
+        let (measure_index, measure_length) = self.require_measure(measure)?;
+        if position.offset().value() > measure_length.value() {
+            return Err(Rejection::GraceOutOfMeasure {
+                position,
+                measure_length,
+            });
+        }
+        if self.grace_events_slice(slot).len() >= Voice::MAX_GRACE_EVENTS {
+            return Err(Rejection::TooManyGraceEvents(slot));
+        }
+        let key = (measure_index, position.offset(), sequence);
+        let at = match search_grace(&self.measures, self.grace_events_slice(slot), key) {
+            Ok(_) => {
+                return Err(Rejection::DuplicateGracePosition {
+                    voice: slot,
+                    position,
+                    sequence,
+                });
+            }
+            Err(at) => at,
+        };
+        let mut identities = self.identities;
+        let grace_id: GraceEventId = issue(&mut identities)?;
+        let note = self.new_note(slot, issue(&mut identities)?, input)?;
+        let note_id = note.id();
+        let grace = GraceEvent::new(grace_id, position, sequence, kind, value, note)
+            .map_err(Rejection::Value)?;
+        self.identities = identities;
+        self.mark(slot, measure);
+        self.created_grace_events.insert(grace_id);
+        self.created_notes.insert(note_id);
+        self.contributors.insert(note_id, vec![self.results.len()]);
+        if let Some(index) = &mut self.index {
+            index.graces.insert(grace_id, (slot, key));
+            index.notes.insert(note_id, NoteHome::Grace(grace_id));
+        }
+        self.grace_events_mut(slot).insert(at, grace);
+        self.results.push(CommandResult::GraceNoteInserted {
+            grace: grace_id,
+            note: note_id,
+        });
+        Ok(())
+    }
+
+    /// Deletes a grace event and its notes.
+    fn delete_grace_event(&mut self, id: GraceEventId) -> Result<(), Rejection> {
+        if self.created_grace_events.contains(&id) {
+            return Err(Rejection::UnknownGraceEvent(id));
+        }
+        let &(slot, time) = self
+            .index()
+            .graces
+            .get(&id)
+            .ok_or(Rejection::UnknownGraceEvent(id))?;
+        let (at, _) = self.grace(slot, time, id)?;
+        let grace = self.grace_events_mut(slot).remove(at);
+        let notes: Vec<NoteId> = grace.notes().iter().map(Note::id).collect();
+        if let Some(index) = &mut self.index {
+            index.graces.remove(&id);
+            for note in &notes {
+                index.notes.remove(note);
+            }
+        }
+        self.mark(slot, grace.position().measure());
+        self.results
+            .push(CommandResult::GraceEventDeleted { grace: id, notes });
+        Ok(())
+    }
+
+    /// Adds a tie between two compatible ordinary notes.
+    fn add_tie(&mut self, from_ref: NoteRef, to_ref: NoteRef) -> Result<(), Rejection> {
+        let from = self.resolve_note_ref(from_ref)?;
+        let to = self.resolve_note_ref(to_ref)?;
+        if from == to {
+            return Err(invalid_tie(StructureError::SelfTie(from)));
+        }
+        let (from_slot, from_m, from_len, _, from_end, from_midi) =
+            self.ordinary_note_info(from)
+                .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
+        let (to_slot, to_m, _, to_onset, _, to_midi) = self
+            .ordinary_note_info(to)
+            .ok_or(invalid_tie(StructureError::UnknownTieNote(to)))?;
+        if from_slot != to_slot {
+            return Err(invalid_tie(StructureError::CrossVoiceTie { from, to }));
+        }
+        let (Some(fm), Some(tm)) = (from_midi, to_midi) else {
+            return Err(invalid_tie(StructureError::PercussionTie { from, to }));
+        };
+        if fm != tm {
+            return Err(invalid_tie(StructureError::TiePitchMismatch { from, to }));
+        }
+        let tie = Tie::new(from, to);
+        if self.ties.contains(&tie) {
+            return Err(invalid_tie(StructureError::DuplicateTie { from, to }));
+        }
+        if self.ties.len() >= Score::MAX_TIES {
+            return Err(invalid_tie(StructureError::TooManyTies));
+        }
+
+        let is_intra = from_m == to_m && from_end == to_onset;
+        let adjacent_pairs = self.timeline.adjacent_form_pairs();
+        let is_cross = from_end.value() == from_len.value()
+            && to_onset == LocalOffset::ZERO
+            && adjacent_pairs.contains_key(&(from_m, to_m));
+        if !(is_intra || is_cross) {
+            return Err(invalid_tie(StructureError::InvalidTieAdjacency {
+                from,
+                to,
+            }));
+        }
+
+        // Check non-ambiguity against existing ties.
+        let existing_ties = self.ties.clone();
+        for existing in existing_ties {
+            let Some((_, ef_m, _, _, ef_end, _)) = self.ordinary_note_info(existing.from()) else {
+                continue;
+            };
+            let Some((_, et_m, _, et_onset, _, _)) = self.ordinary_note_info(existing.to()) else {
+                continue;
+            };
+            let existing_intra = ef_m == et_m && ef_end == et_onset;
+            if is_intra && existing_intra && (existing.from() == from || existing.to() == to) {
+                return Err(invalid_tie(StructureError::AmbiguousTie { from, to }));
+            }
+            if is_cross
+                && !existing_intra
+                && ((existing.from() == from && et_m == to_m)
+                    || (ef_m == from_m && existing.to() == to))
+            {
+                return Err(invalid_tie(StructureError::AmbiguousTie { from, to }));
+            }
+        }
+
+        self.mark(from_slot, from_m);
+        self.mark(to_slot, to_m);
+        self.read(Dependency::Tie {
+            voice: from_slot,
+            from_measure: from_m,
+            to_measure: to_m,
+        });
+        self.ties.push(tie);
+        self.results.push(CommandResult::TieAdded { from, to });
+        Ok(())
+    }
+
+    /// Removes an existing tie.
+    fn remove_tie(&mut self, from: NoteId, to: NoteId) -> Result<(), Rejection> {
+        if self.created_notes.contains(&from) || self.created_notes.contains(&to) {
+            return Err(Rejection::UnknownTie { from, to });
+        }
+        let target = Tie::new(from, to);
+        let pos = self
+            .ties
+            .iter()
+            .position(|&t| t == target)
+            .ok_or(Rejection::UnknownTie { from, to })?;
+        if let (Some((slot, from_m, ..)), Some((_, to_m, ..))) =
+            (self.ordinary_note_info(from), self.ordinary_note_info(to))
+        {
+            self.mark(slot, from_m);
+            self.mark(slot, to_m);
+            self.read(Dependency::Tie {
+                voice: slot,
+                from_measure: from_m,
+                to_measure: to_m,
+            });
+        }
+        self.ties.remove(pos);
+        self.results.push(CommandResult::TieRemoved { from, to });
+        Ok(())
+    }
+
+    fn set_clef(
+        &mut self,
+        staff_id: StaffId,
+        position: MeasurePosition,
+        clef: Clef,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        let is_percussion = matches!(
+            self.parts[part_index].instrument(),
+            InstrumentAssignment::Percussion(_)
+        );
+        if clef.is_percussion() != is_percussion {
+            return Err(invalid_marking(StructureError::ClefOnWrongInstrument {
+                part: part_id,
+                staff: staff_id,
+                clef,
+            }));
+        }
+        let (m_index, m_len) = self.require_measure(position.measure())?;
+        if position.offset().value() >= m_len.value() {
+            return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                position,
+                measure_length: m_len,
+            }));
+        }
+        self.read_staff_context(part_id, staff_id);
+
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut clefs = staff.clefs().to_vec();
+        let target_key = (m_index, position.offset());
+        let change = ClefChange::new(position, clef);
+        match clefs.binary_search_by_key(&target_key, |c| {
+            (
+                self.measures
+                    .get(&c.position().measure())
+                    .map_or(usize::MAX, |&(i, _)| i),
+                c.position().offset(),
+            )
+        }) {
+            Ok(idx) => clefs[idx] = change,
+            Err(idx) => {
+                if clefs.len() >= Staff::MAX_CLEFS {
+                    return Err(invalid_marking(StructureError::TooManyClefs(staff_id)));
                 }
-                if let Some(voice_index) = staff
-                    .voices()
-                    .iter()
-                    .position(|voice| voice.number() == slot.voice())
-                {
-                    return Ok((part_index, staff_index, voice_index));
+                clefs.insert(idx, change);
+            }
+        }
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            clefs.into(),
+            Arc::from(self.parts[part_index].staves()[staff_index].key_changes()),
+            Arc::from(self.parts[part_index].staves()[staff_index].dynamics()),
+        );
+        self.results.push(CommandResult::ClefSet {
+            staff: staff_id,
+            position,
+        });
+        Ok(())
+    }
+
+    fn remove_clef(
+        &mut self,
+        staff_id: StaffId,
+        position: MeasurePosition,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        self.read_staff_context(part_id, staff_id);
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut clefs = staff.clefs().to_vec();
+        let pos = clefs
+            .iter()
+            .position(|c| c.position() == position)
+            .ok_or(Rejection::MissingMarking)?;
+        clefs.remove(pos);
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            clefs.into(),
+            Arc::from(self.parts[part_index].staves()[staff_index].key_changes()),
+            Arc::from(self.parts[part_index].staves()[staff_index].dynamics()),
+        );
+        self.results.push(CommandResult::ClefRemoved {
+            staff: staff_id,
+            position,
+        });
+        Ok(())
+    }
+
+    fn set_written_key(
+        &mut self,
+        staff_id: StaffId,
+        measure: MeasureId,
+        key: KeySignature,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        let Some(transposition) = self.parts[part_index].instrument().transposition() else {
+            return Err(invalid_marking(StructureError::KeySignatureOnPercussion {
+                part: part_id,
+                staff: staff_id,
+            }));
+        };
+        let (m_index, _) = self.require_measure(measure)?;
+        if transposition.concert_key(key).is_none() {
+            return Err(invalid_marking(StructureError::UnrepresentableConcertKey {
+                part: part_id,
+                staff: staff_id,
+                measure,
+                written: key,
+            }));
+        }
+        self.read_staff_context(part_id, staff_id);
+
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut keys = staff.key_changes().to_vec();
+        let change = KeyChange::new(measure, key);
+        match keys.binary_search_by_key(&m_index, |k| {
+            self.measures
+                .get(&k.measure())
+                .map_or(usize::MAX, |&(i, _)| i)
+        }) {
+            Ok(idx) => keys[idx] = change,
+            Err(idx) => {
+                if keys.len() >= Staff::MAX_KEY_CHANGES {
+                    return Err(invalid_marking(StructureError::TooManyKeyChanges(staff_id)));
+                }
+                keys.insert(idx, change);
+            }
+        }
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            Arc::from(self.parts[part_index].staves()[staff_index].clefs()),
+            keys.into(),
+            Arc::from(self.parts[part_index].staves()[staff_index].dynamics()),
+        );
+        self.results.push(CommandResult::WrittenKeySet {
+            staff: staff_id,
+            measure,
+        });
+        Ok(())
+    }
+
+    fn remove_written_key(
+        &mut self,
+        staff_id: StaffId,
+        measure: MeasureId,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        self.read_staff_context(part_id, staff_id);
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut keys = staff.key_changes().to_vec();
+        let pos = keys
+            .iter()
+            .position(|k| k.measure() == measure)
+            .ok_or(Rejection::MissingMarking)?;
+        keys.remove(pos);
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            Arc::from(self.parts[part_index].staves()[staff_index].clefs()),
+            keys.into(),
+            Arc::from(self.parts[part_index].staves()[staff_index].dynamics()),
+        );
+        self.results.push(CommandResult::WrittenKeyRemoved {
+            staff: staff_id,
+            measure,
+        });
+        Ok(())
+    }
+
+    fn set_dynamic(
+        &mut self,
+        staff_id: StaffId,
+        position: MeasurePosition,
+        voice: Option<VoiceNumber>,
+        dynamic: Dynamic,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        if let Some(v) = voice
+            && self.parts[part_index].staves()[staff_index]
+                .voice(v)
+                .is_none()
+        {
+            return Err(invalid_marking(StructureError::UnknownDynamicVoice {
+                staff: staff_id,
+                voice: v,
+            }));
+        }
+        let (m_index, m_len) = self.require_measure(position.measure())?;
+        if position.offset().value() >= m_len.value() {
+            return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                position,
+                measure_length: m_len,
+            }));
+        }
+        self.read_staff_context(part_id, staff_id);
+
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut dynamics = staff.dynamics().to_vec();
+        let target_key = (
+            m_index,
+            position.offset(),
+            voice.map_or(0, VoiceNumber::get),
+        );
+        let mark = DynamicMark::new(position, voice, dynamic);
+        match dynamics.binary_search_by_key(&target_key, |d| {
+            (
+                self.measures
+                    .get(&d.position().measure())
+                    .map_or(usize::MAX, |&(i, _)| i),
+                d.position().offset(),
+                d.voice_scope().map_or(0, VoiceNumber::get),
+            )
+        }) {
+            Ok(idx) => dynamics[idx] = mark,
+            Err(idx) => {
+                if dynamics.len() >= Staff::MAX_DYNAMICS {
+                    return Err(invalid_marking(StructureError::TooManyDynamics(staff_id)));
+                }
+                dynamics.insert(idx, mark);
+            }
+        }
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            Arc::from(self.parts[part_index].staves()[staff_index].clefs()),
+            Arc::from(self.parts[part_index].staves()[staff_index].key_changes()),
+            dynamics.into(),
+        );
+        self.results.push(CommandResult::DynamicSet {
+            staff: staff_id,
+            position,
+            voice,
+        });
+        Ok(())
+    }
+
+    fn remove_dynamic(
+        &mut self,
+        staff_id: StaffId,
+        position: MeasurePosition,
+        voice: Option<VoiceNumber>,
+    ) -> Result<(), Rejection> {
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        self.read_staff_context(part_id, staff_id);
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut dynamics = staff.dynamics().to_vec();
+        let pos = dynamics
+            .iter()
+            .position(|d| d.position() == position && d.voice_scope() == voice)
+            .ok_or(Rejection::MissingMarking)?;
+        dynamics.remove(pos);
+        self.replace_staff_markings(
+            part_index,
+            staff_index,
+            Arc::from(self.parts[part_index].staves()[staff_index].clefs()),
+            Arc::from(self.parts[part_index].staves()[staff_index].key_changes()),
+            dynamics.into(),
+        );
+        self.results.push(CommandResult::DynamicRemoved {
+            staff: staff_id,
+            position,
+            voice,
+        });
+        Ok(())
+    }
+
+    fn set_written_tempo(
+        &mut self,
+        position: MeasurePosition,
+        mark: TempoMark,
+    ) -> Result<(), Rejection> {
+        let (_, m_len) = self.require_measure(position.measure())?;
+        if position.offset().value() >= m_len.value() {
+            return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                position,
+                measure_length: m_len,
+            }));
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        let mut list: Vec<WrittenTempo> = self
+            .timeline
+            .written_tempos()
+            .iter()
+            .copied()
+            .filter(|wt| wt.position() != position)
+            .collect();
+        if list.len() >= Timeline::MAX_WRITTEN_TEMPOS {
+            return Err(invalid_marking(StructureError::TooManyWrittenTempos));
+        }
+        list.push(WrittenTempo::new(position, mark));
+        self.timeline = self
+            .timeline
+            .clone()
+            .with_written_tempos(list)
+            .map_err(invalid_marking)?;
+        self.results
+            .push(CommandResult::WrittenTempoSet { position });
+        Ok(())
+    }
+
+    fn remove_written_tempo(&mut self, position: MeasurePosition) -> Result<(), Rejection> {
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        let mut list = self.timeline.written_tempos().to_vec();
+        let pos = list
+            .iter()
+            .position(|wt| wt.position() == position)
+            .ok_or(Rejection::MissingMarking)?;
+        list.remove(pos);
+        self.timeline = self
+            .timeline
+            .clone()
+            .with_written_tempos(list)
+            .map_err(invalid_marking)?;
+        self.results
+            .push(CommandResult::WrittenTempoRemoved { position });
+        Ok(())
+    }
+
+    fn set_repeat_markers(&mut self, marker: &RepeatMarker) -> Result<(), Rejection> {
+        let measure = marker.measure();
+        self.require_measure(measure)?;
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        let mut list: Vec<RepeatMarker> = self
+            .timeline
+            .repeat_markers()
+            .iter()
+            .filter(|m| m.measure() != measure)
+            .cloned()
+            .collect();
+        if !marker.is_plain() {
+            list.push(marker.clone());
+        }
+        self.timeline = self
+            .timeline
+            .clone()
+            .with_repeat_markers(list)
+            .map_err(invalid_marking)?;
+        self.results
+            .push(CommandResult::RepeatMarkersSet { measure });
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Structural score, measure and copy commands
+    // -------------------------------------------------------------------------
+
+    fn add_part(
+        &mut self,
+        instrument: InstrumentAssignment,
+        staves_count: u8,
+        voices_per_staff: u8,
+    ) -> Result<(), Rejection> {
+        if staves_count == 0 {
+            return Err(Rejection::ZeroStaves);
+        }
+        if usize::from(staves_count) > Part::MAX_STAVES {
+            return Err(Rejection::TooManyNewStaves);
+        }
+        if voices_per_staff == 0 {
+            return Err(Rejection::Value(ValueError::ZeroVoiceNumber));
+        }
+        if self.parts.len() >= Score::MAX_PARTS {
+            return Err(invalid_structure(StructureError::TooManyParts));
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+
+        let mut identities = self.identities;
+        let part_id: PartId = issue(&mut identities)?;
+        let mut staves = Vec::with_capacity(usize::from(staves_count));
+        let mut staff_ids = Vec::with_capacity(usize::from(staves_count));
+        for _ in 0..staves_count {
+            let sid: StaffId = issue(&mut identities)?;
+            let mut voices = Vec::with_capacity(usize::from(voices_per_staff));
+            for v in 1..=voices_per_staff {
+                let vn = VoiceNumber::new(v).map_err(Rejection::Value)?;
+                voices.push(Voice::new(vn, []).map_err(invalid_structure)?);
+            }
+            staves.push(Staff::new(sid, voices).map_err(invalid_structure)?);
+            staff_ids.push(sid);
+        }
+        let part = Part::new(part_id, instrument, staves).map_err(invalid_structure)?;
+
+        self.identities = identities;
+        self.has_score = true;
+        self.created_parts.insert(part_id);
+        for &sid in &staff_ids {
+            self.created_staves.insert(sid);
+        }
+        self.parts.push(part);
+        self.index = None;
+        self.results.push(CommandResult::PartAdded {
+            part: part_id,
+            staves: staff_ids,
+        });
+        Ok(())
+    }
+
+    fn delete_part(&mut self, part_id: PartId) -> Result<(), Rejection> {
+        if self.created_parts.contains(&part_id) {
+            return Err(Rejection::UnknownPart(part_id));
+        }
+        let part_index = self
+            .parts
+            .iter()
+            .position(|p| p.id() == part_id)
+            .ok_or(Rejection::UnknownPart(part_id))?;
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+        self.read(Dependency::Instrument(part_id));
+
+        let removed_part = self.parts.remove(part_index);
+        let mut deleted_notes = Vec::new();
+        for staff in removed_part.staves() {
+            for voice in staff.voices() {
+                let slot = VoiceSlot::new(staff.id(), voice.number());
+                let events = self
+                    .voices
+                    .remove(&slot)
+                    .unwrap_or_else(|| voice.events().to_vec());
+                for event in &events {
+                    for note in event.notes() {
+                        deleted_notes.push(note.id());
+                    }
+                }
+                self.grace_voices.remove(&slot);
+            }
+        }
+        self.remove_ties_for(&deleted_notes);
+        self.index = None;
+        self.results
+            .push(CommandResult::PartDeleted { part: part_id });
+        Ok(())
+    }
+
+    fn add_staff(&mut self, part_id: PartId, voices_count: u8) -> Result<(), Rejection> {
+        if self.created_parts.contains(&part_id) {
+            return Err(Rejection::UnknownPart(part_id));
+        }
+        if voices_count == 0 {
+            return Err(Rejection::Value(ValueError::ZeroVoiceNumber));
+        }
+        let part_index = self
+            .parts
+            .iter()
+            .position(|p| p.id() == part_id)
+            .ok_or(Rejection::UnknownPart(part_id))?;
+        if self.parts[part_index].staves().len() >= Part::MAX_STAVES {
+            return Err(invalid_structure(StructureError::TooManyStaves(part_id)));
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+        self.read(Dependency::Instrument(part_id));
+
+        let mut identities = self.identities;
+        let staff_id: StaffId = issue(&mut identities)?;
+        let mut voices = Vec::with_capacity(usize::from(voices_count));
+        for v in 1..=voices_count {
+            let vn = VoiceNumber::new(v).map_err(Rejection::Value)?;
+            voices.push(Voice::new(vn, []).map_err(invalid_structure)?);
+        }
+        let staff = Staff::new(staff_id, voices).map_err(invalid_structure)?;
+
+        self.identities = identities;
+        self.created_staves.insert(staff_id);
+        let mut staves = self.parts[part_index].staves().to_vec();
+        staves.push(staff);
+        self.parts[part_index] = self.parts[part_index].with_staves(staves);
+        self.index = None;
+        self.results.push(CommandResult::StaffAdded {
+            part: part_id,
+            staff: staff_id,
+        });
+        Ok(())
+    }
+
+    fn delete_staff(&mut self, staff_id: StaffId) -> Result<(), Rejection> {
+        if self.created_staves.contains(&staff_id) {
+            return Err(Rejection::UnknownStaff(staff_id));
+        }
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let part_id = self.parts[part_index].id();
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+        self.read(Dependency::Instrument(part_id));
+        self.read(Dependency::StaffMarkings(staff_id));
+
+        let mut staves = self.parts[part_index].staves().to_vec();
+        let removed_staff = staves.remove(staff_index);
+        self.parts[part_index] = self.parts[part_index].with_staves(staves);
+
+        let mut deleted_notes = Vec::new();
+        for voice in removed_staff.voices() {
+            let slot = VoiceSlot::new(staff_id, voice.number());
+            let events = self
+                .voices
+                .remove(&slot)
+                .unwrap_or_else(|| voice.events().to_vec());
+            for event in &events {
+                for note in event.notes() {
+                    deleted_notes.push(note.id());
+                }
+            }
+            self.grace_voices.remove(&slot);
+        }
+        self.remove_ties_for(&deleted_notes);
+        self.index = None;
+        self.results.push(CommandResult::StaffDeleted {
+            part: part_id,
+            staff: staff_id,
+        });
+        Ok(())
+    }
+
+    fn add_voice(&mut self, staff_id: StaffId, voice_number: VoiceNumber) -> Result<(), Rejection> {
+        if self.created_staves.contains(&staff_id) {
+            return Err(Rejection::UnknownStaff(staff_id));
+        }
+        let (part_index, staff_index) = self.locate_staff(staff_id)?;
+        let slot = VoiceSlot::new(staff_id, voice_number);
+        {
+            let staff = &self.parts[part_index].staves()[staff_index];
+            if staff.voice(voice_number).is_some() {
+                return Err(Rejection::DuplicateVoice(slot));
+            }
+            if staff.voices().len() >= Staff::MAX_VOICES {
+                return Err(invalid_structure(StructureError::TooManyVoices(staff_id)));
+            }
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+        self.read(Dependency::StaffMarkings(staff_id));
+
+        let staff = &self.parts[part_index].staves()[staff_index];
+        let mut voices = staff.voices().to_vec();
+        voices.push(Voice::new(voice_number, []).map_err(invalid_structure)?);
+        let updated_staff = staff.with_voices(voices);
+        let mut staves = self.parts[part_index].staves().to_vec();
+        staves[staff_index] = updated_staff;
+        self.parts[part_index] = self.parts[part_index].with_staves(staves);
+        self.index = None;
+        self.results.push(CommandResult::VoiceAdded { voice: slot });
+        Ok(())
+    }
+
+    fn insert_measure(
+        &mut self,
+        before: Option<MeasureId>,
+        length: OrdinaryLength,
+        time_signature: Option<TimeSignature>,
+        kind: MeasureKind,
+        form_placement: MeasureFormPlacement,
+    ) -> Result<(), Rejection> {
+        if let Some(target) = before
+            && (self.created_measures.contains(&target) || !self.measures.contains_key(&target))
+        {
+            return Err(Rejection::UnknownMeasure(target));
+        }
+        if self.timeline.measures().len() >= Timeline::MAX_OCCURRENCES {
+            return Err(Rejection::Form(StructureError::FormTooLong));
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        self.read(Dependency::Form);
+
+        let mut identities = self.identities;
+        let new_id: MeasureId = issue(&mut identities)?;
+        let new_measure = make_measure(new_id, length, time_signature, kind)?;
+
+        let mut measures = self.timeline.measures().to_vec();
+        let grid_pos = match before {
+            Some(target) => measures
+                .iter()
+                .position(|m| m.id() == target)
+                .ok_or(Rejection::UnknownMeasure(target))?,
+            None => measures.len(),
+        };
+        measures.insert(grid_pos, new_measure);
+
+        let mut order: Vec<MeasureId> = self.timeline.form().collect();
+        match form_placement {
+            MeasureFormPlacement::GridOnly => {}
+            MeasureFormPlacement::InForm => match before {
+                None => order.push(new_id),
+                Some(target) => {
+                    let mut matches = order.iter().enumerate().filter(|&(_, &m)| m == target);
+                    let first = matches.next().map(|(i, _)| i);
+                    let second = matches.next();
+                    match (first, second) {
+                        (Some(pos), None) => order.insert(pos, new_id),
+                        _ => return Err(Rejection::AmbiguousFormPlacement(target)),
+                    }
+                }
+            },
+        }
+
+        let candidate = self
+            .timeline
+            .with_measures_and_form(
+                measures,
+                order,
+                self.timeline.repeat_markers().to_vec(),
+                self.timeline.written_tempos().to_vec(),
+            )
+            .map_err(Rejection::Form)?;
+        self.check_clip_links(&candidate)?;
+
+        self.identities = identities;
+        self.created_measures.insert(new_id);
+        self.timeline = candidate;
+        self.measures = build_measures(&self.timeline);
+        self.index = None;
+        self.results
+            .push(CommandResult::MeasureInserted { measure: new_id });
+        Ok(())
+    }
+
+    fn set_measure_length(
+        &mut self,
+        measure_id: MeasureId,
+        length: OrdinaryLength,
+        time_signature: Option<TimeSignature>,
+        kind: MeasureKind,
+    ) -> Result<(), Rejection> {
+        if self.created_measures.contains(&measure_id) || !self.measures.contains_key(&measure_id) {
+            return Err(Rejection::UnknownMeasure(measure_id));
+        }
+        let updated = make_measure(measure_id, length, time_signature, kind)?;
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        self.read(Dependency::Form);
+
+        // Verify no event, grace event, staff marking or written tempo overflows.
+        for part in &self.parts {
+            for staff in part.staves() {
+                for change in staff.clefs() {
+                    if change.position().measure() == measure_id
+                        && change.position().offset().value() >= length.value()
+                    {
+                        return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                            position: change.position(),
+                            measure_length: length,
+                        }));
+                    }
+                }
+                for mark in staff.dynamics() {
+                    if mark.position().measure() == measure_id
+                        && mark.position().offset().value() >= length.value()
+                    {
+                        return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                            position: mark.position(),
+                            measure_length: length,
+                        }));
+                    }
+                }
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    for event in self.voice_events_slice(slot) {
+                        if event.position().measure() == measure_id
+                            && !fits_measure(event.end(), length)
+                        {
+                            return Err(Rejection::MeasureOverflow {
+                                position: event.position(),
+                                end: event.end(),
+                                measure_length: length,
+                            });
+                        }
+                    }
+                    for grace in self.grace_events_slice(slot) {
+                        if grace.position().measure() == measure_id
+                            && grace.position().offset().value() > length.value()
+                        {
+                            return Err(Rejection::GraceOutOfMeasure {
+                                position: grace.position(),
+                                measure_length: length,
+                            });
+                        }
+                    }
                 }
             }
         }
-        Err(Rejection::UnknownVoice(slot))
+        for wt in self.timeline.written_tempos() {
+            if wt.position().measure() == measure_id
+                && wt.position().offset().value() >= length.value()
+            {
+                return Err(invalid_marking(StructureError::MarkingOutOfMeasure {
+                    position: wt.position(),
+                    measure_length: length,
+                }));
+            }
+        }
+
+        let mut measures = self.timeline.measures().to_vec();
+        let idx = measures
+            .iter()
+            .position(|m| m.id() == measure_id)
+            .ok_or(Rejection::UnknownMeasure(measure_id))?;
+        measures[idx] = updated;
+        let order: Vec<MeasureId> = self.timeline.form().collect();
+        let candidate = self
+            .timeline
+            .with_measures_and_form(
+                measures,
+                order,
+                self.timeline.repeat_markers().to_vec(),
+                self.timeline.written_tempos().to_vec(),
+            )
+            .map_err(Rejection::Form)?;
+        self.check_clip_links(&candidate)?;
+
+        self.timeline = candidate;
+        self.measures = build_measures(&self.timeline);
+        self.results.push(CommandResult::MeasureLengthChanged {
+            measure: measure_id,
+        });
+        Ok(())
     }
 
-    /// Finds an event by identity or by the command that inserted it.
-    fn locate(&mut self, target: EventRef) -> Result<(VoiceKey, TimeKey, EventId), Rejection> {
+    fn delete_measure(&mut self, measure_id: MeasureId) -> Result<(), Rejection> {
+        if self.created_measures.contains(&measure_id) || !self.measures.contains_key(&measure_id) {
+            return Err(Rejection::UnknownMeasure(measure_id));
+        }
+        if self.timeline.measures().len() <= 1 {
+            return Err(Rejection::LastMeasure(measure_id));
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        self.read(Dependency::Form);
+
+        let measures: Vec<Measure> = self
+            .timeline
+            .measures()
+            .iter()
+            .copied()
+            .filter(|m| m.id() != measure_id)
+            .collect();
+        let order: Vec<MeasureId> = self.timeline.form().filter(|&m| m != measure_id).collect();
+        let repeat_markers: Vec<RepeatMarker> = self
+            .timeline
+            .repeat_markers()
+            .iter()
+            .filter(|m| m.measure() != measure_id)
+            .cloned()
+            .collect();
+        let written_tempos: Vec<WrittenTempo> = self
+            .timeline
+            .written_tempos()
+            .iter()
+            .copied()
+            .filter(|wt| wt.position().measure() != measure_id)
+            .collect();
+        let candidate = self
+            .timeline
+            .with_measures_and_form(measures, order, repeat_markers, written_tempos)
+            .map_err(Rejection::Form)?;
+        self.check_clip_links(&candidate)?;
+
+        // Remove all events, grace events, ties and staff markings in `measure_id`.
+        let mut deleted_notes = Vec::new();
+        let mut slots_to_mark = Vec::new();
+        for part_index in 0..self.parts.len() {
+            let staff_count = self.parts[part_index].staves().len();
+            for staff_index in 0..staff_count {
+                let staff = &self.parts[part_index].staves()[staff_index];
+                let staff_id = staff.id();
+                let clefs: Vec<ClefChange> = staff
+                    .clefs()
+                    .iter()
+                    .copied()
+                    .filter(|c| c.position().measure() != measure_id)
+                    .collect();
+                let keys: Vec<KeyChange> = staff
+                    .key_changes()
+                    .iter()
+                    .copied()
+                    .filter(|k| k.measure() != measure_id)
+                    .collect();
+                let dynamics: Vec<DynamicMark> = staff
+                    .dynamics()
+                    .iter()
+                    .copied()
+                    .filter(|d| d.position().measure() != measure_id)
+                    .collect();
+                if clefs.len() != staff.clefs().len()
+                    || keys.len() != staff.key_changes().len()
+                    || dynamics.len() != staff.dynamics().len()
+                {
+                    self.replace_staff_markings(
+                        part_index,
+                        staff_index,
+                        clefs.into(),
+                        keys.into(),
+                        dynamics.into(),
+                    );
+                }
+                let voice_numbers: Vec<VoiceNumber> = self.parts[part_index].staves()[staff_index]
+                    .voices()
+                    .iter()
+                    .map(Voice::number)
+                    .collect();
+                for vn in voice_numbers {
+                    let slot = VoiceSlot::new(staff_id, vn);
+                    let mut touched_here = false;
+                    if self
+                        .voice_events_slice(slot)
+                        .iter()
+                        .any(|e| e.position().measure() == measure_id)
+                    {
+                        let events = self.voice_events_mut(slot);
+                        events.retain(|e| {
+                            if e.position().measure() == measure_id {
+                                for note in e.notes() {
+                                    deleted_notes.push(note.id());
+                                }
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                        touched_here = true;
+                    }
+                    if self
+                        .grace_events_slice(slot)
+                        .iter()
+                        .any(|g| g.position().measure() == measure_id)
+                    {
+                        let graces = self.grace_events_mut(slot);
+                        graces.retain(|g| g.position().measure() != measure_id);
+                        touched_here = true;
+                    }
+                    if touched_here {
+                        slots_to_mark.push(slot);
+                    }
+                }
+            }
+        }
+        for slot in slots_to_mark {
+            self.mark(slot, measure_id);
+        }
+        self.remove_ties_for(&deleted_notes);
+        self.timeline = candidate;
+        self.measures = build_measures(&self.timeline);
+        self.index = None;
+        self.results.push(CommandResult::MeasureDeleted {
+            measure: measure_id,
+        });
+        Ok(())
+    }
+
+    fn copy_measures(
+        &mut self,
+        source: &[MeasureId],
+        target_start: MeasureId,
+        scope: &CopyScope,
+    ) -> Result<(), Rejection> {
+        if source.is_empty() {
+            return Err(Rejection::EmptyCopySource);
+        }
+        for &m in source {
+            self.require_measure(m)?;
+        }
+        let (target_start_idx, _) = self.require_measure(target_start)?;
+        let grid = self.timeline.measures();
+        if target_start_idx + source.len() > grid.len() {
+            return Err(Rejection::CopyTargetOutOfRange);
+        }
+        let target_measures: Vec<Measure> =
+            grid[target_start_idx..target_start_idx + source.len()].to_vec();
+        let target_ids: Vec<MeasureId> = target_measures.iter().map(Measure::id).collect();
+        let target_set: HashSet<MeasureId> = target_ids.iter().copied().collect();
+
+        // Resolve scoped parts.
+        let scoped_parts: Vec<usize> = match scope {
+            CopyScope::AllParts => (0..self.parts.len()).collect(),
+            CopyScope::Parts(ids) => {
+                if ids.is_empty() {
+                    return Err(Rejection::EmptyCopyScope);
+                }
+                let mut indices = Vec::with_capacity(ids.len());
+                let mut seen = HashSet::new();
+                for &pid in ids {
+                    if self.created_parts.contains(&pid) {
+                        return Err(Rejection::UnknownPart(pid));
+                    }
+                    let idx = self
+                        .parts
+                        .iter()
+                        .position(|p| p.id() == pid)
+                        .ok_or(Rejection::UnknownPart(pid))?;
+                    if seen.insert(idx) {
+                        indices.push(idx);
+                    }
+                }
+                indices
+            }
+        };
+
+        // Snapshot source events & grace events before mutating so overlapping
+        // source/target ranges stay deterministic, and check overflow & limits
+        // before minting any identities.
+        struct PlannedVoice {
+            slot: VoiceSlot,
+            copied_events: Vec<(usize, Event)>, // (range_index, source_event)
+            copied_graces: Vec<(usize, GraceEvent)>,
+            surviving_event_count: usize,
+            surviving_grace_count: usize,
+        }
+
+        let mut planned_voices: Vec<PlannedVoice> = Vec::new();
+        for &part_index in &scoped_parts {
+            for staff in self.parts[part_index].staves() {
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    let cur_events = self.voice_events_slice(slot);
+                    let cur_graces = self.grace_events_slice(slot);
+
+                    let mut copied_events = Vec::new();
+                    let mut copied_graces = Vec::new();
+                    for (idx, (&src_m, dst_measure)) in
+                        source.iter().zip(&target_measures).enumerate()
+                    {
+                        for ev in cur_events
+                            .iter()
+                            .filter(|e| e.position().measure() == src_m)
+                        {
+                            if !fits_measure(ev.end(), dst_measure.actual_length()) {
+                                return Err(Rejection::MeasureOverflow {
+                                    position: MeasurePosition::new(
+                                        dst_measure.id(),
+                                        ev.position().offset(),
+                                    ),
+                                    end: ev.end(),
+                                    measure_length: dst_measure.actual_length(),
+                                });
+                            }
+                            copied_events.push((idx, ev.clone()));
+                        }
+                        for gr in cur_graces
+                            .iter()
+                            .filter(|g| g.position().measure() == src_m)
+                        {
+                            if gr.position().offset().value() > dst_measure.actual_length().value()
+                            {
+                                return Err(Rejection::GraceOutOfMeasure {
+                                    position: MeasurePosition::new(
+                                        dst_measure.id(),
+                                        gr.position().offset(),
+                                    ),
+                                    measure_length: dst_measure.actual_length(),
+                                });
+                            }
+                            copied_graces.push((idx, gr.clone()));
+                        }
+                    }
+
+                    let surviving_event_count = cur_events
+                        .iter()
+                        .filter(|e| !target_set.contains(&e.position().measure()))
+                        .count();
+                    let surviving_grace_count = cur_graces
+                        .iter()
+                        .filter(|g| !target_set.contains(&g.position().measure()))
+                        .count();
+                    if surviving_event_count + copied_events.len() > Voice::MAX_EVENTS {
+                        return Err(Rejection::TooManyEvents(slot));
+                    }
+                    if surviving_grace_count + copied_graces.len() > Voice::MAX_GRACE_EVENTS {
+                        return Err(Rejection::TooManyGraceEvents(slot));
+                    }
+                    planned_voices.push(PlannedVoice {
+                        slot,
+                        copied_events,
+                        copied_graces,
+                        surviving_event_count,
+                        surviving_grace_count,
+                    });
+                }
+            }
+        }
+
+        // Mint fresh identities and build copied events, grace events & note map.
+        let mut identities = self.identities;
+        let mut minted_events: Vec<EventId> = Vec::new();
+        let mut minted_notes: Vec<NoteId> = Vec::new();
+        let mut minted_graces: Vec<GraceEventId> = Vec::new();
+        // (old_note_id, source_range_index) -> new_note_id
+        let mut note_map: HashMap<(NoteId, usize), NoteId> = HashMap::new();
+        let mut voice_replacements: Vec<(VoiceSlot, Vec<Event>, Vec<GraceEvent>)> = Vec::new();
+
+        for pv in &planned_voices {
+            let mut new_events = Vec::with_capacity(pv.copied_events.len());
+            for (idx, src_ev) in &pv.copied_events {
+                let dst_m = target_ids[*idx];
+                let new_ev_id: EventId = issue(&mut identities)?;
+                let pos = MeasurePosition::new(dst_m, src_ev.position().offset());
+                let new_ev = if src_ev.is_rest() {
+                    Event::rest(new_ev_id, pos, src_ev.written_value()).map_err(Rejection::Value)?
+                } else {
+                    let mut notes = Vec::with_capacity(src_ev.notes().len());
+                    for src_note in src_ev.notes() {
+                        let new_note_id: NoteId = issue(&mut identities)?;
+                        note_map.insert((src_note.id(), *idx), new_note_id);
+                        minted_notes.push(new_note_id);
+                        notes.push(Note::new(new_note_id, src_note.content()));
+                    }
+                    Event::chord(new_ev_id, pos, src_ev.written_value(), notes)
+                        .map_err(Rejection::Value)?
+                };
+                minted_events.push(new_ev_id);
+                new_events.push(new_ev);
+            }
+
+            let mut new_graces = Vec::with_capacity(pv.copied_graces.len());
+            for (idx, src_gr) in &pv.copied_graces {
+                let dst_m = target_ids[*idx];
+                let new_gr_id: GraceEventId = issue(&mut identities)?;
+                let pos = MeasurePosition::new(dst_m, src_gr.position().offset());
+                let mut notes = Vec::with_capacity(src_gr.notes().len());
+                for src_note in src_gr.notes() {
+                    let new_note_id: NoteId = issue(&mut identities)?;
+                    minted_notes.push(new_note_id);
+                    notes.push(Note::new(new_note_id, src_note.content()));
+                }
+                minted_graces.push(new_gr_id);
+                new_graces.push(src_gr.relocated(new_gr_id, pos, notes));
+            }
+            let _ = (pv.surviving_event_count, pv.surviving_grace_count);
+            voice_replacements.push((pv.slot, new_events, new_graces));
+        }
+
+        // Reconnect internal ties (intra-bar and valid adjacent cross-bar within
+        // the copied range); drop boundary-crossing ties cleanly.
+        let adjacent_pairs = self.timeline.adjacent_form_pairs();
+        let existing_ties = self.ties.clone();
+        let mut reconnected_ties: Vec<Tie> = Vec::new();
+        for tie in existing_ties {
+            for (from_idx, &src_from_m) in source.iter().enumerate() {
+                let Some(&new_from) = note_map.get(&(tie.from(), from_idx)) else {
+                    continue;
+                };
+                // Intra-measure tie inside source[from_idx].
+                if let Some(&new_to) = note_map.get(&(tie.to(), from_idx))
+                    && let Some((_, fm, _, _, fend, _)) = self.ordinary_note_info(tie.from())
+                    && let Some((_, tm, _, tonset, _, _)) = self.ordinary_note_info(tie.to())
+                    && fm == src_from_m
+                    && tm == src_from_m
+                    && fend == tonset
+                {
+                    reconnected_ties.push(Tie::new(new_from, new_to));
+                }
+                // Cross-measure tie from source[from_idx] to source[from_idx + 1].
+                if let Some(to_idx) = from_idx.checked_add(1).filter(|&i| i < source.len())
+                    && let Some(&new_to) = note_map.get(&(tie.to(), to_idx))
+                    && let Some((_, fm, _, _, fend, _)) = self.ordinary_note_info(tie.from())
+                    && let Some((_, tm, _, tonset, _, _)) = self.ordinary_note_info(tie.to())
+                    && fm == src_from_m
+                    && tm == source[to_idx]
+                    && fend.value() == target_measures[from_idx].actual_length().value()
+                    && tonset == LocalOffset::ZERO
+                    && adjacent_pairs.contains_key(&(target_ids[from_idx], target_ids[to_idx]))
+                {
+                    reconnected_ties.push(Tie::new(new_from, new_to));
+                }
+            }
+        }
+
+        // Collect old notes in target cells that will be replaced so their ties are removed.
+        let mut overwritten_notes = Vec::new();
+        for (slot, _, _) in &voice_replacements {
+            for ev in self.voice_events_slice(*slot) {
+                if target_set.contains(&ev.position().measure()) {
+                    for note in ev.notes() {
+                        overwritten_notes.push(note.id());
+                    }
+                }
+            }
+        }
+        let overwritten_set: HashSet<NoteId> = overwritten_notes.iter().copied().collect();
+        let surviving_ties = self
+            .ties
+            .iter()
+            .filter(|t| !overwritten_set.contains(&t.from()) && !overwritten_set.contains(&t.to()))
+            .count();
+        if surviving_ties + reconnected_ties.len() > Score::MAX_TIES {
+            return Err(invalid_tie(StructureError::TooManyTies));
+        }
+
+        // Commit the copy into draft state.
+        let command_index = self.results.len();
+        self.identities = identities;
+        for &eid in &minted_events {
+            self.created_events.insert(eid);
+        }
+        for &gid in &minted_graces {
+            self.created_grace_events.insert(gid);
+        }
+        for &nid in &minted_notes {
+            self.created_notes.insert(nid);
+            self.contributors.insert(nid, vec![command_index]);
+        }
+
+        for (slot, new_events, new_graces) in voice_replacements {
+            // Record reads on source cells and target cells.
+            for &src_m in source {
+                self.mark(slot, src_m);
+            }
+            for &dst_m in &target_ids {
+                self.mark(slot, dst_m);
+            }
+            let mut events: Vec<Event> = self
+                .voice_events_slice(slot)
+                .iter()
+                .filter(|e| !target_set.contains(&e.position().measure()))
+                .cloned()
+                .collect();
+            events.extend(new_events);
+            events.sort_by_key(|e| time_key(&self.measures, e));
+            self.voices.insert(slot, events);
+
+            let mut graces: Vec<GraceEvent> = self
+                .grace_events_slice(slot)
+                .iter()
+                .filter(|g| !target_set.contains(&g.position().measure()))
+                .cloned()
+                .collect();
+            graces.extend(new_graces);
+            graces.sort_by_key(|g| grace_time_key(&self.measures, g));
+            self.grace_voices.insert(slot, graces);
+        }
+        self.remove_ties_for(&overwritten_notes);
+        for tie in reconnected_ties {
+            if !self.ties.contains(&tie) {
+                self.ties.push(tie);
+            }
+        }
+        self.index = None;
+        self.results.push(CommandResult::MeasuresCopied {
+            target_measures: target_ids,
+            events: minted_events,
+            notes: minted_notes,
+        });
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Instrument, timing, form, and clip commands
+    // -------------------------------------------------------------------------
+
+    /// Retunes a fretted part under an explicit fret-preserving or
+    /// pitch-preserving policy.
+    fn retune_part(
+        &mut self,
+        part_id: PartId,
+        new_fretted: &FrettedInstrument,
+        policy: &RetunePolicy,
+    ) -> Result<(), Rejection> {
+        if self.created_parts.contains(&part_id) {
+            return Err(Rejection::UnknownPart(part_id));
+        }
+        let part_index = self
+            .parts
+            .iter()
+            .position(|part| part.id() == part_id)
+            .ok_or(Rejection::UnknownPart(part_id))?;
+        let old_assignment = self.parts[part_index].instrument().clone();
+        let InstrumentAssignment::Fretted(old_fretted) = &old_assignment else {
+            return Err(Rejection::NotFrettedPart(part_id));
+        };
+
+        self.read(Dependency::Document);
+        self.read(Dependency::Instrument(part_id));
+
+        let mut explicit_choices: HashMap<NoteId, StringNumber> = HashMap::new();
+        if let RetunePolicy::PreservePitches { choices } = policy {
+            let mut part_notes = HashSet::new();
+            for staff in self.parts[part_index].staves() {
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    for event in self.voice_events_slice(slot) {
+                        for note in event.notes() {
+                            if !self.created_notes.contains(&note.id()) {
+                                part_notes.insert(note.id());
+                            }
+                        }
+                    }
+                    for grace in self.grace_events_slice(slot) {
+                        for note in grace.notes() {
+                            if !self.created_notes.contains(&note.id()) {
+                                part_notes.insert(note.id());
+                            }
+                        }
+                    }
+                }
+            }
+            for choice in choices {
+                if explicit_choices
+                    .insert(choice.note, choice.string)
+                    .is_some()
+                {
+                    return Err(Rejection::DuplicateRetuneChoice(choice.note));
+                }
+                if !part_notes.contains(&choice.note) {
+                    return Err(Rejection::RetuneChoiceNotInPart {
+                        part: part_id,
+                        note: choice.note,
+                    });
+                }
+            }
+        }
+
+        let new_assignment = InstrumentAssignment::Fretted(new_fretted.clone());
+        let mut updated_voices: Vec<(VoiceSlot, Vec<Event>, Vec<MeasureId>)> = Vec::new();
+        let mut updated_graces: Vec<(VoiceSlot, Vec<GraceEvent>, Vec<MeasureId>)> = Vec::new();
+        let mut ambiguities: Vec<RetuneAmbiguity> = Vec::new();
+        let mut newly_affected_notes: Vec<NoteId> = Vec::new();
+
+        let slots: Vec<VoiceSlot> = self.parts[part_index]
+            .staves()
+            .iter()
+            .flat_map(|s| {
+                s.voices()
+                    .iter()
+                    .map(move |v| VoiceSlot::new(s.id(), v.number()))
+            })
+            .collect();
+
+        let staff_key_schedules: HashMap<StaffId, Vec<(usize, KeySignature)>> = self.parts
+            [part_index]
+            .staves()
+            .iter()
+            .map(|staff| {
+                let keys = staff
+                    .key_changes()
+                    .iter()
+                    .filter_map(|kc| {
+                        self.measures
+                            .get(&kc.measure())
+                            .map(|&(idx, _)| (idx, kc.written()))
+                    })
+                    .collect();
+                (staff.id(), keys)
+            })
+            .collect();
+
+        let effective_concert_key =
+            |staff_id: StaffId, measure: MeasureId, fallback: KeySignature| -> KeySignature {
+                let Some(&(target_idx, _)) = self.measures.get(&measure) else {
+                    return fallback;
+                };
+                let Some(keys) = staff_key_schedules.get(&staff_id) else {
+                    return fallback;
+                };
+                let mut active = None;
+                for &(idx, written) in keys {
+                    if idx <= target_idx {
+                        active = Some(written);
+                    } else {
+                        break;
+                    }
+                }
+                active
+                    .and_then(|written| new_fretted.transposition().concert_key(written))
+                    .unwrap_or(fallback)
+            };
+
+        let mut adapt_note = |staff_id: StaffId,
+                              measure: MeasureId,
+                              note: &Note,
+                              event_changed: &mut bool|
+         -> Result<Note, Rejection> {
+            let adapted = match policy {
+                RetunePolicy::PreserveFrets { fallback_key } => {
+                    let concert_key = effective_concert_key(staff_id, measure, *fallback_key);
+                    retune_note_preserve_frets(old_fretted, new_fretted, note, concert_key)
+                        .map_err(Rejection::Note)?
+                }
+                RetunePolicy::PreservePitches { .. } => {
+                    let chosen = explicit_choices.get(&note.id()).copied();
+                    match retune_note_preserve_pitches(old_fretted, new_fretted, note, chosen)
+                        .map_err(Rejection::Note)?
+                    {
+                        RetunedPitchNote::Note(updated) => updated,
+                        RetunedPitchNote::Ambiguous {
+                            note: ambiguous_note,
+                            sounding,
+                            choices,
+                        } => {
+                            ambiguities.push(RetuneAmbiguity {
+                                note: ambiguous_note,
+                                sounding,
+                                choices,
+                            });
+                            note.clone()
+                        }
+                    }
+                }
+            };
+            if ambiguities.is_empty() {
+                let adapted =
+                    checked(part_id, &new_assignment, adapted).map_err(Rejection::Note)?;
+                let old_facts = note_facts(part_id, &old_assignment, note).ok();
+                let new_facts = note_facts(part_id, &new_assignment, &adapted).ok();
+                if adapted != *note {
+                    *event_changed = true;
+                    newly_affected_notes.push(adapted.id());
+                } else if old_facts != new_facts {
+                    newly_affected_notes.push(adapted.id());
+                }
+                Ok(adapted)
+            } else {
+                Ok(adapted)
+            }
+        };
+
+        for slot in slots {
+            let events_slice = self.voice_events_slice(slot).to_vec();
+            let mut new_events = Vec::with_capacity(events_slice.len());
+            let mut voice_changed = false;
+            let mut changed_measures = Vec::new();
+
+            for event in &events_slice {
+                let mut new_notes = Vec::with_capacity(event.notes().len());
+                let mut event_changed = false;
+                for note in event.notes() {
+                    new_notes.push(adapt_note(
+                        slot.staff(),
+                        event.position().measure(),
+                        note,
+                        &mut event_changed,
+                    )?);
+                }
+                if event_changed {
+                    voice_changed = true;
+                    changed_measures.push(event.position().measure());
+                    let replaced = Event::chord(
+                        event.id(),
+                        event.position(),
+                        event.written_value(),
+                        new_notes,
+                    )
+                    .map_err(Rejection::Value)?;
+                    new_events.push(replaced);
+                } else {
+                    new_events.push(event.clone());
+                }
+            }
+            if voice_changed {
+                updated_voices.push((slot, new_events, changed_measures));
+            }
+
+            let graces_slice = self.grace_events_slice(slot).to_vec();
+            let mut new_graces = Vec::with_capacity(graces_slice.len());
+            let mut graces_changed = false;
+            let mut grace_measures = Vec::new();
+
+            for grace in &graces_slice {
+                let mut new_notes = Vec::with_capacity(grace.notes().len());
+                let mut grace_changed = false;
+                for note in grace.notes() {
+                    new_notes.push(adapt_note(
+                        slot.staff(),
+                        grace.position().measure(),
+                        note,
+                        &mut grace_changed,
+                    )?);
+                }
+                if grace_changed {
+                    graces_changed = true;
+                    grace_measures.push(grace.position().measure());
+                    let replaced = GraceEvent::chord(
+                        grace.id(),
+                        grace.position(),
+                        grace.sequence(),
+                        grace.kind(),
+                        grace.written_value(),
+                        new_notes,
+                    )
+                    .map_err(Rejection::Value)?;
+                    new_graces.push(replaced);
+                } else {
+                    new_graces.push(grace.clone());
+                }
+            }
+            if graces_changed {
+                updated_graces.push((slot, new_graces, grace_measures));
+            }
+        }
+
+        if !ambiguities.is_empty() {
+            return Err(Rejection::RetuneChoices(ambiguities));
+        }
+
+        let command_index = self.results.len();
+        self.parts[part_index] = self.parts[part_index].with_instrument(new_assignment);
+        for (slot, new_events, measures) in updated_voices {
+            for measure in measures {
+                self.mark(slot, measure);
+            }
+            self.voices.insert(slot, new_events);
+        }
+        for (slot, new_graces, measures) in updated_graces {
+            for measure in measures {
+                self.mark(slot, measure);
+            }
+            self.grace_voices.insert(slot, new_graces);
+        }
+        for note in newly_affected_notes {
+            self.instrument_touched_notes
+                .entry(part_id)
+                .or_default()
+                .insert(note);
+            self.contributors
+                .entry(note)
+                .or_default()
+                .push(command_index);
+        }
+        self.results
+            .push(CommandResult::PartRetuned { part: part_id });
+        Ok(())
+    }
+
+    /// Remaps the MIDI note of one sound in a percussion kit.
+    fn remap_percussion(
+        &mut self,
+        part_id: PartId,
+        sound: PercussionSoundId,
+        midi: Option<u8>,
+    ) -> Result<(), Rejection> {
+        if self.created_parts.contains(&part_id) {
+            return Err(Rejection::UnknownPart(part_id));
+        }
+        let part_index = self
+            .parts
+            .iter()
+            .position(|part| part.id() == part_id)
+            .ok_or(Rejection::UnknownPart(part_id))?;
+        let old_kit = match self.parts[part_index].instrument() {
+            InstrumentAssignment::Percussion(kit) => kit.clone(),
+            _ => return Err(Rejection::NotPercussionPart(part_id)),
+        };
+        self.read(Dependency::Document);
+        self.read(Dependency::Instrument(part_id));
+
+        let old_midi = old_kit.sound(sound).and_then(|s| s.midi());
+        let new_kit = old_kit
+            .with_remapped_midi(sound, midi)
+            .map_err(Rejection::Value)?;
+
+        let command_index = self.results.len();
+        if old_midi != midi {
+            let slots: Vec<VoiceSlot> = self.parts[part_index]
+                .staves()
+                .iter()
+                .flat_map(|s| {
+                    s.voices()
+                        .iter()
+                        .map(move |v| VoiceSlot::new(s.id(), v.number()))
+                })
+                .collect();
+            for slot in slots {
+                for event in self.voice_events_slice(slot).to_vec() {
+                    for note in event.notes() {
+                        if note.percussion_sound() == Some(sound) {
+                            self.instrument_touched_notes
+                                .entry(part_id)
+                                .or_default()
+                                .insert(note.id());
+                            self.contributors
+                                .entry(note.id())
+                                .or_default()
+                                .push(command_index);
+                        }
+                    }
+                }
+                for grace in self.grace_events_slice(slot).to_vec() {
+                    for note in grace.notes() {
+                        if note.percussion_sound() == Some(sound) {
+                            self.instrument_touched_notes
+                                .entry(part_id)
+                                .or_default()
+                                .insert(note.id());
+                            self.contributors
+                                .entry(note.id())
+                                .or_default()
+                                .push(command_index);
+                        }
+                    }
+                }
+            }
+        }
+        self.parts[part_index] =
+            self.parts[part_index].with_instrument(InstrumentAssignment::Percussion(new_kit));
+        self.results.push(CommandResult::PercussionRemapped {
+            part: part_id,
+            sound,
+        });
+        Ok(())
+    }
+
+    /// Sets the linear tempo from a position on, replacing a change there.
+    fn set_tempo(&mut self, at: PerformancePosition, mark: TempoMark) -> Result<(), Rejection> {
+        self.read_placement();
+        let mut changes = self.timeline.tempo().changes().to_vec();
+        let change = TempoChange::new(at, mark);
+        match changes.binary_search_by(|existing| existing.at().cmp(&at)) {
+            Ok(index) => changes[index] = change,
+            Err(index) => changes.insert(index, change),
+        }
+        self.retime(changes)?;
+        self.results.push(CommandResult::TempoSet { at });
+        Ok(())
+    }
+
+    /// Removes a tempo change, except the one at the origin.
+    fn remove_tempo(&mut self, at: PerformancePosition) -> Result<(), Rejection> {
+        if at == PerformancePosition::ORIGIN {
+            return Err(Rejection::OriginTempo);
+        }
+        self.read_placement();
+        let mut changes = self.timeline.tempo().changes().to_vec();
+        let index = changes
+            .binary_search_by(|existing| existing.at().cmp(&at))
+            .map_err(|_| Rejection::NoTempoChange(at))?;
+        changes.remove(index);
+        self.retime(changes)?;
+        self.results.push(CommandResult::TempoRemoved { at });
+        Ok(())
+    }
+
+    fn retime(&mut self, changes: Vec<TempoChange>) -> Result<(), Rejection> {
+        let tempo = TempoMap::new(changes).map_err(Rejection::Tempo)?;
+        self.timeline = self.timeline.clone().with_tempo(tempo);
+        Ok(())
+    }
+
+    /// Plays the measures in another order. Every linked clip must keep the
+    /// occurrence and start it links to.
+    fn change_form(&mut self, order: &[MeasureId]) -> Result<(), Rejection> {
+        for &m in order {
+            if self.created_measures.contains(&m) {
+                return Err(Rejection::Form(StructureError::UnknownFormMeasure(m)));
+            }
+        }
+        self.read(Dependency::Document);
+        let timeline = self
+            .timeline
+            .clone()
+            .with_form(order.iter().copied())
+            .map_err(Rejection::Form)?;
+        self.check_clip_links(&timeline)?;
+        self.timeline = timeline;
+        self.results.push(CommandResult::FormChanged);
+        Ok(())
+    }
+
+    /// Places a range of a source on an audio track.
+    fn add_clip(
+        &mut self,
+        track: TrackId,
+        source_id: SourceId,
+        range: SourceRange,
+        anchor: &Anchor,
+        link: Option<Occurrence>,
+    ) -> Result<(), Rejection> {
+        let mut clips = self
+            .media
+            .track(track)
+            .ok_or(Rejection::UnknownTrack(track))?
+            .clips()
+            .to_vec();
+        if clips.len() >= Track::MAX_CLIPS {
+            return Err(Rejection::TooManyClips(track));
+        }
+        let source = self
+            .media
+            .source(source_id)
+            .ok_or(Rejection::UnknownSource(source_id))?;
+        if !range.fits(source.frames()) {
+            return Err(Rejection::RangeBeyondSource {
+                source: source_id,
+                end: range.end(),
+                frames: source.frames(),
+            });
+        }
+        let link = match link {
+            Some(occurrence) => {
+                if self.created_measures.contains(&occurrence.measure()) {
+                    return Err(Rejection::MissingOccurrence(occurrence));
+                }
+                let start = self
+                    .timeline
+                    .start_of(occurrence)
+                    .ok_or(Rejection::MissingOccurrence(occurrence))?;
+                Some(OccurrenceLink::new(occurrence, start))
+            }
+            None => None,
+        };
+        self.read(Dependency::Track(track));
+        self.read_placement();
+        let mut identities = self.identities;
+        let id = issue(&mut identities)?;
+        let mut clip = Clip::new(id, source_id, range, anchor.clone());
+        if let Some(link) = link {
+            clip = clip.with_link(link);
+        }
+        clips.push(clip);
+        self.identities = identities;
+        self.created_clips.insert(id);
+        self.media = self.media.with_track(track, clips);
+        self.results
+            .push(CommandResult::ClipAdded { track, clip: id });
+        Ok(())
+    }
+
+    /// Splits a clip at a source frame strictly inside its range.
+    fn split_clip(&mut self, clip_id: ClipId, at: SourceFrame) -> Result<(), Rejection> {
+        let (track, index, clip) = self.find_clip(clip_id)?;
+        let mut clips = self
+            .media
+            .track(track)
+            .ok_or(Rejection::UnknownTrack(track))?
+            .clips()
+            .to_vec();
+        if clips.len() >= Track::MAX_CLIPS {
+            return Err(Rejection::TooManyClips(track));
+        }
+        if at <= clip.range().start() || at >= clip.range().end() {
+            return Err(Rejection::SplitOutsideClip { clip: clip_id, at });
+        }
+        self.read(Dependency::Track(track));
+        self.read_placement();
+        let mut identities = self.identities;
+        let piece = issue(&mut identities)?;
+        let (first, second) = clip
+            .split(at, piece)
+            .ok_or(Rejection::SplitOutsideClip { clip: clip_id, at })?;
+        clips[index] = first;
+        clips.insert(index + 1, second);
+        self.identities = identities;
+        self.created_clips.insert(piece);
+        self.media = self.media.with_track(track, clips);
+        self.results.push(CommandResult::ClipSplit {
+            clip: clip_id,
+            piece,
+        });
+        Ok(())
+    }
+
+    /// Removes a clip's link to an occurrence.
+    fn unlink_clip(&mut self, clip_id: ClipId) -> Result<(), Rejection> {
+        let (track, index, clip) = self.find_clip(clip_id)?;
+        self.read(Dependency::Track(track));
+        let mut clips = self
+            .media
+            .track(track)
+            .ok_or(Rejection::UnknownTrack(track))?
+            .clips()
+            .to_vec();
+        clips[index] = clip.unlinked();
+        self.media = self.media.with_track(track, clips);
+        self.results
+            .push(CommandResult::ClipUnlinked { clip: clip_id });
+        Ok(())
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal helpers
+    // -------------------------------------------------------------------------
+
+    fn check_clip_links(&self, candidate: &Timeline) -> Result<(), Rejection> {
+        for track in self.media.tracks() {
+            for clip in track.clips() {
+                if let Some(link) = clip.link()
+                    && !link.holds(candidate)
+                {
+                    return Err(Rejection::LinkedOccurrence {
+                        clip: clip.id(),
+                        occurrence: link.occurrence(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_placement(&mut self) {
+        self.read(Dependency::Tempo);
+        self.read(Dependency::Form);
+    }
+
+    fn read_staff_context(&mut self, part: PartId, staff: StaffId) {
+        self.read(Dependency::StaffMarkings(staff));
+        self.read(Dependency::Instrument(part));
+        self.read(Dependency::Grid);
+        self.read(Dependency::Form);
+    }
+
+    fn read(&mut self, fact: Dependency) {
+        if self.seen_reads.insert(fact) {
+            self.reads.push(fact);
+        }
+    }
+
+    fn find_clip(&self, clip_id: ClipId) -> Result<(TrackId, usize, Clip), Rejection> {
+        if self.created_clips.contains(&clip_id) {
+            return Err(Rejection::UnknownClip(clip_id));
+        }
+        for track in self.media.tracks() {
+            if let Some(index) = track.clips().iter().position(|clip| clip.id() == clip_id) {
+                return Ok((track.id(), index, track.clips()[index].clone()));
+            }
+        }
+        Err(Rejection::UnknownClip(clip_id))
+    }
+
+    fn new_note(&self, slot: VoiceSlot, id: NoteId, input: NoteInput) -> Result<Note, Rejection> {
+        let part = self
+            .part_of_staff(slot.staff())
+            .ok_or(Rejection::UnknownVoice(slot))?;
+        let instrument = part.instrument();
+        let note = match input {
+            NoteInput::Fret { fingering, key } => fretted(instrument, id, fingering, key),
+            NoteInput::Written { pitch, string } => written_note(instrument, id, pitch, string),
+            NoteInput::Pitched { written } => pitched_note(instrument, id, written),
+            NoteInput::Percussion { sound } => percussion_note(instrument, id, sound),
+        };
+        note.and_then(|note| checked(part.id(), instrument, note))
+            .map_err(Rejection::Note)
+    }
+
+    fn require_voice(&self, slot: VoiceSlot) -> Result<(), Rejection> {
+        if self.created_staves.contains(&slot.staff()) {
+            return Err(Rejection::UnknownVoice(slot));
+        }
+        if self.voice_ref(slot).is_some() {
+            Ok(())
+        } else {
+            Err(Rejection::UnknownVoice(slot))
+        }
+    }
+
+    fn require_measure(&self, measure: MeasureId) -> Result<(usize, OrdinaryLength), Rejection> {
+        if self.created_measures.contains(&measure) {
+            return Err(Rejection::UnknownMeasure(measure));
+        }
+        self.measures
+            .get(&measure)
+            .copied()
+            .ok_or(Rejection::UnknownMeasure(measure))
+    }
+
+    fn part_of_staff(&self, staff_id: StaffId) -> Option<&Part> {
+        self.parts
+            .iter()
+            .find(|p| p.staves().iter().any(|s| s.id() == staff_id))
+    }
+
+    fn locate_staff(&self, staff_id: StaffId) -> Result<(usize, usize), Rejection> {
+        if self.created_staves.contains(&staff_id) {
+            return Err(Rejection::UnknownStaff(staff_id));
+        }
+        for (pi, part) in self.parts.iter().enumerate() {
+            if let Some(si) = part.staves().iter().position(|s| s.id() == staff_id) {
+                return Ok((pi, si));
+            }
+        }
+        Err(Rejection::UnknownStaff(staff_id))
+    }
+
+    fn replace_staff_markings(
+        &mut self,
+        part_index: usize,
+        staff_index: usize,
+        clefs: Arc<[ClefChange]>,
+        key_changes: Arc<[KeyChange]>,
+        dynamics: Arc<[DynamicMark]>,
+    ) {
+        let mut staves = self.parts[part_index].staves().to_vec();
+        staves[staff_index] = staves[staff_index].with_markings(clefs, key_changes, dynamics);
+        self.parts[part_index] = self.parts[part_index].with_staves(staves);
+    }
+
+    fn voice_ref(&self, slot: VoiceSlot) -> Option<&Voice> {
+        self.parts
+            .iter()
+            .flat_map(Part::staves)
+            .find(|s| s.id() == slot.staff())
+            .and_then(|s| s.voice(slot.voice()))
+    }
+
+    fn voice_events_slice(&self, slot: VoiceSlot) -> &[Event] {
+        self.voices.get(&slot).map_or_else(
+            || self.voice_ref(slot).map_or(&[][..], Voice::events),
+            Vec::as_slice,
+        )
+    }
+
+    fn voice_events_mut(&mut self, slot: VoiceSlot) -> &mut Vec<Event> {
+        if !self.voices.contains_key(&slot) {
+            let initial = self
+                .voice_ref(slot)
+                .map_or_else(Vec::new, |v| v.events().to_vec());
+            self.voices.insert(slot, initial);
+        }
+        self.voices.get_mut(&slot).expect("inserted above")
+    }
+
+    fn grace_events_slice(&self, slot: VoiceSlot) -> &[GraceEvent] {
+        self.grace_voices.get(&slot).map_or_else(
+            || self.voice_ref(slot).map_or(&[][..], Voice::grace_events),
+            Vec::as_slice,
+        )
+    }
+
+    fn grace_events_mut(&mut self, slot: VoiceSlot) -> &mut Vec<GraceEvent> {
+        if !self.grace_voices.contains_key(&slot) {
+            let initial = self
+                .voice_ref(slot)
+                .map_or_else(Vec::new, |v| v.grace_events().to_vec());
+            self.grace_voices.insert(slot, initial);
+        }
+        self.grace_voices.get_mut(&slot).expect("inserted above")
+    }
+
+    fn locate_event(
+        &mut self,
+        target: EventRef,
+    ) -> Result<(VoiceSlot, TimeKey, EventId), Rejection> {
         let id = match target {
             EventRef::Existing(id) if self.created_events.contains(&id) => {
                 return Err(Rejection::UnknownEvent(id));
@@ -714,52 +2929,116 @@ impl<'a> Draft<'a> {
                 _ => return Err(Rejection::NotInserted(command)),
             },
         };
-        let &(voice, time) = self
+        let &(slot, time) = self
             .index()
             .events
             .get(&id)
             .ok_or(Rejection::UnknownEvent(id))?;
-        Ok((voice, time, id))
+        Ok((slot, time, id))
     }
 
-    /// Returns the position and the event at a time of a voice.
-    fn event(
+    fn resolve_note_ref(&self, target: NoteRef) -> Result<NoteId, Rejection> {
+        match target {
+            NoteRef::Existing(id) if self.created_notes.contains(&id) => {
+                Err(Rejection::UnknownNote(id))
+            }
+            NoteRef::Existing(id) => Ok(id),
+            NoteRef::Inserted(command) => match self.results.get(command) {
+                Some(
+                    CommandResult::NoteInserted { note, .. }
+                    | CommandResult::ChordToneAdded { note, .. },
+                ) => Ok(*note),
+                _ => Err(Rejection::NotInsertedNote(command)),
+            },
+        }
+    }
+
+    fn ordinary_note_info(
         &mut self,
-        voice: VoiceKey,
+        note_id: NoteId,
+    ) -> Option<(
+        VoiceSlot,
+        MeasureId,
+        OrdinaryLength,
+        LocalOffset,
+        LocalOffset,
+        Option<u8>,
+    )> {
+        let home = *self.index().notes.get(&note_id)?;
+        let NoteHome::Ordinary(event_id) = home else {
+            return None;
+        };
+        let &(slot, time) = self.index().events.get(&event_id)?;
+        let (_, event) = self.event(slot, time, event_id).ok()?;
+        let note = event.notes().iter().find(|n| n.id() == note_id)?;
+        let measure_id = event.position().measure();
+        let &(_, measure_len) = self.measures.get(&measure_id)?;
+        Some((
+            slot,
+            measure_id,
+            measure_len,
+            event.position().offset(),
+            event.end(),
+            note.sounding().map(SpelledPitch::midi),
+        ))
+    }
+
+    fn remove_ties_for(&mut self, deleted_notes: &[NoteId]) {
+        if deleted_notes.is_empty() || self.ties.is_empty() {
+            return;
+        }
+        let dead: HashSet<NoteId> = deleted_notes.iter().copied().collect();
+        self.ties
+            .retain(|tie| !dead.contains(&tie.from()) && !dead.contains(&tie.to()));
+    }
+
+    fn event(
+        &self,
+        slot: VoiceSlot,
         time: TimeKey,
         id: EventId,
     ) -> Result<(usize, &Event), Rejection> {
-        let events = voice_events(&mut self.voices, self.parts, voice);
+        let events = self.voice_events_slice(slot);
         let at = search(&self.measures, events, time).map_err(|_| Rejection::UnknownEvent(id))?;
-        // No command moves an event, so the index's time still finds it.
         debug_assert_eq!(events[at].id(), id, "the index lost track of an event");
         Ok((at, &events[at]))
     }
 
-    /// Returns the index of events and notes, building it on first use.
-    fn index(&mut self) -> &Index {
-        let parts = self.parts;
-        let measures = &self.measures;
-        let voices = &self.voices;
-        self.index
-            .get_or_insert_with(|| Index::build(parts, measures, voices))
+    fn grace(
+        &self,
+        slot: VoiceSlot,
+        time: GraceTimeKey,
+        id: GraceEventId,
+    ) -> Result<(usize, &GraceEvent), Rejection> {
+        let graces = self.grace_events_slice(slot);
+        let at = search_grace(&self.measures, graces, time)
+            .map_err(|_| Rejection::UnknownGraceEvent(id))?;
+        debug_assert_eq!(graces[at].id(), id, "the index lost track of a grace event");
+        Ok((at, &graces[at]))
     }
 
-    /// Records a new event in the index, if it exists yet. A later build
-    /// finds the event in the draft.
-    fn register(&mut self, voice: VoiceKey, time: TimeKey, event: &Event) {
+    fn index(&mut self) -> &Index {
+        let parts = &self.parts;
+        let measures = &self.measures;
+        let voices = &self.voices;
+        let grace_voices = &self.grace_voices;
+        self.index
+            .get_or_insert_with(|| Index::build(parts, measures, voices, grace_voices))
+    }
+
+    fn register_event(&mut self, slot: VoiceSlot, time: TimeKey, event: &Event) {
         if let Some(index) = &mut self.index {
-            index.events.insert(event.id(), (voice, time));
+            index.events.insert(event.id(), (slot, time));
             for note in event.notes() {
-                index.notes.insert(note.id(), event.id());
+                index
+                    .notes
+                    .insert(note.id(), NoteHome::Ordinary(event.id()));
             }
         }
     }
 
-    /// Notes that a command touched a voice in a measure. The comparison in
-    /// [`Draft::finish`] decides which of these spans changed.
-    fn mark(&mut self, voice: VoiceKey, measure: MeasureId) {
-        let cell = (slot_of(self.parts, voice), measure);
+    fn mark(&mut self, slot: VoiceSlot, measure: MeasureId) {
+        let cell = (slot, measure);
         if self.seen_cells.insert(cell) {
             self.touched_cells.push(cell);
         }
@@ -767,35 +3046,52 @@ impl<'a> Draft<'a> {
 }
 
 impl Index {
-    /// Indexes every event and note of the draft in one pass: the touched
-    /// voices from the draft and the others from the snapshot.
-    fn build(parts: &[Part], measures: &Measures, voices: &HashMap<VoiceKey, Vec<Event>>) -> Self {
-        // Sizing the maps for the snapshot's events avoids rehashing them as
-        // they grow. A chord adds notes beyond that, which the map absorbs.
-        let events: usize = parts
+    /// Indexes every event, grace event and note of the draft in one pass.
+    fn build(
+        parts: &[Part],
+        measures: &Measures,
+        voices: &HashMap<VoiceSlot, Vec<Event>>,
+        grace_voices: &HashMap<VoiceSlot, Vec<GraceEvent>>,
+    ) -> Self {
+        let count: usize = parts
             .iter()
             .flat_map(Part::staves)
             .flat_map(Staff::voices)
             .map(|voice| voice.events().len())
             .sum();
         let mut index = Self {
-            events: HashMap::with_capacity(events),
-            notes: HashMap::with_capacity(events),
+            events: HashMap::with_capacity(count),
+            graces: HashMap::new(),
+            notes: HashMap::with_capacity(count),
         };
-        for (part_index, part) in parts.iter().enumerate() {
-            for (staff_index, staff) in part.staves().iter().enumerate() {
-                for (voice_index, voice) in staff.voices().iter().enumerate() {
-                    let key = (part_index, staff_index, voice_index);
-                    let events = voices.get(&key).map_or(voice.events(), Vec::as_slice);
+        for part in parts {
+            for staff in part.staves() {
+                for voice in staff.voices() {
+                    let slot = VoiceSlot::new(staff.id(), voice.number());
+                    let events = voices.get(&slot).map_or(voice.events(), Vec::as_slice);
                     for event in events {
                         let Some(time) = time_key(measures, event) else {
                             continue;
                         };
-                        index.events.insert(event.id(), (key, time));
+                        index.events.insert(event.id(), (slot, time));
                         for note in event.notes() {
                             #[cfg(test)]
                             crate::score::visits::record();
-                            index.notes.insert(note.id(), event.id());
+                            index
+                                .notes
+                                .insert(note.id(), NoteHome::Ordinary(event.id()));
+                        }
+                    }
+                    let graces = grace_voices
+                        .get(&slot)
+                        .map_or(voice.grace_events(), Vec::as_slice);
+                    for grace in graces {
+                        let Some(time) = grace_time_key(measures, grace) else {
+                            continue;
+                        };
+                        index.graces.insert(grace.id(), (slot, time));
+                        for note in grace.notes() {
+                            index.notes.insert(note.id(), NoteHome::Grace(grace.id()));
                         }
                     }
                 }
@@ -805,9 +3101,84 @@ impl Index {
     }
 }
 
+fn build_measures(timeline: &Timeline) -> Measures {
+    timeline
+        .measures()
+        .iter()
+        .enumerate()
+        .map(|(index, measure)| (measure.id(), (index, measure.actual_length())))
+        .collect()
+}
+
+fn make_measure(
+    id: MeasureId,
+    length: OrdinaryLength,
+    time_signature: Option<TimeSignature>,
+    kind: MeasureKind,
+) -> Result<Measure, Rejection> {
+    match time_signature {
+        Some(ts) => Measure::with_meter(id, length, ts, kind).map_err(Rejection::Value),
+        None => match kind {
+            MeasureKind::Regular => Ok(Measure::new(id, length)),
+            MeasureKind::Pickup => Err(Rejection::Value(ValueError::PickupRequiresTimeSignature)),
+        },
+    }
+}
+
+fn push_unique(list: &mut Vec<Dependency>, fact: Dependency) {
+    if !list.contains(&fact) {
+        list.push(fact);
+    }
+}
+
+fn part_skeleton_changed(before: &Part, after: &Part) -> bool {
+    if before.staves().len() != after.staves().len() {
+        return true;
+    }
+    for (s1, s2) in before.staves().iter().zip(after.staves()) {
+        if s1.id() != s2.id() || s1.voices().len() != s2.voices().len() {
+            return true;
+        }
+        for (v1, v2) in s1.voices().iter().zip(s2.voices()) {
+            if v1.number() != v2.number() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn skeleton_changed(before: &[Part], after: &[Part]) -> bool {
+    if before.len() != after.len() {
+        return true;
+    }
+    for (p1, p2) in before.iter().zip(after) {
+        if p1.id() != p2.id() || part_skeleton_changed(p1, p2) {
+            return true;
+        }
+    }
+    false
+}
+
+fn note_locations(parts: &[Part]) -> HashMap<NoteId, (VoiceSlot, MeasureId)> {
+    let mut out = HashMap::new();
+    for part in parts {
+        for staff in part.staves() {
+            for voice in staff.voices() {
+                let slot = VoiceSlot::new(staff.id(), voice.number());
+                for event in voice.events() {
+                    for note in event.notes() {
+                        out.insert(note.id(), (slot, event.position().measure()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Lists what changed in the timing and the clips from a snapshot's timeline
-/// and media to a draft's: the earliest tempo change, a new form and every
-/// clip added, changed or removed, by track.
+/// and media to a draft's.
 fn placement(
     base_timeline: &Timeline,
     timeline: &Timeline,
@@ -830,12 +3201,12 @@ fn placement(
             .unwrap_or(PerformancePosition::ORIGIN);
         changes.push(PlacementChange::Tempo { from: first });
     }
-    if !base_timeline.form().eq(timeline.form()) {
+    if !base_timeline.occurrences().eq(timeline.occurrences())
+        || base_timeline.end() != timeline.end()
+    {
         changes.push(PlacementChange::Form);
     }
     if base_media != media {
-        // No command removes a clip, so a changed track lists each clip that
-        // is new or differs, found by identity.
         for track in media.tracks() {
             let before = base_media.track(track.id()).map_or(&[][..], Track::clips);
             let after = track.clips();
@@ -858,83 +3229,158 @@ fn placement(
     changes
 }
 
-/// Builds the score of `current` with the music of `reviewed` in the given
-/// cells, so that a reviewed proposal changes nothing else.
-///
-/// Every event of a listed voice that lies in a listed measure is replaced by
-/// the reviewed candidate's events there, and the voice is sorted again by
-/// measure and onset. Every other voice, staff and part stays shared with
-/// `current`. Returns `None` when a listed voice or measure no longer exists,
-/// which the dependencies of a fresh proposal rule out.
-pub(crate) fn transplant(current: &Project, reviewed: &Project, cells: &[Cell]) -> Option<Score> {
-    let parts = current.score()?.parts();
-    let reviewed = reviewed.score()?;
-    let measures: Measures = current
-        .timeline()
-        .measures()
-        .iter()
-        .enumerate()
-        .map(|(index, measure)| (measure.id(), (index, measure.actual_length())))
-        .collect();
-    let mut wanted: HashMap<VoiceSlot, HashSet<MeasureId>> = HashMap::new();
+/// Builds the score of `current` with the reviewed proposal's disjoint cell
+/// edits (ordinary and grace events), staff markings and tie changes applied,
+/// leaving everything else as `current` has it.
+pub(crate) fn transplant_score(
+    current: &Project,
+    reviewed: &Project,
+    cells: &[Cell],
+    written_markings: &[StaffId],
+    written_ties: &[(VoiceSlot, MeasureId, MeasureId)],
+) -> Option<Score> {
+    let current_score = current.score()?;
+    let reviewed_score = reviewed.score()?;
+    let measures = build_measures(current.timeline());
+
+    let mut wanted_cells: HashMap<VoiceSlot, HashSet<MeasureId>> = HashMap::new();
     for &(slot, measure) in cells {
         measures.get(&measure)?;
-        wanted.entry(slot).or_default().insert(measure);
+        wanted_cells.entry(slot).or_default().insert(measure);
     }
-    let mut changed = HashMap::new();
-    for (part_index, part) in parts.iter().enumerate() {
-        for (staff_index, staff) in part.staves().iter().enumerate() {
-            for (voice_index, voice) in staff.voices().iter().enumerate() {
+    let mut wanted_markings: HashSet<StaffId> = written_markings.iter().copied().collect();
+
+    let mut changed_events: HashMap<VoiceSlot, Vec<Event>> = HashMap::new();
+    let mut changed_graces: HashMap<VoiceSlot, Vec<GraceEvent>> = HashMap::new();
+    let mut new_parts: Vec<Part> = Vec::with_capacity(current_score.parts().len());
+
+    for part in current_score.parts() {
+        let mut staves_modified = false;
+        let mut new_staves = Vec::with_capacity(part.staves().len());
+        for staff in part.staves() {
+            let mut updated_staff = staff.clone();
+            if wanted_markings.remove(&staff.id()) {
+                let (_, rev_staff) = reviewed_score.staff_with_part(staff.id())?;
+                updated_staff = updated_staff.with_markings(
+                    Arc::from(rev_staff.clefs()),
+                    Arc::from(rev_staff.key_changes()),
+                    Arc::from(rev_staff.dynamics()),
+                );
+                staves_modified = true;
+            }
+            for voice in staff.voices() {
                 let slot = VoiceSlot::new(staff.id(), voice.number());
-                let Some(listed) = wanted.remove(&slot) else {
+                let Some(listed) = wanted_cells.remove(&slot) else {
                     continue;
                 };
-                let inside = |event: &&Event| listed.contains(&event.position().measure());
+                let rev_voice = reviewed_score.voice(slot)?;
                 let mut events: Vec<Event> = voice
                     .events()
                     .iter()
-                    .filter(|event| !inside(event))
+                    .filter(|event| !listed.contains(&event.position().measure()))
                     .cloned()
                     .collect();
                 events.extend(
-                    reviewed
-                        .voice(slot)?
+                    rev_voice
                         .events()
                         .iter()
-                        .filter(inside)
+                        .filter(|event| listed.contains(&event.position().measure()))
                         .cloned(),
                 );
+                if events.len() > Voice::MAX_EVENTS {
+                    return None;
+                }
                 events.sort_by_key(|event| time_key(&measures, event));
-                changed.insert((part_index, staff_index, voice_index), events);
+                changed_events.insert(slot, events);
+
+                let mut graces: Vec<GraceEvent> = voice
+                    .grace_events()
+                    .iter()
+                    .filter(|grace| !listed.contains(&grace.position().measure()))
+                    .cloned()
+                    .collect();
+                graces.extend(
+                    rev_voice
+                        .grace_events()
+                        .iter()
+                        .filter(|grace| listed.contains(&grace.position().measure()))
+                        .cloned(),
+                );
+                if graces.len() > Voice::MAX_GRACE_EVENTS {
+                    return None;
+                }
+                graces.sort_by_key(|grace| grace_time_key(&measures, grace));
+                changed_graces.insert(slot, graces);
             }
+            new_staves.push(updated_staff);
+        }
+        if staves_modified {
+            new_parts.push(part.with_staves(new_staves));
+        } else {
+            new_parts.push(part.clone());
         }
     }
-    // A listed voice that the current score lacks cannot take the change.
-    if !wanted.is_empty() {
+    if !wanted_cells.is_empty() || !wanted_markings.is_empty() {
         return None;
     }
-    Some(rebuild(parts, changed))
+
+    // Transplant ties cleanly for the written (voice, from_measure, to_measure) keys.
+    let ties = if written_ties.is_empty() {
+        current_score.ties().to_vec()
+    } else {
+        let tie_keys: HashSet<(VoiceSlot, MeasureId, MeasureId)> =
+            written_ties.iter().copied().collect();
+        let cur_locs = note_locations(current_score.parts());
+        let rev_locs = note_locations(reviewed_score.parts());
+        let mut merged: Vec<Tie> = current_score
+            .ties()
+            .iter()
+            .copied()
+            .filter(|tie| {
+                let Some(&(voice, from_m)) = cur_locs.get(&tie.from()) else {
+                    return true;
+                };
+                let Some(&(_, to_m)) = cur_locs.get(&tie.to()) else {
+                    return true;
+                };
+                !tie_keys.contains(&(voice, from_m, to_m))
+            })
+            .collect();
+        for &tie in reviewed_score.ties() {
+            if let (Some(&(voice, from_m)), Some(&(_, to_m))) =
+                (rev_locs.get(&tie.from()), rev_locs.get(&tie.to()))
+                && tie_keys.contains(&(voice, from_m, to_m))
+                && !merged.contains(&tie)
+            {
+                merged.push(tie);
+            }
+        }
+        if merged.len() > Score::MAX_TIES {
+            return None;
+        }
+        merged
+    };
+
+    Some(rebuild_score(
+        &new_parts,
+        &ties,
+        changed_events,
+        changed_graces,
+    ))
 }
 
-/// Returns the events of a voice, copying them into the draft on first use.
-fn voice_events<'v>(
-    voices: &'v mut HashMap<VoiceKey, Vec<Event>>,
-    parts: &[Part],
-    key: VoiceKey,
-) -> &'v mut Vec<Event> {
-    voices
-        .entry(key)
-        .or_insert_with(|| voice_at(parts, key).events().to_vec())
-}
-
-/// Finds a time in a voice: `Ok` with the position of the event there, or
-/// `Err` with the position a new event at that time would take.
 fn search(measures: &Measures, events: &[Event], time: TimeKey) -> Result<usize, usize> {
     events.binary_search_by(|event| time_key(measures, event).cmp(&Some(time)))
 }
 
-/// Returns where a new event goes in its voice, or the event it would
-/// overlap there.
+fn search_grace(
+    measures: &Measures,
+    graces: &[GraceEvent],
+    time: GraceTimeKey,
+) -> Result<usize, usize> {
+    graces.binary_search_by(|grace| grace_time_key(measures, grace).cmp(&Some(time)))
+}
+
 fn free_place(
     measures: &Measures,
     events: &[Event],
@@ -954,23 +3400,11 @@ fn free_place(
     }
 }
 
-/// Returns whether an earlier event of a voice overlaps a later one. Only
-/// events of the same measure can, because each fits its own measure.
 fn overlaps(earlier: &Event, later: &Event) -> bool {
     earlier.position().measure() == later.position().measure()
         && !follows(earlier.end(), later.position().offset())
 }
 
-/// Records what changed from a voice of the snapshot to its draft: the span of
-/// every added, deleted or changed event, by voice and measure, and every note
-/// that is new or differs. A new written value changes every note of its
-/// event, because each note now lasts another length. Returns whether anything
-/// changed.
-///
-/// Most batches change a few events of a long voice. The equal events at both
-/// ends are skipped by direct comparison, which is cheap because an untouched
-/// event shares its notes with the snapshot. Only the events in between are
-/// matched by identity.
 fn compare(
     original: &[Event],
     events: &[Event],
@@ -1022,7 +3456,42 @@ fn compare(
     true
 }
 
-/// Widens the changed span of a voice and measure to cover an event.
+fn compare_graces(
+    original: &[GraceEvent],
+    graces: &[GraceEvent],
+    slot: VoiceSlot,
+    spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>,
+    touched: &mut HashSet<NoteId>,
+) -> bool {
+    if original == graces {
+        return false;
+    }
+    let mut before: HashMap<GraceEventId, &GraceEvent> =
+        original.iter().map(|g| (g.id(), g)).collect();
+    for grace in graces {
+        match before.remove(&grace.id()) {
+            Some(old) if old == grace => {}
+            Some(old) => {
+                widen_grace(spans, slot, old);
+                widen_grace(spans, slot, grace);
+                let differ = grace
+                    .notes()
+                    .iter()
+                    .filter(|note| !old.notes().contains(note));
+                touched.extend(differ.map(Note::id));
+            }
+            None => {
+                widen_grace(spans, slot, grace);
+                touched.extend(grace.notes().iter().map(Note::id));
+            }
+        }
+    }
+    for deleted in before.into_values() {
+        widen_grace(spans, slot, deleted);
+    }
+    true
+}
+
 fn widen(spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>, slot: VoiceSlot, event: &Event) {
     let (onset, end) = (event.position().offset(), event.end());
     let span = spans
@@ -1032,65 +3501,91 @@ fn widen(spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>, slot: VoiceSlot,
     span.1 = span.1.max(end);
 }
 
-/// Issues the identity of a new event or note.
+fn widen_grace(
+    spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>,
+    slot: VoiceSlot,
+    grace: &GraceEvent,
+) {
+    let onset = grace.position().offset();
+    let span = spans
+        .entry((slot, grace.position().measure()))
+        .or_insert((onset, onset));
+    span.0 = span.0.min(onset);
+    span.1 = span.1.max(onset);
+}
+
 fn issue<I: IdentityValue>(identities: &mut IdentitySequence) -> Result<I, Rejection> {
     identities.issue().ok_or(Rejection::IdentitiesExhausted)
 }
 
-/// Returns the time key of an event of a validated snapshot, whose measure is
-/// always on the grid.
+fn invalid_tie(error: StructureError) -> Rejection {
+    Rejection::InvalidTie(Box::new(error))
+}
+
+fn invalid_marking(error: StructureError) -> Rejection {
+    Rejection::InvalidMarking(Box::new(error))
+}
+
+fn invalid_structure(error: StructureError) -> Rejection {
+    Rejection::InvalidStructure(Box::new(error))
+}
+
 fn time_key(measures: &Measures, event: &Event) -> Option<TimeKey> {
     let &(index, _) = measures.get(&event.position().measure())?;
     Some((index, event.position().offset()))
 }
 
-/// Returns the part that holds a voice. Keys come from the same parts, so the
-/// indices are in range.
-fn voice_part(parts: &[Part], key: VoiceKey) -> &Part {
-    &parts[key.0]
+fn grace_time_key(measures: &Measures, grace: &GraceEvent) -> Option<GraceTimeKey> {
+    let &(index, _) = measures.get(&grace.position().measure())?;
+    Some((index, grace.position().offset(), grace.sequence()))
 }
 
-/// Returns a voice of the snapshot by its key.
-fn voice_at(parts: &[Part], key: VoiceKey) -> &Voice {
-    &voice_part(parts, key).staves()[key.1].voices()[key.2]
-}
-
-/// Returns the stable slot of a voice.
-fn slot_of(parts: &[Part], key: VoiceKey) -> VoiceSlot {
-    let staff = &voice_part(parts, key).staves()[key.1];
-    VoiceSlot::new(staff.id(), staff.voices()[key.2].number())
-}
-
-/// Builds a score from the snapshot's parts with the changed voices replaced.
-/// Every untouched part, staff and voice is shared with the snapshot.
-fn rebuild(parts: &[Part], mut changed: HashMap<VoiceKey, Vec<Event>>) -> Score {
-    let touched_parts: HashSet<usize> = changed.keys().map(|key| key.0).collect();
-    let touched_staves: HashSet<(usize, usize)> =
-        changed.keys().map(|key| (key.0, key.1)).collect();
+/// Builds a score from the draft's parts with changed voice events and grace
+/// events replaced, preserving untouched branches, markings and ties.
+fn rebuild_score(
+    parts: &[Part],
+    ties: &[Tie],
+    mut changed_events: HashMap<VoiceSlot, Vec<Event>>,
+    mut changed_graces: HashMap<VoiceSlot, Vec<GraceEvent>>,
+) -> Score {
+    let touched_staves: HashSet<StaffId> = changed_events
+        .keys()
+        .chain(changed_graces.keys())
+        .map(|slot| slot.staff())
+        .collect();
     let mut rebuilt = Vec::with_capacity(parts.len());
-    for (part_index, part) in parts.iter().enumerate() {
-        if !touched_parts.contains(&part_index) {
+    for part in parts {
+        if !part
+            .staves()
+            .iter()
+            .any(|staff| touched_staves.contains(&staff.id()))
+        {
             rebuilt.push(part.clone());
             continue;
         }
         let mut staves = Vec::with_capacity(part.staves().len());
-        for (staff_index, staff) in part.staves().iter().enumerate() {
-            if !touched_staves.contains(&(part_index, staff_index)) {
+        for staff in part.staves() {
+            if !touched_staves.contains(&staff.id()) {
                 staves.push(staff.clone());
                 continue;
             }
             let mut voices = Vec::with_capacity(staff.voices().len());
-            for (voice_index, voice) in staff.voices().iter().enumerate() {
-                voices.push(
-                    match changed.remove(&(part_index, staff_index, voice_index)) {
-                        Some(events) => Voice::new(voice.number(), events),
-                        None => voice.clone(),
-                    },
-                );
+            for voice in staff.voices() {
+                let slot = VoiceSlot::new(staff.id(), voice.number());
+                let events = changed_events.remove(&slot);
+                let graces = changed_graces.remove(&slot);
+                if events.is_some() || graces.is_some() {
+                    voices.push(voice.with_events_and_graces(events, graces));
+                } else {
+                    voices.push(voice.clone());
+                }
             }
-            staves.push(Staff::new(staff.id(), voices));
+            staves.push(staff.with_voices(voices));
         }
-        rebuilt.push(Part::new(part.id(), part.instrument().clone(), staves));
+        rebuilt.push(part.with_staves(staves));
     }
     Score::new(rebuilt)
+        .expect("draft score respects Score::MAX_PARTS")
+        .with_ties(ties.iter().copied())
+        .expect("draft ties respect Score::MAX_TIES")
 }

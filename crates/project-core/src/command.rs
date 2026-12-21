@@ -11,11 +11,13 @@
 use std::fmt;
 
 use crate::{
-    Anchor, ClipId, EditError, EventId, Fingering, KeySignature, LocalOffset, MeasureId,
-    MeasurePosition, NoteId, Occurrence, OperationId, OrdinaryLength, PerformancePosition,
-    ProjectId, ProposalId, ReviewId, Revision, SessionId, SourceFrame, SourceId, SourceRange,
-    SpelledPitch, StringNumber, StructureError, TempoError, TempoMark, TrackId, TransactionId,
-    ValueError, VoiceSlot, WrittenValue,
+    Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedInstrument,
+    GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset, MeasureId,
+    MeasureKind, MeasurePosition, NoteId, Occurrence, OperationId, OrdinaryLength, PartId,
+    PercussionSoundId, PerformancePosition, ProjectId, ProposalId, RepeatMarker, ReviewId,
+    Revision, SessionId, SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber,
+    StructureError, TempoError, TempoMark, TimeSignature, TrackId, TransactionId, ValueError,
+    VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -218,24 +220,338 @@ pub enum Command {
         /// The clip.
         clip: ClipId,
     },
+    /// Changes the percussion sound identity of an unpitched percussion note,
+    /// keeping its note identity.
+    ChangePercussionSound {
+        /// The percussion note to update.
+        note: NoteId,
+        /// The target sound identity in the part's percussion kit.
+        sound: PercussionSoundId,
+    },
+    /// Retunes a fretted part (tuning, highest fret, capo or transposition)
+    /// under an explicit policy choosing between preserving frets and
+    /// preserving sounding pitches.
+    RetunePart {
+        /// The fretted part to retune.
+        part: PartId,
+        /// The new fretted instrument specification.
+        instrument: FrettedInstrument,
+        /// Whether existing notes keep their frets or their sounding pitches.
+        policy: RetunePolicy,
+    },
+    /// Remaps the MIDI note of one named sound in a percussion part's kit.
+    /// Every note referencing `sound` keeps its stable [`PercussionSoundId`].
+    RemapPercussion {
+        /// The percussion part.
+        part: PartId,
+        /// The sound identity to remap.
+        sound: PercussionSoundId,
+        /// The new MIDI note (`0..=127`), or `None` to leave it unmapped.
+        midi: Option<u8>,
+    },
+    /// Changes the accidental of a pitched or fretted note while preserving
+    /// its written step name and octave.
+    ChangeAccidental {
+        /// The note to alter.
+        note: NoteId,
+        /// The new written accidental.
+        alteration: Alteration,
+        /// Optional string choice on a fretted instrument when the current
+        /// string cannot play the altered pitch.
+        string: Option<StringNumber>,
+    },
+    /// Deletes a single note from a chord or grace chord, or deletes its
+    /// containing event when it is the sole note, cleaning up any attached ties.
+    DeleteNote {
+        /// The note to delete.
+        note: NoteId,
+    },
+    /// Inserts a zero-duration grace event with one note at `(position, sequence)`.
+    InsertGraceNote {
+        /// The voice receiving the grace event.
+        voice: VoiceSlot,
+        /// The measure and local offset the grace event attaches to.
+        position: MeasurePosition,
+        /// Sequence order among grace events at the same position.
+        sequence: u16,
+        /// Acciaccatura or appoggiatura.
+        kind: GraceKind,
+        /// The notated value displayed for the grace event.
+        value: WrittenValue,
+        /// Pitch/stop or percussion sound of the grace note.
+        input: NoteInput,
+    },
+    /// Deletes a grace event and all of its notes.
+    DeleteGraceEvent {
+        /// The grace event to delete.
+        grace: GraceEventId,
+    },
+    /// Adds an explicit rhythmic tie between two compatible ordinary notes.
+    AddTie {
+        /// Source note.
+        from: NoteRef,
+        /// Destination note.
+        to: NoteRef,
+    },
+    /// Removes an existing tie between two notes.
+    RemoveTie {
+        /// Source note.
+        from: NoteId,
+        /// Destination note.
+        to: NoteId,
+    },
+    /// Sets or replaces a clef on a staff at `position`.
+    SetClef {
+        /// The target staff.
+        staff: StaffId,
+        /// Where the clef takes effect.
+        position: MeasurePosition,
+        /// The clef.
+        clef: Clef,
+    },
+    /// Removes an existing clef change on a staff at `position`.
+    RemoveClef {
+        /// The target staff.
+        staff: StaffId,
+        /// The position of the clef change to remove.
+        position: MeasurePosition,
+    },
+    /// Sets or replaces the written key signature of a pitched/fretted staff at `measure`.
+    SetWrittenKey {
+        /// The target staff.
+        staff: StaffId,
+        /// The measure where the key signature takes effect.
+        measure: MeasureId,
+        /// The written key signature shown on this staff.
+        key: KeySignature,
+    },
+    /// Removes an existing written key change on a staff at `measure`.
+    RemoveWrittenKey {
+        /// The target staff.
+        staff: StaffId,
+        /// The measure of the key change to remove.
+        measure: MeasureId,
+    },
+    /// Sets or replaces a dynamic marking on a staff (staff-wide or voice-scoped).
+    SetDynamic {
+        /// The target staff.
+        staff: StaffId,
+        /// Where the dynamic applies.
+        position: MeasurePosition,
+        /// Optional voice scope (`None` for staff-wide).
+        voice: Option<VoiceNumber>,
+        /// The dynamic level.
+        dynamic: Dynamic,
+    },
+    /// Removes an existing dynamic marking on a staff at `(position, voice)`.
+    RemoveDynamic {
+        /// The target staff.
+        staff: StaffId,
+        /// Position of the dynamic.
+        position: MeasurePosition,
+        /// Optional voice scope (`None` for staff-wide).
+        voice: Option<VoiceNumber>,
+    },
+    /// Sets or replaces an authored bar-relative tempo mark on the timeline.
+    SetWrittenTempo {
+        /// Written position of the tempo mark.
+        position: MeasurePosition,
+        /// The tempo mark.
+        mark: TempoMark,
+    },
+    /// Removes an authored bar-relative tempo mark at `position`.
+    RemoveWrittenTempo {
+        /// Written position of the tempo mark to remove.
+        position: MeasurePosition,
+    },
+    /// Sets, replaces or clears (when plain) ordinary repeat markers on a measure.
+    SetRepeatMarkers {
+        /// The repeat marker to apply to its measure.
+        marker: RepeatMarker,
+    },
+    /// Adds a new part with freshly minted part and staff identities.
+    /// Creates a score when called on an audio-only project.
+    AddPart {
+        /// Instrument assignment for the new part.
+        instrument: InstrumentAssignment,
+        /// Number of source staves (`1..=Part::MAX_STAVES`).
+        staves: u8,
+        /// Number of initial empty voices per staff (`1..=Staff::MAX_VOICES`).
+        voices_per_staff: u8,
+    },
+    /// Deletes a part and cleans up all ties referencing its notes.
+    DeletePart {
+        /// The part to delete.
+        part: PartId,
+    },
+    /// Adds a new source staff with initial empty voices to an existing part.
+    AddStaff {
+        /// The owning part.
+        part: PartId,
+        /// Number of initial empty voices (`1..=Staff::MAX_VOICES`).
+        voices: u8,
+    },
+    /// Deletes a source staff and cleans up all ties referencing its notes.
+    DeleteStaff {
+        /// The staff to delete.
+        staff: StaffId,
+    },
+    /// Adds an empty voice to an existing staff.
+    AddVoice {
+        /// The owning staff.
+        staff: StaffId,
+        /// The new voice number (must not already exist on `staff`).
+        voice: VoiceNumber,
+    },
+    /// Inserts a new measure into the written grid (and optionally into the
+    /// performance form).
+    InsertMeasure {
+        /// Insert before this measure, or append at the end of the grid when `None`.
+        before: Option<MeasureId>,
+        /// Actual length of the new measure.
+        length: OrdinaryLength,
+        /// Optional time signature.
+        time_signature: Option<TimeSignature>,
+        /// Regular or pickup kind.
+        kind: MeasureKind,
+        /// Whether to splice the measure into the current form or add to the grid only.
+        form: MeasureFormPlacement,
+    },
+    /// Changes a measure's actual length, time signature or regular/pickup kind.
+    SetMeasureLength {
+        /// The measure to update.
+        measure: MeasureId,
+        /// New actual length.
+        length: OrdinaryLength,
+        /// Optional time signature.
+        time_signature: Option<TimeSignature>,
+        /// Regular or pickup kind.
+        kind: MeasureKind,
+    },
+    /// Deletes a measure from the grid and form, removing all events, grace
+    /// events, ties, staff markings, repeat markers and written tempos attached
+    /// to it. Refuses if it is the last measure, empties the form, or breaks
+    /// any clip's [`OccurrenceLink`](crate::OccurrenceLink).
+    DeleteMeasure {
+        /// The measure to delete.
+        measure: MeasureId,
+    },
+    /// Copies written music (events, grace events and internal ties) from
+    /// `source` measures into consecutive measures starting at `target_start`,
+    /// minting fresh identities for every copied entity and dropping
+    /// boundary-crossing ties cleanly.
+    CopyMeasures {
+        /// Ordered source measures to copy.
+        source: Vec<MeasureId>,
+        /// First destination measure in the grid.
+        target_start: MeasureId,
+        /// Whether to copy all parts or a specific subset.
+        scope: CopyScope,
+    },
+}
+
+/// How [`Command::InsertMeasure`] updates the performance form.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MeasureFormPlacement {
+    /// Splice the new measure into the form right before `before` (or at the
+    /// end when `before` is `None`). Refuses with
+    /// [`Rejection::AmbiguousFormPlacement`] when `before` does not appear
+    /// exactly once in the form.
+    InForm,
+    /// Add the measure to the written grid only, leaving the current form and
+    /// all clip links untouched.
+    GridOnly,
+}
+
+/// Which parts [`Command::CopyMeasures`] copies.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CopyScope {
+    /// Copy every part in the score.
+    AllParts,
+    /// Copy only the listed parts.
+    Parts(Vec<PartId>),
+}
+
+/// The note that a command (such as [`Command::AddTie`]) targets.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum NoteRef {
+    /// A note already in the project snapshot before this batch.
+    Existing(NoteId),
+    /// A note created by an earlier [`Command::InsertNote`] or
+    /// [`Command::AddChordTone`] command in the same batch, by command index.
+    Inserted(usize),
+}
+
+/// An explicit string choice for one note during a pitch-preserving retune.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct RetuneChoice {
+    /// The note to place on `string`.
+    pub note: NoteId,
+    /// The chosen string on the new instrument.
+    pub string: StringNumber,
+}
+
+/// One note whose current string cannot play its sounding pitch after a
+/// pitch-preserving retune, together with every playable stop on the new neck.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetuneAmbiguity {
+    /// The note needing a string choice.
+    pub note: NoteId,
+    /// Its preserved spelled sounding pitch.
+    pub sounding: SpelledPitch,
+    /// Playable stops on the new instrument, string 1 first. Never empty.
+    pub choices: Vec<Fingering>,
+}
+
+/// How existing notes of a fretted part adapt when the instrument is retuned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RetunePolicy {
+    /// Preserve every note's string and relative fret and recompute changed
+    /// sounding pitches using the active key or `fallback_key`.
+    PreserveFrets {
+        /// Concert key used to spell changed pitches when no staff key applies.
+        fallback_key: KeySignature,
+    },
+    /// Preserve every note's spelled sounding pitch and refinger onto the new
+    /// instrument, asking the caller via [`Rejection::RetuneChoices`] whenever
+    /// a note's current string can no longer play its pitch and no explicit
+    /// choice was supplied.
+    PreservePitches {
+        /// Explicit string selections for notes needing a string change.
+        choices: Vec<RetuneChoice>,
+    },
 }
 
 /// How a new note is entered.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NoteInput {
-    /// Through tablature: a stop, whose pitch the concert `key` spells.
+    /// Through tablature: a stop on a fretted instrument, whose pitch the
+    /// concert `key` spells.
     Fret {
         /// The string and fret, counted from the capo.
         fingering: Fingering,
         /// The concert key that spells the pitch.
         key: KeySignature,
     },
-    /// Through notation: a written pitch, played on a chosen string.
+    /// Through notation on a fretted instrument: a written pitch played on a
+    /// chosen string.
     Written {
         /// The written pitch, whose spelling is kept.
         pitch: SpelledPitch,
         /// The string that plays it.
         string: StringNumber,
+    },
+    /// Through notation on a non-fretted pitched instrument (such as piano or
+    /// B♭ clarinet): a written pitch, with no string or fret.
+    Pitched {
+        /// The written pitch, whose spelling is kept and transposed once to
+        /// sounding pitch.
+        written: SpelledPitch,
+    },
+    /// On an unpitched percussion kit: a stable percussion sound identity.
+    Percussion {
+        /// The named sound identity in the part's percussion kit.
+        sound: PercussionSoundId,
     },
 }
 
@@ -325,6 +641,180 @@ pub enum CommandResult {
     ClipUnlinked {
         /// The clip.
         clip: ClipId,
+    },
+    /// A percussion note was switched to another sound identity in its kit.
+    PercussionSoundChanged {
+        /// The note.
+        note: NoteId,
+    },
+    /// A fretted part's instrument assignment was retuned.
+    PartRetuned {
+        /// The part.
+        part: PartId,
+    },
+    /// A percussion kit sound's MIDI mapping was updated.
+    PercussionRemapped {
+        /// The part.
+        part: PartId,
+        /// The remapped sound identity.
+        sound: PercussionSoundId,
+    },
+    /// A note's accidental was changed.
+    AccidentalChanged {
+        /// The note.
+        note: NoteId,
+    },
+    /// One note was deleted from a chord or grace event (removing the event
+    /// when it was the sole note).
+    NoteDeleted {
+        /// The deleted note.
+        note: NoteId,
+        /// Whether its containing event was also deleted.
+        event_deleted: bool,
+    },
+    /// A grace event with one note was inserted.
+    GraceNoteInserted {
+        /// The new grace event.
+        grace: GraceEventId,
+        /// The new grace note.
+        note: NoteId,
+    },
+    /// A grace event and its notes were deleted.
+    GraceEventDeleted {
+        /// The deleted grace event.
+        grace: GraceEventId,
+        /// Its deleted notes.
+        notes: Vec<NoteId>,
+    },
+    /// A tie was added.
+    TieAdded {
+        /// Source note.
+        from: NoteId,
+        /// Destination note.
+        to: NoteId,
+    },
+    /// A tie was removed.
+    TieRemoved {
+        /// Source note.
+        from: NoteId,
+        /// Destination note.
+        to: NoteId,
+    },
+    /// A clef change was set or replaced on a staff.
+    ClefSet {
+        /// The staff.
+        staff: StaffId,
+        /// The position.
+        position: MeasurePosition,
+    },
+    /// A clef change was removed from a staff.
+    ClefRemoved {
+        /// The staff.
+        staff: StaffId,
+        /// The position.
+        position: MeasurePosition,
+    },
+    /// A written key signature was set or replaced on a staff.
+    WrittenKeySet {
+        /// The staff.
+        staff: StaffId,
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// A written key change was removed from a staff.
+    WrittenKeyRemoved {
+        /// The staff.
+        staff: StaffId,
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// A dynamic marking was set or replaced on a staff.
+    DynamicSet {
+        /// The staff.
+        staff: StaffId,
+        /// The position.
+        position: MeasurePosition,
+        /// Optional voice scope.
+        voice: Option<VoiceNumber>,
+    },
+    /// A dynamic marking was removed from a staff.
+    DynamicRemoved {
+        /// The staff.
+        staff: StaffId,
+        /// The position.
+        position: MeasurePosition,
+        /// Optional voice scope.
+        voice: Option<VoiceNumber>,
+    },
+    /// An authored bar-relative tempo mark was set or replaced.
+    WrittenTempoSet {
+        /// The written position.
+        position: MeasurePosition,
+    },
+    /// An authored bar-relative tempo mark was removed.
+    WrittenTempoRemoved {
+        /// The written position.
+        position: MeasurePosition,
+    },
+    /// Ordinary repeat markers on a measure were updated or cleared.
+    RepeatMarkersSet {
+        /// The measure.
+        measure: MeasureId,
+    },
+    /// A new part was added to the score.
+    PartAdded {
+        /// The new part identity.
+        part: PartId,
+        /// Its new source staff identities.
+        staves: Vec<StaffId>,
+    },
+    /// A part was deleted from the score.
+    PartDeleted {
+        /// The deleted part identity.
+        part: PartId,
+    },
+    /// A new source staff was added to a part.
+    StaffAdded {
+        /// The owning part.
+        part: PartId,
+        /// The new staff identity.
+        staff: StaffId,
+    },
+    /// A source staff was deleted from a part.
+    StaffDeleted {
+        /// The owning part.
+        part: PartId,
+        /// The deleted staff identity.
+        staff: StaffId,
+    },
+    /// A new empty voice was added to a staff.
+    VoiceAdded {
+        /// The new voice slot.
+        voice: VoiceSlot,
+    },
+    /// A new measure was inserted into the timeline.
+    MeasureInserted {
+        /// The new measure identity.
+        measure: MeasureId,
+    },
+    /// A measure's length or meter was updated.
+    MeasureLengthChanged {
+        /// The updated measure.
+        measure: MeasureId,
+    },
+    /// A measure was deleted from the timeline.
+    MeasureDeleted {
+        /// The deleted measure.
+        measure: MeasureId,
+    },
+    /// Measures were copied with fresh entity identities.
+    MeasuresCopied {
+        /// The destination measures that received copied content.
+        target_measures: Vec<MeasureId>,
+        /// Fresh ordinary event identities minted by the copy.
+        events: Vec<EventId>,
+        /// Fresh note identities minted by the copy (ordinary then grace).
+        notes: Vec<NoteId>,
     },
 }
 
@@ -461,6 +951,87 @@ pub enum Rejection {
         /// The requested source frame.
         at: SourceFrame,
     },
+    /// The score has no part with this identity.
+    UnknownPart(PartId),
+    /// A retune targeted a part whose instrument is not fretted.
+    NotFrettedPart(PartId),
+    /// A percussion remap targeted a part whose instrument is not a percussion kit.
+    NotPercussionPart(PartId),
+    /// A pitch-preserving retune listed two string choices for the same note.
+    DuplicateRetuneChoice(NoteId),
+    /// A retune choice named a note that does not belong to the retuned part.
+    RetuneChoiceNotInPart {
+        /// The part being retuned.
+        part: PartId,
+        /// The note named by the choice.
+        note: NoteId,
+    },
+    /// A pitch-preserving retune could not keep the current string for these
+    /// notes, and other strings can play them. Supply explicit choices.
+    RetuneChoices(Vec<RetuneAmbiguity>),
+    /// The voice already holds [`Voice::MAX_EVENTS`](crate::Voice::MAX_EVENTS)
+    /// ordinary events.
+    TooManyEvents(VoiceSlot),
+    /// The voice already holds
+    /// [`Voice::MAX_GRACE_EVENTS`](crate::Voice::MAX_GRACE_EVENTS) grace events.
+    TooManyGraceEvents(VoiceSlot),
+    /// No grace event has this identity.
+    UnknownGraceEvent(GraceEventId),
+    /// A grace event's local offset lies past the end of its measure.
+    GraceOutOfMeasure {
+        /// The position.
+        position: MeasurePosition,
+        /// The actual length of the measure.
+        measure_length: OrdinaryLength,
+    },
+    /// Two grace events in one voice share `(position, sequence)`.
+    DuplicateGracePosition {
+        /// The voice.
+        voice: VoiceSlot,
+        /// The position.
+        position: MeasurePosition,
+        /// The sequence slot.
+        sequence: u16,
+    },
+    /// [`NoteRef::Inserted`] names a command that did not insert an ordinary
+    /// note before this command.
+    NotInsertedNote(usize),
+    /// No tie exists between `from` and `to`.
+    UnknownTie {
+        /// Source note.
+        from: NoteId,
+        /// Destination note.
+        to: NoteId,
+    },
+    /// A tie command would violate structural tie validity.
+    InvalidTie(Box<StructureError>),
+    /// The score has no staff with this identity.
+    UnknownStaff(StaffId),
+    /// A staff already contains a voice with this number.
+    DuplicateVoice(VoiceSlot),
+    /// No marking exists at the requested position or measure to remove.
+    MissingMarking,
+    /// A marking command would violate structural marking rules.
+    InvalidMarking(Box<StructureError>),
+    /// Structural count argument was invalid (e.g. zero staves or voices, or
+    /// exceeding a collection limit).
+    InvalidStructure(Box<StructureError>),
+    /// Deleting the last measure of a timeline is refused.
+    LastMeasure(MeasureId),
+    /// [`MeasureFormPlacement::InForm`] was requested before a measure that
+    /// appears zero or more than once in the current form.
+    AmbiguousFormPlacement(MeasureId),
+    /// [`Command::CopyMeasures`] was given an empty source measure list.
+    EmptyCopySource,
+    /// [`Command::CopyMeasures`] target range would run past the end of the grid.
+    CopyTargetOutOfRange,
+    /// [`CopyScope::Parts`] named an empty part list.
+    EmptyCopyScope,
+    /// [`Command::AddPart`] requested zero staves.
+    ZeroStaves,
+    /// [`Command::AddPart`] requested more than
+    /// [`Part::MAX_STAVES`](crate::Part::MAX_STAVES) staves.
+    TooManyNewStaves,
 }
 
 impl fmt::Display for Rejection {
@@ -547,6 +1118,91 @@ impl fmt::Display for Rejection {
                     at.get()
                 )
             }
+            Self::UnknownPart(part) => write!(formatter, "the score has no part {part:?}"),
+            Self::NotFrettedPart(part) => {
+                write!(formatter, "part {part:?} is not a fretted instrument")
+            }
+            Self::NotPercussionPart(part) => {
+                write!(formatter, "part {part:?} is not a percussion kit")
+            }
+            Self::DuplicateRetuneChoice(note) => write!(
+                formatter,
+                "retune choices named note {note:?} more than once"
+            ),
+            Self::RetuneChoiceNotInPart { part, note } => write!(
+                formatter,
+                "retune choice named note {note:?}, which does not belong to part {part:?}"
+            ),
+            Self::RetuneChoices(ambiguities) => write!(
+                formatter,
+                "pitch-preserving retune needs explicit string choices for {} notes",
+                ambiguities.len()
+            ),
+            Self::TooManyEvents(voice) => write!(
+                formatter,
+                "voice {voice:?} already holds the most events a voice may hold"
+            ),
+            Self::TooManyGraceEvents(voice) => write!(
+                formatter,
+                "voice {voice:?} already holds the most grace events a voice may hold"
+            ),
+            Self::UnknownGraceEvent(grace) => {
+                write!(formatter, "the score has no grace event {grace:?}")
+            }
+            Self::GraceOutOfMeasure {
+                position,
+                measure_length,
+            } => write!(
+                formatter,
+                "a grace event at {} lies past measure length {measure_length}",
+                position.offset()
+            ),
+            Self::DuplicateGracePosition {
+                voice,
+                position,
+                sequence,
+            } => write!(
+                formatter,
+                "voice {voice:?} already has a grace event at {position:?} sequence {sequence}"
+            ),
+            Self::NotInsertedNote(index) => write!(
+                formatter,
+                "command {index} of the batch did not insert an ordinary note before this command"
+            ),
+            Self::UnknownTie { from, to } => {
+                write!(formatter, "no tie exists from {from:?} to {to:?}")
+            }
+            Self::InvalidTie(error) => write!(formatter, "invalid tie: {error}"),
+            Self::UnknownStaff(staff) => write!(formatter, "the score has no staff {staff:?}"),
+            Self::DuplicateVoice(voice) => {
+                write!(formatter, "voice slot {voice:?} already exists")
+            }
+            Self::MissingMarking => {
+                formatter.write_str("no matching marking exists at the requested position")
+            }
+            Self::InvalidMarking(error) => write!(formatter, "invalid marking: {error}"),
+            Self::InvalidStructure(error) => write!(formatter, "invalid structural edit: {error}"),
+            Self::LastMeasure(measure) => write!(
+                formatter,
+                "measure {measure:?} is the only measure in the timeline and cannot be deleted"
+            ),
+            Self::AmbiguousFormPlacement(measure) => write!(
+                formatter,
+                "measure {measure:?} does not appear exactly once in the form; use GridOnly and ChangeForm"
+            ),
+            Self::EmptyCopySource => {
+                formatter.write_str("copying measures requires at least one source measure")
+            }
+            Self::CopyTargetOutOfRange => {
+                formatter.write_str("copy target range extends past the end of the timeline grid")
+            }
+            Self::EmptyCopyScope => formatter.write_str("copy scope must name at least one part"),
+            Self::ZeroStaves => formatter.write_str("a new part needs at least one staff"),
+            Self::TooManyNewStaves => write!(
+                formatter,
+                "a new part holds at most {} staves",
+                crate::Part::MAX_STAVES
+            ),
         }
     }
 }

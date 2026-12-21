@@ -8,9 +8,9 @@
 //! keeps the identity of the note and its event, so its position and rhythm
 //! stay as they were.
 //!
-//! The part's [`InstrumentAssignment`] supplies the tuning, capo, fretboard
-//! and transposition, and [`KeySignature`] spells a pitch chosen by fret. No
-//! rule is repeated here. The [`CommandService`](crate::CommandService)
+//! The part's [`InstrumentAssignment`] supplies the tuning, capo, fretboard,
+//! transposition or percussion kit, and [`KeySignature`] spells a pitch chosen
+//! by fret. No rule is repeated here. The [`CommandService`](crate::CommandService)
 //! applies the same functions to its own snapshot when it commits an edit, so
 //! a proposal and a committed command always produce the same note.
 
@@ -20,8 +20,9 @@ use crate::project::derive_description;
 use crate::score::NoteInContext;
 use crate::validation::{note_facts, written_pitch};
 use crate::{
-    Capo, Fingering, Fret, InstrumentAssignment, KeySignature, Note, NoteDescription, NoteId,
-    Project, SpelledPitch, StringNumber, StructureError,
+    Capo, Fingering, Fret, FrettedInstrument, InstrumentAssignment, KeySignature, Note,
+    NoteContent, NoteDescription, NoteId, PartId, PercussionSoundId, PitchedInstrument, Project,
+    SpelledPitch, StringNumber, StructureError,
 };
 
 /// A proposed replacement of one source note. Nothing has changed yet.
@@ -49,13 +50,15 @@ impl NoteReplacement {
 /// The outcome of asking for a new written pitch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WrittenPitchEdit {
-    /// The selected string plays the pitch, so the note keeps its string.
+    /// The note can take the pitch directly (keeping its string for fretted
+    /// instruments, or directly for non-fretted pitched instruments).
     Replacement(NoteReplacement),
-    /// The selected string cannot play the pitch, but these can, string 1
-    /// first. The list is never empty. Choose a string and call
-    /// [`Project::propose_written_pitch_on`].
+    /// The selected string of a fretted instrument cannot play the pitch, but
+    /// these can, string 1 first. The list is never empty. Choose a string and
+    /// call [`Project::propose_written_pitch_on`].
     ChooseString(Vec<Fingering>),
-    /// No string can play the pitch with the instrument's capo and frets.
+    /// No string can play the pitch with the fretted instrument's capo and
+    /// frets.
     Unplayable,
 }
 
@@ -64,6 +67,9 @@ pub enum WrittenPitchEdit {
 pub enum EditError {
     /// The project has no note with this identity.
     UnknownNote(NoteId),
+    /// The operation does not apply to this instrument family (for example,
+    /// asking for a fret edit on piano, or a written pitch on percussion).
+    WrongInstrumentKind,
     /// The instrument does not have the requested string.
     StringNotOnInstrument {
         /// The requested string.
@@ -91,12 +97,16 @@ pub enum EditError {
         /// The chosen string.
         string: StringNumber,
     },
+    /// The percussion kit does not define this sound identity.
+    UnknownPercussionSound(PercussionSoundId),
 }
 
 impl fmt::Display for EditError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownNote(note) => write!(formatter, "the project has no note {note:?}"),
+            Self::WrongInstrumentKind => formatter
+                .write_str("the requested edit does not apply to this part's instrument kind"),
             Self::StringNotOnInstrument {
                 string,
                 string_count,
@@ -127,6 +137,10 @@ impl fmt::Display for EditError {
                 "string {} cannot play the requested pitch within the fretboard",
                 string.get()
             ),
+            Self::UnknownPercussionSound(sound) => write!(
+                formatter,
+                "percussion sound {sound:?} is not defined in the kit"
+            ),
         }
     }
 }
@@ -144,9 +158,10 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// Returns [`EditError::UnknownNote`], [`EditError::StringNotOnInstrument`],
-    /// [`EditError::FretOutOfRange`], [`EditError::UnrepresentableSoundingPitch`]
-    /// or [`EditError::UnrepresentableWrittenPitch`].
+    /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
+    /// [`EditError::StringNotOnInstrument`], [`EditError::FretOutOfRange`],
+    /// [`EditError::UnrepresentableSoundingPitch`] or
+    /// [`EditError::UnrepresentableWrittenPitch`].
     pub fn propose_fret_edit(
         &self,
         note: NoteId,
@@ -154,26 +169,31 @@ impl Project {
         key: KeySignature,
     ) -> Result<NoteReplacement, EditError> {
         let entry = self.find_note(note).ok_or(EditError::UnknownNote(note))?;
-        let replacement = refretted(entry.part.instrument(), entry.note, fingering, key)?;
+        let replacement = refretted(
+            entry.part.id(),
+            entry.part.instrument(),
+            entry.note,
+            fingering,
+            key,
+        )?;
         replace(&entry, replacement)
     }
 
     /// Proposes the note that a notation edit to `written` would produce.
     ///
     /// The sounding pitch derives from `written` through the instrument's
-    /// transposition and keeps its spelling. When the selected string plays it
-    /// within the fretboard, the note keeps its string. Otherwise the outcome
-    /// lists the strings that can play it, or reports it unplayable. Nothing
-    /// is chosen or changed on the caller's behalf. Confirming the written
-    /// pitch that the views already show, with the same spelling, keeps the
-    /// note's sounding spelling and written override. A note whose stop
-    /// already sounds its pitch within the fretboard comes back unchanged.
-    /// Otherwise the stop is found as for any other written pitch. The cost
-    /// is one search for the note and one check per string.
+    /// transposition and keeps its spelling. For a non-fretted pitched
+    /// instrument (such as piano or clarinet), this directly returns a
+    /// [`WrittenPitchEdit::Replacement`]. For a fretted instrument, when the
+    /// selected string plays it within the fretboard the note keeps its string;
+    /// otherwise the outcome lists the strings that can play it, or reports it
+    /// unplayable. Nothing is chosen or changed on the caller's behalf.
+    /// Confirming the written pitch that the views already show, with the same
+    /// spelling, keeps the note's sounding spelling and written override.
     ///
     /// # Errors
     ///
-    /// Returns [`EditError::UnknownNote`],
+    /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
     /// [`EditError::UnrepresentableSoundingPitch`] or
     /// [`EditError::UnrepresentableWrittenPitch`].
     pub fn propose_written_pitch(
@@ -183,7 +203,12 @@ impl Project {
     ) -> Result<WrittenPitchEdit, EditError> {
         let entry = self.find_note(note).ok_or(EditError::UnknownNote(note))?;
         Ok(
-            match rewritten(entry.part.instrument(), entry.note, written)? {
+            match rewritten(
+                entry.part.id(),
+                entry.part.instrument(),
+                entry.note,
+                written,
+            )? {
                 Rewritten::Note(replacement) => {
                     WrittenPitchEdit::Replacement(replace(&entry, replacement)?)
                 }
@@ -194,16 +219,12 @@ impl Project {
     }
 
     /// Proposes the note that a notation edit to `written` would produce on an
-    /// explicitly chosen string, for example after
+    /// explicitly chosen string of a fretted instrument, for example after
     /// [`WrittenPitchEdit::ChooseString`].
-    ///
-    /// As in [`Project::propose_written_pitch`], confirming the written pitch
-    /// that the views already show keeps the note's sounding spelling and
-    /// written override, so only the stop may change.
     ///
     /// # Errors
     ///
-    /// Returns [`EditError::UnknownNote`],
+    /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
     /// [`EditError::UnrepresentableSoundingPitch`],
     /// [`EditError::StringNotOnInstrument`], [`EditError::StringCannotPlay`] or
     /// [`EditError::UnrepresentableWrittenPitch`].
@@ -214,115 +235,343 @@ impl Project {
         string: StringNumber,
     ) -> Result<NoteReplacement, EditError> {
         let entry = self.find_note(note).ok_or(EditError::UnknownNote(note))?;
-        let replacement = rewritten_on(entry.part.instrument(), entry.note, written, string)?;
+        let replacement = rewritten_on(
+            entry.part.id(),
+            entry.part.instrument(),
+            entry.note,
+            written,
+            string,
+        )?;
         replace(&entry, replacement)
     }
 }
 
-/// What a written-pitch edit makes of a note on its current string.
+/// What a written-pitch edit makes of a note without a newly named string.
 pub(crate) enum Rewritten {
-    /// The current string plays the pitch.
+    /// The note takes the pitch directly.
     Note(Note),
-    /// The current string cannot play the pitch, but these can, string 1
-    /// first. The list is never empty.
+    /// The current string of a fretted instrument cannot play the pitch, but
+    /// these can, string 1 first. The list is never empty.
     ChooseString(Vec<Fingering>),
-    /// No string can play the pitch.
+    /// No string of a fretted instrument can play the pitch.
     Unplayable,
 }
 
 /// Returns the note a tablature edit of `current` to `fingering` produces.
-///
-/// When the new stop sounds the current pitch, the note keeps its spelling and
-/// written override. Otherwise `key` spells the new pitch without an override.
 pub(crate) fn refretted(
+    _part: PartId,
     instrument: &InstrumentAssignment,
     current: &Note,
     fingering: Fingering,
     key: KeySignature,
 ) -> Result<Note, EditError> {
-    let stopped = stopped_midi(instrument, fingering)?;
-    if stopped == current.sounding().midi() {
+    let (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(entry)) =
+        (instrument, current.content())
+    else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let stopped = stopped_midi(fretted, fingering)?;
+    if stopped == entry.sounding().midi() {
         Ok(restrung(current, fingering))
     } else {
-        spelled(current.id(), stopped, fingering, key)
+        spelled_fretted(current.id(), stopped, fingering, key)
     }
 }
 
-/// Returns a new note that sounds the pitch its stop gives, spelled by `key`.
+/// Returns a new fretted note that sounds the pitch its stop gives, spelled by
+/// `key`.
 pub(crate) fn fretted(
     instrument: &InstrumentAssignment,
     id: NoteId,
     fingering: Fingering,
     key: KeySignature,
 ) -> Result<Note, EditError> {
-    let stopped = stopped_midi(instrument, fingering)?;
-    spelled(id, stopped, fingering, key)
+    let InstrumentAssignment::Fretted(fretted) = instrument else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let stopped = stopped_midi(fretted, fingering)?;
+    spelled_fretted(id, stopped, fingering, key)
 }
 
-/// Returns what a notation edit of `current` to `written` produces on its
-/// current string.
+/// Returns what a notation edit of `current` to `written` produces.
 pub(crate) fn rewritten(
+    part: PartId,
     instrument: &InstrumentAssignment,
     current: &Note,
     written: SpelledPitch,
 ) -> Result<Rewritten, EditError> {
-    let sounding = sounding_of(instrument, written)?;
-    let string = current.fingering().string();
-    if let Some(fret) = instrument.fret_for(string, sounding.midi()) {
-        let fingering = Fingering::new(string, fret);
-        let note = written_replacement(instrument, current, written, sounding, fingering);
-        return Ok(Rewritten::Note(note));
+    match (instrument, current.content()) {
+        (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(entry)) => {
+            let sounding = fretted
+                .sounding_pitch(written)
+                .ok_or(EditError::UnrepresentableSoundingPitch)?;
+            let string = entry.fingering().string();
+            if let Some(fret) = fretted.fret_for(string, sounding.midi()) {
+                let fingering = Fingering::new(string, fret);
+                let note = fretted_written_replacement(
+                    part, instrument, fretted, current, written, sounding, fingering,
+                );
+                return Ok(Rewritten::Note(note));
+            }
+            let choices = fretted.fingerings_for(sounding.midi());
+            Ok(if choices.is_empty() {
+                Rewritten::Unplayable
+            } else {
+                Rewritten::ChooseString(choices)
+            })
+        }
+        (InstrumentAssignment::Pitched(pitched), NoteContent::Pitched(_)) => {
+            let sounding = pitched
+                .sounding_pitch(written)
+                .ok_or(EditError::UnrepresentableSoundingPitch)?;
+            if written_pitch(part, instrument, current).ok() == Some(written) {
+                return Ok(Rewritten::Note(current.clone()));
+            }
+            let note = pitched_as_written(*pitched, Note::pitched(current.id(), sounding), written);
+            Ok(Rewritten::Note(note))
+        }
+        _ => Err(EditError::WrongInstrumentKind),
     }
-    let choices = instrument.fingerings_for(sounding.midi());
-    Ok(if choices.is_empty() {
-        Rewritten::Unplayable
-    } else {
-        Rewritten::ChooseString(choices)
-    })
 }
 
 /// Returns the note a notation edit of `current` to `written` produces on a
-/// chosen string.
+/// chosen string of a fretted instrument.
 pub(crate) fn rewritten_on(
+    part: PartId,
     instrument: &InstrumentAssignment,
     current: &Note,
     written: SpelledPitch,
     string: StringNumber,
 ) -> Result<Note, EditError> {
-    let (sounding, fingering) = stop_on(instrument, written, string)?;
-    Ok(written_replacement(
-        instrument, current, written, sounding, fingering,
+    let (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(_)) =
+        (instrument, current.content())
+    else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let (sounding, fingering) = stop_on(fretted, written, string)?;
+    Ok(fretted_written_replacement(
+        part, instrument, fretted, current, written, sounding, fingering,
     ))
 }
 
-/// Returns a new note that plays `written` on a chosen string, keeping the
-/// requested spelling.
+/// Returns a new fretted note that plays `written` on a chosen string, keeping
+/// the requested spelling.
 pub(crate) fn written_note(
     instrument: &InstrumentAssignment,
     id: NoteId,
     written: SpelledPitch,
     string: StringNumber,
 ) -> Result<Note, EditError> {
-    let (sounding, fingering) = stop_on(instrument, written, string)?;
-    Ok(spelled_as_written(
-        instrument,
-        Note::new(id, sounding, fingering),
+    let InstrumentAssignment::Fretted(fretted) = instrument else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let (sounding, fingering) = stop_on(fretted, written, string)?;
+    Ok(fretted_as_written(
+        fretted,
+        Note::fretted(id, sounding, fingering),
         written,
     ))
 }
 
-/// Checks that an instrument can show a note: its string exists and its
-/// written pitch is representable. Returns the note unchanged.
+/// Returns a new non-fretted pitched note from its written pitch, applying the
+/// instrument's transposition once and preserving spelling.
+pub(crate) fn pitched_note(
+    instrument: &InstrumentAssignment,
+    id: NoteId,
+    written: SpelledPitch,
+) -> Result<Note, EditError> {
+    let InstrumentAssignment::Pitched(pitched) = instrument else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let sounding = pitched
+        .sounding_pitch(written)
+        .ok_or(EditError::UnrepresentableSoundingPitch)?;
+    Ok(pitched_as_written(
+        *pitched,
+        Note::pitched(id, sounding),
+        written,
+    ))
+}
+
+/// Returns a new unpitched percussion note after checking the kit defines
+/// `sound`.
+pub(crate) fn percussion_note(
+    instrument: &InstrumentAssignment,
+    id: NoteId,
+    sound: PercussionSoundId,
+) -> Result<Note, EditError> {
+    let InstrumentAssignment::Percussion(kit) = instrument else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    if kit.sound(sound).is_none() {
+        return Err(EditError::UnknownPercussionSound(sound));
+    }
+    Ok(Note::percussion(id, sound))
+}
+
+/// Retunes one fretted note while preserving its string and relative fret.
 ///
-/// Every edit runs this check, as [`Project::new`] would, so a failure names
-/// the edit rather than a later validation of the whole project.
-pub(crate) fn checked(instrument: &InstrumentAssignment, note: Note) -> Result<Note, EditError> {
-    note_facts(instrument, &note).map_err(edit_error)?;
+/// - If the note's string does not exist on `new_instrument`, fails with
+///   [`EditError::StringNotOnInstrument`].
+/// - If the note's previous stop was already inconsistent with its stored
+///   sounding pitch, the stored sounding pitch and fingering are preserved so
+///   its imported diagnostic survives; a stale written override under a new
+///   transposition is dropped.
+/// - Otherwise, if the new stopped pitch equals the old one, the note keeps
+///   its exact spelling and override; if the stopped pitch changed, `key`
+///   spells the new pitch (keeping the fingering even past the fretboard so
+///   representable `FretOutOfRange` diagnostics survive under `Report` and
+///   roll back under `Require`).
+pub(crate) fn retune_note_preserve_frets(
+    old_instrument: &FrettedInstrument,
+    new_instrument: &FrettedInstrument,
+    current: &Note,
+    key: KeySignature,
+) -> Result<Note, EditError> {
+    let NoteContent::Fretted(entry) = current.content() else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let fingering = entry.fingering();
+    let new_stopped = new_instrument
+        .stopped_pitch_number(fingering)
+        .ok_or_else(|| missing_string(new_instrument, fingering.string()))?;
+    let old_stopped = old_instrument.stopped_pitch_number(fingering);
+    let was_consistent = old_stopped == Some(u16::from(entry.sounding().midi()));
+
+    let updated = if !was_consistent {
+        // Keep imported sounding pitch and fingering intact.
+        drop_invalid_override(new_instrument, current.clone())
+    } else if new_stopped == u16::from(entry.sounding().midi()) {
+        drop_invalid_override(new_instrument, current.clone())
+    } else {
+        let midi = u8::try_from(new_stopped)
+            .ok()
+            .filter(|midi| *midi <= 127)
+            .ok_or(EditError::UnrepresentableSoundingPitch)?;
+        spelled_fretted(current.id(), midi, fingering, key)?
+    };
+    Ok(updated)
+}
+
+/// Outcome of adapting one fretted note under `RetunePolicy::PreservePitches`.
+pub(crate) enum RetunedPitchNote {
+    /// Note updated (or preserved with representable diagnostic if no string
+    /// on the new neck can play its pitch).
+    Note(Note),
+    /// Current string cannot play the pitch, and these stops can, string 1
+    /// first. Caller must supply an explicit string choice.
+    Ambiguous {
+        note: NoteId,
+        sounding: SpelledPitch,
+        choices: Vec<Fingering>,
+    },
+}
+
+/// Retunes one fretted note while preserving its spelled sounding pitch.
+pub(crate) fn retune_note_preserve_pitches(
+    old_instrument: &FrettedInstrument,
+    new_instrument: &FrettedInstrument,
+    current: &Note,
+    explicit_string: Option<StringNumber>,
+) -> Result<RetunedPitchNote, EditError> {
+    let NoteContent::Fretted(entry) = current.content() else {
+        return Err(EditError::WrongInstrumentKind);
+    };
+    let sounding = entry.sounding();
+    if let Some(string) = explicit_string {
+        if new_instrument.tuning().open_string(string).is_none() {
+            return Err(missing_string(new_instrument, string));
+        }
+        let fret = new_instrument
+            .fret_for(string, sounding.midi())
+            .ok_or(EditError::StringCannotPlay { string })?;
+        let moved = restrung(current, Fingering::new(string, fret));
+        return Ok(RetunedPitchNote::Note(drop_invalid_override(
+            new_instrument,
+            moved,
+        )));
+    }
+
+    let old_stopped = old_instrument.stopped_pitch_number(entry.fingering());
+    let was_consistent = old_stopped == Some(u16::from(sounding.midi()));
+    if !was_consistent
+        && new_instrument
+            .tuning()
+            .open_string(entry.fingering().string())
+            .is_some()
+    {
+        // Preserve imported inconsistent fingering and its diagnostic.
+        return Ok(RetunedPitchNote::Note(drop_invalid_override(
+            new_instrument,
+            current.clone(),
+        )));
+    }
+
+    let current_string = entry.fingering().string();
+    if let Some(fret) = new_instrument.fret_for(current_string, sounding.midi()) {
+        let moved = restrung(current, Fingering::new(current_string, fret));
+        return Ok(RetunedPitchNote::Note(drop_invalid_override(
+            new_instrument,
+            moved,
+        )));
+    }
+
+    let choices = new_instrument.fingerings_for(sounding.midi());
+    if !choices.is_empty() {
+        return Ok(RetunedPitchNote::Ambiguous {
+            note: current.id(),
+            sounding,
+            choices,
+        });
+    }
+
+    // No string can play this pitch within the new fretboard. If the current
+    // string still exists on the instrument, keep the stored fingering so
+    // `Report` preserves it with a diagnostic and `Require` rolls back.
+    if new_instrument
+        .tuning()
+        .open_string(current_string)
+        .is_some()
+    {
+        Ok(RetunedPitchNote::Note(drop_invalid_override(
+            new_instrument,
+            current.clone(),
+        )))
+    } else {
+        Err(missing_string(new_instrument, current_string))
+    }
+}
+
+/// Drops a written override if it no longer matches the new transposition's
+/// written pitch number.
+fn drop_invalid_override(instrument: &FrettedInstrument, note: Note) -> Note {
+    let NoteContent::Fretted(entry) = note.content() else {
+        return note;
+    };
+    match entry.written_override() {
+        Some(written)
+            if i32::from(written.midi()) != instrument.written_pitch_number(entry.sounding()) =>
+        {
+            Note::fretted(note.id(), entry.sounding(), entry.fingering())
+        }
+        _ => note,
+    }
+}
+
+/// Checks that an instrument can show a note: its content kind matches, its
+/// string or percussion sound exists, and its written pitch is representable.
+/// Returns the note unchanged.
+pub(crate) fn checked(
+    part: PartId,
+    instrument: &InstrumentAssignment,
+    note: Note,
+) -> Result<Note, EditError> {
+    note_facts(part, instrument, &note).map_err(edit_error)?;
     Ok(note)
 }
 
-/// Returns the MIDI note number that a stop sounds on an instrument.
-fn stopped_midi(instrument: &InstrumentAssignment, fingering: Fingering) -> Result<u8, EditError> {
+/// Returns the MIDI note number that a stop sounds on a fretted instrument.
+fn stopped_midi(instrument: &FrettedInstrument, fingering: Fingering) -> Result<u8, EditError> {
     let stopped = instrument
         .stopped_pitch_number(fingering)
         .ok_or_else(|| missing_string(instrument, fingering.string()))?;
@@ -339,8 +588,9 @@ fn stopped_midi(instrument: &InstrumentAssignment, fingering: Fingering) -> Resu
         .ok_or(EditError::UnrepresentableSoundingPitch)
 }
 
-/// Spells a stopped pitch through the key as a note without an override.
-fn spelled(
+/// Spells a stopped pitch through the key as a fretted note without an
+/// override.
+fn spelled_fretted(
     id: NoteId,
     midi: u8,
     fingering: Fingering,
@@ -349,26 +599,18 @@ fn spelled(
     let sounding = key
         .spell(midi)
         .ok_or(EditError::UnrepresentableSoundingPitch)?;
-    Ok(Note::new(id, sounding, fingering))
-}
-
-/// Derives the sounding pitch of a requested written pitch.
-fn sounding_of(
-    instrument: &InstrumentAssignment,
-    written: SpelledPitch,
-) -> Result<SpelledPitch, EditError> {
-    instrument
-        .sounding_pitch(written)
-        .ok_or(EditError::UnrepresentableSoundingPitch)
+    Ok(Note::fretted(id, sounding, fingering))
 }
 
 /// Finds the stop on a chosen string for a requested written pitch.
 fn stop_on(
-    instrument: &InstrumentAssignment,
+    instrument: &FrettedInstrument,
     written: SpelledPitch,
     string: StringNumber,
 ) -> Result<(SpelledPitch, Fingering), EditError> {
-    let sounding = sounding_of(instrument, written)?;
+    let sounding = instrument
+        .sounding_pitch(written)
+        .ok_or(EditError::UnrepresentableSoundingPitch)?;
     if instrument.tuning().open_string(string).is_none() {
         return Err(missing_string(instrument, string));
     }
@@ -378,7 +620,7 @@ fn stop_on(
     Ok((sounding, Fingering::new(string, fret)))
 }
 
-fn missing_string(instrument: &InstrumentAssignment, string: StringNumber) -> EditError {
+fn missing_string(instrument: &FrettedInstrument, string: StringNumber) -> EditError {
     EditError::StringNotOnInstrument {
         string,
         string_count: instrument.tuning().open_strings().len(),
@@ -386,53 +628,55 @@ fn missing_string(instrument: &InstrumentAssignment, string: StringNumber) -> Ed
 }
 
 /// Builds a replacement for a requested written pitch on a chosen stop.
-///
-/// Asking for the written pitch the views already show, in the same spelling,
-/// is no respelling: the note keeps its sounding spelling and override, and
-/// only its stop may change, exactly as a tablature edit to that stop would.
-/// Comparing only the pitch would lose a deliberate enharmonic respelling, so
-/// the whole spelling must match. Any other request takes the requested
-/// spelling.
-fn written_replacement(
+fn fretted_written_replacement(
+    part: PartId,
     instrument: &InstrumentAssignment,
+    fretted: &FrettedInstrument,
     current: &Note,
     written: SpelledPitch,
     sounding: SpelledPitch,
     fingering: Fingering,
 ) -> Note {
-    if written_pitch(instrument, current).ok() == Some(written) {
+    if written_pitch(part, instrument, current).ok() == Some(written) {
         restrung(current, fingering)
     } else {
-        spelled_as_written(
-            instrument,
-            Note::new(current.id(), sounding, fingering),
+        fretted_as_written(
+            fretted,
+            Note::fretted(current.id(), sounding, fingering),
             written,
         )
     }
 }
 
-/// Keeps the requested written spelling of a note.
-///
-/// The transposition gives the spelling back whenever it can spell it, and
-/// otherwise the request becomes the written override, which names the same
-/// pitch.
-fn spelled_as_written(
-    instrument: &InstrumentAssignment,
-    note: Note,
-    written: SpelledPitch,
-) -> Note {
-    if instrument.written_pitch(note.sounding()) == Some(written) {
+fn fretted_as_written(instrument: &FrettedInstrument, note: Note, written: SpelledPitch) -> Note {
+    if note.sounding().and_then(|s| instrument.written_pitch(s)) == Some(written) {
         note
     } else {
         note.with_written_override(written)
+            .expect("fretted notes accept written overrides")
     }
 }
 
-/// Moves a note to another stop and keeps its sounding spelling and override.
+fn pitched_as_written(instrument: PitchedInstrument, note: Note, written: SpelledPitch) -> Note {
+    if note.sounding().and_then(|s| instrument.written_pitch(s)) == Some(written) {
+        note
+    } else {
+        note.with_written_override(written)
+            .expect("pitched notes accept written overrides")
+    }
+}
+
+/// Moves a fretted note to another stop and keeps its sounding spelling and
+/// override.
 fn restrung(note: &Note, fingering: Fingering) -> Note {
-    let moved = Note::new(note.id(), note.sounding(), fingering);
-    match note.written_override() {
-        Some(written) => moved.with_written_override(written),
+    let NoteContent::Fretted(entry) = note.content() else {
+        return note.clone();
+    };
+    let moved = Note::fretted(note.id(), entry.sounding(), fingering);
+    match entry.written_override() {
+        Some(written) => moved
+            .with_written_override(written)
+            .expect("fretted notes accept written overrides"),
         None => moved,
     }
 }
@@ -461,8 +705,12 @@ fn edit_error(error: StructureError) -> EditError {
             string,
             string_count,
         },
-        // The edits check the string first and add an override only when it
-        // names the same pitch, so only the written pitch can still fail.
+        StructureError::NoteInstrumentMismatch { .. } => EditError::WrongInstrumentKind,
+        StructureError::UnknownPercussionSound { sound, .. } => {
+            EditError::UnknownPercussionSound(sound)
+        }
+        // The edits check the string and kind first and add an override only
+        // when it names the same pitch, so only the written pitch can still fail.
         _ => EditError::UnrepresentableWrittenPitch,
     }
 }

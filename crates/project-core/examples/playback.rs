@@ -243,7 +243,7 @@ fn project(notes: u64, passes: u64, ritardando: bool) -> Result<Project, Box<dyn
         let measure = measures[usize::try_from(index / 4)?].id();
         let onset = LocalOffset::new(Rational::new(i64::try_from(index % 4)?, 1)?)?;
         let id = u128::from(index) + 1;
-        let note = Note::new(NoteId::new(id)?, e4, open);
+        let note = Note::fretted(NoteId::new(id)?, e4, open);
         events.push(Event::new(
             EventId::new(id)?,
             MeasurePosition::new(measure, onset),
@@ -251,12 +251,15 @@ fn project(notes: u64, passes: u64, ritardando: bool) -> Result<Project, Box<dyn
             note,
         )?);
     }
-    let staff = Staff::new(StaffId::new(1)?, [Voice::new(VoiceNumber::new(1)?, events)]);
+    let staff = Staff::new(
+        StaffId::new(1)?,
+        [Voice::new(VoiceNumber::new(1)?, events)?],
+    )?;
     let part = Part::new(
         PartId::new(1)?,
         InstrumentAssignment::standard_guitar(Capo::NONE)?,
         [staff],
-    );
+    )?;
     let order: Vec<MeasureId> = (0..passes)
         .flat_map(|_| measures.iter().map(Measure::id))
         .collect();
@@ -308,7 +311,7 @@ fn project(notes: u64, passes: u64, ritardando: bool) -> Result<Project, Box<dyn
     Ok(Project::with_media(
         ProjectId::new(1)?,
         timeline,
-        Some(Score::new([part])),
+        Some(Score::new([part])?),
         media,
     )?)
 }

@@ -2,11 +2,11 @@
 
 [Development plan](../development.md) · [Linked score views](../architecture/04-score-and-notation.md) · [Desktop and import](../architecture/15-desktop-ui.md)
 
-All work below is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
+All work below except [S1](../compatibility/s1-multi-instrument-score.md) is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
 
 ## S1
 
-**Extend the score and commands to a small multi-instrument arrangement.**
+**Verified** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**
 
 Prerequisite is M0.3. Work in `crates/project-core` and original `tests/fixtures/score` cases. No tempo-map implementation is required.
 

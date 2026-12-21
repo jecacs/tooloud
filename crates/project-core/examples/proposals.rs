@@ -185,22 +185,22 @@ fn project(notes: u64, voices: u64) -> Result<Project, Box<dyn Error>> {
             let measure = measures[usize::try_from(index / 4)?].id();
             let onset = LocalOffset::new(Rational::new(i64::try_from(index % 4)?, 1)?)?;
             let id = note_value(part, index);
-            let note = Note::new(NoteId::new(id)?, e4, open_first);
+            let note = Note::fretted(NoteId::new(id)?, e4, open_first);
             let position = MeasurePosition::new(measure, onset);
             events.push(Event::new(EventId::new(id)?, position, quarter, note)?);
         }
-        let voice = Voice::new(VoiceNumber::new(1)?, events);
-        let staff = Staff::new(StaffId::new(u128::from(part) + 1)?, [voice]);
+        let voice = Voice::new(VoiceNumber::new(1)?, events)?;
+        let staff = Staff::new(StaffId::new(u128::from(part) + 1)?, [voice])?;
         let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
         parts.push(Part::new(
             PartId::new(u128::from(part) + 1)?,
             guitar,
             [staff],
-        ));
+        )?);
     }
     Ok(Project::new(
         ProjectId::new(1)?,
         Timeline::new(measures)?,
-        Some(Score::new(parts)),
+        Some(Score::new(parts)?),
     )?)
 }

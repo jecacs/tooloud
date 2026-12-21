@@ -4,7 +4,7 @@
 
 ## Written music expands into timed occurrences
 
-**Implemented in memory** for M0.5, except device frames · Written location, performance beat, signed elapsed time, device frames and immutable source frames remain separate domains. See the [M0.5 evidence](../compatibility/m0.5-time-and-placement.md).
+**Implemented in memory** for M0.5 and S1, except device frames · Written location, performance beat, signed elapsed time, device frames and immutable source frames remain separate domains. S1 adds metered measures and pickups, exact rational tuplets, separate grace events, branching ties across repeats, ordinary repeat markers and authored bar-relative `WrittenTempo` marks alongside the explicit form and linear `TempoMap`. See the [M0.5](../compatibility/m0.5-time-and-placement.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence.
 
 ```mermaid
 flowchart TB
@@ -21,7 +21,7 @@ The four-bar section is 4/4. At 120 QPM and 48 kHz, the two attacks land at 2 se
 
 A beat anchor follows tempo. An elapsed-time anchor holds time. Neither stretches source frames. Split pieces share their placement anchor and continuous source offsets. A seek or loop jump changes musical position while the device counter remains monotonic within its epoch.
 
-Integrate tempo segments before rounding each absolute event with `floor(x + 1/2)`, including signed pre-roll. Then test membership in a half-open frame block. Never add rounded durations. M0.5 implements this in the [Rust core](../../crates/project-core/src/lib.rs): `LocalOffset`, `PerformancePosition`, exact `ElapsedTime`, `OutputFrame` and `SourceFrame` are separate types, the step `TempoMap` integrates exactly, and an explicit form of occurrences stands for repeats until S1 and the importers produce forms from repeat signs. Exact values past 4,096 bits are refused rather than approximated, so no half-frame case is decided by a tolerance. Clips anchor their source's first frame at a beat or an elapsed time, and `Project::playback` lists the attacks and clips and reports any entry it cannot place. The constant-tempo helper stays for its narrower domain. Device epochs, seek and loop remain planned for A1 and A4.
+Integrate tempo segments before rounding each absolute event with `floor(x + 1/2)`, including signed pre-roll. Then test membership in a half-open frame block. Never add rounded durations. M0.5 and S1 implement this in the [Rust core](../../crates/project-core/src/lib.rs): `LocalOffset`, `PerformancePosition`, exact `ElapsedTime`, `OutputFrame` and `SourceFrame` are separate types, the step `TempoMap` integrates exactly, and an explicit form of occurrences remains the authoritative performance order alongside S1's ordinary `RepeatMarker`s and bar-relative `WrittenTempo` marks (which project via `written_tempo_occurrences` and `compile_written_tempos` without silently mutating existing linear tempo or beat-anchored clips). Exact values past 4,096 bits are refused rather than approximated, so no half-frame case is decided by a tolerance. Clips anchor their source's first frame at a beat or an elapsed time, and `Project::playback` lists the non-tied attacks and clips (with `playback_entries` subtracting exact tie continuations) and reports any entry it cannot place. The constant-tempo helper stays for its narrower domain. Repeat compilation into forms, device epochs, seek and loop remain planned for A1 and A4.
 
 ## Exclusive work respects transport state
 

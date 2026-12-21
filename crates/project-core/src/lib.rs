@@ -6,18 +6,22 @@
 //! the ordered grid of [`Measure`]s, and an optional [`Score`]. A project made
 //! only of recordings keeps its grid without a score.
 //!
-//! The score is a tree. A [`Part`] has one [`InstrumentAssignment`] and its
-//! source [`Staff`]s. A staff has [`Voice`]s, each identified across every
-//! measure by a [`VoiceSlot`]: the staff identity and a [`VoiceNumber`]. A voice
-//! lists its rhythmic [`Event`]s in time order, and an event holds its
-//! [`Note`]s. Events and notes have separate identities: a chord is one event
-//! with several notes, at most [`Event::MAX_NOTES`], and a rest is an event
-//! without notes.
+//! The score is a tree. A [`Part`] has one [`InstrumentAssignment`] (`Fretted`,
+//! `Pitched` or `Percussion`) and its source [`Staff`]s, which hold voices plus
+//! staff-level [`ClefChange`]s, written [`KeyChange`]s and [`DynamicMark`]s. A
+//! voice is identified across every measure by a [`VoiceSlot`]: the staff
+//! identity and a [`VoiceNumber`]. A voice lists its positive-duration rhythmic
+//! [`Event`]s in time order and stores zero-duration [`GraceEvent`]s separately.
+//! Events and notes have separate identities: a chord is one event with several
+//! notes, at most [`Event::MAX_NOTES`], and a rest is an event without notes.
+//! Explicit [`Tie`]s live on the [`Score`] and resolve across the active
+//! [`Timeline`] form, including branching ties across repeated sections.
 //!
 //! Each event sits at a [`MeasurePosition`]: a measure identity and a
 //! [`LocalOffset`] in quarter notes from the start of that measure. A note
-//! stores its spelled sounding pitch and its chosen string and fret. The MIDI
-//! number and the written pitch are derived, never stored separately.
+//! stores typed [`NoteContent`] (`Fretted`, `Pitched` or `Percussion`). Derived
+//! written pitches, optional tablature stops and MIDI numbers are computed from
+//! the note and its part's instrument, never stored separately.
 //!
 //! [`Project::new`] validates the whole candidate. A structural problem returns
 //! a [`StructureError`] and builds nothing. Imported music that a player could
@@ -35,11 +39,13 @@
 //!
 //! # Views and proposed edits
 //!
-//! [`Project::describe_notes`] describes every note in one pass, in score
-//! order. Each [`NoteDescription`] yields a [`NotationNote`] with the written
-//! pitch, a [`TabNote`] with the string, relative fret and capo, and exactly one
-//! [`PotentialAttack`] for playback. Every view carries the same note and event
-//! identities and no editable state of its own.
+//! [`Project::describe_notes`] describes every ordinary note in one pass, in
+//! score order (and [`Project::describe_grace_notes`] describes grace notes).
+//! Each [`NoteDescription`] yields a [`NotationNote`], an optional [`TabNote`]
+//! (`Some` for fretted instruments, `None` for non-fretted pitched and
+//! percussion instruments), and exactly one [`PotentialAttack`] for playback.
+//! Every view carries the same note and event identities and no editable state
+//! of its own.
 //!
 //! [`Project::propose_fret_edit`] computes the [`NoteReplacement`] that a
 //! tablature edit would produce, without changing the project. The part's
@@ -77,30 +83,30 @@
 //!     EventId::new(0x4001)?,
 //!     MeasurePosition::new(bar, LocalOffset::ZERO),
 //!     WrittenValue::new(NoteValue::Quarter, 0)?,
-//!     Note::new(g1, e4, open_first_string),
+//!     Note::fretted(g1, e4, open_first_string),
 //! )?;
-//! let voice = Voice::new(VoiceNumber::new(1)?, [event]);
-//! let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! let voice = Voice::new(VoiceNumber::new(1)?, [event])?;
+//! let staff = Staff::new(StaffId::new(0x3001)?, [voice])?;
 //! let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
-//! let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
+//! let part = Part::new(PartId::new(0x2001)?, guitar, [staff])?;
 //!
-//! let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//! let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])?))?;
 //!
 //! let note = project.describe_note(g1).expect("g1 belongs to the project");
-//! assert_eq!(note.written, SpelledPitch::new(Step::E, Alteration::Natural, 5)?);
-//! assert_eq!(note.midi, 64);
+//! assert_eq!(note.written(), Some(SpelledPitch::new(Step::E, Alteration::Natural, 5)?));
+//! assert_eq!(note.midi(), Some(64));
 //! assert!(project.diagnostics().is_empty());
 //!
-//! let tab = note.tablature();
+//! let tab = note.tablature().expect("guitar produces tablature");
 //! assert_eq!((tab.source.note, tab.fingering), (g1, open_first_string));
 //!
 //! let fret_two = Fingering::new(StringNumber::new(1)?, Fret::new(2));
 //! let g_major = KeySignature::new(1)?;
 //! let proposal = project.propose_fret_edit(g1, fret_two, g_major)?;
 //! assert_eq!(proposal.note().id(), g1);
-//! assert_eq!(proposal.preview().written, SpelledPitch::new(Step::F, Alteration::Sharp, 5)?);
-//! assert_eq!(proposal.preview().midi, 66);
-//! assert_eq!(project.describe_note(g1).expect("unchanged").midi, 64);
+//! assert_eq!(proposal.preview().written(), Some(SpelledPitch::new(Step::F, Alteration::Sharp, 5)?));
+//! assert_eq!(proposal.preview().midi(), Some(66));
+//! assert_eq!(project.describe_note(g1).expect("unchanged").midi(), Some(64));
 //! # Ok(())
 //! # }
 //! ```
@@ -138,13 +144,13 @@
 //! #     EventId::new(0x4001)?,
 //! #     MeasurePosition::new(bar, LocalOffset::ZERO),
 //! #     WrittenValue::new(NoteValue::Quarter, 0)?,
-//! #     Note::new(g1, e4, open_first_string),
+//! #     Note::fretted(g1, e4, open_first_string),
 //! # )?;
-//! # let voice = Voice::new(VoiceNumber::new(1)?, [event]);
-//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! # let voice = Voice::new(VoiceNumber::new(1)?, [event])?;
+//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice])?;
 //! # let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
-//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
-//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff])?;
+//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])?))?;
 //! // `project` holds g1 as in the example above.
 //! let mut service = CommandService::open(project.clone(), SessionId::new(1)?);
 //! let fret_two = Request {
@@ -163,7 +169,7 @@
 //! };
 //! let receipt = service.submit(fret_two.clone())?;
 //! assert_eq!(receipt.revision, Revision::new(1));
-//! assert_eq!(service.snapshot().describe_note(g1).map(|note| note.midi), Some(66));
+//! assert_eq!(service.snapshot().describe_note(g1).and_then(|note| note.midi()), Some(66));
 //!
 //! let undo = Request {
 //!     expected: Revision::new(1),
@@ -216,13 +222,13 @@
 //! #     EventId::new(0x4001)?,
 //! #     MeasurePosition::new(bar, LocalOffset::ZERO),
 //! #     WrittenValue::new(NoteValue::Quarter, 0)?,
-//! #     Note::new(g1, e4, open_first_string),
+//! #     Note::fretted(g1, e4, open_first_string),
 //! # )?;
-//! # let voice = Voice::new(VoiceNumber::new(1)?, [event]);
-//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice]);
+//! # let voice = Voice::new(VoiceNumber::new(1)?, [event])?;
+//! # let staff = Staff::new(StaffId::new(0x3001)?, [voice])?;
 //! # let guitar = InstrumentAssignment::standard_guitar(Capo::NONE)?;
-//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff]);
-//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])))?;
+//! # let part = Part::new(PartId::new(0x2001)?, guitar, [staff])?;
+//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])?))?;
 //! // `project` holds g1 as in the first example.
 //! let session = SessionId::new(1)?;
 //! let mut service = CommandService::open(project.clone(), session);
@@ -253,12 +259,12 @@
 //! let b = proposed(service.submit(request(2, Revision::INITIAL, to_fret(3)))?.outcome);
 //! assert_eq!(service.snapshot(), &project);
 //! let preview = service.proposal(a).expect("the session keeps it");
-//! assert_eq!(preview.notes()[0].after.as_ref().map(|note| note.midi), Some(66));
+//! assert_eq!(preview.notes()[0].after.as_ref().and_then(|note| note.midi()), Some(66));
 //!
 //! // The trusted caller reviews A and approves it once.
 //! let review = service.review(a, Evidence::ScoreOnly)?;
 //! service.submit(request(3, Revision::INITIAL, Action::Approve { proposal: a, review }))?;
-//! assert_eq!(service.snapshot().describe_note(g1).map(|note| note.midi), Some(66));
+//! assert_eq!(service.snapshot().describe_note(g1).and_then(|note| note.midi()), Some(66));
 //!
 //! // B read the note that A changed, so it is stale.
 //! assert!(matches!(
@@ -457,34 +463,56 @@ mod timeline;
 mod validation;
 
 pub use command::{
-    Action, Command, CommandResult, EventRef, NoteInput, PlacementChange, Playability, RegionSpan,
-    Rejection, Request,
+    Action, Command, CommandResult, CopyScope, EventRef, MeasureFormPlacement, NoteInput, NoteRef,
+    PlacementChange, Playability, RegionSpan, Rejection, Request, RetuneAmbiguity, RetuneChoice,
+    RetunePolicy,
 };
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{
-    ClipId, EventId, GrantId, MeasureId, NoteId, OperationId, PartId, ProjectId, ProposalId,
-    ReviewId, SessionId, SourceId, StaffId, TrackId, TransactionId,
+    ClipId, EventId, GraceEventId, GrantId, MeasureId, NoteId, OperationId, PartId,
+    PercussionSoundId, ProjectId, ProposalId, ReviewId, SessionId, SourceId, StaffId, TrackId,
+    TransactionId,
 };
 pub use instrument::{
-    Capo, Fingering, Fret, InstrumentAssignment, StringCount, StringNumber, Tuning,
+    Capo, Fingering, Fret, FrettedInstrument, InstrumentAssignment, PercussionKit, PercussionSound,
+    PitchedInstrument, StringCount, StringNumber, Tuning,
 };
 pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceFrame, SourceRange, Track};
-pub use musical_time::{LocalOffset, MeasurePosition, NoteValue, OrdinaryLength, WrittenValue};
-pub use pitch::{Alteration, SpelledPitch, Step};
+pub use musical_time::{
+    LocalOffset, MeasureGap, MeasureKind, MeasurePosition, NoteValue, OrdinaryLength,
+    TimeSignature, TupletRatio, WrittenValue,
+};
+pub use pitch::{Alteration, SpelledPitch, Step, Transposition};
 pub use playback::{Playback, PlaybackError, PlaybackEvent, Unplaced};
-pub use project::{Diagnostic, NoteDescription, Project, Revision};
-pub use projection::{NotationNote, NoteSource, PotentialAttack, TabNote};
-pub use proposal::{Delegate, Dependency, EventChange, Evidence, NoteChange, Proposal, Target};
+pub use project::{
+    DescribedContent, Diagnostic, GraceNoteDescription, NoteDescription, Project, Revision,
+    TieContinuation,
+};
+pub use projection::{
+    AttackSound, GraceNoteSource, NotationNote, NotationPitch, NoteSource, PotentialAttack, TabNote,
+};
+pub use proposal::{
+    Delegate, Dependency, EventChange, Evidence, GraceEventChange, NoteChange, Proposal, Target,
+};
 pub use rational::Rational;
-pub use score::{Event, Note, Part, Score, Staff, Voice, VoiceNumber, VoiceSlot};
-pub use service::{CommandError, CommandService, Outcome, Receipt, UnplayableNote};
+pub use score::{
+    Clef, ClefChange, Dynamic, DynamicMark, Event, FrettedNote, GraceEvent, GraceKind, KeyChange,
+    Note, NoteContent, Part, PercussionNote, PitchedNote, Score, Staff, Tie, Voice, VoiceNumber,
+    VoiceSlot,
+};
+pub use service::{
+    CommandError, CommandService, Outcome, Receipt, UnplayableGraceNote, UnplayableNote,
+};
 pub use spelling::KeySignature;
 pub use tempo::{
     ElapsedTime, OutputFrame, PerformancePosition, SampleRate, TempoChange, TempoError, TempoMap,
     TempoMark,
 };
-pub use timeline::{Measure, Occurrence, Timeline};
+pub use timeline::{
+    BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, Timeline,
+    WrittenTempo,
+};
 
 use std::fmt;
 use std::num::NonZeroU32;

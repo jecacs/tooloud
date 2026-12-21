@@ -6,11 +6,11 @@
 //! produce the value it is compared with.
 
 use librecompose_project_core::{
-    Alteration, Capo, Diagnostic, Event, EventId, Fingering, Fret, InstrumentAssignment,
-    LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription, NoteId, NoteValue,
-    OrdinaryLength, Part, PartId, Project, ProjectId, Rational, Score, SpelledPitch, Staff,
-    StaffId, Step, StringNumber, StructureError, Timeline, Tuning, ValueError, Voice, VoiceNumber,
-    VoiceSlot, WrittenValue,
+    Alteration, Capo, DescribedContent, Diagnostic, Event, EventId, Fingering, Fret,
+    InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteDescription,
+    NoteId, NoteValue, OrdinaryLength, Part, PartId, Project, ProjectId, Rational, Score,
+    SpelledPitch, Staff, StaffId, Step, StringNumber, StructureError, Timeline, Tuning, ValueError,
+    Voice, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 // Explicit fixture identities. Each kind of identity has its own namespace.
@@ -99,7 +99,7 @@ fn e4() -> SpelledPitch {
 
 /// `g1`: an ordinary note sounding E4, played on open string 1.
 fn g1_note() -> Note {
-    Note::new(note_id(G1), e4(), Fingering::new(string(1), Fret::OPEN))
+    Note::fretted(note_id(G1), e4(), Fingering::new(string(1), Fret::OPEN))
 }
 
 /// The quarter-note event that holds `g1`.
@@ -109,7 +109,7 @@ fn g1_event_at(position: MeasurePosition) -> Event {
 
 /// A second quarter note, sounding B3 on open string 2.
 fn second_event_at(position: MeasurePosition) -> Event {
-    let note = Note::new(
+    let note = Note::fretted(
         note_id(SECOND_NOTE),
         pitch(Step::B, Alteration::Natural, 3),
         Fingering::new(string(2), Fret::OPEN),
@@ -119,14 +119,15 @@ fn second_event_at(position: MeasurePosition) -> Event {
 
 /// One guitar part in standard tuning with one staff and voice 1.
 fn guitar_score_with(capo: Capo, events: impl IntoIterator<Item = Event>) -> Score {
-    let voice = Voice::new(voice_number(1), events);
-    let staff = Staff::new(staff_id(GUITAR_STAFF), [voice]);
+    let voice = Voice::new(voice_number(1), events).unwrap();
+    let staff = Staff::new(staff_id(GUITAR_STAFF), [voice]).unwrap();
     let part = Part::new(
         part_id(GUITAR),
         InstrumentAssignment::standard_guitar(capo).unwrap(),
         [staff],
-    );
-    Score::new([part])
+    )
+    .unwrap();
+    Score::new([part]).unwrap()
 }
 
 fn guitar_score(events: impl IntoIterator<Item = Event>) -> Score {
@@ -135,7 +136,7 @@ fn guitar_score(events: impl IntoIterator<Item = Event>) -> Score {
 
 /// A note with an explicit sounding pitch, string and fret.
 fn fretted(id: u128, sounding: SpelledPitch, string_number: u8, fret: u8) -> Note {
-    Note::new(
+    Note::fretted(
         note_id(id),
         sounding,
         Fingering::new(string(string_number), Fret::new(fret)),
@@ -147,11 +148,11 @@ fn quarter_event(id: u128, position: MeasurePosition, note: Note) -> Event {
 }
 
 fn voice(number: u8, events: impl IntoIterator<Item = Event>) -> Voice {
-    Voice::new(voice_number(number), events)
+    Voice::new(voice_number(number), events).unwrap()
 }
 
 fn staff(id: u128, voices: impl IntoIterator<Item = Voice>) -> Staff {
-    Staff::new(staff_id(id), voices)
+    Staff::new(staff_id(id), voices).unwrap()
 }
 
 fn guitar_part(id: u128, staves: impl IntoIterator<Item = Staff>) -> Part {
@@ -160,6 +161,7 @@ fn guitar_part(id: u128, staves: impl IntoIterator<Item = Staff>) -> Part {
         InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
         staves,
     )
+    .unwrap()
 }
 
 /// Validates a candidate with the fixture project identity.
@@ -192,11 +194,13 @@ fn expected_g1() -> NoteDescription {
         written_value: quarter_note(),
         length: quarters(1, 1),
         end: offset(1, 1),
-        sounding: e4(),
-        written: pitch(Step::E, Alteration::Natural, 5),
-        midi: 64,
-        fingering: Fingering::new(string(1), Fret::OPEN),
-        capo: Capo::NONE,
+        content: DescribedContent::Fretted {
+            sounding: e4(),
+            written: pitch(Step::E, Alteration::Natural, 5),
+            midi: 64,
+            fingering: Fingering::new(string(1), Fret::OPEN),
+            capo: Capo::NONE,
+        },
         diagnostics: Vec::new(),
     }
 }
@@ -328,7 +332,8 @@ mod voices {
         let score = Score::new([
             guitar_part(GUITAR, [first_staff]),
             guitar_part(SECOND_GUITAR, [second_staff]),
-        ]);
+        ])
+        .unwrap();
 
         let project = build(one_bar(), score).unwrap();
 
@@ -353,7 +358,7 @@ mod voices {
             voice(1, [g1_event_at(at(BAR_1, 0, 1))]),
             voice(2, [second_event_at(at(BAR_1, 0, 1))]),
         ];
-        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]);
+        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]).unwrap();
 
         let project = build(one_bar(), score).unwrap();
 
@@ -377,8 +382,9 @@ mod one_note {
         assert!(project.diagnostics().is_empty());
         let part = &project.score().unwrap().parts()[0];
         assert_eq!(part.id(), part_id(GUITAR));
-        assert_eq!(part.instrument().tuning(), &Tuning::standard_guitar());
-        assert_eq!(part.instrument().capo(), Capo::NONE);
+        let fretted = part.instrument().fretted().unwrap();
+        assert_eq!(fretted.tuning(), &Tuning::standard_guitar());
+        assert_eq!(fretted.capo(), Capo::NONE);
     }
 
     #[test]
@@ -388,7 +394,8 @@ mod one_note {
         let plain = fretted(G1, c_sharp, 2, 2);
         let respelled = plain
             .clone()
-            .with_written_override(pitch(Step::D, Alteration::Flat, 5));
+            .with_written_override(pitch(Step::D, Alteration::Flat, 5))
+            .unwrap();
 
         let derived = build(
             one_bar(),
@@ -403,9 +410,18 @@ mod one_note {
 
         let derived = derived.describe_note(note_id(G1)).unwrap();
         let overridden = overridden.describe_note(note_id(G1)).unwrap();
-        assert_eq!(derived.written, pitch(Step::C, Alteration::Sharp, 5));
-        assert_eq!(overridden.written, pitch(Step::D, Alteration::Flat, 5));
-        assert_eq!((overridden.sounding, overridden.midi), (c_sharp, 61));
+        assert_eq!(
+            derived.written(),
+            Some(pitch(Step::C, Alteration::Sharp, 5))
+        );
+        assert_eq!(
+            overridden.written(),
+            Some(pitch(Step::D, Alteration::Flat, 5))
+        );
+        assert_eq!(
+            (overridden.sounding(), overridden.midi()),
+            (Some(c_sharp), Some(61))
+        );
         assert!(overridden.diagnostics.is_empty());
     }
 
@@ -711,7 +727,8 @@ mod invalid_structure {
         let score = Score::new([
             guitar_part(GUITAR, [staff(GUITAR_STAFF, [])]),
             guitar_part(GUITAR, [staff(SECOND_STAFF, [])]),
-        ]);
+        ])
+        .unwrap();
 
         assert_eq!(
             build(one_bar(), score),
@@ -724,7 +741,8 @@ mod invalid_structure {
         let score = Score::new([
             guitar_part(GUITAR, [staff(GUITAR_STAFF, [])]),
             guitar_part(SECOND_GUITAR, [staff(GUITAR_STAFF, [])]),
-        ]);
+        ])
+        .unwrap();
 
         assert_eq!(
             build(one_bar(), score),
@@ -735,7 +753,7 @@ mod invalid_structure {
     #[test]
     fn duplicate_voice_numbers_in_one_staff_are_rejected() {
         let staves = [staff(GUITAR_STAFF, [voice(1, []), voice(1, [])])];
-        let score = Score::new([guitar_part(GUITAR, staves)]);
+        let score = Score::new([guitar_part(GUITAR, staves)]).unwrap();
 
         assert_eq!(
             build(one_bar(), score),
@@ -751,7 +769,7 @@ mod invalid_structure {
             fretted(SECOND_NOTE, pitch(Step::B, Alteration::Natural, 3), 2, 0),
         );
         let voices = [voice(1, [g1_event_at(at(BAR_1, 0, 1))]), voice(2, [reused])];
-        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]);
+        let score = Score::new([guitar_part(GUITAR, [staff(GUITAR_STAFF, voices)])]).unwrap();
 
         assert_eq!(
             build(one_bar(), score),
@@ -774,7 +792,8 @@ mod invalid_structure {
     fn identities_of_different_kinds_may_share_a_value() {
         const SHARED: u128 = 7;
         let event = quarter_event(SHARED, at(SHARED, 0, 1), fretted(SHARED, e4(), 1, 0));
-        let score = Score::new([guitar_part(SHARED, [staff(SHARED, [voice(1, [event])])])]);
+        let score =
+            Score::new([guitar_part(SHARED, [staff(SHARED, [voice(1, [event])])])]).unwrap();
         let timeline = Timeline::new([four_four(SHARED)]).unwrap();
 
         let project = Project::new(ProjectId::new(SHARED).unwrap(), timeline, Some(score));
@@ -872,7 +891,8 @@ mod invalid_structure {
     fn a_written_override_must_name_the_derived_pitch() {
         // Sounding C♯4 is written C♯5 (MIDI 73). D5 is MIDI 74.
         let note = fretted(G1, pitch(Step::C, Alteration::Sharp, 4), 2, 2)
-            .with_written_override(pitch(Step::D, Alteration::Natural, 5));
+            .with_written_override(pitch(Step::D, Alteration::Natural, 5))
+            .unwrap();
         let score = guitar_score([quarter_event(G1_EVENT, at(BAR_1, 0, 1), note)]);
 
         assert_eq!(
@@ -1033,10 +1053,10 @@ mod playability {
         let conflict = Diagnostic::FingeringConflict { note: note_id(G1) };
         assert_eq!(project.diagnostics(), [conflict]);
         let g1 = project.describe_note(note_id(G1)).unwrap();
-        assert_eq!(g1.sounding, e4());
-        assert_eq!(g1.written, pitch(Step::E, Alteration::Natural, 5));
-        assert_eq!(g1.midi, 64);
-        assert_eq!(g1.fingering, Fingering::new(string(2), Fret::OPEN));
+        assert_eq!(g1.sounding(), Some(e4()));
+        assert_eq!(g1.written(), Some(pitch(Step::E, Alteration::Natural, 5)));
+        assert_eq!(g1.midi(), Some(64));
+        assert_eq!(g1.fingering(), Some(Fingering::new(string(2), Fret::OPEN)));
         assert_eq!(g1.diagnostics, [conflict]);
     }
 
@@ -1050,7 +1070,10 @@ mod playability {
 
         assert!(project.diagnostics().is_empty());
         let g1 = project.describe_note(note_id(G1)).unwrap();
-        assert_eq!(g1.fingering, Fingering::new(string(2), Fret::new(5)));
+        assert_eq!(
+            g1.fingering(),
+            Some(Fingering::new(string(2), Fret::new(5)))
+        );
     }
 
     #[test]
@@ -1067,7 +1090,8 @@ mod playability {
         let score = Score::new([
             guitar_part(SECOND_GUITAR, [staff(SECOND_STAFF, [voice(1, [first])])]),
             guitar_part(GUITAR, [staff(GUITAR_STAFF, [voice(1, [second])])]),
-        ]);
+        ])
+        .unwrap();
 
         let project = build(one_bar(), score).unwrap();
 
@@ -1094,11 +1118,14 @@ mod playability {
         let project = build(one_bar(), score).unwrap();
 
         let g1 = project.describe_note(note_id(G1)).unwrap();
-        assert_eq!(g1.sounding, g4);
-        assert_eq!(g1.written, pitch(Step::G, Alteration::Natural, 5));
-        assert_eq!(g1.midi, 67);
-        assert_eq!(g1.capo, capo);
-        assert_eq!(g1.fingering, Fingering::new(string(1), Fret::new(1)));
+        assert_eq!(g1.sounding(), Some(g4));
+        assert_eq!(g1.written(), Some(pitch(Step::G, Alteration::Natural, 5)));
+        assert_eq!(g1.midi(), Some(67));
+        assert_eq!(g1.capo(), Some(capo));
+        assert_eq!(
+            g1.fingering(),
+            Some(Fingering::new(string(1), Fret::new(1)))
+        );
         assert!(g1.diagnostics.is_empty());
         assert!(project.diagnostics().is_empty());
     }
@@ -1115,7 +1142,10 @@ mod playability {
         let conflicting = build(one_bar(), conflicting).unwrap();
 
         assert!(playable.diagnostics().is_empty());
-        assert_eq!(playable.describe_note(note_id(G1)).unwrap().capo, capo);
+        assert_eq!(
+            playable.describe_note(note_id(G1)).unwrap().capo(),
+            Some(capo)
+        );
         assert_eq!(
             conflicting.diagnostics(),
             [Diagnostic::FingeringConflict { note: note_id(G1) }]
@@ -1137,10 +1167,19 @@ mod snapshot_isolation {
 
         assert_eq!(held.describe_note(note_id(G1)), Some(expected_g1()));
         let changed = replacement.describe_note(note_id(G1)).unwrap();
-        assert_eq!(changed.sounding, pitch(Step::F, Alteration::Sharp, 4));
-        assert_eq!(changed.written, pitch(Step::F, Alteration::Sharp, 5));
-        assert_eq!(changed.midi, 66);
-        assert_eq!(changed.fingering, Fingering::new(string(1), Fret::new(2)));
+        assert_eq!(
+            changed.sounding(),
+            Some(pitch(Step::F, Alteration::Sharp, 4))
+        );
+        assert_eq!(
+            changed.written(),
+            Some(pitch(Step::F, Alteration::Sharp, 5))
+        );
+        assert_eq!(changed.midi(), Some(66));
+        assert_eq!(
+            changed.fingering(),
+            Some(Fingering::new(string(1), Fret::new(2)))
+        );
         // The unchanged timeline is shared, not copied.
         assert!(std::ptr::eq(
             held.timeline().measures(),

@@ -5,12 +5,12 @@
 //! it is compared with. Case letters refer to the M0.2 assignment.
 
 use librecompose_project_core::{
-    Alteration, Capo, Diagnostic, EditError, Event, EventId, Fingering, Fret, InstrumentAssignment,
-    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, NotationNote, Note, NoteId,
-    NoteReplacement, NoteSource, NoteValue, OrdinaryLength, Part, PartId, PotentialAttack, Project,
-    ProjectId, Rational, Score, SpelledPitch, Staff, StaffId, Step, StringCount, StringNumber,
-    TabNote, Timeline, Tuning, ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit,
-    WrittenValue,
+    Alteration, AttackSound, Capo, Diagnostic, EditError, Event, EventId, Fingering, Fret,
+    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
+    NotationNote, NotationPitch, Note, NoteId, NoteReplacement, NoteSource, NoteValue,
+    OrdinaryLength, Part, PartId, PotentialAttack, Project, ProjectId, Rational, Score,
+    SpelledPitch, Staff, StaffId, Step, StringCount, StringNumber, TabNote, Timeline, Tuning,
+    ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
 };
 use std::cell::Cell;
 
@@ -112,7 +112,7 @@ fn quarter_event(
     sounding: SpelledPitch,
     stop: Fingering,
 ) -> Event {
-    let note = Note::new(note_id(0x5000 + id), sounding, stop);
+    let note = Note::fretted(note_id(0x5000 + id), sounding, stop);
     Event::new(event_id(0x4000 + id), position, quarter_note(), note).unwrap()
 }
 
@@ -124,7 +124,7 @@ fn one_note_project(
 ) -> Project {
     project_with_note(
         instrument,
-        Note::new(NoteId::new(G1).unwrap(), sounding, stop),
+        Note::fretted(NoteId::new(G1).unwrap(), sounding, stop),
     )
 }
 
@@ -143,15 +143,15 @@ fn project_with_note(instrument: InstrumentAssignment, note: Note) -> Project {
 
 /// A one-bar 4/4 project whose guitar holds `event` in voice 1.
 fn project_with_event(instrument: InstrumentAssignment, event: Event) -> Project {
-    let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]);
-    let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice]);
-    let part = Part::new(PartId::new(GUITAR).unwrap(), instrument, [staff]);
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]).unwrap();
+    let staff = Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), [voice]).unwrap();
+    let part = Part::new(PartId::new(GUITAR).unwrap(), instrument, [staff]).unwrap();
     let timeline =
         Timeline::new([Measure::new(MeasureId::new(BAR_1).unwrap(), quarters(4, 1))]).unwrap();
     Project::new(
         ProjectId::new(PROJECT).unwrap(),
         timeline,
-        Some(Score::new([part])),
+        Some(Score::new([part]).unwrap()),
     )
     .unwrap()
 }
@@ -168,10 +168,11 @@ mod instrument {
     #[test]
     fn a_standard_guitar_has_twenty_two_frets() {
         let guitar = standard_guitar(0);
+        let fretted = guitar.fretted().unwrap();
 
-        assert_eq!(guitar.highest_fret(), Fret::new(22));
-        assert_eq!(guitar.capo(), Capo::NONE);
-        assert_eq!(guitar.tuning(), &Tuning::standard_guitar());
+        assert_eq!(fretted.highest_fret(), Fret::new(22));
+        assert_eq!(fretted.capo(), Capo::NONE);
+        assert_eq!(fretted.tuning(), &Tuning::standard_guitar());
     }
 
     #[test]
@@ -323,7 +324,10 @@ mod instrument {
             Fret::new(22),
             Capo::at_fret(22),
         );
-        assert_eq!(at_the_last_fret.unwrap().capo(), Capo::at_fret(22));
+        assert_eq!(
+            at_the_last_fret.unwrap().fretted().unwrap().capo(),
+            Capo::at_fret(22)
+        );
         assert_eq!(
             InstrumentAssignment::standard_guitar(Capo::at_fret(23)),
             Err(ValueError::CapoBeyondFretboard {
@@ -350,8 +354,8 @@ mod instrument {
             }]
         );
         let g1 = project.describe_note(NoteId::new(G1).unwrap()).unwrap();
-        assert_eq!(g1.fingering, fingering(1, 21));
-        assert_eq!(g1.midi, 87);
+        assert_eq!(g1.fingering(), Some(fingering(1, 21)));
+        assert_eq!(g1.midi(), Some(87));
     }
 
     #[test]
@@ -394,24 +398,24 @@ mod reference {
             g1.notation(),
             NotationNote {
                 source: g1_source(),
-                written: natural(Step::E, 5),
+                pitch: NotationPitch::Pitched(natural(Step::E, 5)),
                 diagnostics: Vec::new(),
             }
         );
         assert_eq!(
             g1.tablature(),
-            TabNote {
+            Some(TabNote {
                 source: g1_source(),
                 fingering: fingering(1, 0),
                 capo: Capo::NONE,
                 diagnostics: Vec::new(),
-            }
+            })
         );
         assert_eq!(
             g1.attack(),
             PotentialAttack {
                 source: g1_source(),
-                midi: 64,
+                sound: AttackSound::Pitched { midi: 64 },
             }
         );
         assert!(project.diagnostics().is_empty());
@@ -426,15 +430,15 @@ mod reference {
 
         let conflict = Diagnostic::FingeringConflict { note: note_id(G1) };
         let notation = g1.notation();
-        let tab = g1.tablature();
+        let tab = g1.tablature().unwrap();
         assert_eq!(notation.source, g1_source());
         assert_eq!(tab.source, g1_source());
-        assert_eq!(notation.written, natural(Step::E, 5));
+        assert_eq!(notation.written(), Some(natural(Step::E, 5)));
         assert_eq!(notation.diagnostics, [conflict]);
         assert_eq!(tab.fingering, fingering(2, 0));
         assert_eq!(tab.diagnostics, [conflict]);
-        assert_eq!(g1.attack().midi, 64);
-        assert_eq!(g1.sounding, natural(Step::E, 4));
+        assert_eq!(g1.attack().midi(), Some(64));
+        assert_eq!(g1.sounding(), Some(natural(Step::E, 4)));
         assert_eq!(project.diagnostics(), [conflict]);
     }
 
@@ -450,14 +454,14 @@ mod reference {
             Diagnostic::FingeringConflict { note: note_id(G1) },
         ];
         assert_eq!(note.notation().diagnostics, expected);
-        assert_eq!(note.tablature().diagnostics, expected);
+        assert_eq!(note.tablature().unwrap().diagnostics, expected);
     }
 
     #[test]
     fn projections_and_proposals_keep_a_dotted_eighth_off_the_beat() {
         // A dotted eighth at local 1/2 lasts 3/4 and ends at 5/4.
         let dotted_eighth = WrittenValue::new(NoteValue::Eighth, 1).unwrap();
-        let g1 = Note::new(note_id(G1), natural(Step::E, 4), fingering(1, 0));
+        let g1 = Note::fretted(note_id(G1), natural(Step::E, 4), fingering(1, 0));
         let event = Event::new(event_id(G1_EVENT), at(BAR_1, 1, 2), dotted_eighth, g1).unwrap();
         let project = project_with_event(standard_guitar(0), event);
         let expected = NoteSource {
@@ -479,7 +483,7 @@ mod reference {
         );
 
         assert_eq!(described.notation().source, expected);
-        assert_eq!(described.tablature().source, expected);
+        assert_eq!(described.tablature().unwrap().source, expected);
         assert_eq!(described.attack().source, expected);
         assert_eq!(by_fret.preview().source(), expected);
         assert_eq!(by_pitch.preview().source(), expected);
@@ -499,7 +503,8 @@ mod bulk {
                     quarter_event(1, at(BAR_1, 0, 1), natural(Step::E, 4), fingering(1, 0)),
                     quarter_event(2, at(BAR_2, 3, 1), natural(Step::B, 3), fingering(2, 0)),
                 ],
-            ),
+            )
+            .unwrap(),
             Voice::new(
                 VoiceNumber::new(2).unwrap(),
                 [quarter_event(
@@ -508,7 +513,8 @@ mod bulk {
                     natural(Step::E, 2),
                     fingering(6, 0),
                 )],
-            ),
+            )
+            .unwrap(),
         ];
         let drop_d_voice = Voice::new(
             VoiceNumber::new(1).unwrap(),
@@ -522,27 +528,25 @@ mod bulk {
                     fingering(1, 0),
                 ),
             ],
-        );
+        )
+        .unwrap();
         let drop_d_capo_2 =
             InstrumentAssignment::guitar(drop_d_tuning(), Fret::new(22), Capo::at_fret(2)).unwrap();
         let score = Score::new([
             Part::new(
                 PartId::new(GUITAR).unwrap(),
                 standard_guitar(0),
-                [Staff::new(
-                    StaffId::new(GUITAR_STAFF).unwrap(),
-                    standard_voices,
-                )],
-            ),
+                [Staff::new(StaffId::new(GUITAR_STAFF).unwrap(), standard_voices).unwrap()],
+            )
+            .unwrap(),
             Part::new(
                 PartId::new(DROP_D_GUITAR).unwrap(),
                 drop_d_capo_2,
-                [Staff::new(
-                    StaffId::new(DROP_D_STAFF).unwrap(),
-                    [drop_d_voice],
-                )],
-            ),
-        ]);
+                [Staff::new(StaffId::new(DROP_D_STAFF).unwrap(), [drop_d_voice]).unwrap()],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
         let timeline = Timeline::new([
             Measure::new(MeasureId::new(BAR_1).unwrap(), quarters(4, 1)),
             Measure::new(MeasureId::new(BAR_2).unwrap(), quarters(4, 1)),
@@ -592,13 +596,13 @@ mod bulk {
         let tab: Vec<_> = project
             .describe_notes()
             .map(|note| {
-                let tab = note.tablature();
+                let tab = note.tablature().unwrap();
                 (tab.source.part, tab.fingering, tab.capo)
             })
             .collect();
         let written: Vec<_> = project
             .describe_notes()
-            .map(|note| note.notation().written)
+            .map(|note| note.notation().written().unwrap())
             .collect();
 
         let standard = PartId::new(GUITAR).unwrap();
@@ -631,7 +635,10 @@ mod bulk {
 
         let attacks: Vec<_> = project.describe_notes().map(|note| note.attack()).collect();
 
-        let midi: Vec<_> = attacks.iter().map(|attack| attack.midi).collect();
+        let midi: Vec<_> = attacks
+            .iter()
+            .map(|attack| attack.midi().unwrap())
+            .collect();
         assert_eq!(midi, [64, 59, 40, 40, 66]);
         let distinct: std::collections::HashSet<_> =
             attacks.iter().map(|attack| attack.source.note).collect();
@@ -656,14 +663,16 @@ mod bulk {
             standard_guitar(0),
             [Staff::new(
                 StaffId::new(GUITAR_STAFF).unwrap(),
-                [Voice::new(VoiceNumber::new(1).unwrap(), [])],
-            )],
-        );
+                [Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap()],
+            )
+            .unwrap()],
+        )
+        .unwrap();
 
         let empty_score = Project::new(
             ProjectId::new(PROJECT).unwrap(),
             timeline.clone(),
-            Some(Score::new([empty_part])),
+            Some(Score::new([empty_part]).unwrap()),
         )
         .unwrap();
         let audio_only = Project::new(ProjectId::new(PROJECT).unwrap(), timeline, None).unwrap();
@@ -721,12 +730,12 @@ mod fret_edits {
 
         let note = proposal.note();
         assert_eq!(note.id(), note_id(G1));
-        assert_eq!(note.sounding(), sharp(Step::F, 4));
-        assert_eq!(note.fingering(), fingering(1, 2));
+        assert_eq!(note.sounding(), Some(sharp(Step::F, 4)));
+        assert_eq!(note.fingering(), Some(fingering(1, 2)));
         let preview = proposal.preview();
         assert_eq!(preview.source(), g1_source());
-        assert_eq!(preview.written, sharp(Step::F, 5));
-        assert_eq!(preview.midi, 66);
+        assert_eq!(preview.written(), Some(sharp(Step::F, 5)));
+        assert_eq!(preview.midi(), Some(66));
         assert!(preview.diagnostics.is_empty());
         assert_eq!(project.describe_note(note_id(G1)), Some(before));
     }
@@ -737,9 +746,9 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(1, 3), g_major())
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), natural(Step::G, 4));
-        assert_eq!(proposal.preview().written, natural(Step::G, 5));
-        assert_eq!(proposal.preview().midi, 67);
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::G, 4)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::G, 5)));
+        assert_eq!(proposal.preview().midi(), Some(67));
     }
 
     #[test]
@@ -748,11 +757,14 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(2, 7), g_major())
             .unwrap();
 
-        assert_eq!(proposal.note().fingering(), fingering(2, 7));
-        assert_eq!(proposal.note().sounding(), sharp(Step::F, 4));
-        assert_eq!(proposal.preview().written, sharp(Step::F, 5));
-        assert_eq!(proposal.preview().midi, 66);
-        assert_eq!(proposal.preview().tablature().fingering, fingering(2, 7));
+        assert_eq!(proposal.note().fingering(), Some(fingering(2, 7)));
+        assert_eq!(proposal.note().sounding(), Some(sharp(Step::F, 4)));
+        assert_eq!(proposal.preview().written(), Some(sharp(Step::F, 5)));
+        assert_eq!(proposal.preview().midi(), Some(66));
+        assert_eq!(
+            proposal.preview().tablature().unwrap().fingering,
+            fingering(2, 7)
+        );
     }
 
     #[test]
@@ -766,11 +778,14 @@ mod fret_edits {
             .unwrap();
 
         assert!(open.diagnostics.is_empty());
-        assert_eq!((open.written, open.midi), (sharp(Step::F, 5), 66));
-        assert_eq!(proposal.note().sounding(), natural(Step::G, 4));
-        assert_eq!(proposal.preview().written, natural(Step::G, 5));
-        assert_eq!(proposal.preview().midi, 67);
-        assert_eq!(proposal.preview().capo, Capo::at_fret(2));
+        assert_eq!(
+            (open.written(), open.midi()),
+            (Some(sharp(Step::F, 5)), Some(66))
+        );
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::G, 4)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::G, 5)));
+        assert_eq!(proposal.preview().midi(), Some(67));
+        assert_eq!(proposal.preview().capo(), Some(Capo::at_fret(2)));
     }
 
     #[test]
@@ -781,9 +796,9 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(1, 0), g_major())
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), sharp(Step::F, 4));
-        assert_eq!(proposal.preview().written, sharp(Step::F, 5));
-        assert_eq!(proposal.preview().midi, 66);
+        assert_eq!(proposal.note().sounding(), Some(sharp(Step::F, 4)));
+        assert_eq!(proposal.preview().written(), Some(sharp(Step::F, 5)));
+        assert_eq!(proposal.preview().midi(), Some(66));
     }
 
     #[test]
@@ -792,9 +807,9 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(6, 0), g_major())
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), natural(Step::E, 2));
-        assert_eq!(proposal.preview().written, natural(Step::E, 3));
-        assert_eq!(proposal.preview().midi, 40);
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::E, 2)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::E, 3)));
+        assert_eq!(proposal.preview().midi(), Some(40));
     }
 
     #[test]
@@ -803,9 +818,9 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(1, 2), key(-1))
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), flat(Step::G, 4));
-        assert_eq!(proposal.preview().written, flat(Step::G, 5));
-        assert_eq!(proposal.preview().midi, 66);
+        assert_eq!(proposal.note().sounding(), Some(flat(Step::G, 4)));
+        assert_eq!(proposal.preview().written(), Some(flat(Step::G, 5)));
+        assert_eq!(proposal.preview().midi(), Some(66));
     }
 
     #[test]
@@ -817,9 +832,9 @@ mod fret_edits {
             .propose_fret_edit(note_id(G1), fingering(2, 5), g_major())
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), flat(Step::F, 4));
-        assert_eq!(proposal.preview().written, flat(Step::F, 5));
-        assert_eq!(proposal.note().fingering(), fingering(2, 5));
+        assert_eq!(proposal.note().sounding(), Some(flat(Step::F, 4)));
+        assert_eq!(proposal.preview().written(), Some(flat(Step::F, 5)));
+        assert_eq!(proposal.note().fingering(), Some(fingering(2, 5)));
     }
 }
 
@@ -828,8 +843,9 @@ mod overrides {
 
     /// C♯4 on string 2 fret 2, which notation shows as D♭5.
     fn respelled_note() -> Note {
-        Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 2))
+        Note::fretted(note_id(G1), sharp(Step::C, 4), fingering(2, 2))
             .with_written_override(flat(Step::D, 5))
+            .unwrap()
     }
 
     /// Open string 2 is B3, so fret 2 stops C♯4. Notation respells it D♭5.
@@ -865,12 +881,12 @@ mod overrides {
             .propose_fret_edit(note_id(G1), fingering(3, 6), g_major())
             .unwrap();
 
-        assert_eq!(from_tablature.note().sounding(), sharp(Step::C, 4));
+        assert_eq!(from_tablature.note().sounding(), Some(sharp(Step::C, 4)));
         assert_eq!(
             from_tablature.note().written_override(),
             Some(flat(Step::D, 5))
         );
-        assert_eq!(from_tablature.note().fingering(), fingering(3, 6));
+        assert_eq!(from_tablature.note().fingering(), Some(fingering(3, 6)));
         assert_eq!(from_notation.note(), from_tablature.note());
         assert_eq!(from_notation.preview(), from_tablature.preview());
     }
@@ -887,8 +903,9 @@ mod overrides {
     #[test]
     fn confirming_the_displayed_pitch_moves_a_conflicting_stop_onto_it() {
         // String 2 fret 3 stops D4, not the stored C♯4.
-        let conflicting = Note::new(note_id(G1), sharp(Step::C, 4), fingering(2, 3))
-            .with_written_override(flat(Step::D, 5));
+        let conflicting = Note::fretted(note_id(G1), sharp(Step::C, 4), fingering(2, 3))
+            .with_written_override(flat(Step::D, 5))
+            .unwrap();
         let project = project_with_note(standard_guitar(0), conflicting);
 
         let proposal = replacement(
@@ -924,10 +941,10 @@ mod overrides {
                 .unwrap(),
         );
 
-        assert_eq!(proposal.note().sounding(), flat(Step::D, 4));
+        assert_eq!(proposal.note().sounding(), Some(flat(Step::D, 4)));
         assert_eq!(proposal.note().written_override(), None);
-        assert_eq!(proposal.preview().written, flat(Step::D, 5));
-        assert_eq!(proposal.note().fingering(), fingering(2, 2));
+        assert_eq!(proposal.preview().written(), Some(flat(Step::D, 5)));
+        assert_eq!(proposal.note().fingering(), Some(fingering(2, 2)));
     }
 
     #[test]
@@ -938,8 +955,8 @@ mod overrides {
             .unwrap();
 
         assert_eq!(proposal.note().written_override(), Some(flat(Step::D, 5)));
-        assert_eq!(proposal.note().sounding(), sharp(Step::C, 4));
-        assert_eq!(proposal.preview().written, flat(Step::D, 5));
+        assert_eq!(proposal.note().sounding(), Some(sharp(Step::C, 4)));
+        assert_eq!(proposal.preview().written(), Some(flat(Step::D, 5)));
     }
 
     #[test]
@@ -950,17 +967,17 @@ mod overrides {
             .unwrap();
 
         assert_eq!(proposal.note().written_override(), None);
-        assert_eq!(proposal.note().sounding(), natural(Step::D, 4));
-        assert_eq!(proposal.preview().written, natural(Step::D, 5));
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::D, 4)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::D, 5)));
     }
 
     #[test]
     fn notation_shows_the_override_while_tablature_keeps_the_stop() {
         let projected = respelled_project().describe_notes().next().unwrap();
 
-        assert_eq!(projected.notation().written, flat(Step::D, 5));
-        assert_eq!(projected.tablature().fingering, fingering(2, 2));
-        assert_eq!(projected.attack().midi, 61);
+        assert_eq!(projected.notation().written(), Some(flat(Step::D, 5)));
+        assert_eq!(projected.tablature().unwrap().fingering, fingering(2, 2));
+        assert_eq!(projected.attack().midi(), Some(61));
     }
 
     #[test]
@@ -972,8 +989,8 @@ mod overrides {
         );
 
         assert_eq!(proposal.note().written_override(), None);
-        assert_eq!(proposal.note().fingering(), fingering(2, 2));
-        assert_eq!(proposal.preview().written, sharp(Step::C, 5));
+        assert_eq!(proposal.note().fingering(), Some(fingering(2, 2)));
+        assert_eq!(proposal.preview().written(), Some(sharp(Step::C, 5)));
     }
 }
 
@@ -997,13 +1014,14 @@ mod tunings {
                     .propose_fret_edit(note_id(G1), fingering(number, 0), g_major())
                     .unwrap()
                     .preview()
-                    .midi
+                    .midi()
+                    .unwrap()
             })
             .collect();
 
-        assert_eq!(sixth.note().sounding(), natural(Step::D, 2));
-        assert_eq!(sixth.preview().written, natural(Step::D, 3));
-        assert_eq!(sixth.preview().midi, 38);
+        assert_eq!(sixth.note().sounding(), Some(natural(Step::D, 2)));
+        assert_eq!(sixth.preview().written(), Some(natural(Step::D, 3)));
+        assert_eq!(sixth.preview().midi(), Some(38));
         assert_eq!(other_open_strings, [64, 59, 55, 50, 45]);
     }
 
@@ -1017,7 +1035,7 @@ mod tunings {
             standard.diagnostics(),
             [Diagnostic::FingeringConflict { note: note_id(G1) }]
         );
-        let tab = drop_d.describe_notes().next().unwrap().tablature();
+        let tab = drop_d.describe_notes().next().unwrap().tablature().unwrap();
         assert_eq!(tab.fingering, fingering(6, 0));
     }
 }
@@ -1036,10 +1054,10 @@ mod written_edits {
         );
 
         assert_eq!(proposal.note().id(), note_id(G1));
-        assert_eq!(proposal.note().sounding(), sharp(Step::F, 4));
-        assert_eq!(proposal.note().fingering(), fingering(1, 2));
-        assert_eq!(proposal.preview().written, sharp(Step::F, 5));
-        assert_eq!(proposal.preview().midi, 66);
+        assert_eq!(proposal.note().sounding(), Some(sharp(Step::F, 4)));
+        assert_eq!(proposal.note().fingering(), Some(fingering(1, 2)));
+        assert_eq!(proposal.preview().written(), Some(sharp(Step::F, 5)));
+        assert_eq!(proposal.preview().midi(), Some(66));
         assert_eq!(proposal.preview().source(), g1_source());
     }
 
@@ -1071,10 +1089,10 @@ mod written_edits {
             .propose_written_pitch_on(note_id(G1), natural(Step::D, 5), string(3))
             .unwrap();
 
-        assert_eq!(proposal.note().sounding(), natural(Step::D, 4));
-        assert_eq!(proposal.note().fingering(), fingering(3, 7));
-        assert_eq!(proposal.preview().written, natural(Step::D, 5));
-        assert_eq!(proposal.preview().midi, 62);
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::D, 4)));
+        assert_eq!(proposal.note().fingering(), Some(fingering(3, 7)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::D, 5)));
+        assert_eq!(proposal.preview().midi(), Some(62));
     }
 
     #[test]
@@ -1106,11 +1124,14 @@ mod written_edits {
                 .unwrap(),
         );
 
-        assert_eq!(f_sharp.preview().written, sharp(Step::F, 5));
-        assert_eq!(g_flat.preview().written, flat(Step::G, 5));
-        assert_eq!(f_sharp.note().sounding(), sharp(Step::F, 4));
-        assert_eq!(g_flat.note().sounding(), flat(Step::G, 4));
-        assert_eq!((f_sharp.preview().midi, g_flat.preview().midi), (66, 66));
+        assert_eq!(f_sharp.preview().written(), Some(sharp(Step::F, 5)));
+        assert_eq!(g_flat.preview().written(), Some(flat(Step::G, 5)));
+        assert_eq!(f_sharp.note().sounding(), Some(sharp(Step::F, 4)));
+        assert_eq!(g_flat.note().sounding(), Some(flat(Step::G, 4)));
+        assert_eq!(
+            (f_sharp.preview().midi(), g_flat.preview().midi()),
+            (Some(66), Some(66))
+        );
         assert_eq!(f_sharp.note().fingering(), g_flat.note().fingering());
     }
 
@@ -1125,8 +1146,8 @@ mod written_edits {
                 .unwrap(),
         );
 
-        assert_eq!(proposal.note().fingering(), fingering(2, 8));
-        assert_eq!(proposal.preview().midi, 67);
+        assert_eq!(proposal.note().fingering(), Some(fingering(2, 8)));
+        assert_eq!(proposal.preview().midi(), Some(67));
     }
 
     #[test]
@@ -1154,7 +1175,7 @@ mod written_edits {
             long.propose_written_pitch(note_id(G1), natural(Step::E, 7))
                 .unwrap(),
         );
-        assert_eq!(highest.note().fingering(), fingering(1, 24));
+        assert_eq!(highest.note().fingering(), Some(fingering(1, 24)));
     }
 
     #[test]
@@ -1226,7 +1247,7 @@ mod written_edits {
                 .unwrap(),
         );
 
-        assert_eq!(highest.note().fingering(), fingering(1, 20));
+        assert_eq!(highest.note().fingering(), Some(fingering(1, 20)));
         // D♯7 and E7 would need relative frets 21 and 22, past physical fret 22.
         assert_eq!(
             project.propose_written_pitch(note_id(G1), sharp(Step::D, 7)),
@@ -1294,7 +1315,7 @@ mod failures {
             .propose_fret_edit(note_id(G1), fingering(1, 22), g_major())
             .unwrap();
 
-        assert_eq!(highest.note().sounding(), natural(Step::D, 6));
+        assert_eq!(highest.note().sounding(), Some(natural(Step::D, 6)));
         assert_eq!(
             project.propose_fret_edit(note_id(G1), fingering(1, 23), g_major()),
             Err(EditError::FretOutOfRange {
@@ -1314,7 +1335,7 @@ mod failures {
             .propose_fret_edit(note_id(G1), fingering(1, 20), g_major())
             .unwrap();
 
-        assert_eq!(highest.note().sounding(), natural(Step::D, 6));
+        assert_eq!(highest.note().sounding(), Some(natural(Step::D, 6)));
         assert_eq!(
             project.propose_fret_edit(note_id(G1), fingering(1, 21), g_major()),
             Err(EditError::FretOutOfRange {
@@ -1400,7 +1421,7 @@ mod failures {
             .propose_fret_edit(note_id(G1), fingering(1, 0), g_major())
             .unwrap();
 
-        assert_eq!(open.preview().midi, 86);
+        assert_eq!(open.preview().midi(), Some(86));
         assert_eq!(
             project.propose_fret_edit(note_id(G1), fingering(1, 1), g_major()),
             Err(EditError::FretOutOfRange {
@@ -1441,15 +1462,15 @@ mod round_trips {
 
             let by_pitch = replacement(
                 project
-                    .propose_written_pitch(note_id(G1), by_fret.preview().written)
+                    .propose_written_pitch(note_id(G1), by_fret.preview().written().unwrap())
                     .unwrap(),
             );
 
             // One fret is one semitone above the open E4, MIDI 64.
-            assert_eq!(by_fret.preview().midi, 64 + fret);
-            assert_eq!(by_pitch.note().fingering(), fingering(1, fret));
+            assert_eq!(by_fret.preview().midi(), Some(64 + fret));
+            assert_eq!(by_pitch.note().fingering(), Some(fingering(1, fret)));
             assert_eq!(by_pitch.note().sounding(), by_fret.note().sounding());
-            assert_eq!(by_pitch.preview().written, by_fret.preview().written);
+            assert_eq!(by_pitch.preview().written(), by_fret.preview().written());
         }
     }
 
@@ -1462,12 +1483,12 @@ mod round_trips {
 
         let by_pitch = replacement(
             project
-                .propose_written_pitch(note_id(G1), by_fret.preview().written)
+                .propose_written_pitch(note_id(G1), by_fret.preview().written().unwrap())
                 .unwrap(),
         );
 
-        assert_eq!(by_pitch.note().fingering(), fingering(1, 1));
-        assert_eq!(by_pitch.preview().written, natural(Step::G, 5));
+        assert_eq!(by_pitch.note().fingering(), Some(fingering(1, 1)));
+        assert_eq!(by_pitch.preview().written(), Some(natural(Step::G, 5)));
     }
 
     #[test]
@@ -1478,11 +1499,11 @@ mod round_trips {
         let preview = proposal.preview();
 
         assert_eq!(preview.notation().source, g1_source());
-        assert_eq!(preview.tablature().source, g1_source());
+        assert_eq!(preview.tablature().unwrap().source, g1_source());
         assert_eq!(preview.attack().source, g1_source());
-        assert_eq!(preview.notation().written, sharp(Step::F, 5));
-        assert_eq!(preview.tablature().fingering, fingering(1, 2));
-        assert_eq!(preview.attack().midi, 66);
+        assert_eq!(preview.notation().written(), Some(sharp(Step::F, 5)));
+        assert_eq!(preview.tablature().unwrap().fingering, fingering(1, 2));
+        assert_eq!(preview.attack().midi(), Some(66));
     }
 }
 
@@ -1502,18 +1523,23 @@ mod multiple_parts {
                 standard_guitar(0),
                 [Staff::new(
                     StaffId::new(GUITAR_STAFF).unwrap(),
-                    [Voice::new(VoiceNumber::new(1).unwrap(), [standard_note])],
-                )],
-            ),
+                    [Voice::new(VoiceNumber::new(1).unwrap(), [standard_note]).unwrap()],
+                )
+                .unwrap()],
+            )
+            .unwrap(),
             Part::new(
                 PartId::new(DROP_D_GUITAR).unwrap(),
                 drop_d_capo_2,
                 [Staff::new(
                     StaffId::new(DROP_D_STAFF).unwrap(),
-                    [Voice::new(VoiceNumber::new(1).unwrap(), [capo_note])],
-                )],
-            ),
-        ]);
+                    [Voice::new(VoiceNumber::new(1).unwrap(), [capo_note]).unwrap()],
+                )
+                .unwrap()],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
         let timeline =
             Timeline::new([Measure::new(MeasureId::new(BAR_1).unwrap(), quarters(4, 1))]).unwrap();
         Project::new(ProjectId::new(PROJECT).unwrap(), timeline, Some(score)).unwrap()
@@ -1526,9 +1552,9 @@ mod multiple_parts {
             .unwrap();
 
         // Capo 2 plus relative fret 1 on string 1 sounds G4.
-        assert_eq!(proposal.note().sounding(), natural(Step::G, 4));
-        assert_eq!(proposal.preview().written, natural(Step::G, 5));
-        assert_eq!(proposal.preview().midi, 67);
+        assert_eq!(proposal.note().sounding(), Some(natural(Step::G, 4)));
+        assert_eq!(proposal.preview().written(), Some(natural(Step::G, 5)));
+        assert_eq!(proposal.preview().midi(), Some(67));
         assert_eq!(proposal.preview().part, PartId::new(DROP_D_GUITAR).unwrap());
     }
 
@@ -1540,20 +1566,26 @@ mod multiple_parts {
                 .unwrap(),
         );
 
-        assert_eq!(proposal.note().fingering(), fingering(1, 1));
-        assert_eq!(proposal.preview().capo, Capo::at_fret(2));
+        assert_eq!(proposal.note().fingering(), Some(fingering(1, 1)));
+        assert_eq!(proposal.preview().capo(), Some(Capo::at_fret(2)));
     }
 
     #[test]
     fn a_tablature_view_leads_to_the_instrument_of_its_part() {
         let project = two_guitars();
-        let tab = project.describe_notes().nth(1).unwrap().tablature();
+        let tab = project
+            .describe_notes()
+            .nth(1)
+            .unwrap()
+            .tablature()
+            .unwrap();
 
         let part = project.score().unwrap().part(tab.source.part).unwrap();
+        let fretted = part.instrument().fretted().unwrap();
 
-        assert_eq!(part.instrument().tuning(), &drop_d_tuning());
-        assert_eq!(part.instrument().capo(), tab.capo);
-        assert_eq!(part.instrument().highest_fret(), Fret::new(22));
+        assert_eq!(fretted.tuning(), &drop_d_tuning());
+        assert_eq!(fretted.capo(), tab.capo);
+        assert_eq!(fretted.highest_fret(), Fret::new(22));
         assert!(
             project
                 .score()
@@ -1570,8 +1602,8 @@ mod multiple_parts {
             .propose_written_pitch_on(note_id(0x5002), natural(Step::G, 5), string(1))
             .unwrap();
 
-        assert_eq!(proposal.note().fingering(), fingering(1, 1));
-        assert_eq!(proposal.preview().midi, 67);
+        assert_eq!(proposal.note().fingering(), Some(fingering(1, 1)));
+        assert_eq!(proposal.preview().midi(), Some(67));
         assert!(proposal.preview().diagnostics.is_empty());
     }
 }

@@ -62,27 +62,40 @@ use crate::draft::Cell;
 use crate::project::derive_description;
 use crate::score::NoteInContext;
 use crate::{
-    Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GrantId,
-    MeasureId, Note, NoteDescription, NoteId, Occurrence, Part, PartId, PerformancePosition,
-    PlacementChange, Playability, Project, ProposalId, Receipt, RegionSpan, Request, Revision,
-    Staff, StaffId, Timeline, TrackId, TransactionId, Voice, VoiceSlot,
+    Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GraceEvent,
+    GraceEventId, GrantId, MeasureId, Note, NoteDescription, NoteId, Occurrence, Part, PartId,
+    PerformancePosition, PlacementChange, Playability, Project, ProposalId, Receipt, RegionSpan,
+    Request, Revision, Staff, StaffId, Timeline, TrackId, TransactionId, Voice, VoiceSlot,
 };
 
 /// A fact of the project that a proposal reads or writes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Dependency {
-    /// The events of one voice within one measure, also while the voice is
-    /// empty there.
+    /// The ordinary and grace events of one voice within one measure, also
+    /// while the voice is empty there.
     Cell {
         /// The voice.
         voice: VoiceSlot,
         /// The measure.
         measure: MeasureId,
     },
-    /// The instrument of a part: its tuning, highest fret, capo and written
-    /// transposition.
+    /// Clefs, written key signatures and dynamics of one staff.
+    StaffMarkings(StaffId),
+    /// Ties of one voice connecting `from_measure` to `to_measure` (equal for
+    /// intra-measure ties, adjacent in the form for cross-bar ties).
+    Tie {
+        /// The voice holding both tied notes.
+        voice: VoiceSlot,
+        /// The measure of the source note.
+        from_measure: MeasureId,
+        /// The measure of the destination note.
+        to_measure: MeasureId,
+    },
+    /// The instrument of a part: its tuning, highest fret, capo, written
+    /// transposition or percussion kit MIDI mappings.
     Instrument(PartId),
-    /// The measure grid: the order and the lengths of the measures.
+    /// The measure grid: measure order, lengths, meters, pickups, repeat
+    /// markers and authored bar-relative tempo marks.
     Grid,
     /// The order in which the measures play, which places every occurrence.
     Form,
@@ -90,6 +103,14 @@ pub enum Dependency {
     Tempo,
     /// The clips of an audio track.
     Track(TrackId),
+    /// Adding or deleting staves or voices within one part.
+    ///
+    /// Writing this fact also advances [`Dependency::Instrument`] for the
+    /// same part so open proposals touching that part's cells or markings go
+    /// stale (and stay stale after Undo) while disjoint parts stay fresh.
+    PartStructure(PartId),
+    /// Adding or deleting parts or staves/voices of the score.
+    ScoreStructure,
     /// The whole document. Every published transaction changes it, so a
     /// proposal that reads it requires an unchanged revision.
     Document,
@@ -138,6 +159,16 @@ pub enum Target {
     Form,
     /// The clips of one audio track.
     Track(TrackId),
+    /// The instrument assignment of one part (tuning, frets, capo,
+    /// transposition or percussion kit MIDI mappings).
+    Instrument(PartId),
+    /// Staff-level clefs, written key signatures and dynamics of one staff.
+    StaffMarkings(StaffId),
+    /// The measure grid, measure lengths/meters, repeat markers and authored
+    /// bar-relative tempo marks.
+    Grid,
+    /// Structural score edits: adding or deleting parts, staves or voices.
+    ScoreStructure,
 }
 
 /// One note before and after a proposal, as notation, tablature and playback
@@ -161,6 +192,17 @@ pub struct EventChange {
     pub after: Option<Event>,
 }
 
+/// One grace event of a voice before and after a proposal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GraceEventChange {
+    /// The voice that holds the grace event.
+    pub voice: VoiceSlot,
+    /// The grace event in the base snapshot, or `None` for a new grace event.
+    pub before: Option<GraceEvent>,
+    /// The grace event in the candidate, or `None` for a deleted grace event.
+    pub after: Option<GraceEvent>,
+}
+
 /// An isolated candidate that a batch would produce, kept for review.
 ///
 /// Nothing in a proposal changes after it is built. The candidate shares
@@ -178,6 +220,7 @@ pub struct Proposal {
     placement: Vec<PlacementChange>,
     occurrences: Vec<Occurrence>,
     events: Vec<EventChange>,
+    grace_events: Vec<GraceEventChange>,
     notes: Vec<NoteChange>,
     diagnostics: Vec<Diagnostic>,
     reads: Vec<Dependency>,
@@ -249,6 +292,12 @@ impl Proposal {
         &self.events
     }
 
+    /// Returns every grace event that would be added, deleted or changed, by
+    /// span in region order and by `(offset, sequence)` within a span.
+    pub fn grace_events(&self) -> &[GraceEventChange] {
+        &self.grace_events
+    }
+
     /// Returns every note that would be added, deleted or changed, in the
     /// order of [`Proposal::events`]. A note of an event whose written value
     /// changes counts as changed.
@@ -309,10 +358,10 @@ impl Pending {
     /// Builds the record of a new proposal from a checked batch.
     pub(crate) fn new(built: Built, versions: &Versions, base: &Project) -> Self {
         let reads = reads_of(base, &built.touched_cells, &built.reads);
-        let writes = writes_of(&built.region, &built.placement);
+        let writes = built.writes;
         let occurrences = occurrences_of(base.timeline(), built.candidate.timeline(), &writes);
         let current = base.revision();
-        let (events, notes) = diff(base, &built.candidate, &built.region);
+        let (events, grace_events, notes) = diff(base, &built.candidate, &built.region);
         Self {
             versions: reads
                 .iter()
@@ -330,6 +379,7 @@ impl Pending {
                 placement: built.placement,
                 occurrences,
                 events,
+                grace_events,
                 notes,
                 diagnostics: built.diagnostics,
                 reads,
@@ -378,6 +428,7 @@ pub(crate) struct Built {
     pub(crate) region: Vec<RegionSpan>,
     pub(crate) placement: Vec<PlacementChange>,
     pub(crate) reads: Vec<Dependency>,
+    pub(crate) writes: Vec<Dependency>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) touched: HashSet<NoteId>,
     pub(crate) touched_cells: Vec<Cell>,
@@ -416,6 +467,10 @@ pub(crate) enum Heard {
 pub(crate) struct Grant {
     measures: HashSet<(PartId, MeasureId)>,
     occurrences: HashSet<(PartId, Occurrence)>,
+    instruments: HashSet<PartId>,
+    staff_markings: HashSet<StaffId>,
+    grid: bool,
+    score_structure: bool,
     tempo: bool,
     form: bool,
     tracks: HashSet<TrackId>,
@@ -428,6 +483,10 @@ impl Grant {
         let mut grant = Self {
             measures: HashSet::new(),
             occurrences: HashSet::new(),
+            instruments: HashSet::new(),
+            staff_markings: HashSet::new(),
+            grid: false,
+            score_structure: false,
             tempo: false,
             form: false,
             tracks: HashSet::new(),
@@ -441,6 +500,14 @@ impl Grant {
                 Target::Occurrences { part, occurrences } => grant
                     .occurrences
                     .extend(occurrences.iter().map(|&occurrence| (*part, occurrence))),
+                Target::Instrument(part) => {
+                    grant.instruments.insert(*part);
+                }
+                Target::StaffMarkings(staff) => {
+                    grant.staff_markings.insert(*staff);
+                }
+                Target::Grid => grant.grid = true,
+                Target::ScoreStructure => grant.score_structure = true,
                 Target::Tempo => grant.tempo = true,
                 Target::Form => grant.form = true,
                 Target::Track(track) => {
@@ -451,12 +518,29 @@ impl Grant {
         grant
     }
 
+    fn covers_measure(
+        &self,
+        part: PartId,
+        measure: MeasureId,
+        reached: &HashMap<MeasureId, Vec<Occurrence>>,
+    ) -> bool {
+        let by_measure = self.measures.contains(&(part, measure));
+        // An occurrence target never covers a measure that does not sound.
+        let by_occurrence = reached.get(&measure).is_some_and(|reached| {
+            reached
+                .iter()
+                .all(|&occurrence| self.occurrences.contains(&(part, occurrence)))
+        });
+        by_measure || by_occurrence
+    }
+
     /// Returns the first write the grant does not cover, if any.
     ///
     /// A written cell is covered by a measure target of its part, or when
     /// its measure sounds in `sounding`, the occurrences before and after the
-    /// change, and the grant holds every one of them for that part. The
-    /// proposal and its approval share this check.
+    /// change, and the grant holds every one of them for that part. A written
+    /// tie requires coverage of both endpoint measures (and all their sounding
+    /// occurrences). The proposal and its approval share this check.
     pub(crate) fn uncovered(
         &self,
         snapshot: &Project,
@@ -476,20 +560,27 @@ impl Grant {
                 let Some(part) = parts.get(&voice.staff()).map(|part| part.id()) else {
                     return true;
                 };
-                let by_measure = self.measures.contains(&(part, measure));
-                // An occurrence target never covers a measure that does not
-                // sound.
-                let by_occurrence = reached.get(&measure).is_some_and(|reached| {
-                    reached
-                        .iter()
-                        .all(|&occurrence| self.occurrences.contains(&(part, occurrence)))
-                });
-                !(by_measure || by_occurrence)
+                !self.covers_measure(part, measure, &reached)
             }
+            Dependency::Tie {
+                voice,
+                from_measure,
+                to_measure,
+            } => {
+                let Some(part) = parts.get(&voice.staff()).map(|part| part.id()) else {
+                    return true;
+                };
+                !(self.covers_measure(part, from_measure, &reached)
+                    && self.covers_measure(part, to_measure, &reached))
+            }
+            Dependency::StaffMarkings(staff) => !self.staff_markings.contains(&staff),
             Dependency::Tempo => !self.tempo,
             Dependency::Form => !self.form,
             Dependency::Track(track) => !self.tracks.contains(&track),
-            Dependency::Instrument(_) | Dependency::Grid | Dependency::Document => true,
+            Dependency::Instrument(part) => !self.instruments.contains(&part),
+            Dependency::Grid => !self.grid,
+            Dependency::PartStructure(_) | Dependency::ScoreStructure => !self.score_structure,
+            Dependency::Document => true,
         })
     }
 }
@@ -520,16 +611,49 @@ impl Versions {
     }
 
     /// Records that a transaction published at `revision` wrote the facts.
+    ///
+    /// Writing a tie also bumps both endpoint cells so open proposals reading
+    /// notes at either end become stale (and stay stale after Undo). Writing
+    /// a part's staff/voice skeleton also bumps [`Dependency::Instrument`] for
+    /// that part so open cell, tie and marking proposals on that part become
+    /// stale (and stay stale after Undo) while disjoint parts stay fresh.
     pub(crate) fn record(&mut self, writes: &[Dependency], revision: Revision) {
         for &fact in writes {
             self.written.insert(fact, revision);
+            match fact {
+                Dependency::Tie {
+                    voice,
+                    from_measure,
+                    to_measure,
+                } => {
+                    self.written.insert(
+                        Dependency::Cell {
+                            voice,
+                            measure: from_measure,
+                        },
+                        revision,
+                    );
+                    self.written.insert(
+                        Dependency::Cell {
+                            voice,
+                            measure: to_measure,
+                        },
+                        revision,
+                    );
+                }
+                Dependency::PartStructure(part) => {
+                    self.written.insert(Dependency::Instrument(part), revision);
+                }
+                _ => {}
+            }
         }
     }
 }
 
 /// Derives the facts a batch read from the cells its commands touched: those
 /// cells and every other voice of the same part in the same measures, the
-/// part's instrument and the measure grid.
+/// staff's contextual markings, the part's instrument, the measure grid and
+/// the form.
 pub(crate) fn reads_of(
     snapshot: &Project,
     touched: &[Cell],
@@ -563,6 +687,7 @@ pub(crate) fn reads_of(
                 });
             }
         }
+        add(Dependency::StaffMarkings(slot.staff()));
         add(Dependency::Instrument(part.id()));
     }
     if !touched.is_empty() {
@@ -617,13 +742,23 @@ pub(crate) fn occurrences_of(
     candidate: &Timeline,
     writes: &[Dependency],
 ) -> Vec<Occurrence> {
-    let measures: HashSet<MeasureId> = writes
-        .iter()
-        .filter_map(|fact| match *fact {
-            Dependency::Cell { measure, .. } => Some(measure),
-            _ => None,
-        })
-        .collect();
+    let mut measures: HashSet<MeasureId> = HashSet::new();
+    for &fact in writes {
+        match fact {
+            Dependency::Cell { measure, .. } => {
+                measures.insert(measure);
+            }
+            Dependency::Tie {
+                from_measure,
+                to_measure,
+                ..
+            } => {
+                measures.insert(from_measure);
+                measures.insert(to_measure);
+            }
+            _ => {}
+        }
+    }
     let in_order = |timeline: &Timeline| {
         let mut found: Vec<(PerformancePosition, Occurrence)> = measures
             .iter()
@@ -648,19 +783,24 @@ pub(crate) fn cells_of(region: &[RegionSpan]) -> Vec<Cell> {
         .collect()
 }
 
-/// Compares the base and the candidate in the changed spans, by event and by
-/// note.
+/// Compares the base and the candidate in the changed spans, by event, grace
+/// event and note.
 ///
-/// Only the events of those spans are visited. A voice lists its events by
-/// measure and onset, so the events of one measure lie together and a binary
-/// search finds them. Each note is described in its own context, without a
-/// pass over the score.
+/// Separate measure maps are built for `base` and `candidate`, so measure
+/// insertions or deletions never corrupt cell lookup.
 fn diff(
     base: &Project,
     candidate: &Project,
     region: &[RegionSpan],
-) -> (Vec<EventChange>, Vec<NoteChange>) {
-    let measures: HashMap<MeasureId, usize> = base
+) -> (Vec<EventChange>, Vec<GraceEventChange>, Vec<NoteChange>) {
+    let base_measures: HashMap<MeasureId, usize> = base
+        .timeline()
+        .measures()
+        .iter()
+        .enumerate()
+        .map(|(index, measure)| (measure.id(), index))
+        .collect();
+    let candidate_measures: HashMap<MeasureId, usize> = candidate
         .timeline()
         .measures()
         .iter()
@@ -668,10 +808,11 @@ fn diff(
         .map(|(index, measure)| (measure.id(), index))
         .collect();
     let mut events = Vec::new();
+    let mut grace_events = Vec::new();
     let mut notes = Vec::new();
     for span in region {
-        let before = in_cell(base, span, &measures);
-        let after = in_cell(candidate, span, &measures);
+        let before = in_cell(base, span, &base_measures);
+        let after = in_cell(candidate, span, &candidate_measures);
         let old_events = before.as_ref().map_or(&[][..], |cell| cell.events);
         let new_events = after.as_ref().map_or(&[][..], |cell| cell.events);
         let mut remaining: HashMap<EventId, &Event> =
@@ -723,20 +864,51 @@ fn diff(
                 }
             }
         }
+
+        // Diff grace events in this cell as well.
+        let old_graces = before.as_ref().map_or(&[][..], |cell| cell.grace_events);
+        let new_graces = after.as_ref().map_or(&[][..], |cell| cell.grace_events);
+        let mut rem_graces: HashMap<GraceEventId, &GraceEvent> =
+            old_graces.iter().map(|grace| (grace.id(), grace)).collect();
+        let mut grace_changes: Vec<(Option<&GraceEvent>, Option<&GraceEvent>)> = Vec::new();
+        for grace in new_graces {
+            match rem_graces.remove(&grace.id()) {
+                Some(old) if old == grace => {}
+                old => grace_changes.push((old, Some(grace))),
+            }
+        }
+        grace_changes.extend(
+            old_graces
+                .iter()
+                .filter(|grace| rem_graces.contains_key(&grace.id()))
+                .map(|grace| (Some(grace), None)),
+        );
+        grace_changes.sort_by_key(|(old, new)| {
+            new.or(*old)
+                .map(|grace| (grace.position().offset(), grace.sequence()))
+        });
+        for (old, new) in grace_changes {
+            grace_events.push(GraceEventChange {
+                voice: span.voice,
+                before: old.cloned(),
+                after: new.cloned(),
+            });
+        }
     }
-    (events, notes)
+    (events, grace_events, notes)
 }
 
-/// The events of one voice within one measure, with the part, staff and voice
-/// that hold them.
+/// The events and grace events of one voice within one measure, with the part,
+/// staff and voice that hold them.
 struct InCell<'a> {
     part: &'a Part,
     staff: &'a Staff,
     voice: &'a Voice,
     events: &'a [Event],
+    grace_events: &'a [GraceEvent],
 }
 
-/// Finds the events of a span's voice and measure.
+/// Finds the events and grace events of a span's voice and measure.
 fn in_cell<'a>(
     project: &'a Project,
     span: &RegionSpan,
@@ -750,15 +922,19 @@ fn in_cell<'a>(
     })?;
     let voice = staff.voice(span.voice.voice())?;
     let index = *measures.get(&span.measure)?;
-    let key = |event: &Event| measures.get(&event.position().measure()).copied();
+    let key = |m: MeasureId| measures.get(&m).copied();
     let all = voice.events();
-    let first = all.partition_point(|event| key(event) < Some(index));
-    let last = all.partition_point(|event| key(event) <= Some(index));
+    let first = all.partition_point(|event| key(event.position().measure()) < Some(index));
+    let last = all.partition_point(|event| key(event.position().measure()) <= Some(index));
+    let all_graces = voice.grace_events();
+    let g_first = all_graces.partition_point(|grace| key(grace.position().measure()) < Some(index));
+    let g_last = all_graces.partition_point(|grace| key(grace.position().measure()) <= Some(index));
     Some(InCell {
         part,
         staff,
         voice,
         events: &all[first..last],
+        grace_events: &all_graces[g_first..g_last],
     })
 }
 

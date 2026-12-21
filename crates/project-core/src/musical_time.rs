@@ -7,6 +7,7 @@
 //! applies to absolute positions only.
 
 use std::fmt;
+use std::num::{NonZeroU8, NonZeroU16};
 
 use crate::{MeasureId, Rational, ValueError};
 
@@ -142,16 +143,74 @@ impl NoteValue {
     }
 }
 
-/// The note value written for an event, including augmentation dots.
+/// An exact rational tuplet ratio: `actual` notes in the time of `normal`
+/// notes of the same written value.
 ///
-/// The effective length of an event derives from its written value. Each dot
-/// adds half of the previous addition, so a dotted quarter lasts 3/2 quarter
-/// notes and a double-dotted quarter 7/4. Tuplets will scale the effective
-/// length by an explicit ratio when they are introduced.
+/// For example, an eighth-note triplet is `3:2` ([`TupletRatio::TRIPLET`]):
+/// three written eighth notes occupy the time of two ordinary eighth notes
+/// (one quarter beat), so each note's effective length is `(1/2) * (2/3) = 1/3`
+/// quarter notes.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TupletRatio {
+    actual: NonZeroU16,
+    normal: NonZeroU16,
+}
+
+impl TupletRatio {
+    /// A triplet: 3 notes in the time of 2.
+    pub const TRIPLET: Self = Self {
+        actual: NonZeroU16::new(3).unwrap(),
+        normal: NonZeroU16::new(2).unwrap(),
+    };
+
+    /// A quintuplet: 5 notes in the time of 4.
+    pub const QUINTUPLET: Self = Self {
+        actual: NonZeroU16::new(5).unwrap(),
+        normal: NonZeroU16::new(4).unwrap(),
+    };
+
+    /// Creates a tuplet ratio `actual:normal`.
+    ///
+    /// Rejects zero terms and equal counts (`actual == normal`, which is a
+    /// non-tuplet value) with [`ValueError::InvalidTupletRatio`].
+    pub const fn new(actual: u16, normal: u16) -> Result<Self, ValueError> {
+        match (NonZeroU16::new(actual), NonZeroU16::new(normal)) {
+            (Some(actual), Some(normal)) if actual.get() != normal.get() => {
+                Ok(Self { actual, normal })
+            }
+            _ => Err(ValueError::InvalidTupletRatio { actual, normal }),
+        }
+    }
+
+    /// Returns how many written notes fit in the tuplet group.
+    pub const fn actual(self) -> u16 {
+        self.actual.get()
+    }
+
+    /// Returns how many normal notes' time the tuplet group occupies.
+    pub const fn normal(self) -> u16 {
+        self.normal.get()
+    }
+
+    /// Returns the exact scaling factor `normal / actual`.
+    pub fn factor(self) -> Rational {
+        Rational::new(i64::from(self.normal.get()), u64::from(self.actual.get()))
+            .expect("nonzero u16 ratio fits Rational")
+    }
+}
+
+/// The note value written for an event, including augmentation dots and an
+/// optional exact tuplet ratio.
+///
+/// [`WrittenValue::notated_length`] returns the written symbol duration (base
+/// value plus dots) before tuplet scaling. [`WrittenValue::length`] returns
+/// the effective metrical length after scaling by `tuplet.factor()`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct WrittenValue {
     base: NoteValue,
     dots: u8,
+    tuplet: Option<TupletRatio>,
+    notated_length: OrdinaryLength,
     length: OrdinaryLength,
 }
 
@@ -160,15 +219,48 @@ impl WrittenValue {
     pub(crate) const QUARTER: Self = Self {
         base: NoteValue::Quarter,
         dots: 0,
+        tuplet: None,
+        notated_length: OrdinaryLength(Rational::integer(1)),
         length: OrdinaryLength(Rational::integer(1)),
     };
 
     /// The largest supported number of augmentation dots.
     pub const MAX_DOTS: u8 = 4;
 
-    /// Creates a written value, rejecting more than [`Self::MAX_DOTS`] dots
-    /// with [`ValueError::TooManyDots`].
+    /// Creates a non-tuplet written value, rejecting more than
+    /// [`Self::MAX_DOTS`] dots with [`ValueError::TooManyDots`].
     pub fn new(base: NoteValue, dots: u8) -> Result<Self, ValueError> {
+        let notated_length = Self::dotted_length(base, dots)?;
+        Ok(Self {
+            base,
+            dots,
+            tuplet: None,
+            notated_length,
+            length: notated_length,
+        })
+    }
+
+    /// Creates a written value scaled by an exact [`TupletRatio`].
+    ///
+    /// Rejects more than [`Self::MAX_DOTS`] dots with [`ValueError::TooManyDots`]
+    /// and unrepresentable scaled fractions with
+    /// [`ValueError::ArithmeticOverflow`].
+    pub fn with_tuplet(base: NoteValue, dots: u8, tuplet: TupletRatio) -> Result<Self, ValueError> {
+        let notated_length = Self::dotted_length(base, dots)?;
+        let scaled = notated_length
+            .value()
+            .checked_mul(tuplet.factor())
+            .ok_or(ValueError::ArithmeticOverflow)?;
+        Ok(Self {
+            base,
+            dots,
+            tuplet: Some(tuplet),
+            notated_length,
+            length: OrdinaryLength::new(scaled)?,
+        })
+    }
+
+    fn dotted_length(base: NoteValue, dots: u8) -> Result<OrdinaryLength, ValueError> {
         if dots > Self::MAX_DOTS {
             return Err(ValueError::TooManyDots(dots));
         }
@@ -176,25 +268,116 @@ impl WrittenValue {
         // n dots multiply the undotted length by (2^(n+1) - 1) / 2^n. With at
         // most four dots the factors stay far below the integer limits.
         let length = Rational::new(numerator * ((1 << (dots + 1)) - 1), denominator << dots)?;
-        Ok(Self {
-            base,
-            dots,
-            length: OrdinaryLength::new(length)?,
-        })
+        OrdinaryLength::new(length)
     }
 
     /// Returns the undotted note value.
-    pub fn base(self) -> NoteValue {
+    pub const fn base(self) -> NoteValue {
         self.base
     }
 
     /// Returns the number of augmentation dots.
-    pub fn dots(self) -> u8 {
+    pub const fn dots(self) -> u8 {
         self.dots
     }
 
-    /// Returns the exact length in quarter notes.
-    pub fn length(self) -> OrdinaryLength {
+    /// Returns the tuplet ratio, if any.
+    pub const fn tuplet(self) -> Option<TupletRatio> {
+        self.tuplet
+    }
+
+    /// Returns the written symbol length in quarter notes, before tuplet scaling.
+    pub const fn notated_length(self) -> OrdinaryLength {
+        self.notated_length
+    }
+
+    /// Returns the exact effective metrical length in quarter notes.
+    pub const fn length(self) -> OrdinaryLength {
         self.length
     }
+}
+
+/// A written time signature (`numerator / denominator`).
+///
+/// The nominal length in quarter notes is `numerator * 4 / denominator`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TimeSignature {
+    numerator: NonZeroU8,
+    denominator: NonZeroU8,
+    nominal_length: OrdinaryLength,
+}
+
+impl TimeSignature {
+    /// Common time: 4/4 (nominal length 4 quarter notes).
+    pub const COMMON_TIME: Self = Self {
+        numerator: NonZeroU8::new(4).unwrap(),
+        denominator: NonZeroU8::new(4).unwrap(),
+        nominal_length: OrdinaryLength(Rational::integer(4)),
+    };
+
+    /// Creates a time signature.
+    ///
+    /// Rejects a zero numerator or a denominator outside `{1, 2, 4, 8, 16, 32, 64}`
+    /// with [`ValueError::InvalidTimeSignature`].
+    pub fn new(numerator: u8, denominator: u8) -> Result<Self, ValueError> {
+        let valid_denom = denominator.is_power_of_two() && denominator <= 64;
+        let Some(num) = NonZeroU8::new(numerator) else {
+            return Err(ValueError::InvalidTimeSignature {
+                numerator,
+                denominator,
+            });
+        };
+        if !valid_denom {
+            return Err(ValueError::InvalidTimeSignature {
+                numerator,
+                denominator,
+            });
+        }
+        let denom = NonZeroU8::new(denominator).expect("power of two is nonzero");
+        let nominal = Rational::new(i64::from(numerator) * 4, u64::from(denominator))?;
+        Ok(Self {
+            numerator: num,
+            denominator: denom,
+            nominal_length: OrdinaryLength::new(nominal)?,
+        })
+    }
+
+    /// Returns the numerator (beats per measure as written).
+    pub const fn numerator(self) -> u8 {
+        self.numerator.get()
+    }
+
+    /// Returns the denominator (beat unit as written, a power of two up to 64).
+    pub const fn denominator(self) -> u8 {
+        self.denominator.get()
+    }
+
+    /// Returns the nominal measure length in quarter notes.
+    pub const fn nominal_length(self) -> OrdinaryLength {
+        self.nominal_length
+    }
+}
+
+/// Whether a measure is a regular bar or an explicit pickup (anacrusis).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MeasureKind {
+    /// A regular measure; when metered, an `actual_length` differing from the
+    /// nominal time signature is reported as [`Diagnostic::IncompleteMeasure`](crate::Diagnostic::IncompleteMeasure).
+    Regular,
+    /// An explicit pickup measure, strictly shorter than its nominal time
+    /// signature without fake leading silence padding.
+    Pickup,
+}
+
+/// An unoccupied half-open time interval `[start, end)` within one voice of a
+/// measure.
+///
+/// Written rests occupy time and are never reported as gaps; only true empty
+/// intervals appear here.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct MeasureGap {
+    /// Inclusive start offset of the empty interval.
+    pub start: LocalOffset,
+    /// Exclusive end offset of the empty interval.
+    pub end: LocalOffset,
 }

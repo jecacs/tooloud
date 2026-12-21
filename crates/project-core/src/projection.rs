@@ -6,12 +6,15 @@
 //! own: changing a view value changes nothing in the project. Display
 //! positions, glyphs, fonts and hit-test geometry belong to the adapters.
 
+use std::sync::Arc;
+
 use crate::{
-    Capo, Diagnostic, EventId, Fingering, LocalOffset, MeasurePosition, NoteDescription, NoteId,
-    OrdinaryLength, PartId, SpelledPitch, VoiceSlot, WrittenValue,
+    Capo, DescribedContent, Diagnostic, EventId, Fingering, GraceEventId, GraceKind,
+    GraceNoteDescription, LocalOffset, MeasurePosition, NoteDescription, NoteId, OrdinaryLength,
+    PartId, PercussionSoundId, SpelledPitch, VoiceSlot, WrittenValue,
 };
 
-/// The identities and rhythm that every view of a note shares.
+/// The identities and rhythm that every view of an ordinary note shares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NoteSource {
     /// The source note.
@@ -32,21 +35,95 @@ pub struct NoteSource {
     pub end: LocalOffset,
 }
 
-/// What standard notation shows for one note: its written pitch and rhythm.
+/// The identities and placement that views of a grace note share.
+///
+/// Unlike [`NoteSource`], a grace note occupies zero metrical duration and has
+/// no ordinary length or exclusive end offset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GraceNoteSource {
+    /// The source grace note.
+    pub note: NoteId,
+    /// The grace event that holds the note.
+    pub grace_event: GraceEventId,
+    /// The part that plays the note.
+    pub part: PartId,
+    /// The voice slot of the grace event.
+    pub voice: VoiceSlot,
+    /// The written position this grace event attaches to.
+    pub position: MeasurePosition,
+    /// The order among grace events at the same position.
+    pub sequence: u16,
+    /// Whether the grace event is an acciaccatura or appoggiatura.
+    pub kind: GraceKind,
+    /// The notated value displayed for the grace event.
+    pub written_value: WrittenValue,
+}
+
+impl GraceNoteDescription {
+    /// Returns the identities and placement that views of this grace note share.
+    pub fn source(&self) -> GraceNoteSource {
+        GraceNoteSource {
+            note: self.note,
+            grace_event: self.grace_event,
+            part: self.part,
+            voice: self.voice,
+            position: self.position,
+            sequence: self.sequence,
+            kind: self.kind,
+            written_value: self.written_value,
+        }
+    }
+}
+
+/// What standard notation shows for the pitch or percussion identity of a note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NotationPitch {
+    /// A pitched or fretted note's written spelled pitch (with any override).
+    Pitched(SpelledPitch),
+    /// An unpitched percussion sound's stable identity and kit display name.
+    Percussion {
+        /// The stable drum sound identity.
+        sound: PercussionSoundId,
+        /// The sound name in the kit.
+        name: Arc<str>,
+    },
+}
+
+/// What standard notation shows for one note: its pitch or drum sound and rhythm.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NotationNote {
     /// The source note, its event and its rhythm.
     pub source: NoteSource,
-    /// The written spelled pitch, including a spelling override.
-    pub written: SpelledPitch,
-    /// Playability diagnostics about the source note.
+    /// The written spelled pitch or unpitched percussion sound.
+    pub pitch: NotationPitch,
+    /// Playability or mapping diagnostics about the source note.
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// What tablature shows for one note: its string, relative fret and capo.
+impl NotationNote {
+    /// Returns the written spelled pitch, or `None` for unpitched percussion.
+    pub fn written(&self) -> Option<SpelledPitch> {
+        match self.pitch {
+            NotationPitch::Pitched(written) => Some(written),
+            NotationPitch::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the percussion sound identity and name, or `None` for pitched
+    /// notes.
+    pub fn percussion(&self) -> Option<(PercussionSoundId, &str)> {
+        match &self.pitch {
+            NotationPitch::Percussion { sound, name } => Some((*sound, name)),
+            NotationPitch::Pitched(_) => None,
+        }
+    }
+}
+
+/// What tablature shows for one fretted note: its string, relative fret and capo.
 ///
 /// The part's [`InstrumentAssignment`](crate::InstrumentAssignment) gives the
-/// tuning and highest fret of the staff.
+/// tuning and highest fret of the staff. Non-fretted instruments produce no
+/// tablature view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TabNote {
     /// The source note, its event and its rhythm.
@@ -60,6 +137,24 @@ pub struct TabNote {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// The sounding target of one potential playback attack.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AttackSound {
+    /// A pitched or fretted note, sounding at its derived MIDI note number.
+    Pitched {
+        /// The MIDI note number derived from the spelled sounding pitch.
+        midi: u8,
+    },
+    /// An unpitched percussion sound, retaining its identity independently of
+    /// its optional MIDI mapping.
+    Percussion {
+        /// The stable percussion sound identity.
+        sound: PercussionSoundId,
+        /// The mapped MIDI note number, or `None` when unmapped.
+        midi: Option<u8>,
+    },
+}
+
 /// One potential playback attack of a note, before repeats are expanded.
 ///
 /// Each source note yields exactly one, however many views show it. Turning
@@ -68,8 +163,27 @@ pub struct TabNote {
 pub struct PotentialAttack {
     /// The source note, its event and its rhythm.
     pub source: NoteSource,
-    /// The MIDI note number, derived from the sounding pitch.
-    pub midi: u8,
+    /// The sounding pitch or percussion target.
+    pub sound: AttackSound,
+}
+
+impl PotentialAttack {
+    /// Returns the derived MIDI note number, or `None` for an unmapped
+    /// percussion sound.
+    pub const fn midi(self) -> Option<u8> {
+        match self.sound {
+            AttackSound::Pitched { midi } => Some(midi),
+            AttackSound::Percussion { midi, .. } => midi,
+        }
+    }
+
+    /// Returns the percussion sound identity, or `None` for a pitched attack.
+    pub const fn percussion_sound(self) -> Option<PercussionSoundId> {
+        match self.sound {
+            AttackSound::Percussion { sound, .. } => Some(sound),
+            AttackSound::Pitched { .. } => None,
+        }
+    }
 }
 
 impl NoteDescription {
@@ -89,28 +203,51 @@ impl NoteDescription {
 
     /// Projects the note for standard notation.
     pub fn notation(&self) -> NotationNote {
+        let pitch = match &self.content {
+            DescribedContent::Fretted { written, .. }
+            | DescribedContent::Pitched { written, .. } => NotationPitch::Pitched(*written),
+            DescribedContent::Percussion { sound, name, .. } => NotationPitch::Percussion {
+                sound: *sound,
+                name: Arc::clone(name),
+            },
+        };
         NotationNote {
             source: self.source(),
-            written: self.written,
+            pitch,
             diagnostics: self.diagnostics.clone(),
         }
     }
 
-    /// Projects the note for tablature.
-    pub fn tablature(&self) -> TabNote {
-        TabNote {
+    /// Projects a fretted note for tablature, or returns `None` for non-fretted
+    /// instruments (piano, clarinet, percussion).
+    pub fn tablature(&self) -> Option<TabNote> {
+        let DescribedContent::Fretted {
+            fingering, capo, ..
+        } = self.content
+        else {
+            return None;
+        };
+        Some(TabNote {
             source: self.source(),
-            fingering: self.fingering,
-            capo: self.capo,
+            fingering,
+            capo,
             diagnostics: self.diagnostics.clone(),
-        }
+        })
     }
 
     /// Projects the note as its one potential playback attack.
     pub fn attack(&self) -> PotentialAttack {
+        let sound = match self.content {
+            DescribedContent::Fretted { midi, .. } | DescribedContent::Pitched { midi, .. } => {
+                AttackSound::Pitched { midi }
+            }
+            DescribedContent::Percussion { sound, midi, .. } => {
+                AttackSound::Percussion { sound, midi }
+            }
+        };
         PotentialAttack {
             source: self.source(),
-            midi: self.midi,
+            sound,
         }
     }
 }

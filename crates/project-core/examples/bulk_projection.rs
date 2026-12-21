@@ -39,7 +39,7 @@ fn project_with_notes(notes: u64) -> Result<Project, Failure> {
         }
         let onset = LocalOffset::new(Rational::new(i64::try_from(index % 4)?, 1)?)?;
         let identity = u128::from(index) + 1;
-        let note = Note::new(NoteId::new(identity)?, e4, open_first);
+        let note = Note::fretted(NoteId::new(identity)?, e4, open_first);
         let position = MeasurePosition::new(measure, onset);
         events.push(Event::new(
             EventId::new(identity)?,
@@ -48,17 +48,17 @@ fn project_with_notes(notes: u64) -> Result<Project, Failure> {
             note,
         )?);
     }
-    let voice = Voice::new(VoiceNumber::new(1)?, events);
-    let staff = Staff::new(StaffId::new(1)?, [voice]);
+    let voice = Voice::new(VoiceNumber::new(1)?, events)?;
+    let staff = Staff::new(StaffId::new(1)?, [voice])?;
     let part = Part::new(
         PartId::new(1)?,
         InstrumentAssignment::standard_guitar(Capo::NONE)?,
         [staff],
-    );
+    )?;
     Ok(Project::new(
         ProjectId::new(1)?,
         Timeline::new(measures)?,
-        Some(Score::new([part])),
+        Some(Score::new([part])?),
     )?)
 }
 

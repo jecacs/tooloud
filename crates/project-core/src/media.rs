@@ -409,7 +409,7 @@ impl Media {
 
 /// Collects at most `limit` elements, or returns `None` for more: unread when
 /// the size hint already promises more, otherwise after reading one past.
-fn bounded<T>(items: impl IntoIterator<Item = T>, limit: usize) -> Option<Arc<[T]>> {
+pub(crate) fn bounded<T>(items: impl IntoIterator<Item = T>, limit: usize) -> Option<Arc<[T]>> {
     let mut items = items.into_iter();
     if items.size_hint().0 > limit {
         return None;

@@ -186,7 +186,7 @@ fn shared_example() -> Project {
     let timeline = Timeline::new((1..=8).map(|number| Measure::new(bar(number), four)))
         .unwrap()
         .with_tempo(tempo);
-    let g1 = Note::new(
+    let g1 = Note::fretted(
         NoteId::new(G1).unwrap(),
         SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap(),
         fingering(1, 0),
@@ -202,19 +202,22 @@ fn shared_example() -> Project {
     let staff = |id: u128, events: Vec<Event>| {
         Staff::new(
             StaffId::new(id).unwrap(),
-            [Voice::new(VoiceNumber::new(1).unwrap(), events)],
+            [Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap()],
         )
+        .unwrap()
     };
     let guitar = Part::new(
         PartId::new(GUITAR).unwrap(),
         instrument(),
         [staff(GUITAR_STAFF, vec![g1_event])],
-    );
+    )
+    .unwrap();
     let answer = Part::new(
         PartId::new(ANSWER).unwrap(),
         instrument(),
         [staff(UPPER, vec![]), staff(LOWER, vec![])],
-    );
+    )
+    .unwrap();
     let media = Media::new(
         [
             Source::new(SourceId::new(TAKE_SOURCE).unwrap(), rate(48_000), 480_000).unwrap(),
@@ -226,7 +229,7 @@ fn shared_example() -> Project {
     Project::with_media(
         ProjectId::new(PROJECT).unwrap(),
         timeline,
-        Some(Score::new([guitar, answer])),
+        Some(Score::new([guitar, answer]).unwrap()),
         media,
     )
     .unwrap()
@@ -313,7 +316,7 @@ impl Studio {
     }
 
     fn midi(&self, note: NoteId) -> u8 {
-        self.snapshot().describe_note(note).unwrap().midi
+        self.snapshot().describe_note(note).unwrap().midi().unwrap()
     }
 }
 
@@ -360,7 +363,12 @@ fn the_shared_example_runs_end_to_end() {
     let after = |proposal| {
         let notes = studio.service.proposal(proposal).unwrap().notes();
         let note = notes[0].after.as_ref().unwrap();
-        (note.note, note.written, note.midi, note.fingering)
+        (
+            note.note,
+            note.written().unwrap(),
+            note.midi().unwrap(),
+            note.fingering().unwrap(),
+        )
     };
     let written = |step, alteration, octave| SpelledPitch::new(step, alteration, octave).unwrap();
     assert_eq!(
@@ -744,7 +752,7 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
         .unwrap()
         .with_form([1, 2, 3, 4, 1, 2, 3, 4].map(bar))
         .unwrap();
-    let g1 = Note::new(
+    let g1 = Note::fretted(
         NoteId::new(G1).unwrap(),
         SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap(),
         fingering(1, 0),
@@ -761,9 +769,11 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
         InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
         [Staff::new(
             StaffId::new(GUITAR_STAFF).unwrap(),
-            [Voice::new(VoiceNumber::new(1).unwrap(), [in_bar_two])],
-        )],
-    );
+            [Voice::new(VoiceNumber::new(1).unwrap(), [in_bar_two]).unwrap()],
+        )
+        .unwrap()],
+    )
+    .unwrap();
     let media = Media::new(
         [
             Source::new(SourceId::new(TAKE_SOURCE).unwrap(), rate(48_000), 768_000).unwrap(),
@@ -775,7 +785,7 @@ fn a_repeated_section_plays_its_written_bar_twice_and_its_take_once() {
     let start = Project::with_media(
         ProjectId::new(PROJECT).unwrap(),
         timeline,
-        Some(Score::new([guitar])),
+        Some(Score::new([guitar]).unwrap()),
         media,
     )
     .unwrap();

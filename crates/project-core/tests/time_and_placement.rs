@@ -75,7 +75,7 @@ fn start_of(timeline: &Timeline, number: u128, pass: u32) -> PerformancePosition
 
 /// `g1`, E4 on the open first string, at the start of `measure`.
 fn g1_part(measure: MeasureId) -> Part {
-    let note = Note::new(
+    let note = Note::fretted(
         NoteId::new(G1).unwrap(),
         SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap(),
         Fingering::new(StringNumber::new(1).unwrap(), Fret::OPEN),
@@ -87,13 +87,14 @@ fn g1_part(measure: MeasureId) -> Part {
         note,
     )
     .unwrap();
-    let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]);
-    let staff = Staff::new(StaffId::new(STAFF).unwrap(), [voice]);
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]).unwrap();
+    let staff = Staff::new(StaffId::new(STAFF).unwrap(), [voice]).unwrap();
     Part::new(
         PartId::new(GUITAR).unwrap(),
         InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
         [staff],
     )
+    .unwrap()
 }
 
 fn source(id: u128, hertz: u32, frames: u64) -> Source {
@@ -690,7 +691,11 @@ mod playback {
             [track([take, pass_two])],
         )
         .unwrap();
-        let music = project(timeline, Some(Score::new([g1_part(bar(2))])), media);
+        let music = project(
+            timeline,
+            Some(Score::new([g1_part(bar(2))]).unwrap()),
+            media,
+        );
 
         let entries = listed(&music, 48_000);
 
@@ -771,7 +776,7 @@ mod playback {
         let order: Vec<ClipId> = clips.iter().map(Clip::id).collect();
         let music = project(
             Timeline::new(bars(2)).unwrap(),
-            Some(Score::new([g1_part(bar(1))])),
+            Some(Score::new([g1_part(bar(1))]).unwrap()),
             Media::new([source(TAKE_SOURCE, 48_000, 96_000)], [track(clips)]).unwrap(),
         );
 
@@ -824,7 +829,7 @@ mod playback {
         let far = Anchor::Elapsed(ElapsedTime::from_seconds(rational(i64::MAX, 1)));
         let music = project(
             Timeline::new(bars(2)).unwrap(),
-            Some(Score::new([g1_part(bar(1))])),
+            Some(Score::new([g1_part(bar(1))]).unwrap()),
             Media::new(
                 [source(TAKE_SOURCE, 48_000, 96_000)],
                 [track([
@@ -862,7 +867,7 @@ mod playback {
             ),
         ])
         .unwrap();
-        let score = Score::new([g1_part(bar(2))]);
+        let score = Score::new([g1_part(bar(2))]).unwrap();
         let slow = project(
             Timeline::new(bars(2)).unwrap().with_tempo(crawl),
             Some(score),
@@ -903,7 +908,7 @@ mod playback {
                 .take(strings)
                 .enumerate()
                 .map(|(string, &(step, octave))| {
-                    Note::new(
+                    Note::fretted(
                         NoteId::new(0x1_0000 + u128::from(index) * 8 + string as u128).unwrap(),
                         SpelledPitch::new(step, Alteration::Natural, octave).unwrap(),
                         Fingering::new(
@@ -926,24 +931,25 @@ mod playback {
             EventId::new(G1_EVENT).unwrap(),
             MeasurePosition::new(bar(2), LocalOffset::ZERO),
             WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
-            Note::new(
+            Note::fretted(
                 NoteId::new(G1).unwrap(),
                 SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap(),
                 Fingering::new(StringNumber::new(1).unwrap(), Fret::OPEN),
             ),
         )
         .unwrap();
-        let voice = Voice::new(VoiceNumber::new(1).unwrap(), filled.chain([unplayed]));
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), filled.chain([unplayed])).unwrap();
         let part = Part::new(
             PartId::new(GUITAR).unwrap(),
             InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
-            [Staff::new(StaffId::new(STAFF).unwrap(), [voice])],
-        );
+            [Staff::new(StaffId::new(STAFF).unwrap(), [voice]).unwrap()],
+        )
+        .unwrap();
         let timeline = Timeline::new(bars(2))
             .unwrap()
             .with_form(std::iter::repeat_n(bar(1), passes))
             .unwrap();
-        project(timeline, Some(Score::new([part])), media)
+        project(timeline, Some(Score::new([part]).unwrap()), media)
     }
 
     #[test]
@@ -1097,7 +1103,11 @@ fn shared_example() -> Project {
         [track([])],
     )
     .unwrap();
-    project(timeline, Some(Score::new([g1_part(bar(1))])), media)
+    project(
+        timeline,
+        Some(Score::new([g1_part(bar(1))]).unwrap()),
+        media,
+    )
 }
 
 fn add_clip(
@@ -1561,7 +1571,11 @@ fn repeated_section() -> Project {
         [track([])],
     )
     .unwrap();
-    project(timeline, Some(Score::new([g1_part(bar(2))])), media)
+    project(
+        timeline,
+        Some(Score::new([g1_part(bar(2))]).unwrap()),
+        media,
+    )
 }
 
 fn g1_to_fret(fret: u8) -> librecompose_project_core::Command {
@@ -1853,7 +1867,7 @@ mod repeats {
                 .unwrap()
                 .with_form([1, 2, 1, 2].map(bar))
                 .unwrap(),
-            Some(Score::new([g1_part(bar(2))])),
+            Some(Score::new([g1_part(bar(2))]).unwrap()),
             Media::new(
                 [source(TAKE_SOURCE, 48_000, 96_000)],
                 [track([]), Track::new(other_track, []).unwrap()],
@@ -1947,7 +1961,7 @@ mod repeats {
     fn a_batch_that_repeats_a_bar_and_changes_it_shows_and_needs_every_pass() {
         let start = project(
             Timeline::new(bars(4)).unwrap(),
-            Some(Score::new([g1_part(bar(2))])),
+            Some(Score::new([g1_part(bar(2))]).unwrap()),
             Media::new([], [track([])]).unwrap(),
         );
         let mut service = CommandService::open(start, session());
@@ -2054,7 +2068,7 @@ mod repeats {
             .snapshot()
             .describe_note(NoteId::new(G1).unwrap())
             .unwrap();
-        assert_eq!(g1.midi, 66);
+        assert_eq!(g1.midi(), Some(66));
     }
 
     /// Four bars of 4/4 played `passes` times, with `g1` in bar 2.
@@ -2062,7 +2076,7 @@ mod repeats {
         let order: Vec<MeasureId> = (0..passes).flat_map(|_| [1, 2, 3, 4].map(bar)).collect();
         project(
             Timeline::new(bars(4)).unwrap().with_form(order).unwrap(),
-            Some(Score::new([g1_part(bar(2))])),
+            Some(Score::new([g1_part(bar(2))]).unwrap()),
             Media::new([], [track([])]).unwrap(),
         )
     }
@@ -2157,7 +2171,7 @@ mod repeats {
                 .unwrap()
                 .with_form([1, 2, 1, 2].map(bar))
                 .unwrap(),
-            Some(Score::new([g1_part(bar(2))])),
+            Some(Score::new([g1_part(bar(2))]).unwrap()),
             Media::new([], [track([])]).unwrap(),
         );
         assert!(refused(propose_under(
@@ -2399,7 +2413,7 @@ mod proposals {
             .snapshot()
             .describe_note(NoteId::new(G1).unwrap())
             .unwrap();
-        assert_eq!(g1.midi, 66);
+        assert_eq!(g1.midi(), Some(66));
         assert_eq!(
             service.snapshot().timeline().tempo().changes()[0].mark(),
             quarter_tempo(96)
@@ -2547,7 +2561,7 @@ mod proposals {
         approve_now(&mut service, 4, fret).unwrap();
         let published = service.snapshot();
         let g1 = NoteId::new(G1).unwrap();
-        assert_eq!(published.describe_note(g1).unwrap().midi, 66);
+        assert_eq!(published.describe_note(g1).unwrap().midi(), Some(66));
         assert_eq!(
             published.timeline().tempo().changes()[0].mark(),
             quarter_tempo(96)
@@ -2582,7 +2596,10 @@ mod proposals {
         accept(&mut service, 2, edit([g1_to_fret(2)]));
         approve_now(&mut service, 3, placing).unwrap();
         assert_eq!(clips(service.snapshot()), reserved);
-        assert_eq!(service.snapshot().describe_note(g1).unwrap().midi, 66);
+        assert_eq!(
+            service.snapshot().describe_note(g1).unwrap().midi(),
+            Some(66)
+        );
     }
 
     #[test]
@@ -2653,7 +2670,7 @@ mod identities {
         .unwrap();
         let start = project(
             Timeline::new(bars(2)).unwrap(),
-            Some(Score::new([g1_part(bar(1))])),
+            Some(Score::new([g1_part(bar(1))]).unwrap()),
             media,
         );
         let mut service = CommandService::open(start, session());
@@ -2689,7 +2706,7 @@ mod identities {
             .unwrap();
             let start = project(
                 Timeline::new(bars(2)).unwrap(),
-                Some(Score::new([g1_part(bar(1))])),
+                Some(Score::new([g1_part(bar(1))]).unwrap()),
                 media,
             );
             let mut service = CommandService::open(start, session());

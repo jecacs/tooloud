@@ -159,6 +159,18 @@ identity! {
     ClipId
 }
 
+identity! {
+    /// Identifies one unpitched percussion sound (such as kick, snare or
+    /// closed hi-hat) independently of its MIDI note mapping.
+    PercussionSoundId
+}
+
+identity! {
+    /// Identifies one grace event (acciaccatura or appoggiatura), separate
+    /// from ordinary positive-duration [`EventId`]s.
+    GraceEventId
+}
+
 /// The identity values a project can still give to new entities.
 ///
 /// Every value below the next one is in use or retired, so issuing from the

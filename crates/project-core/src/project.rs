@@ -1,20 +1,25 @@
 //! The project aggregate: one validated, immutable snapshot.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::identity::IdentitySequence;
-use crate::score::NoteInContext;
+use crate::score::{GraceNoteInContext, NoteInContext};
 use crate::validation::{note_facts, validate};
 use crate::{
-    Capo, EventId, Fingering, LocalOffset, MeasurePosition, Media, NoteId, OrdinaryLength, PartId,
-    ProjectId, Score, SpelledPitch, StructureError, Timeline, VoiceSlot, WrittenValue,
+    Capo, Clef, Dynamic, EventId, Fingering, GraceEventId, GraceKind, KeySignature, LocalOffset,
+    MeasureGap, MeasureId, MeasurePosition, Media, NoteId, Occurrence, OrdinaryLength, PartId,
+    PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId, StructureError, Timeline,
+    VoiceSlot, WrittenValue,
 };
 
-/// A playability finding about musical data that is valid and kept as it is.
+/// A playability or mapping finding about musical data that is valid and kept
+/// as it is.
 ///
-/// A diagnostic never rejects a project. It reports music that a player would
-/// find impossible or doubtful, for example an imported fingering that does
-/// not match the pitch, so the musician can inspect and fix it.
+/// A diagnostic never rejects a project. It reports music that a player or
+/// playback mapping would find impossible or doubtful, for example an imported
+/// fingering that does not match the pitch or an unmapped drum sound, so the
+/// musician can inspect and fix it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Diagnostic {
     /// The chosen string and fret do not stop the stored sounding pitch.
@@ -50,16 +55,53 @@ pub enum Diagnostic {
         /// The earlier note that still sounds on the string.
         other: NoteId,
     },
+    /// A percussion note references a valid kit sound that currently has no
+    /// MIDI note mapping.
+    UnmappedPercussionSound {
+        /// The percussion note.
+        note: NoteId,
+        /// The sound identity whose MIDI mapping is absent.
+        sound: PercussionSoundId,
+    },
+    /// A regular metered measure's `actual_length` differs from the nominal
+    /// length of its time signature.
+    ///
+    /// Explicit pickup measures do not emit this diagnostic.
+    IncompleteMeasure {
+        /// The irregular or incomplete measure.
+        measure: MeasureId,
+        /// The actual length stored on the measure.
+        actual: OrdinaryLength,
+        /// The nominal length implied by its time signature.
+        nominal: OrdinaryLength,
+    },
+    /// A voice that contains ordinary events in a metered measure occupies
+    /// less total time than the measure's `actual_length`.
+    IncompleteVoice {
+        /// The underfilled voice.
+        voice: VoiceSlot,
+        /// The metered measure.
+        measure: MeasureId,
+        /// Exact total duration occupied by notes and written rests in this
+        /// voice and measure, or `None` if that sum does not fit a 64-bit
+        /// [`Rational`].
+        filled: Option<Rational>,
+        /// The measure's `actual_length`.
+        expected: OrdinaryLength,
+    },
 }
 
 impl Diagnostic {
     /// Returns the notes the finding is about.
     pub fn notes(&self) -> impl Iterator<Item = NoteId> {
         let (note, other) = match *self {
-            Self::FingeringConflict { note } | Self::FretOutOfRange { note } => (note, None),
-            Self::StringConflict { note, other } => (note, Some(other)),
+            Self::FingeringConflict { note }
+            | Self::FretOutOfRange { note }
+            | Self::UnmappedPercussionSound { note, .. } => (Some(note), None),
+            Self::StringConflict { note, other } => (Some(note), Some(other)),
+            Self::IncompleteMeasure { .. } | Self::IncompleteVoice { .. } => (None, None),
         };
-        std::iter::once(note).chain(other)
+        note.into_iter().chain(other)
     }
 }
 
@@ -100,9 +142,9 @@ impl Revision {
 /// One immutable project snapshot.
 ///
 /// A project owns its timeline, so the measure grid exists without a score.
-/// The only way to obtain a project is [`Project::new`], which validates the
-/// whole candidate. A project has no mutating methods. Cloning is cheap and
-/// shares all data with the original.
+/// The only way to obtain a project is [`Project::new`] or
+/// [`Project::with_media`], which validate the whole candidate. A project has
+/// no mutating methods. Cloning is cheap and shares all data with the original.
 ///
 /// A project also carries two records of its history. Its [`Revision`] says
 /// which change of the document published it, and the identity record says
@@ -110,8 +152,9 @@ impl Revision {
 /// Undo has since removed. The [`CommandService`](crate::CommandService)
 /// continues both when it opens a session on the snapshot, so revisions keep
 /// increasing and no identity is ever issued twice. Equality compares the
-/// project identity, timeline and score, the music itself. The two records
-/// take no part, so music that Undo restores equals the music it replaced.
+/// project identity, timeline, score and media, the music itself. The two
+/// records take no part, so music that Undo restores equals the music it
+/// replaced.
 #[derive(Clone, Debug)]
 pub struct Project {
     id: ProjectId,
@@ -296,6 +339,560 @@ impl Project {
             .notes_in_context()
             .find(|entry| entry.note.id() == note)
     }
+
+    /// Derives a read-only description of every grace note, in score order.
+    pub fn describe_grace_notes(&self) -> impl Iterator<Item = GraceNoteDescription> + '_ {
+        self.score
+            .iter()
+            .flat_map(Score::grace_notes_in_context)
+            .filter_map(|entry| describe_grace(&entry))
+    }
+
+    /// Derives a read-only description of one grace note.
+    pub fn describe_grace_note(&self, note: NoteId) -> Option<GraceNoteDescription> {
+        let entry = self
+            .score
+            .as_ref()?
+            .grace_notes_in_context()
+            .find(|entry| entry.note.id() == note)?;
+        describe_grace(&entry)
+    }
+
+    /// Returns the empty (unoccupied) half-open intervals of `slot` within
+    /// `measure`, distinguishing empty space from explicit written rests.
+    ///
+    /// Written rests occupy their duration and are not reported as gaps.
+    /// Returns `None` if `slot` or `measure` does not exist in this project.
+    pub fn measure_gaps(&self, slot: VoiceSlot, measure: MeasureId) -> Option<Vec<MeasureGap>> {
+        let measure_def = self.timeline.measure(measure)?;
+        let voice = self.score.as_ref()?.voice(slot)?;
+        let end_of_bar = LocalOffset::new(measure_def.actual_length().value()).ok()?;
+        let mut cursor = LocalOffset::ZERO;
+        let mut gaps = Vec::new();
+        for event in voice
+            .events()
+            .iter()
+            .filter(|e| e.position().measure() == measure)
+        {
+            if event.position().offset() > cursor {
+                gaps.push(MeasureGap {
+                    start: cursor,
+                    end: event.position().offset(),
+                });
+            }
+            cursor = event.end();
+        }
+        if cursor < end_of_bar {
+            gaps.push(MeasureGap {
+                start: cursor,
+                end: end_of_bar,
+            });
+        }
+        Some(gaps)
+    }
+
+    /// Returns the effective clef on `staff` at `position`, or `None` if the
+    /// staff/position is unknown, `position` lies past the end of its measure,
+    /// or no clef has been set at or before `position`.
+    pub fn clef_at(&self, staff: StaffId, position: MeasurePosition) -> Option<Clef> {
+        let (_, staff_ref) = self.score.as_ref()?.staff_with_part(staff)?;
+        let (target_index, target_measure) = self
+            .timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.id() == position.measure())?;
+        if position.offset().value() > target_measure.actual_length().value() {
+            return None;
+        }
+        let measure_index: HashMap<MeasureId, usize> = self
+            .timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id(), i))
+            .collect();
+        let target = (target_index, position.offset());
+        let mut active = None;
+        for change in staff_ref.clefs() {
+            let idx = *measure_index.get(&change.position().measure())?;
+            if (idx, change.position().offset()) <= target {
+                active = Some(change.clef());
+            } else {
+                break;
+            }
+        }
+        active
+    }
+
+    /// Returns the effective written key signature on `staff` in `measure`, or
+    /// `None` if the staff/measure is unknown or no key change applies.
+    pub fn written_key_at(&self, staff: StaffId, measure: MeasureId) -> Option<KeySignature> {
+        let (_, staff_ref) = self.score.as_ref()?.staff_with_part(staff)?;
+        let target_index = self
+            .timeline
+            .measures()
+            .iter()
+            .position(|m| m.id() == measure)?;
+        let measure_index: HashMap<MeasureId, usize> = self
+            .timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id(), i))
+            .collect();
+        let mut active = None;
+        for change in staff_ref.key_changes() {
+            let idx = *measure_index.get(&change.measure())?;
+            if idx <= target_index {
+                active = Some(change.written());
+            } else {
+                break;
+            }
+        }
+        active
+    }
+
+    /// Returns the effective concert (sounding) key signature on `staff` in
+    /// `measure`, derived from [`Project::written_key_at`] and the part's
+    /// transposition. Returns `None` for percussion parts or when no key change
+    /// applies.
+    pub fn concert_key_at(&self, staff: StaffId, measure: MeasureId) -> Option<KeySignature> {
+        let (part, _) = self.score.as_ref()?.staff_with_part(staff)?;
+        let transposition = part.instrument().transposition()?;
+        let written = self.written_key_at(staff, measure)?;
+        transposition.concert_key(written)
+    }
+
+    /// Returns the effective dynamic for `slot` at `position`, preferring a
+    /// voice-scoped marking over a staff-wide marking at the same position.
+    ///
+    /// Returns `None` if `slot` or `position` is unknown, `position` lies past
+    /// the end of its measure, or no dynamic applies at or before `position`.
+    pub fn dynamic_at(&self, slot: VoiceSlot, position: MeasurePosition) -> Option<Dynamic> {
+        let (_, staff_ref) = self.score.as_ref()?.staff_with_part(slot.staff())?;
+        staff_ref.voice(slot.voice())?;
+        let (target_index, target_measure) = self
+            .timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.id() == position.measure())?;
+        if position.offset().value() > target_measure.actual_length().value() {
+            return None;
+        }
+        let measure_index: HashMap<MeasureId, usize> = self
+            .timeline
+            .measures()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id(), i))
+            .collect();
+        let target = (target_index, position.offset());
+        let mut active = None;
+        for mark in staff_ref.dynamics() {
+            let idx = *measure_index.get(&mark.position().measure())?;
+            if (idx, mark.position().offset()) > target {
+                break;
+            }
+            if mark.voice_scope().is_none() || mark.voice_scope() == Some(slot.voice()) {
+                active = Some(mark.dynamic());
+            }
+        }
+        active
+    }
+
+    /// Lists every resolved tie continuation in performance order across the
+    /// current [`Timeline`] form.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlaybackError::TooManyEntries`](crate::PlaybackError::TooManyEntries)
+    /// when the expanded list would exceed
+    /// [`Playback::MAX_ENTRIES`](crate::Playback::MAX_ENTRIES), before
+    /// allocating it. Single-note queries ([`Project::tie_destination`] and
+    /// [`Project::is_tie_continuation`]) and [`Project::playback`] never
+    /// materialize the full expansion.
+    pub fn tie_continuations(&self) -> Result<Vec<TieContinuation>, crate::PlaybackError> {
+        let Some(score) = self.score.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let count = count_suppressed_ties(&self.timeline, score);
+        if !count.is_some_and(|n| n <= crate::Playback::MAX_ENTRIES) {
+            return Err(crate::PlaybackError::TooManyEntries { entries: count });
+        }
+        Ok(resolve_ties(&self.timeline, score))
+    }
+
+    /// Returns the destination `(note, occurrence)` that `(note, occurrence)`
+    /// ties into on the current [`Timeline`] form, if any.
+    ///
+    /// Resolves directly in `O(notes + ties)` without expanding the full form.
+    pub fn tie_destination(
+        &self,
+        note: NoteId,
+        occurrence: Occurrence,
+    ) -> Option<(NoteId, Occurrence)> {
+        let score = self.score.as_ref()?;
+        if score.ties().is_empty() {
+            return None;
+        }
+        let form_index = self.timeline.form_index_of(occurrence)?;
+        let outgoing: Vec<NoteId> = score
+            .ties()
+            .iter()
+            .copied()
+            .filter(|tie| tie.from() == note)
+            .map(crate::Tie::to)
+            .collect();
+        if outgoing.is_empty() {
+            return None;
+        }
+        let mut from_span: Option<(MeasureId, LocalOffset)> = None;
+        let mut to_spans: HashMap<NoteId, (MeasureId, LocalOffset)> =
+            HashMap::with_capacity(outgoing.len());
+        let outgoing_set: HashSet<NoteId> = outgoing.iter().copied().collect();
+        for entry in score.notes_in_context() {
+            let id = entry.note.id();
+            if id == note {
+                from_span = Some((entry.event.position().measure(), entry.event.end()));
+            }
+            if outgoing_set.contains(&id) {
+                to_spans.insert(
+                    id,
+                    (
+                        entry.event.position().measure(),
+                        entry.event.position().offset(),
+                    ),
+                );
+            }
+        }
+        let (from_m, from_end) = from_span?;
+        if from_m != occurrence.measure() {
+            return None;
+        }
+        let from_len = self.timeline.measure(from_m)?.actual_length();
+        let next_occ = self
+            .timeline
+            .form_order()
+            .get(form_index + 1)
+            .map(|&(occ, _)| occ);
+        for to_id in outgoing {
+            let Some(&(to_m, to_onset)) = to_spans.get(&to_id) else {
+                continue;
+            };
+            if to_m == from_m && from_end == to_onset {
+                return Some((to_id, occurrence));
+            }
+            if let Some(next) = next_occ
+                && from_end.value() == from_len.value()
+                && to_m == next.measure()
+                && to_onset == LocalOffset::ZERO
+            {
+                return Some((to_id, next));
+            }
+        }
+        None
+    }
+
+    /// Returns whether `(note, occurrence)` continues an earlier tied note on
+    /// the current [`Timeline`] form (and therefore suppresses its own attack).
+    ///
+    /// Resolves directly in `O(notes + ties)` without expanding the full form.
+    pub fn is_tie_continuation(&self, note: NoteId, occurrence: Occurrence) -> bool {
+        let Some(score) = self.score.as_ref() else {
+            return false;
+        };
+        if score.ties().is_empty() {
+            return false;
+        }
+        let Some(form_index) = self.timeline.form_index_of(occurrence) else {
+            return false;
+        };
+        let incoming: Vec<NoteId> = score
+            .ties()
+            .iter()
+            .copied()
+            .filter(|tie| tie.to() == note)
+            .map(crate::Tie::from)
+            .collect();
+        if incoming.is_empty() {
+            return false;
+        }
+        let mut to_span: Option<(MeasureId, LocalOffset)> = None;
+        let mut from_spans: HashMap<NoteId, (MeasureId, LocalOffset)> =
+            HashMap::with_capacity(incoming.len());
+        let incoming_set: HashSet<NoteId> = incoming.iter().copied().collect();
+        for entry in score.notes_in_context() {
+            let id = entry.note.id();
+            if id == note {
+                to_span = Some((
+                    entry.event.position().measure(),
+                    entry.event.position().offset(),
+                ));
+            }
+            if incoming_set.contains(&id) {
+                from_spans.insert(id, (entry.event.position().measure(), entry.event.end()));
+            }
+        }
+        let Some((to_m, to_onset)) = to_span else {
+            return false;
+        };
+        if to_m != occurrence.measure() {
+            return false;
+        }
+        let prev_measure = form_index
+            .checked_sub(1)
+            .map(|idx| self.timeline.form_order()[idx].0.measure());
+        for from_id in incoming {
+            let Some(&(from_m, from_end)) = from_spans.get(&from_id) else {
+                continue;
+            };
+            if from_m == to_m && from_end == to_onset {
+                return true;
+            }
+            if to_onset == LocalOffset::ZERO
+                && prev_measure == Some(from_m)
+                && self
+                    .timeline
+                    .measure(from_m)
+                    .is_some_and(|m| from_end.value() == m.actual_length().value())
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Counts exact resolved tie continuations across `timeline`'s explicit form
+/// without allocating the continuation list. Runs in O(form + notes + ties).
+pub(crate) fn count_suppressed_ties(timeline: &Timeline, score: &Score) -> Option<u64> {
+    if score.ties().is_empty() {
+        return Some(0);
+    }
+    let mut note_spans: HashMap<NoteId, (MeasureId, LocalOffset, LocalOffset)> = HashMap::new();
+    for entry in score.notes_in_context() {
+        note_spans.insert(
+            entry.note.id(),
+            (
+                entry.event.position().measure(),
+                entry.event.position().offset(),
+                entry.event.end(),
+            ),
+        );
+    }
+    let adjacent_pairs = timeline.adjacent_form_pairs();
+    let mut suppressed: u64 = 0;
+    for &tie in score.ties() {
+        let Some(&(from_m, _, from_end)) = note_spans.get(&tie.from()) else {
+            continue;
+        };
+        let Some(&(to_m, to_onset, _)) = note_spans.get(&tie.to()) else {
+            continue;
+        };
+        let count = if from_m == to_m && from_end == to_onset {
+            timeline.occurrences_of(to_m).len()
+        } else {
+            adjacent_pairs.get(&(from_m, to_m)).copied().unwrap_or(0)
+        };
+        suppressed = suppressed.checked_add(u64::try_from(count).ok()?)?;
+    }
+    Some(suppressed)
+}
+
+/// One resolved tie continuation in performance order.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TieContinuation {
+    /// The note that begins or sustains the tied sound.
+    pub from_note: NoteId,
+    /// The occurrence in which `from_note` sounds.
+    pub from_occurrence: Occurrence,
+    /// The note that continues the sound without a fresh attack.
+    pub to_note: NoteId,
+    /// The occurrence in which `to_note` continues.
+    pub to_occurrence: Occurrence,
+}
+
+/// Resolves all score ties across `timeline`'s explicit form into
+/// [`TieContinuation`]s in performance order.
+pub(crate) fn resolve_ties(timeline: &Timeline, score: &Score) -> Vec<TieContinuation> {
+    if score.ties().is_empty() {
+        return Vec::new();
+    }
+    // Map each note involved in any tie to its (measure, onset, end).
+    let mut note_spans: HashMap<NoteId, (MeasureId, LocalOffset, LocalOffset)> = HashMap::new();
+    for entry in score.notes_in_context() {
+        note_spans.insert(
+            entry.note.id(),
+            (
+                entry.event.position().measure(),
+                entry.event.position().offset(),
+                entry.event.end(),
+            ),
+        );
+    }
+    let mut intra_by_measure: HashMap<MeasureId, Vec<(NoteId, NoteId)>> = HashMap::new();
+    let mut cross_by_pair: HashMap<(MeasureId, MeasureId), Vec<(NoteId, NoteId)>> = HashMap::new();
+    for &tie in score.ties() {
+        let Some(&(from_m, _, from_end)) = note_spans.get(&tie.from()) else {
+            continue;
+        };
+        let Some(&(to_m, to_onset, _)) = note_spans.get(&tie.to()) else {
+            continue;
+        };
+        if from_m == to_m && from_end == to_onset {
+            intra_by_measure
+                .entry(from_m)
+                .or_default()
+                .push((tie.from(), tie.to()));
+        } else {
+            cross_by_pair
+                .entry((from_m, to_m))
+                .or_default()
+                .push((tie.from(), tie.to()));
+        }
+    }
+    let order = timeline.form_order();
+    let mut out = Vec::new();
+    for (idx, &(occ, _)) in order.iter().enumerate() {
+        if let Some(list) = intra_by_measure.get(&occ.measure()) {
+            for &(from_note, to_note) in list {
+                out.push(TieContinuation {
+                    from_note,
+                    from_occurrence: occ,
+                    to_note,
+                    to_occurrence: occ,
+                });
+            }
+        }
+        if let Some(&(next_occ, _)) = order.get(idx + 1)
+            && let Some(list) = cross_by_pair.get(&(occ.measure(), next_occ.measure()))
+        {
+            for &(from_note, to_note) in list {
+                out.push(TieContinuation {
+                    from_note,
+                    from_occurrence: occ,
+                    to_note,
+                    to_occurrence: next_occ,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Builds the description of a grace note that belongs to a validated project.
+fn describe_grace(entry: &GraceNoteInContext<'_>) -> Option<GraceNoteDescription> {
+    let GraceNoteInContext {
+        part,
+        staff,
+        voice,
+        grace,
+        note,
+    } = *entry;
+    let facts = note_facts(part.id(), part.instrument(), note);
+    debug_assert!(
+        facts.is_ok(),
+        "a validated project holds a grace note it cannot describe"
+    );
+    let facts = facts.ok()?;
+    Some(GraceNoteDescription {
+        note: note.id(),
+        grace_event: grace.id(),
+        part: part.id(),
+        voice: VoiceSlot::new(staff.id(), voice.number()),
+        position: grace.position(),
+        sequence: grace.sequence(),
+        kind: grace.kind(),
+        written_value: grace.written_value(),
+        content: facts.content,
+        diagnostics: facts.diagnostics,
+    })
+}
+
+/// Read-only facts about one grace note, derived from a project snapshot.
+///
+/// Unlike [`NoteDescription`], a grace note occupies zero metrical duration and
+/// therefore has no `length` or `end` offset.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GraceNoteDescription {
+    /// The note identity.
+    pub note: NoteId,
+    /// The grace event that holds the note.
+    pub grace_event: GraceEventId,
+    /// The part that plays the note.
+    pub part: PartId,
+    /// The voice slot of the grace event.
+    pub voice: VoiceSlot,
+    /// The written position this grace event attaches to.
+    pub position: MeasurePosition,
+    /// The order among grace events at the same position.
+    pub sequence: u16,
+    /// Whether the grace event is an acciaccatura or appoggiatura.
+    pub kind: GraceKind,
+    /// The notated value displayed for the grace event.
+    pub written_value: WrittenValue,
+    /// The instrument-specific derived content of the note.
+    pub content: DescribedContent,
+    /// Playability or mapping diagnostics about this note.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl GraceNoteDescription {
+    /// Returns the spelled sounding pitch, or `None` for unpitched percussion.
+    pub fn sounding(&self) -> Option<SpelledPitch> {
+        match self.content {
+            DescribedContent::Fretted { sounding, .. }
+            | DescribedContent::Pitched { sounding, .. } => Some(sounding),
+            DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the written spelled pitch, or `None` for unpitched percussion.
+    pub fn written(&self) -> Option<SpelledPitch> {
+        match self.content {
+            DescribedContent::Fretted { written, .. }
+            | DescribedContent::Pitched { written, .. } => Some(written),
+            DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the derived MIDI note number, or `None` for unmapped percussion.
+    pub fn midi(&self) -> Option<u8> {
+        match self.content {
+            DescribedContent::Fretted { midi, .. } | DescribedContent::Pitched { midi, .. } => {
+                Some(midi)
+            }
+            DescribedContent::Percussion { midi, .. } => midi,
+        }
+    }
+
+    /// Returns the chosen string and fret, or `None` for non-fretted notes.
+    pub fn fingering(&self) -> Option<Fingering> {
+        match self.content {
+            DescribedContent::Fretted { fingering, .. } => Some(fingering),
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the capo of a fretted note's instrument, or `None` for
+    /// non-fretted notes.
+    pub fn capo(&self) -> Option<Capo> {
+        match self.content {
+            DescribedContent::Fretted { capo, .. } => Some(capo),
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the percussion sound identity and kit name, or `None` for
+    /// pitched notes.
+    pub fn percussion(&self) -> Option<(PercussionSoundId, &str)> {
+        match &self.content {
+            DescribedContent::Percussion { sound, name, .. } => Some((*sound, name)),
+            DescribedContent::Fretted { .. } | DescribedContent::Pitched { .. } => None,
+        }
+    }
 }
 
 /// Builds the description of a note that belongs to a validated project.
@@ -324,8 +921,7 @@ pub(crate) fn derive_description(
         event,
         note,
     } = *entry;
-    let instrument = part.instrument();
-    let facts = note_facts(instrument, note)?;
+    let facts = note_facts(part.id(), part.instrument(), note)?;
     Ok(NoteDescription {
         note: note.id(),
         event: event.id(),
@@ -335,13 +931,47 @@ pub(crate) fn derive_description(
         written_value: event.written_value(),
         length: event.length(),
         end: event.end(),
-        sounding: note.sounding(),
-        written: facts.written,
-        midi: note.sounding().midi(),
-        fingering: note.fingering(),
-        capo: instrument.capo(),
+        content: facts.content,
         diagnostics: facts.diagnostics,
     })
+}
+
+/// The instrument-specific derived musical content of a described note.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DescribedContent {
+    /// A note on a fretted instrument (guitar, bass, ...).
+    Fretted {
+        /// The spelled sounding pitch stored on the note.
+        sounding: SpelledPitch,
+        /// The written pitch, derived through the instrument's transposition
+        /// or respelled by a written override.
+        written: SpelledPitch,
+        /// The MIDI note number, derived from the sounding pitch.
+        midi: u8,
+        /// The chosen string and relative fret.
+        fingering: Fingering,
+        /// The capo of the instrument.
+        capo: Capo,
+    },
+    /// A note on a non-fretted pitched instrument (piano, clarinet, ...).
+    Pitched {
+        /// The spelled sounding pitch stored on the note.
+        sounding: SpelledPitch,
+        /// The written pitch, derived through the instrument's transposition
+        /// or respelled by a written override.
+        written: SpelledPitch,
+        /// The MIDI note number, derived from the sounding pitch.
+        midi: u8,
+    },
+    /// An unpitched percussion note.
+    Percussion {
+        /// The stable drum sound identity.
+        sound: PercussionSoundId,
+        /// The kit's display name for this sound.
+        name: Arc<str>,
+        /// The mapped MIDI note number, or `None` when unmapped.
+        midi: Option<u8>,
+    },
 }
 
 /// Read-only facts about one note, derived from a project snapshot.
@@ -366,18 +996,66 @@ pub struct NoteDescription {
     pub length: OrdinaryLength,
     /// The exclusive end of the event within its measure.
     pub end: LocalOffset,
-    /// The spelled sounding pitch stored on the note.
-    pub sounding: SpelledPitch,
-    /// The written pitch, derived through the transposition of the part.
-    pub written: SpelledPitch,
-    /// The MIDI note number, derived from the sounding pitch.
-    pub midi: u8,
-    /// The chosen string and fret.
-    pub fingering: Fingering,
-    /// The capo of the instrument.
-    pub capo: Capo,
-    /// Playability diagnostics about this note.
+    /// The instrument-specific derived content of the note.
+    pub content: DescribedContent,
+    /// Playability or mapping diagnostics about this note.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl NoteDescription {
+    /// Returns the spelled sounding pitch, or `None` for unpitched percussion.
+    pub fn sounding(&self) -> Option<SpelledPitch> {
+        match self.content {
+            DescribedContent::Fretted { sounding, .. }
+            | DescribedContent::Pitched { sounding, .. } => Some(sounding),
+            DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the written spelled pitch, or `None` for unpitched percussion.
+    pub fn written(&self) -> Option<SpelledPitch> {
+        match self.content {
+            DescribedContent::Fretted { written, .. }
+            | DescribedContent::Pitched { written, .. } => Some(written),
+            DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the derived MIDI note number, or `None` for unmapped percussion.
+    pub fn midi(&self) -> Option<u8> {
+        match self.content {
+            DescribedContent::Fretted { midi, .. } | DescribedContent::Pitched { midi, .. } => {
+                Some(midi)
+            }
+            DescribedContent::Percussion { midi, .. } => midi,
+        }
+    }
+
+    /// Returns the chosen string and fret, or `None` for non-fretted notes.
+    pub fn fingering(&self) -> Option<Fingering> {
+        match self.content {
+            DescribedContent::Fretted { fingering, .. } => Some(fingering),
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the capo of a fretted note's instrument, or `None` for
+    /// non-fretted notes.
+    pub fn capo(&self) -> Option<Capo> {
+        match self.content {
+            DescribedContent::Fretted { capo, .. } => Some(capo),
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the percussion sound identity and kit name, or `None` for
+    /// pitched notes.
+    pub fn percussion(&self) -> Option<(PercussionSoundId, &str)> {
+        match &self.content {
+            DescribedContent::Percussion { sound, name, .. } => Some((*sound, name)),
+            DescribedContent::Fretted { .. } | DescribedContent::Pitched { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -405,22 +1083,22 @@ mod tests {
                 let index = u128::from(bar * 4 + beat) + 1;
                 let onset =
                     LocalOffset::new(Rational::new(i64::try_from(beat).unwrap(), 1).unwrap());
-                let note = Note::new(NoteId::new(index).unwrap(), e4, open_first);
+                let note = Note::fretted(NoteId::new(index).unwrap(), e4, open_first);
                 let position = MeasurePosition::new(measure, onset.unwrap());
                 events.push(
                     Event::new(EventId::new(index).unwrap(), position, quarter, note).unwrap(),
                 );
             }
         }
-        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events);
-        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]);
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap();
+        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]).unwrap();
         let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
-        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]);
+        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]).unwrap();
         let timeline = Timeline::new(measures).unwrap();
         Project::new(
             ProjectId::new(1).unwrap(),
             timeline,
-            Some(Score::new([part])),
+            Some(Score::new([part]).unwrap()),
         )
         .unwrap()
     }

@@ -1,17 +1,21 @@
-//! Fretted instrument setup and the chosen stop of a fretted note.
+//! Instrument assignments: fretted string instruments, non-fretted pitched
+//! instruments and unpitched percussion kits.
 //!
-//! A fretted note stores its chosen string and fret separately from its
-//! spelled sounding pitch. The tuning and capo of its instrument relate the
-//! two. For an ordinary note the stopped pitch should equal the sounding
-//! pitch. Harmonics, bends and dead notes will break that equality on purpose,
-//! so the model never derives the sounding pitch from the stop alone.
+//! Each instrument family carries only the domain facts that belong to it:
+//! - A [`FrettedInstrument`] owns its open-string [`Tuning`], highest physical
+//!   [`Fret`], [`Capo`] and written [`Transposition`].
+//! - A [`PitchedInstrument`] (such as piano or B♭ clarinet) owns its written
+//!   [`Transposition`] and carries no string, fret or capo context.
+//! - A [`PercussionKit`] owns stable named [`PercussionSound`]s whose
+//!   [`PercussionSoundId`] identities remain independent of MIDI mapping.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::num::NonZeroU8;
 use std::sync::Arc;
 
-use crate::pitch::Transposition;
-use crate::{Alteration, SpelledPitch, Step, ValueError};
+use crate::media::bounded;
+use crate::{Alteration, PercussionSoundId, SpelledPitch, Step, Transposition, ValueError};
 
 /// A string of a fretted instrument.
 ///
@@ -39,7 +43,8 @@ impl StringNumber {
 /// A fret counted from the capo, or from the nut without a capo.
 ///
 /// Fret 0 is the open string, or the capo position when a capo is on. The
-/// part's [`InstrumentAssignment`] limits the highest fret.
+/// instrument's [`FrettedInstrument::highest_fret`] limits the highest physical
+/// fret.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct Fret(u8);
 
@@ -188,10 +193,19 @@ impl Tuning {
         })
     }
 
-    /// Six-string guitar in standard tuning: E4, B3, G3, D3, A2, E2.
+    /// Six-string guitar in standard tuning: E4, B3, G3, D3, A2, E2
+    /// (sounding MIDI 64, 59, 55, 50, 45, 40).
     pub fn standard_guitar() -> Self {
         Self {
             open_strings: Arc::new(STANDARD_GUITAR),
+        }
+    }
+
+    /// Four-string bass in standard tuning: G2, D2, A1, E1
+    /// (sounding MIDI 43, 38, 33, 28).
+    pub fn standard_bass() -> Self {
+        Self {
+            open_strings: Arc::new(STANDARD_BASS),
         }
     }
 
@@ -209,33 +223,34 @@ impl Tuning {
     }
 }
 
-/// What a part plays: tuning, frets, capo and written transposition.
-///
-/// The assignment owns every rule that relates a string and fret to a pitch:
-/// the open-string tuning, the capo and the highest fret. Frets are counted
-/// from the capo, so the physical fret is the capo plus the relative fret. It
-/// may not exceed the highest physical fret, counted from the nut.
-///
-/// One initial assignment covers the whole part. When the instrument, tuning
-/// or capo change inside a part, lookups will take the position of the note.
+/// The highest fret of [`FrettedInstrument::standard_guitar`].
+const STANDARD_GUITAR_HIGHEST_FRET: Fret = Fret::new(22);
+
+/// The highest fret of [`FrettedInstrument::standard_bass`].
+const STANDARD_BASS_HIGHEST_FRET: Fret = Fret::new(20);
+
+/// A fretted string instrument: its tuning, fretboard range, capo and written
+/// transposition.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct InstrumentAssignment {
+pub struct FrettedInstrument {
     tuning: Tuning,
     highest_fret: Fret,
     capo: Capo,
     transposition: Transposition,
 }
 
-/// The highest fret of [`InstrumentAssignment::standard_guitar`].
-const STANDARD_GUITAR_HIGHEST_FRET: Fret = Fret::new(22);
-
-impl InstrumentAssignment {
-    /// A guitar-family instrument written an octave above its sounding pitch.
+impl FrettedInstrument {
+    /// Creates a fretted instrument with explicit tuning, highest physical
+    /// fret, capo and written transposition.
     ///
-    /// `highest_fret` is the highest physical fret, counted from the nut.
     /// Returns [`ValueError::CapoBeyondFretboard`] when the capo clamps a
-    /// higher fret.
-    pub fn guitar(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+    /// higher fret than `highest_fret`.
+    pub fn new(
+        tuning: Tuning,
+        highest_fret: Fret,
+        capo: Capo,
+        transposition: Transposition,
+    ) -> Result<Self, ValueError> {
         if capo.fret() > highest_fret.get() {
             return Err(ValueError::CapoBeyondFretboard { capo, highest_fret });
         }
@@ -243,20 +258,34 @@ impl InstrumentAssignment {
             tuning,
             highest_fret,
             capo,
-            transposition: Transposition::OCTAVE_DOWN,
+            transposition,
         })
+    }
+
+    /// A guitar-family instrument written an octave above its sounding pitch.
+    pub fn guitar(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+        Self::new(tuning, highest_fret, capo, Transposition::OCTAVE_DOWN)
     }
 
     /// A six-string, 22-fret guitar in standard tuning, written an octave
     /// above its sounding pitch.
-    ///
-    /// Returns [`ValueError::CapoBeyondFretboard`] for a capo above fret 22.
     pub fn standard_guitar(capo: Capo) -> Result<Self, ValueError> {
         Self::guitar(
             Tuning::standard_guitar(),
             STANDARD_GUITAR_HIGHEST_FRET,
             capo,
         )
+    }
+
+    /// A bass guitar written an octave above its sounding pitch.
+    pub fn bass(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+        Self::new(tuning, highest_fret, capo, Transposition::OCTAVE_DOWN)
+    }
+
+    /// A four-string, 20-fret bass in standard tuning (G2, D2, A1, E1),
+    /// written an octave above its sounding pitch.
+    pub fn standard_bass(capo: Capo) -> Result<Self, ValueError> {
+        Self::bass(Tuning::standard_bass(), STANDARD_BASS_HIGHEST_FRET, capo)
     }
 
     /// Returns the open-string tuning.
@@ -274,6 +303,11 @@ impl InstrumentAssignment {
         self.highest_fret
     }
 
+    /// Returns the written-to-sounding transposition.
+    pub fn transposition(&self) -> Transposition {
+        self.transposition
+    }
+
     /// Reports whether the capo plus the relative fret stays within the
     /// fretboard. The sum is widened, so it cannot overflow.
     pub(crate) fn fits_fretboard(&self, fret: Fret) -> bool {
@@ -281,23 +315,17 @@ impl InstrumentAssignment {
     }
 
     /// Derives the written pitch of a sounding pitch.
-    ///
-    /// Returns `None` when the transposed pitch cannot be spelled within a
-    /// double sharp or flat, or lies outside MIDI 0 to 127.
     pub(crate) fn written_pitch(&self, sounding: SpelledPitch) -> Option<SpelledPitch> {
         self.transposition.written_from_sounding(sounding)
     }
 
     /// Derives the sounding pitch of a written pitch, keeping its spelling.
-    ///
-    /// Returns `None` when the sounding pitch cannot be spelled within a
-    /// double sharp or flat, or lies outside MIDI 0 to 127.
     pub(crate) fn sounding_pitch(&self, written: SpelledPitch) -> Option<SpelledPitch> {
         self.transposition.sounding_from_written(written)
     }
 
     /// Returns the MIDI-style number that every spelling of the written pitch
-    /// shares. It may lie outside 0 to 127.
+    /// shares.
     pub(crate) fn written_pitch_number(&self, sounding: SpelledPitch) -> i32 {
         self.transposition.written_number(sounding)
     }
@@ -305,8 +333,7 @@ impl InstrumentAssignment {
     /// Returns the MIDI-style number of the pitch that a string and fret stop:
     /// the open string raised by the capo and the fret.
     ///
-    /// The number may exceed 127 for a high fret. Returns `None` when the
-    /// instrument does not have the string.
+    /// Returns `None` when the instrument does not have the string.
     pub(crate) fn stopped_pitch_number(&self, fingering: Fingering) -> Option<u16> {
         let open = self.tuning.open_string(fingering.string())?;
         Some(
@@ -340,6 +367,320 @@ impl InstrumentAssignment {
     }
 }
 
+/// A non-fretted pitched instrument such as piano or B♭ clarinet.
+///
+/// It owns its written transposition and carries no string, fret or capo state.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PitchedInstrument {
+    transposition: Transposition,
+}
+
+impl PitchedInstrument {
+    /// Creates a pitched instrument with the given written-to-sounding
+    /// transposition.
+    pub const fn new(transposition: Transposition) -> Self {
+        Self { transposition }
+    }
+
+    /// A concert-pitch instrument sounding as written.
+    pub const fn concert() -> Self {
+        Self::new(Transposition::CONCERT)
+    }
+
+    /// Piano, sounding at concert pitch.
+    pub const fn piano() -> Self {
+        Self::concert()
+    }
+
+    /// B♭ clarinet: written C4 sounds B♭3 (MIDI 58).
+    pub const fn b_flat_clarinet() -> Self {
+        Self::new(Transposition::B_FLAT)
+    }
+
+    /// Returns the written-to-sounding transposition.
+    pub const fn transposition(self) -> Transposition {
+        self.transposition
+    }
+
+    /// Derives the written pitch of a sounding pitch.
+    pub(crate) fn written_pitch(self, sounding: SpelledPitch) -> Option<SpelledPitch> {
+        self.transposition.written_from_sounding(sounding)
+    }
+
+    /// Derives the sounding pitch of a written pitch, keeping its spelling.
+    pub(crate) fn sounding_pitch(self, written: SpelledPitch) -> Option<SpelledPitch> {
+        self.transposition.sounding_from_written(written)
+    }
+
+    /// Returns the MIDI-style number of the written pitch.
+    pub(crate) fn written_pitch_number(self, sounding: SpelledPitch) -> i32 {
+        self.transposition.written_number(sounding)
+    }
+}
+
+/// One named unpitched percussion sound in a [`PercussionKit`].
+///
+/// The [`PercussionSoundId`] is the stable identity that notes reference.
+/// Changing [`midi`](Self::midi) remaps playback without altering the sound
+/// identity or any note that references it.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PercussionSound {
+    id: PercussionSoundId,
+    name: Arc<str>,
+    midi: Option<u8>,
+}
+
+impl PercussionSound {
+    /// Maximum UTF-8 byte length of a percussion sound name.
+    pub const MAX_NAME_LEN: usize = 128;
+
+    /// Creates a named percussion sound with an optional MIDI note mapping
+    /// (`0..=127`).
+    ///
+    /// Rejects empty or whitespace-only names with
+    /// [`ValueError::EmptyPercussionName`], names over
+    /// [`MAX_NAME_LEN`](Self::MAX_NAME_LEN) bytes with
+    /// [`ValueError::PercussionNameTooLong`], and MIDI values over 127 with
+    /// [`ValueError::MidiOutOfRange`].
+    pub fn new(
+        id: PercussionSoundId,
+        name: impl Into<String>,
+        midi: Option<u8>,
+    ) -> Result<Self, ValueError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(ValueError::EmptyPercussionName);
+        }
+        if name.len() > Self::MAX_NAME_LEN {
+            return Err(ValueError::PercussionNameTooLong);
+        }
+        if let Some(midi) = midi
+            && midi > 127
+        {
+            return Err(ValueError::MidiOutOfRange(midi));
+        }
+        Ok(Self {
+            id,
+            name: Arc::from(name),
+            midi,
+        })
+    }
+
+    /// Returns the same sound with a different MIDI mapping, keeping its
+    /// stable identity and name.
+    pub fn with_midi(self, midi: Option<u8>) -> Result<Self, ValueError> {
+        if let Some(midi) = midi
+            && midi > 127
+        {
+            return Err(ValueError::MidiOutOfRange(midi));
+        }
+        Ok(Self { midi, ..self })
+    }
+
+    /// Returns the stable sound identity.
+    pub fn id(&self) -> PercussionSoundId {
+        self.id
+    }
+
+    /// Returns the sound's display name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the MIDI note mapping (`0..=127`), or `None` when unmapped.
+    pub fn midi(&self) -> Option<u8> {
+        self.midi
+    }
+}
+
+/// An unpitched percussion kit: a bounded set of named [`PercussionSound`]s.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PercussionKit {
+    sounds: Arc<[PercussionSound]>,
+}
+
+impl PercussionKit {
+    /// Maximum number of distinct sounds in one percussion kit.
+    pub const MAX_SOUNDS: usize = 256;
+
+    /// Creates a percussion kit from its sounds.
+    ///
+    /// Rejects an input whose size hint already exceeds
+    /// [`MAX_SOUNDS`](Self::MAX_SOUNDS) without reading it, reads other input
+    /// at most one element past the limit, rejects an empty kit with
+    /// [`ValueError::EmptyPercussionKit`] and rejects duplicate identities
+    /// with [`ValueError::DuplicatePercussionSound`].
+    pub fn new(sounds: impl IntoIterator<Item = PercussionSound>) -> Result<Self, ValueError> {
+        let sounds =
+            bounded(sounds, Self::MAX_SOUNDS).ok_or(ValueError::TooManyPercussionSounds)?;
+        if sounds.is_empty() {
+            return Err(ValueError::EmptyPercussionKit);
+        }
+        let mut seen = HashSet::with_capacity(sounds.len());
+        for sound in sounds.iter() {
+            if !seen.insert(sound.id) {
+                return Err(ValueError::DuplicatePercussionSound(sound.id));
+            }
+        }
+        Ok(Self { sounds })
+    }
+
+    /// Returns all sounds in the kit in stored order.
+    pub fn sounds(&self) -> &[PercussionSound] {
+        &self.sounds
+    }
+
+    /// Finds a sound by its stable identity.
+    pub fn sound(&self, id: PercussionSoundId) -> Option<&PercussionSound> {
+        self.sounds.iter().find(|sound| sound.id == id)
+    }
+
+    /// Returns a new kit with `id`'s MIDI mapping updated to `midi`, keeping
+    /// its identity, name and all other sounds intact.
+    pub fn with_remapped_midi(
+        &self,
+        id: PercussionSoundId,
+        midi: Option<u8>,
+    ) -> Result<Self, ValueError> {
+        if let Some(midi) = midi
+            && midi > 127
+        {
+            return Err(ValueError::MidiOutOfRange(midi));
+        }
+        let mut found = false;
+        let sounds: Arc<[PercussionSound]> = self
+            .sounds
+            .iter()
+            .map(|sound| {
+                if sound.id == id {
+                    found = true;
+                    PercussionSound {
+                        id: sound.id,
+                        name: Arc::clone(&sound.name),
+                        midi,
+                    }
+                } else {
+                    sound.clone()
+                }
+            })
+            .collect();
+        if !found {
+            return Err(ValueError::UnknownPercussionSound(id));
+        }
+        Ok(Self { sounds })
+    }
+}
+
+/// What a part plays: a fretted instrument, a non-fretted pitched instrument
+/// or an unpitched percussion kit.
+///
+/// One initial assignment covers the whole part. Each variant carries only the
+/// domain rules of its instrument family, so piano, clarinet and drums require
+/// no invented string, fret or capo context.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InstrumentAssignment {
+    /// A fretted string instrument such as guitar or electric bass.
+    Fretted(FrettedInstrument),
+    /// A non-fretted pitched instrument such as piano or B♭ clarinet.
+    Pitched(PitchedInstrument),
+    /// An unpitched percussion kit with stable named sounds.
+    Percussion(PercussionKit),
+}
+
+impl InstrumentAssignment {
+    /// A fretted instrument with explicit tuning, highest fret, capo and
+    /// transposition.
+    pub fn fretted_instrument(
+        tuning: Tuning,
+        highest_fret: Fret,
+        capo: Capo,
+        transposition: Transposition,
+    ) -> Result<Self, ValueError> {
+        FrettedInstrument::new(tuning, highest_fret, capo, transposition).map(Self::Fretted)
+    }
+
+    /// A guitar-family instrument written an octave above its sounding pitch.
+    pub fn guitar(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+        FrettedInstrument::guitar(tuning, highest_fret, capo).map(Self::Fretted)
+    }
+
+    /// A six-string, 22-fret guitar in standard tuning, written an octave
+    /// above its sounding pitch.
+    pub fn standard_guitar(capo: Capo) -> Result<Self, ValueError> {
+        FrettedInstrument::standard_guitar(capo).map(Self::Fretted)
+    }
+
+    /// A bass guitar written an octave above its sounding pitch.
+    pub fn bass(tuning: Tuning, highest_fret: Fret, capo: Capo) -> Result<Self, ValueError> {
+        FrettedInstrument::bass(tuning, highest_fret, capo).map(Self::Fretted)
+    }
+
+    /// A four-string, 20-fret bass in standard tuning (G2, D2, A1, E1),
+    /// written an octave above its sounding pitch.
+    pub fn standard_bass(capo: Capo) -> Result<Self, ValueError> {
+        FrettedInstrument::standard_bass(capo).map(Self::Fretted)
+    }
+
+    /// A non-fretted pitched instrument with the given transposition.
+    pub const fn pitched_instrument(transposition: Transposition) -> Self {
+        Self::Pitched(PitchedInstrument::new(transposition))
+    }
+
+    /// Piano, sounding at concert pitch.
+    pub const fn piano() -> Self {
+        Self::Pitched(PitchedInstrument::piano())
+    }
+
+    /// B♭ clarinet: written C4 sounds B♭3 (MIDI 58).
+    pub const fn b_flat_clarinet() -> Self {
+        Self::Pitched(PitchedInstrument::b_flat_clarinet())
+    }
+
+    /// An unpitched percussion kit.
+    pub fn percussion_kit(kit: PercussionKit) -> Self {
+        Self::Percussion(kit)
+    }
+
+    /// Alias for [`Self::percussion_kit`].
+    pub fn percussion(kit: PercussionKit) -> Self {
+        Self::Percussion(kit)
+    }
+
+    /// Returns the fretted specification when this assignment is fretted.
+    pub fn fretted(&self) -> Option<&FrettedInstrument> {
+        match self {
+            Self::Fretted(instrument) => Some(instrument),
+            Self::Pitched(_) | Self::Percussion(_) => None,
+        }
+    }
+
+    /// Returns the pitched specification when this assignment is non-fretted pitched.
+    pub fn pitched(&self) -> Option<&PitchedInstrument> {
+        match self {
+            Self::Pitched(instrument) => Some(instrument),
+            Self::Fretted(_) | Self::Percussion(_) => None,
+        }
+    }
+
+    /// Returns the percussion kit when this assignment is unpitched percussion.
+    pub fn kit(&self) -> Option<&PercussionKit> {
+        match self {
+            Self::Percussion(kit) => Some(kit),
+            Self::Fretted(_) | Self::Pitched(_) => None,
+        }
+    }
+
+    /// Returns the written-to-sounding transposition for pitched and fretted
+    /// instruments, or `None` for unpitched percussion.
+    pub fn transposition(&self) -> Option<Transposition> {
+        match self {
+            Self::Fretted(instrument) => Some(instrument.transposition()),
+            Self::Pitched(instrument) => Some(instrument.transposition()),
+            Self::Percussion(_) => None,
+        }
+    }
+}
+
 const STANDARD_GUITAR: [SpelledPitch; 6] = [
     natural(Step::E, 4),
     natural(Step::B, 3),
@@ -347,6 +688,13 @@ const STANDARD_GUITAR: [SpelledPitch; 6] = [
     natural(Step::D, 3),
     natural(Step::A, 2),
     natural(Step::E, 2),
+];
+
+const STANDARD_BASS: [SpelledPitch; 4] = [
+    natural(Step::G, 2),
+    natural(Step::D, 2),
+    natural(Step::A, 1),
+    natural(Step::E, 1),
 ];
 
 /// Builds a natural pitch for a constant.

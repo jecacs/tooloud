@@ -4,7 +4,7 @@
 
 ## Atomic edits and reversible history
 
-**Implemented** for M0.3 and M0.4 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3 evidence](../compatibility/m0.3-command-history.md). M0.4 routes proposals and their approval through that same path. See the [M0.4 evidence](../compatibility/m0.4-proposals.md). [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
+**Implemented** for M0.3, M0.4, M0.5 and S1 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3](../compatibility/m0.3-command-history.md), [M0.4](../compatibility/m0.4-proposals.md), [M0.5](../compatibility/m0.5-time-and-placement.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
 
 ```mermaid
 flowchart TB
@@ -52,7 +52,7 @@ Structural errors reject the whole batch. Each command is checked as it applies 
 
 ## Musical validity and audition freshness
 
-**Implemented** for score facts in M0.4 · Tempo, occurrences and audio placement join with M0.5. The sound outside the project is a recorded change until mixer and plugin state exist. M0.4 tracks musical dependencies separately from the evidence used to approve a local audition.
+**Implemented** for M0.4, M0.5 and S1 facts · Score cells (ordinary and grace events), staff markings (clefs, written keys, dynamics), ties, instruments, grid, form, score structure, tempo and audio tracks are all tracked by `CommandService`. The sound outside the project is a recorded change until mixer and plugin state exist.
 
 ```mermaid
 flowchart TB
@@ -76,7 +76,7 @@ flowchart TB
     gate -->|No| reject[Reject without mutation]
 ```
 
-Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, empty ranges, measure order, repeats, tuning, ties and tempo. In M0.4 a proposal reads every voice and measure it touches, the other voices of its part in those measures, the instrument and the grid, and a fact's version is the revision that last wrote it. M0.5 adds the tempo map, the form and each audio track as facts. A score proposal also reads the form, which places its occurrences. A tempo change reads the tempo map and the form, and a clip that is added or split reads its track, the tempo map and the form, because a review covers where it sounds against the written music. A change of form reads the whole document. Tempo and clip changes take the same path as notes, and their receipts list placement changes beside the score region. A delegate reads the snapshot, the revision and its own proposals only while its grant is live, and the occurrence targets of one grant combine per part ([corrections](../compatibility/m0-review-corrections.md)). Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated edit elsewhere can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content, and a targeted Undo names the transaction it means.
+Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, grace events, empty ranges, staff markings (clefs, written keys, dynamics), ties, measure order and lengths, repeats, instrument tuning/kits, score structure and tempo. In S1 a cell edit reads its cell, sibling voices of the same part in that measure, `StaffMarkings(staff)`, `Instrument(part)`, `Grid` and `Form`; writing a `Tie` also advances both endpoint cells and writing `PartStructure(part)` (`AddStaff`, `DeleteStaff`, `AddVoice`) advances `Instrument(part)` so open dependent proposals go stale even after Undo while disjoint parts stay fresh. Structural writes (`Form`, `Grid`, `Instrument`, `PartStructure`, `ScoreStructure`, `Document`) read `Document` and refuse rebase so no structural delta is silently dropped; disjoint `Cell`, `StaffMarkings`, `Tie`, `Tempo` and `Track` proposals rebase cleanly. A delegate reads the snapshot, the revision and its own proposals only while its grant is live, with strict per-target scope boundaries (`Measures`, `Occurrences`, `Instrument`, `StaffMarkings`, `Grid`, `ScoreStructure`, `Tempo`, `Form`, `Track`) and zero silent permission inheritance. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated edit elsewhere can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content, and a targeted Undo names the transaction it means.
 
 ## Bounded work on isolated versions
 

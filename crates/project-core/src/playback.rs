@@ -10,9 +10,13 @@
 //! cannot be represented, such as a clip anchored beyond the range of `i64`
 //! frames, is listed apart as [`Unplaced`] and leaves the others in place.
 
+use std::collections::{HashMap, HashSet};
+
+use crate::project::count_suppressed_ties;
 use crate::{
-    Anchor, Clip, ClipId, EventId, NoteId, Occurrence, OutputFrame, PerformancePosition, Project,
-    SampleRate, Source, SourceFrame, SourceId, SourceRange, TempoError, TempoMap, TrackId,
+    Anchor, Clip, ClipId, EventId, LocalOffset, MeasureId, NoteId, Occurrence, OutputFrame,
+    PerformancePosition, Project, SampleRate, Score, Source, SourceFrame, SourceId, SourceRange,
+    TempoError, TempoMap, Timeline, TrackId,
 };
 
 /// One entry of a performance: a note attack or a clip.
@@ -170,30 +174,79 @@ impl Project {
         let tempo = timeline.tempo();
         let mut events = Vec::new();
         let mut unplaced = Vec::new();
-        for entry in self
-            .score()
-            .iter()
-            .flat_map(|score| score.notes_in_context())
-        {
-            let position = entry.event.position();
-            for (occurrence, start) in timeline.occurrences_of(position.measure()) {
+        if let Some(score) = self.score() {
+            let (intra_dests, cross_sources) = classify_ties(score);
+            let buckets = if cross_sources.is_empty() {
+                HashMap::new()
+            } else {
+                bucket_occurrences_by_predecessor(timeline)
+            };
+            let mut scratch: Vec<(Occurrence, PerformancePosition)> = Vec::new();
+            let mut emit_attack = |note: NoteId,
+                                   event: EventId,
+                                   offset: LocalOffset,
+                                   occurrence: Occurrence,
+                                   start: PerformancePosition| {
                 let placed = start
-                    .checked_add(position.offset().value())
+                    .checked_add(offset.value())
                     .ok_or(TempoError::ArithmeticOverflow)
                     .and_then(|at| Ok((at, tempo.frame(at, rate)?)));
                 match placed {
                     Ok((at, frame)) => events.push(PlaybackEvent::Attack {
-                        note: entry.note.id(),
-                        event: entry.event.id(),
+                        note,
+                        event,
                         occurrence,
                         position: at,
                         frame,
                     }),
                     Err(error) => unplaced.push(Unplaced::Attack {
-                        note: entry.note.id(),
+                        note,
                         occurrence,
                         error,
                     }),
+                }
+            };
+            for entry in score.notes_in_context() {
+                let note_id = entry.note.id();
+                if intra_dests.contains(&note_id) {
+                    continue;
+                }
+                let position = entry.event.position();
+                if let Some(suppressed_prevs) = cross_sources.get(&note_id) {
+                    let Some(measure_buckets) = buckets.get(&position.measure()) else {
+                        continue;
+                    };
+                    scratch.clear();
+                    let mut matched_buckets = 0usize;
+                    for (prev, occurrences) in measure_buckets {
+                        if prev.is_some_and(|p| suppressed_prevs.contains(&p)) {
+                            continue;
+                        }
+                        matched_buckets += 1;
+                        scratch.extend_from_slice(occurrences);
+                    }
+                    if matched_buckets > 1 {
+                        scratch.sort_unstable_by_key(|&(occ, _)| occ.pass());
+                    }
+                    for &(occurrence, start) in &scratch {
+                        emit_attack(
+                            note_id,
+                            entry.event.id(),
+                            position.offset(),
+                            occurrence,
+                            start,
+                        );
+                    }
+                } else {
+                    for (occurrence, start) in timeline.occurrences_of(position.measure()) {
+                        emit_attack(
+                            note_id,
+                            entry.event.id(),
+                            position.offset(),
+                            occurrence,
+                            start,
+                        );
+                    }
                 }
             }
         }
@@ -227,28 +280,87 @@ impl Project {
     }
 
     /// Returns how many entries the playback list holds, placed or not: each
-    /// note once per occurrence of its measure, none for a measure the form
+    /// non-tied note attack once per occurrence of its measure (omitting tie
+    /// continuations resolved on the current form), none for a measure the form
     /// never plays, and each clip once. Returns `None` when the count does
-    /// not fit a `u64`. Counting visits every note and clip once and expands
-    /// nothing.
+    /// not fit a `u64`. Counting runs in linear time without expanding notes.
     pub fn playback_entries(&self) -> Option<u64> {
         let timeline = self.timeline();
         let mut entries: u64 = 0;
-        for entry in self
-            .score()
-            .iter()
-            .flat_map(|score| score.notes_in_context())
-        {
-            let passes = timeline
-                .occurrences_of(entry.event.position().measure())
-                .len();
-            entries = entries.checked_add(u64::try_from(passes).ok()?)?;
+        if let Some(score) = self.score() {
+            for entry in score.notes_in_context() {
+                let passes = timeline
+                    .occurrences_of(entry.event.position().measure())
+                    .len();
+                entries = entries.checked_add(u64::try_from(passes).ok()?)?;
+            }
+            let suppressed = count_suppressed_ties(timeline, score)?;
+            entries = entries.saturating_sub(suppressed);
         }
         for track in self.media().tracks() {
             entries = entries.checked_add(u64::try_from(track.clips().len()).ok()?)?;
         }
         Some(entries)
     }
+}
+
+/// Classifies ties into intra-measure destinations (suppressed on every pass)
+/// and cross-measure incoming predecessor sets (suppressed only when preceded
+/// by one of those measures in the form). Runs in O(notes + ties).
+fn classify_ties(score: &Score) -> (HashSet<NoteId>, HashMap<NoteId, HashSet<MeasureId>>) {
+    if score.ties().is_empty() {
+        return (HashSet::new(), HashMap::new());
+    }
+    let mut note_spans: HashMap<NoteId, (MeasureId, LocalOffset, LocalOffset)> = HashMap::new();
+    for entry in score.notes_in_context() {
+        note_spans.insert(
+            entry.note.id(),
+            (
+                entry.event.position().measure(),
+                entry.event.position().offset(),
+                entry.event.end(),
+            ),
+        );
+    }
+    let mut intra_dests = HashSet::new();
+    let mut cross_sources: HashMap<NoteId, HashSet<MeasureId>> = HashMap::new();
+    for &tie in score.ties() {
+        let Some(&(from_m, _, from_end)) = note_spans.get(&tie.from()) else {
+            continue;
+        };
+        let Some(&(to_m, to_onset, _)) = note_spans.get(&tie.to()) else {
+            continue;
+        };
+        if from_m == to_m && from_end == to_onset {
+            intra_dests.insert(tie.to());
+        } else {
+            cross_sources.entry(tie.to()).or_default().insert(from_m);
+        }
+    }
+    (intra_dests, cross_sources)
+}
+
+/// Groups every occurrence in `timeline`'s form by `(measure, preceding_measure)`
+/// in O(form.len()), keeping pass order within each bucket.
+type OccurrenceBuckets =
+    HashMap<MeasureId, Vec<(Option<MeasureId>, Vec<(Occurrence, PerformancePosition)>)>>;
+
+fn bucket_occurrences_by_predecessor(timeline: &Timeline) -> OccurrenceBuckets {
+    let order = timeline.form_order();
+    let mut buckets: OccurrenceBuckets = HashMap::new();
+    let mut slot_index: HashMap<(MeasureId, Option<MeasureId>), usize> = HashMap::new();
+    for (idx, &(occurrence, start)) in order.iter().enumerate() {
+        let prev = idx.checked_sub(1).map(|i| order[i].0.measure());
+        let measure = occurrence.measure();
+        let entry = buckets.entry(measure).or_default();
+        let bucket_idx = *slot_index.entry((measure, prev)).or_insert_with(|| {
+            let pos = entry.len();
+            entry.push((prev, Vec::new()));
+            pos
+        });
+        entry[bucket_idx].1.push((occurrence, start));
+    }
+    buckets
 }
 
 /// Returns the output frames where a clip starts and stops: the exact time of

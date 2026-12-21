@@ -27,16 +27,16 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::draft::{Draft, Finished, transplant};
+use crate::draft::{Draft, Finished, transplant_score};
 use crate::identity::IdentitySequence;
 use crate::proposal::{
-    Built, Grant, Heard, Pending, Review, State, Versions, cells_of, occurrences_of, writes_of,
+    Built, Grant, Heard, Pending, Review, State, Versions, cells_of, occurrences_of,
 };
 use crate::{
-    Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GrantId, NoteId,
-    NoteSource, Occurrence, OperationId, PlacementChange, Playability, Project, ProjectId,
-    Proposal, ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision, SessionId,
-    StructureError, Target, TransactionId,
+    Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GraceNoteSource,
+    GrantId, MeasureId, NoteId, NoteSource, Occurrence, OperationId, PlacementChange, Playability,
+    Project, ProjectId, Proposal, ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision,
+    SessionId, StaffId, StructureError, Target, TransactionId, VoiceSlot,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -144,6 +144,20 @@ pub struct UnplayableNote {
     pub commands: Vec<usize>,
 }
 
+/// A grace note that a refused playability finding names, located in the
+/// rejected candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnplayableGraceNote {
+    /// The grace note, its grace event, part, voice slot and placement in the
+    /// rejected candidate.
+    pub source: GraceNoteSource,
+    /// Whether the batch created the grace note.
+    pub created: bool,
+    /// The commands of the batch, by index, that created or changed the grace
+    /// note at their step, in order.
+    pub commands: Vec<usize>,
+}
+
 /// Why the service refused a request.
 ///
 /// The refusal changes no music, revision, stack, receipt, proposal, review
@@ -194,9 +208,12 @@ pub enum CommandError {
         /// The findings about notes the batch creates or changes, in the
         /// order of [`Project::diagnostics`].
         diagnostics: Vec<Diagnostic>,
-        /// Every note that the findings name, located in the rejected
+        /// Every ordinary note that the findings name, located in the rejected
         /// candidate, in the order the findings first name them.
         notes: Vec<UnplayableNote>,
+        /// Every grace note that the findings name, located in the rejected
+        /// candidate, in the order the findings first name them.
+        grace_notes: Vec<UnplayableGraceNote>,
     },
     /// The candidate failed validation as a whole. The checks of each command
     /// catch every other structural problem first, so in practice this
@@ -911,7 +928,7 @@ impl CommandService {
             });
         }
         let score = match finished.score.take() {
-            Some(score) => Some(score),
+            Some(score) => score,
             None => self.snapshot.score().cloned(),
         };
         let timeline = finished
@@ -955,6 +972,7 @@ impl CommandService {
             finished.placement,
             finished.results,
             checked.diagnostics,
+            finished.writes,
         )
     }
 
@@ -966,12 +984,13 @@ impl CommandService {
         placement: Vec<PlacementChange>,
         results: Vec<CommandResult>,
         diagnostics: Vec<Diagnostic>,
+        writes: Vec<Dependency>,
     ) -> Result<Plan, CommandError> {
         let (revision, transactions, transaction) = self.next_transaction()?;
         Ok(Plan::Publish(Box::new(Publication {
             snapshot: candidate.with_revision(revision),
             transactions,
-            writes: writes_of(&region, &placement),
+            writes,
             history: History::Edit {
                 transaction,
                 region: region.clone(),
@@ -998,13 +1017,12 @@ impl CommandService {
     ) -> Result<(Plan, Settle), CommandError> {
         if let Some(grant) = grant {
             let finished = &checked.finished;
-            let writes = writes_of(&finished.region, &finished.placement);
             let after = checked
                 .candidate
                 .as_ref()
                 .map_or(self.snapshot.timeline(), Project::timeline);
-            let sounding = occurrences_of(self.snapshot.timeline(), after, &writes);
-            self.within(grant, &writes, &sounding)?;
+            let sounding = occurrences_of(self.snapshot.timeline(), after, &finished.writes);
+            self.within(grant, &finished.writes, &sounding)?;
         }
         let mut issued = self.issued;
         let id = issued
@@ -1026,6 +1044,7 @@ impl CommandService {
             region: finished.region,
             placement: finished.placement,
             reads: finished.reads,
+            writes: finished.writes,
             diagnostics: checked.diagnostics,
             touched: finished.touched,
             touched_cells: finished.touched_cells,
@@ -1121,6 +1140,7 @@ impl CommandService {
             reviewed.placement().to_vec(),
             reviewed.results().to_vec(),
             diagnostics,
+            reviewed.writes().to_vec(),
         )?;
         let transaction = match &plan {
             Plan::Publish(publication) => match publication.outcome {
@@ -1139,38 +1159,60 @@ impl CommandService {
     }
 
     /// Applies only what a proposal changed to the current snapshot: its
-    /// voices and measures, its tempo map and the clips of its tracks. Every
-    /// other branch stays as the current snapshot has it. Returns `None` when
-    /// a changed voice, measure or track no longer exists.
+    /// voices and measures (ordinary and grace events), its staff markings, its
+    /// ties, its tempo map and the clips of its tracks. Every other branch
+    /// stays as the current snapshot has it. Returns `None` when a changed
+    /// voice, measure, staff or track no longer exists, or when the proposal
+    /// writes a structural fact (`Form`, `Grid`, `Instrument`,
+    /// `ScoreStructure`, `Document`).
     fn rebased(
         &self,
         reviewed: &Proposal,
         candidate: &Project,
     ) -> Option<Result<Project, StructureError>> {
         let cells = cells_of(reviewed.region());
-        let score = if cells.is_empty() {
-            self.snapshot.score().cloned()
-        } else {
-            Some(transplant(&self.snapshot, candidate, &cells)?)
-        };
+        let mut written_markings: Vec<StaffId> = Vec::new();
+        let mut written_ties: Vec<(VoiceSlot, MeasureId, MeasureId)> = Vec::new();
         let mut timeline = self.snapshot.timeline().clone();
         let mut media = self.snapshot.media().clone();
         for fact in reviewed.writes() {
             match *fact {
+                Dependency::Cell { .. } => {}
+                Dependency::StaffMarkings(staff) => written_markings.push(staff),
+                Dependency::Tie {
+                    voice,
+                    from_measure,
+                    to_measure,
+                } => written_ties.push((voice, from_measure, to_measure)),
                 Dependency::Tempo => {
                     timeline = timeline.with_tempo(candidate.timeline().tempo().clone());
                 }
-                // A form change reads the whole document, so it is fresh
-                // only at its base and never reaches a transplant.
-                Dependency::Form => return None,
                 Dependency::Track(track) => {
                     let clips = candidate.media().track(track)?.clips().to_vec();
                     media.track(track)?;
                     media = media.with_track(track, clips);
                 }
-                _ => {}
+                // Structural writes require an unchanged base revision until
+                // an explicit safe merge exists; never drop a structural delta.
+                Dependency::Form
+                | Dependency::Grid
+                | Dependency::Instrument(_)
+                | Dependency::PartStructure(_)
+                | Dependency::ScoreStructure
+                | Dependency::Document => return None,
             }
         }
+        let score = if cells.is_empty() && written_markings.is_empty() && written_ties.is_empty() {
+            self.snapshot.score().cloned()
+        } else {
+            Some(transplant_score(
+                &self.snapshot,
+                candidate,
+                &cells,
+                &written_markings,
+                &written_ties,
+            )?)
+        };
         Some(Project::with_media(
             self.snapshot.id(),
             timeline,
@@ -1396,23 +1438,41 @@ fn unplayable(
         .filter(|description| named.contains(&description.note))
         .map(|description| (description.note, description.source()))
         .collect();
-    let notes = order
-        .into_iter()
-        .filter_map(|note| {
-            Some(UnplayableNote {
-                source: sources.remove(&note)?,
-                created: created.contains(&note),
-                // A note the batch left as it was has no contributing
-                // command, even if a command named it on the way.
-                commands: if created.contains(&note) || touched.contains(&note) {
-                    contributors.get(&note).cloned().unwrap_or_default()
-                } else {
-                    Vec::new()
-                },
-            })
-        })
+    let mut grace_sources: HashMap<NoteId, GraceNoteSource> = candidate
+        .describe_grace_notes()
+        .filter(|description| named.contains(&description.note))
+        .map(|description| (description.note, description.source()))
         .collect();
-    CommandError::Unplayable { diagnostics, notes }
+    let mut notes = Vec::new();
+    let mut grace_notes = Vec::new();
+    for note in order {
+        let is_created = created.contains(&note);
+        // A note the batch left as it was has no contributing
+        // command, even if a command named it on the way.
+        let commands = if is_created || touched.contains(&note) {
+            contributors.get(&note).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(source) = sources.remove(&note) {
+            notes.push(UnplayableNote {
+                source,
+                created: is_created,
+                commands,
+            });
+        } else if let Some(source) = grace_sources.remove(&note) {
+            grace_notes.push(UnplayableGraceNote {
+                source,
+                created: is_created,
+                commands,
+            });
+        }
+    }
+    CommandError::Unplayable {
+        diagnostics,
+        notes,
+        grace_notes,
+    }
 }
 
 #[cfg(test)]
@@ -1448,19 +1508,19 @@ mod tests {
                 let id = first + u128::from(bar * 4 + beat);
                 let onset = Rational::new(i64::try_from(beat).unwrap(), 1).unwrap();
                 let position = MeasurePosition::new(measure, LocalOffset::new(onset).unwrap());
-                let note = Note::new(crate::NoteId::new(id).unwrap(), e4, fingering(1, 0));
+                let note = Note::fretted(crate::NoteId::new(id).unwrap(), e4, fingering(1, 0));
                 events
                     .push(Event::new(EventId::new(id).unwrap(), position, quarter, note).unwrap());
             }
         }
-        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events);
-        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]);
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap();
+        let staff = Staff::new(StaffId::new(1).unwrap(), [voice]).unwrap();
         let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
-        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]);
+        let part = Part::new(PartId::new(1).unwrap(), guitar, [staff]).unwrap();
         Project::new(
             ProjectId::new(1).unwrap(),
             Timeline::new(measures).unwrap(),
-            Some(Score::new([part])),
+            Some(Score::new([part]).unwrap()),
         )
         .unwrap()
     }
@@ -1533,11 +1593,11 @@ mod tests {
         .unwrap();
         let instrument = InstrumentAssignment::guitar(drop_d, Fret::new(24), Capo::NONE).unwrap();
         let part = &project.score().unwrap().parts()[0];
-        let part = Part::new(part.id(), instrument, part.staves().iter().cloned());
+        let part = Part::new(part.id(), instrument, part.staves().iter().cloned()).unwrap();
         Project::new(
             project.id(),
             project.timeline().clone(),
-            Some(Score::new([part])),
+            Some(Score::new([part]).unwrap()),
         )
         .unwrap()
     }

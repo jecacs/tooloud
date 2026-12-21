@@ -4,7 +4,7 @@
 //! pitch are derived from that spelling, so a note never keeps a second,
 //! independently editable pitch.
 
-use crate::ValueError;
+use crate::{KeySignature, ValueError};
 
 /// A diatonic step name.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -222,29 +222,79 @@ impl SpelledPitch {
 /// as semitones keeps the spelling: a B-flat instrument writes sounding A♯3 as
 /// B♯3, never as C4. A semitone count alone would lose that distinction.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct Transposition {
+pub struct Transposition {
     diatonic: i8,
     chromatic: i8,
 }
 
 impl Transposition {
-    /// Sounds an octave below the written pitch, as guitar does.
-    pub(crate) const OCTAVE_DOWN: Self = Self::new(-7, -12);
+    /// Sounds as written (piano, violin, flute, concert pitch).
+    pub const CONCERT: Self = Self::new(0, 0);
+    /// Sounds an octave below the written pitch, as guitar and bass guitar do.
+    pub const OCTAVE_DOWN: Self = Self::new(-7, -12);
+    /// Sounds an octave above the written pitch, as piccolo does.
+    pub const OCTAVE_UP: Self = Self::new(7, 12);
+    /// Sounds a major second below the written pitch, as B♭ clarinet and B♭ trumpet do.
+    pub const B_FLAT: Self = Self::new(-1, -2);
+    /// Sounds a perfect fifth below the written pitch, as horn in F does.
+    pub const F_HORN: Self = Self::new(-4, -7);
+    /// Sounds a major sixth below the written pitch, as E♭ alto saxophone does.
+    pub const E_FLAT_ALTO: Self = Self::new(-5, -9);
 
     /// Creates an interval of `diatonic` steps and `chromatic` semitones from
     /// written to sounding pitch.
-    pub(crate) const fn new(diatonic: i8, chromatic: i8) -> Self {
+    pub const fn new(diatonic: i8, chromatic: i8) -> Self {
         Self {
             diatonic,
             chromatic,
         }
     }
 
+    /// Returns the diatonic steps from written to sounding pitch.
+    pub const fn diatonic(self) -> i8 {
+        self.diatonic
+    }
+
+    /// Returns the chromatic semitones from written to sounding pitch.
+    pub const fn chromatic(self) -> i8 {
+        self.chromatic
+    }
+
+    /// Returns the change in circle-of-fifths key signature from written to
+    /// sounding pitch (`7 * chromatic - 12 * diatonic`).
+    ///
+    /// For concert pitch and octave transpositions this is 0. For B♭
+    /// instruments `(-1, -2)` it is `-2` (a written key of C sounds B♭, two
+    /// flats).
+    pub const fn fifths_written_to_sounding(self) -> i32 {
+        7 * (self.chromatic as i32) - 12 * (self.diatonic as i32)
+    }
+
+    /// Converts a concert key signature to the corresponding written key
+    /// signature for this instrument, or `None` if it falls outside `-7..=7`
+    /// fifths.
+    pub fn written_key(self, concert: KeySignature) -> Option<KeySignature> {
+        let fifths = i32::from(concert.fifths()) - self.fifths_written_to_sounding();
+        i8::try_from(fifths)
+            .ok()
+            .and_then(|f| KeySignature::new(f).ok())
+    }
+
+    /// Converts a written key signature of this instrument to the
+    /// corresponding concert key signature, or `None` if it falls outside
+    /// `-7..=7` fifths.
+    pub fn concert_key(self, written: KeySignature) -> Option<KeySignature> {
+        let fifths = i32::from(written.fifths()) + self.fifths_written_to_sounding();
+        i8::try_from(fifths)
+            .ok()
+            .and_then(|f| KeySignature::new(f).ok())
+    }
+
     /// Derives the written pitch of a sounding pitch.
     ///
     /// Returns `None` when the written pitch would need more than a double
     /// sharp or flat, or would lie outside MIDI 0 to 127.
-    pub(crate) fn written_from_sounding(self, sounding: SpelledPitch) -> Option<SpelledPitch> {
+    pub fn written_from_sounding(self, sounding: SpelledPitch) -> Option<SpelledPitch> {
         sounding.shifted(-i32::from(self.diatonic), -i32::from(self.chromatic))
     }
 
@@ -253,7 +303,7 @@ impl Transposition {
     /// This inverts [`Self::written_from_sounding`] step for step. Returns
     /// `None` when the sounding pitch would need more than a double sharp or
     /// flat, or would lie outside MIDI 0 to 127.
-    pub(crate) fn sounding_from_written(self, written: SpelledPitch) -> Option<SpelledPitch> {
+    pub fn sounding_from_written(self, written: SpelledPitch) -> Option<SpelledPitch> {
         written.shifted(i32::from(self.diatonic), i32::from(self.chromatic))
     }
 
