@@ -1,6 +1,6 @@
 # Too Loud documentation map
 
-Start at the [current checkpoint](development.md#current-checkpoint). The product is **Too Loud**, an AI-first professional DAW for Linux and macOS. The [handoff](../LIBRECOMPOSE_START_EN.md) gives the product context and naming status. [AGENTS.md](../AGENTS.md) gives the working procedure.
+Start at the [current checkpoint](development.md#current-checkpoint). The product is **Too Loud**, an AI-first professional DAW for macOS and Linux. [macOS on Apple Silicon takes priority](development.md#platform-priority). Windows is an optional future port. The [handoff](../LIBRECOMPOSE_START_EN.md) gives the product context and naming status. [AGENTS.md](../AGENTS.md) gives the working procedure.
 
 Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
 
@@ -10,6 +10,7 @@ Open the [architecture diagrams](architecture/README.md) to trace a note, take o
 |---|---|---|
 | What works in this checkout? | [Source and tests](../crates/project-core/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
+| Which platform takes priority? | [Platform priority](development.md#platform-priority) and [ADR 0006](adr/0006-platform-priority.md) | Platform priorities or acceptance criteria change |
 | What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control and [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery | A decision changes, with reason and replacement tests |
 | How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
 | How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |

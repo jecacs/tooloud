@@ -27,7 +27,7 @@ Pass when identical inputs generate identical plans, guitar views produce one at
 
 Check [JUCE licensing](../../THIRD-PARTY-NOTICES.md#juce-before-integration) before incorporating JUCE into a product target. The A2a handoff can use an independent synthetic processor.
 
-**A2b** adds the scanner, test plugin and real host checks below. Exercise an intentionally failing processor before real instruments. Begin a reproducible Linux build and arm64 macOS compile check here. Test with a C linker and separately provisioned CMake and Ninja outside the IDE.
+**A2b** adds the scanner, test plugin and real host checks below. Prioritize a reproducible native arm64 build of the helper and scanner and the host checks on Apple Silicon. Linux x86_64 builds and runtime checks can proceed in parallel or when a Mac is unavailable. Exercise an intentionally failing processor before real instruments. Test with a C linker and separately provisioned CMake and Ninja outside the IDE.
 
 Proposed ownership covers `native/audio-host`, a Rust control harness and `crates/ipc-protocol` when needed. Pin the native dependency and build configuration after the first successful build.
 
@@ -36,7 +36,7 @@ Proposed ownership covers `native/audio-host`, a Rust control harness and `crate
 3. Scan each candidate in a child process with a timeout. Preserve metadata for accepted plugins and diagnostics for failed candidates.
 4. Load user-installed native Surge XT and one effect. Send eight notes at specified offsets, open and reopen editors, change a preset, capture state and restore into a fresh instance.
 
-Pass when deterministic processor output matches the event table, repeated stop/start leaves no notes or sustain active, and restored state matches the captured configuration. A hanging or crashing scanner must leave the controller usable. Helper loss must invalidate its session and preserve the Rust document. Confirm audible output through an explicitly selected device. Record actual plugins, CPU architecture, display backend, compiler and audio route. Retain the discovered class, version, supported parameters, flags and readback behavior for [AI3](ai-studio.md#ai3). A working preset window alone proves no agent control. Use a controlled plugin to test failed state capture, rejected restore and plugin-initiated reload, latency and I/O changes. Repeat during playback in A4 and capture in A5. Linux success leaves macOS runtime pending.
+Pass when deterministic processor output matches the event table, repeated stop/start leaves no notes or sustain active, and restored state matches the captured configuration. A hanging or crashing scanner must leave the controller usable. Helper loss must invalidate its session and preserve the Rust document. Confirm audible output through an explicitly selected device. Exercise CoreAudio and native VST3 editor windows on Apple Silicon. Record actual plugins, CPU architecture, display backend, compiler and audio route per platform. Retain the discovered class, version, supported parameters, flags and readback behavior for [AI3](ai-studio.md#ai3). A working preset window alone proves no agent control. Use a controlled plugin to test failed state capture, rejected restore and plugin-initiated reload, latency and I/O changes. Repeat during playback in A4 and capture in A5. Keep build and runtime results separate. Mark checks still awaiting evidence as **not run**.
 
 ## A3
 
@@ -57,7 +57,7 @@ Pass when the fixture executor reproduces the expected session after restart and
 
 **Play the arrangement through the selected engine and linear mixer.**
 
-Requires A1, A2, A3 and G1 evidence for the selected setup. Exercise physical loopback with measured deadlines and a real instrument and effect. Record input gaps separately from audible monitoring dropouts. Vary DSP load, buffer size, restart and scheduling availability. Fail undocumented gaps or stale output.
+Requires A1, A2, A3 and G1 evidence for the selected setup. Prioritize CoreAudio on Apple Silicon for the physical loopback with measured deadlines and a real instrument and effect. Qualify Linux on its own setup. Record input gaps separately from audible monitoring dropouts. Vary DSP load, buffer size, restart and scheduling availability. Fail undocumented gaps or stale output.
 
 Include the desktop worker controller in integration tests. Own transport, device configuration and graph execution in `native/audio-host`, consuming the A1 plan and revision protocol.
 
@@ -71,7 +71,7 @@ Pass when boundary event tests remain sample-correct across callback sizes, synt
 
 **Capture and recover a dry take with checked progress.**
 
-**A5a** can start now with a generator and disposable files. **A5 live** needs A4 and P1. Before relying on capture, qualify the journal by G3 and verify native permissions on the target platform (G2 on macOS).
+**A5a** can start now with a generator and disposable files. **A5 live** needs A4 and P1. Prioritize live capture on Apple Silicon with CoreAudio. Before relying on capture, qualify the journal by G3 and verify native permissions on the target platform (G2 on macOS).
 
 Own the bounded input handoff in `native/audio-host` and the checked media writer and journal in a Rust capture module. Keep A5a independent of P1 through an explicit registration and disposition contract. Recovery must wait until the writer has relinquished the take, including when a new desktop opens the same project.
 

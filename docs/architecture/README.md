@@ -2,7 +2,7 @@
 
 [Start here](../../README.md) · [Current assignment](../development.md#current-checkpoint) · [Engineering decisions](../adr/0003-foundations.md) · [Studio control](../adr/0004-ai-studio.md) · [Project history](../adr/0005-project-history.md) · [Dependency map](17-development-roadmap.md)
 
-Too Loud is a planned Linux and macOS workstation for writing scores and TAB, recording performances, delegating studio work to GPT over MCP or an in-app agent, and finishing a master. The [existing Rust crate](../../crates/project-core/src/lib.rs) holds the complete M0 core (project model, linked projections, command service, proposals, exact step-tempo maps and clip placement) and the S1 multi-instrument score model and structural commands. The diagrams describe where the project is going.
+Too Loud targets [macOS on Apple Silicon first](../development.md#platform-priority) and Linux x86_64 second. A Windows port is optional. The planned workstation lets musicians write scores and TAB, record performances, delegate studio work over MCP or to an in-app assistant, and finish a master. The [existing Rust crate](../../crates/project-core/src/lib.rs) holds the complete M0 core (project model, linked projections, command service, proposals, exact step-tempo maps and clip placement) and the S1 multi-instrument score model and structural commands. The diagrams describe where the project is going.
 
 ## Read the status before the arrows
 

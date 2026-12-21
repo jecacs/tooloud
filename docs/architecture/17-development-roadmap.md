@@ -23,7 +23,7 @@ flowchart TB
 
 ## Bring the editor and bridge together
 
-**Accepted** · The desktop and import trials can use fixed fixtures. The arrows below describe what closes the integrated packages.
+**Accepted** · The desktop and import trials can use fixed fixtures. Test the editor first in the actual macOS WebView on Apple Silicon. Record Linux results separately. The arrows below describe what closes the integrated packages.
 
 ```mermaid
 flowchart TB
@@ -166,12 +166,12 @@ flowchart TB
     AI13["AI13 · Reference tones"] --> RC
     M32 --> RC
     M33 --> RC
-    RC --> M41["M4.1 · Linux"]
-    RC --> M42["M4.2 · macOS"]
+    RC --> M42["M4.2 · macOS arm64 (primary)"]
+    RC --> M41["M4.1 · Linux x86_64"]
     G2{"G2"} --> M42
-    M41 --> M43["M4.3 · Upgrade and transfer"]
-    M42 --> M43
+    M42 --> M43["M4.3 · Upgrade and transfer"]
+    M41 --> M43
     M43 --> M44["M4.4 · Release decision"]
 ```
 
-Start packaging smoke checks when the shell and helper launch together. Final acceptance follows the [production plan](../plan/production.md#m4). The release decision requires separate authorization for publication.
+Start packaging smoke checks when the shell and helper launch together. Prioritize the macOS package and installed checks. Linux can proceed in parallel with separate evidence. Final acceptance follows the [production plan](../plan/production.md#m4). The release decision requires separate authorization for publication.

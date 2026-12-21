@@ -74,16 +74,16 @@ Repeat the earlier G1 and A5 tests at production load. If uninterrupted capture 
 
 ## M4
 
-**Qualify an installable release on both target platforms.** Begin package smoke tests as soon as S2 and A2 can launch together. For the full release, run final acceptance after M3 and [AI10](ai-studio.md#ai10), [AI12](practice.md#ai12) and [AI13](tone.md#ai13). If an earlier M1-based release is approved, run M4 for its entire shipped scope, including the applicable M3 reliability and export tests.
+**Qualify an installable release on macOS and Linux.** Prioritize the macOS arm64 package and installed workflow. Begin package smoke tests as soon as S2 and A2 can launch together. For the full release, run final acceptance after M3 and [AI10](ai-studio.md#ai10), [AI12](practice.md#ai12) and [AI13](tone.md#ai13). If an earlier M1-based release is approved, run M4 for its entire shipped scope, including the applicable M3 reliability and export tests.
 
 | Package | Delivery and verification |
 |---|---|
+| M4.2 · macOS arm64 (primary) | Choose a minimum OS, build native arm64 components, sign nested executables, scope plugin-loading entitlements to the relevant processes and verify notarization. Install the packaged app on a clean Mac. Repeat plugin editor, CoreAudio, microphone permission denial and recovery checks. |
 | M4.1 · Linux x86_64 | Choose a minimum distribution and reproducible build environment. Evaluate AppImage with matching helper and scanner. Install without development tools. Repeat native editor focus, scaling and reopen under X11 and XWayland. Record the actual device route and library dependencies. |
-| M4.2 · macOS Apple Silicon | Choose a minimum OS, build native arm64 components, sign nested executables, scope plugin-loading entitlements to the relevant processes and verify notarization. Install the packaged app on a clean Mac. Repeat plugin editor, CoreAudio, microphone permission denial and recovery checks. |
 | M4.3 · Upgrade and delivery | After both package runs, reopen fixtures from each supported format version and transfer a collected project between systems. Exercise missing plugins, relocation, unsupported newer versions and rollback using a preserved copy. Recheck accessible keyboard navigation, shortcuts, focus, scaling, offline startup and client grants. |
 | M4.4 · Release decision | After M4.3, rerun M1 and every in-scope M2 scenario on both installed packages, with and without AI. Repeat all shipped agent workflows, including authorization failure, revocation, practice privacy and the installed plugin capability checks. Include a cold start with the network unavailable. Attach build provenance, checksums, source revision, dependency notices, supported plugin/client matrix, migration notes, recovery guide, known limits and rollback instructions. Record a separate release decision before publication. |
 
-A platform without installed runtime evidence stays **not run**. An early Linux build can be evaluated independently. A cross-platform release requires both rows and regression results against the same candidate source.
+A platform without installed runtime evidence stays **not run**. Linux packaging and checks can proceed independently, including while macOS evidence is pending. A joint macOS and Linux release requires both platform runs and regression results against the same candidate source. [Windows is optional](../adr/0006-platform-priority.md) and adds no prerequisite to M4.1–M4.4.
 
 ## Beyond this proposal
 

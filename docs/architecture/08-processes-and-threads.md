@@ -61,18 +61,18 @@ After a timeout, a late result cannot overwrite a newer generation. A continuous
 
 ## Installed targets
 
-**Proposed** · Package the cooperating binaries together and repeat the same workflow on each installed target. The two branches track independent evidence.
+**Proposed** · Prioritize the native arm64 package and installed workflow on Apple Silicon. Package the cooperating binaries together and repeat the same workflow on Linux x86_64. The two branches can proceed independently and record evidence separately.
 
 ```mermaid
 flowchart TB
-    Build["Same candidate revision"] --> Linux["Linux x86_64 build"]
-    Build --> Mac["macOS arm64 build"]
-    Linux --> Image["AppImage candidate"]
+    Build["Same candidate revision"] --> Mac["macOS arm64 build (primary)"]
+    Build --> Linux["Linux x86_64 build"]
     Mac --> Sign["Sign nested binaries and notarize"]
-    Image --> LTest["X11, XWayland and device route"]
+    Linux --> Image["AppImage candidate"]
     Sign --> MTest["CoreAudio, permissions and focus"]
-    LTest --> Upgrade["Project transfer and upgrade tests"]
-    MTest --> Upgrade
+    Image --> LTest["X11, XWayland and device route"]
+    MTest --> Upgrade["Project transfer and upgrade tests"]
+    LTest --> Upgrade
     Upgrade --> Decision["M4 release decision"]
 ```
 

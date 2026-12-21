@@ -6,7 +6,7 @@ All work below except [S1](../compatibility/s1-multi-instrument-score.md) is pla
 
 ## S1
 
-**Verified locally, corrections independently rechecked; owner review pending** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Review corrections](../compatibility/s1-review-corrections.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**
+**Verified and delivered to `main` at `cbe6b89`** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Review corrections](../compatibility/s1-review-corrections.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**
 
 Prerequisite is M0.3. Work in `crates/project-core` and original `tests/fixtures/score` cases. No tempo-map implementation is required.
 
@@ -22,7 +22,7 @@ Use the same commands and projections for [AI2's accompaniment](ai-studio.md#ai2
 
 **Prove blank standard-note and TAB entry in a desktop window and decide the renderer.**
 
-Start S2a with fixed projections now. S2 command integration requires M0.3. Test a 16-bar window of a 256-bar score, keyboard accessibility, local fonts, print feasibility, meters, waveform updates and focus transfer to native plugin windows in actual target WebViews. Compare Verovio TAB and print early. Record attribution and fallback decisions before committing the renderer. Proposed boundaries are `apps/desktop`, `apps/desktop/src-tauri` and `packages/notation-adapter`.
+Start S2a with fixed projections. S2 command integration requires M0.3. Evaluate the renderer first in the actual macOS WebView on Apple Silicon. Test a 16-bar window of a 256-bar score, keyboard accessibility, local fonts, print feasibility, meters, waveform updates and focus transfer to native plugin windows. Run the same checks separately on Linux x86_64 when available. Compare Verovio TAB and print early. Record attribution and fallback decisions before committing the renderer. Proposed boundaries are `apps/desktop`, `apps/desktop/src-tauri` and `packages/notation-adapter`.
 
 1. Build the Tauri 2 and TypeScript candidate with the documented platform prerequisites. Pin the successfully built dependencies and lockfiles. Restrict WebView capabilities to the first application operations and test desktop startup and shutdown with a simulated worker.
 2. Project a Rust snapshot into alphaTab behind import, projection, render, hit-test, geometry and disposal interfaces. Keep cursor and selection in musical coordinates. Map note IDs to every visible rectangle using both document revision and layout generation.
@@ -52,7 +52,7 @@ Prerequisites are S1, S2 and S3. Work in the desktop score UI and notation adapt
 2. Preserve selection and scroll position across projections. Show gaps, invalid duration edits, import losses and fingering choices at their musical locations. Serialize rapid commands against returned revisions.
 3. Exercise the same piano and guitar passage from blank and from a fixture. Provide undo/redo and recoverable error presentation. Follow the transport conflict policy when an edit requires rebuilding playback.
 
-Pass when both paths produce the expected canonical events, a fret edit changes both views, and undo restores pitch, rhythm and relationships. Test keyboard focus, consecutive edits, stale replies and relayout. Record a repeatable interaction script, semantic comparisons and measured command-to-paint latency. Rendering must never become an independent editable score.
+Pass when both paths produce the expected canonical events, a fret edit changes both views, and undo restores pitch, rhythm and relationships. Test keyboard focus, consecutive edits, stale replies and relayout first in the macOS app. Check shortcut conventions on each platform. Keep a repeatable interaction script, semantic comparisons and measured command-to-paint latency with results recorded per platform. Rendering must never become an independent editable score.
 
 ## S5
 

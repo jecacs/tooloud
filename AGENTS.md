@@ -1,73 +1,76 @@
 # Working on Too Loud
 
-This is the application repository. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Work from the checkout root containing `Cargo.toml`, normally `tooloud/`. The Rust package is still named `librecompose-project-core`. Follow the current assignment. A roadmap entry alone does not start feature work or authorize a rename, release or device operation. Use the [delivery rule](#deliver-completed-features) for assigned features.
+Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust package is `librecompose-project-core`.
+
+Follow the current assignment and stop at its boundary. A roadmap entry alone does not authorize implementation, a rename, a release or device access. Keep reviews and documentation tasks within their assigned scope.
+
+**[macOS on Apple Silicon is the primary target](docs/development.md#platform-priority).** Prioritize the Mac workflow for desktop interaction, plugin hosting, recording and packaging. Keep the shared core portable and maintain Linux x86_64 as the second target. Windows is optional. Only include Windows-specific work when assigned. Record results for each platform separately. If no Mac is available, continue portable work and list the outstanding Mac checks.
 
 ## Resume in a fresh session
 
-1. Read the [handoff](LIBRECOMPOSE_START_EN.md) and the [current checkpoint](docs/development.md#current-checkpoint). Inspect `git status --short --branch --untracked-files=normal` and `git log -1 --oneline` in a Git checkout. Preserve inherited work, including untracked plans and evidence. The full external audit trees are local and ignored by default. Keep them intact and avoid bulk cleaning or publishing raw logs. A plain source archive has no Git history.
-2. Read [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md) for AI and studio work, [ADR 0005](docs/adr/0005-project-history.md) for session history, saved versions and recovery, the assigned package and its direct prerequisites. Use [the documentation map](docs/README.md) to find supporting evidence. The [final audit](docs/research/final-audit.md) explains disputed choices. Earlier ADRs, reports, scratch prompts and the archived brief retain historical proposals. Do not restart the general audit on every task.
-3. Check what exists in source and tests. If the checkpoint disagrees with the checkout, reconcile the discrepancy before implementing or marking an item verified. For a documentation or review assignment, stay within that scope.
+1. Read the [handoff](LIBRECOMPOSE_START_EN.md) and [current checkpoint](docs/development.md#current-checkpoint). Use the [development plan](docs/development.md) to find the assigned package, its prerequisites and acceptance examples. The [documentation map](docs/README.md) links to supporting evidence.
+2. In a Git checkout, run `git status --short --branch --untracked-files=normal` and `git log -1 --oneline`. Preserve existing changes, untracked work and ignored audit material. With a source archive, use the included files and report any Git state you cannot verify.
+3. Check the [foundation decisions](docs/adr/0003-foundations.md). For studio automation and permissions, also read [ADR 0004](docs/adr/0004-ai-studio.md). For history, saved versions and recovery, read [ADR 0005](docs/adr/0005-project-history.md). Use the [final audit](docs/research/final-audit.md) for disputed choices. Archived briefs and earlier review prompts describe past work.
+4. Compare the plan with the relevant source and tests. Resolve discrepancies before building on an assumption or marking work verified. Check the actual remote before claiming a commit was published.
 
 ## Development loop
 
-- Name the package, observable outcome, file scope and acceptance examples. Check [integration order](docs/development.md#integration-order) and [open decisions](docs/development.md#decisions-and-failure-responses). Resolve only decisions that affect this work.
-- Start with a failing musical example and a failure case. Deliver one reviewable behavior at a time. Add a crate or dependency only with a real consumer and a reproducible build.
-- Assign each file to one editor. Agree on shared types before parallelizing independent fixtures or modules.
-- Once edits settle, run the common checks and relevant package tests. Inspect the actual diff, including new files. Have an independent reviewer check the final behavior and evidence. Address findings, repeat affected checks and obtain a recheck.
-- Follow the [close and resume procedure](docs/development.md#how-to-close-a-package) after a pass, pause or blocker. Record what changed, what ran, what remains and the next concrete action. Keep local, committed, pushed and released states distinct.
+- State the observable outcome, affected files and acceptance examples. Check [integration order](docs/development.md#integration-order) and resolve only the [open decisions](docs/development.md#decisions-and-failure-responses) that affect this work.
+- For behavior changes, start with a failing musical example and an error case. Implement one reviewable behavior at a time. Add a crate or dependency only when a real consumer needs it and the build is reproducible.
+- Once edits settle, inspect the complete diff, including new files. Run the [verification checks](#verification) for the change and obtain [independent review](#coordination).
+- On completion, interruption or a blocker, leave a [resumable handoff](#keep-the-checkout-self-contained).
+
+## Coordination
+
+When working in parallel, agree on shared interfaces and assign one editor per file. Define the scope, permitted operations, failure cases and expected evidence for each contribution. Resolve conflicts at shared boundaries before expanding the scope. Responsibility for one part does not authorize publishing the whole feature.
+
+Have someone who did not author the change check the final diff, behavior and evidence against the assignment. Resolve findings, repeat affected checks and have the fixes rechecked. If independent review is unavailable, complete the checks you can run, record the pending review and keep the work local.
 
 ## Deliver completed features
 
-The owner authorizes the lead to **commit each completed feature and push it to `main` on `jecacs/tooloud`** without asking again. Follow any later task-specific instruction. A review-only request, an unfinished feature or a failed required check does not trigger a push.
+If you are responsible for delivering an assigned feature, the owner authorizes you to **commit the completed feature and push it to `main` on `jecacs/tooloud`** without asking again. Later task-specific instructions take precedence. Keep work local for review-only tasks, explicit local-only requests, unfinished features or failed required checks.
 
 - Work from current `main`. A local topic branch is optional. Include the feature, its tests and its documentation. Keep unrelated work out of the commits and the outgoing history.
-- Finish the acceptance checks, documentation and independent review once. Reuse the results for unchanged work. After a fix or integration change, repeat only affected checks and review. A commit, fast-forward or push alone requires no second full test run.
+- Finish the acceptance checks, documentation and independent review before delivery. Reuse evidence for unchanged work. Repeat only checks and review affected by fixes or integration changes.
 - Commit the completed changes, integrate any topic branch into local `main` and run `git push origin main`. Prefer a fast-forward. If upstream advanced, preserve its work, reconcile safely and check the affected result. Never force-push. If a push outcome is uncertain, inspect the remote before retrying.
 - Confirm the delivered commit is on the remote `main` and report its hash. If integration or publication is blocked, preserve the work and report what remains local. This authorization covers feature delivery to Git. Releases, deployments and other external actions require their own authorization.
 
 ## Code quality and explanations
 
-Read the [code quality guide](docs/code-quality.md) for implementation and review. Use DDD to name the domain rule and its owner, KISS to keep the change small, and DRY to centralize policy. Keep independent test expectations and distinct boundary representations where they protect correctness.
+Follow the [code quality guide](docs/code-quality.md). Use DDD to name the domain rule and its owner, KISS to keep the change small, and DRY to centralize policy. Derive test expectations independently. Keep distinct types where they prevent mistakes, such as confusing source frames with output frames.
 
-For each substantive change, explain what the musician gains, which invariant the code protects and how it was tested. Draw on familiar concepts such as transactions, backpressure and idempotency where useful. Explain new Rust or OS concepts through the concrete choice, including ownership, thread, lifetime and cost when relevant. State the tradeoff and any unverified behavior.
+Explain what the musician gains, which invariant the code protects and how it was tested. For Rust and system changes, explain relevant ownership, lifetime, thread and cost tradeoffs. State what remains unverified.
 
 ## Engineering boundaries
 
 - Rust owns one project, one command path and one history. Keep `project-core` safe and independent of UI, audio I/O, storage and MCP. Preserve typed time coordinates, stable identity, immutable snapshots and one source per musical note.
-- Keep JUCE, renderer objects and wire formats behind adapters. A derived Tracktion Edit is excluded. Device input goes to bounded dry capture before DSP. Never run plugins, file I/O, model work or unbounded waits in the device callback.
-- Keep one typed command path across manual, external MCP and built-in actions. For each new musician action add a scoped operation and parity tests or document the local-only reason. Agents iterate on isolated work versions. The desktop commits the reviewed selection once. Session control, live practice, media disclosure and export have independent grants. B2 stays dry-only. Apply [AI5 disclosure rules](docs/adr/0004-ai-studio.md#disclosure) to processed results and derivatives.
+- Keep JUCE, renderer objects and wire formats behind adapters. Do not introduce a derived Tracktion Edit. Capture dry device input in bounded buffers before DSP. Keep plugins, file I/O, AI processing and unbounded waits out of the device callback.
+- Keep one typed command path across manual, external MCP and built-in actions. For each new musician action add a scoped operation and parity tests or document the local-only reason. AI edits stay on isolated work versions until the desktop commits the reviewed selection once. Session control, live practice, media disclosure and export have independent grants. B2 stays dry-only. Apply [AI5 disclosure rules](docs/adr/0004-ai-studio.md#disclosure) to processed results and derivatives.
 - Preserve original media. Use synthetic or licensed fixtures with provenance. Keep personal sessions, credentials, private audio and plugin state out of version control, test output and archives.
 - Follow [the source license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md). Preserve earlier grants and historical material. Check JUCE terms before product integration. Never infer redistribution rights from a research checkout.
 - Standalone probes establish narrowly described observations. Never infer product readiness from them. Preserve the original reports and pinned siblings. Record a changed decision in a new ADR with the affected tests and superseded rule.
 
-## Coordination
-
-Use the owner’s current session settings for model selection and thread limits. In the owner’s configured workflow the lead, architect and system analyst use `gpt-6-astra` with `ultra` reasoning. Implementation, testing, independent review and deployment use `gpt-6.1-sol` with `ultra` reasoning. Respect later explicit choices. Report an unavailable requested role or model without silently substituting one.
-
-The lead investigates the current sources, resolves design conflicts and delegates substantial coding to a developer. Specify the package, objective, allowed files and operations, shared interfaces, failure cases and expected evidence. Use specialist roles where the task benefits. Keep simple work lightweight.
-
-A delegated agent owns only its assigned scope. Preserve other edits, report a cross-component conflict before broadening the change and return changed paths, actual checks, findings and blockers. Do not recursively orchestrate the lead workflow. Role names do not authorize deployment, publication, service changes or access to personal media.
-
 ## Keep the checkout self-contained
 
-- Use the [checkout-only start](docs/development.md#start-from-a-clean-checkout) when there is no prior chat or local audit archive. The repository and assignment must suffice. Do not treat a research-only checkout, prior agent session, IDE profile or optional plugin as a prerequisite for M0.
+- The [checkout and assignment](docs/development.md#start-from-a-clean-checkout) must suffice to identify the work, required tools and acceptance criteria. Record decisions and open questions in the repository so the next contributor can continue without private chat history, personal settings or a local audit archive.
 - If the design changes, update the affected [architecture diagrams](docs/architecture/README.md), text, plan dependencies and tests together. Keep the diagram status explicit. A new diagram alone does not move a package to Verified.
-- Before handoff, check links and examples from the files that will travel with the change. Record the first unfinished test and any missing evidence. If a reader would need an unpublished decision to continue, put that decision or open question into the repository.
+- Follow the [close and resume procedure](docs/development.md#how-to-close-a-package). Report changed paths, checks run and their outcomes, missing evidence, blockers and the next concrete action or first unfinished test. Distinguish working changes, local commits, remote commits and releases. Keep raw audit logs private.
 
 ## IDE MCP
 
-At the start of development work, check the session for **CLion MCP** and **RustRover MCP**. Prefer an available IDE connection for operations it supports, including symbol navigation, finding usages, inspections, refactoring and focused tests. Confirm the IDE project matches the current checkout containing [Cargo.toml](Cargo.toml) before acting. An installed IDE alone does not establish an MCP connection.
+Check which IDE connections point to this checkout. If both are available, prefer **RustRover MCP** for Rust and **CLion MCP** for C++, CMake and mixed work. If only one is available, use it for the operations it supports, such as navigation, inspections, refactoring and focused tests.
 
-If both are connected, prefer RustRover for Rust and CLion for C++, CMake and mixed Rust/C++ work. Use either when it is the only suitable connection. If a tool is unavailable, the wrong checkout is open or indexing prevents reliable results, continue with local tools and the shell. Do not block work on IDE setup. This preference concerns developer tools only and is independent of Too Loud's own MCP bridge.
+If neither connection can perform the operation reliably, continue with local tools and the shell. After a timed-out write, check the file on disk before retrying. These optional development tools are independent of Too Loud's own MCP bridge.
 
 ## Verification
 
-Keep `../librecompose-refs/` and IDE settings outside the build. Use [the pinned Rust toolchain](rust-toolchain.toml) and a native linker. IDE checks complement the repository checks. Run these commands from the repository root in the IDE terminal or a shell.
+For documentation changes, check links, anchors and examples using the files that will ship. In a Git checkout also run `git diff --check` on the change. For code changes, run the relevant package tests and the common Rust checks below from the repository root. See the [review guide](docs/code-quality.md#what-a-reviewer-should-verify) for additional evidence by change type.
 
 ```sh
 ./scripts/doctor.sh
 ./scripts/check.sh
 cargo test --workspace --locked --offline --release
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
 ```
 
-The doctor reports optional dependencies on PATH. It cannot certify that linking or IDE import works. Verify those by building. M0 requires no GUI, plugins or hardware. If CLion cannot bind its socket in a restricted environment, record the limitation and continue shell checks. The [setup notes](docs/development.md#setup-and-evidence) separate native prerequisites from common checks.
+Use the [pinned Rust toolchain](rust-toolchain.toml) and a native linker. Keep IDE settings and `../librecompose-refs/` outside the build. The doctor reports which tools it finds. Verify linking by building. The [setup notes](docs/development.md#setup-and-evidence) distinguish optional native tools from requirements for the Rust core.

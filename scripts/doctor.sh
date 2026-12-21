@@ -72,7 +72,7 @@ case "$platform" in
             printf 'MISSING Apple developer tools\n'
         fi
         ;;
-    *) printf 'ADVISORY Desktop prerequisites are documented for Linux and macOS\n' ;;
+    *) printf 'ADVISORY Desktop prerequisites are documented for macOS and Linux\n' ;;
 esac
 
 printf '\nOptional research checkouts (HEAD comparison)\n'

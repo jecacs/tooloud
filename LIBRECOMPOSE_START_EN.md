@@ -2,23 +2,25 @@
 
 Updated 21 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
-**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** The product is **Too Loud**. The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md) (plus M0 exit and review corrections) passed architecture review at `3b4f6b8`. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [S1](docs/compatibility/s1-multi-instrument-score.md) extends `crates/project-core` to a multi-instrument score model, written rhythm, markings, ties and structural commands. S1 and its [architecture review corrections](docs/compatibility/s1-review-corrections.md) are retained in local commits. Their verification and independent recheck are recorded in the correction evidence. Publication waits for the owner's architecture recheck.
+**Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
-[Agent workflow](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
+The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md) (plus M0 exit and review corrections) passed architecture review at `3b4f6b8`. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [S1](docs/compatibility/s1-multi-instrument-score.md) extends `crates/project-core` to a multi-instrument score model, written rhythm, markings, ties and structural commands. S1 and its [architecture review corrections](docs/compatibility/s1-review-corrections.md) reached GitHub `main` in `cbe6b89`. The current test evidence covers Linux. Native Mac verification remains open.
+
+[Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
 ## Working without previous sessions
 
-The repository contains everything needed for the current model assignment once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.5 evidence](docs/compatibility/m0.5-time-and-placement.md) and the specification of the package the owner assigns. The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
+The repository contains everything needed for work on the Rust core once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.5 evidence](docs/compatibility/m0.5-time-and-placement.md) and the specification of the package the owner assigns. The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.
 
 ## Transfer checklist
 
 1. Open `tooloud/` in the development workspace or a default Git clone. For a custom checkout or archive, locate the project root containing `Cargo.toml`. Read [AGENTS.md](AGENTS.md) and follow its [CLion or RustRover MCP workflow](AGENTS.md#ide-mcp) when available. Inspect the working tree and preserve changes.
-2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md), [ADR 0005](docs/adr/0005-project-history.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
+2. Read [the current plan](docs/development.md), [ADR 0003](docs/adr/0003-foundations.md), [ADR 0004](docs/adr/0004-ai-studio.md), [ADR 0005](docs/adr/0005-project-history.md), [ADR 0006](docs/adr/0006-platform-priority.md) and the assigned package. All eight plans are indexed in the [documentation map](docs/README.md#package-specifications). M0 and M1 define the first integrated workflow. M2–M4 are proposals to revisit after M1.
 3. Check source and tests using the commands below. The repository retains the original commit `c8c4d00`. That commit alone and the 17 December snapshots predate the final audit. Use the current branch for development and the [audit index](docs/research/audit-index.md) to trace earlier results.
 
 ### Portable copy
 
-For a current source snapshot with `tooloud/` and a sibling `SHA256SUMS`, extract into an empty directory, run `sha256sum -c SHA256SUMS` from that directory and open `tooloud/`. The snapshot can include changes not yet published to GitHub. Its included checkpoint and files govern that copy.
+For a current source snapshot with `tooloud/` and a sibling `SHA256SUMS`, extract into an empty directory. From that directory verify the files with `shasum -a 256 -c SHA256SUMS` on macOS or `sha256sum -c SHA256SUMS` on Linux, then open `tooloud/`. The snapshot can include changes not yet published to GitHub. Its included checkpoint and files govern that copy.
 
 Only if you received the historical 19 December research archive, extract it into a new empty directory. It predates the architecture diagrams. Use the latest project files for active work. From its workspace root on Linux, run `sha256sum -c SHA256SUMS`. Then open `librecompose/`. The copy includes source, documentation and the original external reviews. It excludes Git metadata, build output, IDE state and the optional reference checkouts. Use the GitHub repository for Git history.
 
@@ -44,7 +46,7 @@ The initial research review and the Rust workspace setup are complete. The [Nove
 
 ## What we are building
 
-Too Loud is a source-available, AI-first professional digital audio workstation for Linux and macOS. A musician should be able to compose in standard notation and linked tablature, import Guitar Pro files, play virtual instruments, record multiple tracks, mix through VST3 effects and master a release. Standard notation and TAB both belong in the first editable version. A project may also consist entirely of recorded audio.
+Too Loud is a source-available, AI-first professional digital audio workstation for macOS and Linux. A musician should be able to compose in standard notation and linked tablature, import Guitar Pro files, play virtual instruments, record multiple tracks, mix through VST3 effects and master a release. Standard notation and TAB both belong in the first editable version. A project may also consist entirely of recorded audio.
 
 Ask GPT over MCP or an in-app agent to work on a song. The [studio engineer](docs/plan/ai-studio.md) writes editable parts, tunes installed VST3 plugins, renders, compares and revises, then helps record, edit, mix and master. The [teacher](docs/plan/practice.md) follows TAB, pinpoints a difficult phrase and compares attempts. [Reference sound design](docs/plan/tone.md) uses the player's DI or MIDI to try actual available controls.
 
@@ -54,7 +56,7 @@ The musician can grant a bounded run on an isolated work version, hear level-mat
 
 | Status | Direction |
 |---|---|
-| Owner decisions | Rust core, JUCE as the native audio and VST3 target subject to [licensing](THIRD-PARTY-NOTICES.md#juce-before-integration), Linux and macOS. The earlier domain `librecompose.org` is already acquired. |
+| Owner decisions | Rust core, JUCE as the native audio and VST3 target subject to [licensing](THIRD-PARTY-NOTICES.md#juce-before-integration), [macOS first, Linux second, Windows optional](docs/adr/0006-platform-priority.md). The earlier domain `librecompose.org` is already acquired. |
 | Source terms | [Too Loud Source License 1.0](LICENSE) allows paid creative work and restricts commercial code reuse and paid forks. Earlier AGPL grants and [third-party terms](THIRD-PARTY-NOTICES.md) survive. Confirm rights and obtain legal review before distribution. |
 | Project model | Rust owns project identity, musical meaning, transactions and history. The UI, MCP and in-app planner share one command path. One note drives notation, TAB and playback. A new edit never rewrites an original take. |
 | Time and storage | Keep exact musical positions, source frames and sample rates separate. Make clip anchoring explicit. Prototype a project directory with append-only media and a recovery journal. Use archives for collection. |
@@ -86,7 +88,7 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-M0 is complete and delivered. S1 and its review corrections are complete locally and wait for the owner's architecture recheck and publication. Use this prompt when the owner assigns the next package after that, for example [S2](docs/plan/editor.md#s2), [S3](docs/plan/editor.md#s3), or the A2a and A3 experiments from the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+M0 and S1 are on `main`. Use this prompt when the owner assigns the next package, for example [S2](docs/plan/editor.md#s2), [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
 Continue Too Loud. Implement <package> only, as specified in
@@ -97,15 +99,17 @@ https://github.com/jecacs/tooloud.git. Read AGENTS.md first. Prefer
 CLion or RustRover MCP when connected to this checkout and reliable,
 and check the files on disk after any IDE write that timed out.
 Inspect Git status and history and preserve inherited work. Start from
-current main containing the complete M0 and the published S1. Check the actual code
-and the recorded test baseline.
+current main containing M0 and S1. Check the code and test baseline.
+Follow the platform priority in docs/development.md. Use macOS on Apple
+Silicon as the reference for desktop and audio workflows. Retain Linux
+support. Windows is optional and needs no work unless assigned. Record
+results separately for each platform.
 
 Read docs/code-quality.md, the checkpoint and shared example in
 docs/development.md, the package specification and its direct
-prerequisites, ADRs 0003-0005, the affected architecture diagrams and
-the M0.3, M0.4 and M0.5 evidence, including their choices C1-C16,
-R1-R15 and T1-T16. Keep one Rust project authority, one command path
-and one session history.
+prerequisites, ADRs 0003-0006, the affected architecture diagrams and
+the relevant M0 and S1 evidence, including review corrections.
+Keep one Rust project authority, one command path and one session history.
 
 Give a brief plan and proceed. Start with failing examples and use
 independent literal expectations. Run the following before handoff.

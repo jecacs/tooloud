@@ -20,7 +20,7 @@ This pass makes those corrections and centralizes the one shared tie rule. It le
 | Base | `909004d`, S1 as reviewed, local and unpublished, on `7c25e35` |
 | Work | The initial corrections and first independent review used Claude Opus 5.5 in Claude Code. The owner assigned completion after the interrupted recheck to `gpt-6.1-sol`. A Sol developer completed the remaining correction and evidence under the lead, and a separate Sol reviewer rechecked the result. CLion MCP was connected to this checkout. Local tools supplied reproducible builds and tests. |
 | Platform and tools | CachyOS Linux 7.3.9, x86_64. Rust and Cargo 1.100.1, rustfmt 1.11.0, Clippy 0.1.100. No dependency added. |
-| State | Local history retains S1 at `909004d`, the initial corrections at `c0e152d`, and the completed code and tests at `8fccad3`. The evidence closure follows those commits. Publication follows the owner's architecture recheck. |
+| State | GitHub `main` received S1 (`909004d`), the initial corrections (`c0e152d`), the completed code and tests (`8fccad3`) and their verification record (`cbe6b89`) on 21 December 2026. |
 
 ## Reproduction
 
