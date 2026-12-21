@@ -2240,6 +2240,25 @@ impl<'a> Draft<'a> {
             voice_replacements.push((pv.slot, new_events, new_graces));
         }
 
+        // Collect old notes in target cells that will be replaced so their ties are removed.
+        let mut overwritten_notes = Vec::new();
+        for (slot, _, _) in &voice_replacements {
+            for ev in self.voice_events_slice(*slot) {
+                if target_set.contains(&ev.position().measure()) {
+                    for note in ev.notes() {
+                        overwritten_notes.push(note.id());
+                    }
+                }
+            }
+        }
+        let overwritten_set: HashSet<NoteId> = overwritten_notes.iter().copied().collect();
+        let surviving_ties = self
+            .ties
+            .iter()
+            .filter(|t| !overwritten_set.contains(&t.from()) && !overwritten_set.contains(&t.to()))
+            .count();
+        let remaining_ties = Score::MAX_TIES - surviving_ties;
+
         // Reconnect each tie whose two notes were copied, between their
         // copies, wherever the shared tie rule holds in the destination: in
         // one target bar, or across a bar line that the destination form
@@ -2293,35 +2312,22 @@ impl<'a> Draft<'a> {
                     let shape = TieShape::of(
                         target_end(i, from_copy.0, from_copy.1),
                         target_end(j, to_copy.0, to_copy.1),
-                        follows,
+                        // Distinct candidates came from this bar's actual
+                        // successors. Only the same-bar candidate, added for
+                        // within-bar ties, needs an explicit self-repeat check.
+                        |from, to| from != to || follows(from, to),
                     );
                     let copied = Tie::new(new_from, new_to);
-                    if shape.is_some() && reconnected_set.insert(copied) {
-                        reconnected_ties.push(copied);
+                    if shape.is_some() {
+                        append_copied_tie(
+                            &mut reconnected_ties,
+                            &mut reconnected_set,
+                            remaining_ties,
+                            copied,
+                        )?;
                     }
                 }
             }
-        }
-
-        // Collect old notes in target cells that will be replaced so their ties are removed.
-        let mut overwritten_notes = Vec::new();
-        for (slot, _, _) in &voice_replacements {
-            for ev in self.voice_events_slice(*slot) {
-                if target_set.contains(&ev.position().measure()) {
-                    for note in ev.notes() {
-                        overwritten_notes.push(note.id());
-                    }
-                }
-            }
-        }
-        let overwritten_set: HashSet<NoteId> = overwritten_notes.iter().copied().collect();
-        let surviving_ties = self
-            .ties
-            .iter()
-            .filter(|t| !overwritten_set.contains(&t.from()) && !overwritten_set.contains(&t.to()))
-            .count();
-        if surviving_ties + reconnected_ties.len() > Score::MAX_TIES {
-            return Err(invalid_tie(StructureError::TooManyTies));
         }
 
         // Commit the copy into draft state.
@@ -3778,6 +3784,26 @@ fn issue<I: IdentityValue>(identities: &mut IdentitySequence) -> Result<I, Rejec
     identities.issue().ok_or(Rejection::IdentitiesExhausted)
 }
 
+/// Adds a distinct copied tie only while the slots left by retained ties
+/// permit it. A repeated candidate consumes no slot. Check before growing
+/// either collection so a many-ending form cannot expand past the limit.
+fn append_copied_tie(
+    copied: &mut Vec<Tie>,
+    seen: &mut HashSet<Tie>,
+    remaining: usize,
+    tie: Tie,
+) -> Result<(), Rejection> {
+    if seen.contains(&tie) {
+        return Ok(());
+    }
+    if copied.len() >= remaining {
+        return Err(invalid_tie(StructureError::TooManyTies));
+    }
+    seen.insert(tie);
+    copied.push(tie);
+    Ok(())
+}
+
 fn invalid_tie(error: StructureError) -> Rejection {
     Rejection::InvalidTie(Box::new(error))
 }
@@ -3848,4 +3874,85 @@ fn rebuild_score(
         .expect("draft score respects Score::MAX_PARTS")
         .with_ties(ties.iter().copied())
         .expect("draft ties respect Score::MAX_TIES")
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn empty_project() -> Project {
+        let measure = Measure::new(
+            MeasureId::new(1).unwrap(),
+            OrdinaryLength::new(crate::Rational::new(4, 1).unwrap()).unwrap(),
+        );
+        Project::new(
+            crate::ProjectId::new(1).unwrap(),
+            Timeline::new([measure]).unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn slot() -> VoiceSlot {
+        VoiceSlot::new(StaffId::new(1).unwrap(), VoiceNumber::new(1).unwrap())
+    }
+
+    #[test]
+    fn cell_preflight_compacts_before_recording_an_oversized_footprint() {
+        let project = empty_project();
+        let mut draft = Draft::new(&project);
+        draft.mark(slot(), MeasureId::new(1).unwrap());
+        assert!(draft.records_cells(Proposal::MAX_CELL_READS - 1));
+        assert!(!draft.cells_compact);
+        assert!(!draft.records_cells(Proposal::MAX_CELL_READS));
+        assert!(draft.cells_compact);
+        assert_eq!(draft.reads, [Dependency::Document]);
+        let recorded = draft.touched_cells.len();
+        draft.mark(slot(), MeasureId::new(2).unwrap());
+        assert_eq!(draft.touched_cells.len(), recorded);
+        assert_eq!(draft.seen_cells.len(), recorded);
+        assert!(!draft.records_cells(0));
+    }
+
+    #[test]
+    fn individual_cell_recording_stops_at_its_capacity() {
+        let project = empty_project();
+        let mut draft = Draft::new(&project);
+        // Exercise the private recorder directly, without allocating a score
+        // whose cross product happens to hit the same bookkeeping limit.
+        for id in 1..=Proposal::MAX_CELL_READS {
+            draft.mark(slot(), MeasureId::new(id as u128).unwrap());
+        }
+        assert_eq!(draft.touched_cells.len(), Proposal::MAX_CELL_READS);
+        assert!(!draft.cells_compact);
+        let excess = MeasureId::new(Proposal::MAX_CELL_READS as u128 + 1).unwrap();
+        draft.mark(slot(), excess);
+        assert!(draft.cells_compact);
+        assert_eq!(draft.reads, [Dependency::Document]);
+        assert_eq!(draft.touched_cells.len(), Proposal::MAX_CELL_READS);
+        assert_eq!(draft.seen_cells.len(), Proposal::MAX_CELL_READS);
+        assert!(!draft.seen_cells.contains(&(slot(), excess)));
+    }
+
+    #[test]
+    fn copied_ties_refuse_the_first_unique_candidate_past_remaining_capacity() {
+        let tie = |from, to| Tie::new(NoteId::new(from).unwrap(), NoteId::new(to).unwrap());
+        let mut copied = Vec::new();
+        let mut seen = HashSet::new();
+        append_copied_tie(&mut copied, &mut seen, 2, tie(1, 2)).unwrap();
+        append_copied_tie(&mut copied, &mut seen, 2, tie(1, 2)).unwrap();
+        append_copied_tie(&mut copied, &mut seen, 2, tie(1, 3)).unwrap();
+        assert_eq!(copied, [tie(1, 2), tie(1, 3)]);
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            append_copied_tie(&mut copied, &mut seen, 2, tie(1, 4)),
+            Err(invalid_tie(StructureError::TooManyTies))
+        );
+        assert_eq!(copied, [tie(1, 2), tie(1, 3)]);
+        assert_eq!(seen.len(), 2);
+        assert!(!seen.contains(&tie(1, 4)));
+        // A duplicate remains harmless even when all remaining slots are used.
+        append_copied_tie(&mut copied, &mut seen, 2, tie(1, 2)).unwrap();
+        assert_eq!(copied.len(), 2);
+    }
 }

@@ -555,6 +555,66 @@ mod copy_dependencies {
     }
 
     #[test]
+    fn fallback_cells_follow_grid_order_in_every_fresh_service() {
+        // This copy passes the recorded-cell budget. Eight changed bars of
+        // one voice therefore need the fallback ordering rather than their
+        // hash-table iteration order. Repeat the same operation on fresh
+        // services to pin its deterministic result.
+        let source_bars = [1_u128, 2, 4, 8, 16, 32, 64, 128];
+        let voices = (1..=128_u8)
+            .map(|number| {
+                let events = if number == 1 {
+                    source_bars
+                        .into_iter()
+                        .map(|measure| {
+                            Event::new(
+                                EventId::new(0x1000 + measure).unwrap(),
+                                at(measure, 0, 1),
+                                quarter(),
+                                Note::pitched(
+                                    NoteId::new(0x2000 + measure).unwrap(),
+                                    pitch(Step::C, 4),
+                                ),
+                            )
+                            .unwrap()
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Voice::new(VoiceNumber::new(number).unwrap(), events).unwrap()
+            })
+            .collect();
+        let start = project(
+            InstrumentAssignment::piano(),
+            Timeline::new(four_four_bars(1_024)).unwrap(),
+            voices,
+            vec![],
+        );
+        let expected = [513, 514, 516, 520, 528, 544, 576, 640].map(bar);
+        let expected_writes = expected.map(|measure| Dependency::Cell {
+            voice: slot(1),
+            measure,
+        });
+        for _ in 0..8 {
+            let mut service = open(start.clone());
+            let source = (1..=512).map(bar).collect();
+            let receipt = accept(&mut service, 1, propose(vec![copy(source, 513)]));
+            let shown = service.proposal(proposed(&receipt)).unwrap();
+            assert!(shown.reads().contains(&Dependency::Document));
+            assert_eq!(
+                shown
+                    .region()
+                    .iter()
+                    .map(|span| span.measure)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(shown.writes(), expected_writes);
+        }
+    }
+
+    #[test]
     fn a_large_copy_writes_every_cell_it_changes() {
         // 128 voices × 1,024 bars; voice 1 holds C4 in bars 1 and 100 and
         // D4 in bar 513, voice 2 holds E4 in bar 600. Bars 1–512 are copied
@@ -1852,5 +1912,169 @@ mod edges {
             string: ambiguities[0].choices[0].string(),
         };
         accept(&mut service, 3, edit(vec![retune(vec![choice])]));
+    }
+}
+
+mod final_review_boundaries {
+    use super::*;
+
+    #[test]
+    fn changes_to_two_clips_write_their_track_once() {
+        let source = Source::new(
+            SourceId::new(1).unwrap(),
+            SampleRate::new(48_000).unwrap(),
+            48_000,
+        )
+        .unwrap();
+        let track = TrackId::new(2).unwrap();
+        let base = Project::with_media(
+            ProjectId::new(0x70001).unwrap(),
+            Timeline::new(four_four_bars(1)).unwrap(),
+            None,
+            Media::new([source], [Track::new(track, []).unwrap()]).unwrap(),
+        )
+        .unwrap();
+        let commands = [0_u64, 10].map(|start| Command::AddClip {
+            track,
+            source: source.id(),
+            range: SourceRange::new(SourceFrame::new(start), SourceFrame::new(start + 10)).unwrap(),
+            anchor: Anchor::Beat(PerformancePosition::ORIGIN),
+            link: None,
+        });
+        let mut service = open(base);
+        let receipt = accept(&mut service, 1, propose(commands.to_vec()));
+        let shown = service.proposal(proposed(&receipt)).unwrap();
+        assert_eq!(shown.placement().len(), 2);
+        assert_eq!(shown.writes(), [Dependency::Track(track)]);
+        assert!(shown.region().is_empty());
+        approve(&mut service, 2, proposed(&receipt)).unwrap();
+        assert_eq!(service.snapshot().media().tracks()[0].clips().len(), 2);
+    }
+
+    #[test]
+    fn a_cross_bar_tie_cannot_skip_silence_at_the_destination_start() {
+        let from = NoteId::new(1).unwrap();
+        let to = NoteId::new(2).unwrap();
+        let event = |id, position, note| {
+            Event::new(
+                EventId::new(id).unwrap(),
+                position,
+                quarter(),
+                Note::pitched(note, pitch(Step::C, 4)),
+            )
+            .unwrap()
+        };
+        let timeline = Timeline::new(four_four_bars(2)).unwrap();
+        let base = project(
+            InstrumentAssignment::piano(),
+            timeline.clone(),
+            vec![
+                Voice::new(
+                    VoiceNumber::new(1).unwrap(),
+                    [event(1, at(1, 3, 1), from), event(2, at(2, 1, 4), to)],
+                )
+                .unwrap(),
+            ],
+            vec![],
+        );
+        let error = StructureError::InvalidTieAdjacency { from, to };
+        let tied = base
+            .score()
+            .unwrap()
+            .clone()
+            .with_ties([Tie::new(from, to)])
+            .unwrap();
+        assert_eq!(Project::new(base.id(), timeline, Some(tied)), Err(error));
+        let mut service = open(base.clone());
+        assert_eq!(
+            submit(
+                &mut service,
+                1,
+                edit(vec![Command::AddTie {
+                    from: NoteRef::Existing(from),
+                    to: NoteRef::Existing(to),
+                }]),
+            )
+            .map(|_| ()),
+            rejected(0, Rejection::InvalidTie(Box::new(error)))
+        );
+        unchanged(&service, &base);
+    }
+
+    /// Four independent chord tones copied into 128 branches by 128 endings
+    /// produce exactly 65,536 ties. The old four ties are overwritten. Keeping
+    /// one unrelated tie outside the target range passes the limit by one.
+    fn at_tie_capacity(keep_one: bool) -> Project {
+        let copies = 128_usize;
+        let mut order = Vec::new();
+        for first in 0..copies {
+            for second in 0..copies {
+                order.push(bar(1 + 2 * first as u128));
+                order.push(bar(2 + 2 * second as u128));
+            }
+        }
+        order.push(bar(257));
+        let timeline = Timeline::new(four_four_bars(257))
+            .unwrap()
+            .with_form(order)
+            .unwrap();
+        let note_id = |id| NoteId::new(id).unwrap();
+        let chord = |id, position, first: u128| {
+            Event::chord(
+                EventId::new(id).unwrap(),
+                position,
+                quarter(),
+                (0..4).map(|i| Note::pitched(note_id(first + i), pitch(Step::C, 4))),
+            )
+            .unwrap()
+        };
+        let mut events = vec![chord(1, at(1, 3, 1), 1), chord(2, at(2, 0, 1), 5)];
+        let mut ties = (1..=4)
+            .map(|i| Tie::new(note_id(i), note_id(i + 4)))
+            .collect::<Vec<_>>();
+        if keep_one {
+            for (id, onset) in [(9, 0), (10, 1)] {
+                events.push(
+                    Event::new(
+                        EventId::new(id).unwrap(),
+                        at(257, onset, 1),
+                        quarter(),
+                        Note::pitched(note_id(id), pitch(Step::C, 4)),
+                    )
+                    .unwrap(),
+                );
+            }
+            ties.push(Tie::new(note_id(9), note_id(10)));
+        }
+        project(
+            InstrumentAssignment::piano(),
+            timeline,
+            vec![Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap()],
+            ties,
+        )
+    }
+
+    #[test]
+    fn copied_ties_fill_the_score_limit_after_overwrites_and_count_survivors() {
+        let source = (0..128).flat_map(|_| [bar(1), bar(2)]).collect::<Vec<_>>();
+        let mut service = open(at_tie_capacity(false));
+        accept(&mut service, 1, edit(vec![copy(source.clone(), 1)]));
+        assert_eq!(
+            service.snapshot().score().unwrap().ties().len(),
+            Score::MAX_TIES
+        );
+        let over = at_tie_capacity(true);
+        let command = copy(source, 1);
+        for action in [edit(vec![command.clone()]), propose(vec![command.clone()])] {
+            let mut service = open(over.clone());
+            assert_eq!(
+                submit(&mut service, 1, action).map(|_| ()),
+                rejected(
+                    0,
+                    Rejection::InvalidTie(Box::new(StructureError::TooManyTies))
+                )
+            );
+            unchanged(&service, &over);
+        }
     }
 }
