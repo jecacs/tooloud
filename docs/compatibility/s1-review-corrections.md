@@ -18,9 +18,9 @@ This pass makes those corrections and centralizes the one shared tie rule. It le
 | Field | Value |
 |---|---|
 | Base | `909004d`, S1 as reviewed, local and unpublished, on `7c25e35` |
-| Work | One developer. The owner selected Gemini 4 Neon XHigh, which was not available in this session. The work used Claude Opus 5.5 in Claude Code. CLion MCP was connected to this checkout and used for some reading, inspection and edits. Most edits used local tools, checked on disk. Independent review and recheck used separate Claude Opus 5.5 agents. |
+| Work | The initial corrections and first independent review used Claude Opus 5.5 in Claude Code. The owner assigned completion after the interrupted recheck to `gpt-6.1-sol`. A Sol developer completed the remaining correction and evidence under the lead, and a separate Sol reviewer rechecked the result. CLion MCP was connected to this checkout. Local tools supplied reproducible builds and tests. |
 | Platform and tools | CachyOS Linux 7.3.9, x86_64. Rust and Cargo 1.100.1, rustfmt 1.11.0, Clippy 0.1.100. No dependency added. |
-| State | Committed locally on top of `909004d`, which is kept as it was. Not pushed. Publication follows the owner's architecture recheck. |
+| State | Local history retains S1 at `909004d`, the initial corrections at `c0e152d`, and the completed code and tests at `8fccad3`. The evidence closure follows those commits. Publication follows the owner's architecture recheck. |
 
 ## Reproduction
 
@@ -106,6 +106,10 @@ Ties are still dropped in three cases:
 
 The review's branching example now plays four attacks at 72,000, 264,000, 456,000 and 648,000 frames at 48 kHz, with four ties.
 
+**The copied tie collection has its own capacity check.** The completion review found that a form with many successors could generate more than `Score::MAX_TIES` ties before the final count. The copy now counts ties that survive overwriting the destination first. Each unique valid copied tie is checked against the remaining capacity before either the ordered list or its membership set grows. Duplicate candidates consume no slot. Exactly 65,536 ties can replace the original ties. One surviving tie outside those destinations makes the same copy refuse atomically with `InvalidTie(TooManyTies)`. This bounds the tie collection separately from the copy-planning budget.
+
+The reviewer's large branching fixture now refuses in about 30 ms under the 256 MiB address-space cap. The single-note and all-voice collection limits remain unchanged. Candidate target bars already come from the form's successors, so distinct-bar candidates do not search that successor list again. A same-bar candidate still checks whether the form has the required self-repeat.
+
 **B, order. Tie continuations are listed in performance order.** `Project::tie_continuations` lists the continuations of each occurrence by the onset of the first note within its bar, then by score order, which also orders the tones of a chord. Ties inside a bar and ties across the bar line merge in that order. The per-occurrence meaning, the single-note queries, the preflight count and the suppression in playback are unchanged.
 
 **C. Instrument changes count by their net effect.**
@@ -179,13 +183,21 @@ The regressions are in [`s1_review_corrections.rs`](../../crates/project-core/te
 | The moved-around snare refused under `Require` as edit and proposal, with location and contributors, and reported under `Report` like a direct remap; a restored kick left out under both policies, in receipts and proposal diagnostics; a retune round trip; what a mapping-only proposal shows | `net_effect::*` |
 | Grace pitch, accidental, fret and sound edits with identities, frame, projections, diff, reads and writes, Undo, Redo and approval; staleness; wrong family; a provisional identity; a grace chord conflict under `Require` | `grace_edits::*` |
 | One grace chord against separate grace events; grace chord conflicts at and past the project budget; the retune split and its two-batch resolution | `edges::*` |
+| An oversized copy footprint compacts before recording cells; individual recording stops at its exact capacity; duplicate copied ties consume no capacity and the first excess does not grow either collection | `draft::budget_tests::*` |
+| Fallback regions follow grid order across eight fresh services; two clip changes write their track once; cross-bar ties reject a nonzero destination onset; copied ties exactly fill the score capacity after overwrites and count surviving ties outside the destination | `copy_dependencies::fallback_cells_follow_grid_order_in_every_fresh_service`, `final_review_boundaries::*` |
 | Bar 6 at 504,000 frames on the linear map and 528,000 with the written marks compiled | `s1_commands_and_history.rs`, `s1_end_to_end_arrangement` |
 
-PENDING_TEST_COUNTS
+The completed suite contains **564 tests** in each profile, comprising 62 unit tests, 487 acceptance tests (399 from M0 and 88 from S1, including 40 correction regressions), 10 documentation examples and 5 compile-fail examples. The three completion unit tests check resource guards directly with small fixtures. The completion acceptance tests cover fallback order, deduplicated track writes, the cross-bar onset rule and exact copied-tie capacity with replacement and survivors.
+
+The inherited mutation report listed 37 focused changes. It contained 32 changes detected by tests, four survivors and one compilation failure. Completion added the missing tests and independently reran all 37 from a passing 549-test unit/integration baseline. All were detected by tests, including a type-correct form of the earlier noncompiling write-deduplication change and the copied-tie condition adapted to its revised guard. Two additional mutations allowed one copied tie past the remaining capacity or ignored ties that survive outside the destination. Both were detected. The completed focused run therefore detected **39 of 39 mutations**, with the unmodified baseline passing before and after the run. This result is separate from historical mutation catalogues for M0 and S1.
 
 ## External checks
 
-PENDING_EXTERNAL
+The external architecture-review files remain unchanged. The original runner checks 29 test functions in each profile, including the 17 timing vectors at three rates, 6,688 grant combinations, 5,184 proposal/intervening-edit pairs, the tie and pitch oracles, and the original failures. Run against the actual code/test commit `8fccad3`, it passed 28 of those functions in each profile and all formerly aborting memory cases. Its one failed function was an observation written to expect the old `RetuneChoices` response for an inserted note. The specified correction returns `RetuneNeedsSeparateBatch` instead.
+
+Completion adapted only that observation file in a separate scratch copy. It asserts the new refusal with creator index 0, verifies that two frets of one string conflict inside one grace chord while separate grace events do not, and checks that splitting the retune yields E4 on string 2 at fret 5. This runner completed against `8fccad3` with exit 0, passing all 29 test functions in both profiles and all nine release resource subprocesses under 256 MiB. The product keeps equivalent self-contained regressions. Independent completion probes also exercised 12,000 batches and 1,800 retunes, 768 copied-score cases with 31,140 mapped ties, exact write/grant/history behavior after dependency compaction, and the large copied-tie refusal under 256 MiB.
+
+The completed code was checked in a clean source export with an empty Cargo home and offline Cargo. Doctor found the required Rust tools. Formatting, all-target Clippy with warnings denied, the 564 debug and 564 release tests, and private rustdoc with warnings denied passed. The final diff passed the whitespace check, and 357 relative links and anchors in the 11 S1 documents resolved. Device, plugin, transport, storage and remote MCP behavior remain outside S1.
 
 ## Boundaries of support
 
@@ -199,7 +211,7 @@ PENDING_EXTERNAL
 
 ## Independent review
 
-**Review of the first correction commit: accept with fixes.** An independent reviewer read the assignment, the architecture review and the diff, and probed the public API in a separate export. It confirmed the following:
+**Initial Opus review of the first correction commit — accept with fixes.** An independent reviewer read the assignment, the architecture review and the diff, and probed the public API in a separate export. It confirmed the following:
 
 - the event counts and their limits, and the sorted order that the binary search relies on;
 - the copy budget;
@@ -224,4 +236,6 @@ It reported two blocking and four non-blocking findings and one observation:
 
 Each fix has a regression above. The order and the read regressions fail on the first commit. The reviewer's probes pass on the corrected code. A copy whose candidate ties have two endings gave one order in 63 runs. The refusal in the last voice finished under the cap.
 
-PENDING_RECHECK
+The original Opus recheck was interrupted by a provider limit and supplied no completed verdict for `c0e152d`. The Sol completion independently checked the remaining evidence and implementation.
+
+**Completion review by Sol.** A separate reviewer checked the completed code and independently exercised 768 copy cases with 31,140 mapped ties, large dependency compaction with exact writes and permissions, and history. Its large copied-tie stress case returned the typed refusal while preserving the original project and revision under 256 MiB. A separate musical probe checked 12,000 batches and 1,800 retunes, plus the grace-chord and provisional-retune edges. The precise final verification and mutation results are recorded above.
