@@ -228,6 +228,17 @@ pub struct Proposal {
 }
 
 impl Proposal {
+    /// The most voice bars a batch records one by one as the cells it read.
+    ///
+    /// A batch reads every voice and measure it touches and the other voices
+    /// of the same parts in those measures. A batch past this budget, such as
+    /// a copy across many voices and bars, reads the whole
+    /// [`Dependency::Document`] instead, so it goes stale on any later change
+    /// and never lists millions of cells. What it writes is still listed cell
+    /// by cell, so grants and reviews see every change. 65,536 cells take a
+    /// few megabytes.
+    pub const MAX_CELL_READS: usize = 65_536;
+
     /// Returns the identity of the proposal.
     pub fn id(&self) -> ProposalId {
         self.id
@@ -269,7 +280,8 @@ impl Proposal {
     }
 
     /// Returns the spans whose music would change, in the order the batch
-    /// first touched them.
+    /// first touched them, then any it changed after the budget of recorded
+    /// cells in score order and grid order (see [`RegionSpan`]).
     pub fn region(&self) -> &[RegionSpan] {
         &self.region
     }
@@ -666,25 +678,47 @@ pub(crate) fn reads_of(
             reads.push(fact);
         }
     };
+    let parts = parts_by_staff(snapshot);
+    let voices = |part: &Part| -> usize { part.staves().iter().map(|s| s.voices().len()).sum() };
+    // Count the cells the reads would list before listing any: every voice
+    // of a touched cell's part in its measure, each part and measure once.
+    // Past the budget the whole document stands in for them.
+    let mut counted = HashSet::new();
+    let listed = touched.iter().fold(0_usize, |sum, &(slot, measure)| {
+        match parts.get(&slot.staff()) {
+            Some(part) if counted.insert((part.id(), measure)) => sum.saturating_add(voices(part)),
+            Some(_) => sum,
+            None => sum.saturating_add(1),
+        }
+    });
+    if listed > Proposal::MAX_CELL_READS {
+        add(Dependency::Document);
+        for &fact in others {
+            add(fact);
+        }
+        return reads;
+    }
     for &(slot, measure) in touched {
         add(Dependency::Cell {
             voice: slot,
             measure,
         });
     }
-    let parts = parts_by_staff(snapshot);
+    let mut expanded = HashSet::new();
     for &(slot, measure) in touched {
         let Some(part) = parts.get(&slot.staff()) else {
             // The service cannot name what this cell depends on.
             add(Dependency::Document);
             continue;
         };
-        for staff in part.staves() {
-            for voice in staff.voices() {
-                add(Dependency::Cell {
-                    voice: VoiceSlot::new(staff.id(), voice.number()),
-                    measure,
-                });
+        if expanded.insert((part.id(), measure)) {
+            for staff in part.staves() {
+                for voice in staff.voices() {
+                    add(Dependency::Cell {
+                        voice: VoiceSlot::new(staff.id(), voice.number()),
+                        measure,
+                    });
+                }
             }
         }
         add(Dependency::StaffMarkings(slot.staff()));
@@ -712,26 +746,30 @@ fn parts_by_staff(snapshot: &Project) -> HashMap<StaffId, &Part> {
 }
 
 /// Returns the facts a change writes: the voice and measure of each span,
-/// then the tempo map, the form and each track whose clips changed.
-pub(crate) fn writes_of(region: &[RegionSpan], placement: &[PlacementChange]) -> Vec<Dependency> {
-    let mut writes: Vec<Dependency> = region
-        .iter()
-        .map(|span| Dependency::Cell {
-            voice: span.voice,
-            measure: span.measure,
-        })
-        .collect();
-    for change in placement {
-        let fact = match *change {
-            PlacementChange::Tempo { .. } => Dependency::Tempo,
-            PlacementChange::Form => Dependency::Form,
-            PlacementChange::Clip { track, .. } => Dependency::Track(track),
-        };
-        if !writes.contains(&fact) {
-            writes.push(fact);
-        }
-    }
-    writes
+/// then the tempo map, the form and each track whose clips changed, then the
+/// other `facts` the batch wrote, each fact once.
+pub(crate) fn writes_of(
+    region: &[RegionSpan],
+    placement: &[PlacementChange],
+    facts: impl IntoIterator<Item = Dependency>,
+) -> Vec<Dependency> {
+    let cells = region.iter().map(|span| Dependency::Cell {
+        voice: span.voice,
+        measure: span.measure,
+    });
+    let placed = placement.iter().map(|change| match *change {
+        PlacementChange::Tempo { .. } => Dependency::Tempo,
+        PlacementChange::Form => Dependency::Form,
+        PlacementChange::Clip { track, .. } => Dependency::Track(track),
+    });
+    // Each fact once, in the order first written, without a search of the
+    // list per fact.
+    let mut listed = HashSet::new();
+    cells
+        .chain(placed)
+        .chain(facts)
+        .filter(|&fact| listed.insert(fact))
+        .collect()
 }
 
 /// Returns every occurrence in which a measure that a change writes sounds,

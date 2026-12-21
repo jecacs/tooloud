@@ -15,6 +15,7 @@ use crate::edit::{
 };
 use crate::identity::{IdentitySequence, IdentityValue};
 use crate::proposal::writes_of;
+use crate::score::{TieEnd, TieShape};
 use crate::validation::{fits_measure, follows, note_facts, written_pitch};
 use crate::{
     Alteration, Anchor, Clef, ClefChange, Clip, ClipId, Command, CommandResult, CopyScope,
@@ -22,11 +23,11 @@ use crate::{
     GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature,
     LocalOffset, Measure, MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, Media,
     Note, NoteId, NoteInput, NoteRef, Occurrence, OccurrenceLink, OrdinaryLength, Part, PartId,
-    PercussionSoundId, PerformancePosition, PlacementChange, Project, RegionSpan, Rejection,
-    RepeatMarker, RetuneAmbiguity, RetunePolicy, Score, SourceFrame, SourceId, SourceRange,
-    SpelledPitch, Staff, StaffId, StringNumber, StructureError, TempoChange, TempoMap, TempoMark,
-    Tie, TimeSignature, Timeline, Track, TrackId, ValueError, Voice, VoiceNumber, VoiceSlot,
-    WrittenTempo, WrittenValue,
+    PercussionSoundId, PerformancePosition, PlacementChange, Project, Proposal, RegionSpan,
+    Rejection, RepeatMarker, RetuneAmbiguity, RetunePolicy, Score, SourceFrame, SourceId,
+    SourceRange, SpelledPitch, Staff, StaffId, StringNumber, StructureError, TempoChange, TempoMap,
+    TempoMark, Tie, TimeSignature, Timeline, Track, TrackId, ValueError, Voice, VoiceNumber,
+    VoiceSlot, WrittenTempo, WrittenValue,
 };
 
 /// An ordinary event by its measure's grid index and local onset.
@@ -65,6 +66,9 @@ pub(crate) struct Draft<'a> {
     results: Vec<CommandResult>,
     touched_cells: Vec<Cell>,
     seen_cells: HashSet<Cell>,
+    /// Whether the batch passed the budget of recorded cells and reads the
+    /// whole document instead.
+    cells_compact: bool,
     created_parts: HashSet<PartId>,
     created_staves: HashSet<StaffId>,
     created_measures: HashSet<MeasureId>,
@@ -72,7 +76,6 @@ pub(crate) struct Draft<'a> {
     created_grace_events: HashSet<GraceEventId>,
     created_notes: HashSet<NoteId>,
     created_clips: HashSet<ClipId>,
-    instrument_touched_notes: HashMap<PartId, HashSet<NoteId>>,
     contributors: HashMap<NoteId, Vec<usize>>,
     base_timeline: &'a Timeline,
     base_media: &'a Media,
@@ -100,11 +103,15 @@ pub(crate) struct Finished {
     pub(crate) identities: IdentitySequence,
     /// What each command did, in command order.
     pub(crate) results: Vec<CommandResult>,
-    /// The spans that changed, in the order commands first touched them.
+    /// The spans that changed, in the order commands first touched them,
+    /// then those changed after the budget of recorded cells, in score order
+    /// and grid order.
     pub(crate) region: Vec<RegionSpan>,
     /// Notes the batch created or changed, for playability reporting.
     pub(crate) touched: HashSet<NoteId>,
-    /// Every voice and measure that commands touched, including empty ones.
+    /// Every voice and measure that commands touched, including empty ones,
+    /// or none when the batch passed the budget of recorded cells and reads
+    /// the whole document.
     pub(crate) touched_cells: Vec<Cell>,
     /// Notes the batch created, whose identities are provisional.
     pub(crate) created_notes: HashSet<NoteId>,
@@ -144,6 +151,7 @@ impl<'a> Draft<'a> {
             results: Vec::new(),
             touched_cells: Vec::new(),
             seen_cells: HashSet::new(),
+            cells_compact: false,
             created_parts: HashSet::new(),
             created_staves: HashSet::new(),
             created_measures: HashSet::new(),
@@ -151,7 +159,6 @@ impl<'a> Draft<'a> {
             created_grace_events: HashSet::new(),
             created_notes: HashSet::new(),
             created_clips: HashSet::new(),
-            instrument_touched_notes: HashMap::new(),
             contributors: HashMap::new(),
             base_timeline: snapshot.timeline(),
             base_media: snapshot.media(),
@@ -382,6 +389,7 @@ impl<'a> Draft<'a> {
             }
         }
         let mut extra_cells: Vec<Cell> = Vec::new();
+        let mut extra_seen: HashSet<Cell> = HashSet::new();
         for part in self.base_parts {
             for staff in part.staves() {
                 for voice in staff.voices() {
@@ -390,14 +398,14 @@ impl<'a> Draft<'a> {
                         for event in voice.events() {
                             widen(&mut spans, slot, event);
                             let cell = (slot, event.position().measure());
-                            if !self.seen_cells.contains(&cell) && !extra_cells.contains(&cell) {
+                            if !self.seen_cells.contains(&cell) && extra_seen.insert(cell) {
                                 extra_cells.push(cell);
                             }
                         }
                         for grace in voice.grace_events() {
                             widen_grace(&mut spans, slot, grace);
                             let cell = (slot, grace.position().measure());
-                            if !self.seen_cells.contains(&cell) && !extra_cells.contains(&cell) {
+                            if !self.seen_cells.contains(&cell) && extra_seen.insert(cell) {
                                 extra_cells.push(cell);
                             }
                         }
@@ -406,7 +414,7 @@ impl<'a> Draft<'a> {
             }
         }
 
-        let region: Vec<RegionSpan> = self
+        let mut region: Vec<RegionSpan> = self
             .touched_cells
             .iter()
             .chain(extra_cells.iter())
@@ -420,6 +428,56 @@ impl<'a> Draft<'a> {
                 })
             })
             .collect();
+        if region.len() < spans.len() {
+            // Cells a command changed without recording them, as after the
+            // budget of recorded cells, follow in score and grid order, so
+            // the region and the writes never omit a change.
+            let listed: HashSet<Cell> = region
+                .iter()
+                .map(|span| (span.voice, span.measure))
+                .collect();
+            // The first rank wins: current voices first, then deleted ones.
+            let mut slot_rank: HashMap<VoiceSlot, usize> = HashMap::new();
+            let all_slots = self
+                .parts
+                .iter()
+                .chain(self.base_parts)
+                .flat_map(Part::staves)
+                .flat_map(|staff| {
+                    staff
+                        .voices()
+                        .iter()
+                        .map(move |voice| VoiceSlot::new(staff.id(), voice.number()))
+                });
+            for (rank, slot) in all_slots.enumerate() {
+                slot_rank.entry(slot).or_insert(rank);
+            }
+            let base_measures = build_measures(self.base_timeline);
+            let measure_rank = |measure: MeasureId| {
+                self.measures
+                    .get(&measure)
+                    .map(|&(index, _)| (0, index))
+                    .or_else(|| base_measures.get(&measure).map(|&(index, _)| (1, index)))
+                    .unwrap_or((2, 0))
+            };
+            let mut rest: Vec<RegionSpan> = spans
+                .iter()
+                .filter(|(cell, _)| !listed.contains(cell))
+                .map(|(&(voice, measure), &(start, end))| RegionSpan {
+                    voice,
+                    measure,
+                    start,
+                    end,
+                })
+                .collect();
+            rest.sort_by_key(|span| {
+                (
+                    slot_rank.get(&span.voice).copied().unwrap_or(usize::MAX),
+                    measure_rank(span.measure),
+                )
+            });
+            region.extend(rest);
+        }
 
         // Detect instrument, part-structure, staff-marking, tie, and
         // score-structure changes in deterministic score order.
@@ -431,9 +489,12 @@ impl<'a> Draft<'a> {
                 Some(part) => {
                     if part.instrument() != base_part.instrument() {
                         changed_instruments.push(part_id);
-                        if let Some(notes) = self.instrument_touched_notes.get(&part_id) {
-                            touched.extend(notes.iter().copied());
-                        }
+                        touched.extend(effectively_changed(
+                            base_part,
+                            part,
+                            &changed_events,
+                            &changed_graces,
+                        ));
                     }
                     if part_skeleton_changed(base_part, part) {
                         changed_part_structures.push(part_id);
@@ -510,14 +571,11 @@ impl<'a> Draft<'a> {
                     && let (Some(&(voice, from_measure)), Some(&(_, to_measure))) =
                         (base_loc.get(&tie.from()), base_loc.get(&tie.to()))
                 {
-                    push_unique(
-                        &mut tie_writes,
-                        Dependency::Tie {
-                            voice,
-                            from_measure,
-                            to_measure,
-                        },
-                    );
+                    tie_writes.push(Dependency::Tie {
+                        voice,
+                        from_measure,
+                        to_measure,
+                    });
                 }
             }
             for &tie in &self.ties {
@@ -525,14 +583,11 @@ impl<'a> Draft<'a> {
                     && let (Some(&(voice, from_measure)), Some(&(_, to_measure))) =
                         (after_loc.get(&tie.from()), after_loc.get(&tie.to()))
                 {
-                    push_unique(
-                        &mut tie_writes,
-                        Dependency::Tie {
-                            voice,
-                            from_measure,
-                            to_measure,
-                        },
-                    );
+                    tie_writes.push(Dependency::Tie {
+                        voice,
+                        from_measure,
+                        to_measure,
+                    });
                 }
             }
         }
@@ -549,25 +604,18 @@ impl<'a> Draft<'a> {
         let timeline = (self.timeline != *self.base_timeline).then_some(self.timeline);
         let media = (self.media != *self.base_media).then_some(self.media);
 
-        let mut writes = writes_of(&region, &placement);
-        for fact in tie_writes {
-            push_unique(&mut writes, fact);
-        }
-        for staff in changed_markings {
-            push_unique(&mut writes, Dependency::StaffMarkings(staff));
-        }
-        for part in changed_instruments {
-            push_unique(&mut writes, Dependency::Instrument(part));
-        }
-        if grid_changed {
-            push_unique(&mut writes, Dependency::Grid);
-        }
-        for part in changed_part_structures {
-            push_unique(&mut writes, Dependency::PartStructure(part));
-        }
-        if structure_changed {
-            push_unique(&mut writes, Dependency::ScoreStructure);
-        }
+        let facts = tie_writes
+            .into_iter()
+            .chain(changed_markings.into_iter().map(Dependency::StaffMarkings))
+            .chain(changed_instruments.into_iter().map(Dependency::Instrument))
+            .chain(grid_changed.then_some(Dependency::Grid))
+            .chain(
+                changed_part_structures
+                    .into_iter()
+                    .map(Dependency::PartStructure),
+            )
+            .chain(structure_changed.then_some(Dependency::ScoreStructure));
+        let writes = writes_of(&region, &placement, facts);
 
         Finished {
             score: rebuilt_score,
@@ -575,7 +623,13 @@ impl<'a> Draft<'a> {
             results: self.results,
             region,
             touched,
-            touched_cells: self.touched_cells,
+            // Past the budget the batch reads the whole document, which
+            // covers every cell.
+            touched_cells: if self.cells_compact {
+                Vec::new()
+            } else {
+                self.touched_cells
+            },
             created_notes: self.created_notes,
             contributors: self.contributors,
             timeline,
@@ -704,7 +758,13 @@ impl<'a> Draft<'a> {
         )
     }
 
-    /// Replaces an ordinary note with the result of an edit to it.
+    /// Replaces a note of an ordinary or a grace event with the result of an
+    /// edit to it.
+    ///
+    /// Both homes share the instrument rules of the edit. A grace note keeps
+    /// its grace event's identity, place, sequence, kind and written value,
+    /// so it keeps its zero metrical extent. A note this batch created is
+    /// named only through its creating command, never by its raw identity.
     fn change_note(
         &mut self,
         id: NoteId,
@@ -719,32 +779,68 @@ impl<'a> Draft<'a> {
             .notes
             .get(&id)
             .ok_or(Rejection::UnknownNote(id))?;
-        let NoteHome::Ordinary(event_id) = home else {
-            return Err(Rejection::UnknownNote(id));
+        let (slot, current) = match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (_, event) = self.event(slot, time, event_id)?;
+                (
+                    slot,
+                    event.notes().iter().find(|note| note.id() == id).cloned(),
+                )
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (_, grace) = self.grace(slot, time, grace_id)?;
+                (
+                    slot,
+                    grace.notes().iter().find(|note| note.id() == id).cloned(),
+                )
+            }
         };
-        let &(slot, time) = self
-            .index()
-            .events
-            .get(&event_id)
-            .ok_or(Rejection::UnknownNote(id))?;
+        let current = current.ok_or(Rejection::UnknownNote(id))?;
         let part = self
             .part_of_staff(slot.staff())
             .ok_or(Rejection::UnknownNote(id))?;
         let part_id = part.id();
         let instrument = part.instrument().clone();
-        let (at, event) = self.event(slot, time, event_id)?;
-        let current = event
-            .notes()
-            .iter()
-            .find(|note| note.id() == id)
-            .ok_or(Rejection::UnknownNote(id))?;
-        let note = checked(part_id, &instrument, edit(part_id, &instrument, current)?)
+        let note = checked(part_id, &instrument, edit(part_id, &instrument, &current)?)
             .map_err(Rejection::Note)?;
-        let changed = note != *current;
-        let event = event.with_replaced_note(note);
-        let measure = event.position().measure();
+        let changed = note != current;
+        let measure = match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(_, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, event) = self.event(slot, time, event_id)?;
+                let event = event.with_replaced_note(note);
+                let measure = event.position().measure();
+                self.voice_events_mut(slot)[at] = event;
+                measure
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(_, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, grace) = self.grace(slot, time, grace_id)?;
+                let grace = grace.with_replaced_note(note);
+                let measure = grace.position().measure();
+                self.grace_events_mut(slot)[at] = grace;
+                measure
+            }
+        };
         self.mark(slot, measure);
-        self.voice_events_mut(slot)[at] = event;
         if changed {
             let command = self.results.len();
             self.contributors.entry(id).or_default().push(command);
@@ -981,12 +1077,13 @@ impl<'a> Draft<'a> {
         if from == to {
             return Err(invalid_tie(StructureError::SelfTie(from)));
         }
-        let (from_slot, from_m, from_len, _, from_end, from_midi) =
-            self.ordinary_note_info(from)
-                .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
-        let (to_slot, to_m, _, to_onset, _, to_midi) = self
+        let (from_slot, from_end, from_midi) = self
+            .ordinary_note_info(from)
+            .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
+        let (to_slot, to_end, to_midi) = self
             .ordinary_note_info(to)
             .ok_or(invalid_tie(StructureError::UnknownTieNote(to)))?;
+        let (from_m, to_m) = (from_end.measure, to_end.measure);
         if from_slot != to_slot {
             return Err(invalid_tie(StructureError::CrossVoiceTie { from, to }));
         }
@@ -1004,28 +1101,30 @@ impl<'a> Draft<'a> {
             return Err(invalid_tie(StructureError::TooManyTies));
         }
 
-        let is_intra = from_m == to_m && from_end == to_onset;
         let adjacent_pairs = self.timeline.adjacent_form_pairs();
-        let is_cross = from_end.value() == from_len.value()
-            && to_onset == LocalOffset::ZERO
-            && adjacent_pairs.contains_key(&(from_m, to_m));
-        if !(is_intra || is_cross) {
-            return Err(invalid_tie(StructureError::InvalidTieAdjacency {
-                from,
-                to,
-            }));
-        }
+        let shape = TieShape::of(from_end, to_end, |first, second| {
+            adjacent_pairs.contains_key(&(first, second))
+        })
+        .ok_or(invalid_tie(StructureError::InvalidTieAdjacency {
+            from,
+            to,
+        }))?;
+        let is_intra = shape == TieShape::Within;
+        let is_cross = shape == TieShape::Across;
 
         // Check non-ambiguity against existing ties.
         let existing_ties = self.ties.clone();
         for existing in existing_ties {
-            let Some((_, ef_m, _, _, ef_end, _)) = self.ordinary_note_info(existing.from()) else {
+            let Some((_, existing_from, _)) = self.ordinary_note_info(existing.from()) else {
                 continue;
             };
-            let Some((_, et_m, _, et_onset, _, _)) = self.ordinary_note_info(existing.to()) else {
+            let Some((_, existing_to, _)) = self.ordinary_note_info(existing.to()) else {
                 continue;
             };
-            let existing_intra = ef_m == et_m && ef_end == et_onset;
+            let (ef_m, et_m) = (existing_from.measure, existing_to.measure);
+            // An existing tie is valid, so only its shape is asked.
+            let existing_intra =
+                TieShape::of(existing_from, existing_to, |_, _| true) == Some(TieShape::Within);
             if is_intra && existing_intra && (existing.from() == from || existing.to() == to) {
                 return Err(invalid_tie(StructureError::AmbiguousTie { from, to }));
             }
@@ -1061,15 +1160,15 @@ impl<'a> Draft<'a> {
             .iter()
             .position(|&t| t == target)
             .ok_or(Rejection::UnknownTie { from, to })?;
-        if let (Some((slot, from_m, ..)), Some((_, to_m, ..))) =
+        if let (Some((slot, from_end, _)), Some((_, to_end, _))) =
             (self.ordinary_note_info(from), self.ordinary_note_info(to))
         {
-            self.mark(slot, from_m);
-            self.mark(slot, to_m);
+            self.mark(slot, from_end.measure);
+            self.mark(slot, to_end.measure);
             self.read(Dependency::Tie {
                 voice: slot,
-                from_measure: from_m,
-                to_measure: to_m,
+                from_measure: from_end.measure,
+                to_measure: to_end.measure,
             });
         }
         self.ties.remove(pos);
@@ -1984,88 +2083,102 @@ impl<'a> Draft<'a> {
                 indices
             }
         };
-
-        // Snapshot source events & grace events before mutating so overlapping
-        // source/target ranges stay deterministic, and check overflow & limits
-        // before minting any identities.
-        struct PlannedVoice {
-            slot: VoiceSlot,
-            copied_events: Vec<(usize, Event)>, // (range_index, source_event)
-            copied_graces: Vec<(usize, GraceEvent)>,
-            surviving_event_count: usize,
-            surviving_grace_count: usize,
+        let slots: Vec<VoiceSlot> = scoped_parts
+            .iter()
+            .flat_map(|&index| self.parts[index].staves())
+            .flat_map(|staff| {
+                staff
+                    .voices()
+                    .iter()
+                    .map(move |voice| VoiceSlot::new(staff.id(), voice.number()))
+            })
+            .collect();
+        let cells = slots.len().saturating_mul(source.len());
+        if cells > Command::MAX_COPY_CELLS {
+            return Err(Rejection::CopyTooLarge {
+                cells,
+                limit: Command::MAX_COPY_CELLS,
+            });
         }
 
-        let mut planned_voices: Vec<PlannedVoice> = Vec::new();
-        for &part_index in &scoped_parts {
-            for staff in self.parts[part_index].staves() {
-                for voice in staff.voices() {
-                    let slot = VoiceSlot::new(staff.id(), voice.number());
-                    let cur_events = self.voice_events_slice(slot);
-                    let cur_graces = self.grace_events_slice(slot);
-
-                    let mut copied_events = Vec::new();
-                    let mut copied_graces = Vec::new();
-                    for (idx, (&src_m, dst_measure)) in
-                        source.iter().zip(&target_measures).enumerate()
-                    {
-                        for ev in cur_events
-                            .iter()
-                            .filter(|e| e.position().measure() == src_m)
-                        {
-                            if !fits_measure(ev.end(), dst_measure.actual_length()) {
-                                return Err(Rejection::MeasureOverflow {
-                                    position: MeasurePosition::new(
-                                        dst_measure.id(),
-                                        ev.position().offset(),
-                                    ),
-                                    end: ev.end(),
-                                    measure_length: dst_measure.actual_length(),
-                                });
-                            }
-                            copied_events.push((idx, ev.clone()));
-                        }
-                        for gr in cur_graces
-                            .iter()
-                            .filter(|g| g.position().measure() == src_m)
-                        {
-                            if gr.position().offset().value() > dst_measure.actual_length().value()
-                            {
-                                return Err(Rejection::GraceOutOfMeasure {
-                                    position: MeasurePosition::new(
-                                        dst_measure.id(),
-                                        gr.position().offset(),
-                                    ),
-                                    measure_length: dst_measure.actual_length(),
-                                });
-                            }
-                            copied_graces.push((idx, gr.clone()));
-                        }
-                    }
-
-                    let surviving_event_count = cur_events
-                        .iter()
-                        .filter(|e| !target_set.contains(&e.position().measure()))
-                        .count();
-                    let surviving_grace_count = cur_graces
-                        .iter()
-                        .filter(|g| !target_set.contains(&g.position().measure()))
-                        .count();
-                    if surviving_event_count + copied_events.len() > Voice::MAX_EVENTS {
-                        return Err(Rejection::TooManyEvents(slot));
-                    }
-                    if surviving_grace_count + copied_graces.len() > Voice::MAX_GRACE_EVENTS {
-                        return Err(Rejection::TooManyGraceEvents(slot));
-                    }
-                    planned_voices.push(PlannedVoice {
-                        slot,
-                        copied_events,
-                        copied_graces,
-                        surviving_event_count,
-                        surviving_grace_count,
+        // Check every voice from the draft before cloning anything, so a
+        // refusal costs no copies and overlapping source and target ranges
+        // stay deterministic. Each voice counts the events it keeps and the
+        // events each selected bar adds, found by binary search, and is
+        // refused past its limits. Then every selected event must fit its
+        // target bar.
+        let event_measure = |event: &Event| event.position().measure();
+        let grace_measure = |grace: &GraceEvent| grace.position().measure();
+        for &slot in &slots {
+            let events = self.voice_events_slice(slot);
+            let graces = self.grace_events_slice(slot);
+            let event_range = |m| measure_range(&self.measures, events, m, event_measure);
+            let grace_range = |m| measure_range(&self.measures, graces, m, grace_measure);
+            let mut event_count = events.len();
+            let mut grace_count = graces.len();
+            for &m in &target_ids {
+                event_count -= event_range(m).len();
+                grace_count -= grace_range(m).len();
+            }
+            for &m in source {
+                event_count = event_count.saturating_add(event_range(m).len());
+                if event_count > Voice::MAX_EVENTS {
+                    return Err(Rejection::TooManyEvents(slot));
+                }
+                grace_count = grace_count.saturating_add(grace_range(m).len());
+                if grace_count > Voice::MAX_GRACE_EVENTS {
+                    return Err(Rejection::TooManyGraceEvents(slot));
+                }
+            }
+            for (&src_m, dst_measure) in source.iter().zip(&target_measures) {
+                let length = dst_measure.actual_length();
+                let place = |offset| MeasurePosition::new(dst_measure.id(), offset);
+                if let Some(ev) = events[event_range(src_m)]
+                    .iter()
+                    .find(|ev| !fits_measure(ev.end(), length))
+                {
+                    return Err(Rejection::MeasureOverflow {
+                        position: place(ev.position().offset()),
+                        end: ev.end(),
+                        measure_length: length,
+                    });
+                }
+                if let Some(gr) = graces[grace_range(src_m)]
+                    .iter()
+                    .find(|gr| gr.position().offset().value() > length.value())
+                {
+                    return Err(Rejection::GraceOutOfMeasure {
+                        position: place(gr.position().offset()),
+                        measure_length: length,
                     });
                 }
             }
+        }
+
+        // Only now clone the selected events, at most a voice's limit of
+        // them in each voice.
+        struct PlannedVoice {
+            slot: VoiceSlot,
+            copied_events: Vec<(usize, Event)>, // (selection index, source event)
+            copied_graces: Vec<(usize, GraceEvent)>,
+        }
+        let mut planned_voices: Vec<PlannedVoice> = Vec::with_capacity(slots.len());
+        for &slot in &slots {
+            let events = self.voice_events_slice(slot);
+            let graces = self.grace_events_slice(slot);
+            let mut copied_events = Vec::new();
+            let mut copied_graces = Vec::new();
+            for (idx, &src_m) in source.iter().enumerate() {
+                let range = measure_range(&self.measures, events, src_m, event_measure);
+                copied_events.extend(events[range].iter().map(|ev| (idx, ev.clone())));
+                let range = measure_range(&self.measures, graces, src_m, grace_measure);
+                copied_graces.extend(graces[range].iter().map(|gr| (idx, gr.clone())));
+            }
+            planned_voices.push(PlannedVoice {
+                slot,
+                copied_events,
+                copied_graces,
+            });
         }
 
         // Mint fresh identities and build copied events, grace events & note map.
@@ -2073,8 +2186,11 @@ impl<'a> Draft<'a> {
         let mut minted_events: Vec<EventId> = Vec::new();
         let mut minted_notes: Vec<NoteId> = Vec::new();
         let mut minted_graces: Vec<GraceEventId> = Vec::new();
-        // (old_note_id, source_range_index) -> new_note_id
+        // (source note, selection index) -> new note
         let mut note_map: HashMap<(NoteId, usize), NoteId> = HashMap::new();
+        // Each copied ordinary source note: its onset, its end and the
+        // selection indices it was copied at.
+        let mut copies: HashMap<NoteId, (LocalOffset, LocalOffset, Vec<usize>)> = HashMap::new();
         let mut voice_replacements: Vec<(VoiceSlot, Vec<Event>, Vec<GraceEvent>)> = Vec::new();
 
         for pv in &planned_voices {
@@ -2090,6 +2206,13 @@ impl<'a> Draft<'a> {
                     for src_note in src_ev.notes() {
                         let new_note_id: NoteId = issue(&mut identities)?;
                         note_map.insert((src_note.id(), *idx), new_note_id);
+                        copies
+                            .entry(src_note.id())
+                            .or_insert_with(|| {
+                                (src_ev.position().offset(), src_ev.end(), Vec::new())
+                            })
+                            .2
+                            .push(*idx);
                         minted_notes.push(new_note_id);
                         notes.push(Note::new(new_note_id, src_note.content()));
                     }
@@ -2114,42 +2237,68 @@ impl<'a> Draft<'a> {
                 minted_graces.push(new_gr_id);
                 new_graces.push(src_gr.relocated(new_gr_id, pos, notes));
             }
-            let _ = (pv.surviving_event_count, pv.surviving_grace_count);
             voice_replacements.push((pv.slot, new_events, new_graces));
         }
 
-        // Reconnect internal ties (intra-bar and valid adjacent cross-bar within
-        // the copied range); drop boundary-crossing ties cleanly.
-        let adjacent_pairs = self.timeline.adjacent_form_pairs();
-        let existing_ties = self.ties.clone();
+        // Reconnect each tie whose two notes were copied, between their
+        // copies, wherever the shared tie rule holds in the destination: in
+        // one target bar, or across a bar line that the destination form
+        // plays, also back across a repeat or into either ending. Each copy
+        // of the first note looks up the bars its target bar leads to, so a
+        // tie costs its copies times a bar's successors, not a scan of the
+        // selection. A tie with a note outside the selection is not copied.
+        let successors = form_successors(&self.timeline);
+        let follows = |first: MeasureId, second: MeasureId| {
+            successors
+                .get(&first)
+                .is_some_and(|next| next.contains(&second))
+        };
+        let target_index: HashMap<MeasureId, usize> = target_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &measure)| (measure, index))
+            .collect();
+        let target_end = |index: usize, onset: LocalOffset, end: LocalOffset| TieEnd {
+            measure: target_ids[index],
+            measure_length: target_measures[index].actual_length(),
+            onset,
+            end,
+        };
         let mut reconnected_ties: Vec<Tie> = Vec::new();
-        for tie in existing_ties {
-            for (from_idx, &src_from_m) in source.iter().enumerate() {
-                let Some(&new_from) = note_map.get(&(tie.from(), from_idx)) else {
+        let mut reconnected_set: HashSet<Tie> = HashSet::new();
+        for tie in &self.ties {
+            let (Some(from_copy), Some(to_copy)) = (copies.get(&tie.from()), copies.get(&tie.to()))
+            else {
+                continue;
+            };
+            for &i in &from_copy.2 {
+                let Some(&new_from) = note_map.get(&(tie.from(), i)) else {
                     continue;
                 };
-                // Intra-measure tie inside source[from_idx].
-                if let Some(&new_to) = note_map.get(&(tie.to(), from_idx))
-                    && let Some((_, fm, _, _, fend, _)) = self.ordinary_note_info(tie.from())
-                    && let Some((_, tm, _, tonset, _, _)) = self.ordinary_note_info(tie.to())
-                    && fm == src_from_m
-                    && tm == src_from_m
-                    && fend == tonset
-                {
-                    reconnected_ties.push(Tie::new(new_from, new_to));
-                }
-                // Cross-measure tie from source[from_idx] to source[from_idx + 1].
-                if let Some(to_idx) = from_idx.checked_add(1).filter(|&i| i < source.len())
-                    && let Some(&new_to) = note_map.get(&(tie.to(), to_idx))
-                    && let Some((_, fm, _, _, fend, _)) = self.ordinary_note_info(tie.from())
-                    && let Some((_, tm, _, tonset, _, _)) = self.ordinary_note_info(tie.to())
-                    && fm == src_from_m
-                    && tm == source[to_idx]
-                    && fend.value() == target_measures[from_idx].actual_length().value()
-                    && tonset == LocalOffset::ZERO
-                    && adjacent_pairs.contains_key(&(target_ids[from_idx], target_ids[to_idx]))
-                {
-                    reconnected_ties.push(Tie::new(new_from, new_to));
+                // The second note's copies in this target bar and in the
+                // bars played right after it, in selection order.
+                let mut candidates: Vec<usize> = successors
+                    .get(&target_ids[i])
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|measure| target_index.get(measure).copied())
+                    .chain(std::iter::once(i))
+                    .collect();
+                candidates.sort_unstable();
+                candidates.dedup();
+                for j in candidates {
+                    let Some(&new_to) = note_map.get(&(tie.to(), j)) else {
+                        continue;
+                    };
+                    let shape = TieShape::of(
+                        target_end(i, from_copy.0, from_copy.1),
+                        target_end(j, to_copy.0, to_copy.1),
+                        follows,
+                    );
+                    let copied = Tie::new(new_from, new_to);
+                    if shape.is_some() && reconnected_set.insert(copied) {
+                        reconnected_ties.push(copied);
+                    }
                 }
             }
         }
@@ -2189,13 +2338,24 @@ impl<'a> Draft<'a> {
             self.contributors.insert(nid, vec![command_index]);
         }
 
+        // Every scoped voice reads its source bars, also empty ones, and its
+        // target bars: filling either later changes what the copy means. A
+        // footprint past the budget reads the whole document instead.
+        let distinct_measures = source
+            .iter()
+            .chain(&target_ids)
+            .copied()
+            .collect::<HashSet<_>>()
+            .len();
+        let records_cells = self.records_cells(slots.len().saturating_mul(distinct_measures));
         for (slot, new_events, new_graces) in voice_replacements {
-            // Record reads on source cells and target cells.
-            for &src_m in source {
-                self.mark(slot, src_m);
-            }
-            for &dst_m in &target_ids {
-                self.mark(slot, dst_m);
+            if records_cells {
+                for &src_m in source {
+                    self.mark(slot, src_m);
+                }
+                for &dst_m in &target_ids {
+                    self.mark(slot, dst_m);
+                }
             }
             let mut events: Vec<Event> = self
                 .voice_events_slice(slot)
@@ -2218,11 +2378,8 @@ impl<'a> Draft<'a> {
             self.grace_voices.insert(slot, graces);
         }
         self.remove_ties_for(&overwritten_notes);
-        for tie in reconnected_ties {
-            if !self.ties.contains(&tie) {
-                self.ties.push(tie);
-            }
-        }
+        // Copied ties join freshly issued notes, so none of them exists yet.
+        self.ties.extend(reconnected_ties);
         self.index = None;
         self.results.push(CommandResult::MeasuresCopied {
             target_measures: target_ids,
@@ -2477,6 +2634,18 @@ impl<'a> Draft<'a> {
         }
 
         if !ambiguities.is_empty() {
+            // A note this batch created has a provisional identity that no
+            // choice can name (C6), so the batch has to be split instead.
+            let mut created_by: Vec<usize> = ambiguities
+                .iter()
+                .filter(|ambiguity| self.created_notes.contains(&ambiguity.note))
+                .filter_map(|ambiguity| self.contributors.get(&ambiguity.note)?.first().copied())
+                .collect();
+            if !created_by.is_empty() {
+                created_by.sort_unstable();
+                created_by.dedup();
+                return Err(Rejection::RetuneNeedsSeparateBatch { created_by });
+            }
             return Err(Rejection::RetuneChoices(ambiguities));
         }
 
@@ -2495,10 +2664,6 @@ impl<'a> Draft<'a> {
             self.grace_voices.insert(slot, new_graces);
         }
         for note in newly_affected_notes {
-            self.instrument_touched_notes
-                .entry(part_id)
-                .or_default()
-                .insert(note);
             self.contributors
                 .entry(note)
                 .or_default()
@@ -2551,10 +2716,6 @@ impl<'a> Draft<'a> {
                 for event in self.voice_events_slice(slot).to_vec() {
                     for note in event.notes() {
                         if note.percussion_sound() == Some(sound) {
-                            self.instrument_touched_notes
-                                .entry(part_id)
-                                .or_default()
-                                .insert(note.id());
                             self.contributors
                                 .entry(note.id())
                                 .or_default()
@@ -2565,10 +2726,6 @@ impl<'a> Draft<'a> {
                 for grace in self.grace_events_slice(slot).to_vec() {
                     for note in grace.notes() {
                         if note.percussion_sound() == Some(sound) {
-                            self.instrument_touched_notes
-                                .entry(part_id)
-                                .or_default()
-                                .insert(note.id());
                             self.contributors
                                 .entry(note.id())
                                 .or_default()
@@ -2953,17 +3110,10 @@ impl<'a> Draft<'a> {
         }
     }
 
-    fn ordinary_note_info(
-        &mut self,
-        note_id: NoteId,
-    ) -> Option<(
-        VoiceSlot,
-        MeasureId,
-        OrdinaryLength,
-        LocalOffset,
-        LocalOffset,
-        Option<u8>,
-    )> {
+    /// Returns the voice of an ordinary note, where it sits for the tie
+    /// rule, and its sounding MIDI number, or `None` for a grace note or an
+    /// unknown one.
+    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, Option<u8>)> {
         let home = *self.index().notes.get(&note_id)?;
         let NoteHome::Ordinary(event_id) = home else {
             return None;
@@ -2971,14 +3121,16 @@ impl<'a> Draft<'a> {
         let &(slot, time) = self.index().events.get(&event_id)?;
         let (_, event) = self.event(slot, time, event_id).ok()?;
         let note = event.notes().iter().find(|n| n.id() == note_id)?;
-        let measure_id = event.position().measure();
-        let &(_, measure_len) = self.measures.get(&measure_id)?;
+        let measure = event.position().measure();
+        let &(_, measure_length) = self.measures.get(&measure)?;
         Some((
             slot,
-            measure_id,
-            measure_len,
-            event.position().offset(),
-            event.end(),
+            TieEnd {
+                measure,
+                measure_length,
+                onset: event.position().offset(),
+                end: event.end(),
+            },
             note.sounding().map(SpelledPitch::midi),
         ))
     }
@@ -3037,11 +3189,43 @@ impl<'a> Draft<'a> {
         }
     }
 
+    /// Records that a command touched one voice in one measure. Past
+    /// [`Proposal::MAX_CELL_READS`] cells the batch reads the whole document
+    /// instead and records no more cells. What changed is found from the
+    /// music itself, so the region and the writes stay complete.
     fn mark(&mut self, slot: VoiceSlot, measure: MeasureId) {
-        let cell = (slot, measure);
-        if self.seen_cells.insert(cell) {
-            self.touched_cells.push(cell);
+        if self.cells_compact {
+            return;
         }
+        let cell = (slot, measure);
+        if self.seen_cells.contains(&cell) {
+            return;
+        }
+        if self.seen_cells.len() >= Proposal::MAX_CELL_READS {
+            self.compact_cells();
+            return;
+        }
+        self.seen_cells.insert(cell);
+        self.touched_cells.push(cell);
+    }
+
+    /// Whether `count` more cells fit the budget of recorded cells. If not,
+    /// the batch reads the whole document from now on.
+    fn records_cells(&mut self, count: usize) -> bool {
+        if self.cells_compact {
+            return false;
+        }
+        if self.seen_cells.len().saturating_add(count) > Proposal::MAX_CELL_READS {
+            self.compact_cells();
+            return false;
+        }
+        true
+    }
+
+    /// Stops recording cells and depends on the whole document instead.
+    fn compact_cells(&mut self) {
+        self.cells_compact = true;
+        self.read(Dependency::Document);
     }
 }
 
@@ -3101,6 +3285,35 @@ impl Index {
     }
 }
 
+/// The index range of the items of one measure in a list sorted by measure
+/// grid index, found by binary search.
+fn measure_range<T>(
+    measures: &Measures,
+    items: &[T],
+    measure: MeasureId,
+    measure_of: impl Fn(&T) -> MeasureId,
+) -> std::ops::Range<usize> {
+    let Some(&(index, _)) = measures.get(&measure) else {
+        return 0..0;
+    };
+    // The same key the voices are sorted by: see `time_key`.
+    let grid = |item: &T| measures.get(&measure_of(item)).map(|&(at, _)| at);
+    let start = items.partition_point(|item| grid(item) < Some(index));
+    let end = start + items[start..].partition_point(|item| grid(item) == Some(index));
+    start..end
+}
+
+/// The measures the form plays right after each measure, from the form's
+/// adjacent pairs that tie validation also uses. The lists come in no fixed
+/// order; callers order what they derive from them.
+fn form_successors(timeline: &Timeline) -> HashMap<MeasureId, Vec<MeasureId>> {
+    let mut successors: HashMap<MeasureId, Vec<MeasureId>> = HashMap::new();
+    for (first, second) in timeline.adjacent_form_pairs().into_keys() {
+        successors.entry(first).or_default().push(second);
+    }
+    successors
+}
+
 fn build_measures(timeline: &Timeline) -> Measures {
     timeline
         .measures()
@@ -3122,12 +3335,6 @@ fn make_measure(
             MeasureKind::Regular => Ok(Measure::new(id, length)),
             MeasureKind::Pickup => Err(Rejection::Value(ValueError::PickupRequiresTimeSignature)),
         },
-    }
-}
-
-fn push_unique(list: &mut Vec<Dependency>, fact: Dependency) {
-    if !list.contains(&fact) {
-        list.push(fact);
     }
 }
 
@@ -3403,6 +3610,59 @@ fn free_place(
 fn overlaps(earlier: &Event, later: &Event) -> bool {
     earlier.position().measure() == later.position().measure()
         && !follows(earlier.end(), later.position().offset())
+}
+
+/// Returns the notes of a part whose instrument changed that keep their
+/// stored content yet sound differently in the end: their facts on the final
+/// instrument, such as a percussion mapping or a string's tuning, differ from
+/// their facts on the base instrument.
+///
+/// The batch's net effect decides, not its steps: a sound mapped and
+/// unmapped again changes nothing, and a note that leaves a sound and comes
+/// back after its mapping went has changed. Notes whose stored content or
+/// written duration changed are found by [`compare`] and [`compare_graces`].
+/// Only the notes of this part are visited, once.
+fn effectively_changed(
+    base: &Part,
+    part: &Part,
+    events: &HashMap<VoiceSlot, Vec<Event>>,
+    graces: &HashMap<VoiceSlot, Vec<GraceEvent>>,
+) -> Vec<NoteId> {
+    let base_notes: HashMap<NoteId, &Note> = base
+        .staves()
+        .iter()
+        .flat_map(Staff::voices)
+        .flat_map(|voice| {
+            let ordinary = voice.events().iter().flat_map(|event| event.notes().iter());
+            let grace = voice.grace_events().iter().flat_map(|g| g.notes().iter());
+            ordinary.chain(grace)
+        })
+        .map(|note| (note.id(), note))
+        .collect();
+    let mut changed = Vec::new();
+    for staff in part.staves() {
+        for voice in staff.voices() {
+            let slot = VoiceSlot::new(staff.id(), voice.number());
+            let final_events = events.get(&slot).map_or(voice.events(), Vec::as_slice);
+            let final_graces = graces
+                .get(&slot)
+                .map_or(voice.grace_events(), Vec::as_slice);
+            let notes = final_events
+                .iter()
+                .flat_map(|event| event.notes().iter())
+                .chain(final_graces.iter().flat_map(|g| g.notes().iter()));
+            for note in notes {
+                if let Some(&before) = base_notes.get(&note.id())
+                    && before == note
+                    && note_facts(base.id(), base.instrument(), before).ok()
+                        != note_facts(part.id(), part.instrument(), note).ok()
+                {
+                    changed.push(note.id());
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn compare(

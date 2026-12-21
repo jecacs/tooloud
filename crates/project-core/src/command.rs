@@ -567,6 +567,19 @@ pub enum EventRef {
     Inserted(usize),
 }
 
+impl Command {
+    /// The most voice bars one [`Command::CopyMeasures`] may visit: the voices
+    /// it copies times the source bars it selects, each source bar counted
+    /// once per selection.
+    ///
+    /// A copy plans every visited voice bar before it changes anything, so
+    /// this bounds the work of planning a copy whose result is empty or
+    /// refused. 4,194,304 covers 128 voices across 32,768 bars, and a larger
+    /// copy is refused with [`Rejection::CopyTooLarge`] rather than slowly
+    /// planned.
+    pub const MAX_COPY_CELLS: usize = 4_194_304;
+}
+
 /// What one command of a committed batch did, in the order of the commands.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandResult {
@@ -822,8 +835,10 @@ pub enum CommandResult {
 ///
 /// A receipt lists one span for each voice and measure whose music changed,
 /// covering every event added, deleted or changed there, in the order the
-/// batch first touched them. A command that leaves its target as it was adds
-/// no span.
+/// batch first touched them. A batch that touched more than
+/// [`Proposal::MAX_CELL_READS`](crate::Proposal::MAX_CELL_READS) cells stops
+/// recording them; its other changed cells follow in score order, then grid
+/// order. A command that leaves its target as it was adds no span.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RegionSpan {
     /// The voice slot.
@@ -969,6 +984,14 @@ pub enum Rejection {
     /// A pitch-preserving retune could not keep the current string for these
     /// notes, and other strings can play them. Supply explicit choices.
     RetuneChoices(Vec<RetuneAmbiguity>),
+    /// A pitch-preserving retune is ambiguous for notes that this batch
+    /// created. Their identities are provisional, so no choice can name them:
+    /// commit the commands listed, which created them, and retune in a
+    /// separate batch that names the committed notes.
+    RetuneNeedsSeparateBatch {
+        /// The commands of this batch, by index, that created the notes.
+        created_by: Vec<usize>,
+    },
     /// The voice already holds [`Voice::MAX_EVENTS`](crate::Voice::MAX_EVENTS)
     /// ordinary events.
     TooManyEvents(VoiceSlot),
@@ -1023,6 +1046,15 @@ pub enum Rejection {
     AmbiguousFormPlacement(MeasureId),
     /// [`Command::CopyMeasures`] was given an empty source measure list.
     EmptyCopySource,
+    /// [`Command::CopyMeasures`] would visit more voice bars than
+    /// [`Command::MAX_COPY_CELLS`]: the scoped voices times the selected
+    /// source bars.
+    CopyTooLarge {
+        /// The voice bars the copy would visit.
+        cells: usize,
+        /// The most a copy may visit.
+        limit: usize,
+    },
     /// [`Command::CopyMeasures`] target range would run past the end of the grid.
     CopyTargetOutOfRange,
     /// [`CopyScope::Parts`] named an empty part list.
@@ -1138,6 +1170,11 @@ impl fmt::Display for Rejection {
                 "pitch-preserving retune needs explicit string choices for {} notes",
                 ambiguities.len()
             ),
+            Self::RetuneNeedsSeparateBatch { created_by } => write!(
+                formatter,
+                "the retune is ambiguous for notes that commands {created_by:?} of this batch \
+                 created; commit them first and retune in a separate batch"
+            ),
             Self::TooManyEvents(voice) => write!(
                 formatter,
                 "voice {voice:?} already holds the most events a voice may hold"
@@ -1193,6 +1230,10 @@ impl fmt::Display for Rejection {
             Self::EmptyCopySource => {
                 formatter.write_str("copying measures requires at least one source measure")
             }
+            Self::CopyTooLarge { cells, limit } => write!(
+                formatter,
+                "copying measures would visit {cells} voice bars, more than {limit}"
+            ),
             Self::CopyTargetOutOfRange => {
                 formatter.write_str("copy target range extends past the end of the timeline grid")
             }

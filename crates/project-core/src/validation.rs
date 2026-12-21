@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::exact::Fraction;
 use crate::identity::IdentityValue;
+use crate::score::{TieEnd, TieShape};
 use crate::{
     DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, GraceEvent, GraceEventId,
     InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note, NoteContent,
@@ -263,6 +264,18 @@ struct TieNoteInfo {
     onset: LocalOffset,
     end: LocalOffset,
     midi: Option<u8>,
+}
+
+impl TieNoteInfo {
+    /// Where the note sits for the shared tie rule.
+    fn end(&self) -> TieEnd {
+        TieEnd {
+            measure: self.measure_id,
+            measure_length: self.measure_length,
+            onset: self.onset,
+            end: self.end,
+        }
+    }
 }
 
 /// The state of one validation pass: identities seen and diagnostics found.
@@ -733,7 +746,10 @@ impl<'a> Validator<'a> {
     }
 
     /// Checks one grace event and its notes. Grace notes do not occupy
-    /// metrical time or generate string conflicts with ordinary notes.
+    /// metrical time or generate string conflicts with ordinary notes or with
+    /// other grace events, which sound one after another. The tones of one
+    /// grace chord sound together, so two of them on one string conflict, as
+    /// in an ordinary chord.
     fn grace_event(
         &mut self,
         part: PartId,
@@ -767,7 +783,41 @@ impl<'a> Validator<'a> {
             let facts = note_facts(part, instrument, note)?;
             self.diagnostics.extend(facts.diagnostics);
         }
+        self.grace_chord_conflicts(part, grace)?;
         Ok(index)
+    }
+
+    /// Reports the tones of one grace chord that share a string, each later
+    /// tone against every earlier one, within the project's budget of string
+    /// conflicts.
+    fn grace_chord_conflicts(
+        &mut self,
+        part: PartId,
+        grace: &GraceEvent,
+    ) -> Result<(), StructureError> {
+        let tones: Vec<(NoteId, StringNumber)> = grace
+            .notes()
+            .iter()
+            .filter_map(|note| Some((note.id(), note.fingering()?.string())))
+            .collect();
+        for (index, &(note, string)) in tones.iter().enumerate() {
+            let earlier = tones[..index]
+                .iter()
+                .filter(|&&(_, other)| other == string)
+                .map(|&(other, _)| other);
+            for other in earlier {
+                self.string_conflicts += 1;
+                if self.string_conflicts > Project::MAX_STRING_CONFLICTS {
+                    return Err(StructureError::TooManyStringConflicts {
+                        part,
+                        limit: Project::MAX_STRING_CONFLICTS,
+                    });
+                }
+                self.diagnostics
+                    .push(Diagnostic::StringConflict { note, other });
+            }
+        }
+        Ok(())
     }
 
     /// Validates every tie against the ordinary notes and the timeline form.
@@ -808,24 +858,22 @@ impl<'a> Validator<'a> {
                 return Err(StructureError::DuplicateTie { from, to });
             }
 
-            let is_intra =
-                from_info.measure_id == to_info.measure_id && from_info.end == to_info.onset;
-            let is_cross = from_info.end.value() == from_info.measure_length.value()
-                && to_info.onset == LocalOffset::ZERO
-                && adjacent_pairs.contains_key(&(from_info.measure_id, to_info.measure_id));
-
-            if is_intra {
-                if !out_intra.insert(from) || !in_intra.insert(to) {
-                    return Err(StructureError::AmbiguousTie { from, to });
+            match TieShape::of(from_info.end(), to_info.end(), |first, second| {
+                adjacent_pairs.contains_key(&(first, second))
+            }) {
+                Some(TieShape::Within) => {
+                    if !out_intra.insert(from) || !in_intra.insert(to) {
+                        return Err(StructureError::AmbiguousTie { from, to });
+                    }
                 }
-            } else if is_cross {
-                if !out_cross.insert((from, to_info.measure_id))
-                    || !in_cross.insert((from_info.measure_id, to))
-                {
-                    return Err(StructureError::AmbiguousTie { from, to });
+                Some(TieShape::Across) => {
+                    if !out_cross.insert((from, to_info.measure_id))
+                        || !in_cross.insert((from_info.measure_id, to))
+                    {
+                        return Err(StructureError::AmbiguousTie { from, to });
+                    }
                 }
-            } else {
-                return Err(StructureError::InvalidTieAdjacency { from, to });
+                None => return Err(StructureError::InvalidTieAdjacency { from, to }),
             }
         }
         Ok(())

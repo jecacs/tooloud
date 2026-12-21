@@ -1384,7 +1384,8 @@ mod s1_end_to_end_arrangement {
     #[test]
     fn build_and_edit_complete_five_instrument_s1_arrangement_with_pickup_triplets_ties_and_clip() {
         // Shared S1 arrangement:
-        // - 1-quarter pickup + 8 four-quarter bars (concert G major, 120 BPM bars 1–4, 96 BPM bar 5)
+        // - 1-quarter pickup + 8 four-quarter bars (concert G major), with written tempo marks
+        //   of 120 at the pickup and 96 at bar 5; the linear playback map stays at 120
         // - Real 2-staff Piano (replaces M0 substitute)
         // - Standard Guitar starting with `g1` (E4, written E5, MIDI 64, string 1 fret 0)
         // - Playable 4-string Bass (E1–A1–D2–G2)
@@ -1667,6 +1668,28 @@ mod s1_end_to_end_arrangement {
             ev,
             PlaybackEvent::Attack { note, .. } if *note == cl_tied
         )));
+
+        // Written marks and the linear map are separate. With the pickup, bar 5
+        // starts at quarter 17 and bar 6 at quarter 21. Playback follows the
+        // linear map, still a steady 120: bar 6 at 10.5 s, frame 504,000. The
+        // written marks, compiled onto the form, change to 96 at quarter 17:
+        // 8.5 s, then 4 quarters of 0.625 s, so bar 6 at 11 s, frame 528,000.
+        let start_of = |bar: u128| {
+            snap.timeline()
+                .start_of(Occurrence::new(measure_id(bar), 1).unwrap())
+                .unwrap()
+        };
+        assert_eq!(start_of(5), PerformancePosition::new(int(17)));
+        assert_eq!(start_of(6), PerformancePosition::new(int(21)));
+        let linear = snap.timeline().tempo();
+        let written = snap.timeline().compile_written_tempos().unwrap();
+        let frame = |map: &librecompose_project_core::TempoMap, bar: u128| {
+            map.frame(start_of(bar), rate).unwrap().get()
+        };
+        assert_eq!(frame(linear, 5), 408_000);
+        assert_eq!(frame(&written, 5), 408_000);
+        assert_eq!(frame(linear, 6), 504_000);
+        assert_eq!(frame(&written, 6), 528_000);
 
         // Remap kick MIDI from 36 -> 35 through a proposal, keeping sound_id(1)!
         let remap_p = propose_now(

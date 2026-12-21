@@ -293,6 +293,15 @@ impl GraceEvent {
         &self.notes
     }
 
+    /// Returns the same grace event with the note of the same identity
+    /// replaced. Its identity, place, sequence, kind and written value stay.
+    pub(crate) fn with_replaced_note(&self, note: Note) -> Self {
+        Self {
+            notes: replaced(&self.notes, note),
+            ..self.clone()
+        }
+    }
+
     /// Returns the same grace event without `note`, or `None` if `note` was
     /// its sole note.
     pub(crate) fn without_note(&self, note: NoteId) -> Option<Self> {
@@ -359,6 +368,51 @@ impl Tie {
     /// attack.
     pub const fn to(self) -> NoteId {
         self.to
+    }
+}
+
+/// Where one note of a tie sits: its measure, the length that measure holds,
+/// and the note's onset and end within it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TieEnd {
+    pub(crate) measure: MeasureId,
+    pub(crate) measure_length: OrdinaryLength,
+    pub(crate) onset: LocalOffset,
+    pub(crate) end: LocalOffset,
+}
+
+/// How a tie joins two ordinary notes of one voice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TieShape {
+    /// Inside one measure: the first note ends where the second starts.
+    Within,
+    /// Across a bar line: the first note reaches the end of its measure, the
+    /// second starts its measure, and the form plays the second measure
+    /// right after the first.
+    Across,
+}
+
+impl TieShape {
+    /// The one rule that decides whether a tie can join two notes, shared by
+    /// adding a tie, validating a score, copying ties and resolving them on
+    /// the form. `follows(first, second)` tells whether the form plays measure
+    /// `second` right after measure `first`; it is asked only for a tie across
+    /// a bar line.
+    pub(crate) fn of(
+        from: TieEnd,
+        to: TieEnd,
+        follows: impl FnOnce(MeasureId, MeasureId) -> bool,
+    ) -> Option<Self> {
+        if from.measure == to.measure && from.end == to.onset {
+            Some(Self::Within)
+        } else if from.end.value() == from.measure_length.value()
+            && to.onset == LocalOffset::ZERO
+            && follows(from.measure, to.measure)
+        {
+            Some(Self::Across)
+        } else {
+            None
+        }
     }
 }
 
@@ -1020,19 +1074,8 @@ impl Event {
 
     /// Returns the same event with the note of the same identity replaced.
     pub(crate) fn with_replaced_note(&self, note: Note) -> Self {
-        let notes = self
-            .notes
-            .iter()
-            .map(|present| {
-                if present.id() == note.id() {
-                    note.clone()
-                } else {
-                    present.clone()
-                }
-            })
-            .collect();
         Self {
-            notes,
+            notes: replaced(&self.notes, note),
             ..self.clone()
         }
     }
@@ -1262,4 +1305,19 @@ impl Note {
             NoteContent::Fretted(_) | NoteContent::Pitched(_) => None,
         }
     }
+}
+
+/// Returns `notes` with the note of the same identity as `note` replaced by it,
+/// for ordinary and grace events alike.
+fn replaced(notes: &[Note], note: Note) -> Arc<[Note]> {
+    notes
+        .iter()
+        .map(|present| {
+            if present.id() == note.id() {
+                note.clone()
+            } else {
+                present.clone()
+            }
+        })
+        .collect()
 }

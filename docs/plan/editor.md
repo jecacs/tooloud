@@ -6,7 +6,7 @@ All work below except [S1](../compatibility/s1-multi-instrument-score.md) is pla
 
 ## S1
 
-**Verified** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**
+**Verified locally, corrections awaiting recheck** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Review corrections](../compatibility/s1-review-corrections.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**
 
 Prerequisite is M0.3. Work in `crates/project-core` and original `tests/fixtures/score` cases. No tempo-map implementation is required.
 

@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::identity::IdentitySequence;
-use crate::score::{GraceNoteInContext, NoteInContext};
+use crate::score::{GraceNoteInContext, NoteInContext, TieEnd, TieShape};
 use crate::validation::{note_facts, validate};
 use crate::{
     Capo, Clef, Dynamic, EventId, Fingering, GraceEventId, GraceKind, KeySignature, LocalOffset,
@@ -502,8 +502,9 @@ impl Project {
         active
     }
 
-    /// Lists every resolved tie continuation in performance order across the
-    /// current [`Timeline`] form.
+    /// Lists every resolved tie continuation across the current [`Timeline`]
+    /// form in performance order: by the occurrence of the first note, then
+    /// by that note's onset in its measure, then by score order.
     ///
     /// # Errors
     ///
@@ -715,67 +716,96 @@ pub struct TieContinuation {
 }
 
 /// Resolves all score ties across `timeline`'s explicit form into
-/// [`TieContinuation`]s in performance order.
+/// [`TieContinuation`]s in performance order: by the occurrence of the first
+/// note, then by that note's onset in its measure, then by score order, so
+/// chord tones that start together keep their order in the score.
 pub(crate) fn resolve_ties(timeline: &Timeline, score: &Score) -> Vec<TieContinuation> {
     if score.ties().is_empty() {
         return Vec::new();
     }
-    // Map each note involved in any tie to its (measure, onset, end).
-    let mut note_spans: HashMap<NoteId, (MeasureId, LocalOffset, LocalOffset)> = HashMap::new();
-    for entry in score.notes_in_context() {
-        note_spans.insert(
-            entry.note.id(),
-            (
-                entry.event.position().measure(),
-                entry.event.position().offset(),
-                entry.event.end(),
-            ),
-        );
+    let lengths: HashMap<MeasureId, OrdinaryLength> = timeline
+        .measures()
+        .iter()
+        .map(|measure| (measure.id(), measure.actual_length()))
+        .collect();
+    // Where each note sits for the tie rule, with its rank in score order.
+    let mut note_ends: HashMap<NoteId, (TieEnd, usize)> = HashMap::new();
+    for (rank, entry) in score.notes_in_context().enumerate() {
+        let measure = entry.event.position().measure();
+        let Some(&measure_length) = lengths.get(&measure) else {
+            continue;
+        };
+        let end = TieEnd {
+            measure,
+            measure_length,
+            onset: entry.event.position().offset(),
+            end: entry.event.end(),
+        };
+        note_ends.insert(entry.note.id(), (end, rank));
     }
-    let mut intra_by_measure: HashMap<MeasureId, Vec<(NoteId, NoteId)>> = HashMap::new();
-    let mut cross_by_pair: HashMap<(MeasureId, MeasureId), Vec<(NoteId, NoteId)>> = HashMap::new();
+    // Each list holds ((onset, rank) of the first note, from, to).
+    type Keyed = ((LocalOffset, usize), NoteId, NoteId);
+    let mut intra_by_measure: HashMap<MeasureId, Vec<Keyed>> = HashMap::new();
+    let mut cross_by_pair: HashMap<(MeasureId, MeasureId), Vec<Keyed>> = HashMap::new();
     for &tie in score.ties() {
-        let Some(&(from_m, _, from_end)) = note_spans.get(&tie.from()) else {
+        let Some(&(from, rank)) = note_ends.get(&tie.from()) else {
             continue;
         };
-        let Some(&(to_m, to_onset, _)) = note_spans.get(&tie.to()) else {
+        let Some(&(to, _)) = note_ends.get(&tie.to()) else {
             continue;
         };
-        if from_m == to_m && from_end == to_onset {
+        let keyed = ((from.onset, rank), tie.from(), tie.to());
+        // A validated tie has a shape; only which one is asked here.
+        if TieShape::of(from, to, |_, _| true) == Some(TieShape::Within) {
             intra_by_measure
-                .entry(from_m)
+                .entry(from.measure)
                 .or_default()
-                .push((tie.from(), tie.to()));
+                .push(keyed);
         } else {
             cross_by_pair
-                .entry((from_m, to_m))
+                .entry((from.measure, to.measure))
                 .or_default()
-                .push((tie.from(), tie.to()));
+                .push(keyed);
         }
+    }
+    for list in intra_by_measure
+        .values_mut()
+        .chain(cross_by_pair.values_mut())
+    {
+        list.sort_unstable_by_key(|&(key, ..)| key);
     }
     let order = timeline.form_order();
     let mut out = Vec::new();
     for (idx, &(occ, _)) in order.iter().enumerate() {
-        if let Some(list) = intra_by_measure.get(&occ.measure()) {
-            for &(from_note, to_note) in list {
+        let next = order.get(idx + 1).map(|&(next, _)| next);
+        let within = intra_by_measure
+            .get(&occ.measure())
+            .map_or(&[][..], Vec::as_slice);
+        let across = next
+            .and_then(|next| cross_by_pair.get(&(occ.measure(), next.measure())))
+            .map_or(&[][..], Vec::as_slice);
+        // Both lists are sorted; merge them by the first note's place.
+        let (mut a, mut b) = (0, 0);
+        while a < within.len() || b < across.len() {
+            let take_within = b == across.len() || (a < within.len() && within[a].0 <= across[b].0);
+            if take_within {
+                let (_, from_note, to_note) = within[a];
                 out.push(TieContinuation {
                     from_note,
                     from_occurrence: occ,
                     to_note,
                     to_occurrence: occ,
                 });
-            }
-        }
-        if let Some(&(next_occ, _)) = order.get(idx + 1)
-            && let Some(list) = cross_by_pair.get(&(occ.measure(), next_occ.measure()))
-        {
-            for &(from_note, to_note) in list {
+                a += 1;
+            } else if let Some(next) = next {
+                let (_, from_note, to_note) = across[b];
                 out.push(TieContinuation {
                     from_note,
                     from_occurrence: occ,
                     to_note,
-                    to_occurrence: next_occ,
+                    to_occurrence: next,
                 });
+                b += 1;
             }
         }
     }
