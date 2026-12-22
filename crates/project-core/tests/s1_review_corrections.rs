@@ -577,6 +577,69 @@ mod copy_dependencies {
     }
 
     #[test]
+    fn a_batch_that_passes_the_budget_only_when_its_reads_are_listed_reads_only_the_document() {
+        // Found by the independent review. The copy records 65,280 cells and
+        // the three notes one more each, which is within the budget. Listed
+        // with the other 127 voices of the part in those three bars, the
+        // reads pass it, and the document stands for the cells and for what
+        // the copy reached.
+        let start = empty_voices(128, 602);
+        let mut service = open(start);
+        let source = (1..=255).map(bar).collect::<Vec<_>>();
+        let commands = vec![
+            copy(source, 256),
+            insert_c4(1, 600),
+            insert_c4(1, 601),
+            insert_c4(1, 602),
+        ];
+        let receipt = accept(&mut service, 1, propose(commands));
+        let shown = service.proposal(proposed(&receipt)).unwrap();
+        assert_eq!(shown.reads(), [Dependency::Document]);
+        assert_eq!(shown.writes().len(), 3);
+    }
+
+    #[test]
+    fn what_other_commands_read_stays_listed_beside_the_document() {
+        // A clef reads the markings of its staff, the instrument of its part,
+        // the grid and the form. Copies reach the same part and the same
+        // grid. Only what the copies reached gives way to the document.
+        let clef = || Command::SetClef {
+            staff: staff_id(),
+            position: at(1, 0, 1),
+            clef: Clef::Bass,
+        };
+        let of_the_clef = [
+            Dependency::StaffMarkings(staff_id()),
+            Dependency::Instrument(part_id()),
+            Dependency::Grid,
+            Dependency::Form,
+        ];
+        let bars = |first, last| (first..=last).map(bar).collect::<Vec<_>>();
+        let reads = |commands: Vec<Command>| {
+            let mut service = open(empty_voices(128, 1_024));
+            let receipt = accept(&mut service, 1, propose(commands));
+            let shown = service.proposal(proposed(&receipt)).unwrap();
+            shown.reads().to_vec()
+        };
+
+        // A small copy, then one that would record more cells than the
+        // budget holds: the document is read from then on.
+        let mut expected = of_the_clef.to_vec();
+        expected.push(Dependency::Document);
+        let recorded = reads(vec![clef(), copy(bars(1, 1), 2), copy(bars(1, 512), 513)]);
+        assert_eq!(recorded, expected);
+
+        // A copy within the budget, and three notes whose bars pass it only
+        // when the other voices of the part are listed: the document comes
+        // first.
+        let mut expected = vec![Dependency::Document];
+        expected.extend(of_the_clef);
+        let mut commands = vec![clef(), copy(bars(1, 255), 256)];
+        commands.extend([600, 601, 602].map(|measure| insert_c4(1, measure)));
+        assert_eq!(reads(commands), expected);
+    }
+
+    #[test]
     fn fallback_cells_follow_grid_order_in_every_fresh_service() {
         // This copy passes the recorded-cell budget. Eight changed bars of
         // one voice therefore need the fallback ordering rather than their

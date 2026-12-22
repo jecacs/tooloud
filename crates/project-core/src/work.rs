@@ -28,10 +28,10 @@
 //! A copy acts on the whole of every measure it reads or fills, and so does a
 //! change of several commands: one of them can leave its note as an earlier
 //! change made it, which the difference of the change does not show. Which
-//! voices a copy fills is decided where it runs, so it reads the instrument of
-//! every part in its scope, also of one that holds no voice, and a copy of all
-//! parts reads which parts there are: it requires the change that deleted a
-//! part or a staff before it. A change that read the whole
+//! bars and voices a copy fills is decided where it runs, so it reads the
+//! grid, the instrument of every part in its scope, also of one that holds no
+//! voice, and a copy of all parts reads which parts there are: it requires the
+//! change that deleted a part or a staff before it. A change that read the whole
 //! [`Dependency::Document`] requires everything before it. The rule can ask
 //! for a change that a cleverer one would do without, but a selection that
 //! satisfies it does what the version showed.

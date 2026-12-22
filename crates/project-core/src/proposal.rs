@@ -19,9 +19,10 @@
 //! form, and a clip that is added or split also reads its track, because its
 //! review shows where it sounds against the written music. Unlinking a clip
 //! reads its track only. A copy of measures fills the voices that the parts
-//! in its scope hold when it runs. It reads the instrument of each of those
-//! parts, also of one without a voice, and a copy of all parts reads the
-//! parts of the score with their staves and voices. A change of form
+//! in its scope hold when it runs. It reads the grid, also when it fills no
+//! voice, and the instrument of each of those parts, also of one without a
+//! voice, and a copy of all parts reads the parts of the score with their
+//! staves and voices. A change of form
 //! reads the whole document, since it moves every later occurrence. A batch
 //! writes the voices and measures whose music changed and the tempo map, the
 //! form or the tracks it changed. Each fact has a version: the revision of the last
@@ -229,7 +230,12 @@ impl Effect {
             grace_events,
             notes,
             diagnostics,
-            reads: reads_of(before, &finished.touched_cells, &finished.reads),
+            reads: reads_of(
+                before,
+                &finished.touched_cells,
+                &finished.reads,
+                &finished.reached,
+            ),
             region,
             placement: std::mem::take(&mut finished.placement),
             writes,
@@ -562,8 +568,16 @@ impl Versions {
 /// Derives the facts a batch read from the cells its commands touched: those
 /// cells and every other voice of the same part in the same measures, the
 /// staff's contextual markings, the part's instrument, the measure grid and
-/// the form.
-fn reads_of(snapshot: &Project, touched: &[Cell], others: &[Dependency]) -> Vec<Dependency> {
+/// the form. `others` are the facts that commands read themselves, and
+/// `reached` those that decide which bars and voices a copy reached. Past the
+/// budget of cells the whole document stands for the cells and for what the
+/// copies reached.
+fn reads_of(
+    snapshot: &Project,
+    touched: &[Cell],
+    others: &[Dependency],
+    reached: &[Dependency],
+) -> Vec<Dependency> {
     let mut reads = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |fact: Dependency| {
@@ -622,7 +636,7 @@ fn reads_of(snapshot: &Project, touched: &[Cell], others: &[Dependency]) -> Vec<
         add(Dependency::Grid);
         add(Dependency::Form);
     }
-    for &fact in others {
+    for &fact in others.iter().chain(reached) {
         add(fact);
     }
     reads

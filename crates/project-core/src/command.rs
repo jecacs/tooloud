@@ -443,9 +443,9 @@ pub enum Command {
     ///
     /// The copy fills the voices that the parts in its scope hold when it
     /// runs. A proposal or a change of a work version that holds it therefore
-    /// reads the instrument of each of those parts, which a new or deleted
-    /// staff or voice advances, and for [`CopyScope::AllParts`] the parts of
-    /// the score. It is stale once they change.
+    /// reads the grid, the instrument of each of those parts, which a new or
+    /// deleted staff or voice advances, and for [`CopyScope::AllParts`] the
+    /// parts of the score. It is stale once they change.
     CopyMeasures {
         /// Ordered source measures to copy.
         source: Vec<MeasureId>,

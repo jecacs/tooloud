@@ -42,6 +42,10 @@ pub(crate) struct Finished {
     pub(crate) placement: Vec<PlacementChange>,
     /// Facts other than voices and measures that commands read.
     pub(crate) reads: Vec<Dependency>,
+    /// The facts that decide which bars and voices the copies of the batch
+    /// reached, or none when the batch passed the budget of recorded cells
+    /// and reads the whole document.
+    pub(crate) reached: Vec<Dependency>,
     /// Every fact that this batch would write.
     pub(crate) writes: Vec<Dependency>,
 }
@@ -356,28 +360,26 @@ impl Draft<'_> {
         let writes = writes_of(&region, &placement, facts);
 
         // Past the budget the batch reads the whole document, which covers
-        // every cell and every fact that decides which voices a copy reached.
-        let mut reads = self.reads;
-        if !self.cells_compact {
-            reads.extend(self.reached);
-        }
+        // every cell and every fact that decides what a copy reached.
+        let (touched_cells, reached) = if self.cells_compact {
+            (Vec::new(), Vec::new())
+        } else {
+            (self.touched_cells, self.reached)
+        };
         Finished {
             score: rebuilt_score,
             identities: self.identities,
             results: self.results,
             region,
             touched,
-            touched_cells: if self.cells_compact {
-                Vec::new()
-            } else {
-                self.touched_cells
-            },
+            touched_cells,
             created_notes: self.earlier_notes,
             contributors: self.contributors,
             timeline,
             media,
             placement,
-            reads,
+            reads: self.reads,
+            reached,
             writes,
         }
     }
