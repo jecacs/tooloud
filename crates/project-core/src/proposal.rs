@@ -18,7 +18,10 @@
 //! occurrences its review shows. A tempo change reads the tempo map and the
 //! form, and a clip that is added or split also reads its track, because its
 //! review shows where it sounds against the written music. Unlinking a clip
-//! reads its track only. A change of form
+//! reads its track only. A copy of measures fills the voices that the parts
+//! in its scope hold when it runs. It reads the instrument of each of those
+//! parts, also of one without a voice, and a copy of all parts reads the
+//! parts of the score with their staves and voices. A change of form
 //! reads the whole document, since it moves every later occurrence. A batch
 //! writes the voices and measures whose music changed and the tempo map, the
 //! form or the tracks it changed. Each fact has a version: the revision of the last

@@ -438,7 +438,9 @@ mod copy_dependencies {
         let proposal = proposed(&receipt);
         let shown = service.proposal(proposal).unwrap();
         assert!(shown.writes().is_empty());
-        assert!(shown.reads().contains(&Dependency::Document));
+        // The document stands for every fact, also for the parts and the
+        // voices that the copy reaches, so it is listed alone.
+        assert_eq!(shown.reads(), [Dependency::Document]);
         assert!(
             !shown
                 .reads()

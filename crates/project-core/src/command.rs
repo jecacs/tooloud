@@ -440,6 +440,12 @@ pub enum Command {
     /// `source` measures into consecutive measures starting at `target_start`,
     /// minting fresh identities for every copied entity and dropping
     /// boundary-crossing ties cleanly.
+    ///
+    /// The copy fills the voices that the parts in its scope hold when it
+    /// runs. A proposal or a change of a work version that holds it therefore
+    /// reads the instrument of each of those parts, which a new or deleted
+    /// staff or voice advances, and for [`CopyScope::AllParts`] the parts of
+    /// the score. It is stale once they change.
     CopyMeasures {
         /// Ordered source measures to copy.
         source: Vec<MeasureId>,
@@ -466,7 +472,7 @@ pub enum MeasureFormPlacement {
 /// Which parts [`Command::CopyMeasures`] copies.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CopyScope {
-    /// Copy every part in the score.
+    /// Copy every part that the score holds when the command runs.
     AllParts,
     /// Copy only the listed parts.
     Parts(Vec<PartId>),

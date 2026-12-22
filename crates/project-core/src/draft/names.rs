@@ -3,7 +3,7 @@
 use super::{Cell, Draft, NoteHome};
 use crate::{
     Command, CopyScope, Dependency, EventId, EventRef, GraceEventId, MeasureFormPlacement,
-    MeasureId, NoteId, NoteRef, PartId, VoiceSlot,
+    MeasureId, NoteId, NoteRef, Part, PartId, VoiceSlot,
 };
 
 impl Draft<'_> {
@@ -152,26 +152,32 @@ impl Draft<'_> {
                 ref scope,
             } => {
                 let grid = self.timeline.measures();
+                let (all, named): (bool, &[PartId]) = match scope {
+                    CopyScope::AllParts => (true, &[]),
+                    CopyScope::Parts(parts) => (false, parts),
+                };
                 let known = |part: &PartId| self.parts.iter().any(|held| held.id() == *part);
-                if matches!(scope, CopyScope::Parts(parts) if !parts.iter().all(known)) {
+                if !named.iter().all(known) {
                     return false;
                 }
-                let voices: Vec<VoiceSlot> = self
-                    .parts
-                    .iter()
-                    .filter(|part| match scope {
-                        CopyScope::AllParts => true,
-                        CopyScope::Parts(parts) => parts.contains(&part.id()),
-                    })
+                let mut voices: Vec<VoiceSlot> = Vec::new();
+                let scoped = |part: &&Part| all || named.contains(&part.id());
+                for part in self.parts.iter().filter(scoped) {
                     // One voice stands for its part, as targets name parts.
-                    .filter_map(|part| {
-                        let mut staves = part.staves().iter();
-                        staves.find_map(|staff| {
-                            let voice = staff.voices().first()?;
-                            Some(VoiceSlot::new(staff.id(), voice.number()))
-                        })
-                    })
-                    .collect();
+                    let mut staves = part.staves().iter();
+                    let voice = staves.find_map(|staff| {
+                        let voice = staff.voices().first()?;
+                        Some(VoiceSlot::new(staff.id(), voice.number()))
+                    });
+                    match voice {
+                        Some(voice) => voices.push(voice),
+                        // A part that is named without a voice is known by
+                        // its instrument alone, which the copy reads. Hidden,
+                        // it gets the answer of a part that does not exist.
+                        None if all || describes(Dependency::Instrument(part.id())) => {}
+                        None => return false,
+                    }
+                }
                 // A copy of nothing, of no part or past the last measure
                 // names nothing, and its refusal would tell of the grid.
                 let targets = grid

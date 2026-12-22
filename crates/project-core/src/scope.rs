@@ -89,7 +89,9 @@ pub struct WorkScope {
     /// that is linked to a pass shows where the pass starts,
     /// so it needs the form and the grid here. A new clip takes its source
     /// from a track listed here that plays it, which can be the track it is
-    /// added to.
+    /// added to. A copy that names a part without a voice needs the
+    /// instrument of that part here: no measure stands for such a part, and
+    /// without it the copy is refused like one that names no existing part.
     pub read: Vec<Target>,
     /// Where the holder may change the project. Deleting a measure, a part
     /// or a staff needs everything here that it can hold, whether it holds

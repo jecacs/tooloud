@@ -330,6 +330,23 @@ fn everything() -> Vec<Target> {
     targets
 }
 
+/// A part of the passage that has no staff yet, and so no voice.
+const EMPTY: u128 = 0x2A0A;
+
+/// The passage with a fourth part, a piano without a staff.
+fn passage_with_an_empty_part() -> Project {
+    let project = passage(None);
+    let mut parts = project.score().unwrap().parts().to_vec();
+    parts.push(Part::new(part(EMPTY), InstrumentAssignment::piano(), []).unwrap());
+    Project::with_media(
+        project.id(),
+        project.timeline().clone(),
+        Some(Score::new(parts).unwrap()),
+        project.media().clone(),
+    )
+    .unwrap()
+}
+
 /// The trusted caller of one session.
 struct Desk {
     service: CommandService,
@@ -375,6 +392,10 @@ impl Desk {
 
     fn undo(&mut self) -> Receipt {
         self.submit(Action::Undo).unwrap()
+    }
+
+    fn redo(&mut self) -> Receipt {
+        self.submit(Action::Redo).unwrap()
     }
 
     /// Issues a grant that shows the targets and allows changes to them.
@@ -1994,13 +2015,14 @@ mod selections {
             },
         }]);
         let main = desk.state();
-        // The copy read nothing of the new part, so it is not stale. Repeated
-        // now, it would copy one voice more than the version showed.
+        // The copy fills every part there is, so it read which parts there
+        // are, and one more has come since. Repeated now, it would copy one
+        // voice more than the version showed.
         assert_eq!(
             desk.select(work, &staged),
-            Err(WorkError::NotRepeatable {
-                change: staged[0],
-                reason: None,
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::ScoreStructure],
             })
         );
         assert_eq!(desk.state(), main);
@@ -3217,19 +3239,24 @@ mod sums {
         let position = MeasurePosition::new(measure, LocalOffset::new(rational(beat, 1)).unwrap());
         let value = dice.pick(&[quarter(), quarter(), half(), whole()])?;
         let steps = [Step::C, Step::D, Step::E];
-        // The first part is a guitar, the third a bass. Other parts are
-        // pitched, also the ones that a command added.
-        let input = |dice: &mut Dice| match part_index {
-            0 | 2 => NoteInput::Fret {
-                fingering: fingering(
-                    u8::try_from(1 + dice.roll(3)).unwrap(),
-                    u8::try_from(dice.roll(3)).unwrap(),
-                ),
-                key: g_major(),
-            },
-            _ => NoteInput::Pitched {
-                written: natural(steps[dice.roll(3)], 4),
-            },
+        // The guitar and the bass take a fret, wherever a deletion has left
+        // them in the score. Other parts are pitched, also the ones that a
+        // command added.
+        let fretted = score.parts()[part_index].instrument().fretted().is_some();
+        let input = |dice: &mut Dice| {
+            if fretted {
+                NoteInput::Fret {
+                    fingering: fingering(
+                        u8::try_from(1 + dice.roll(3)).unwrap(),
+                        u8::try_from(dice.roll(3)).unwrap(),
+                    ),
+                    key: g_major(),
+                }
+            } else {
+                NoteInput::Pitched {
+                    written: natural(steps[dice.roll(3)], 4),
+                }
+            }
         };
         let target = |dice: &mut Dice, event: EventId| match dice.pick(inserted) {
             Some(index) if dice.roll(2) == 0 => EventRef::Inserted(index),
@@ -3237,7 +3264,7 @@ mod sums {
         };
         let staff = voice.staff();
         let at_beat = quarters(i64::try_from(4 * dice.roll(3)).unwrap());
-        Some(match dice.roll(40) {
+        Some(match dice.roll(44) {
             0..=9 => Command::InsertNote {
                 voice,
                 position,
@@ -3354,17 +3381,13 @@ mod sums {
                     at: SourceFrame::new(range.start().get() + range.frames() / 2),
                 }
             }
-            36 => Command::CopyMeasures {
-                source: vec![measure],
-                target_start: dice.pick(&grid[..grid.len().min(4)])?,
-                scope: CopyScope::AllParts,
-            },
+            36 | 41..=43 => copy(dice, project)?,
             37 => drop_d(),
             38 => Command::AddVoice {
                 staff,
                 voice: VoiceNumber::new(2).unwrap(),
             },
-            _ => match dice.roll(3) {
+            39 => match dice.roll(3) {
                 0 => Command::ChangeForm {
                     order: grid.iter().copied().chain([measure]).collect(),
                 },
@@ -3381,6 +3404,47 @@ mod sums {
                     voices_per_staff: 1,
                 },
             },
+            _ => deletion(dice, project)?,
+        })
+    }
+
+    /// Deletes a part of `project` or one of its staves, with the voices.
+    fn deletion(dice: &mut Dice, project: &Project) -> Option<Command> {
+        let parts: Vec<&Part> = project.score().unwrap().parts().iter().collect();
+        let part = dice.pick(&parts)?;
+        Some(match dice.roll(2) {
+            0 => Command::DeletePart { part: part.id() },
+            _ => {
+                let staves: Vec<StaffId> = part.staves().iter().map(Staff::id).collect();
+                Command::DeleteStaff {
+                    staff: dice.pick(&staves)?,
+                }
+            }
+        })
+    }
+
+    /// Copies one of the first four bars of `project` onto another: for all
+    /// parts, or for one or two parts that it names, sometimes one of them
+    /// twice.
+    fn copy(dice: &mut Dice, project: &Project) -> Option<Command> {
+        let grid = project.timeline().measures();
+        let bars: Vec<MeasureId> = grid.iter().take(4).map(Measure::id).collect();
+        let score = project.score().unwrap();
+        let parts: Vec<PartId> = score.parts().iter().map(Part::id).collect();
+        let scope = match dice.roll(4) {
+            0 => CopyScope::AllParts,
+            _ => {
+                let mut named = vec![dice.pick(&parts)?];
+                if dice.roll(2) == 0 {
+                    named.push(dice.pick(&parts)?);
+                }
+                CopyScope::Parts(named)
+            }
+        };
+        Some(Command::CopyMeasures {
+            source: vec![dice.pick(&bars)?],
+            target_start: dice.pick(&bars)?,
+            scope,
         })
     }
 
@@ -3496,6 +3560,9 @@ mod sums {
         // Counts that keep the test from passing on empty cases.
         let (mut changes, mut selected, mut partial, mut stale, mut rebased) = (0, 0, 0, 0, 0);
         let (mut published, mut late, mut joined) = (0, 0, 0);
+        // Versions that copy measures after a part or a staff has gone, and
+        // the selections that hold such a copy.
+        let (mut reached, mut reaching) = (0, 0);
         for seed in 0..160 {
             let mut dice = Dice(seed);
             let mut desk = Desk::passage();
@@ -3526,10 +3593,21 @@ mod sums {
                 }
             }
             let work = desk.work(targets);
+            // Every fourth version first loses a part or a staff, and copies
+            // measures after its other stages.
+            let directed = seed % 4 == 0;
+            let version = |desk: &Desk| desk.service.work(work).unwrap().candidate().clone();
+            if directed {
+                let gone = deletion(&mut dice, &version(&desk));
+                desk.try_stage(work, gone).ok();
+            }
             for _ in 0..8 {
-                let candidate = desk.service.work(work).unwrap().candidate().clone();
-                let commands = batch(&mut dice, &candidate);
+                let commands = batch(&mut dice, &version(&desk));
                 desk.try_stage(work, commands).ok();
+            }
+            if directed {
+                let copied = copy(&mut dice, &version(&desk));
+                desk.try_stage(work, copied).ok();
             }
 
             // What each change did, from the versions the prefixes lead to.
@@ -3537,6 +3615,28 @@ mod sums {
             changes += staged.len();
             let commands = |&id: &ChangeId| desk.change(work, id).commands().len();
             joined += staged.iter().filter(|id| commands(id) > 2).count();
+            let holds = |index: usize, wanted: fn(&Command) -> bool| {
+                let mut commands = desk.change(work, staged[index]).commands().iter();
+                commands.any(wanted)
+            };
+            let first_deletion = (0..staged.len()).find(|&index| {
+                holds(index, |command| {
+                    matches!(
+                        command,
+                        Command::DeletePart { .. } | Command::DeleteStaff { .. }
+                    )
+                })
+            });
+            let later_copies: Vec<usize> = first_deletion
+                .into_iter()
+                .flat_map(|first| first + 1..staged.len())
+                .filter(|&index| {
+                    holds(index, |command| {
+                        matches!(command, Command::CopyMeasures { .. })
+                    })
+                })
+                .collect();
+            reached += usize::from(!later_copies.is_empty());
             let mut states = vec![facts(desk.service.snapshot())];
             for end in 1..=staged.len() {
                 let proposal = desk.select(work, &staged[..end]).unwrap();
@@ -3590,6 +3690,7 @@ mod sums {
                 };
                 selected += 1;
                 partial += usize::from(ids.len() < staged.len());
+                reaching += usize::from(later_copies.iter().any(|copy| chosen.contains(copy)));
                 rebased += usize::from(
                     desk.service.revision() > desk.service.work(work).unwrap().base().revision(),
                 );
@@ -3642,10 +3743,12 @@ mod sums {
         }
         println!(
             "{changes} changes, {selected} selections, {partial} partial, {rebased} rebased, \
-             {stale} stale, {published} published, {late} late, {joined} of three or more commands"
+             {stale} stale, {published} published, {late} late, {joined} of three or more \
+             commands, {reached} versions with a copy after a deletion, in {reaching} selections"
         );
         assert!(changes > 1_000 && partial > 400 && rebased > 50 && stale > 50);
         assert!(published > 20 && late > 5 && joined > 20);
+        assert!(reached > 25 && reaching > 50);
     }
 }
 
@@ -4819,6 +4922,89 @@ mod disclosure {
     }
 
     #[test]
+    fn a_copy_that_names_a_hidden_part_without_a_voice_answers_as_for_a_missing_part() {
+        let copy = |parts: &[PartId]| Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope: CopyScope::Parts(parts.to_vec()),
+        };
+        let refused = Err(WorkError::OutOfScope { command: 0 });
+        let (guitar, empty, missing) = (part(GUITAR), part(EMPTY), part(0xFFFF));
+        // The fourth part has no staff, and so no bar that a target could
+        // name. Whether a copy may name it must not tell that it exists.
+        let mut desk = Desk::start(passage_with_an_empty_part());
+        let scope = vec![bars(GUITAR, &[1, 2])];
+        let id = work(&mut desk, scope.clone(), scope.clone());
+        assert_eq!(desk.try_stage(id, [copy(&[guitar, missing])]), refused);
+        assert_eq!(desk.try_stage(id, [copy(&[guitar, empty])]), refused);
+        assert_eq!(desk.try_stage(id, [copy(&[empty])]), refused);
+        assert_eq!(desk.stage(id, [copy(&[guitar])]).len(), 1);
+
+        // A holder that reads the instrument of the part knows of it and may
+        // name it. The copy fills the guitar alone.
+        let mut read = scope.clone();
+        read.push(Target::Instrument(empty));
+        let id = work(&mut desk, read, scope);
+        let staged = desk.stage(id, [copy(&[guitar, empty])]);
+        assert_eq!(staged.len(), 1);
+        assert_eq!(desk.change(id, staged[0]).effect().events.len(), 1);
+        assert_eq!(desk.try_stage(id, [copy(&[guitar, missing])]), refused);
+
+        // A copy of all parts names none of them, so a part without a voice
+        // does not stand in its way, hidden or not.
+        let id = desk.work(everything());
+        let all = Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope: CopyScope::AllParts,
+        };
+        assert_eq!(desk.stage(id, [all]).len(), 1);
+    }
+
+    /// A copy of all parts read which parts there are. Why it is stale is
+    /// told to its holder only under a grant that shows them.
+    #[test]
+    fn a_stale_copy_of_all_parts_tells_of_the_parts_only_to_a_holder_that_reads_them() {
+        let copy = Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope: CopyScope::AllParts,
+        };
+        let mut desk = Desk::passage();
+        let mut without_parts = everything();
+        without_parts.retain(|target| *target != Target::ScoreStructure);
+        let shown = work(&mut desk, everything(), everything());
+        let hidden = work(&mut desk, without_parts, everything());
+        let from_shown = desk.stage(shown, [copy.clone()]);
+        let from_hidden = desk.stage(hidden, [copy]);
+        // By hand, a second bass.
+        desk.edit([Command::AddPart {
+            instrument: InstrumentAssignment::standard_bass(Capo::NONE).unwrap(),
+            staves: 1,
+            voices_per_staff: 1,
+        }]);
+        let revision = WorkRevision::new(1);
+        let stale = |work| {
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::ScoreStructure],
+            })
+        };
+        // The musician learns of it for both versions.
+        for (work, staged) in [(shown, &from_shown), (hidden, &from_hidden)] {
+            assert_eq!(desk.service.select(work, revision, staged), stale(work));
+        }
+        assert_eq!(
+            desk.delegate(shown).select(shown, revision, &from_shown),
+            stale(shown)
+        );
+        assert_eq!(
+            desk.delegate(hidden).select(hidden, revision, &from_hidden),
+            Err(WorkError::Withheld)
+        );
+    }
+
+    #[test]
     fn a_new_form_in_the_version_opens_no_bar_for_reading() {
         // Bar 2 plays twice. The holder may read its first pass, which shows
         // nothing of a bar that both passes share, and may change the form
@@ -4926,5 +5112,489 @@ mod disclosure {
         assert!(matches!(alone, Err(WorkError::Command(_))), "{alone:?}");
         assert_eq!(told(Some(&hit)), Err(WorkError::Withheld));
         assert_eq!(told(Some(&flam)), Err(WorkError::Withheld));
+    }
+}
+
+mod copies_and_the_parts_they_reach {
+    use super::*;
+    use librecompose_project_core::CopyScope;
+
+    /// The MIDI numbers of the piano's two staves, low to high.
+    fn piano(project: &Project) -> Vec<u8> {
+        let mut notes: Vec<u8> = project
+            .describe_notes()
+            .filter(|note| note.part == part(PIANO))
+            .filter_map(|note| note.midi())
+            .collect();
+        notes.sort_unstable();
+        notes
+    }
+
+    fn copy_bar_one_onto_bar_two(scope: CopyScope) -> Command {
+        Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope,
+        }
+    }
+
+    /// In a version: the piano part is deleted, then bar 1 is copied onto bar
+    /// 2 of all parts. The version shows one guitar event added by the copy.
+    /// The copy alone builds on the deletion and must say so.
+    #[test]
+    fn a_copy_of_all_parts_requires_the_deletion_of_a_part_before_it() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let deletion = desk.stage(work, [Command::DeletePart { part: part(PIANO) }]);
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]);
+        assert_eq!(desk.change(work, copy[0]).effect().events.len(), 1);
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &copy),
+            Err(WorkError::MissingPrerequisites {
+                change: copy[0],
+                missing: deletion.clone(),
+            })
+        );
+        assert_eq!(desk.state(), main);
+        assert_eq!(piano(desk.service.snapshot()), [48, 60, 64]);
+    }
+
+    /// The same with the piano named in the scope, after both of its staves
+    /// were deleted in the version.
+    #[test]
+    fn a_copy_requires_the_deletion_of_the_staves_of_a_part_it_names() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let mut deletions = Vec::new();
+        for staff in [PIANO_UPPER, PIANO_LOWER] {
+            let staff = StaffId::new(staff).unwrap();
+            deletions.extend(desk.stage(work, [Command::DeleteStaff { staff }]));
+        }
+        let scope = CopyScope::Parts(vec![part(GUITAR), part(PIANO)]);
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(scope)]);
+        let main = desk.state();
+        match desk.select(work, &copy) {
+            Err(WorkError::MissingPrerequisites { change, missing }) => {
+                assert_eq!(change, copy[0]);
+                assert!(!missing.is_empty() && missing.iter().all(|id| deletions.contains(id)));
+            }
+            other => panic!("expected the missing deletions to be named, got {other:?}"),
+        }
+        assert_eq!(desk.state(), main);
+        assert_eq!(piano(desk.service.snapshot()), [48, 60, 64]);
+    }
+
+    /// The musician deletes the piano, a grant that names it is issued, the
+    /// copy of all parts is staged, and the musician takes the deletion back.
+    /// The parts that the copy reaches have changed since the base.
+    #[test]
+    fn a_copy_of_all_parts_is_stale_once_a_part_came_back() {
+        let mut desk = Desk::passage();
+        desk.edit([Command::DeletePart { part: part(PIANO) }]);
+        let work = desk.work(everything());
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]);
+        desk.undo();
+        assert_eq!(piano(desk.service.snapshot()), [48, 60, 64]);
+        let main = desk.state();
+        assert!(
+            matches!(desk.select(work, &copy), Err(WorkError::BaseChanged { .. })),
+            "a part came back since the base, so the copy is stale"
+        );
+        assert_eq!(desk.state(), main);
+    }
+
+    fn copy(source: &[u128], target: u128, scope: CopyScope) -> Command {
+        Command::CopyMeasures {
+            source: source.iter().map(|&number| bar(number)).collect(),
+            target_start: bar(target),
+            scope,
+        }
+    }
+
+    fn guitar_alone() -> CopyScope {
+        CopyScope::Parts(vec![part(GUITAR)])
+    }
+
+    fn second_bass() -> Command {
+        Command::AddPart {
+            instrument: InstrumentAssignment::standard_bass(Capo::NONE).unwrap(),
+            staves: 1,
+            voices_per_staff: 1,
+        }
+    }
+
+    /// The part and the first voice of the first staff that an edit added.
+    fn added(receipt: &Receipt) -> (PartId, VoiceSlot) {
+        let Outcome::Edited { results, .. } = &receipt.outcome else {
+            panic!("expected an edit");
+        };
+        let (part, staff) = match results[0] {
+            CommandResult::PartAdded { part, ref staves } => (part, staves[0]),
+            CommandResult::StaffAdded { part, staff } => (part, staff),
+            ref other => panic!("expected a part or a staff, got {other:?}"),
+        };
+        (part, VoiceSlot::new(staff, VoiceNumber::new(1).unwrap()))
+    }
+
+    /// Everything, and every bar of one more part.
+    fn everything_and(part: PartId) -> Vec<Target> {
+        let mut targets = everything();
+        targets.push(Target::Instrument(part));
+        targets.push(Target::Measures {
+            part,
+            measures: (1..=8).map(bar).collect(),
+        });
+        targets
+    }
+
+    /// A quarter note on beat 1 of bar 2, as a bass frets it.
+    fn note_in_bar_two(voice: VoiceSlot) -> Command {
+        Command::InsertNote {
+            voice,
+            position: at(2, 0, 1),
+            value: quarter(),
+            input: NoteInput::Fret {
+                fingering: fingering(3, 3),
+                key: g_major(),
+            },
+        }
+    }
+
+    fn held(project: &Project, voice: VoiceSlot) -> usize {
+        project
+            .score()
+            .unwrap()
+            .voice(voice)
+            .unwrap()
+            .events()
+            .len()
+    }
+
+    /// The deletion and the copy are two changes of one stage.
+    #[test]
+    fn a_copy_requires_the_deletion_of_its_own_stage() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let staged = desk.stage(
+            work,
+            [
+                Command::DeletePart { part: part(PIANO) },
+                copy_bar_one_onto_bar_two(CopyScope::AllParts),
+            ],
+        );
+        assert_eq!(staged.len(), 2);
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &staged[1..]),
+            Err(WorkError::MissingPrerequisites {
+                change: staged[1],
+                missing: staged[..1].to_vec(),
+            })
+        );
+        assert_eq!(desk.state(), main);
+    }
+
+    /// The guitar loses its only staff in the version, so the copy of all
+    /// parts fills bar 1 of the piano alone. On the project it would also
+    /// empty bar 1 of the guitar.
+    #[test]
+    fn a_copy_of_all_parts_requires_the_deletion_of_the_only_staff_of_a_part() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let staff = StaffId::new(GUITAR_STAFF).unwrap();
+        let deletion = desk.stage(work, [Command::DeleteStaff { staff }]);
+        let copy = desk.stage(work, [copy(&[2], 1, CopyScope::AllParts)]);
+        // The chord and the low note of the piano.
+        assert_eq!(desk.change(work, copy[0]).effect().events.len(), 2);
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &copy),
+            Err(WorkError::MissingPrerequisites {
+                change: copy[0],
+                missing: deletion,
+            })
+        );
+        assert_eq!(desk.state(), main);
+        assert_eq!(events(desk.service.snapshot(), GUITAR_STAFF).len(), 1);
+    }
+
+    /// The holder of the grant gets the same answer: it names its own
+    /// changes and nothing else.
+    #[test]
+    fn a_delegate_is_told_which_deletion_its_copy_lacks() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let deletion = desk.stage(work, [Command::DeletePart { part: part(PIANO) }]);
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]);
+        let expected = desk.service.work(work).unwrap().revision();
+        let main = desk.state();
+        assert_eq!(
+            desk.delegate(work).select(work, expected, &copy),
+            Err(WorkError::MissingPrerequisites {
+                change: copy[0],
+                missing: deletion,
+            })
+        );
+        assert_eq!(desk.state(), main);
+    }
+
+    /// Without the piano, bars 3 and 2 are empty in every part, so the copy
+    /// finds nothing to do and its change shows no difference at all. On the
+    /// project it would empty bar 2 of the piano.
+    #[test]
+    fn a_copy_that_changes_nothing_requires_the_deletion_before_it() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let staged = desk.stage(
+            work,
+            [
+                Command::DeletePart { part: part(PIANO) },
+                copy(&[3], 2, CopyScope::AllParts),
+            ],
+        );
+        let [deletion, copy] = staged[..] else {
+            panic!("expected two changes, got {staged:?}");
+        };
+        let effect = desk.change(work, copy).effect();
+        assert!(effect.events.is_empty() && effect.writes.is_empty());
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &[copy]),
+            Err(WorkError::MissingPrerequisites {
+                change: copy,
+                missing: vec![deletion],
+            })
+        );
+        assert_eq!(desk.state(), main);
+        assert_eq!(piano(desk.service.snapshot()), [48, 60, 64]);
+    }
+
+    /// Bar 2 holds music of the piano. On the project the copy alone would
+    /// make events that the version never showed, and the answer still names
+    /// the deletion it lacks.
+    #[test]
+    fn a_copy_from_a_bar_with_music_of_the_deleted_part_names_the_deletion() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let deletion = desk.stage(work, [Command::DeletePart { part: part(PIANO) }]);
+        let copy = desk.stage(work, [copy(&[1, 2], 3, CopyScope::AllParts)]);
+        // The note of the guitar from bar 1.
+        assert_eq!(desk.change(work, copy[0]).effect().events.len(), 1);
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &copy),
+            Err(WorkError::MissingPrerequisites {
+                change: copy[0],
+                missing: deletion,
+            })
+        );
+        assert_eq!(desk.state(), main);
+    }
+
+    /// A second bass with a note in bar 2 came and went by Undo before the
+    /// grant, which names it all the same. Redo brings both back, and the
+    /// copy would empty that bar.
+    #[test]
+    fn a_copy_of_all_parts_is_stale_once_redo_brought_a_part_back() {
+        let mut desk = Desk::passage();
+        let made = desk.edit([second_bass()]);
+        let (second, voice) = added(&made);
+        desk.edit([note_in_bar_two(voice)]);
+        desk.undo();
+        desk.undo();
+        let work = desk.work(everything_and(second));
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]);
+        desk.redo();
+        desk.redo();
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &copy),
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::ScoreStructure],
+            })
+        );
+        assert_eq!(desk.state(), main);
+        assert_eq!(held(desk.service.snapshot(), voice), 1);
+    }
+
+    /// Limited to the guitar, the copy never looks at the piano: it needs no
+    /// deletion and leaves the piano as it is.
+    #[test]
+    fn a_copy_of_the_guitar_alone_is_selected_without_the_deletion() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        desk.stage(work, [Command::DeletePart { part: part(PIANO) }]);
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(guitar_alone())]);
+        assert_eq!(desk.change(work, copy[0]).requires(), []);
+        let proposal = desk.select(work, &copy).unwrap();
+        desk.publish(proposal).unwrap();
+        let project = desk.service.snapshot();
+        assert_eq!(piano(project), [48, 60, 64]);
+        assert_eq!(events(project, GUITAR_STAFF).len(), 2);
+    }
+
+    /// Selected together, the deletion and the copy do what the version
+    /// showed.
+    #[test]
+    fn the_deletion_and_the_copy_together_do_what_the_version_showed() {
+        let mut desk = Desk::passage();
+        let work = desk.work(everything());
+        let mut both = desk.stage(work, [Command::DeletePart { part: part(PIANO) }]);
+        both.extend(desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]));
+        // The copy is listed first, and the deletion still applies first.
+        both.reverse();
+        let proposal = desk.select(work, &both).unwrap();
+        desk.publish(proposal).unwrap();
+        let shown = desk.service.work(work).unwrap().candidate();
+        assert_eq!(desk.service.snapshot().score(), shown.score());
+        assert_eq!(piano(desk.service.snapshot()), []);
+        assert_eq!(events(desk.service.snapshot(), GUITAR_STAFF).len(), 2);
+    }
+
+    /// A copy that names its parts reads nothing of the others. By hand, a
+    /// new part, a second voice in the piano and a second staff for the bass
+    /// leave it fresh.
+    #[test]
+    fn a_copy_of_named_parts_stays_fresh_when_other_parts_change() {
+        let grown = [
+            second_bass(),
+            Command::AddVoice {
+                staff: StaffId::new(PIANO_UPPER).unwrap(),
+                voice: VoiceNumber::new(2).unwrap(),
+            },
+            Command::AddStaff {
+                part: part(BASS),
+                voices: 1,
+            },
+        ];
+        for by_hand in grown {
+            let mut desk = Desk::passage();
+            let work = desk.work(everything());
+            let copy = desk.stage(work, [copy_bar_one_onto_bar_two(guitar_alone())]);
+            desk.edit([by_hand.clone()]);
+            let proposal = desk.select(work, &copy);
+            let proposal = proposal.unwrap_or_else(|error| panic!("{by_hand:?}: {error:?}"));
+            assert_eq!(desk.publish(proposal).unwrap().revision, Revision::new(2));
+            assert_eq!(events(desk.service.snapshot(), GUITAR_STAFF).len(), 2);
+            assert_eq!(piano(desk.service.snapshot()), [48, 60, 64]);
+        }
+    }
+
+    /// The same three edits change which voices a copy of all parts fills.
+    #[test]
+    fn a_copy_of_all_parts_is_stale_when_any_part_gets_a_voice_or_a_staff() {
+        let piano = Dependency::Instrument(part(PIANO));
+        let bass = Dependency::Instrument(part(BASS));
+        let grown = [
+            (second_bass(), vec![Dependency::ScoreStructure]),
+            (
+                Command::AddVoice {
+                    staff: StaffId::new(PIANO_UPPER).unwrap(),
+                    voice: VoiceNumber::new(2).unwrap(),
+                },
+                vec![piano, Dependency::ScoreStructure],
+            ),
+            (
+                Command::AddStaff {
+                    part: part(BASS),
+                    voices: 1,
+                },
+                vec![bass, Dependency::ScoreStructure],
+            ),
+        ];
+        for (by_hand, changed) in grown {
+            let mut desk = Desk::passage();
+            let work = desk.work(everything());
+            let copy = desk.stage(work, [copy_bar_one_onto_bar_two(CopyScope::AllParts)]);
+            desk.edit([by_hand]);
+            assert_eq!(
+                desk.select(work, &copy),
+                Err(WorkError::BaseChanged { work, changed })
+            );
+        }
+    }
+
+    /// A part that is named without a staff has no voice for the copy to
+    /// fill. By hand it gets a staff with a note in bar 2, which is within
+    /// the grant and which the copy would now empty.
+    #[test]
+    fn a_copy_is_stale_once_a_part_it_names_got_its_first_staff() {
+        let mut desk = Desk::start(passage_with_an_empty_part());
+        let work = desk.work(everything_and(part(EMPTY)));
+        let scope = CopyScope::Parts(vec![part(GUITAR), part(EMPTY)]);
+        let copy = desk.stage(work, [copy_bar_one_onto_bar_two(scope)]);
+        let made = desk.edit([Command::AddStaff {
+            part: part(EMPTY),
+            voices: 1,
+        }]);
+        let (_, voice) = added(&made);
+        desk.edit([Command::InsertNote {
+            voice,
+            position: at(2, 0, 1),
+            value: quarter(),
+            input: NoteInput::Pitched {
+                written: natural(Step::C, 4),
+            },
+        }]);
+        let main = desk.state();
+        assert_eq!(
+            desk.select(work, &copy),
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::Instrument(part(EMPTY))],
+            })
+        );
+        assert_eq!(desk.state(), main);
+        assert_eq!(held(desk.service.snapshot(), voice), 1);
+    }
+
+    fn propose(desk: &mut Desk, command: Command) -> ProposalId {
+        let receipt = desk.submit(Action::Propose {
+            commands: vec![command],
+            playability: Playability::Report,
+        });
+        match receipt.unwrap().outcome {
+            Outcome::Proposed { proposal } => proposal,
+            other => panic!("expected a proposal, got {other:?}"),
+        }
+    }
+
+    /// The dependency belongs to the command, so a proposal made directly
+    /// from a copy carries it as well.
+    #[test]
+    fn a_proposed_copy_of_all_parts_is_stale_after_a_part_was_added() {
+        let mut desk = Desk::passage();
+        let all = propose(&mut desk, copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        let named = propose(&mut desk, copy_bar_one_onto_bar_two(guitar_alone()));
+        desk.edit([second_bass()]);
+        assert_eq!(
+            desk.service.review(all, Evidence::ScoreOnly),
+            Err(CommandError::StaleProposal {
+                proposal: all,
+                changed: vec![Dependency::ScoreStructure],
+            })
+        );
+        assert_eq!(desk.publish(named).unwrap().revision, Revision::new(2));
+        assert_eq!(events(desk.service.snapshot(), GUITAR_STAFF).len(), 2);
+    }
+
+    #[test]
+    fn a_proposed_copy_is_stale_once_a_part_it_names_got_its_first_staff() {
+        let mut desk = Desk::start(passage_with_an_empty_part());
+        let scope = CopyScope::Parts(vec![part(GUITAR), part(EMPTY)]);
+        let proposal = propose(&mut desk, copy_bar_one_onto_bar_two(scope));
+        desk.edit([Command::AddStaff {
+            part: part(EMPTY),
+            voices: 1,
+        }]);
+        assert_eq!(
+            desk.service.review(proposal, Evidence::ScoreOnly),
+            Err(CommandError::StaleProposal {
+                proposal,
+                changed: vec![Dependency::Instrument(part(EMPTY))],
+            })
+        );
     }
 }

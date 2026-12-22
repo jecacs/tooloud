@@ -12,7 +12,7 @@ use crate::proposal::State;
 use crate::scope::{Grant, Granted};
 use crate::work::{Footprint, Staged};
 use crate::{
-    ChangeId, Command, CommandResult, Dependency, Effect, GrantId, Playability, Project,
+    Change, ChangeId, Command, CommandResult, Dependency, Effect, GrantId, Playability, Project,
     ProposalId, Revision, Selection, View, WorkError, WorkRevision, WorkScope, WorkVersion,
     WorkVersionId,
 };
@@ -90,6 +90,12 @@ impl CommandService {
     /// was published since the base stays as it is, as long as it left every
     /// fact alone that the selected changes read.
     ///
+    /// Prerequisites and facts are checked first. Then each change has to
+    /// give the results it gave in the version, and together they may write
+    /// only facts that they wrote there: whatever a command depends on
+    /// without a record of it, a selection never changes music that no
+    /// selected change touched.
+    ///
     /// # Errors
     ///
     /// Returns [`WorkError::UnknownWork`], [`WorkError::WorkDiscarded`],
@@ -129,7 +135,14 @@ impl CommandService {
                 reason,
             });
         }
-        let checked = check(&self.snapshot, draft.finish(), version.playability())?;
+        let finished = draft.finish();
+        if let Some(change) = self.stray(&chosen, &finished.writes) {
+            return Err(WorkError::NotRepeatable {
+                change,
+                reason: None,
+            });
+        }
+        let checked = check(&self.snapshot, finished, version.playability())?;
         let selection = Selection {
             work,
             revision: expected,
@@ -168,6 +181,25 @@ impl CommandService {
     fn work_grant(&self, grant: GrantId) -> Result<(&Grant, &Granted), CommandError> {
         let held = self.live_grant(grant)?;
         Ok((held, held.work.as_ref().ok_or(CommandError::Denied)?))
+    }
+
+    /// Returns the change that strays when the chosen changes, repeated on
+    /// the current project, write a fact that none of them wrote in the
+    /// version: the first one, in staged order, after which the fact is
+    /// written. `writes` lists what the whole repetition writes.
+    ///
+    /// Only a refusal pays for finding the change, by repeating the changes
+    /// once more.
+    fn stray(&self, chosen: &[&Change], writes: &[Dependency]) -> Option<ChangeId> {
+        let staged = chosen.iter().flat_map(|change| &change.effect().writes);
+        let staged: HashSet<&Dependency> = staged.collect();
+        let fact = writes.iter().find(|fact| !staged.contains(fact))?;
+        let mut draft = Draft::new(&self.snapshot);
+        let first = chosen.iter().find(|change| {
+            let repeated = draft.replay(change.commands(), change.identities());
+            repeated.is_err() || draft.clone().finish().writes.contains(fact)
+        });
+        first.or(chosen.last()).map(|change| change.id())
     }
 
     /// Opens a version on the snapshot its grant was issued on.
@@ -541,5 +573,257 @@ impl WorkDelegate<'_> {
             Ok(version) if version.grant() != self.grant => Err(WorkError::UnknownWork(work)),
             version => version,
         }
+    }
+}
+
+/// The two checks of a selection that stand under its prerequisites and its
+/// facts.
+///
+/// A complete record of what the commands depend on leaves these checks
+/// nothing to refuse, so no request reaches them from outside. Each test here
+/// makes one change forget what it read and what it requires, as a command
+/// with a dependency that the service does not record would leave it.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Action, Alteration, Capo, CopyScope, Event, EventId, Fingering, Fret, InstrumentAssignment,
+        KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, NoteInput,
+        NoteValue, OperationId, OrdinaryLength, Part, PartId, ProjectId, Rational, Request, Score,
+        SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, Target, Timeline, Voice,
+        VoiceNumber, VoiceSlot, WrittenValue,
+    };
+
+    const GUITAR_STAFF: u128 = 1;
+    const PIANO_STAFF: u128 = 2;
+
+    fn bar(number: u128) -> MeasureId {
+        MeasureId::new(number).unwrap()
+    }
+
+    fn guitar() -> PartId {
+        PartId::new(1).unwrap()
+    }
+
+    fn piano() -> PartId {
+        PartId::new(2).unwrap()
+    }
+
+    fn voice(staff: u128) -> VoiceSlot {
+        VoiceSlot::new(StaffId::new(staff).unwrap(), VoiceNumber::new(1).unwrap())
+    }
+
+    fn quarter() -> WrittenValue {
+        WrittenValue::new(NoteValue::Quarter, 0).unwrap()
+    }
+
+    fn open_first_string() -> Fingering {
+        Fingering::new(StringNumber::new(1).unwrap(), Fret::new(0))
+    }
+
+    /// Four bars of 4/4. The guitar opens bar 1 with E4 on its open first
+    /// string. The piano opens bar 2 with C4, and its bar 1 is empty.
+    fn duo() -> Project {
+        let length = OrdinaryLength::new(Rational::new(4, 1).unwrap()).unwrap();
+        let pitch = |step| SpelledPitch::new(step, Alteration::Natural, 4).unwrap();
+        let opening = |number, event: u128, note| {
+            let position = MeasurePosition::new(bar(number), LocalOffset::ZERO);
+            Event::new(EventId::new(event).unwrap(), position, quarter(), note).unwrap()
+        };
+        let staff = |id: u128, event| {
+            let voice = Voice::new(VoiceNumber::new(1).unwrap(), [event]).unwrap();
+            Staff::new(StaffId::new(id).unwrap(), [voice]).unwrap()
+        };
+        let e4 = Note::fretted(
+            NoteId::new(0x11).unwrap(),
+            pitch(Step::E),
+            open_first_string(),
+        );
+        let c4 = Note::pitched(NoteId::new(0x21).unwrap(), pitch(Step::C));
+        let parts = [
+            Part::new(
+                guitar(),
+                InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+                [staff(GUITAR_STAFF, opening(1, 0x10, e4))],
+            )
+            .unwrap(),
+            Part::new(
+                piano(),
+                InstrumentAssignment::piano(),
+                [staff(PIANO_STAFF, opening(2, 0x20, c4))],
+            )
+            .unwrap(),
+        ];
+        let measures = (1..=4).map(|number| Measure::new(bar(number), length));
+        Project::new(
+            ProjectId::new(1).unwrap(),
+            Timeline::new(measures).unwrap(),
+            Some(Score::new(parts).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// One session with one work version under a grant over everything.
+    struct Bench {
+        service: CommandService,
+        work: WorkVersionId,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let mut targets = vec![
+                Target::ScoreStructure,
+                Target::StaffMarkings(StaffId::new(PIANO_STAFF).unwrap()),
+            ];
+            for part in [guitar(), piano()] {
+                targets.push(Target::Instrument(part));
+                targets.push(Target::Measures {
+                    part,
+                    measures: (1..=4).map(bar).collect(),
+                });
+            }
+            let scope = WorkScope {
+                read: targets.clone(),
+                edit: targets,
+            };
+            let mut service = CommandService::open(duo(), SessionId::new(1).unwrap());
+            let grant = service.grant_work(&scope).unwrap();
+            let work = service.open_work(grant, Playability::Report).unwrap();
+            Self { service, work }
+        }
+
+        fn revision(&self) -> WorkRevision {
+            self.service.work(self.work).unwrap().revision()
+        }
+
+        /// Stages one command and returns the change it became.
+        fn stage(&mut self, command: Command) -> ChangeId {
+            let expected = self.revision();
+            self.service.stage(self.work, expected, &[command]).unwrap();
+            let version = self.service.work(self.work).unwrap();
+            version.changes().last().unwrap().id()
+        }
+
+        fn forget(&mut self, change: ChangeId) {
+            let Some(Some(version)) = self.service.works.get_mut(&self.work) else {
+                panic!("the version is live");
+            };
+            version.forget_dependencies(change);
+        }
+
+        fn select(&mut self, changes: &[ChangeId]) -> Result<ProposalId, WorkError> {
+            let expected = self.revision();
+            self.service.select(self.work, expected, changes)
+        }
+    }
+
+    fn copy_bar_one_onto_bar_two(scope: CopyScope) -> Command {
+        Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope,
+        }
+    }
+
+    /// A quarter note of the guitar on a beat of a bar.
+    fn guitar_note(number: u128, beat: i64) -> Command {
+        let onset = LocalOffset::new(Rational::new(beat, 1).unwrap()).unwrap();
+        Command::InsertNote {
+            voice: voice(GUITAR_STAFF),
+            position: MeasurePosition::new(bar(number), onset),
+            value: quarter(),
+            input: NoteInput::Fret {
+                fingering: open_first_string(),
+                key: KeySignature::new(0).unwrap(),
+            },
+        }
+    }
+
+    /// By hand, bar 1 of the guitar gets a second note. A copy of that bar
+    /// which forgot that it read it is repeated, and makes two events where
+    /// the version showed one. Both land in the bar that the change wrote, so
+    /// only its results tell.
+    #[test]
+    fn a_change_that_would_give_other_results_is_not_repeated() {
+        let mut bench = Bench::new();
+        let scope = CopyScope::Parts(vec![guitar()]);
+        let copy = bench.stage(copy_bar_one_onto_bar_two(scope));
+        let by_hand = Request {
+            project: bench.service.snapshot().id(),
+            session: bench.service.session(),
+            expected: bench.service.revision(),
+            operation: OperationId::new(1).unwrap(),
+            action: Action::Edit {
+                commands: vec![guitar_note(1, 2)],
+                playability: Playability::Report,
+            },
+        };
+        bench.service.submit(by_hand).unwrap();
+        let stale = bench.select(&[copy]);
+        assert!(
+            matches!(stale, Err(WorkError::BaseChanged { .. })),
+            "{stale:?}"
+        );
+
+        bench.forget(copy);
+        let main = bench.service.snapshot().clone();
+        assert_eq!(
+            bench.select(&[copy]),
+            Err(WorkError::NotRepeatable {
+                change: copy,
+                reason: None,
+            })
+        );
+        assert_eq!(bench.service.snapshot(), &main);
+    }
+
+    /// In the version the piano is deleted before bar 1 is copied onto bar 2
+    /// of all parts. A copy that forgot that it requires the deletion gives
+    /// alone the results the version showed, as bar 1 of the piano is empty,
+    /// and would empty bar 2 of the piano, which no selected change wrote.
+    #[test]
+    fn a_selection_writes_only_what_its_changes_wrote_in_the_version() {
+        let mut bench = Bench::new();
+        let deletion = bench.stage(Command::DeletePart { part: piano() });
+        let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        assert_eq!(
+            bench.select(&[copy]),
+            Err(WorkError::MissingPrerequisites {
+                change: copy,
+                missing: vec![deletion],
+            })
+        );
+
+        bench.forget(copy);
+        let main = bench.service.snapshot().clone();
+        assert_eq!(
+            bench.select(&[copy]),
+            Err(WorkError::NotRepeatable {
+                change: copy,
+                reason: None,
+            })
+        );
+        assert_eq!(bench.service.snapshot(), &main);
+        // With the deletion, the bar of the piano is among the facts written.
+        assert!(bench.select(&[deletion, copy]).is_ok());
+    }
+
+    /// The refusal names the change that strays: neither the first nor the
+    /// last of the selection, which only add a note to the guitar.
+    #[test]
+    fn a_selection_that_strays_names_the_change_that_does() {
+        let mut bench = Bench::new();
+        bench.stage(Command::DeletePart { part: piano() });
+        let before = bench.stage(guitar_note(3, 0));
+        let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        let after = bench.stage(guitar_note(4, 0));
+        bench.forget(copy);
+        assert_eq!(
+            bench.select(&[before, copy, after]),
+            Err(WorkError::NotRepeatable {
+                change: copy,
+                reason: None,
+            })
+        );
     }
 }

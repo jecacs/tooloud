@@ -22,20 +22,28 @@
 //!   whose tie was added or removed counts as altered,
 //! - the same grace event place, clip, tempo position, or markings of the same
 //!   staff and measure,
-//! - the instrument of its part, the measure grid or the form, if it read them.
+//! - the instrument of a part, the measure grid, the form or the parts of the
+//!   score with their staves and voices, if it read them.
 //!
 //! A copy acts on the whole of every measure it reads or fills, and so does a
 //! change of several commands: one of them can leave its note as an earlier
-//! change made it, which the difference of the change does not show. A change
-//! that read the whole [`Dependency::Document`] requires everything before it.
-//! The rule can ask for a change that a cleverer one would do without, but a
-//! selection that satisfies it does what the version showed.
+//! change made it, which the difference of the change does not show. Which
+//! voices a copy fills is decided where it runs, so it reads the instrument of
+//! every part in its scope, also of one that holds no voice, and a copy of all
+//! parts reads which parts there are: it requires the change that deleted a
+//! part or a staff before it. A change that read the whole
+//! [`Dependency::Document`] requires everything before it. The rule can ask
+//! for a change that a cleverer one would do without, but a selection that
+//! satisfies it does what the version showed.
 //!
 //! **Selection.** Selecting changes repeats exactly those, in the order they
 //! were staged and with the identities they were given, on the current
 //! project. It works only while every fact they read has the version it had at
 //! the base, so an unrelated manual edit stays and a related one stops the
-//! selection, also after Undo. The result is an ordinary
+//! selection, also after Undo. Two checks stand under these rules, for a
+//! dependency that no rule records: each change has to give the results it
+//! gave in the version, and the selection may write only facts that its
+//! changes wrote there. The result is an ordinary
 //! [`Proposal`](crate::Proposal) that needs its own review.
 
 use std::collections::{HashMap, HashSet};
@@ -247,6 +255,19 @@ impl WorkVersion {
     }
 }
 
+#[cfg(test)]
+impl WorkVersion {
+    /// Makes a change forget the facts it read and the changes it requires,
+    /// as a command would leave it whose dependency the service does not
+    /// record.
+    pub(crate) fn forget_dependencies(&mut self, id: ChangeId) {
+        let index = self.index_of(id).expect("a change of the version");
+        let change = &mut self.changes[index];
+        change.requires.clear();
+        change.effect.reads.clear();
+    }
+}
+
 /// One change of a work version that the musician can choose on its own.
 #[derive(Clone, Debug)]
 pub struct Change {
@@ -379,7 +400,9 @@ pub enum WorkError {
     /// A selected change cannot be repeated on the current project as it was
     /// staged, for example because the project reached a limit meanwhile.
     NotRepeatable {
-        /// The change.
+        /// The change: the first one, in staged order, that fails, gives
+        /// other results or writes a fact that no selected change wrote in
+        /// the version.
         change: ChangeId,
         /// Why a command failed, or `None` when it would do something else.
         reason: Option<Rejection>,
@@ -506,6 +529,8 @@ enum Place {
     Instrument(PartId),
     Grid,
     Form,
+    /// The parts of the score with their staves and voices.
+    Structure,
     Markings(StaffId, MeasureId),
     Tempo(PerformancePosition),
     Clip(ClipId),
@@ -626,12 +651,13 @@ fn shared_place(fact: Dependency) -> Option<Place> {
         }
         Dependency::Grid => Some(Place::Grid),
         Dependency::Form => Some(Place::Form),
+        // A copy of all parts fills the voices of whichever parts there are.
+        Dependency::ScoreStructure => Some(Place::Structure),
         Dependency::Cell { .. }
         | Dependency::StaffMarkings(_)
         | Dependency::Tie { .. }
         | Dependency::Tempo
         | Dependency::Track(_)
-        | Dependency::ScoreStructure
         | Dependency::Document => None,
     }
 }
