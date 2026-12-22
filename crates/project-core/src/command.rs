@@ -844,7 +844,10 @@ pub enum CommandResult {
 /// covering every event added, deleted or changed there, in the order the
 /// batch first touched them. The measures of a part or staff that the batch
 /// deleted are not recorded when the command runs. They follow the recorded
-/// ones, in score order. A batch that touched more than
+/// ones: part by part, staff by staff and voice by voice as the score held
+/// them. Within one voice the measures with ordinary events come first, in
+/// grid order, and then the measures that held grace notes alone. A batch
+/// that touched more than
 /// [`Proposal::MAX_CELL_READS`](crate::Proposal::MAX_CELL_READS) cells stops
 /// recording them; its other changed cells come last, in score order, then
 /// grid order. A command that leaves its target as it was adds no span.

@@ -32,7 +32,7 @@ flowchart LR
 
 Neither library has third-party Cargo dependencies. The core knows nothing of the studio. It learns of a run only as a grant. The studio starts no thread and has no timer, device, file or network access: its caller hands it a clock and reports what a worker did.
 
-The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules, one for each family of commands. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists them.
+The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules: one for each family of commands, one that finishes every batch and, since AI1, [one](../../crates/project-core/src/draft/names.rs) that reads off what a command names before it runs. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists the modules as the split left them.
 
 Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
 

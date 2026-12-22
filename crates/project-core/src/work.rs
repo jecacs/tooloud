@@ -95,8 +95,13 @@ pub struct WorkVersion {
 
 impl WorkVersion {
     /// The most changes a version holds. A stage that could pass it is
-    /// refused before any of its commands runs, which also bounds the time
-    /// that one stage can take.
+    /// refused before any of its commands runs.
+    ///
+    /// It bounds how many changes there are to choose from. It does not
+    /// bound the time or the memory of a stage: every change is validated as
+    /// a whole candidate and keeps what it did to every event, so a stage of
+    /// 1,024 commands takes seconds on a large project, and a stage of large
+    /// copies holds megabytes for each of them.
     pub const MAX_CHANGES: usize = 1_024;
 
     /// Starts a version on the base of its grant.

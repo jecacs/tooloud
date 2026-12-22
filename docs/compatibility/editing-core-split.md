@@ -26,7 +26,9 @@ The split follows who calls whom. **A helper that one command family uses lives 
 | [`draft/copy.rs`](../../crates/project-core/src/draft/copy.rs) | 449 | Copies of measures, with their counts before allocation and their ties |
 | [`draft/instruments.rs`](../../crates/project-core/src/draft/instruments.rs) | 367 | Retuning and percussion remaps |
 | [`draft/placement.rs`](../../crates/project-core/src/draft/placement.rs) | 197 | The tempo map, the form and audio clips |
-| [`draft/changes.rs`](../../crates/project-core/src/draft/changes.rs) | 819 | The one `finish`: what a batch read, wrote and touched compared with its base, and the rebuild of a reviewed change on a newer project |
+| [`draft/changes.rs`](../../crates/project-core/src/draft/changes.rs) | 817 | The one `finish`: what a batch read, wrote and touched compared with its base, and the rebuild of a reviewed change on a newer project |
+
+The table shows the draft as the split left it, with the line counts of `d76fcae`. AI1 added a ninth module to it, [`draft/names.rs`](../../crates/project-core/src/draft/names.rs), which reads off what a command names before it runs, and the other modules have grown since.
 
 There is still one draft per batch, one dispatch and one finalization. The handlers are `pub(super)`, so nothing outside the draft reaches them. Only the dispatch and their own family call them. `service.rs` keeps the serialized publication path and was not divided: its parts share one state and one order of checks.
 

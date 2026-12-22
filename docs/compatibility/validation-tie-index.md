@@ -34,7 +34,7 @@ Every structural, identity, rhythm, instrument, grace, string-conflict and playa
 
 Three release builds of one timing program differ only in the core they link: `0cb6862`, the split, and this change. Every round runs each build once, in rotating order, pinned to one core. A process takes 15 samples of each operation, and its median counts as one observation. A cell shows the median of 21 observations. The change is the median of the 21 ratios within a round. The batches took 31 rounds of their own. The projects are those of the `command_history` and `s1_arrangement` examples, plus the first one with a single tie and with every note tied to the next.
 
-The allocator decides how much the saved memory is worth. glibc either keeps a large freed block for the next validation or returns it to the system, and by default it adapts while a program runs. Both behaviors were therefore measured alone: *kept* with `MALLOC_MMAP_THRESHOLD_=1073741824 MALLOC_TRIM_THRESHOLD_=4294967296`, *returned* with `MALLOC_MMAP_THRESHOLD_=131072`. A series under the adaptive default is not shown. It depends on what the process allocated before: two programs gave −31 % and −57 % for the same score without ties, and identical code differed by up to 20 %.
+The allocator decides how much the saved memory is worth. glibc either keeps a large freed block for the next validation or returns it to the system, and by default it adapts while a program runs. Both behaviors were therefore measured alone: *kept* with `MALLOC_MMAP_THRESHOLD_=1073741824 MALLOC_TRIM_THRESHOLD_=4294967296`, *returned* with `MALLOC_MMAP_THRESHOLD_=131072`. Under the adaptive default the result depends on what the process allocated before, so no single figure describes it. [Two paired series](#under-the-default-allocator) show the range.
 
 The left number of each pair is the time of `0cb6862`. The split takes the same time within the noise named below.
 
@@ -57,6 +57,32 @@ The left number of each pair is the time of `0cb6862`. The split takes the same 
 The split, whose compiled code is the same as the baseline, differs from it by at most 1.1 % in the *kept* column and 3.7 % in the *returned* column. That is the noise of these figures. In the rows of the batches it differs by at most 1.8 %. Single rounds scatter more, because the machine was in everyday use. The batch and copy columns that the examples print are single samples: the batch ranged from 7 to 29 ms before the change and from 7 to 35 ms after it, so the paired series counts here.
 
 Five alternating runs of `command_history` agree. For 16,384 notes in 1 and 16 voices the median validation went from 7.1 and 6.8 ms to 4.4 and 4.3 ms, and the median edit from 12.8 and 10.4 ms to 10.1 and 7.6 ms.
+
+### Under the default allocator
+
+Added on 22 December 2026 after the [architecture review](ai1-bounded-work.md#architecture-review-and-corrections), which showed that paired alternating runs make a series under the default stable enough to read. Two programs ran the same operations, 21 rounds each and 31 for the batches: one runs every operation in turn in one process, the other gives each operation a process of its own, so that the allocator starts from the same state every time. A cell is the median of the ratios within a round, with their quartiles in brackets. The last column counts the minor page faults of one pass in a process of its own.
+
+| Project | Operation | One process for all | A process of its own | Page faults |
+|---|---|---:|---:|---:|
+| 16,384 notes, 1 voice, no tie | Validate | −28.9 % [−31.7, −28.7] | −54.5 % [−54.8, −54.2] | 1,831 → 0 |
+| | Edit one note | −17.0 % [−20.2, −14.3] | −16.5 % [−18.0, −14.1] | 512 → 512 |
+| | 64 commands in one batch | −24.8 % [−27.6, −18.1] | | |
+| 16,384 notes, 16 voices, no tie | Validate | −30.3 % [−32.1, −29.6] | −45.8 % [−45.9, −45.5] | 1,497 → 341 |
+| | Edit one note | −22.1 % [−23.0, −20.3] | −21.1 % [−21.5, −18.4] | 32 → 32 |
+| | 64 commands in one batch | −39.3 % [−42.5, −37.5] | | |
+| 256 bars, 4,865 notes, 256 ties | Validate | −17.4 % [−17.8, −17.0] | −5.9 % [−6.2, −5.2] | 0 → 85 |
+| | Edit one note | −11.8 % [−13.3, −9.4] | −11.1 % [−12.1, −10.6] | 40 → 40 |
+| | Retune the guitar | −11.0 % [−11.4, −10.7] | −22.9 % [−24.3, −22.2] | 539 → 192 |
+| | Copy 4 bars | −9.2 % [−9.9, −8.7] | −3.8 % [−4.6, −3.4] | 531 → 510 |
+| 16,384 notes, 1 voice, one tie | Validate | −21.9 % [−41.4, −18.1] | | |
+| | Edit one note | −11.0 % [−14.6, −8.9] | | |
+| 16,384 notes, 1 voice, every note tied | Validate | **+9.2 %** [+7.1, +10.8] | −12.5 % [−14.1, −11.9] | 1,528 → 0 |
+
+The split, whose compiled code is that of the baseline, differs from it in the median by at most 1.4 % in the first series and 0.3 % in the second, with one exception: the validation of the score with one tie flips between two states of the allocator in the one-process series, for identical code as well (+3.1 %, quartiles −23.8 and +47.2 %). That row is not stable there.
+
+**The gains hold under the default**, between the two fixed behaviors above. How large they are depends on the program: a validation of 16,384 notes without ties gains 29 % next to other operations and 55 % alone, where the baseline pays 1,831 page faults for blocks that the change no longer allocates.
+
+**The case to watch is the tied arrangement.** Its validation gains 17.4 % in the one-process series and only 5.9 % in a process of its own: the smaller lists make the allocator hand back and fetch a block again, 85 page faults per pass where the baseline has none. The architecture review measured one operation slower under the default in its own program: the copy of four bars on this arrangement, by 8 to 9 %, with more page faults. That loss does not appear on this machine. The copy is 9.2 % faster in the one-process series and 3.8 % faster in a process of its own, with 510 page faults instead of 531. Its first pass in a new process is 5.3 % faster over 41 rounds, and the repository's own `s1_arrangement` example prints it 6.2 % faster [−9.0, −0.8] over 31 alternating runs, with 13,107 page faults for the whole run instead of 21,072. The 5.9 % above shows how little of the gain one order of allocations can leave, so another program can meet a loss, as the review's did.
 
 How much is saved depends on the share of tied notes. Validation of 16,384 notes in one voice, 15 rounds:
 

@@ -140,12 +140,23 @@ identity! {
     /// Identifies a grant: the scope within which the trusted caller lets a
     /// [`Delegate`](crate::Delegate), such as an agent adapter, propose
     /// changes. The trusted caller can revoke it.
+    ///
+    /// The [`CommandService`](crate::CommandService) issues it, unique within
+    /// its session. The numbers start again in every session, so a grant
+    /// kept from an earlier session names another grant in a later one, or
+    /// none. [`CommandService::work_delegate`](crate::CommandService::work_delegate)
+    /// takes no session: a host binds the handles it gives out to the
+    /// session they belong to.
     GrantId
 }
 
 identity! {
     /// Identifies a work version: an isolated alternative that grows in
     /// stages under a grant.
+    ///
+    /// It is unique within its session and names another version, or none,
+    /// in a later one. [`CommandService::select`](crate::CommandService::select)
+    /// takes no session, so a host keeps it together with the session.
     WorkVersionId
 }
 
@@ -154,7 +165,9 @@ identity! {
     /// on its own.
     ///
     /// The [`CommandService`](crate::CommandService) issues it when a stage is
-    /// accepted. It stays the same whatever is staged or selected later.
+    /// accepted. It stays the same whatever is staged or selected later in
+    /// its session. Like the identity of its version, it means nothing in
+    /// another session.
     ChangeId
 }
 

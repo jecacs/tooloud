@@ -311,7 +311,8 @@ impl Desk {
         let work = self.studio.service().work(state.version);
         let work = work.ok_or("the version is kept")?;
         println!(
-            "{step}\n  version w{} on r{}, changes {}: {}",
+            "{step}\n  {:?} at work revision {} on r{}, changes {}: {}",
+            work.id(),
             work.revision().get(),
             work.base().revision().get(),
             work.changes().len(),
