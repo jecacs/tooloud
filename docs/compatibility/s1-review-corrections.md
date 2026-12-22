@@ -183,7 +183,7 @@ The regressions are in [`s1_review_corrections.rs`](../../crates/project-core/te
 | The moved-around snare refused under `Require` as edit and proposal, with location and contributors, and reported under `Report` like a direct remap; a restored kick left out under both policies, in receipts and proposal diagnostics; a retune round trip; what a mapping-only proposal shows | `net_effect::*` |
 | Grace pitch, accidental, fret and sound edits with identities, frame, projections, diff, reads and writes, Undo, Redo and approval; staleness; wrong family; a provisional identity; a grace chord conflict under `Require` | `grace_edits::*` |
 | One grace chord against separate grace events; grace chord conflicts at and past the project budget; the retune split and its two-batch resolution | `edges::*` |
-| An oversized copy footprint compacts before recording cells; individual recording stops at its exact capacity; duplicate copied ties consume no capacity and the first excess does not grow either collection | `draft::budget_tests::*` |
+| An oversized copy footprint compacts before recording cells; individual recording stops at its exact capacity; duplicate copied ties consume no capacity and the first excess does not grow either collection | `draft::budget_tests::*`. Since the [split of the draft](editing-core-split.md) the copied ties are `draft::copy::tests::*` |
 | Fallback regions follow grid order across eight fresh services; two clip changes write their track once; cross-bar ties reject a nonzero destination onset; copied ties exactly fill the score capacity after overwrites and count surviving ties outside the destination | `copy_dependencies::fallback_cells_follow_grid_order_in_every_fresh_service`, `final_review_boundaries::*` |
 | Bar 6 at 504,000 frames on the linear map and 528,000 with the written marks compiled | `s1_commands_and_history.rs`, `s1_end_to_end_arrangement` |
 
@@ -207,7 +207,7 @@ The completed code was checked in a clean source export with an empty Cargo home
 - A pitch-preserving retune that needs a string choice for a note created in the same batch needs two batches.
 - Copied ties reconnect only between notes that are both in the selection. A tie into or out of the selection is not extended.
 - Grace notes have no performed timing in S1. Playback realization belongs to A1.
-- The draft module still combines mutation, indexing, relationship resolution, diffing and rebasing. Separating them is left to a dedicated refactoring, as the review recommends.
+- The draft module still combines mutation, indexing, relationship resolution, diffing and rebasing. Separating them is left to a dedicated refactoring, as the review recommends. The [split of the draft](editing-core-split.md) followed on 22 December 2026.
 
 ## Independent review
 

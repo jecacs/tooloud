@@ -1,0 +1,725 @@
+//! Notes, rests, grace notes and ties.
+
+use super::{
+    Draft, GraceTimeKey, Measures, NoteHome, TimeKey, grace_time_key, invalid_tie, issue, time_key,
+};
+use crate::edit::{
+    Rewritten, checked, fretted, percussion_note, pitched_note, rewritten, rewritten_on,
+    written_note,
+};
+use crate::score::{TieEnd, TieShape};
+use crate::validation::{fits_measure, follows, written_pitch};
+use crate::{
+    Alteration, CommandResult, Dependency, EditError, Event, EventId, EventRef, GraceEvent,
+    GraceEventId, GraceKind, InstrumentAssignment, MeasurePosition, Note, NoteId, NoteInput,
+    NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber, StructureError,
+    Tie, Voice, VoiceSlot, WrittenValue,
+};
+
+impl Draft<'_> {
+    /// Inserts an event with one note, or a rest when `input` is `None`.
+    pub(super) fn insert(
+        &mut self,
+        slot: VoiceSlot,
+        position: MeasurePosition,
+        value: WrittenValue,
+        input: Option<NoteInput>,
+    ) -> Result<(), Rejection> {
+        self.require_voice(slot)?;
+        let measure = position.measure();
+        let (measure_index, measure_length) = self.require_measure(measure)?;
+        if self.voice_events_slice(slot).len() >= Voice::MAX_EVENTS {
+            return Err(Rejection::TooManyEvents(slot));
+        }
+        let mut identities = self.identities;
+        let id = issue(&mut identities)?;
+        let (event, note) = match input {
+            Some(input) => {
+                let note = self.new_note(slot, issue(&mut identities)?, input)?;
+                let note_id = note.id();
+                let event = Event::new(id, position, value, note).map_err(Rejection::Value)?;
+                (event, Some(note_id))
+            }
+            None => (
+                Event::rest(id, position, value).map_err(Rejection::Value)?,
+                None,
+            ),
+        };
+        if !fits_measure(event.end(), measure_length) {
+            return Err(Rejection::MeasureOverflow {
+                position,
+                end: event.end(),
+                measure_length,
+            });
+        }
+        let time = (measure_index, position.offset());
+        let at = free_place(&self.measures, self.voice_events_slice(slot), time, &event)
+            .map_err(|other| Rejection::Overlap { voice: slot, other })?;
+        self.identities = identities;
+        self.mark(slot, measure);
+        self.created_events.insert(id);
+        if let Some(note) = note {
+            self.created_notes.insert(note);
+            self.contributors.insert(note, vec![self.results.len()]);
+        }
+        self.register_event(slot, time, &event);
+        self.voice_events_mut(slot).insert(at, event);
+        self.results.push(match note {
+            Some(note) => CommandResult::NoteInserted { event: id, note },
+            None => CommandResult::RestInserted { event: id },
+        });
+        Ok(())
+    }
+
+    /// Adds a note to an ordinary event that is not a rest.
+    pub(super) fn add_tone(&mut self, target: EventRef, input: NoteInput) -> Result<(), Rejection> {
+        let (slot, time, id) = self.locate_event(target)?;
+        let (_, event) = self.event(slot, time, id)?;
+        if event.is_rest() {
+            return Err(Rejection::RestHasNoNotes(id));
+        }
+        let mut identities = self.identities;
+        let note = self.new_note(slot, issue(&mut identities)?, input)?;
+        let note_id = note.id();
+        let (at, event) = self.event(slot, time, id)?;
+        let event = event.with_added_note(note).map_err(Rejection::Value)?;
+        let measure = event.position().measure();
+        self.identities = identities;
+        self.created_notes.insert(note_id);
+        self.contributors.insert(note_id, vec![self.results.len()]);
+        self.mark(slot, measure);
+        if let Some(index) = &mut self.index {
+            index.notes.insert(note_id, NoteHome::Ordinary(id));
+        }
+        self.voice_events_mut(slot)[at] = event;
+        self.results.push(CommandResult::ChordToneAdded {
+            event: id,
+            note: note_id,
+        });
+        Ok(())
+    }
+
+    /// Changes the accidental of a pitched or fretted note while keeping its
+    /// written step and octave.
+    pub(super) fn change_accidental(
+        &mut self,
+        note: NoteId,
+        alteration: Alteration,
+        string: Option<StringNumber>,
+    ) -> Result<(), Rejection> {
+        self.change_note(
+            note,
+            CommandResult::AccidentalChanged { note },
+            |part, instrument, current| {
+                let current_written = written_pitch(part, instrument, current)
+                    .map_err(|_| Rejection::Note(EditError::WrongInstrumentKind))?;
+                let target =
+                    SpelledPitch::new(current_written.step(), alteration, current_written.octave())
+                        .map_err(Rejection::Value)?;
+                match string {
+                    Some(string) => rewritten_on(part, instrument, current, target, string)
+                        .map_err(Rejection::Note),
+                    None => match rewritten(part, instrument, current, target)
+                        .map_err(Rejection::Note)?
+                    {
+                        Rewritten::Note(updated) => Ok(updated),
+                        Rewritten::ChooseString(choices) => Err(Rejection::ChooseString(choices)),
+                        Rewritten::Unplayable => Err(Rejection::NoPlayableString),
+                    },
+                }
+            },
+        )
+    }
+
+    /// Replaces a note of an ordinary or a grace event with the result of an
+    /// edit to it.
+    ///
+    /// Both homes share the instrument rules of the edit. A grace note keeps
+    /// its grace event's identity, place, sequence, kind and written value,
+    /// so it keeps its zero metrical extent. A note this batch created is
+    /// named only through its creating command, never by its raw identity.
+    pub(super) fn change_note(
+        &mut self,
+        id: NoteId,
+        result: CommandResult,
+        edit: impl FnOnce(PartId, &InstrumentAssignment, &Note) -> Result<Note, Rejection>,
+    ) -> Result<(), Rejection> {
+        if self.created_notes.contains(&id) {
+            return Err(Rejection::UnknownNote(id));
+        }
+        let home = *self
+            .index()
+            .notes
+            .get(&id)
+            .ok_or(Rejection::UnknownNote(id))?;
+        let (slot, current) = match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (_, event) = self.event(slot, time, event_id)?;
+                (
+                    slot,
+                    event.notes().iter().find(|note| note.id() == id).cloned(),
+                )
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (_, grace) = self.grace(slot, time, grace_id)?;
+                (
+                    slot,
+                    grace.notes().iter().find(|note| note.id() == id).cloned(),
+                )
+            }
+        };
+        let current = current.ok_or(Rejection::UnknownNote(id))?;
+        let part = self
+            .part_of_staff(slot.staff())
+            .ok_or(Rejection::UnknownNote(id))?;
+        let part_id = part.id();
+        let instrument = part.instrument().clone();
+        let note = checked(part_id, &instrument, edit(part_id, &instrument, &current)?)
+            .map_err(Rejection::Note)?;
+        let changed = note != current;
+        let measure = match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(_, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, event) = self.event(slot, time, event_id)?;
+                let event = event.with_replaced_note(note);
+                let measure = event.position().measure();
+                self.voice_events_mut(slot)[at] = event;
+                measure
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(_, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, grace) = self.grace(slot, time, grace_id)?;
+                let grace = grace.with_replaced_note(note);
+                let measure = grace.position().measure();
+                self.grace_events_mut(slot)[at] = grace;
+                measure
+            }
+        };
+        self.mark(slot, measure);
+        if changed {
+            let command = self.results.len();
+            self.contributors.entry(id).or_default().push(command);
+        }
+        self.results.push(result);
+        Ok(())
+    }
+
+    /// Gives an event another written value.
+    pub(super) fn change_duration(
+        &mut self,
+        target: EventRef,
+        value: WrittenValue,
+    ) -> Result<(), Rejection> {
+        let (slot, time, id) = self.locate_event(target)?;
+        let (at, current) = self.event(slot, time, id)?;
+        let changed = current.written_value() != value;
+        let event = current
+            .with_written_value(value)
+            .map_err(Rejection::Value)?;
+        let position = event.position();
+        let &(_, measure_length) = self
+            .measures
+            .get(&position.measure())
+            .ok_or(Rejection::UnknownEvent(id))?;
+        if !fits_measure(event.end(), measure_length) {
+            return Err(Rejection::MeasureOverflow {
+                position,
+                end: event.end(),
+                measure_length,
+            });
+        }
+        let events = self.voice_events_slice(slot);
+        if let Some(next) = events.get(at + 1).filter(|next| overlaps(&event, next)) {
+            return Err(Rejection::Overlap {
+                voice: slot,
+                other: next.id(),
+            });
+        }
+        self.mark(slot, position.measure());
+        if changed {
+            let command = self.results.len();
+            for note in event.notes() {
+                self.contributors
+                    .entry(note.id())
+                    .or_default()
+                    .push(command);
+            }
+        }
+        self.voice_events_mut(slot)[at] = event;
+        self.results
+            .push(CommandResult::DurationChanged { event: id });
+        Ok(())
+    }
+
+    /// Deletes an ordinary event, its notes, and any ties attached to them.
+    pub(super) fn delete_event(&mut self, target: EventRef) -> Result<(), Rejection> {
+        let (slot, time, id) = self.locate_event(target)?;
+        let (at, _) = self.event(slot, time, id)?;
+        let event = self.voice_events_mut(slot).remove(at);
+        let notes: Vec<NoteId> = event.notes().iter().map(Note::id).collect();
+        self.remove_ties_for(&notes);
+        if let Some(index) = &mut self.index {
+            index.events.remove(&id);
+            for note in &notes {
+                index.notes.remove(note);
+            }
+        }
+        self.mark(slot, event.position().measure());
+        self.results
+            .push(CommandResult::EventDeleted { event: id, notes });
+        Ok(())
+    }
+
+    /// Deletes a single note from an ordinary or grace chord, removing the
+    /// event too when it was the sole note, and cleans up any attached ties.
+    pub(super) fn delete_note(&mut self, id: NoteId) -> Result<(), Rejection> {
+        if self.created_notes.contains(&id) {
+            return Err(Rejection::UnknownNote(id));
+        }
+        let home = *self
+            .index()
+            .notes
+            .get(&id)
+            .ok_or(Rejection::UnknownNote(id))?;
+        match home {
+            NoteHome::Ordinary(event_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .events
+                    .get(&event_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, event) = self.event(slot, time, event_id)?;
+                let measure = event.position().measure();
+                let updated = event.without_note(id);
+                let event_deleted = updated.is_none();
+                match updated {
+                    Some(kept) => {
+                        self.voice_events_mut(slot)[at] = kept;
+                    }
+                    None => {
+                        self.voice_events_mut(slot).remove(at);
+                        if let Some(index) = &mut self.index {
+                            index.events.remove(&event_id);
+                        }
+                    }
+                }
+                if let Some(index) = &mut self.index {
+                    index.notes.remove(&id);
+                }
+                self.remove_ties_for(&[id]);
+                self.mark(slot, measure);
+                self.results.push(CommandResult::NoteDeleted {
+                    note: id,
+                    event_deleted,
+                });
+                Ok(())
+            }
+            NoteHome::Grace(grace_id) => {
+                let &(slot, time) = self
+                    .index()
+                    .graces
+                    .get(&grace_id)
+                    .ok_or(Rejection::UnknownNote(id))?;
+                let (at, grace) = self.grace(slot, time, grace_id)?;
+                let measure = grace.position().measure();
+                let updated = grace.without_note(id);
+                let event_deleted = updated.is_none();
+                match updated {
+                    Some(kept) => {
+                        self.grace_events_mut(slot)[at] = kept;
+                    }
+                    None => {
+                        self.grace_events_mut(slot).remove(at);
+                        if let Some(index) = &mut self.index {
+                            index.graces.remove(&grace_id);
+                        }
+                    }
+                }
+                if let Some(index) = &mut self.index {
+                    index.notes.remove(&id);
+                }
+                self.mark(slot, measure);
+                self.results.push(CommandResult::NoteDeleted {
+                    note: id,
+                    event_deleted,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Inserts a zero-duration grace event with one note at `(position, sequence)`.
+    pub(super) fn insert_grace_note(
+        &mut self,
+        slot: VoiceSlot,
+        position: MeasurePosition,
+        sequence: u16,
+        kind: GraceKind,
+        value: WrittenValue,
+        input: NoteInput,
+    ) -> Result<(), Rejection> {
+        self.require_voice(slot)?;
+        let measure = position.measure();
+        let (measure_index, measure_length) = self.require_measure(measure)?;
+        if position.offset().value() > measure_length.value() {
+            return Err(Rejection::GraceOutOfMeasure {
+                position,
+                measure_length,
+            });
+        }
+        if self.grace_events_slice(slot).len() >= Voice::MAX_GRACE_EVENTS {
+            return Err(Rejection::TooManyGraceEvents(slot));
+        }
+        let key = (measure_index, position.offset(), sequence);
+        let at = match search_grace(&self.measures, self.grace_events_slice(slot), key) {
+            Ok(_) => {
+                return Err(Rejection::DuplicateGracePosition {
+                    voice: slot,
+                    position,
+                    sequence,
+                });
+            }
+            Err(at) => at,
+        };
+        let mut identities = self.identities;
+        let grace_id: GraceEventId = issue(&mut identities)?;
+        let note = self.new_note(slot, issue(&mut identities)?, input)?;
+        let note_id = note.id();
+        let grace = GraceEvent::new(grace_id, position, sequence, kind, value, note)
+            .map_err(Rejection::Value)?;
+        self.identities = identities;
+        self.mark(slot, measure);
+        self.created_grace_events.insert(grace_id);
+        self.created_notes.insert(note_id);
+        self.contributors.insert(note_id, vec![self.results.len()]);
+        if let Some(index) = &mut self.index {
+            index.graces.insert(grace_id, (slot, key));
+            index.notes.insert(note_id, NoteHome::Grace(grace_id));
+        }
+        self.grace_events_mut(slot).insert(at, grace);
+        self.results.push(CommandResult::GraceNoteInserted {
+            grace: grace_id,
+            note: note_id,
+        });
+        Ok(())
+    }
+
+    /// Deletes a grace event and its notes.
+    pub(super) fn delete_grace_event(&mut self, id: GraceEventId) -> Result<(), Rejection> {
+        if self.created_grace_events.contains(&id) {
+            return Err(Rejection::UnknownGraceEvent(id));
+        }
+        let &(slot, time) = self
+            .index()
+            .graces
+            .get(&id)
+            .ok_or(Rejection::UnknownGraceEvent(id))?;
+        let (at, _) = self.grace(slot, time, id)?;
+        let grace = self.grace_events_mut(slot).remove(at);
+        let notes: Vec<NoteId> = grace.notes().iter().map(Note::id).collect();
+        if let Some(index) = &mut self.index {
+            index.graces.remove(&id);
+            for note in &notes {
+                index.notes.remove(note);
+            }
+        }
+        self.mark(slot, grace.position().measure());
+        self.results
+            .push(CommandResult::GraceEventDeleted { grace: id, notes });
+        Ok(())
+    }
+
+    /// Adds a tie between two compatible ordinary notes.
+    pub(super) fn add_tie(&mut self, from_ref: NoteRef, to_ref: NoteRef) -> Result<(), Rejection> {
+        let from = self.resolve_note_ref(from_ref)?;
+        let to = self.resolve_note_ref(to_ref)?;
+        if from == to {
+            return Err(invalid_tie(StructureError::SelfTie(from)));
+        }
+        let (from_slot, from_end, from_midi) = self
+            .ordinary_note_info(from)
+            .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
+        let (to_slot, to_end, to_midi) = self
+            .ordinary_note_info(to)
+            .ok_or(invalid_tie(StructureError::UnknownTieNote(to)))?;
+        let (from_m, to_m) = (from_end.measure, to_end.measure);
+        if from_slot != to_slot {
+            return Err(invalid_tie(StructureError::CrossVoiceTie { from, to }));
+        }
+        let (Some(fm), Some(tm)) = (from_midi, to_midi) else {
+            return Err(invalid_tie(StructureError::PercussionTie { from, to }));
+        };
+        if fm != tm {
+            return Err(invalid_tie(StructureError::TiePitchMismatch { from, to }));
+        }
+        let tie = Tie::new(from, to);
+        if self.ties.contains(&tie) {
+            return Err(invalid_tie(StructureError::DuplicateTie { from, to }));
+        }
+        if self.ties.len() >= Score::MAX_TIES {
+            return Err(invalid_tie(StructureError::TooManyTies));
+        }
+
+        let adjacent_pairs = self.timeline.adjacent_form_pairs();
+        let shape = TieShape::of(from_end, to_end, |first, second| {
+            adjacent_pairs.contains_key(&(first, second))
+        })
+        .ok_or(invalid_tie(StructureError::InvalidTieAdjacency {
+            from,
+            to,
+        }))?;
+        let is_intra = shape == TieShape::Within;
+        let is_cross = shape == TieShape::Across;
+
+        // Check non-ambiguity against existing ties.
+        let existing_ties = self.ties.clone();
+        for existing in existing_ties {
+            let Some((_, existing_from, _)) = self.ordinary_note_info(existing.from()) else {
+                continue;
+            };
+            let Some((_, existing_to, _)) = self.ordinary_note_info(existing.to()) else {
+                continue;
+            };
+            let (ef_m, et_m) = (existing_from.measure, existing_to.measure);
+            // An existing tie is valid, so only its shape is asked.
+            let existing_intra =
+                TieShape::of(existing_from, existing_to, |_, _| true) == Some(TieShape::Within);
+            if is_intra && existing_intra && (existing.from() == from || existing.to() == to) {
+                return Err(invalid_tie(StructureError::AmbiguousTie { from, to }));
+            }
+            if is_cross
+                && !existing_intra
+                && ((existing.from() == from && et_m == to_m)
+                    || (ef_m == from_m && existing.to() == to))
+            {
+                return Err(invalid_tie(StructureError::AmbiguousTie { from, to }));
+            }
+        }
+
+        self.mark(from_slot, from_m);
+        self.mark(to_slot, to_m);
+        self.read(Dependency::Tie {
+            voice: from_slot,
+            from_measure: from_m,
+            to_measure: to_m,
+        });
+        self.ties.push(tie);
+        self.results.push(CommandResult::TieAdded { from, to });
+        Ok(())
+    }
+
+    /// Removes an existing tie.
+    pub(super) fn remove_tie(&mut self, from: NoteId, to: NoteId) -> Result<(), Rejection> {
+        if self.created_notes.contains(&from) || self.created_notes.contains(&to) {
+            return Err(Rejection::UnknownTie { from, to });
+        }
+        let target = Tie::new(from, to);
+        let pos = self
+            .ties
+            .iter()
+            .position(|&t| t == target)
+            .ok_or(Rejection::UnknownTie { from, to })?;
+        if let (Some((slot, from_end, _)), Some((_, to_end, _))) =
+            (self.ordinary_note_info(from), self.ordinary_note_info(to))
+        {
+            self.mark(slot, from_end.measure);
+            self.mark(slot, to_end.measure);
+            self.read(Dependency::Tie {
+                voice: slot,
+                from_measure: from_end.measure,
+                to_measure: to_end.measure,
+            });
+        }
+        self.ties.remove(pos);
+        self.results.push(CommandResult::TieRemoved { from, to });
+        Ok(())
+    }
+
+    fn new_note(&self, slot: VoiceSlot, id: NoteId, input: NoteInput) -> Result<Note, Rejection> {
+        let part = self
+            .part_of_staff(slot.staff())
+            .ok_or(Rejection::UnknownVoice(slot))?;
+        let instrument = part.instrument();
+        let note = match input {
+            NoteInput::Fret { fingering, key } => fretted(instrument, id, fingering, key),
+            NoteInput::Written { pitch, string } => written_note(instrument, id, pitch, string),
+            NoteInput::Pitched { written } => pitched_note(instrument, id, written),
+            NoteInput::Percussion { sound } => percussion_note(instrument, id, sound),
+        };
+        note.and_then(|note| checked(part.id(), instrument, note))
+            .map_err(Rejection::Note)
+    }
+
+    fn part_of_staff(&self, staff_id: StaffId) -> Option<&Part> {
+        self.parts
+            .iter()
+            .find(|p| p.staves().iter().any(|s| s.id() == staff_id))
+    }
+
+    fn require_voice(&self, slot: VoiceSlot) -> Result<(), Rejection> {
+        if self.created_staves.contains(&slot.staff()) {
+            return Err(Rejection::UnknownVoice(slot));
+        }
+        if self.voice_ref(slot).is_some() {
+            Ok(())
+        } else {
+            Err(Rejection::UnknownVoice(slot))
+        }
+    }
+
+    fn locate_event(
+        &mut self,
+        target: EventRef,
+    ) -> Result<(VoiceSlot, TimeKey, EventId), Rejection> {
+        let id = match target {
+            EventRef::Existing(id) if self.created_events.contains(&id) => {
+                return Err(Rejection::UnknownEvent(id));
+            }
+            EventRef::Existing(id) => id,
+            EventRef::Inserted(command) => match self.results.get(command) {
+                Some(
+                    CommandResult::NoteInserted { event, .. }
+                    | CommandResult::RestInserted { event },
+                ) => *event,
+                _ => return Err(Rejection::NotInserted(command)),
+            },
+        };
+        let &(slot, time) = self
+            .index()
+            .events
+            .get(&id)
+            .ok_or(Rejection::UnknownEvent(id))?;
+        Ok((slot, time, id))
+    }
+
+    fn resolve_note_ref(&self, target: NoteRef) -> Result<NoteId, Rejection> {
+        match target {
+            NoteRef::Existing(id) if self.created_notes.contains(&id) => {
+                Err(Rejection::UnknownNote(id))
+            }
+            NoteRef::Existing(id) => Ok(id),
+            NoteRef::Inserted(command) => match self.results.get(command) {
+                Some(
+                    CommandResult::NoteInserted { note, .. }
+                    | CommandResult::ChordToneAdded { note, .. },
+                ) => Ok(*note),
+                _ => Err(Rejection::NotInsertedNote(command)),
+            },
+        }
+    }
+
+    /// Returns the voice of an ordinary note, where it sits for the tie
+    /// rule, and its sounding MIDI number, or `None` for a grace note or an
+    /// unknown one.
+    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, Option<u8>)> {
+        let home = *self.index().notes.get(&note_id)?;
+        let NoteHome::Ordinary(event_id) = home else {
+            return None;
+        };
+        let &(slot, time) = self.index().events.get(&event_id)?;
+        let (_, event) = self.event(slot, time, event_id).ok()?;
+        let note = event.notes().iter().find(|n| n.id() == note_id)?;
+        let measure = event.position().measure();
+        let &(_, measure_length) = self.measures.get(&measure)?;
+        Some((
+            slot,
+            TieEnd {
+                measure,
+                measure_length,
+                onset: event.position().offset(),
+                end: event.end(),
+            },
+            note.sounding().map(SpelledPitch::midi),
+        ))
+    }
+
+    fn event(
+        &self,
+        slot: VoiceSlot,
+        time: TimeKey,
+        id: EventId,
+    ) -> Result<(usize, &Event), Rejection> {
+        let events = self.voice_events_slice(slot);
+        let at = search(&self.measures, events, time).map_err(|_| Rejection::UnknownEvent(id))?;
+        debug_assert_eq!(events[at].id(), id, "the index lost track of an event");
+        Ok((at, &events[at]))
+    }
+
+    fn grace(
+        &self,
+        slot: VoiceSlot,
+        time: GraceTimeKey,
+        id: GraceEventId,
+    ) -> Result<(usize, &GraceEvent), Rejection> {
+        let graces = self.grace_events_slice(slot);
+        let at = search_grace(&self.measures, graces, time)
+            .map_err(|_| Rejection::UnknownGraceEvent(id))?;
+        debug_assert_eq!(graces[at].id(), id, "the index lost track of a grace event");
+        Ok((at, &graces[at]))
+    }
+
+    fn register_event(&mut self, slot: VoiceSlot, time: TimeKey, event: &Event) {
+        if let Some(index) = &mut self.index {
+            index.events.insert(event.id(), (slot, time));
+            for note in event.notes() {
+                index
+                    .notes
+                    .insert(note.id(), NoteHome::Ordinary(event.id()));
+            }
+        }
+    }
+}
+
+fn search(measures: &Measures, events: &[Event], time: TimeKey) -> Result<usize, usize> {
+    events.binary_search_by(|event| time_key(measures, event).cmp(&Some(time)))
+}
+
+fn search_grace(
+    measures: &Measures,
+    graces: &[GraceEvent],
+    time: GraceTimeKey,
+) -> Result<usize, usize> {
+    graces.binary_search_by(|grace| grace_time_key(measures, grace).cmp(&Some(time)))
+}
+
+fn free_place(
+    measures: &Measures,
+    events: &[Event],
+    time: TimeKey,
+    event: &Event,
+) -> Result<usize, EventId> {
+    match search(measures, events, time) {
+        Ok(taken) => Err(events[taken].id()),
+        Err(at) => {
+            let before = at.checked_sub(1).map(|previous| &events[previous]);
+            match (before, events.get(at)) {
+                (Some(before), _) if overlaps(before, event) => Err(before.id()),
+                (_, Some(after)) if overlaps(event, after) => Err(after.id()),
+                _ => Ok(at),
+            }
+        }
+    }
+}
+
+fn overlaps(earlier: &Event, later: &Event) -> bool {
+    earlier.position().measure() == later.position().measure()
+        && !follows(earlier.end(), later.position().offset())
+}

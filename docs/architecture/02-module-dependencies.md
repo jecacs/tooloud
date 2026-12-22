@@ -25,7 +25,9 @@ flowchart LR
     Block --> Local["Block offset"]
 ```
 
-This library has no third-party Cargo dependencies. Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
+This library has no third-party Cargo dependencies. Its [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules, one for each family of commands. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists them.
+
+Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
 
 ## Planned dependency direction
 
