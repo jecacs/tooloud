@@ -154,7 +154,7 @@ The edit marks its cell, so proposals diff the grace event, read and write its c
 ## Experiments evaluated
 
 - **Copy bounds.** The review's `copy-bounds.diff` checks the remaining space before pushing each copied event and refuses in time. It still filters every event of a voice once per selected bar and keeps a redundant final check. It does not address the work and dependencies of an empty copy. This pass counts before cloning instead and removes the final check. Binary search replaces the per-bar scan. It was not applied.
-- **Tie-free validation.** The review's optional `validation.diff` skips the per-note tie lookup when a score has no ties, and the review measured it faster. It is independent of these corrections and was not applied. It remains available as a separate measured change.
+- **Tie-free validation.** The review's optional `validation.diff` skips the per-note tie lookup when a score has no ties, and the review measured it faster. It is independent of these corrections and was not applied. A [later checkpoint](validation-tie-index.md) measured the idea and applied it to every note without a tie.
 
 ## Public API changes
 

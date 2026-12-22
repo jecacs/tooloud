@@ -43,6 +43,7 @@ pub(crate) fn validate(
         if score.ties().len() > Score::MAX_TIES {
             return Err(StructureError::TooManyTies);
         }
+        validator.expect_ties(score.ties());
         for part in score.parts() {
             validator.part(part)?;
         }
@@ -288,7 +289,10 @@ struct Validator<'a> {
     events: HashSet<EventId>,
     grace_events: HashSet<GraceEventId>,
     notes: HashSet<NoteId>,
-    ordinary_notes: HashMap<NoteId, TieNoteInfo>,
+    /// The notes that a tie names, with what the tie is checked against once
+    /// the walk finds the note among the ordinary ones. Most notes have no
+    /// tie, so nothing is kept for them.
+    tied: HashMap<NoteId, Option<TieNoteInfo>>,
     diagnostics: Vec<Diagnostic>,
     largest_identity: u128,
     /// The strings that the fretted notes of the current part use.
@@ -379,7 +383,7 @@ impl<'a> Validator<'a> {
             events: HashSet::new(),
             grace_events: HashSet::new(),
             notes: HashSet::new(),
-            ordinary_notes: HashMap::new(),
+            tied: HashMap::new(),
             diagnostics: Vec::new(),
             largest_identity,
             strings: Vec::new(),
@@ -721,17 +725,16 @@ impl<'a> Validator<'a> {
             self.saw(note.id());
             let facts = note_facts(part, instrument, note)?;
             self.diagnostics.extend(facts.diagnostics);
-            self.ordinary_notes.insert(
-                note.id(),
-                TieNoteInfo {
+            if let Some(tied) = self.tied.get_mut(&note.id()) {
+                *tied = Some(TieNoteInfo {
                     voice: slot,
                     measure_id,
                     measure_length: measure.actual_length(),
                     onset: event.position().offset(),
                     end: event.end(),
                     midi: note.sounding().map(SpelledPitch::midi),
-                },
-            );
+                });
+            }
             if let Some(fingering) = note.fingering() {
                 self.strings.push(StringUse {
                     measure: index,
@@ -820,11 +823,24 @@ impl<'a> Validator<'a> {
         Ok(())
     }
 
+    /// Lists the notes that ties name, for the walk to fill in.
+    fn expect_ties(&mut self, ties: &[Tie]) {
+        self.tied.reserve(ties.len());
+        for tie in ties {
+            self.tied.insert(tie.from(), None);
+            self.tied.insert(tie.to(), None);
+        }
+    }
+
     /// Validates every tie against the ordinary notes and the timeline form.
     fn ties(&self, timeline: &Timeline, ties: &[Tie]) -> Result<(), StructureError> {
         if ties.is_empty() {
             return Ok(());
         }
+        let ordinary = |note: NoteId| {
+            let found = self.tied.get(&note).and_then(Option::as_ref);
+            found.ok_or(StructureError::UnknownTieNote(note))
+        };
         let adjacent_pairs = timeline.adjacent_form_pairs();
         let mut seen_exact: HashSet<(NoteId, NoteId)> = HashSet::with_capacity(ties.len());
         let mut out_intra: HashSet<NoteId> = HashSet::new();
@@ -837,14 +853,8 @@ impl<'a> Validator<'a> {
             if from == to {
                 return Err(StructureError::SelfTie(from));
             }
-            let from_info = self
-                .ordinary_notes
-                .get(&from)
-                .ok_or(StructureError::UnknownTieNote(from))?;
-            let to_info = self
-                .ordinary_notes
-                .get(&to)
-                .ok_or(StructureError::UnknownTieNote(to))?;
+            let from_info = ordinary(from)?;
+            let to_info = ordinary(to)?;
             if from_info.voice != to_info.voice {
                 return Err(StructureError::CrossVoiceTie { from, to });
             }
