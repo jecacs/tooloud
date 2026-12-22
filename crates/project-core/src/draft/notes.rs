@@ -10,10 +10,10 @@ use crate::edit::{
 use crate::score::{TieEnd, TieShape};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
-    Alteration, CommandResult, Dependency, EditError, Event, EventId, EventRef, GraceEvent,
-    GraceEventId, GraceKind, InstrumentAssignment, MeasurePosition, Note, NoteId, NoteInput,
-    NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber, StructureError,
-    Tie, Voice, VoiceSlot, WrittenValue,
+    Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
+    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, MeasurePosition, Note, NoteId,
+    NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber,
+    StructureError, Tie, Voice, VoiceSlot, WrittenValue,
 };
 
 impl Draft<'_> {
@@ -594,13 +594,9 @@ impl Draft<'_> {
                 return Err(Rejection::UnknownEvent(id));
             }
             EventRef::Existing(id) => id,
-            EventRef::Inserted(command) => match self.results.get(command) {
-                Some(
-                    CommandResult::NoteInserted { event, .. }
-                    | CommandResult::RestInserted { event },
-                ) => *event,
-                _ => return Err(Rejection::NotInserted(command)),
-            },
+            EventRef::Inserted(command) => {
+                inserted_event(&self.results, command).ok_or(Rejection::NotInserted(command))?
+            }
         };
         let &(slot, time) = self
             .index()
@@ -616,13 +612,9 @@ impl Draft<'_> {
                 Err(Rejection::UnknownNote(id))
             }
             NoteRef::Existing(id) => Ok(id),
-            NoteRef::Inserted(command) => match self.results.get(command) {
-                Some(
-                    CommandResult::NoteInserted { note, .. }
-                    | CommandResult::ChordToneAdded { note, .. },
-                ) => Ok(*note),
-                _ => Err(Rejection::NotInsertedNote(command)),
-            },
+            NoteRef::Inserted(command) => {
+                inserted_note(&self.results, command).ok_or(Rejection::NotInsertedNote(command))
+            }
         }
     }
 
@@ -685,6 +677,65 @@ impl Draft<'_> {
                     .insert(note.id(), NoteHome::Ordinary(event.id()));
             }
         }
+    }
+}
+
+/// Returns the event that a command of a batch inserted.
+fn inserted_event(results: &[CommandResult], command: usize) -> Option<EventId> {
+    match results.get(command)? {
+        CommandResult::NoteInserted { event, .. } | CommandResult::RestInserted { event } => {
+            Some(*event)
+        }
+        _ => None,
+    }
+}
+
+/// Returns the ordinary note that a command of a batch inserted.
+fn inserted_note(results: &[CommandResult], command: usize) -> Option<NoteId> {
+    match results.get(command)? {
+        CommandResult::NoteInserted { note, .. } | CommandResult::ChordToneAdded { note, .. } => {
+            Some(*note)
+        }
+        _ => None,
+    }
+}
+
+/// Returns a command of a batch that names by identity what it named by the
+/// index of an earlier command. `results` lists what those commands did.
+pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
+    let event = |target| match target {
+        EventRef::Inserted(index) => {
+            inserted_event(results, index).map_or(target, EventRef::Existing)
+        }
+        EventRef::Existing(_) => target,
+    };
+    let note = |target| match target {
+        NoteRef::Inserted(index) => inserted_note(results, index).map_or(target, NoteRef::Existing),
+        NoteRef::Existing(_) => target,
+    };
+    match *command {
+        Command::AddChordTone {
+            event: target,
+            input,
+        } => Command::AddChordTone {
+            event: event(target),
+            input,
+        },
+        Command::ChangeDuration {
+            event: target,
+            value,
+        } => Command::ChangeDuration {
+            event: event(target),
+            value,
+        },
+        Command::DeleteEvent { event: target } => Command::DeleteEvent {
+            event: event(target),
+        },
+        Command::AddTie { from, to } => Command::AddTie {
+            from: note(from),
+            to: note(to),
+        },
+        ref other => other.clone(),
     }
 }
 

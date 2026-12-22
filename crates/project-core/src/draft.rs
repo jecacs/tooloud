@@ -16,6 +16,7 @@ mod changes;
 mod copy;
 mod instruments;
 mod markings;
+mod names;
 mod notes;
 mod placement;
 mod structure;
@@ -24,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) use changes::{Finished, transplant_score};
+pub(crate) use notes::bound;
 
 use crate::edit::{Rewritten, percussion_note, refretted, rewritten, rewritten_on};
 use crate::identity::{IdentitySequence, IdentityValue};
@@ -50,7 +52,9 @@ enum NoteHome {
     Grace(GraceEventId),
 }
 
-/// The candidate of one batch.
+/// The candidate of one batch. A copy goes on from the same state, which lets
+/// a caller finish one to look at it and continue with the other.
+#[derive(Clone)]
 pub(crate) struct Draft<'a> {
     base_score_present: bool,
     base_parts: &'a [Part],
@@ -80,6 +84,8 @@ pub(crate) struct Draft<'a> {
     created_grace_events: HashSet<GraceEventId>,
     created_notes: HashSet<NoteId>,
     created_clips: HashSet<ClipId>,
+    /// The notes that earlier batches of a replay created.
+    earlier_notes: HashSet<NoteId>,
     contributors: HashMap<NoteId, Vec<usize>>,
     base_timeline: &'a Timeline,
     base_media: &'a Media,
@@ -93,6 +99,7 @@ pub(crate) struct Draft<'a> {
 pub(crate) type Cell = (VoiceSlot, MeasureId);
 
 /// Where the events, grace events and notes of the draft live.
+#[derive(Clone)]
 struct Index {
     events: HashMap<EventId, (VoiceSlot, TimeKey)>,
     graces: HashMap<GraceEventId, (VoiceSlot, GraceTimeKey)>,
@@ -129,6 +136,7 @@ impl<'a> Draft<'a> {
             created_grace_events: HashSet::new(),
             created_notes: HashSet::new(),
             created_clips: HashSet::new(),
+            earlier_notes: HashSet::new(),
             contributors: HashMap::new(),
             base_timeline: snapshot.timeline(),
             base_media: snapshot.media(),
@@ -142,6 +150,38 @@ impl<'a> Draft<'a> {
     /// Returns the identities still free after the commands applied so far.
     pub(crate) fn identities(&self) -> IdentitySequence {
         self.identities
+    }
+
+    /// Repeats commands that name every entity by its identity, as the
+    /// changes of a work version do. Each command is a batch of its own, so
+    /// it can name what the ones before it created. New entities take their
+    /// identities from `identities` on.
+    ///
+    /// Returns what the commands did, or the index of the one that failed.
+    pub(crate) fn replay(
+        &mut self,
+        commands: &[Command],
+        identities: IdentitySequence,
+    ) -> Result<&[CommandResult], (usize, Rejection)> {
+        let first = self.results.len();
+        self.identities = identities;
+        for (index, command) in commands.iter().enumerate() {
+            self.start_batch();
+            self.apply(command).map_err(|reason| (index, reason))?;
+        }
+        Ok(&self.results[first..])
+    }
+
+    /// Starts another batch, whose commands can name by identity what the draft
+    /// has created so far.
+    fn start_batch(&mut self) {
+        self.created_parts.clear();
+        self.created_staves.clear();
+        self.created_measures.clear();
+        self.created_events.clear();
+        self.created_grace_events.clear();
+        self.created_clips.clear();
+        self.earlier_notes.extend(self.created_notes.drain());
     }
 
     /// Applies one command to the draft.

@@ -199,7 +199,8 @@
 //! holder of the service, the trusted caller, records a
 //! [`CommandService::review`] and approves with [`Action::Approve`] through the
 //! same `submit`, which publishes the reviewed change once. An adapter for an
-//! agent gets a [`Delegate`] that can only propose within a grant.
+//! agent gets a [`Delegate`] that can only propose within a grant, or works in
+//! steps on a [work version](#work-versions).
 //!
 //! ```
 //! use librecompose_project_core::{
@@ -271,6 +272,89 @@
 //!     service.review(b, Evidence::ScoreOnly),
 //!     Err(CommandError::StaleProposal { .. })
 //! ));
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Work versions
+//!
+//! A [`WorkVersion`] is an isolated alternative that grows in stages. The
+//! trusted caller issues a grant for it with [`CommandService::grant_work`],
+//! whose [`WorkScope`] says separately what its holder may read and what it may
+//! change. The [`WorkDelegate`] of the grant opens versions on the snapshot the
+//! grant was issued on and stages one batch after another, with the same rules
+//! as an edit. The project, its revision and its history stay as they are.
+//!
+//! The service splits every stage into [`Change`]s that can be chosen one by
+//! one. A change that builds on an earlier one names it as a prerequisite.
+//! [`CommandService::select`] repeats exactly the chosen changes on the current
+//! project and keeps the result as a proposal, which is reviewed and approved
+//! like any other. Work of the musician in between stays, and a selection whose
+//! facts have changed since is refused.
+//!
+//! ```
+//! use librecompose_project_core::{
+//!     Action, Alteration, Capo, Command, CommandService, Event, EventId, Evidence, Fingering,
+//!     Fret, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
+//!     Note, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Part, PartId, Playability,
+//!     Project, ProjectId, Rational, Request, Score, SessionId, SpelledPitch, Staff, StaffId,
+//!     Step, StringNumber, Target, Timeline, Voice, VoiceNumber, VoiceSlot, WorkRevision,
+//!     WorkScope, WrittenValue,
+//! };
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # let bar = MeasureId::new(0x1001)?;
+//! # let four_quarters = OrdinaryLength::new(Rational::new(4, 1)?)?;
+//! # let timeline = Timeline::new([Measure::new(bar, four_quarters)])?;
+//! # let g1 = NoteId::new(0x5001)?;
+//! # let guitar = PartId::new(0x2001)?;
+//! # let quarter = WrittenValue::new(NoteValue::Quarter, 0)?;
+//! # let e4 = SpelledPitch::new(Step::E, Alteration::Natural, 4)?;
+//! # let first_string = StringNumber::new(1)?;
+//! # let start = MeasurePosition::new(bar, LocalOffset::ZERO);
+//! # let open_note = Note::fretted(g1, e4, Fingering::new(first_string, Fret::OPEN));
+//! # let event = Event::new(EventId::new(0x4001)?, start, quarter, open_note)?;
+//! # let number = VoiceNumber::new(1)?;
+//! # let staff = Staff::new(StaffId::new(0x3001)?, [Voice::new(number, [event])?])?;
+//! # let part = Part::new(guitar, InstrumentAssignment::standard_guitar(Capo::NONE)?, [staff])?;
+//! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])?))?;
+//! # let key = KeySignature::new(1)?;
+//! // `project` holds g1 as in the first example.
+//! let mut service = CommandService::open(project.clone(), SessionId::new(1)?);
+//! let bar_one = vec![Target::Measures { part: guitar, measures: vec![bar] }];
+//! let grant = service.grant_work(&WorkScope { read: bar_one.clone(), edit: bar_one })?;
+//!
+//! // The agent raises g1 to fret 2 and adds a note on beat 2.
+//! let mut agent = service.work_delegate(grant);
+//! let version = agent.open(Playability::Report)?;
+//! let beat_two = MeasurePosition::new(bar, LocalOffset::new(Rational::new(1, 1)?)?);
+//! let stage = agent.stage(version, WorkRevision::INITIAL, &[
+//!     Command::ChangeFret { note: g1, fingering: Fingering::new(first_string, Fret::new(2)), key },
+//!     Command::InsertNote {
+//!         voice: VoiceSlot::new(StaffId::new(0x3001)?, number),
+//!         position: beat_two,
+//!         value: quarter,
+//!         input: NoteInput::Fret { fingering: Fingering::new(first_string, Fret::new(3)), key },
+//!     },
+//! ])?;
+//! assert_eq!(service.snapshot(), &project);
+//!
+//! // The musician keeps the first of the two changes.
+//! let changes = service.work(version).expect("the session keeps it").changes();
+//! assert_eq!(changes.len(), 2);
+//! let raised = changes[0].id();
+//! let proposal = service.select(version, stage, &[raised])?;
+//! let review = service.review(proposal, Evidence::ScoreOnly)?;
+//! service.submit(Request {
+//!     project: project.id(),
+//!     session: service.session(),
+//!     expected: service.revision(),
+//!     operation: OperationId::new(1)?,
+//!     action: Action::Approve { proposal, review },
+//! })?;
+//! let notes: Vec<_> = service.snapshot().describe_notes().map(|note| note.midi()).collect();
+//! assert_eq!(notes, [Some(66)]);
+//! assert_eq!(service.undo_stack().count(), 1);
 //! # Ok(())
 //! # }
 //! ```
@@ -455,12 +539,15 @@ mod project;
 mod projection;
 mod proposal;
 mod rational;
+mod scope;
 mod score;
 mod service;
 mod spelling;
 mod tempo;
 mod timeline;
 mod validation;
+mod view;
+mod work;
 
 pub use command::{
     Action, Command, CommandResult, CopyScope, EventRef, MeasureFormPlacement, NoteInput, NoteRef,
@@ -470,9 +557,9 @@ pub use command::{
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};
 pub use identity::{
-    ClipId, EventId, GraceEventId, GrantId, MeasureId, NoteId, OperationId, PartId,
+    ChangeId, ClipId, EventId, GraceEventId, GrantId, MeasureId, NoteId, OperationId, PartId,
     PercussionSoundId, ProjectId, ProposalId, ReviewId, SessionId, SourceId, StaffId, TrackId,
-    TransactionId,
+    TransactionId, WorkVersionId,
 };
 pub use instrument::{
     Capo, Fingering, Fret, FrettedInstrument, InstrumentAssignment, PercussionKit, PercussionSound,
@@ -493,9 +580,10 @@ pub use projection::{
     AttackSound, GraceNoteSource, NotationNote, NotationPitch, NoteSource, PotentialAttack, TabNote,
 };
 pub use proposal::{
-    Delegate, Dependency, EventChange, Evidence, GraceEventChange, NoteChange, Proposal, Target,
+    Delegate, Dependency, Effect, EventChange, Evidence, GraceEventChange, NoteChange, Proposal,
 };
 pub use rational::Rational;
+pub use scope::{Target, WorkScope};
 pub use score::{
     Clef, ClefChange, Dynamic, DynamicMark, Event, FrettedNote, GraceEvent, GraceKind, KeyChange,
     Note, NoteContent, Part, PercussionNote, PitchedNote, Score, Staff, Tie, Voice, VoiceNumber,
@@ -503,6 +591,7 @@ pub use score::{
 };
 pub use service::{
     CommandError, CommandService, Outcome, Receipt, UnplayableGraceNote, UnplayableNote,
+    WorkDelegate,
 };
 pub use spelling::KeySignature;
 pub use tempo::{
@@ -513,6 +602,8 @@ pub use timeline::{
     BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, Timeline,
     WrittenTempo,
 };
+pub use view::{GridView, PartView, StaffView, View, VoiceView};
+pub use work::{Change, Selection, WorkError, WorkRevision, WorkVersion};
 
 use std::fmt;
 use std::num::NonZeroU32;

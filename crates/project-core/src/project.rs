@@ -926,7 +926,7 @@ impl GraceNoteDescription {
 }
 
 /// Builds the description of a note that belongs to a validated project.
-fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
+pub(crate) fn describe(entry: &NoteInContext<'_>) -> Option<NoteDescription> {
     // Validation derived the same facts for every stored note, so a failure
     // here would mean an invalid project exists. Debug builds stop on it.
     let description = derive_description(entry);

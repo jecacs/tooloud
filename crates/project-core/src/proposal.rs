@@ -52,20 +52,29 @@
 //! caller is answered from its receipt even after the grant of the proposal
 //! it approved was revoked: the approval happened.
 //!
+//! **Work versions.** The holder of a grant for work versions builds up an
+//! isolated [`WorkVersion`](crate::WorkVersion) in stages. A
+//! [selection](CommandService::select) of its changes repeats their commands on
+//! the current snapshot and keeps the result as a proposal, which names the
+//! changes in [`Proposal::selection`]. Its base is the revision it was selected
+//! at, and everything above applies to it: its facts, its review and its
+//! approval.
+//!
 //! Previews of single edits, such as `Project::propose_fret_edit`, compute a
 //! replacement note and keep nothing. A proposal here is kept by the service
 //! with its candidate and facts until it is approved or discarded.
 
 use std::collections::{HashMap, HashSet};
 
-use crate::draft::Cell;
+use crate::draft::{Cell, Finished};
 use crate::project::derive_description;
 use crate::score::NoteInContext;
 use crate::{
     Command, CommandError, CommandResult, CommandService, Diagnostic, Event, EventId, GraceEvent,
     GraceEventId, GrantId, MeasureId, Note, NoteDescription, NoteId, Occurrence, Part, PartId,
     PerformancePosition, PlacementChange, Playability, Project, ProposalId, Receipt, RegionSpan,
-    Request, Revision, Staff, StaffId, Timeline, TrackId, TransactionId, Voice, VoiceSlot,
+    Request, Revision, Selection, Staff, StaffId, Timeline, TrackId, TransactionId, Voice,
+    VoiceSlot,
 };
 
 /// A fact of the project that a proposal reads or writes.
@@ -131,46 +140,6 @@ pub enum Evidence {
     Audition,
 }
 
-/// Where a [`Delegate`] may propose changes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Target {
-    /// Every voice of a part within the listed measures, on every pass.
-    Measures {
-        /// The part.
-        part: PartId,
-        /// The measures.
-        measures: Vec<MeasureId>,
-    },
-    /// Every voice of a part within the listed occurrences only. A written
-    /// note sounds in every occurrence of its measure, so this covers a
-    /// change to a measure only when the measure sounds and the grant lists
-    /// every occurrence it sounds in, before and after the change: a one-pass
-    /// grant cannot change a note both passes share, and no occurrence grant
-    /// covers a measure the form never plays.
-    Occurrences {
-        /// The part.
-        part: PartId,
-        /// The occurrences.
-        occurrences: Vec<Occurrence>,
-    },
-    /// The tempo map.
-    Tempo,
-    /// The order in which the measures play.
-    Form,
-    /// The clips of one audio track.
-    Track(TrackId),
-    /// The instrument assignment of one part (tuning, frets, capo,
-    /// transposition or percussion kit MIDI mappings).
-    Instrument(PartId),
-    /// Staff-level clefs, written key signatures and dynamics of one staff.
-    StaffMarkings(StaffId),
-    /// The measure grid, measure lengths/meters, repeat markers and authored
-    /// bar-relative tempo marks.
-    Grid,
-    /// Structural score edits: adding or deleting parts, staves or voices.
-    ScoreStructure,
-}
-
 /// One note before and after a proposal, as notation, tablature and playback
 /// would show it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -203,6 +172,65 @@ pub struct GraceEventChange {
     pub after: Option<GraceEvent>,
 }
 
+/// What commands do to the music they apply to, derived by the service.
+///
+/// A [`Proposal`] shows the effect of its whole batch on its base. Each
+/// [`Change`](crate::Change) of a work version shows its own effect on the
+/// changes before it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Effect {
+    /// The spans whose music changes, in the order the commands first touched
+    /// them (see [`RegionSpan`]).
+    pub region: Vec<RegionSpan>,
+    /// What changes in the timing and the clips.
+    pub placement: Vec<PlacementChange>,
+    /// Every occurrence in which a changed written measure sounds, in
+    /// performance order.
+    pub occurrences: Vec<Occurrence>,
+    /// Every event added, deleted or changed, by span in region order and by
+    /// onset within a span.
+    pub events: Vec<EventChange>,
+    /// Every grace event added, deleted or changed, by span in region order
+    /// and by `(offset, sequence)` within a span.
+    pub grace_events: Vec<GraceEventChange>,
+    /// Every note added, deleted or changed, in the order of `events`. A note
+    /// of an event whose written value changes counts as changed.
+    pub notes: Vec<NoteChange>,
+    /// The playability diagnostics of the result that involve a note the
+    /// commands create or change.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The facts the commands read.
+    pub reads: Vec<Dependency>,
+    /// The facts the commands write.
+    pub writes: Vec<Dependency>,
+}
+
+impl Effect {
+    /// Derives what a finished batch does to the music of `before`. The
+    /// region, the placement changes and the writes move out of `finished`.
+    pub(crate) fn derive(
+        before: &Project,
+        after: &Project,
+        finished: &mut Finished,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Self {
+        let region = std::mem::take(&mut finished.region);
+        let writes = std::mem::take(&mut finished.writes);
+        let (events, grace_events, notes) = diff(before, after, &region);
+        Self {
+            occurrences: occurrences_of(before.timeline(), after.timeline(), &writes),
+            events,
+            grace_events,
+            notes,
+            diagnostics,
+            reads: reads_of(before, &finished.touched_cells, &finished.reads),
+            region,
+            placement: std::mem::take(&mut finished.placement),
+            writes,
+        }
+    }
+}
+
 /// An isolated candidate that a batch would produce, kept for review.
 ///
 /// Nothing in a proposal changes after it is built. The candidate shares
@@ -214,17 +242,10 @@ pub struct Proposal {
     commands: Vec<Command>,
     playability: Playability,
     grant: Option<GrantId>,
+    selection: Option<Selection>,
     candidate: Option<Project>,
     results: Vec<CommandResult>,
-    region: Vec<RegionSpan>,
-    placement: Vec<PlacementChange>,
-    occurrences: Vec<Occurrence>,
-    events: Vec<EventChange>,
-    grace_events: Vec<GraceEventChange>,
-    notes: Vec<NoteChange>,
-    diagnostics: Vec<Diagnostic>,
-    reads: Vec<Dependency>,
-    writes: Vec<Dependency>,
+    effect: Effect,
 }
 
 impl Proposal {
@@ -250,8 +271,18 @@ impl Proposal {
     }
 
     /// Returns the exact commands of the proposal.
+    ///
+    /// The commands of a selection from a work version name every entity by
+    /// its identity, also those that an earlier command of the selection
+    /// creates.
     pub fn commands(&self) -> &[Command] {
         &self.commands
+    }
+
+    /// Returns the changes of a work version that this proposal holds, or
+    /// `None` for a proposal made directly from commands.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
     }
 
     /// Returns what the proposal promises about the notes it touches.
@@ -282,55 +313,55 @@ impl Proposal {
     /// Returns the spans whose music would change, in the order that
     /// [`RegionSpan`] describes.
     pub fn region(&self) -> &[RegionSpan] {
-        &self.region
+        &self.effect.region
     }
 
     /// Returns what would change in the timing and the clips.
     pub fn placement(&self) -> &[PlacementChange] {
-        &self.placement
+        &self.effect.placement
     }
 
     /// Returns every occurrence in which a changed written measure sounds,
     /// in performance order. A change to a repeated measure shows each pass
     /// it reaches, so its review covers all of them.
     pub fn occurrences(&self) -> &[Occurrence] {
-        &self.occurrences
+        &self.effect.occurrences
     }
 
     /// Returns every event that would be added, deleted or changed, by span
     /// in region order and by onset within a span.
     pub fn events(&self) -> &[EventChange] {
-        &self.events
+        &self.effect.events
     }
 
     /// Returns every grace event that would be added, deleted or changed, by
     /// span in region order and by `(offset, sequence)` within a span.
     pub fn grace_events(&self) -> &[GraceEventChange] {
-        &self.grace_events
+        &self.effect.grace_events
     }
 
     /// Returns every note that would be added, deleted or changed, in the
     /// order of [`Proposal::events`]. A note of an event whose written value
     /// changes counts as changed.
     pub fn notes(&self) -> &[NoteChange] {
-        &self.notes
+        &self.effect.notes
     }
 
     /// Returns the playability diagnostics of the candidate that involve a
     /// note the proposal creates or changes.
     pub fn diagnostics(&self) -> &[Diagnostic] {
-        &self.diagnostics
+        &self.effect.diagnostics
     }
 
     /// Returns the facts the proposal read, which must keep their versions
     /// until approval.
     pub fn reads(&self) -> &[Dependency] {
-        &self.reads
+        &self.effect.reads
     }
 
     /// Returns the facts the approval would write.
     pub fn writes(&self) -> &[Dependency] {
-        &self.writes
+        &self.effect.writes
     }
 }
 
@@ -367,14 +398,12 @@ impl Pending {
     }
 
     /// Builds the record of a new proposal from a checked batch.
-    pub(crate) fn new(built: Built, versions: &Versions, base: &Project) -> Self {
-        let reads = reads_of(base, &built.touched_cells, &built.reads);
-        let writes = built.writes;
-        let occurrences = occurrences_of(base.timeline(), built.candidate.timeline(), &writes);
-        let current = base.revision();
-        let (events, grace_events, notes) = diff(base, &built.candidate, &built.region);
+    pub(crate) fn new(built: Built, versions: &Versions) -> Self {
+        let current = built.candidate.revision();
         Self {
-            versions: reads
+            versions: built
+                .effect
+                .reads
                 .iter()
                 .map(|&fact| versions.version(fact, current))
                 .collect(),
@@ -384,17 +413,10 @@ impl Pending {
                 commands: built.commands,
                 playability: built.playability,
                 grant: built.grant,
+                selection: built.selection,
                 candidate: Some(built.candidate),
                 results: built.results,
-                region: built.region,
-                placement: built.placement,
-                occurrences,
-                events,
-                grace_events,
-                notes,
-                diagnostics: built.diagnostics,
-                reads,
-                writes,
+                effect: built.effect,
             },
             touched: built.touched,
             created: built.created,
@@ -407,7 +429,7 @@ impl Pending {
     /// order they were read.
     pub(crate) fn changed(&self, versions: &Versions, current: Revision) -> Vec<Dependency> {
         self.proposal
-            .reads
+            .reads()
             .iter()
             .zip(&self.versions)
             .filter(|&(&fact, &seen)| versions.version(fact, current) != seen)
@@ -421,7 +443,7 @@ impl Pending {
     /// Makes the proposal depend on the whole document, as one whose facts
     /// the service could not name would.
     pub(crate) fn depend_on_document(&mut self, current: Revision) {
-        self.proposal.reads = vec![Dependency::Document];
+        self.proposal.effect.reads = vec![Dependency::Document];
         self.versions = vec![current];
     }
 }
@@ -432,17 +454,14 @@ pub(crate) struct Built {
     pub(crate) commands: Vec<Command>,
     pub(crate) playability: Playability,
     pub(crate) grant: Option<GrantId>,
+    /// The changes of a work version that the batch repeats, if any.
+    pub(crate) selection: Option<Selection>,
     /// The validated candidate, at the base revision. The base itself when
     /// the music would not change.
     pub(crate) candidate: Project,
     pub(crate) results: Vec<CommandResult>,
-    pub(crate) region: Vec<RegionSpan>,
-    pub(crate) placement: Vec<PlacementChange>,
-    pub(crate) reads: Vec<Dependency>,
-    pub(crate) writes: Vec<Dependency>,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) effect: Effect,
     pub(crate) touched: HashSet<NoteId>,
-    pub(crate) touched_cells: Vec<Cell>,
     pub(crate) created: HashSet<NoteId>,
     pub(crate) contributors: HashMap<NoteId, Vec<usize>>,
 }
@@ -467,133 +486,6 @@ pub(crate) enum Heard {
         revision: Revision,
         current: bool,
     },
-}
-
-/// A grant of the trusted caller.
-///
-/// The targets are indexed once, when the grant is issued. The occurrence
-/// targets of one part combine: together they cover what one target listing
-/// all their occurrences would cover. Grants never combine with each other.
-#[derive(Clone, Debug)]
-pub(crate) struct Grant {
-    measures: HashSet<(PartId, MeasureId)>,
-    occurrences: HashSet<(PartId, Occurrence)>,
-    instruments: HashSet<PartId>,
-    staff_markings: HashSet<StaffId>,
-    grid: bool,
-    score_structure: bool,
-    tempo: bool,
-    form: bool,
-    tracks: HashSet<TrackId>,
-    pub(crate) revoked: bool,
-}
-
-impl Grant {
-    /// Indexes the targets of a new grant.
-    pub(crate) fn new(targets: &[Target]) -> Self {
-        let mut grant = Self {
-            measures: HashSet::new(),
-            occurrences: HashSet::new(),
-            instruments: HashSet::new(),
-            staff_markings: HashSet::new(),
-            grid: false,
-            score_structure: false,
-            tempo: false,
-            form: false,
-            tracks: HashSet::new(),
-            revoked: false,
-        };
-        for target in targets {
-            match target {
-                Target::Measures { part, measures } => grant
-                    .measures
-                    .extend(measures.iter().map(|&measure| (*part, measure))),
-                Target::Occurrences { part, occurrences } => grant
-                    .occurrences
-                    .extend(occurrences.iter().map(|&occurrence| (*part, occurrence))),
-                Target::Instrument(part) => {
-                    grant.instruments.insert(*part);
-                }
-                Target::StaffMarkings(staff) => {
-                    grant.staff_markings.insert(*staff);
-                }
-                Target::Grid => grant.grid = true,
-                Target::ScoreStructure => grant.score_structure = true,
-                Target::Tempo => grant.tempo = true,
-                Target::Form => grant.form = true,
-                Target::Track(track) => {
-                    grant.tracks.insert(*track);
-                }
-            }
-        }
-        grant
-    }
-
-    fn covers_measure(
-        &self,
-        part: PartId,
-        measure: MeasureId,
-        reached: &HashMap<MeasureId, Vec<Occurrence>>,
-    ) -> bool {
-        let by_measure = self.measures.contains(&(part, measure));
-        // An occurrence target never covers a measure that does not sound.
-        let by_occurrence = reached.get(&measure).is_some_and(|reached| {
-            reached
-                .iter()
-                .all(|&occurrence| self.occurrences.contains(&(part, occurrence)))
-        });
-        by_measure || by_occurrence
-    }
-
-    /// Returns the first write the grant does not cover, if any.
-    ///
-    /// A written cell is covered by a measure target of its part, or when
-    /// its measure sounds in `sounding`, the occurrences before and after the
-    /// change, and the grant holds every one of them for that part. A written
-    /// tie requires coverage of both endpoint measures (and all their sounding
-    /// occurrences). The proposal and its approval share this check.
-    pub(crate) fn uncovered(
-        &self,
-        snapshot: &Project,
-        sounding: &[Occurrence],
-        writes: &[Dependency],
-    ) -> Option<Dependency> {
-        let parts = parts_by_staff(snapshot);
-        let mut reached: HashMap<MeasureId, Vec<Occurrence>> = HashMap::new();
-        for &occurrence in sounding {
-            reached
-                .entry(occurrence.measure())
-                .or_default()
-                .push(occurrence);
-        }
-        writes.iter().copied().find(|&fact| match fact {
-            Dependency::Cell { voice, measure } => {
-                let Some(part) = parts.get(&voice.staff()).map(|part| part.id()) else {
-                    return true;
-                };
-                !self.covers_measure(part, measure, &reached)
-            }
-            Dependency::Tie {
-                voice,
-                from_measure,
-                to_measure,
-            } => {
-                let Some(part) = parts.get(&voice.staff()).map(|part| part.id()) else {
-                    return true;
-                };
-                !(self.covers_measure(part, from_measure, &reached)
-                    && self.covers_measure(part, to_measure, &reached))
-            }
-            Dependency::StaffMarkings(staff) => !self.staff_markings.contains(&staff),
-            Dependency::Tempo => !self.tempo,
-            Dependency::Form => !self.form,
-            Dependency::Track(track) => !self.tracks.contains(&track),
-            Dependency::Instrument(part) => !self.instruments.contains(&part),
-            Dependency::Grid => !self.grid,
-            Dependency::PartStructure(_) | Dependency::ScoreStructure => !self.score_structure,
-            Dependency::Document => true,
-        })
-    }
 }
 
 /// The versions of the facts the session has written.
@@ -665,11 +557,7 @@ impl Versions {
 /// cells and every other voice of the same part in the same measures, the
 /// staff's contextual markings, the part's instrument, the measure grid and
 /// the form.
-pub(crate) fn reads_of(
-    snapshot: &Project,
-    touched: &[Cell],
-    others: &[Dependency],
-) -> Vec<Dependency> {
+fn reads_of(snapshot: &Project, touched: &[Cell], others: &[Dependency]) -> Vec<Dependency> {
     let mut reads = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |fact: Dependency| {
@@ -735,7 +623,7 @@ pub(crate) fn reads_of(
 }
 
 /// Maps every staff of a snapshot to the part that holds it.
-fn parts_by_staff(snapshot: &Project) -> HashMap<StaffId, &Part> {
+pub(crate) fn parts_by_staff(snapshot: &Project) -> HashMap<StaffId, &Part> {
     snapshot
         .score()
         .map_or(&[][..], |score| score.parts())
@@ -774,11 +662,7 @@ pub(crate) fn writes_of(
 /// Returns every occurrence in which a measure that a change writes sounds,
 /// before or after the change: those of the candidate in its performance
 /// order, then any that only the base plays, in its order.
-pub(crate) fn occurrences_of(
-    base: &Timeline,
-    candidate: &Timeline,
-    writes: &[Dependency],
-) -> Vec<Occurrence> {
+fn occurrences_of(base: &Timeline, candidate: &Timeline, writes: &[Dependency]) -> Vec<Occurrence> {
     let mut measures: HashSet<MeasureId> = HashSet::new();
     for &fact in writes {
         match fact {
@@ -1033,9 +917,10 @@ impl Delegate<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`].
+    /// Returns [`CommandError::UnknownGrant`], [`CommandError::GrantRevoked`],
+    /// or [`CommandError::Denied`] for a grant of work versions.
     pub fn snapshot(&self) -> Result<&Project, CommandError> {
-        self.service.live_grant(self.grant)?;
+        self.service.delegated(self.grant)?;
         Ok(self.service.snapshot())
     }
 
@@ -1043,9 +928,9 @@ impl Delegate<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CommandError::UnknownGrant`] or [`CommandError::GrantRevoked`].
+    /// As for [`Delegate::snapshot`].
     pub fn revision(&self) -> Result<Revision, CommandError> {
-        self.service.live_grant(self.grant)?;
+        self.service.delegated(self.grant)?;
         Ok(self.service.revision())
     }
 
@@ -1058,7 +943,7 @@ impl Delegate<'_> {
     /// first, then [`CommandError::UnknownProposal`] for a proposal of another
     /// caller, as for a missing one.
     pub fn proposal(&self, id: ProposalId) -> Result<&Proposal, CommandError> {
-        self.service.live_grant(self.grant)?;
+        self.service.delegated(self.grant)?;
         self.service
             .proposal(id)
             .filter(|proposal| proposal.grant() == Some(self.grant))

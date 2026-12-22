@@ -18,25 +18,32 @@
 //! The holder of the service is the trusted caller, normally the desktop. It
 //! alone records reviews, issues and revokes grants and approves proposals.
 //! An adapter for an agent gets a [`Delegate`] instead, which can only
-//! propose and discard within its grant.
+//! propose and discard within its grant, or a [`WorkDelegate`], which sees only
+//! what its grant shows and works on isolated [`WorkVersion`]s. A work version
+//! is not part of the history: nothing of it is published before the trusted
+//! caller approves a proposal with changes selected from it.
 //!
 //! `submit` takes `&mut self`, so Rust lets one caller at a time change the
 //! session. The checks and the publication therefore form one serialized step.
 //! A caller that shares the service across threads puts it behind a lock.
+
+mod work;
+
+pub use work::WorkDelegate;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::draft::{Draft, Finished, transplant_score};
 use crate::identity::IdentitySequence;
-use crate::proposal::{
-    Built, Grant, Heard, Pending, Review, State, Versions, cells_of, occurrences_of,
-};
+use crate::proposal::{Built, Heard, Pending, Review, State, Versions, cells_of};
+use crate::scope::Grant;
 use crate::{
-    Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Evidence, GraceNoteSource,
-    GrantId, MeasureId, NoteId, NoteSource, Occurrence, OperationId, PlacementChange, Playability,
-    Project, ProjectId, Proposal, ProposalId, RegionSpan, Rejection, Request, ReviewId, Revision,
-    SessionId, StaffId, StructureError, Target, TransactionId, VoiceSlot,
+    Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Effect, Evidence,
+    GraceNoteSource, GrantId, MeasureId, NoteId, NoteSource, Occurrence, OperationId,
+    PlacementChange, Playability, Project, ProjectId, Proposal, ProposalId, RegionSpan, Rejection,
+    Request, ReviewId, Revision, Selection, SessionId, StaffId, StructureError, Target,
+    TransactionId, VoiceSlot, WorkVersion, WorkVersionId,
 };
 
 /// The record of an accepted operation, returned again for an identical retry.
@@ -233,7 +240,8 @@ pub enum CommandError {
     /// The session has issued every proposal, review and grant identity.
     SessionIdentitiesExhausted,
     /// A delegate asked for an action that only the trusted caller may take,
-    /// or for a proposal made under another grant.
+    /// or for a proposal made under another grant. Also a grant of proposals
+    /// used for a work version, or the other way round.
     Denied,
     /// The session has no grant with this identity.
     UnknownGrant(GrantId),
@@ -427,6 +435,8 @@ pub struct CommandService {
     /// The auditions that a sound change outside the project would spoil.
     auditions: Vec<ReviewId>,
     grants: HashMap<GrantId, Grant>,
+    /// Every work version of the session, and `None` for a discarded one.
+    works: HashMap<WorkVersionId, Option<WorkVersion>>,
     /// The version of every fact the session has written.
     versions: Versions,
 }
@@ -505,7 +515,7 @@ enum Settle {
     Discard(ProposalId),
 }
 
-/// A batch applied to the current snapshot and checked, not yet published.
+/// A batch applied to a snapshot and checked, not yet published.
 struct Checked {
     /// The validated candidate, or `None` when the music would not change.
     candidate: Option<Project>,
@@ -539,6 +549,7 @@ impl CommandService {
             latest: HashMap::new(),
             auditions: Vec::new(),
             grants: HashMap::new(),
+            works: HashMap::new(),
             versions: Versions::new(opened),
         }
     }
@@ -635,23 +646,13 @@ impl CommandService {
         proposal: ProposalId,
         evidence: Evidence,
     ) -> Result<ReviewId, CommandError> {
-        let pending = self.open_proposal(proposal)?;
-        if let Some(grant) = pending.proposal.grant() {
-            self.live_grant(grant)?;
-        }
-        let changed = pending.changed(&self.versions, self.revision());
-        if !changed.is_empty() {
-            return Err(CommandError::StaleProposal { proposal, changed });
-        }
-        // An audition renders the candidate, which is what an approval
-        // publishes only while nothing was published since the base.
-        let base = pending.proposal.base();
-        if evidence == Evidence::Audition && base != self.revision() {
-            return Err(CommandError::AuditionNotCurrent {
-                proposal,
-                base,
-                current: self.revision(),
-            });
+        match evidence {
+            Evidence::ScoreOnly => {
+                self.reviewable(proposal)?;
+            }
+            Evidence::Audition => {
+                self.audition(proposal)?;
+            }
         }
         let mut issued = self.issued;
         let review = issued
@@ -682,6 +683,26 @@ impl CommandService {
         );
         self.issued = issued;
         Ok(review)
+    }
+
+    /// Returns the music to render for an audition of a proposal: exactly what
+    /// an approval would publish now.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CommandService::review`] for an audition, apart
+    /// from the last one.
+    pub fn audition(&self, proposal: ProposalId) -> Result<&Project, CommandError> {
+        let shown = &self.reviewable(proposal)?.proposal;
+        match shown.candidate() {
+            // Work published since the base would join the candidate.
+            Some(candidate) if shown.base() == self.revision() => Ok(candidate),
+            _ => Err(CommandError::AuditionNotCurrent {
+                proposal,
+                base: shown.base(),
+                current: self.revision(),
+            }),
+        }
     }
 
     /// Revokes a review, so that no approval can name it.
@@ -743,7 +764,7 @@ impl CommandService {
         let grant = issued
             .issue()
             .ok_or(CommandError::SessionIdentitiesExhausted)?;
-        self.grants.insert(grant, Grant::new(&targets));
+        self.grants.insert(grant, Grant::of_proposals(&targets));
         self.issued = issued;
         Ok(grant)
     }
@@ -789,7 +810,7 @@ impl CommandService {
         // The grant of a delegate is its scope: it is checked before a
         // receipt can answer, so a revoked grant stops a retry too.
         if let Some(grant) = delegate {
-            self.live_grant(grant)?;
+            self.delegated(grant)?;
             if !matches!(
                 request.action,
                 Action::Propose { .. } | Action::Discard { .. }
@@ -815,7 +836,7 @@ impl CommandService {
                 commands,
                 playability,
             } => {
-                let (checked, issued) = self.build(commands, *playability);
+                let (checked, issued) = build(&self.snapshot, commands, *playability);
                 // A batch retires the identities it issued even when it fails
                 // or changes nothing, because its error may name one of them.
                 // The current snapshot records them for any later session.
@@ -831,11 +852,21 @@ impl CommandService {
                 commands,
                 playability,
             } => {
-                let (checked, issued) = self.build(commands, *playability);
+                let (checked, issued) = build(&self.snapshot, commands, *playability);
                 // A proposal reserves its identities in the same record: they
                 // stay retired whatever happens to the proposal.
                 self.retire(issued);
-                self.plan_proposal(delegate, commands, *playability, checked?)?
+                let commands = commands.clone();
+                let (pending, issued) =
+                    self.pending(delegate, None, commands, *playability, checked?)?;
+                let proposal = pending.proposal.id();
+                (
+                    Plan::Keep(Outcome::Proposed { proposal }),
+                    Settle::Store {
+                        pending: Box::new(pending),
+                        issued,
+                    },
+                )
             }
             Action::Approve { proposal, review } => self.plan_approval(*proposal, *review)?,
             Action::Discard { proposal } => self.plan_discard(delegate, *proposal)?,
@@ -843,13 +874,30 @@ impl CommandService {
         Ok(self.commit(request, delegate, plan, settle))
     }
 
+    /// Keeps a new proposal and the session identities issued for it.
+    fn keep(&mut self, pending: Pending, issued: IdentitySequence) -> ProposalId {
+        let id = pending.proposal.id();
+        self.issued = issued;
+        self.proposals.insert(id, pending);
+        id
+    }
+
     /// Records in the current snapshot every identity a batch issued.
     fn retire(&mut self, issued: IdentitySequence) {
         self.snapshot = self.snapshot.clone().with_identity_sequence(issued);
     }
 
+    /// Checks that a delegate may act under a grant: a live one of proposals.
+    /// The holder of a grant of work versions sees less than a delegate does.
+    pub(crate) fn delegated(&self, grant: GrantId) -> Result<(), CommandError> {
+        match self.live_grant(grant)?.work {
+            None => Ok(()),
+            Some(_) => Err(CommandError::Denied),
+        }
+    }
+
     /// Returns a grant that has not been revoked.
-    pub(crate) fn live_grant(&self, grant: GrantId) -> Result<&Grant, CommandError> {
+    fn live_grant(&self, grant: GrantId) -> Result<&Grant, CommandError> {
         let held = self
             .grants
             .get(&grant)
@@ -860,17 +908,19 @@ impl CommandService {
         Ok(held)
     }
 
-    /// Checks that a live grant covers every fact a change writes, and every
-    /// occurrence its written measures sound in.
+    /// Checks that a live grant covers every fact that a change from `before`
+    /// to `after` writes, and every occurrence its written measures sound in.
     fn within(
         &self,
         grant: GrantId,
+        before: &Project,
+        after: &Project,
         writes: &[Dependency],
         sounding: &[Occurrence],
     ) -> Result<(), CommandError> {
         match self
             .live_grant(grant)?
-            .uncovered(&self.snapshot, sounding, writes)
+            .uncovered(before, after, sounding, writes)
         {
             Some(dependency) => Err(CommandError::OutOfScope { grant, dependency }),
             None => Ok(()),
@@ -893,76 +943,18 @@ impl CommandService {
         }
     }
 
-    /// Applies a batch to the current snapshot and checks the candidate
-    /// without changing anything. Also returns the identities still free
-    /// after the batch, whatever its outcome.
-    fn build(
-        &self,
-        commands: &[Command],
-        playability: Playability,
-    ) -> (Result<Checked, CommandError>, IdentitySequence) {
-        let mut draft = Draft::new(&self.snapshot);
-        for (index, command) in commands.iter().enumerate() {
-            if let Err(reason) = draft.apply(command) {
-                let rejected = CommandError::Rejected {
-                    command: index,
-                    reason,
-                };
-                return (Err(rejected), draft.identities());
-            }
+    /// Returns an open proposal under a live grant, if any, whose facts are
+    /// fresh.
+    fn reviewable(&self, proposal: ProposalId) -> Result<&Pending, CommandError> {
+        let pending = self.open_proposal(proposal)?;
+        if let Some(grant) = pending.proposal.grant() {
+            self.live_grant(grant)?;
         }
-        let finished = draft.finish();
-        let issued = finished.identities;
-        (self.check(finished, playability), issued)
-    }
-
-    /// Validates the result of a batch whose commands all applied and holds
-    /// it to its playability promise.
-    fn check(
-        &self,
-        mut finished: Finished,
-        playability: Playability,
-    ) -> Result<Checked, CommandError> {
-        if finished.score.is_none() && finished.timeline.is_none() && finished.media.is_none() {
-            // Nothing changed, so no note changed and the promise of a
-            // playable result holds.
-            return Ok(Checked {
-                candidate: None,
-                diagnostics: Vec::new(),
-                finished,
-            });
+        let changed = pending.changed(&self.versions, self.revision());
+        if !changed.is_empty() {
+            return Err(CommandError::StaleProposal { proposal, changed });
         }
-        let score = match finished.score.take() {
-            Some(score) => score,
-            None => self.snapshot.score().cloned(),
-        };
-        let timeline = finished
-            .timeline
-            .take()
-            .unwrap_or_else(|| self.snapshot.timeline().clone());
-        let media = finished
-            .media
-            .take()
-            .unwrap_or_else(|| self.snapshot.media().clone());
-        let candidate = Project::with_media(self.snapshot.id(), timeline, score, media)
-            .map_err(CommandError::Invalid)?
-            .with_identity_sequence(finished.identities)
-            .sharing_diagnostics(&self.snapshot);
-        let diagnostics = involving(candidate.diagnostics(), &finished.touched);
-        if playability == Playability::Require && !diagnostics.is_empty() {
-            return Err(unplayable(
-                &candidate,
-                diagnostics,
-                &finished.created_notes,
-                &finished.touched,
-                &finished.contributors,
-            ));
-        }
-        Ok(Checked {
-            candidate: Some(candidate),
-            diagnostics,
-            finished,
-        })
+        Ok(pending)
     }
 
     /// Plans to publish a checked batch.
@@ -1011,59 +1003,56 @@ impl CommandService {
         })))
     }
 
-    /// Plans to keep a checked batch as a proposal of the trusted caller or
-    /// of a delegate's grant.
-    fn plan_proposal(
+    /// Makes a proposal of the trusted caller, or of a delegate's grant,
+    /// from a batch checked on the current snapshot. Also returns the session
+    /// identities still free after it. The caller stores both.
+    fn pending(
         &self,
         grant: Option<GrantId>,
-        commands: &[Command],
+        selection: Option<Selection>,
+        commands: Vec<Command>,
         playability: Playability,
         checked: Checked,
-    ) -> Result<(Plan, Settle), CommandError> {
-        if let Some(grant) = grant {
-            let finished = &checked.finished;
-            let after = checked
-                .candidate
-                .as_ref()
-                .map_or(self.snapshot.timeline(), Project::timeline);
-            let sounding = occurrences_of(self.snapshot.timeline(), after, &finished.writes);
-            self.within(grant, &finished.writes, &sounding)?;
-        }
-        let mut issued = self.issued;
-        let id = issued
-            .issue()
-            .ok_or(CommandError::SessionIdentitiesExhausted)?;
-        let finished = checked.finished;
+    ) -> Result<(Pending, IdentitySequence), CommandError> {
+        let mut finished = checked.finished;
         let candidate = checked
             .candidate
             .unwrap_or_else(|| self.snapshot.clone())
             .with_identity_sequence(self.snapshot.identity_sequence())
             .with_revision(self.revision());
+        let effect = Effect::derive(
+            &self.snapshot,
+            &candidate,
+            &mut finished,
+            checked.diagnostics,
+        );
+        if let Some(grant) = grant {
+            self.within(
+                grant,
+                &self.snapshot,
+                &candidate,
+                &effect.writes,
+                &effect.occurrences,
+            )?;
+        }
+        let mut issued = self.issued;
+        let id = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
         let built = Built {
             id,
-            commands: commands.to_vec(),
+            commands,
             playability,
             grant,
+            selection,
             candidate,
             results: finished.results,
-            region: finished.region,
-            placement: finished.placement,
-            reads: finished.reads,
-            writes: finished.writes,
-            diagnostics: checked.diagnostics,
+            effect,
             touched: finished.touched,
-            touched_cells: finished.touched_cells,
             created: finished.created_notes,
             contributors: finished.contributors,
         };
-        let pending = Pending::new(built, &self.versions, &self.snapshot);
-        Ok((
-            Plan::Keep(Outcome::Proposed { proposal: id }),
-            Settle::Store {
-                pending: Box::new(pending),
-                issued,
-            },
-        ))
+        Ok((Pending::new(built, &self.versions), issued))
     }
 
     /// Plans to publish a reviewed proposal once.
@@ -1093,7 +1082,17 @@ impl CommandService {
         }
         let reviewed = &pending.proposal;
         if let Some(grant) = reviewed.grant() {
-            self.within(grant, reviewed.writes(), reviewed.occurrences())?;
+            // Only a selection can hold music in a staff that it adds, and
+            // its candidate knows that staff. Any other proposal is asked
+            // about the staves of the current project alone.
+            let added = reviewed.selection().and(reviewed.candidate());
+            self.within(
+                grant,
+                &self.snapshot,
+                added.unwrap_or(&self.snapshot),
+                reviewed.writes(),
+                reviewed.occurrences(),
+            )?;
         }
         let changed = pending.changed(&self.versions, self.revision());
         if !changed.is_empty() {
@@ -1374,8 +1373,7 @@ impl CommandService {
         match settle {
             Settle::Nothing => {}
             Settle::Store { pending, issued } => {
-                self.issued = issued;
-                self.proposals.insert(pending.proposal.id(), *pending);
+                self.keep(*pending, issued);
             }
             Settle::Consume {
                 proposal,
@@ -1407,6 +1405,78 @@ impl CommandService {
         );
         receipt
     }
+}
+
+/// Applies a batch to a snapshot and checks the candidate without changing
+/// anything. Also returns the identities still free after the batch, whatever
+/// its outcome.
+fn build(
+    base: &Project,
+    commands: &[Command],
+    playability: Playability,
+) -> (Result<Checked, CommandError>, IdentitySequence) {
+    let mut draft = Draft::new(base);
+    for (index, command) in commands.iter().enumerate() {
+        if let Err(reason) = draft.apply(command) {
+            let rejected = CommandError::Rejected {
+                command: index,
+                reason,
+            };
+            return (Err(rejected), draft.identities());
+        }
+    }
+    let finished = draft.finish();
+    let issued = finished.identities;
+    (check(base, finished, playability), issued)
+}
+
+/// Validates the result of a batch whose commands all applied to `base` and
+/// holds it to its playability promise.
+fn check(
+    base: &Project,
+    mut finished: Finished,
+    playability: Playability,
+) -> Result<Checked, CommandError> {
+    if finished.score.is_none() && finished.timeline.is_none() && finished.media.is_none() {
+        // Nothing changed, so no note changed and the promise of a playable
+        // result holds.
+        return Ok(Checked {
+            candidate: None,
+            diagnostics: Vec::new(),
+            finished,
+        });
+    }
+    let score = match finished.score.take() {
+        Some(score) => score,
+        None => base.score().cloned(),
+    };
+    let timeline = finished
+        .timeline
+        .take()
+        .unwrap_or_else(|| base.timeline().clone());
+    let media = finished
+        .media
+        .take()
+        .unwrap_or_else(|| base.media().clone());
+    let candidate = Project::with_media(base.id(), timeline, score, media)
+        .map_err(CommandError::Invalid)?
+        .with_identity_sequence(finished.identities)
+        .sharing_diagnostics(base);
+    let diagnostics = involving(candidate.diagnostics(), &finished.touched);
+    if playability == Playability::Require && !diagnostics.is_empty() {
+        return Err(unplayable(
+            &candidate,
+            diagnostics,
+            &finished.created_notes,
+            &finished.touched,
+            &finished.contributors,
+        ));
+    }
+    Ok(Checked {
+        candidate: Some(candidate),
+        diagnostics,
+        finished,
+    })
 }
 
 /// Returns the diagnostics that name at least one of the notes.

@@ -48,7 +48,8 @@ pub(crate) struct Finished {
 
 impl Draft<'_> {
     /// Finishes the draft and computes canonical minimal diffs and write sets.
-    pub(crate) fn finish(self) -> Finished {
+    pub(crate) fn finish(mut self) -> Finished {
+        self.start_batch();
         let base_voice_map: HashMap<VoiceSlot, &Voice> = self
             .base_parts
             .iter()
@@ -355,7 +356,7 @@ impl Draft<'_> {
             } else {
                 self.touched_cells
             },
-            created_notes: self.created_notes,
+            created_notes: self.earlier_notes,
             contributors: self.contributors,
             timeline,
             media,

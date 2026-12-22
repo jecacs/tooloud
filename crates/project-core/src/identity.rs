@@ -144,6 +144,21 @@ identity! {
 }
 
 identity! {
+    /// Identifies a work version: an isolated alternative that grows in
+    /// stages under a grant.
+    WorkVersionId
+}
+
+identity! {
+    /// Identifies one change of a work version that the musician can choose
+    /// on its own.
+    ///
+    /// The [`CommandService`](crate::CommandService) issues it when a stage is
+    /// accepted. It stays the same whatever is staged or selected later.
+    ChangeId
+}
+
+identity! {
     /// Identifies an immutable media source, such as a recorded take.
     SourceId
 }

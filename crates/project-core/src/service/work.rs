@@ -1,0 +1,545 @@
+//! Grants of work versions, what their holder does under them and what the
+//! trusted caller chooses from the result.
+//!
+//! Nothing here publishes. A selection becomes a proposal, and
+//! [`CommandService::submit`] approves it like any other.
+
+use std::collections::HashSet;
+
+use super::{Checked, CommandError, CommandService, build, check};
+use crate::draft::{Draft, bound};
+use crate::proposal::State;
+use crate::scope::{Grant, Granted};
+use crate::work::{Footprint, Staged};
+use crate::{
+    ChangeId, Command, CommandResult, Dependency, Effect, GrantId, Playability, Project,
+    ProposalId, Revision, Selection, View, WorkError, WorkRevision, WorkScope, WorkVersion,
+    WorkVersionId,
+};
+
+impl CommandService {
+    /// Issues a grant for work versions on the current snapshot.
+    ///
+    /// An adapter that acts for its holder gets a [`WorkDelegate`]. A
+    /// [`Delegate`](crate::Delegate), which reads whole snapshots, refuses
+    /// such a grant.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::SessionIdentitiesExhausted`].
+    pub fn grant_work(&mut self, scope: &WorkScope) -> Result<GrantId, CommandError> {
+        let mut issued = self.issued;
+        let grant = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
+        self.grants
+            .insert(grant, Grant::of_work(self.snapshot.clone(), scope));
+        self.issued = issued;
+        Ok(grant)
+    }
+
+    /// Narrows a grant of work versions to what `scope` covers as well. A
+    /// target that the grant did not cover before adds nothing, so narrowing
+    /// never widens a grant.
+    ///
+    /// Every review of a proposal made under the grant is revoked. The trusted
+    /// caller reviews a proposal again to approve it, which works only while
+    /// the narrower grant still covers it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CommandError::UnknownGrant`], [`CommandError::GrantRevoked`],
+    /// or [`CommandError::Denied`] for a grant of proposals.
+    pub fn narrow_grant(&mut self, grant: GrantId, scope: &WorkScope) -> Result<(), CommandError> {
+        self.work_grant(grant)?;
+        if let Some(held) = self.grants.get_mut(&grant) {
+            held.narrow(scope);
+        }
+        for review in self.reviews.values_mut() {
+            let proposal = self.proposals.get(&review.proposal);
+            if proposal.and_then(|pending| pending.proposal.grant()) == Some(grant) {
+                review.revoked = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the view of the service that an adapter acting under a grant of
+    /// work versions receives. The grant is checked on every call, not here.
+    pub fn work_delegate(&mut self, grant: GrantId) -> WorkDelegate<'_> {
+        WorkDelegate {
+            service: self,
+            grant,
+        }
+    }
+
+    /// Returns a work version of the session until it is discarded, also
+    /// after its grant was revoked. It holds whole snapshots, for the trusted
+    /// caller only.
+    pub fn work(&self, work: WorkVersionId) -> Option<&WorkVersion> {
+        self.works.get(&work)?.as_ref()
+    }
+
+    /// Makes a proposal of exactly the selected changes on the current
+    /// project. Nothing is published: the proposal needs its own review and
+    /// approval.
+    ///
+    /// The changes apply in the order they were staged, each once, whatever
+    /// order the selection lists them in and however often, with the
+    /// identities they were given. Work that
+    /// was published since the base stays as it is, as long as it left every
+    /// fact alone that the selected changes read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError::UnknownWork`], [`WorkError::WorkDiscarded`],
+    /// [`WorkError::StaleWork`], [`WorkError::NothingSelected`],
+    /// [`WorkError::UnknownChange`], [`WorkError::MissingPrerequisites`],
+    /// [`WorkError::BaseChanged`], [`WorkError::NotRepeatable`], or
+    /// [`WorkError::Command`] when the grant is revoked or the result is
+    /// invalid, breaks the playability promise or lies outside the grant.
+    pub fn select(
+        &mut self,
+        work: WorkVersionId,
+        expected: WorkRevision,
+        changes: &[ChangeId],
+    ) -> Result<ProposalId, WorkError> {
+        let version = self.live_version(work, expected)?;
+        let chosen = version.chosen(changes)?;
+        // The facts are compared with the base they were read from, before
+        // the changes meet the current project.
+        let reads = chosen.iter().flat_map(|change| &change.effect().reads);
+        let changed = self.changed_since(version.base().revision(), reads);
+        if !changed.is_empty() {
+            return Err(WorkError::BaseChanged { work, changed });
+        }
+        let mut draft = Draft::new(&self.snapshot);
+        let mut commands = Vec::new();
+        for change in &chosen {
+            let reason = match draft.replay(change.commands(), change.identities()) {
+                Ok(results) if results == change.results() => {
+                    commands.extend_from_slice(change.commands());
+                    continue;
+                }
+                Ok(_) => None,
+                Err((_, reason)) => Some(reason),
+            };
+            return Err(WorkError::NotRepeatable {
+                change: change.id(),
+                reason,
+            });
+        }
+        let checked = check(&self.snapshot, draft.finish(), version.playability())?;
+        let selection = Selection {
+            work,
+            revision: expected,
+            changes: chosen.iter().map(|change| change.id()).collect(),
+        };
+        let (pending, issued) = self.pending(
+            Some(version.grant()),
+            Some(selection),
+            commands,
+            version.playability(),
+            checked,
+        )?;
+        Ok(self.keep(pending, issued))
+    }
+
+    /// Drops a work version and withdraws every open proposal selected from it.
+    /// The identities it issued stay retired.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError::UnknownWork`] or [`WorkError::WorkDiscarded`].
+    pub fn discard_work(&mut self, work: WorkVersionId) -> Result<(), WorkError> {
+        self.version(work)?;
+        self.works.insert(work, None);
+        for pending in self.proposals.values_mut() {
+            let selection = pending.proposal.selection();
+            if pending.state == State::Open && selection.is_some_and(|from| from.work == work) {
+                pending.state = State::Discarded;
+                pending.release();
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a live grant of work versions with what makes it one.
+    fn work_grant(&self, grant: GrantId) -> Result<(&Grant, &Granted), CommandError> {
+        let held = self.live_grant(grant)?;
+        Ok((held, held.work.as_ref().ok_or(CommandError::Denied)?))
+    }
+
+    /// Opens a version on the snapshot its grant was issued on.
+    fn open_work(
+        &mut self,
+        grant: GrantId,
+        playability: Playability,
+    ) -> Result<WorkVersionId, CommandError> {
+        let base = self.work_grant(grant)?.1.base.clone();
+        let mut issued = self.issued;
+        let id = issued
+            .issue()
+            .ok_or(CommandError::SessionIdentitiesExhausted)?;
+        let version = WorkVersion::new(id, grant, base, playability);
+        self.works.insert(id, Some(version));
+        self.issued = issued;
+        Ok(id)
+    }
+
+    /// Applies a batch to the candidate of a version, all of it or nothing.
+    fn stage(
+        &mut self,
+        work: WorkVersionId,
+        expected: WorkRevision,
+        commands: &[Command],
+    ) -> Result<WorkRevision, WorkError> {
+        let version = self.live_version(work, expected)?;
+        if version.changes().len().saturating_add(commands.len()) > WorkVersion::MAX_CHANGES {
+            return Err(WorkError::TooManyChanges(work));
+        }
+        let (grant, playability) = (version.grant(), version.playability());
+        let start = version
+            .candidate()
+            .clone()
+            .with_identity_sequence(self.snapshot.identity_sequence());
+        self.live_grant(grant)?
+            .admits(&start, commands)
+            .map_err(|command| WorkError::OutOfScope { command })?;
+        let (checked, issued) = build(&start, commands, playability);
+        self.retire(issued);
+        if checked?.candidate.is_none() {
+            return Ok(expected);
+        }
+        let (staged, candidate) = self.split(grant, start, commands)?;
+        let mut issued = self.issued;
+        let mut changes = Vec::with_capacity(staged.len());
+        for change in staged {
+            let id: ChangeId = issued
+                .issue()
+                .ok_or(CommandError::SessionIdentitiesExhausted)?;
+            changes.push((id, change));
+        }
+        let Some(Some(version)) = self.works.get_mut(&work) else {
+            return Err(WorkError::UnknownWork(work));
+        };
+        version.accept(changes, candidate);
+        self.issued = issued;
+        Ok(version.revision())
+    }
+
+    /// Returns a version that was not discarded.
+    fn version(&self, work: WorkVersionId) -> Result<&WorkVersion, WorkError> {
+        match self.works.get(&work) {
+            Some(Some(version)) => Ok(version),
+            Some(None) => Err(WorkError::WorkDiscarded(work)),
+            None => Err(WorkError::UnknownWork(work)),
+        }
+    }
+
+    /// Returns a version under a live grant, at the work revision the request
+    /// expects.
+    fn live_version(
+        &self,
+        work: WorkVersionId,
+        expected: WorkRevision,
+    ) -> Result<&WorkVersion, WorkError> {
+        let version = self.version(work)?;
+        self.live_grant(version.grant())?;
+        if version.revision() != expected {
+            return Err(WorkError::StaleWork {
+                expected,
+                current: version.revision(),
+            });
+        }
+        Ok(version)
+    }
+
+    /// Splits an accepted batch into its changes. Also returns the music they
+    /// lead to.
+    fn split(
+        &self,
+        grant: GrantId,
+        start: Project,
+        commands: &[Command],
+    ) -> Result<(Vec<Staged>, Project), CommandError> {
+        let mut before = start;
+        let mut staged = Vec::new();
+        // What every command did so far, for references between them.
+        let mut results: Vec<CommandResult> = Vec::with_capacity(commands.len());
+        let mut next = 0;
+        while next < commands.len() {
+            let (change, after) =
+                self.next_change(grant, &before, commands, &mut next, &mut results)?;
+            staged.push(change);
+            before = after;
+        }
+        Ok((staged, before))
+    }
+
+    /// Takes the commands from `next` on that make one change after `before`,
+    /// and returns it with the music it leads to.
+    ///
+    /// Commands join one change until the music is valid, so every change can
+    /// be published with what it requires and nothing else. The change starts
+    /// at the identity the batch had reached and issues the same ones again.
+    /// One draft goes on from command to command, so a long change applies
+    /// each of its commands once.
+    fn next_change(
+        &self,
+        grant: GrantId,
+        before: &Project,
+        commands: &[Command],
+        next: &mut usize,
+        results: &mut Vec<CommandResult>,
+    ) -> Result<(Staged, Project), CommandError> {
+        let first = *next;
+        let identities = before.identity_sequence();
+        let mut draft = Draft::new(before);
+        let mut open: Vec<Command> = Vec::new();
+        loop {
+            let index = *next;
+            let command = bound(&commands[index], results);
+            let from = if open.is_empty() {
+                identities
+            } else {
+                draft.identities()
+            };
+            draft
+                .replay(std::slice::from_ref(&command), from)
+                .map_err(|(_, reason)| CommandError::Rejected {
+                    command: index,
+                    reason,
+                })?;
+            open.push(command);
+            *next += 1;
+            let finished = draft.clone().finish();
+            results.truncate(first);
+            results.extend_from_slice(&finished.results);
+            let reached = finished.identities;
+            let Checked {
+                candidate,
+                diagnostics,
+                mut finished,
+            } = match check(before, finished, Playability::Report) {
+                Err(CommandError::Invalid(_)) if *next < commands.len() => continue,
+                checked => checked?,
+            };
+            let after = candidate
+                .unwrap_or_else(|| before.clone())
+                .with_revision(before.revision())
+                .with_identity_sequence(reached);
+            let effect = Effect::derive(before, &after, &mut finished, diagnostics);
+            self.within(grant, before, &after, &effect.writes, &effect.occurrences)?;
+            let footprint = Footprint::of(before, &after, &open, &finished, &effect);
+            let change = Staged {
+                commands: open,
+                results: finished.results,
+                effect,
+                identities,
+                footprint,
+            };
+            return Ok((change, after));
+        }
+    }
+
+    /// Returns the facts whose versions changed after a revision, each once,
+    /// in the order they were read. A version never returns to an earlier
+    /// value, so Undo does not hide a change.
+    fn changed_since<'a>(
+        &self,
+        base: Revision,
+        reads: impl Iterator<Item = &'a Dependency>,
+    ) -> Vec<Dependency> {
+        let current = self.revision();
+        let mut seen = HashSet::new();
+        reads
+            .copied()
+            .filter(|&fact| self.versions.version(fact, current) > base && seen.insert(fact))
+            .collect()
+    }
+}
+
+/// The view of a [`CommandService`] that an adapter acting under a grant of
+/// work versions receives.
+///
+/// It reads what the grant shows, stages and selects within it, and nothing
+/// else: it neither approves nor publishes, and issues no grant. A version of
+/// another grant looks like a missing one. The debug form shows the grant
+/// alone.
+pub struct WorkDelegate<'a> {
+    service: &'a mut CommandService,
+    grant: GrantId,
+}
+
+impl std::fmt::Debug for WorkDelegate<'_> {
+    /// Writes the grant alone, never the service it borrows.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkDelegate")
+            .field("grant", &self.grant)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WorkDelegate<'_> {
+    /// Returns the grant the delegate acts under.
+    pub fn grant(&self) -> GrantId {
+        self.grant
+    }
+
+    /// Returns what the grant shows of one of its work versions, or of the
+    /// snapshot it was issued on. Nothing that was published since appears in
+    /// either.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError::Command`] with [`CommandError::UnknownGrant`],
+    /// [`CommandError::GrantRevoked`] or [`CommandError::Denied`] for a grant
+    /// of proposals, then [`WorkError::UnknownWork`] or
+    /// [`WorkError::WorkDiscarded`].
+    pub fn view(&self, work: Option<WorkVersionId>) -> Result<View, WorkError> {
+        let (held, granted) = self.service.work_grant(self.grant)?;
+        let snapshot = match work {
+            None => &granted.base,
+            Some(work) => self.own(work)?.candidate(),
+        };
+        Ok(View::new(snapshot, held))
+    }
+
+    /// Opens a work version on the snapshot that was current when the grant
+    /// was issued. Every version of one grant has the same base, whatever was
+    /// published since.
+    ///
+    /// Each stage and each selection of the version keeps the promise about
+    /// playable notes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError::Command`] with an error of the grant as for
+    /// [`WorkDelegate::view`], or with
+    /// [`CommandError::SessionIdentitiesExhausted`].
+    pub fn open(&mut self, playability: Playability) -> Result<WorkVersionId, WorkError> {
+        Ok(self.service.open_work(self.grant, playability)?)
+    }
+
+    /// Applies a batch to the candidate of a work version, all of it or
+    /// nothing, and returns the work revision it leads to.
+    ///
+    /// The batch follows the rules of [`Action::Edit`](crate::Action::Edit).
+    /// Everything its commands name must lie within the grant, which is
+    /// checked before any of them runs, and so must everything that each
+    /// change then writes. New entities take identities from the project's one
+    /// record, so no other version, proposal or edit ever receives the same
+    /// ones. The project is not published and its history does not change. A
+    /// batch that leaves the music of the version as it was keeps the work
+    /// revision and adds no change.
+    ///
+    /// The whole candidate is validated once for the batch and once for each
+    /// command, to find the changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`WorkDelegate::view`],
+    /// [`WorkError::StaleWork`], [`WorkError::TooManyChanges`],
+    /// [`WorkError::OutOfScope`], or [`WorkError::Command`] when a command
+    /// fails, the result breaks its playability promise or a write lies
+    /// outside the grant. [`WorkError::Withheld`] replaces a reason that could
+    /// name music the grant does not show. The version keeps its last
+    /// candidate, work revision and changes.
+    pub fn stage(
+        &mut self,
+        work: WorkVersionId,
+        expected: WorkRevision,
+        commands: &[Command],
+    ) -> Result<WorkRevision, WorkError> {
+        self.own(work)?;
+        let result = self.service.stage(work, expected, commands);
+        // A failed stage left the candidate as it was.
+        result.map_err(|error| self.told(work, commands, &[], error))
+    }
+
+    /// Makes a proposal of the selected changes, as
+    /// [`CommandService::select`] does.
+    ///
+    /// The holder never reads the current project, so it learns less of a
+    /// refusal than the trusted caller does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`CommandService::select`], with
+    /// [`WorkError::Withheld`] in place of [`WorkError::NotRepeatable`], of
+    /// [`WorkError::BaseChanged`] with a fact that the grant does not show,
+    /// and of a reason that could name music the grant does not show.
+    pub fn select(
+        &mut self,
+        work: WorkVersionId,
+        expected: WorkRevision,
+        changes: &[ChangeId],
+    ) -> Result<ProposalId, WorkError> {
+        self.own(work)?;
+        let result = self.service.select(work, expected, changes);
+        result.map_err(|error| self.told(work, &[], changes, error))
+    }
+
+    /// Returns what the holder may learn of a refusal: the error itself when
+    /// the grant shows everything that the request and the error name, and
+    /// [`WorkError::Withheld`] otherwise. `commands` are those of a stage and
+    /// `changes` those of a selection. The candidate of the version stands
+    /// for the music that the holder knows.
+    ///
+    /// Every kind of error is listed, so a new one is withheld or told by a
+    /// decision and not by default.
+    fn told(
+        &self,
+        work: WorkVersionId,
+        commands: &[Command],
+        changes: &[ChangeId],
+        error: WorkError,
+    ) -> WorkError {
+        let (Ok(version), Ok(held)) = (self.own(work), self.service.live_grant(self.grant)) else {
+            return WorkError::Withheld;
+        };
+        let music = version.candidate();
+        let told = match &error {
+            WorkError::BaseChanged { changed, .. } => held.shows(music, changed.iter()),
+            WorkError::Command(reason) => {
+                let chosen = changes.iter().filter_map(|&id| version.change(id));
+                let writes = chosen.flat_map(|change| &change.effect().writes);
+                held.shows(music, writes) && held.may_tell(music, commands, reason)
+            }
+            // What no longer fits is decided by music the change never read.
+            WorkError::NotRepeatable { .. } => false,
+            // These tell of the request and of the holder's own work.
+            WorkError::OutOfScope { .. }
+            | WorkError::Withheld
+            | WorkError::UnknownWork(_)
+            | WorkError::WorkDiscarded(_)
+            | WorkError::StaleWork { .. }
+            | WorkError::TooManyChanges(_)
+            | WorkError::NothingSelected
+            | WorkError::UnknownChange(_)
+            | WorkError::MissingPrerequisites { .. } => true,
+        };
+        if told { error } else { WorkError::Withheld }
+    }
+
+    /// Discards a work version, as [`CommandService::discard_work`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`WorkDelegate::view`].
+    pub fn discard(&mut self, work: WorkVersionId) -> Result<(), WorkError> {
+        self.own(work)?;
+        self.service.discard_work(work)
+    }
+
+    /// Returns a version of the grant while the grant is live.
+    fn own(&self, work: WorkVersionId) -> Result<&WorkVersion, WorkError> {
+        self.service.work_grant(self.grant)?;
+        match self.service.version(work) {
+            Ok(version) if version.grant() != self.grant => Err(WorkError::UnknownWork(work)),
+            version => version,
+        }
+    }
+}
