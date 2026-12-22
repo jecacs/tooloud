@@ -347,6 +347,52 @@ fn passage_with_an_empty_part() -> Project {
     .unwrap()
 }
 
+/// A second bass, as an edit by hand adds it.
+fn second_bass() -> Command {
+    Command::AddPart {
+        instrument: InstrumentAssignment::standard_bass(Capo::NONE).unwrap(),
+        staves: 1,
+        voices_per_staff: 1,
+    }
+}
+
+/// The part and the first voice of the first staff that an edit added.
+fn added(receipt: &Receipt) -> (PartId, VoiceSlot) {
+    let Outcome::Edited { results, .. } = &receipt.outcome else {
+        panic!("expected an edit");
+    };
+    let (part, staff) = match results[0] {
+        CommandResult::PartAdded { part, ref staves } => (part, staves[0]),
+        CommandResult::StaffAdded { part, staff } => (part, staff),
+        ref other => panic!("expected a part or a staff, got {other:?}"),
+    };
+    (part, VoiceSlot::new(staff, VoiceNumber::new(1).unwrap()))
+}
+
+/// Everything, and every bar of one more part.
+fn everything_and(part: PartId) -> Vec<Target> {
+    let mut targets = everything();
+    targets.push(Target::Instrument(part));
+    targets.push(Target::Measures {
+        part,
+        measures: (1..=8).map(bar).collect(),
+    });
+    targets
+}
+
+/// A quarter note on beat 1 of bar 2, as a bass frets it.
+fn note_in_bar_two(voice: VoiceSlot) -> Command {
+    Command::InsertNote {
+        voice,
+        position: at(2, 0, 1),
+        value: quarter(),
+        input: NoteInput::Fret {
+            fingering: fingering(3, 3),
+            key: g_major(),
+        },
+    }
+}
+
 /// The trusted caller of one session.
 struct Desk {
     service: CommandService,
@@ -1909,6 +1955,27 @@ mod selections {
             panic!("the guitar was retuned, got {guitar:?}");
         };
         assert_eq!(changed, [Dependency::Instrument(part(GUITAR))]);
+    }
+
+    #[test]
+    fn work_on_a_new_part_is_stale_once_the_part_went_and_came_back() {
+        let mut desk = Desk::passage();
+        let made = desk.edit([second_bass()]);
+        let (second, voice) = added(&made);
+        let work = desk.work(everything_and(second));
+        let staged = desk.stage(work, [note_in_bar_two(voice)]);
+        assert!(desk.select(work, &staged).is_ok());
+        // Undo takes the part away and Redo brings back an equal one. The
+        // work was made for a part that has gone since.
+        desk.undo();
+        desk.redo();
+        assert_eq!(
+            desk.select(work, &staged),
+            Err(WorkError::BaseChanged {
+                work,
+                changed: vec![Dependency::Instrument(second)],
+            })
+        );
     }
 
     #[test]
@@ -5214,51 +5281,6 @@ mod copies_and_the_parts_they_reach {
 
     fn guitar_alone() -> CopyScope {
         CopyScope::Parts(vec![part(GUITAR)])
-    }
-
-    fn second_bass() -> Command {
-        Command::AddPart {
-            instrument: InstrumentAssignment::standard_bass(Capo::NONE).unwrap(),
-            staves: 1,
-            voices_per_staff: 1,
-        }
-    }
-
-    /// The part and the first voice of the first staff that an edit added.
-    fn added(receipt: &Receipt) -> (PartId, VoiceSlot) {
-        let Outcome::Edited { results, .. } = &receipt.outcome else {
-            panic!("expected an edit");
-        };
-        let (part, staff) = match results[0] {
-            CommandResult::PartAdded { part, ref staves } => (part, staves[0]),
-            CommandResult::StaffAdded { part, staff } => (part, staff),
-            ref other => panic!("expected a part or a staff, got {other:?}"),
-        };
-        (part, VoiceSlot::new(staff, VoiceNumber::new(1).unwrap()))
-    }
-
-    /// Everything, and every bar of one more part.
-    fn everything_and(part: PartId) -> Vec<Target> {
-        let mut targets = everything();
-        targets.push(Target::Instrument(part));
-        targets.push(Target::Measures {
-            part,
-            measures: (1..=8).map(bar).collect(),
-        });
-        targets
-    }
-
-    /// A quarter note on beat 1 of bar 2, as a bass frets it.
-    fn note_in_bar_two(voice: VoiceSlot) -> Command {
-        Command::InsertNote {
-            voice,
-            position: at(2, 0, 1),
-            value: quarter(),
-            input: NoteInput::Fret {
-                fingering: fingering(3, 3),
-                key: g_major(),
-            },
-        }
     }
 
     fn held(project: &Project, voice: VoiceSlot) -> usize {

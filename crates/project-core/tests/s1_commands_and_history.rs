@@ -2035,6 +2035,58 @@ mod review_regression_probes {
     use super::*;
 
     #[test]
+    fn add_part_stales_proposals_for_the_new_part_once_it_went_and_came_back() {
+        // By hand, the trio gets a bass.
+        let mut svc = CommandService::open(trio_project(), session());
+        let added = accept(
+            &mut svc,
+            1,
+            edit([Command::AddPart {
+                instrument: InstrumentAssignment::standard_bass(Capo::NONE).unwrap(),
+                staves: 1,
+                voices_per_staff: 1,
+            }]),
+        );
+        let Outcome::Edited { results, .. } = added else {
+            panic!("expected Edited");
+        };
+        let CommandResult::PartAdded { part, ref staves } = results[0] else {
+            panic!("expected PartAdded");
+        };
+        // A note for the bass is proposed while the part is there.
+        let proposal = propose_now(
+            &mut svc,
+            2,
+            [Command::InsertNote {
+                voice: VoiceSlot::new(staves[0], VoiceNumber::new(1).unwrap()),
+                position: at(1, 0, 1),
+                value: quarter(),
+                input: NoteInput::Fret {
+                    fingering: fingering(3, 3),
+                    key: KeySignature::new(0).unwrap(),
+                },
+            }],
+        );
+        assert_eq!(svc.changed(proposal), Ok(Vec::new()));
+
+        // Undo takes the part away. Redo brings back an equal part, and the
+        // version of its facts does not return with it: the proposal was made
+        // for a part that has gone since.
+        let stale = Ok(vec![Dependency::Instrument(part)]);
+        accept(&mut svc, 3, Action::Undo);
+        assert_eq!(svc.changed(proposal), stale);
+        accept(&mut svc, 4, Action::Redo);
+        assert_eq!(svc.changed(proposal), stale);
+        assert_eq!(
+            approve_now(&mut svc, 5, proposal),
+            Err(CommandError::StaleProposal {
+                proposal,
+                changed: vec![Dependency::Instrument(part)],
+            })
+        );
+    }
+
+    #[test]
     fn add_voice_add_staff_and_delete_staff_stale_part_proposals_even_after_undo() {
         // Two-part project: Guitar (part 1, staff 1, voice 1) and Piano (part 2, staff 2, voice 1).
         let timeline = Timeline::new([Measure::new(measure_id(1), quarters(4, 1))]).unwrap();

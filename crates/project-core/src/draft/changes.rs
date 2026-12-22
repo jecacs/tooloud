@@ -229,6 +229,17 @@ impl Draft<'_> {
                 None => changed_instruments.push(part_id),
             }
         }
+        // A part that the batch added has staves and voices of its own. Its
+        // fact is written after that of the score, so that it never has the
+        // same version again once Undo took the part away and Redo brought
+        // an equal one back.
+        let base_ids: HashSet<PartId> = self.base_parts.iter().map(Part::id).collect();
+        let added_parts: Vec<PartId> = self
+            .parts
+            .iter()
+            .map(Part::id)
+            .filter(|part| !base_ids.contains(part))
+            .collect();
 
         let mut changed_markings: Vec<StaffId> = Vec::new();
         for part in &self.parts {
@@ -340,7 +351,8 @@ impl Draft<'_> {
                     .into_iter()
                     .map(Dependency::PartStructure),
             )
-            .chain(structure_changed.then_some(Dependency::ScoreStructure));
+            .chain(structure_changed.then_some(Dependency::ScoreStructure))
+            .chain(added_parts.into_iter().map(Dependency::PartStructure));
         let writes = writes_of(&region, &placement, facts);
 
         Finished {

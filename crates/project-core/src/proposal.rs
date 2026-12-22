@@ -115,11 +115,14 @@ pub enum Dependency {
     Tempo,
     /// The clips of an audio track.
     Track(TrackId),
-    /// Adding or deleting staves or voices within one part.
+    /// Adding or deleting staves or voices within one part, and adding the
+    /// part itself, which comes with staves and voices of its own.
     ///
     /// Writing this fact also advances [`Dependency::Instrument`] for the
     /// same part so open proposals touching that part's cells or markings go
-    /// stale (and stay stale after Undo) while disjoint parts stay fresh.
+    /// stale (and stay stale after Undo) while disjoint parts stay fresh. A
+    /// part that Undo took away and Redo brought back is therefore not the
+    /// part that earlier work was made for.
     PartStructure(PartId),
     /// Adding or deleting parts or staves/voices of the score.
     ScoreStructure,
