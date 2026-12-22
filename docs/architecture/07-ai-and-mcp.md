@@ -15,7 +15,7 @@ The permission labels below are proposed user controls. Each grant still names i
 | Engineer | Run bounded iterations on isolated candidate versions using allowed edits, qualified plugin operations and local jobs. Main-project acceptance stays in the desktop. |
 | Session | Perform only the explicitly delegated transport and capture actions within a time-limited capability. Name arm, record and stop actions and the safe expiry policy. |
 
-M0.4 and B1 establish review and commit. B2 adds explicitly granted finalized dry-source access. The proposed M1 extension adds AI1 isolated versions and budgets, AI2 editable arrangement, AI3 qualified VST3 edits on separate instances and AI4 local render and revision. AI5 qualifies actual GPT/MCP hosts and integrated adapters, with separate audio-model evidence. AI6 adds Session control. AI7–AI10 extend production edits, mix, master, export, voice and longer jobs. [AI11–AI12](18-practice.md) add teaching from takes and a separate temporary practice grant. [AI13](../plan/tone.md) adds reference sounds on existing guitar and keyboard plugins. See the [delivery order](../development.md#ai-studio-delivery) and [studio tests](../plan/ai-studio.md). No current vendor host or model capability is assumed.
+M0.4 and B1 establish review and commit. B2 adds explicitly granted finalized dry-source access. The M1 extension starts with AI1, isolated versions, limits and selective approval. It is [implemented in memory](../compatibility/ai1-bounded-work.md) for a scripted caller, without an adapter. AI2 editable arrangement, AI3 qualified VST3 edits on separate instances and AI4 local render and revision are proposed. AI5 qualifies actual GPT/MCP hosts and integrated adapters, with separate audio-model evidence. AI6 adds Session control. AI7–AI10 extend production edits, mix, master, export, voice and longer jobs. [AI11–AI12](18-practice.md) add teaching from takes and a separate temporary practice grant. [AI13](../plan/tone.md) adds reference sounds on existing guitar and keyboard plugins. See the [delivery order](../development.md#ai-studio-delivery) and [studio tests](../plan/ai-studio.md). No current vendor host or model capability is assumed.
 
 ## Scoped access to one project
 
@@ -40,7 +40,7 @@ flowchart TB
     delivery -->|No| refuse[Withhold result]
 ```
 
-Within B1 and B2, full mixes, processed stems, plugin state and their derivatives stay local. Text is separately opt-in. Closing the project never selects another project for the client. A client has no self-approval tool. AI1's delegation permits isolated iterations only. AI5's separate [disclosure contract](16-security-boundaries.md) is required before processed audio or metrics can reach a model destination.
+Within B1 and B2, full mixes, processed stems, plugin state and their derivatives stay local. Text is separately opt-in. Closing the project never selects another project for the client. A client has no self-approval tool. AI1's [delegation](06-command-system.md#bounded-work-on-isolated-versions) permits isolated iterations only, and its caller handle has no call that approves. AI5's separate [disclosure contract](16-security-boundaries.md) is required before processed audio or metrics can reach a model destination.
 
 ## Listen, measure and improve locally
 

@@ -8,7 +8,7 @@ Open the [architecture diagrams](architecture/README.md) to trace a note, take o
 
 | Question | Authority | Update when |
 |---|---|---|
-| What works in this checkout? | [Source and tests](../crates/project-core/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
+| What works in this checkout? | Source and tests of the [project core](../crates/project-core/src/lib.rs) and the [studio service](../crates/ai-studio/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
 | Which platform takes priority? | [Platform priority](development.md#platform-priority) and [ADR 0006](adr/0006-platform-priority.md) | Platform priorities or acceptance criteria change |
 | What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control and [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery | A decision changes, with reason and replacement tests |

@@ -4,11 +4,16 @@
 
 ## Current workspace
 
-**Implemented** · The only Cargo member is [librecompose-project-core](../../crates/project-core/src/lib.rs). This diagram shows the call surface available to its tests.
+**Implemented** · The workspace has two Cargo members. [librecompose-project-core](../../crates/project-core/src/lib.rs) owns the project. [librecompose-ai-studio](../../crates/ai-studio/src/lib.rs) is the application service for delegated work and uses the core's public API alone. This diagram shows the call surface available to their tests and examples.
 
 ```mermaid
 flowchart LR
-    Tests["Rust tests"] --> Project["Project snapshot"]
+    Example["Scripted caller and musician"] --> Studio["ai-studio: runs, rights, limits, jobs, mock sound"]
+    Studio --> Service["Command service: history, proposals, work versions"]
+    Tests["Rust tests"] --> Service
+    Service --> Draft["Edit draft"]
+    Draft --> Project["Project snapshot"]
+    Tests --> Project
     Project --> Validation["Whole-candidate validation"]
     Project --> Timeline["Timeline of measures"]
     Project --> Score["Optional score"]
@@ -25,7 +30,9 @@ flowchart LR
     Block --> Local["Block offset"]
 ```
 
-This library has no third-party Cargo dependencies. Its [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules, one for each family of commands. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists them.
+Neither library has third-party Cargo dependencies. The core knows nothing of the studio. It learns of a run only as a grant. The studio starts no thread and has no timer, device, file or network access: its caller hands it a clock and reports what a worker did.
+
+The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules, one for each family of commands. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists them.
 
 Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
 

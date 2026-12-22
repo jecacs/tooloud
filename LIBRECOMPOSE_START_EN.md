@@ -1,10 +1,10 @@
 # Too Loud — development handoff
 
-Updated 21 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 22 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
 **Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
-The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust package still uses the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md) (plus M0 exit and review corrections) passed architecture review at `3b4f6b8`. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [S1](docs/compatibility/s1-multi-instrument-score.md) extends `crates/project-core` to a multi-instrument score model, written rhythm, markings, ties and structural commands. S1 and its [architecture review corrections](docs/compatibility/s1-review-corrections.md) reached GitHub `main` in `cbe6b89`. The current test evidence covers Linux. Native Mac verification remains open.
+The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust packages still use the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md) (plus M0 exit and review corrections) passed architecture review at `3b4f6b8`. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [S1](docs/compatibility/s1-multi-instrument-score.md) extends `crates/project-core` to a multi-instrument score model, written rhythm, markings, ties and structural commands. S1 and its [architecture review corrections](docs/compatibility/s1-review-corrections.md) reached GitHub `main` in `cbe6b89`. [AI1](docs/compatibility/ai1-bounded-work.md) adds bounded work on isolated versions and selective approval in memory, for a scripted caller. No model, adapter or real sound is connected. The current test evidence covers Linux. Native Mac verification remains open.
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
@@ -34,7 +34,7 @@ Use [jecacs/tooloud](https://github.com/jecacs/tooloud) for the source and main 
 
 | Area | Current | Proposed |
 |---|---|---|
-| Rust package | `librecompose-project-core` | `tooloud-project-core` |
+| Rust packages | `librecompose-project-core`, `librecompose-ai-studio` | `tooloud-project-core`, `tooloud-ai-studio` |
 | Desktop, engine and bridge | No product executables yet | `tooloud`, `tooloud-engine`, `tooloud-mcp` |
 | Desktop ID and project suffix | No shipped format or bundle | `app.tooloud.studio`, `.tooloud` |
 
@@ -76,7 +76,11 @@ From the repository root, run
 cargo test --workspace --locked --offline --release
 ```
 
-The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid (with optional `TimeSignature`s, explicit pickup measures, ordinary `RepeatMarker`s, authored bar-relative `WrittenTempo` marks, an explicit performance form and M0.5's working exact step `TempoMap`—distinct from the legacy constant-tempo `BeatPosition::to_frame` helper), optional `Media` (immutable sources, audio tracks, and beat- or elapsed-anchored clips with continuous splits and revision-bound occurrence links), and an optional multi-instrument `Score`. Parts carry a typed `InstrumentAssignment` (`Fretted`, `Pitched`, or `Percussion`) supporting 2-staff piano, standard guitar, playable 4-string bass, transposing B♭ clarinet and named drum kits independent of MIDI mapping. Staves own voices plus contextual clefs, written key signatures and dynamics. Voices hold ordinary positive-duration events (notes, chords up to 128 notes, rests, exact rational tuplets) separately from zero-duration `GraceEvent`s. Explicit `Tie`s connect compatible notes within and across measures, including branching ties across repeated sections without duplicating source note identities. One pass projects every note into notation, optional tablature (`Option<TabNote>`, present for fretted parts only) and one potential attack; `Project::playback` and `Project::playback_entries` suppress tie continuations consistently in bounded memory and time. A single `CommandService` executes typed atomic batches (including pitch, accidental, fret, percussion, grace, tie, marking, retuning, part/staff/voice/measure structural edits, copy/delete, tempo, form and clip commands), session Undo/Redo, operation retries, reviewable proposals with derived read/write dependencies (including staff markings, ties, instruments, grid, part structure and score structure), safe disjoint rebasing, and strictly scoped `Delegate` grants. 564 tests pass on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md), [M0 review corrections](docs/compatibility/m0-review-corrections.md), [S1](docs/compatibility/s1-multi-instrument-score.md) and [S1 review corrections](docs/compatibility/s1-review-corrections.md) evidence.
+The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable in-memory project. It holds an ordered measure grid (with optional `TimeSignature`s, explicit pickup measures, ordinary `RepeatMarker`s, authored bar-relative `WrittenTempo` marks, an explicit performance form and M0.5's working exact step `TempoMap`—distinct from the legacy constant-tempo `BeatPosition::to_frame` helper), optional `Media` (immutable sources, audio tracks, and beat- or elapsed-anchored clips with continuous splits and revision-bound occurrence links), and an optional multi-instrument `Score`. Parts carry a typed `InstrumentAssignment` (`Fretted`, `Pitched`, or `Percussion`) supporting 2-staff piano, standard guitar, playable 4-string bass, transposing B♭ clarinet and named drum kits independent of MIDI mapping. Staves own voices plus contextual clefs, written key signatures and dynamics. Voices hold ordinary positive-duration events (notes, chords up to 128 notes, rests, exact rational tuplets) separately from zero-duration `GraceEvent`s. Explicit `Tie`s connect compatible notes within and across measures, including branching ties across repeated sections without duplicating source note identities. One pass projects every note into notation, optional tablature (`Option<TabNote>`, present for fretted parts only) and one potential attack; `Project::playback` and `Project::playback_entries` suppress tie continuations consistently in bounded memory and time. A single `CommandService` executes typed atomic batches (including pitch, accidental, fret, percussion, grace, tie, marking, retuning, part/staff/voice/measure structural edits, copy/delete, tempo, form and clip commands), session Undo/Redo, operation retries, reviewable proposals with derived read/write dependencies (including staff markings, ties, instruments, grid, part structure and score structure), safe disjoint rebasing, and strictly scoped `Delegate` grants.
+
+The [studio service](crates/ai-studio/src/lib.rs) lets a caller work for the musician. A run has separate rights to read, edit, tune, propose and render, limits that add up over the whole run, and a deadline. The caller stages alternatives on isolated versions. The musician keeps editing, chooses single changes and approves the exact result once, as one Undo step. The caller in the tests is a script, and the sound and the render worker are mocks. Watch it with `cargo run --release --locked --offline --example two_endings`.
+
+871 tests pass on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md), [M0 review corrections](docs/compatibility/m0-review-corrections.md), [S1](docs/compatibility/s1-multi-instrument-score.md), [S1 review corrections](docs/compatibility/s1-review-corrections.md), [split of the edit draft](docs/compatibility/editing-core-split.md), [tie validation](docs/compatibility/validation-tie-index.md) and [AI1](docs/compatibility/ai1-bounded-work.md) evidence.
 
 The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
 
@@ -88,7 +92,7 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-M0 and S1 are on `main`. Use this prompt when the owner assigns the next package, for example [S2](docs/plan/editor.md#s2), [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+M0, S1 and AI1 are on `main`. Use this prompt when the owner assigns the next package, for example [S2](docs/plan/editor.md#s2), [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
 Continue Too Loud. Implement <package> only, as specified in
@@ -99,7 +103,7 @@ https://github.com/jecacs/tooloud.git. Read AGENTS.md first. Prefer
 CLion or RustRover MCP when connected to this checkout and reliable,
 and check the files on disk after any IDE write that timed out.
 Inspect Git status and history and preserve inherited work. Start from
-current main containing M0 and S1. Check the code and test baseline.
+current main containing M0, S1 and AI1. Check the code and test baseline.
 Follow the platform priority in docs/development.md. Use macOS on Apple
 Silicon as the reference for desktop and audio workflows. Retain Linux
 support. Windows is optional and needs no work unless assigned. Record
@@ -108,7 +112,7 @@ results separately for each platform.
 Read docs/code-quality.md, the checkpoint and shared example in
 docs/development.md, the package specification and its direct
 prerequisites, ADRs 0003-0006, the affected architecture diagrams and
-the relevant M0 and S1 evidence, including review corrections.
+the relevant M0, S1 and AI1 evidence, including review corrections.
 Keep one Rust project authority, one command path and one session history.
 
 Give a brief plan and proceed. Start with failing examples and use

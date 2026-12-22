@@ -1,6 +1,6 @@
 # Working on Too Loud
 
-Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust package is `librecompose-project-core`.
+Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust packages are `librecompose-project-core` and, around it, `librecompose-ai-studio` in [crates/ai-studio](crates/ai-studio/).
 
 Follow the current assignment and stop at its boundary. A roadmap entry alone does not authorize implementation, a rename, a release or device access. Keep reviews and documentation tasks within their assigned scope.
 
@@ -43,7 +43,7 @@ Explain what the musician gains, which invariant the code protects and how it wa
 
 ## Engineering boundaries
 
-- Rust owns one project, one command path and one history. Keep `project-core` safe and independent of UI, audio I/O, storage and MCP. Preserve typed time coordinates, stable identity, immutable snapshots and one source per musical note.
+- Rust owns one project, one command path and one history. Keep `project-core` safe and independent of UI, audio I/O, storage and MCP. Runs, limits, clocks and jobs belong to `ai-studio`, which uses only the public API of the core. Preserve typed time coordinates, stable identity, immutable snapshots and one source per musical note.
 - Keep JUCE, renderer objects and wire formats behind adapters. Do not introduce a derived Tracktion Edit. Capture dry device input in bounded buffers before DSP. Keep plugins, file I/O, AI processing and unbounded waits out of the device callback.
 - Keep one typed command path across manual, external MCP and built-in actions. For each new musician action add a scoped operation and parity tests or document the local-only reason. AI edits stay on isolated work versions until the desktop commits the reviewed selection once. Session control, live practice, media disclosure and export have independent grants. B2 stays dry-only. Apply [AI5 disclosure rules](docs/adr/0004-ai-studio.md#disclosure) to processed results and derivatives.
 - Preserve original media. Use synthetic or licensed fixtures with provenance. Keep personal sessions, credentials, private audio and plugin state out of version control, test output and archives.

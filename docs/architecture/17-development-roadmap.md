@@ -78,7 +78,7 @@ G1 uses measured plugin workloads and dry input. The arrows into G1 and G3 show 
 
 ## Build studio control alongside the DAW
 
-**Accepted** · M0.4 enables isolated work versions before audio hardware is available. The first ensemble and first plugin trials converge on the same local evaluation loop. [ADR 0004](../adr/0004-ai-studio.md) defines the effects and permissions.
+**Accepted** · M0.4 enables isolated work versions before audio hardware is available. [AI1](../compatibility/ai1-bounded-work.md) implements them in memory. The first ensemble and first plugin trials converge on the same local evaluation loop. [ADR 0004](../adr/0004-ai-studio.md) defines the effects and permissions.
 
 ```mermaid
 flowchart TB

@@ -4,7 +4,7 @@
 
 ## Atomic edits and reversible history
 
-**Implemented** for M0.3, M0.4, M0.5 and S1 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3](../compatibility/m0.3-command-history.md), [M0.4](../compatibility/m0.4-proposals.md), [M0.5](../compatibility/m0.5-time-and-placement.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
+**Implemented** for M0.3, M0.4, M0.5, S1 and AI1 · The [`CommandService`](../../crates/project-core/src/service.rs) is the one in-memory command path, with immutable snapshots and session history. See the [M0.3](../compatibility/m0.3-command-history.md), [M0.4](../compatibility/m0.4-proposals.md), [M0.5](../compatibility/m0.5-time-and-placement.md), [S1](../compatibility/s1-multi-instrument-score.md) and [AI1](../compatibility/ai1-bounded-work.md) evidence. [ADR 0005](../adr/0005-project-history.md) defines how session history relates to saved versions and recovery.
 
 ```mermaid
 flowchart TB
@@ -76,39 +76,54 @@ flowchart TB
     gate -->|No| reject[Reject without mutation]
 ```
 
-Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, grace events, empty ranges, staff markings (clefs, written keys, dynamics), ties, measure order and lengths, repeats, instrument tuning/kits, score structure and tempo. In S1 a cell edit reads its cell, sibling voices of the same part in that measure, `StaffMarkings(staff)`, `Instrument(part)`, `Grid` and `Form`. Past `Proposal::MAX_CELL_READS` touched cells a batch reads `Document` instead of listing each cell, while its writes stay exact; writing a `Tie` also advances both endpoint cells and writing `PartStructure(part)` (`AddStaff`, `DeleteStaff`, `AddVoice`) advances `Instrument(part)` so open dependent proposals go stale even after Undo while disjoint parts stay fresh. Structural writes (`Form`, `Grid`, `Instrument`, `PartStructure`, `ScoreStructure`, `Document`) read `Document` and refuse rebase so no structural delta is silently dropped; disjoint `Cell`, `StaffMarkings`, `Tie`, `Tempo` and `Track` proposals rebase cleanly. A delegate reads the snapshot, the revision and its own proposals only while its grant is live, with strict per-target scope boundaries (`Measures`, `Occurrences`, `Instrument`, `StaffMarkings`, `Grid`, `ScoreStructure`, `Tempo`, `Form`, `Track`) and zero silent permission inheritance. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated edit elsewhere can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content, and a targeted Undo names the transaction it means.
+Rust records the actual read and write sets. Client hints carry no authority. Musical dependencies include notes, grace events, empty ranges, staff markings (clefs, written keys, dynamics), ties, measure order and lengths, repeats, instrument tuning/kits, score structure and tempo. In S1 a cell edit reads its cell, sibling voices of the same part in that measure, `StaffMarkings(staff)`, `Instrument(part)`, `Grid` and `Form`. Past `Proposal::MAX_CELL_READS` touched cells a batch reads `Document` instead of listing each cell, while its writes stay exact; writing a `Tie` also advances both endpoint cells and writing `PartStructure(part)` (`AddStaff`, `DeleteStaff`, `AddVoice`) advances `Instrument(part)` so open dependent proposals go stale even after Undo while disjoint parts stay fresh. Structural writes (`Form`, `Grid`, `Instrument`, `PartStructure`, `ScoreStructure`, `Document`) read `Document` and refuse rebase so no structural delta is silently dropped; disjoint `Cell`, `StaffMarkings`, `Tie`, `Tempo` and `Track` proposals rebase cleanly. A delegate reads the snapshot, the revision and its own proposals only while its grant is live, with strict per-target scope boundaries (`Measures`, `Occurrences`, `Instrument`, `StaffMarkings`, `Grid`, `ScoreStructure`, `Tempo`, `Form`, `Track`) and zero silent permission inheritance. The holder of a grant of [work versions](#bounded-work-on-isolated-versions) reads no snapshot, only what its read targets show. Audition evidence also binds the take, graph, mix, plugin-state and render revisions. An unrelated edit elsewhere can preserve a guitar proposal. A drum fader change can invalidate its full-mix audition. Undo advances versions even when it restores identical content, and a targeted Undo names the transaction it means.
 
 ## Bounded work on isolated versions
 
-**Proposed** · AI1 lets an Engineer delegation derive immutable candidate versions through the same Rust service. Iteration never publishes to the main project or advances its history.
+**Implemented** for AI1 in memory, with a mock of the sound and of the render worker · A caller works in steps on its own versions of a passage. The musician edits the main project meanwhile, chooses single changes and approves them. Two parts share the work:
+
+- The [project core](../../crates/project-core/src/work.rs) knows the music. It keeps the versions, splits a stage into changes, finds what a change builds on, repeats a selection and publishes through the one `submit`.
+- The [studio](../../crates/ai-studio/src/studio.rs), an application service around it, knows the run. It holds the rights, limits, deadline, jobs and the record of requests.
+
+See the [AI1 evidence](../compatibility/ai1-bounded-work.md) for the tests, the measurements and the limits.
 
 ```mermaid
 flowchart TB
-    grant[Desktop-scoped Engineer delegation] --> freeze[Freeze base and source identities]
-    freeze --> gate{Scope and budgets valid?}
-    gate -->|No| halt[Stop job and retain completed evidence]
-    gate -->|Yes| command[Validate candidate command in Rust]
-    command --> next[Publish next immutable candidate version]
-    next --> evaluate[Run allowed evaluation]
-    evaluate --> again{Another iteration needed?}
-    again -->|Yes| gate
-    again -->|No| choose[Desktop selects a version]
-    cancel[Cancel or revoke] --> halt
-    choose --> subset{Keep a selected subset?}
-    subset -->|Yes| rebuilt[Build a new candidate and dependencies]
-    subset -->|No| review[Review exact candidate and evidence]
-    rebuilt --> refresh[Validate and refresh affected auditions]
-    refresh --> review
-    review --> approve[Direct desktop approval]
-    approve --> recheck{Current grant, base and dependencies valid?}
-    recheck -->|No| refuse[Reject without main mutation]
-    recheck -->|Yes| commit[One commit and undo step in main history]
+    start[Musician starts a run with rights, limits and a deadline] --> base[The grant keeps the current snapshot as the base]
+    base --> ask[Caller asks with the key of its run]
+    ask --> active{Run active, key current, right held?}
+    active -->|No| refuse[Refuse and charge nothing]
+    active -->|Yes| known{Known operation of this run?}
+    known -->|Identical| prior[Return the first reply]
+    known -->|Changed| refuse
+    known -->|New| covered{Version in the named state, limits cover all of it?}
+    covered -->|No| refuse
+    covered -->|Yes| stage[Charge it, then stage the batch on the version]
+    stage --> split[Split it into changes with their prerequisites]
+    split -->|Another iteration| ask
+    split --> choose[Musician or caller selects changes]
+    choose --> fresh{Prerequisites chosen, facts unchanged since the base?}
+    fresh -->|No| stays[Refuse. The version stays to look at]
+    fresh -->|Yes| proposal[Repeat exactly these on the current project as a proposal]
+    proposal --> review[Musician reviews the exact result]
+    review --> approve[Musician approves]
+    approve --> recheck{Grant live, review valid, facts fresh, audition current?}
+    recheck -->|No| unchanged[Reject without mutation]
+    recheck -->|Yes| commit[One transaction and one Undo step]
+    ending[Cancel or deadline] --> closed[Revoke the grant and stop its jobs]
+    closed --> unchanged
 ```
 
-The delegation names project lineage, base, allowed operations, ranges and resources. Bound elapsed time, iteration count, model usage or cost, render duration and retained output. Recheck authorization and remaining budgets at each step. An adapter cannot extend a grant. Cancellation stops only that job, releases its resources under bounded cleanup and cannot undo a completed main commit or implicitly stop capture.
+**Isolation.** A work version starts from the snapshot its grant was issued on. It shares every unchanged part of it. A stage goes through the same draft, rules and validation as an edit, and takes new identities from the same record. It changes neither the project nor its revision or history. Two versions and a manual edit never share an identity.
 
-Candidate versions retain command provenance, dependencies and acknowledged sound identities. They are isolated Rust project values with immutable source references, not a second editable native session. AI2 adds editable arrangement parts. AI3 applies only qualified plugin operations to a separate instance and records acknowledged state for the next version. The live instance and original media remain untouched.
+**Changes.** The service cuts a stage into the shortest runs of commands that leave valid music. Usually that is one command. Moving both ends of a tie is one change, because either half alone would break the tie. A change names every entity by its identity, also where the stage used the index of an earlier command. Leaving a change out therefore never points another at the wrong note. Each change lists the earlier changes it builds on: those that altered the same span of a voice, or an instrument, grid, form, marking, tempo or clip that it used. A change of several commands builds on every earlier change in the measures it touches, because one of its commands can leave a note as an earlier change made it.
 
-Selecting a subset creates a new proposal identity and digest. Recompute dependencies, validate the complete result and refresh affected render evidence before review. No approval or audition transfers automatically from the larger version. Main-project edits can make a candidate stale. Use the existing serialized commit and single-use receipt rules rather than replaying a trial's internal steps into main history.
+**Selection.** A selection brings every prerequisite or is refused with the missing ones named. Nothing is added silently. It is compared with the facts its changes read, at the base and not at the moment of the selection. A gap the musician filled stays filled for this comparison after Undo. If the facts hold, the changes run again on the current project with the identities the version showed. The result is an ordinary proposal. No review or audition of a larger version carries over.
 
-M0.4 and B1 keep desktop review as their boundary. AI1–AI4 extend the M1 target under [ADR 0004](../adr/0004-ai-studio.md), with the [local evaluation loop](07-ai-and-mcp.md) and its negative tests specified in the studio plan.
+**Rights and disclosure.** Reading, editing, changing the sound, proposing and rendering are separate rights. Before any command of a stage runs, everything the commands name is compared with the grant. Music outside it and music that does not exist get the same answer. A failure that could name hidden music is answered with `Withheld`. Stale work is explained to its holder only by changed facts that the grant shows. A grant covers what its targets named when it was issued: a pass that the granted snapshot plays still counts after a version has changed the form. Narrowing a grant revokes the reviews of its proposals and never gives a right back.
+
+**Limits.** A request is charged in full before it runs. A failed, stopped or cancelled request stays charged. An identical retry returns the first reply and costs nothing. No request has a field for a right, a limit or a deadline.
+
+**Endings.** Every call that can change something reads the clock first. At the deadline, or when the musician cancels, the run's grant is revoked and its jobs are stopped in the same call. After that, no request, delivery or approval of its work succeeds on any path. What was published keeps its receipt and its Undo step. The versions stay to look at until the session closes.
+
+AI2 adds editable arrangement parts. AI3 replaces the mock sound with qualified plugin operations on a separate instance. M0.4 and B1 keep desktop review as their boundary. AI1–AI4 extend the M1 target under [ADR 0004](../adr/0004-ai-studio.md), with the [local evaluation loop](07-ai-and-mcp.md) and its negative tests specified in the studio plan.

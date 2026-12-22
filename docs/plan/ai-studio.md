@@ -4,7 +4,7 @@
 
 A musician can ask GPT over MCP or an agent inside Too Loud to arrange a passage, tune installed plugins, compare the result, record a performance, edit it and prepare a master. Each route uses the same Rust project service and commands. An adapter never becomes a second editable session. Recording, editing and local comparison remain available offline without an AI account.
 
-AI1–AI4 are planned through M1. M1 joins AI4 with B2 and the existing integrated studio checks. AI5–AI10 describe later product outcomes with proposed sequencing. [AI11–AI12](practice.md) teach from performances. [AI13](tone.md) turns song descriptions and authorized references into guitar and keyboard settings. The [delivery table](../development.md#ai-studio-delivery) owns status and direct dependencies. A mock can demonstrate an interface early, while package closure requires its real prerequisites and named evidence.
+AI1 is [verified in memory](../compatibility/ai1-bounded-work.md). AI2–AI4 are planned through M1. M1 joins AI4 with B2 and the existing integrated studio checks. AI5–AI10 describe later product outcomes with proposed sequencing. [AI11–AI12](practice.md) teach from performances. [AI13](tone.md) turns song descriptions and authorized references into guitar and keyboard settings. The [delivery table](../development.md#ai-studio-delivery) owns status and direct dependencies. A mock can demonstrate an interface early, while package closure requires its real prerequisites and named evidence.
 
 **Proposed permission presets**
 
@@ -35,6 +35,8 @@ Keep musical validation and version diffs in the Rust project service. Put run s
 ## AI1
 
 **Request.** “Try two ways to finish these bars. Let me keep only the changes I choose.”
+
+**Verified in memory** · [Evidence](../compatibility/ai1-bounded-work.md) · [How it works](../architecture/06-command-system.md#bounded-work-on-isolated-versions)
 
 Depends on [M0.4](core.md#m04). Deliver in-memory work versions, run scopes and review through the existing proposal and command service. Exercise trusted local approval and cancellation headlessly here. Desktop controls can start with S2 and complete their integrated check in AI4. Persistence follows P1, without introducing a second project authority.
 

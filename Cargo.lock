@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "librecompose-ai-studio"
+version = "0.1.0-dev"
+dependencies = [
+ "librecompose-project-core",
+]
+
+[[package]]
 name = "librecompose-project-core"
 version = "0.1.0-dev"
