@@ -824,9 +824,10 @@ pub enum CommandResult {
     MeasuresCopied {
         /// The destination measures that received copied content.
         target_measures: Vec<MeasureId>,
-        /// Fresh ordinary event identities minted by the copy.
+        /// Fresh ordinary event identities minted by the copy, voice by voice.
         events: Vec<EventId>,
-        /// Fresh note identities minted by the copy (ordinary then grace).
+        /// Fresh note identities minted by the copy, voice by voice: the
+        /// ordinary notes of a voice, then its grace notes.
         notes: Vec<NoteId>,
     },
 }

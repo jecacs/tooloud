@@ -216,9 +216,14 @@ pub enum CommandError {
         grace_notes: Vec<UnplayableGraceNote>,
     },
     /// The candidate failed validation as a whole. The checks of each command
-    /// catch every other structural problem first, so in practice this
-    /// reports [`StructureError::TooManyStringConflicts`]: only the whole
-    /// project can count its conflicts.
+    /// catch most structural problems first. What is left is what only the
+    /// finished batch can show, such as a tie whose ends no longer match or
+    /// meet ([`StructureError::TiePitchMismatch`],
+    /// [`StructureError::InvalidTieAdjacency`]) or a written key that does not
+    /// fit a new transposition ([`StructureError::UnrepresentableConcertKey`]).
+    /// A later command could still have put these right. Only the whole
+    /// project can count its string conflicts
+    /// ([`StructureError::TooManyStringConflicts`]).
     Invalid(StructureError),
     /// The project's revision sequence has reached its last representable
     /// revision.
