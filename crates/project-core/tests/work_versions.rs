@@ -2194,7 +2194,12 @@ mod selections {
         let staged = desk.stage(work, [to_fret(note(G1), 1, 2), bass_c2()]);
         let guitar = desk.select(work, &staged[..1]).unwrap();
         let bass = desk.select(work, &staged[1..]).unwrap();
-        let approved = desk.publish(guitar).unwrap();
+        let seen = desk.review(guitar);
+        let approve = |review| Action::Approve {
+            proposal: guitar,
+            review,
+        };
+        let approved = desk.submit(approve(seen)).unwrap();
         let review = desk.review(bass);
         desk.service.discard_work(work).unwrap();
         let discarded = CommandError::ProposalDiscarded(bass);
@@ -2209,6 +2214,14 @@ mod selections {
         // What was published stays published.
         assert_eq!(desk.service.revision(), Revision::new(1));
         assert_eq!(desk.undo_stack(), [transaction(&approved)]);
+        // Its selection was not withdrawn: it still says what it published.
+        assert_eq!(
+            desk.submit(approve(seen)),
+            Err(CommandError::ProposalConsumed {
+                proposal: guitar,
+                transaction: Some(transaction(&approved)),
+            })
+        );
     }
 }
 
@@ -4436,6 +4449,30 @@ mod disclosure {
         let missing = WorkError::UnknownWork(mine);
         let mut delegate = desk.service.work_delegate(other);
         let revision = WorkRevision::new(1);
+        assert_eq!(delegate.view(Some(mine)), Err(missing.clone()));
+        assert_eq!(
+            delegate.stage(mine, revision, &[bass_c2()]),
+            Err(missing.clone())
+        );
+        assert_eq!(
+            delegate.select(mine, revision, &staged),
+            Err(missing.clone())
+        );
+        assert_eq!(delegate.discard(mine), Err(missing.clone()));
+
+        // Its holder discards the version and is told so from then on. To
+        // the other grant it still looks like a missing one.
+        let owner = desk.service.work(mine).unwrap().grant();
+        let mut delegate = desk.service.work_delegate(owner);
+        delegate.discard(mine).unwrap();
+        let discarded = WorkError::WorkDiscarded(mine);
+        assert_eq!(delegate.view(Some(mine)), Err(discarded.clone()));
+        assert_eq!(
+            delegate.select(mine, revision, &staged),
+            Err(discarded.clone())
+        );
+        assert_eq!(delegate.discard(mine), Err(discarded));
+        let mut delegate = desk.service.work_delegate(other);
         assert_eq!(delegate.view(Some(mine)), Err(missing.clone()));
         assert_eq!(
             delegate.stage(mine, revision, &[bass_c2()]),

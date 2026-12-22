@@ -77,7 +77,7 @@ impl CommandService {
     /// after its grant was revoked. It holds whole snapshots, for the trusted
     /// caller only.
     pub fn work(&self, work: WorkVersionId) -> Option<&WorkVersion> {
-        self.works.get(&work)?.as_ref()
+        self.works.get(&work)?.1.as_ref()
     }
 
     /// Makes a proposal of exactly the selected changes on the current
@@ -166,7 +166,9 @@ impl CommandService {
     /// Returns [`WorkError::UnknownWork`] or [`WorkError::WorkDiscarded`].
     pub fn discard_work(&mut self, work: WorkVersionId) -> Result<(), WorkError> {
         self.version(work)?;
-        self.works.insert(work, None);
+        if let Some((_, version)) = self.works.get_mut(&work) {
+            *version = None;
+        }
         for pending in self.proposals.values_mut() {
             let selection = pending.proposal.selection();
             if pending.state == State::Open && selection.is_some_and(|from| from.work == work) {
@@ -214,7 +216,7 @@ impl CommandService {
             .issue()
             .ok_or(CommandError::SessionIdentitiesExhausted)?;
         let version = WorkVersion::new(id, grant, base, playability);
-        self.works.insert(id, Some(version));
+        self.works.insert(id, (grant, Some(version)));
         self.issued = issued;
         Ok(id)
     }
@@ -252,7 +254,7 @@ impl CommandService {
                 .ok_or(CommandError::SessionIdentitiesExhausted)?;
             changes.push((id, change));
         }
-        let Some(Some(version)) = self.works.get_mut(&work) else {
+        let Some((_, Some(version))) = self.works.get_mut(&work) else {
             return Err(WorkError::UnknownWork(work));
         };
         version.accept(changes, candidate);
@@ -263,8 +265,8 @@ impl CommandService {
     /// Returns a version that was not discarded.
     fn version(&self, work: WorkVersionId) -> Result<&WorkVersion, WorkError> {
         match self.works.get(&work) {
-            Some(Some(version)) => Ok(version),
-            Some(None) => Err(WorkError::WorkDiscarded(work)),
+            Some((_, Some(version))) => Ok(version),
+            Some((_, None)) => Err(WorkError::WorkDiscarded(work)),
             None => Err(WorkError::UnknownWork(work)),
         }
     }
@@ -566,12 +568,13 @@ impl WorkDelegate<'_> {
         self.service.discard_work(work)
     }
 
-    /// Returns a version of the grant while the grant is live.
+    /// Returns a version of the grant while the grant is live. A version of
+    /// another grant looks like a missing one, also once it was discarded.
     fn own(&self, work: WorkVersionId) -> Result<&WorkVersion, WorkError> {
         self.service.work_grant(self.grant)?;
-        match self.service.version(work) {
-            Ok(version) if version.grant() != self.grant => Err(WorkError::UnknownWork(work)),
-            version => version,
+        match self.service.works.get(&work) {
+            Some((grant, _)) if *grant == self.grant => self.service.version(work),
+            _ => Err(WorkError::UnknownWork(work)),
         }
     }
 }
@@ -705,7 +708,7 @@ mod tests {
         }
 
         fn forget(&mut self, change: ChangeId) {
-            let Some(Some(version)) = self.service.works.get_mut(&self.work) else {
+            let Some((_, Some(version))) = self.service.works.get_mut(&self.work) else {
                 panic!("the version is live");
             };
             version.forget_dependencies(change);

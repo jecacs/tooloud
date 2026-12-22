@@ -76,7 +76,8 @@ pub struct Permissions {
     pub tune: Vec<PartId>,
     /// Whether it may offer changes to the musician as a proposal.
     pub propose: bool,
-    /// Whether it may start render jobs of its own work versions.
+    /// Whether it may start render jobs of its own work versions. A run whose
+    /// limits allow no job has no such right, whatever is set here.
     pub render: bool,
 }
 
@@ -107,7 +108,9 @@ pub struct Limits {
     /// How many commands it may send. Every member of a batch counts, and so
     /// does every proposal and every render.
     pub commands: u64,
-    /// How many of its render jobs may run at the same time.
+    /// How many of its render jobs may run at the same time. A run with none
+    /// can never render: its request is refused with [`Refusal::Denied`],
+    /// not with [`Refusal::Busy`].
     pub jobs: u64,
     /// How many frames it may render in total.
     pub frames: u64,
@@ -165,7 +168,9 @@ pub struct RunStatus {
     /// The generation of its permissions.
     pub generation: Generation,
     /// What is left of its limits: the time to its deadline, and the jobs that
-    /// could start now.
+    /// could start now. Once the run has ended, neither is left, as nothing
+    /// of it can start any more. The iterations, commands and frames then
+    /// say what it did not use.
     pub left: Limits,
     /// The latest state of each work version, in the order they were opened.
     /// It stays available after the run ended.
@@ -360,7 +365,8 @@ impl Run {
             edits: !permissions.music.edit.is_empty(),
             tunes: permissions.tune.clone(),
             proposes: permissions.propose,
-            renders: permissions.render,
+            // Without a job to run in, no render can ever start.
+            renders: permissions.render && task.limits.jobs > 0,
             left: task.limits,
             ledger: HashMap::new(),
         }
@@ -406,10 +412,16 @@ impl Run {
         }
     }
 
+    /// Returns what is left of the limits when `running` jobs of the run are
+    /// running. An ended run has no time and no job left.
     pub(crate) fn left(&self, now: Duration, running: u64) -> Limits {
+        let (duration, jobs) = match self.state {
+            RunState::Active => (self.deadline.saturating_sub(now), self.left.jobs),
+            RunState::Expired | RunState::Cancelled => (Duration::ZERO, 0),
+        };
         Limits {
-            duration: self.deadline.saturating_sub(now),
-            jobs: self.left.jobs.saturating_sub(running),
+            duration,
+            jobs: jobs.saturating_sub(running),
             ..self.left
         }
     }

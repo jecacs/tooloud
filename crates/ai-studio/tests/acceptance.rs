@@ -17,15 +17,15 @@ use librecompose_ai_studio::{
 };
 use librecompose_project_core::{
     Action, Alteration, Anchor, Capo, ChangeId, Clip, ClipId, Command, CommandError, CommandResult,
-    CommandService, CopyScope, Dependency, Diagnostic, ElapsedTime, Event, EventId, EventRef,
-    Evidence, Fingering, Fret, FrettedInstrument, InstrumentAssignment, KeyChange, KeySignature,
-    LocalOffset, Measure, MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput, NoteRef,
-    NoteValue, Occurrence, OperationId, OrdinaryLength, Outcome, Part, PartId, PerformancePosition,
-    Playability, Project, ProjectId, ProposalId, Rational, Receipt, Rejection, Request,
-    RetunePolicy, ReviewId, Revision, SampleRate, Score, SessionId, Source, SourceFrame, SourceId,
-    SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber, Target, TempoChange, TempoMap,
-    TempoMark, Tie, TimeSignature, Timeline, Track, TrackId, TransactionId, Tuning, View, Voice,
-    VoiceNumber, VoiceSlot, VoiceView, WorkError, WorkScope, WorkVersion, WrittenValue,
+    CopyScope, Dependency, Diagnostic, ElapsedTime, Event, EventId, EventRef, Evidence, Fingering,
+    Fret, FrettedInstrument, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
+    MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput, NoteRef, NoteValue, Occurrence,
+    OperationId, OrdinaryLength, Outcome, Part, PartId, PerformancePosition, Playability, Project,
+    ProjectId, ProposalId, Rational, Receipt, Rejection, Request, RetunePolicy, ReviewId, Revision,
+    SampleRate, Score, SessionId, Source, SourceFrame, SourceId, SourceRange, SpelledPitch, Staff,
+    StaffId, Step, StringNumber, Target, TempoChange, TempoMap, TempoMark, Tie, TimeSignature,
+    Timeline, Track, TrackId, TransactionId, Tuning, View, Voice, VoiceNumber, VoiceSlot,
+    VoiceView, WorkError, WorkScope, WorkVersion, WrittenValue,
 };
 
 /// The revision the session opens at.
@@ -398,7 +398,7 @@ impl Room {
         let wall = Arc::clone(&clock);
         let read = move || Duration::from_nanos(wall.load(Ordering::Relaxed));
         Self {
-            studio: Studio::new(CommandService::open(project, session), read),
+            studio: Studio::new(project, session, read),
             session,
             clock,
             asked: 0,
@@ -1614,8 +1614,7 @@ mod endings {
         let mut room = Room::new();
         let wall = Arc::clone(&room.clock);
         let read = move || Duration::from_nanos(wall.fetch_add(1, Ordering::Relaxed));
-        let service = CommandService::open(Passage::new().project(), session());
-        room.studio = Studio::new(service, read);
+        room.studio = Studio::new(Passage::new().project(), session(), read);
         let end = room.clock.load(Ordering::Relaxed) + 30_000_000_000;
         let key = room.start(everything(), PLAN);
         let (state, _) = room.staged(key, 1, open([]));
@@ -1883,7 +1882,8 @@ mod limits {
         limits.jobs = 0;
         let key = room.start(everything(), limits);
         let (state, _) = room.staged(key, 1, open([]));
-        assert_eq!(room.ask(key, 2, render(state, 1)), Err(Refusal::Busy));
+        let denied = Err(Refusal::Denied(Right::Render));
+        assert_eq!(room.ask(key, 2, render(state, 1)), denied);
     }
 
     #[test]

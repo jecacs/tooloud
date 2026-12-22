@@ -16,15 +16,15 @@ use librecompose_ai_studio::{
     RunAction, RunKey, RunState, RunStatus, SoundId, StagedChange, Studio, Task, VersionState,
 };
 use librecompose_project_core::{
-    Action, Alteration, Anchor, Capo, ChangeId, Clip, ClipId, Command, CommandError,
-    CommandService, Dependency, Dynamic, ElapsedTime, Event, EventId, Evidence, Fingering, Fret,
-    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Media,
-    Note, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId,
-    PerformancePosition, Playability, PlaybackEvent, Project, ProjectId, ProposalId, Rational,
-    Receipt, Rejection, Request, ReviewId, Revision, SampleRate, Score, SessionId, Source,
-    SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber, Target,
-    TempoChange, TempoMap, TempoMark, Timeline, Track, TrackId, TransactionId, Voice, VoiceNumber,
-    VoiceSlot, WorkError, WorkRevision, WorkScope, WorkVersionId, WrittenValue,
+    Action, Alteration, Anchor, Capo, ChangeId, Clip, ClipId, Command, CommandError, Dependency,
+    Dynamic, ElapsedTime, Event, EventId, Evidence, Fingering, Fret, InstrumentAssignment,
+    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Media, Note, NoteId, NoteInput,
+    NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId, PerformancePosition,
+    Playability, PlaybackEvent, Project, ProjectId, ProposalId, Rational, Receipt, Rejection,
+    Request, ReviewId, Revision, SampleRate, Score, SessionId, Source, SourceFrame, SourceId,
+    SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber, Target, TempoChange, TempoMap,
+    TempoMark, Timeline, Track, TrackId, TransactionId, Voice, VoiceNumber, VoiceSlot, WorkError,
+    WorkRevision, WorkScope, WorkVersionId, WrittenValue,
 };
 
 const PROJECT: u128 = 0x7A01;
@@ -305,9 +305,9 @@ impl Desk {
     fn of(project: u128, session: u128) -> Self {
         let clock = Clock::default();
         let shown = clock.clone();
-        let service = CommandService::open(passage(project), SessionId::new(session).unwrap());
+        let session = SessionId::new(session).unwrap();
         Self {
-            studio: Studio::new(service, move || {
+            studio: Studio::new(passage(project), session, move || {
                 Duration::from_millis(shown.0.load(Ordering::Relaxed))
             }),
             clock,
@@ -1278,6 +1278,22 @@ mod limits {
     }
 
     #[test]
+    fn a_run_that_may_hold_no_job_has_no_right_to_render() {
+        // Not busy: no later request could pass either.
+        let mut desk = Desk::new();
+        let limits = Limits { jobs: 0, ..AMPLE };
+        let key = desk.start(every_right(), limits);
+        let (state, _) = desk.open(key, vec![g1_to(2)]);
+        let left = desk.left(key);
+        let denied = Err(Refusal::Denied(Right::Render));
+        assert_eq!(desk.render(key, state, 48_000), denied);
+        // Nor does it matter how much the request would cost.
+        assert_eq!(desk.render(key, state, u64::MAX), denied);
+        assert_eq!(desk.left(key), left);
+        assert_eq!(desk.status(key).left.jobs, 0);
+    }
+
+    #[test]
     fn an_offer_lists_no_more_changes_than_a_version_holds() {
         let mut desk = Desk::new();
         let key = desk.start(every_right(), LIMITS);
@@ -1453,8 +1469,8 @@ mod endings {
         let time = Arc::new(AtomicU64::new(0));
         let ticking = Arc::new(AtomicU64::new(0));
         let (shown, step) = (time.clone(), ticking.clone());
-        let service = CommandService::open(passage(PROJECT), SessionId::new(SESSION).unwrap());
-        let mut studio = Studio::new(service, move || {
+        let session = SessionId::new(SESSION).unwrap();
+        let mut studio = Studio::new(passage(PROJECT), session, move || {
             let step = step.load(Ordering::Relaxed);
             Duration::from_millis(shown.fetch_add(step, Ordering::Relaxed))
         });
@@ -1575,6 +1591,9 @@ mod endings {
 
         assert_eq!(desk.state(), before);
         assert_eq!(desk.status(key).versions, [state]);
+        // Nothing of the run can start any more: no time and no job is left.
+        let left = desk.status(key).left;
+        assert_eq!((left.duration, left.jobs), (Duration::ZERO, 0));
         let work = desk.studio.service().work(state.version).unwrap();
         assert_eq!(midi(work.candidate(), G1), 66);
         assert_eq!(bass_line(work.candidate()).len(), 1);
@@ -1588,6 +1607,33 @@ mod endings {
         desk.studio.cancel(run.0.run).unwrap();
         assert_eq!(desk.status(run.0).state, RunState::Cancelled);
         assert_over(&mut desk, &Refusal::Cancelled, run);
+    }
+
+    #[test]
+    fn an_ended_run_has_no_time_and_no_job_left() {
+        let mut desk = Desk::new();
+        let key = desk.start(every_right(), LIMITS);
+        desk.open(key, vec![g1_to(2)]);
+        let unused = desk.left(key);
+        desk.clock.set(10_000);
+        let status = desk.status(key);
+        assert_eq!(
+            (status.left.duration, status.left.jobs),
+            (Duration::from_secs(20), 1)
+        );
+        desk.studio.cancel(key.run).unwrap();
+        // Also when the clock goes on, past the deadline it had.
+        for now in [10_000, 20_000, 40_000] {
+            desk.clock.set(now);
+            let status = desk.status(key);
+            assert_eq!(status.state, RunState::Cancelled);
+            assert_eq!(
+                (status.left.duration, status.left.jobs),
+                (Duration::ZERO, 0)
+            );
+            // What it did not use is still told.
+            assert_eq!(desk.left(key), unused);
+        }
     }
 
     #[test]

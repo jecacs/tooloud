@@ -435,8 +435,9 @@ pub struct CommandService {
     /// The auditions that a sound change outside the project would spoil.
     auditions: Vec<ReviewId>,
     grants: HashMap<GrantId, Grant>,
-    /// Every work version of the session, and `None` for a discarded one.
-    works: HashMap<WorkVersionId, Option<WorkVersion>>,
+    /// Every work version of the session with the grant it was opened
+    /// under, and `None` in place of a discarded one.
+    works: HashMap<WorkVersionId, (GrantId, Option<WorkVersion>)>,
     /// The version of every fact the session has written.
     versions: Versions,
 }

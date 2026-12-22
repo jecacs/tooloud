@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use librecompose_project_core::{
-    ChangeId, Command, CommandError, CommandService, Evidence, OperationId, Playability,
-    ProposalId, Receipt, Request, ReviewId, WorkDelegate, WorkRevision, WorkVersionId,
+    ChangeId, Command, CommandError, CommandService, Evidence, OperationId, Playability, Project,
+    ProposalId, Receipt, Request, ReviewId, SessionId, WorkDelegate, WorkRevision, WorkVersionId,
 };
 
 use crate::job::{Job, Subject};
@@ -55,13 +55,22 @@ pub struct Studio {
 }
 
 impl Studio {
-    /// Takes over a project service.
+    /// Opens a session of a project.
+    ///
+    /// The studio opens the project service itself. Every grant of the
+    /// session is therefore the grant of one of its runs, with the rights,
+    /// the limits and the deadline of that run, and no proposal or review
+    /// exists that was made before the studio could know of it.
     ///
     /// `clock` returns the time since any fixed moment. A clock that jumps
     /// back does not give a run more time.
-    pub fn new(service: CommandService, clock: impl Fn() -> Duration + Send + 'static) -> Self {
+    pub fn new(
+        project: Project,
+        session: SessionId,
+        clock: impl Fn() -> Duration + Send + 'static,
+    ) -> Self {
         Self {
-            service,
+            service: CommandService::open(project, session),
             now: clock(),
             clock: Box::new(clock),
             runs: HashMap::new(),

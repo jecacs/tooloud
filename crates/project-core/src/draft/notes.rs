@@ -702,6 +702,9 @@ fn inserted_note(results: &[CommandResult], command: usize) -> Option<NoteId> {
 
 /// Returns a command of a batch that names by identity what it named by the
 /// index of an earlier command. `results` lists what those commands did.
+///
+/// Every command is listed, so a new one that names something by an index
+/// does not compile until its case is decided.
 pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
     let event = |target| match target {
         EventRef::Inserted(index) => {
@@ -735,7 +738,43 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             from: note(from),
             to: note(to),
         },
-        ref other => other.clone(),
+        // These name what they act on by its identity alone.
+        Command::InsertNote { .. }
+        | Command::InsertRest { .. }
+        | Command::InsertGraceNote { .. }
+        | Command::ChangeFret { .. }
+        | Command::ChangeWrittenPitch { .. }
+        | Command::ChangePercussionSound { .. }
+        | Command::ChangeAccidental { .. }
+        | Command::DeleteNote { .. }
+        | Command::DeleteGraceEvent { .. }
+        | Command::RemoveTie { .. }
+        | Command::SetClef { .. }
+        | Command::RemoveClef { .. }
+        | Command::SetWrittenKey { .. }
+        | Command::RemoveWrittenKey { .. }
+        | Command::SetDynamic { .. }
+        | Command::RemoveDynamic { .. }
+        | Command::SetWrittenTempo { .. }
+        | Command::RemoveWrittenTempo { .. }
+        | Command::SetRepeatMarkers { .. }
+        | Command::AddPart { .. }
+        | Command::DeletePart { .. }
+        | Command::AddStaff { .. }
+        | Command::DeleteStaff { .. }
+        | Command::AddVoice { .. }
+        | Command::InsertMeasure { .. }
+        | Command::SetMeasureLength { .. }
+        | Command::DeleteMeasure { .. }
+        | Command::CopyMeasures { .. }
+        | Command::SetTempo { .. }
+        | Command::RemoveTempo { .. }
+        | Command::ChangeForm { .. }
+        | Command::AddClip { .. }
+        | Command::SplitClip { .. }
+        | Command::UnlinkClip { .. }
+        | Command::RetunePart { .. }
+        | Command::RemapPercussion { .. } => command.clone(),
     }
 }
 

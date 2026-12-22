@@ -19,13 +19,13 @@ use librecompose_ai_studio::{
     Reply, RunAction, RunKey, Studio, Task, VersionState,
 };
 use librecompose_project_core::{
-    Action, Alteration, Capo, ChangeId, Command, CommandError, CommandService, Event, EventId,
-    Evidence, Fingering, Fret, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
-    MeasurePosition, Note, NoteDescription, NoteId, NoteInput, NoteValue, OperationId,
-    OrdinaryLength, Part, PartId, PerformancePosition, Playability, Project, ProjectId, ProposalId,
-    Rational, Receipt, Request, Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber,
-    Target, TempoChange, TempoMap, TempoMark, Timeline, Voice, VoiceNumber, VoiceSlot, WorkError,
-    WorkScope, WrittenValue,
+    Action, Alteration, Capo, ChangeId, Command, CommandError, Event, EventId, Evidence, Fingering,
+    Fret, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
+    Note, NoteDescription, NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Part, PartId,
+    PerformancePosition, Playability, Project, ProjectId, ProposalId, Rational, Receipt, Request,
+    Score, SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, Target, TempoChange,
+    TempoMap, TempoMark, Timeline, Voice, VoiceNumber, VoiceSlot, WorkError, WorkScope,
+    WrittenValue,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -190,9 +190,8 @@ impl Desk {
     fn open() -> Result<Self> {
         let clock = Arc::new(AtomicU64::new(0));
         let shown = Arc::clone(&clock);
-        let service = CommandService::open(passage()?, SessionId::new(1)?);
         Ok(Self {
-            studio: Studio::new(service, move || {
+            studio: Studio::new(passage()?, SessionId::new(1)?, move || {
                 Duration::from_millis(shown.load(Ordering::Relaxed))
             }),
             clock,

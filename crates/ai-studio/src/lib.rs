@@ -49,9 +49,9 @@
 //!     CallerId, Limits, Permissions, Refusal, Reply, RunAction, Studio, Task,
 //! };
 //! use librecompose_project_core::{
-//!     Action, Alteration, Capo, Command, CommandService, Event, EventId, Evidence, Fingering,
-//!     Fret, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
-//!     Note, NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId, Playability, Project,
+//!     Action, Alteration, Capo, Command, Event, EventId, Evidence, Fingering, Fret,
+//!     InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note,
+//!     NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId, Playability, Project,
 //!     ProjectId, Rational, Request, Score, SessionId, SpelledPitch, Staff, StaffId, Step,
 //!     StringNumber, Target, Timeline, Voice, VoiceNumber, WorkScope, WrittenValue,
 //! };
@@ -76,9 +76,8 @@
 //! # let project = Project::new(ProjectId::new(0x7001)?, timeline, Some(Score::new([part])?))?;
 //! // `project` holds the note g1 of a guitar on the open first string.
 //! let session = SessionId::new(1)?;
-//! let service = CommandService::open(project.clone(), session);
 //! // A real clock measures from a fixed moment. This one stands still.
-//! let mut studio = Studio::new(service, || Duration::ZERO);
+//! let mut studio = Studio::new(project.clone(), session, || Duration::ZERO);
 //! let bar_one = vec![Target::Measures { part: guitar, measures: vec![bar] }];
 //! let agent = CallerId::new(1);
 //! let key = studio.start(&Task {
