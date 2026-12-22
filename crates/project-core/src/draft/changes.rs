@@ -22,9 +22,7 @@ pub(crate) struct Finished {
     pub(crate) identities: IdentitySequence,
     /// What each command did, in command order.
     pub(crate) results: Vec<CommandResult>,
-    /// The spans that changed, in the order commands first touched them,
-    /// then those changed after the budget of recorded cells, in score order
-    /// and grid order.
+    /// The spans that changed, in the order that [`RegionSpan`] describes.
     pub(crate) region: Vec<RegionSpan>,
     /// Notes the batch created or changed, for playability reporting.
     pub(crate) touched: HashSet<NoteId>,

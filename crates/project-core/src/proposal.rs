@@ -279,9 +279,8 @@ impl Proposal {
         &self.results
     }
 
-    /// Returns the spans whose music would change, in the order the batch
-    /// first touched them, then any it changed after the budget of recorded
-    /// cells in score order and grid order (see [`RegionSpan`]).
+    /// Returns the spans whose music would change, in the order that
+    /// [`RegionSpan`] describes.
     pub fn region(&self) -> &[RegionSpan] {
         &self.region
     }

@@ -6,10 +6,11 @@
 //! keys. Untouched parts, staves and voices stay shared with the snapshot.
 //!
 //! This module owns the evolving state, the one dispatch in [`Draft::apply`]
-//! and what several families of commands share: lookups, the record of what
-//! the batch read and touched, and issuing identities. Each family lives in
-//! its own private module with the helpers that only it needs. A family uses
-//! this module and never another family. `changes` finishes every batch.
+//! and what several families of commands share or what guards shared state:
+//! lookups, the score index, the record of what the batch read and touched,
+//! and issuing identities. Each family lives in its own private module with
+//! the helpers that only it needs. A family uses this module and never
+//! another family. `changes` finishes every batch.
 
 mod changes;
 mod copy;
