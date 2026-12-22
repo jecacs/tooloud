@@ -540,7 +540,9 @@ mod copy_dependencies {
             propose(vec![copy(source, 257), insert_c4(1, 513)]),
         );
         let shown = service.proposal(proposed(&receipt)).unwrap();
-        assert!(shown.reads().contains(&Dependency::Document));
+        // The copy recorded which part it reaches. Like its cells, that gives
+        // way to the document, which is listed alone.
+        assert_eq!(shown.reads(), [Dependency::Document]);
         assert!(
             !shown
                 .reads()
@@ -554,6 +556,24 @@ mod copy_dependencies {
                 measure: bar(513),
             }]
         );
+    }
+
+    #[test]
+    fn a_copy_past_the_budget_after_a_smaller_one_reads_only_the_document() {
+        // The first copy records its 256 cells and the part it reaches. The
+        // second one would pass the budget, so the whole document stands for
+        // both of them.
+        let start = empty_voices(128, 1_024);
+        let mut service = open(start);
+        let source = (1..=512).map(bar).collect::<Vec<_>>();
+        let receipt = accept(
+            &mut service,
+            1,
+            propose(vec![copy(vec![bar(1)], 2), copy(source, 513)]),
+        );
+        let shown = service.proposal(proposed(&receipt)).unwrap();
+        assert_eq!(shown.reads(), [Dependency::Document]);
+        assert!(shown.writes().is_empty());
     }
 
     #[test]

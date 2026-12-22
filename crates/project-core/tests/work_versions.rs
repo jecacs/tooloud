@@ -5221,7 +5221,7 @@ mod disclosure {
 
 mod copies_and_the_parts_they_reach {
     use super::*;
-    use librecompose_project_core::CopyScope;
+    use librecompose_project_core::{CopyScope, MeasureFormPlacement};
 
     /// The MIDI numbers of the piano's two staves, low to high.
     fn piano(project: &Project) -> Vec<u8> {
@@ -5328,6 +5328,62 @@ mod copies_and_the_parts_they_reach {
             .unwrap()
             .events()
             .len()
+    }
+
+    /// One stage: the guitar loses its only staff, a bar goes in before bar
+    /// 4, and bars 1 and 2 are copied onto bar 3 and the bar after it, for
+    /// the guitar. The copy fills no voice, and which bars it would fill
+    /// depends on the grid.
+    fn a_copy_for_no_voice_after_a_new_bar(desk: &mut Desk) -> (WorkVersionId, [ChangeId; 3]) {
+        let work = desk.work(everything());
+        let staged = desk.stage(
+            work,
+            [
+                Command::DeleteStaff {
+                    staff: StaffId::new(GUITAR_STAFF).unwrap(),
+                },
+                Command::InsertMeasure {
+                    before: Some(bar(4)),
+                    length: OrdinaryLength::new(rational(4, 1)).unwrap(),
+                    time_signature: None,
+                    kind: MeasureKind::Regular,
+                    form: MeasureFormPlacement::GridOnly,
+                },
+                copy(&[1, 2], 3, guitar_alone()),
+            ],
+        );
+        let [deletion, inserted, copied] = staged[..] else {
+            panic!("expected three changes, got {staged:?}");
+        };
+        (work, [deletion, inserted, copied])
+    }
+
+    /// Found by the independent review: the copy listed the deletion alone,
+    /// and a selection of both was refused as not repeatable.
+    #[test]
+    fn a_copy_that_fills_no_voice_requires_the_new_bar_before_it() {
+        let mut desk = Desk::passage();
+        let (work, [deletion, inserted, copied]) = a_copy_for_no_voice_after_a_new_bar(&mut desk);
+        // The new bar read the whole document, so it brings the deletion.
+        assert_eq!(
+            desk.change(work, copied).requires(),
+            [inserted],
+            "the copy read {:?}",
+            desk.change(work, copied).effect().reads
+        );
+        let missing = Err(WorkError::MissingPrerequisites {
+            change: copied,
+            missing: vec![inserted],
+        });
+        assert_eq!(desk.select(work, &[deletion, copied]), missing);
+        // The holder is told as much, and can bring what its copy lacks.
+        let expected = desk.service.work(work).unwrap().revision();
+        let mut delegate = desk.delegate(work);
+        assert_eq!(
+            delegate.select(work, expected, &[deletion, copied]),
+            missing
+        );
+        assert!(desk.select(work, &[deletion, inserted, copied]).is_ok());
     }
 
     /// The deletion and the copy are two changes of one stage.
@@ -5655,5 +5711,23 @@ mod copies_and_the_parts_they_reach {
                 changed: vec![Dependency::Instrument(part(EMPTY))],
             })
         );
+    }
+
+    /// A copy for a part without a voice fills nothing, and still names the
+    /// bars it would fill. By hand a bar goes in among them.
+    #[test]
+    fn a_proposed_copy_that_fills_no_voice_is_stale_once_the_grid_changed() {
+        let mut desk = Desk::start(passage_with_an_empty_part());
+        let scope = CopyScope::Parts(vec![part(EMPTY)]);
+        let proposal = propose(&mut desk, copy(&[1, 2], 3, scope));
+        assert_eq!(desk.service.changed(proposal), Ok(Vec::new()));
+        desk.edit([Command::InsertMeasure {
+            before: Some(bar(4)),
+            length: OrdinaryLength::new(rational(4, 1)).unwrap(),
+            time_signature: None,
+            kind: MeasureKind::Regular,
+            form: MeasureFormPlacement::GridOnly,
+        }]);
+        assert_eq!(desk.service.changed(proposal), Ok(vec![Dependency::Grid]));
     }
 }

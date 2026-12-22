@@ -330,17 +330,18 @@ impl Draft<'_> {
             .collect::<HashSet<_>>()
             .len();
         let records_cells = self.records_cells(slots.len().saturating_mul(distinct_measures));
-        if records_cells {
-            // Which voices those are is decided where the copy runs: by the
-            // staves and voices of every part in its scope, also of a part
-            // that holds no voice now, and for all parts by the parts that
-            // exist. A change of either advances these facts.
-            for &part in &scoped_parts {
-                self.read(Dependency::Instrument(self.parts[part].id()));
-            }
-            if matches!(scope, CopyScope::AllParts) {
-                self.read(Dependency::ScoreStructure);
-            }
+        // Which bars and voices those are is decided where the copy runs: by
+        // the grid, also when the copy fills no voice, by the staves and
+        // voices of every part in its scope, also of a part that holds no
+        // voice now, and for all parts by the parts that exist. A change of
+        // any of these advances its fact. Past the budget the whole document
+        // stands for them as well.
+        self.reach(Dependency::Grid);
+        for &part in &scoped_parts {
+            self.reach(Dependency::Instrument(self.parts[part].id()));
+        }
+        if matches!(scope, CopyScope::AllParts) {
+            self.reach(Dependency::ScoreStructure);
         }
         for (slot, new_events, new_graces) in voice_replacements {
             if records_cells {

@@ -355,14 +355,18 @@ impl Draft<'_> {
             .chain(added_parts.into_iter().map(Dependency::PartStructure));
         let writes = writes_of(&region, &placement, facts);
 
+        // Past the budget the batch reads the whole document, which covers
+        // every cell and every fact that decides which voices a copy reached.
+        let mut reads = self.reads;
+        if !self.cells_compact {
+            reads.extend(self.reached);
+        }
         Finished {
             score: rebuilt_score,
             identities: self.identities,
             results: self.results,
             region,
             touched,
-            // Past the budget the batch reads the whole document, which
-            // covers every cell.
             touched_cells: if self.cells_compact {
                 Vec::new()
             } else {
@@ -373,7 +377,7 @@ impl Draft<'_> {
             timeline,
             media,
             placement,
-            reads: self.reads,
+            reads,
             writes,
         }
     }

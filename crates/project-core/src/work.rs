@@ -645,7 +645,8 @@ fn retied(before: &Project, after: &Project) -> Vec<(Cell, Stretch)> {
 fn shared_place(fact: Dependency) -> Option<Place> {
     match fact {
         // Adding or deleting a staff or voice changes what the instrument of
-        // the part can write to.
+        // the part can write to. A new part writes this fact as well, so
+        // music written into it relies on the change that added it.
         Dependency::Instrument(part) | Dependency::PartStructure(part) => {
             Some(Place::Instrument(part))
         }
@@ -682,8 +683,8 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::RemoveWrittenKey { staff, measure } => Some(Place::Markings(staff, measure)),
         Command::SetTempo { at, .. } | Command::RemoveTempo { at } => Some(Place::Tempo(at)),
         // What these act on is found in the music they changed, in the cells
-        // they touched and in the facts they read. A clip and a new part are
-        // named by the result.
+        // they touched and in the facts they read and wrote. A clip is named
+        // by the result.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }
         | Command::InsertGraceNote { .. }
@@ -724,8 +725,6 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         CommandResult::ClipSplit { clip, piece } => {
             (Some(Place::Clip(clip)), Some(Place::Clip(piece)))
         }
-        // Music written into a new part relies on the part.
-        CommandResult::PartAdded { part, .. } => (Some(Place::Instrument(part)), None),
         CommandResult::NoteInserted { .. }
         | CommandResult::RestInserted { .. }
         | CommandResult::ChordToneAdded { .. }
@@ -754,6 +753,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::WrittenTempoSet { .. }
         | CommandResult::WrittenTempoRemoved { .. }
         | CommandResult::RepeatMarkersSet { .. }
+        | CommandResult::PartAdded { .. }
         | CommandResult::PartDeleted { .. }
         | CommandResult::StaffAdded { .. }
         | CommandResult::StaffDeleted { .. }

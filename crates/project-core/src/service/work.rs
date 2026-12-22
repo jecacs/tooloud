@@ -197,6 +197,8 @@ impl CommandService {
         let staged: HashSet<&Dependency> = staged.collect();
         let fact = writes.iter().find(|fact| !staged.contains(fact))?;
         let mut draft = Draft::new(&self.snapshot);
+        // The same changes were repeated a moment ago, and one of them wrote
+        // the fact. Should that ever not hold, the selection is still refused.
         let first = chosen.iter().find(|change| {
             let repeated = draft.replay(change.commands(), change.identities());
             repeated.is_err() || draft.clone().finish().writes.contains(fact)
@@ -583,9 +585,10 @@ impl WorkDelegate<'_> {
 /// facts.
 ///
 /// A complete record of what the commands depend on leaves these checks
-/// nothing to refuse, so no request reaches them from outside. Each test here
-/// makes one change forget what it read and what it requires, as a command
-/// with a dependency that the service does not record would leave it.
+/// nothing to refuse, and no request is known to reach them from outside.
+/// Each test here therefore makes one change forget what it read and what it
+/// requires, as a command with a dependency that the service does not record
+/// would leave it.
 #[cfg(test)]
 mod tests {
     use super::*;

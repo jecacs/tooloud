@@ -77,6 +77,12 @@ pub(crate) struct Draft<'a> {
     /// Whether the batch passed the budget of recorded cells and reads the
     /// whole document instead.
     cells_compact: bool,
+    /// The facts that decide which bars and voices a copy reaches: the grid,
+    /// the instrument of each part in its scope and, for all parts, the
+    /// parts of the score. Like the recorded cells they give way to the
+    /// whole document once the batch has passed the budget. A score holds at
+    /// most 256 parts.
+    reached: Vec<Dependency>,
     created_parts: HashSet<PartId>,
     created_staves: HashSet<StaffId>,
     created_measures: HashSet<MeasureId>,
@@ -129,6 +135,7 @@ impl<'a> Draft<'a> {
             touched_cells: Vec::new(),
             seen_cells: HashSet::new(),
             cells_compact: false,
+            reached: Vec::new(),
             created_parts: HashSet::new(),
             created_staves: HashSet::new(),
             created_measures: HashSet::new(),
@@ -351,6 +358,13 @@ impl<'a> Draft<'a> {
     fn read(&mut self, fact: Dependency) {
         if self.seen_reads.insert(fact) {
             self.reads.push(fact);
+        }
+    }
+
+    /// Records a fact that decides which bars and voices a copy reaches.
+    fn reach(&mut self, fact: Dependency) {
+        if !self.reached.contains(&fact) {
+            self.reached.push(fact);
         }
     }
 
@@ -633,5 +647,18 @@ mod budget_tests {
         assert_eq!(draft.touched_cells.len(), Proposal::MAX_CELL_READS);
         assert_eq!(draft.seen_cells.len(), Proposal::MAX_CELL_READS);
         assert!(!draft.seen_cells.contains(&(slot(), excess)));
+    }
+
+    #[test]
+    fn a_fact_that_copies_reach_is_recorded_once() {
+        // However many copies a batch holds, the list stays as short as the
+        // score has parts.
+        let project = empty_project();
+        let mut draft = Draft::new(&project);
+        let part = Dependency::Instrument(PartId::new(1).unwrap());
+        for fact in [Dependency::Grid, part, Dependency::Grid, part] {
+            draft.reach(fact);
+        }
+        assert_eq!(draft.reached, [Dependency::Grid, part]);
     }
 }
