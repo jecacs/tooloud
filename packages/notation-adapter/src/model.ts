@@ -1,0 +1,268 @@
+import { model, type Settings } from "@coderline/alphatab/core";
+import type { BarView, Cell, Clef, Instrument, NoteBase, NoteView, Pitch, ScoreWindow, StaffView } from "./contract.ts";
+
+/** One bar of one staff, with the alphaTab beat that stands for each cell. */
+export interface DrawnBar {
+  readonly staff: StaffView;
+  readonly bar: BarView;
+  /** By voice, then by cell, in the order of the bar view. */
+  readonly beats: readonly (readonly model.Beat[])[];
+}
+
+/** An alphaTab score and the way back from its objects to the window. */
+export interface Drawing {
+  readonly score: model.Score;
+  /** The number of bars to draw. The rest only tells alphaTab how long the score is. */
+  readonly barCount: number;
+  readonly bars: ReadonlyMap<model.Bar, DrawnBar>;
+  readonly notes: ReadonlyMap<model.Note, { readonly view: NoteView; readonly event: string }>;
+}
+
+/**
+ * A note that shows the pitch and the fret that Rust sent.
+ *
+ * alphaTab places a head by a number, the forced accidental and the key. For a
+ * fretted note it would derive that number from the tuning. Rust has spelled
+ * the pitch already, so the number here only carries the spelling.
+ */
+class WrittenNote extends model.Note {
+  readonly #number: number;
+
+  constructor(written: Pitch) {
+    super();
+    // Twelve numbers for each octave, C4 at 60.
+    this.#number = (written.octave + 1) * 12 + STEPS[written.step] + written.alteration;
+    this.accidentalMode = ACCIDENTALS[written.alteration] ?? model.NoteAccidentalMode.Default;
+  }
+
+  /** Orders the heads of a chord. */
+  override get realValue(): number {
+    return this.#number;
+  }
+
+  /** Places the head. */
+  override get displayValue(): number {
+    return this.#number;
+  }
+}
+
+/** alphaTab gives no place to the beats of an empty voice, but a caret needs one. */
+class RoomyVoice extends model.Voice {
+  override get isEmpty(): boolean {
+    return false;
+  }
+}
+
+/** Stems and rests make way for a second voice only where that voice has music. */
+class SharedBar extends model.Bar {
+  override get isMultiVoice(): boolean {
+    return this.voices.filter((voice) => voice.beats.some((beat) => !beat.isEmpty)).length > 1;
+  }
+}
+
+/** Builds the alphaTab score of a window. No file format is involved. */
+export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
+  // alphaTab numbers its beats and writes the numbers into the drawing. They
+  // start again here, so the same window always gives the same drawing.
+  model.Score.resetIds();
+  const bars = new Map<model.Bar, DrawnBar>();
+  const notes = new Map<model.Note, { view: NoteView; event: string }>();
+  const score = new model.Score();
+  quiet(score.stylesheet);
+
+  for (const head of window.measures) {
+    const masterBar = new model.MasterBar();
+    masterBar.customBarNumber = head.number;
+    const { beats, unit } = head.meter ?? NO_METER;
+    masterBar.timeSignatureNumerator = beats;
+    masterBar.timeSignatureDenominator = unit;
+    score.addMasterBar(masterBar);
+  }
+  // alphaTab shows its attribution in every score of more than ten bars. A
+  // window hides the length of the score, so more bars after it restore that. They are never drawn.
+  const barCount = window.measures.length;
+  while (score.masterBars.length < Math.min(window.measureCount, ATTRIBUTED_BAR_COUNT)) {
+    score.addMasterBar(new model.MasterBar());
+  }
+
+  for (const part of window.parts) {
+    const track = new model.Track();
+    track.percussionArticulations = [UNKNOWN_DRUM];
+    score.addTrack(track);
+    for (const staffView of part.staves) {
+      const staff = buildStaff(part.instrument);
+      track.addStaff(staff);
+      for (const [index, view] of staffView.bars.entries()) {
+        const bar = new SharedBar();
+        staff.addBar(bar);
+        dressBar(bar, view, window, index);
+        const beats = view.voices.map((voiceView) => {
+          const voice = new RoomyVoice();
+          bar.addVoice(voice);
+          const built = voiceView.cells.map((cell) => {
+            const beat = buildBeat(cell, part.instrument, notes);
+            voice.addBeat(beat);
+            return beat;
+          });
+          // alphaTab cannot chain a voice without beats.
+          if (built.length === 0) voice.addBeat(emptyBeat());
+          return built;
+        });
+        // Nor can it draw a bar without voices.
+        if (view.voices.length === 0) bar.addVoice(blankVoice());
+        bars.set(bar, { staff: staffView, bar: view, beats });
+      }
+    }
+  }
+  score.finish(settings);
+  keepNotesOnTheBeat(bars.values());
+  return { score, barCount, bars, notes };
+}
+
+const ATTRIBUTED_BAR_COUNT = 11;
+
+/** Differs from every real meter, so the next real one is printed again. */
+const NO_METER = { beats: 255, unit: 4 };
+
+/**
+ * alphaTab centers whatever fills a whole bar. That is right for a rest, but a
+ * note has to stay on its beat. One tick less, which nobody can see, is enough.
+ */
+function keepNotesOnTheBeat(bars: Iterable<DrawnBar>): void {
+  for (const { bar, beats } of bars) {
+    for (const [voice, { cells }] of bar.voices.entries()) {
+      const only = beats[voice]?.[0];
+      if (only && cells.length === 1 && cells[0]?.kind !== "rest") only.displayDuration -= 1;
+    }
+  }
+}
+
+function quiet(stylesheet: model.RenderStylesheet): void {
+  stylesheet.hideDynamics = true;
+  stylesheet.globalDisplayTuning = false;
+  stylesheet.singleTrackTrackNamePolicy = model.TrackNamePolicy.Hidden;
+  stylesheet.multiTrackTrackNamePolicy = model.TrackNamePolicy.Hidden;
+}
+
+function buildStaff(instrument: Instrument): model.Staff {
+  const staff = new model.Staff();
+  staff.isPercussion = instrument.kind === "percussion";
+  staff.showTablature = instrument.kind === "fretted";
+  if (instrument.kind === "fretted") {
+    staff.stringTuning = new model.Tuning(
+      "",
+      instrument.strings.map((string) => string.midi),
+      false,
+    );
+  }
+  return staff;
+}
+
+function dressBar(bar: model.Bar, view: BarView, window: ScoreWindow, index: number): void {
+  const [clef, ottava] = CLEFS[view.clef];
+  bar.clef = clef;
+  bar.clefOttava = ottava;
+  bar.keySignature = view.writtenKey;
+  const head = window.measures[index];
+  if (!head?.meter) {
+    bar.scoreDisplay = { timeSignature: { isVisible: false } };
+    bar.tabDisplay = { timeSignature: { isVisible: false } };
+  }
+  // Only the last bar of the score ends with a final bar line.
+  const isLast = head?.number === window.measureCount;
+  bar.barLineRight = isLast ? model.BarLineStyle.LightHeavy : model.BarLineStyle.Regular;
+}
+
+function buildBeat(
+  cell: Cell,
+  instrument: Instrument,
+  notes: Map<model.Note, { view: NoteView; event: string }>,
+): model.Beat {
+  const beat = new model.Beat();
+  beat.duration = DURATIONS[cell.value.base];
+  beat.dots = cell.value.dots;
+  if (cell.value.tuplet) {
+    beat.tupletNumerator = cell.value.tuplet.actual;
+    beat.tupletDenominator = cell.value.tuplet.normal;
+  }
+  if (cell.kind === "space") beat.isEmpty = true;
+  if (cell.kind === "notes") {
+    for (const view of cell.notes) {
+      const note = buildNote(view, instrument);
+      beat.addNote(note);
+      notes.set(note, { view, event: cell.event });
+    }
+  }
+  return beat;
+}
+
+function buildNote(view: NoteView, instrument: Instrument): model.Note {
+  const note = view.written ? new WrittenNote(view.written) : new model.Note();
+  if (view.stop && instrument.kind === "fretted") {
+    // alphaTab counts the strings from the lowest one.
+    note.string = instrument.strings.length - view.stop.string + 1;
+    note.fret = view.stop.fret;
+  }
+  if (instrument.kind === "percussion") {
+    note.percussionArticulation = isGeneralMidiDrum(view.midi) ? view.midi : UNKNOWN_DRUM.id;
+  }
+  return note;
+}
+
+/** alphaTab knows the head and the staff place of each drum of the General MIDI map. */
+function isGeneralMidiDrum(midi: number | null): midi is number {
+  return midi !== null && midi >= 35 && midi <= 81;
+}
+
+function emptyBeat(): model.Beat {
+  const beat = new model.Beat();
+  beat.isEmpty = true;
+  return beat;
+}
+
+function blankVoice(): model.Voice {
+  const voice = new model.Voice();
+  voice.addBeat(emptyBeat());
+  return voice;
+}
+
+/** An ordinary head on the middle line. */
+const UNKNOWN_DRUM = new model.InstrumentArticulation(
+  "",
+  4,
+  0,
+  model.MusicFontSymbol.NoteheadBlack,
+  model.MusicFontSymbol.NoteheadHalf,
+  model.MusicFontSymbol.NoteheadWhole,
+);
+
+const STEPS: Readonly<Record<Pitch["step"], number>> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+const ACCIDENTALS: Readonly<Record<number, model.NoteAccidentalMode>> = {
+  [-2]: model.NoteAccidentalMode.ForceDoubleFlat,
+  [-1]: model.NoteAccidentalMode.ForceFlat,
+  0: model.NoteAccidentalMode.ForceNatural,
+  1: model.NoteAccidentalMode.ForceSharp,
+  2: model.NoteAccidentalMode.ForceDoubleSharp,
+};
+
+const DURATIONS: Readonly<Record<NoteBase, model.Duration>> = {
+  whole: model.Duration.Whole,
+  half: model.Duration.Half,
+  quarter: model.Duration.Quarter,
+  eighth: model.Duration.Eighth,
+  sixteenth: model.Duration.Sixteenth,
+  thirtySecond: model.Duration.ThirtySecond,
+  sixtyFourth: model.Duration.SixtyFourth,
+  hundredTwentyEighth: model.Duration.OneHundredTwentyEighth,
+};
+
+const CLEFS: Readonly<Record<Clef, readonly [model.Clef, model.Ottavia]>> = {
+  treble: [model.Clef.G2, model.Ottavia.Regular],
+  bass: [model.Clef.F4, model.Ottavia.Regular],
+  alto: [model.Clef.C3, model.Ottavia.Regular],
+  tenor: [model.Clef.C4, model.Ottavia.Regular],
+  trebleOctaveDown: [model.Clef.G2, model.Ottavia._8vb],
+  bassOctaveDown: [model.Clef.F4, model.Ottavia._8vb],
+  percussion: [model.Clef.Neutral, model.Ottavia.Regular],
+};

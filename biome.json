@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": [
+      "*.json",
+      "*.ts",
+      "apps/**",
+      "packages/**",
+      "tests/renderer-comparison/**",
+      "!**/*.md",
+      "!**/icons",
+      "!package-lock.json"
+    ]
+  },
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "formatter": { "indentStyle": "space", "lineWidth": 120 }
+}

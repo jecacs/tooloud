@@ -1,0 +1,15 @@
+{
+  "name": "@too-loud/notation-adapter",
+  "private": true,
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@coderline/alphatab": "1.9.0"
+  },
+  "devDependencies": {
+    "vite": "8.4.5"
+  }
+}

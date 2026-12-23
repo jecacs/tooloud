@@ -1,0 +1,30 @@
+{
+  "name": "too-loud",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "workspaces": [
+    "apps/desktop",
+    "packages/notation-adapter",
+    "tests/renderer-comparison"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace apps/desktop",
+    "build": "npm run build --workspace apps/desktop",
+    "lint": "biome check",
+    "typecheck": "tsc --noEmit -p packages/notation-adapter && tsc --noEmit -p apps/desktop && tsc --noEmit -p tests/renderer-comparison",
+    "test": "vitest run --project unit",
+    "test:chrome": "vitest run --project chrome",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "26.6.12",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

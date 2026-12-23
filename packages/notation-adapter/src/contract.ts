@@ -1,0 +1,197 @@
+/**
+ * What Rust shows of a score, and what a renderer gives back.
+ *
+ * Every musical value comes from the Rust session. TypeScript draws it, finds
+ * it under the pointer and sends it back. It never computes a pitch, a fret, a
+ * length or an onset.
+ */
+
+/** A name that Rust issued for one open session. Compare it, never read it. */
+export type Name = string;
+
+/** An exact onset or length in quarter notes, such as "7/2". Compare it, never compute with it. */
+export type Exact = string;
+
+export type NoteBase =
+  "whole" | "half" | "quarter" | "eighth" | "sixteenth" | "thirtySecond" | "sixtyFourth" | "hundredTwentyEighth";
+
+export interface WrittenValue {
+  readonly base: NoteBase;
+  readonly dots: number;
+  readonly tuplet: { readonly actual: number; readonly normal: number } | null;
+}
+
+export interface Pitch {
+  readonly step: "C" | "D" | "E" | "F" | "G" | "A" | "B";
+  /** Semitones, from -2 (double flat) to 2 (double sharp). */
+  readonly alteration: number;
+  /** Scientific octave: middle C is C4. */
+  readonly octave: number;
+}
+
+/** String 1 is the highest. The fret counts from the capo. */
+export interface Stop {
+  readonly string: number;
+  readonly fret: number;
+}
+
+export interface NoteView {
+  readonly note: Name;
+  /** What the staff shows. Null for percussion. */
+  readonly written: Pitch | null;
+  /** What the listener hears. Null for percussion. */
+  readonly sounding: Pitch | null;
+  readonly midi: number | null;
+  /** Null for every instrument without frets. */
+  readonly stop: Stop | null;
+  /** The name of the drum sound. Null for pitched notes. */
+  readonly percussion: string | null;
+  /** Playability findings in plain words. The music stays as it is. */
+  readonly diagnostics: readonly string[];
+}
+
+/** One rhythmic place in a voice, in the order of time. */
+export type Cell =
+  | {
+      readonly kind: "notes";
+      readonly event: Name;
+      readonly onset: Exact;
+      readonly value: WrittenValue;
+      readonly notes: readonly NoteView[];
+    }
+  | { readonly kind: "rest"; readonly event: Name; readonly onset: Exact; readonly value: WrittenValue }
+  /** Empty time. It keeps room on the page and stands for nothing in the project. */
+  | { readonly kind: "space"; readonly onset: Exact; readonly value: WrittenValue };
+
+export type Clef = "treble" | "bass" | "alto" | "tenor" | "trebleOctaveDown" | "bassOctaveDown" | "percussion";
+
+/** One bar of one staff. */
+export interface BarView {
+  readonly measure: Name;
+  readonly clef: Clef;
+  /** The written key: sharps above zero, flats below. */
+  readonly writtenKey: number;
+  /**
+   * The written pitch of each place on the staff under this key, from low to
+   * high. Place 0 is the bottom line, 1 the space above it.
+   */
+  readonly ladder: readonly { readonly place: number; readonly pitch: Pitch }[];
+  readonly voices: readonly { readonly voice: number; readonly cells: readonly Cell[] }[];
+}
+
+export interface StaffView {
+  readonly staff: Name;
+  /** One entry for each measure of the window, in the same order. */
+  readonly bars: readonly BarView[];
+}
+
+export type Instrument =
+  | {
+      readonly kind: "fretted";
+      /** String 1 first. The pitches sound without the capo. */
+      readonly strings: readonly { readonly string: number; readonly open: Pitch; readonly midi: number }[];
+      readonly capo: number;
+      readonly highestFret: number;
+    }
+  | { readonly kind: "pitched" }
+  | { readonly kind: "percussion" };
+
+export interface PartView {
+  readonly part: Name;
+  readonly instrument: Instrument;
+  readonly staves: readonly StaffView[];
+}
+
+export interface MeasureHead {
+  readonly measure: Name;
+  /** The bar number, counted from 1 in the whole score. */
+  readonly number: number;
+  readonly meter: { readonly beats: number; readonly unit: number } | null;
+}
+
+/** A run of measures at one revision. */
+export interface ScoreWindow {
+  readonly session: Name;
+  /** A decimal u64, so it may not fit a JavaScript number. */
+  readonly revision: string;
+  readonly measureCount: number;
+  readonly measures: readonly MeasureHead[];
+  readonly parts: readonly PartView[];
+}
+
+// What a renderer gives back. Lengths are CSS pixels inside the drawing.
+
+export type View = "staff" | "tab";
+
+export interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** One visible rectangle of a note. A fretted note has one in each view. */
+export interface NoteBox {
+  readonly note: Name;
+  readonly event: Name;
+  readonly view: View;
+  readonly box: Box;
+}
+
+/** The column of one cell. */
+export interface CellBox {
+  readonly staff: Name;
+  readonly voice: number;
+  readonly measure: Name;
+  /** The index of the cell in its voice and bar. */
+  readonly index: number;
+  readonly onset: Exact;
+  /** Null for empty time. */
+  readonly event: Name | null;
+  /** The line on which the notes of this cell are centered. */
+  readonly x: number;
+  /** Where the next cell or the bar line begins. */
+  readonly end: number;
+}
+
+/** The lines of one bar in one view. */
+export interface LinesBox {
+  readonly staff: Name;
+  readonly measure: Name;
+  readonly view: View;
+  readonly left: number;
+  readonly right: number;
+  /** The vertical position of the top line. String 1 is the top line of a tab. */
+  readonly top: number;
+  /** The distance between two lines. */
+  readonly gap: number;
+  readonly count: number;
+}
+
+export interface Geometry {
+  readonly notes: readonly NoteBox[];
+  readonly cells: readonly CellBox[];
+  readonly lines: readonly LinesBox[];
+}
+
+/** A finished drawing that is not on the page yet. */
+export interface Layout {
+  readonly width: number;
+  readonly height: number;
+  readonly pieces: readonly { readonly box: Box; readonly svg: string }[];
+  readonly geometry: Geometry;
+}
+
+export interface LayoutRequest {
+  readonly score: ScoreWindow;
+  readonly width: number;
+  /** 1 is the normal size. */
+  readonly scale: number;
+}
+
+/** The replaceable part: alphaTab today, another engraver if the evidence says so. */
+export interface Renderer {
+  /** Lays out one window without touching the page. */
+  layout(request: LayoutRequest): Promise<Layout>;
+  dispose(): void;
+}

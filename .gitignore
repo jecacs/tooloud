@@ -17,3 +17,9 @@ node_modules/
 # synthetic fixtures and evidence are tracked. See docs/research/audit-index.md.
 /docs/research/independent-audit/
 /docs/research/audit-summary-review/
+
+# Builds of the desktop and its session
+/apps/desktop/dist/
+/apps/desktop/session/target/
+/apps/desktop/src-tauri/target/
+/apps/desktop/src-tauri/gen/
