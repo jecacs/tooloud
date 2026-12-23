@@ -1,6 +1,6 @@
 # Too Loud — development handoff
 
-Updated 22 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 23 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
 **Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
@@ -35,7 +35,7 @@ Use [jecacs/tooloud](https://github.com/jecacs/tooloud) for the source and main 
 | Area | Current | Proposed |
 |---|---|---|
 | Rust packages | `librecompose-project-core`, `librecompose-ai-studio` | `tooloud-project-core`, `tooloud-ai-studio` |
-| Desktop, engine and bridge | No product executables yet | `tooloud`, `tooloud-engine`, `tooloud-mcp` |
+| Desktop, engine and bridge | `librecompose-desktop` and `librecompose-desktop-session` build the development program `too-loud`. No engine or bridge yet. | `tooloud`, `tooloud-engine`, `tooloud-mcp` |
 | Desktop ID and project suffix | No shipped format or bundle | `app.tooloud.studio`, `.tooloud` |
 
 When migrating, update Cargo metadata and lockfile, scripts, live docs, examples, handoff links and remote URLs together. Check the research paths in the doctor and probes if the sibling directory moves. Preserve the historical brief and third-party checkouts. Verify the common checks, documentation links and remote identity after the move. Keep the rename separate from feature changes.
@@ -80,19 +80,23 @@ The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable
 
 The [studio service](crates/ai-studio/src/lib.rs) lets a caller work for the musician. A run has separate rights to read, edit, tune, propose and render, limits that add up over the whole run, and a deadline. The caller stages alternatives on isolated versions. The musician keeps editing, chooses single changes and approves the exact result once, as one Undo step. The caller in the tests is a script, and the sound and the render worker are mocks. Watch it with `cargo run --release --locked --offline --example two_endings`.
 
-916 tests pass on Linux in debug and release. See the [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md), [M0 review corrections](docs/compatibility/m0-review-corrections.md), [S1](docs/compatibility/s1-multi-instrument-score.md), [S1 review corrections](docs/compatibility/s1-review-corrections.md), [split of the edit draft](docs/compatibility/editing-core-split.md), [tie validation](docs/compatibility/validation-tie-index.md) and [AI1](docs/compatibility/ai1-bounded-work.md) evidence. The last page also records the [corrections after the architecture review of AI1](docs/compatibility/ai1-bounded-work.md#architecture-review-and-corrections), which the owner rechecked on 22 December 2026 and which were published on 23 December 2026.
+The [desktop editor](apps/desktop/README.md) opens an empty guitar bar and writes notes from the keyboard. Notation and TAB show the same notes of one Rust session. Start it with `npm run dev` for a browser or `npm run tauri dev` for a native window. It is the open package [S2](docs/compatibility/s2-desktop-editor.md): it works on Linux, saves nothing and makes no sound.
 
-The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no working score editor, native host, recorder or product MCP server yet. Real device, plugin, WebView, model audio forwarding and macOS checks remain open.
+918 tests of the Rust workspace pass on Linux in debug and release. The desktop has [its own checks](apps/desktop/README.md#check-it). See the [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md), [M0 review corrections](docs/compatibility/m0-review-corrections.md), [S1](docs/compatibility/s1-multi-instrument-score.md), [S1 review corrections](docs/compatibility/s1-review-corrections.md), [split of the edit draft](docs/compatibility/editing-core-split.md), [tie validation](docs/compatibility/validation-tie-index.md) and [AI1](docs/compatibility/ai1-bounded-work.md) evidence. The last page also records the [corrections after the architecture review of AI1](docs/compatibility/ai1-bounded-work.md#architecture-review-and-corrections), which the owner rechecked on 22 December 2026 and which were published on 23 December 2026.
+
+The [standalone probes](docs/research/probes/README.md) tested JUCE delay compensation, interrupted synthetic WAV files, selected alphaTab imports and a mock MCP exchange. The [run record](docs/development.md#preparation-results) distinguishes these observations from application capabilities. There is no native host, recorder or product MCP server yet. Real device, plugin, model audio forwarding and macOS checks remain open. The editor ran in a WebView on Linux only.
 
 The optional sibling `../librecompose-refs/` holds research checkouts. Keep it outside the product build and Git history.
 
 ## Independent review
 
-The [initial review](docs/research/architecture-review.md), [second check](docs/adr/0002-architecture-check.md), [external audit](docs/research/audit-index.md#first-review) and [re-audit](docs/research/audit-index.md#re-audit) are historical inputs. Read [the adjudication](docs/research/final-audit.md) and [the new experiments](docs/research/probes/final-checks.md) for the conclusions. G1 physical loopback with plugins, G2 macOS hardware, G3 power-loss testing, actual WebView interaction and model forwarding remain unverified. These checks do not block the in-memory M0 packages.
+The [initial review](docs/research/architecture-review.md), [second check](docs/adr/0002-architecture-check.md), [external audit](docs/research/audit-index.md#first-review) and [re-audit](docs/research/audit-index.md#re-audit) are historical inputs. Read [the adjudication](docs/research/final-audit.md) and [the new experiments](docs/research/probes/final-checks.md) for the conclusions. G1 physical loopback with plugins, G2 macOS hardware, G3 power-loss testing, WebView interaction on macOS and model forwarding remain unverified. These checks do not block the in-memory M0 packages.
 
 ## Next development session
 
-M0, S1 and AI1 are on `main`, AI1 with its corrections after the architecture review since 23 December 2026. Use this prompt when the owner assigns the next package, for example [S2](docs/plan/editor.md#s2), [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+M0, S1 and AI1 are on `main`, AI1 with its corrections after the architecture review since 23 December 2026. [S2](docs/compatibility/s2-desktop-editor.md) is open on the local branch `s2-first-bar`. Close it first: run the [first keys](apps/desktop/README.md#try-this-first) in the native window on a Mac with Apple Silicon, record what differs, and take the [decisions that belong to the owner](docs/compatibility/s2-desktop-editor.md#decisions-for-the-owner).
+
+Use this prompt when the owner assigns the next package, for example [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
 Continue Too Loud. Implement <package> only, as specified in

@@ -4,7 +4,7 @@
 
 ## Workspace and background work
 
-**Proposed** · S2a evaluates a Tauri shell with a TypeScript UI. S5 joins the editor, arrangement, studio controls and proposal review.
+**Proposed** · [S2](../compatibility/s2-desktop-editor.md) opens the first window, a Tauri shell with a TypeScript editor for the score. S5 joins the editor, arrangement, studio controls and proposal review.
 
 ```mermaid
 flowchart TB
@@ -28,9 +28,34 @@ All writable project changes, including persisted mix parameters, pass through R
 
 S5 begins with a proposal diff. [AI4](../plan/ai-studio.md#ai4) adds versions, evidence source, stop reason, remaining budget, local cancellation and selective review. Selecting only drums from a band creates a new diff and audition. [AI6](../plan/ai-studio.md#ai6) displays the active inputs, track, take and deadline beside an independent local Stop. Closing chat leaves the workstation controls available.
 
+## One gesture at a time
+
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A key or a click becomes one gesture. The next one starts when Rust has answered the one before it, on the page that came with the answer. So fast typing never acts on an old score.
+
+```mermaid
+sequenceDiagram
+    actor M as Musician
+    participant E as Editor
+    participant R as Rust session
+    participant S as Stage
+    M->>E: 0 and Alt+Down at once
+    E->>R: Insert string 1 fret 0 at revision 0, operation A
+    Note over E: Alt+Down waits
+    R-->>E: Receipt with event e1 and note n1, page of revision 1
+    E->>S: Draw revision 1
+    E->>R: Move n1 to string 2 at revision 1, operation B
+    R--xE: The answer is lost
+    E->>R: The same request again, operation B
+    R-->>E: The first receipt, page of revision 2
+    E->>S: Draw revision 2
+    S-->>M: Both views show n1
+```
+
+The [editor](../../apps/desktop/src/editor/editor.ts) knows no musical rule. Rust lists the places where the caret can stand, the pitch of each line and space, and the strings that can play a pitch. The digits of a fret wait in the editor until they are complete, then become one command. After three attempts without an answer the window says so and keeps the request for `Enter`. If the score changed before an action arrived, the window shows the new score and asks whether to do it again.
+
 ## Which note did the musician click?
 
-**Accepted** · A hit test is meaningful only for the document revision and layout generation that produced the visible geometry.
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A hit test is meaningful only for the document revision and layout generation that produced the visible geometry.
 
 ```mermaid
 sequenceDiagram
@@ -41,9 +66,10 @@ sequenceDiagram
     UI->>L: Project revision 8, layout 1
     M->>UI: Resize
     UI->>L: Project revision 8, layout 2
-    L-->>UI: Old bounds for layout 1
-    UI->>UI: Discard obsolete bounds
-    L-->>UI: Visible bounds for layout 2
+    L-->>UI: Drawing and bounds of layout 1
+    UI->>UI: Discard both
+    L-->>UI: Drawing and bounds of layout 2
+    UI->>UI: Show both in one step
     M->>UI: Click TAB and change fret
     UI->>R: Edit note g1 at revision 8
     alt Revision and constraints valid
@@ -55,7 +81,7 @@ sequenceDiagram
     end
 ```
 
-In a blank bar there is no note to hit. Resolve the staff, voice and onset from an insertion grid. Keep projection-only padding out of the document. Compare a partial layout with a fresh render after early and late edits.
+In a blank bar there is no note to hit. Rust lists the places of the insertion grid, and the [adapter](../../packages/notation-adapter/src/hit.ts) tells which one lies under the pointer. Empty time is drawn from cells without an identity, so padding never reaches the document. The [stage](../../packages/notation-adapter/src/stage.ts) replaces drawing and bounds together and refuses every layout of an older request, an older revision or a closed session. Until the drawing of the newest revision is there, the marks stay with the old one and a click does nothing. A window of 16 bars is laid out afresh after each edit, near bar 1 as well as near bar 256.
 
 ## Import without changing the open document
 

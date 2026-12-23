@@ -2,17 +2,43 @@
 
 The [Too Loud Source License 1.0](LICENSE) applies only to original project material offered under it. It does not relicense third-party code, libraries, plugins, fonts, music, samples, fixtures or other content. Their own terms continue to apply, including to any copies or protected portions included in the repository or a distribution. Original material in `docs/research/` and `docs/archive/` retains its prior terms, except where separately licensed. The original AGPL text is preserved in [LICENSES/AGPL-3.0-only.txt](LICENSES/AGPL-3.0-only.txt). Previous valid AGPL grants remain intact.
 
-The current Rust workspace has no external Cargo dependencies. The following projects inform the design or are used by standalone research checks. Their upstream source checkouts, binaries, music, fonts and samples are external to this repository. Versions and exact source revisions for reproducing experiments are in the [probe guide](docs/research/probes/README.md). This research inventory does not establish licensing clearance for a product build.
+The Rust workspace at the root has no external Cargo dependencies. The [desktop](#desktop) has its own packages and lock files. The following projects inform the design or are used by standalone research checks. Their upstream source checkouts, binaries, music, fonts and samples are external to this repository. Versions and exact source revisions for reproducing experiments are in the [probe guide](docs/research/probes/README.md). This research inventory does not establish licensing clearance for a product build.
 
 | Project | Use | Upstream terms |
 |---|---|---|
 | JUCE 9.0.7 | Headless graph probe and native host baseline | [Module licensing and dependency inventory](https://github.com/juce-framework/JUCE/blob/9.0.7/LICENSE.md) |
 | libsndfile 1.2.2 | Synthetic recording probe via system library | [License](https://github.com/libsndfile/libsndfile/blob/1.2.2/COPYING) |
-| alphaTab 1.9.0 | Import and notation model probe with upstream test data read in place | [Package metadata](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/package.json) |
+| alphaTab 1.9.0 | Import and notation model probe with upstream test data read in place. The desktop also [draws with it](#desktop). | [Package metadata](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/package.json) |
 | MCP TypeScript SDK 1.30.0 and Zod 4.4.3 | Mock stdio client and server | [SDK package](https://www.npmjs.com/package/@modelcontextprotocol/sdk/v/1.30.0), [Zod package](https://www.npmjs.com/package/zod/v/4.4.3) |
 | rmcp 3.15.0 | Rust protocol source review | [Workspace metadata](https://github.com/modelcontextprotocol/rust-sdk/blob/rmcp-v3.15.0/Cargo.toml) |
 | Tracktion Engine with its own JUCE 9.0.5 | Alternative engine investigation | [Engine license](https://github.com/Tracktion/tracktion_engine/blob/c942622832932beac381070d1e681441c8a4947e/LICENSE.md), [JUCE license](https://github.com/juce-framework/JUCE/blob/9.0.5/LICENSE.md) |
 | Ardour 9.11 | Recording and recovery reference, LADSPA header for isolated Tracktion experiment | [Copying](https://github.com/Ardour/ardour/blob/9.11/COPYING) |
+
+## Desktop
+
+The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages below. Exact versions and checksums are in [package-lock.json](package-lock.json), the [lock file of the session](apps/desktop/session/Cargo.lock) and the [lock file of the native window](apps/desktop/src-tauri/Cargo.lock). Nothing here has been distributed.
+
+| Component | Where it is | Terms |
+|---|---|---|
+| alphaTab 1.9.0 | In the window. It draws the score. | [MPL-2.0](https://github.com/CoderLine/alphaTab/blob/v1.9.0/LICENSE). Its license header requires a [visible credit](https://alphatab.net/docs/attribution). |
+| TinySoundFont and SFZero, inside of the alphaTab script | In the window. The editor plays no sound with them. | MIT |
+| Bravura, the music font inside of the alphaTab package | In the window, unchanged | [SIL Open Font License 1.1](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/font/bravura/Bravura-OFL.txt) |
+| React and React DOM 19.3.1, scheduler 0.28.0 | In the window | MIT |
+| Tauri API 2.13.0 | In the window | Apache-2.0 or MIT |
+| Tauri 2.13.1 with 241 other crates on Linux and 208 on macOS | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
+| Serde 1.0.230 and serde_json 1.0.157 | In the Rust session | MIT or Apache-2.0 |
+| WebKitGTK 4.1 on Linux, WebKit on macOS | Belongs to the system and is not part of the program | Terms of the system |
+| Verovio 6.5.0 | Only in the [renderer comparison](tests/renderer-comparison), never in the window | [LGPL-3.0](https://github.com/rism-digital/verovio/blob/version-6.5.0/COPYING.LESSER) |
+| Vite, Vitest, TypeScript, Biome, Playwright Core, the Tauri command line and type packages | Tools that build and test | MIT or Apache-2.0 |
+
+What these terms ask of Too Loud:
+
+- **alphaTab's credit stays visible.** Its drawings carry a small "♪ alphaTab.net" in every score of more than ten bars. The editor shows a window of a long score, and the adapter keeps the credit there as in the whole score. The license header of 1.9.0 says that it must stay visible, and that hiding, covering or cropping it needs the permission of the maintainers. Whether this credit suits the product is [decision D-03](docs/development.md#decisions-and-failure-responses).
+- **A new version of alphaTab is a new decision.** The maintainers announced that a later release makes the credit a condition of a new license. Version 1.9.0 stays under MPL-2.0 with the header above.
+- **MPL-2.0** asks us to tell everyone who gets the program that it contains alphaTab, and where [its source](https://github.com/CoderLine/alphaTab/tree/v1.9.0) is. Too Loud uses the published package without changes.
+- **The font travels with its license.** The build puts `Bravura-OFL.txt` beside the window, `alphaTab-notice.txt` with the license header of alphaTab, and `licenses.md` with the terms of every JavaScript package in it.
+
+Before the first distribution, also collect the notices of the Rust crates and give the user a way to read all of them in the program.
 
 ## JUCE before integration
 

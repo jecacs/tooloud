@@ -2,7 +2,7 @@
 
 [Development plan](../development.md) · [Linked score views](../architecture/04-score-and-notation.md) · [Desktop and import](../architecture/15-desktop-ui.md)
 
-All work below except [S1](../compatibility/s1-multi-instrument-score.md) is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
+[S1](../compatibility/s1-multi-instrument-score.md) is verified and [S2](../compatibility/s2-desktop-editor.md) is open. The other work below is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
 
 ## S1
 
@@ -20,7 +20,7 @@ Use the same commands and projections for [AI2's accompaniment](ai-studio.md#ai2
 
 ## S2
 
-**Prove blank standard-note and TAB entry in a desktop window and decide the renderer.**
+**Open: works on Linux, waits for macOS and the owner** · [S2 evidence](../compatibility/s2-desktop-editor.md) · [Start the editor](../../apps/desktop/README.md) · **Prove blank standard-note and TAB entry in a desktop window and decide the renderer.**
 
 Start S2a with fixed projections. S2 command integration requires M0.3. Evaluate the renderer first in the actual macOS WebView on Apple Silicon. Test a 16-bar window of a 256-bar score, keyboard accessibility, local fonts, print feasibility, meters, waveform updates and focus transfer to native plugin windows. Run the same checks separately on Linux x86_64 when available. Compare Verovio TAB and print early. Record attribution and fallback decisions before committing the renderer. Proposed boundaries are `apps/desktop`, `apps/desktop/src-tauri` and `packages/notation-adapter`.
 

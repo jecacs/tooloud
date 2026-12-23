@@ -4,7 +4,7 @@
 
 ## One note feeds every projection
 
-**Implemented** for M0.2 projections, edit proposals and S1 multi-instrument arrangements · Notation, optional TAB (`Option<TabNote>`, present only for fretted instruments) and playback derive from the same source note and never create independent editable copies. Each view names its source note, so a selection in either view resolves to `g1`. One `InstrumentAssignment` (`Fretted`, `Pitched` or `Percussion`) covers each part, so its transposition or percussion kit mapping applies throughout the part. See the [M0.2](../compatibility/m0.2-linked-projections.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence. **Accepted** for later packages · Hit testing in the rendered views belongs to [S2](../plan/editor.md#s2). Mid-part instrument changes come later.
+**Implemented** for M0.2 projections, edit proposals and S1 multi-instrument arrangements · Notation, optional TAB (`Option<TabNote>`, present only for fretted instruments) and playback derive from the same source note and never create independent editable copies. Each view names its source note, so a selection in either view resolves to `g1`. One `InstrumentAssignment` (`Fretted`, `Pitched` or `Percussion`) covers each part, so its transposition or percussion kit mapping applies throughout the part. See the [M0.2](../compatibility/m0.2-linked-projections.md) and [S1](../compatibility/s1-multi-instrument-score.md) evidence. [S2](../compatibility/s2-desktop-editor.md) draws both views and finds the source note under the pointer. **Accepted** for later packages · Mid-part instrument changes.
 
 ```mermaid
 flowchart TB
@@ -19,7 +19,7 @@ flowchart TB
 
 On standard guitar with capo 0, `g1` stores spelled sounding E4 and the chosen string 1 fret 0. Positioned transposition gives written E5. MIDI 64 is derived. One traversal yields one potential attack before repeat expansion.
 
-A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement as a preview without publishing it. In M0.3 a command carries the edit as typed intent with the project identity, expected revision and key, and the command path recomputes the replacement on the authoritative snapshot. A preview alone establishes neither authority nor freshness. Both views refresh from the acknowledged snapshot. Their hit-test geometry also carries document revision and layout generation, so a resize cannot change musical identity or make an obsolete rectangle current. See [S2](../plan/editor.md#s2).
+A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement as a preview without publishing it. In M0.3 a command carries the edit as typed intent with the project identity, expected revision and key, and the command path recomputes the replacement on the authoritative snapshot. A preview alone establishes neither authority nor freshness. Both views refresh from the acknowledged snapshot. Their hit-test geometry belongs to one drawing of one revision, so a resize cannot change musical identity or make an obsolete rectangle current. See [the desktop page](15-desktop-ui.md#which-note-did-the-musician-click).
 
 ## Invalid structure and conflicting fingering differ
 

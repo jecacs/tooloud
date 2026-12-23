@@ -1,0 +1,245 @@
+# S2 evidence · Desktop editor
+
+23 December 2026 · [Specification](../plan/editor.md#s2) · [Checkpoint](../development.md#current-checkpoint) · [How to start it](../../apps/desktop/README.md) · [Desktop diagrams](../architecture/15-desktop-ui.md) · [Notices](../../THIRD-PARTY-NOTICES.md#desktop)
+
+**S2 is open.** On Linux a musician opens a window with an empty guitar bar, types a riff, corrects a pitch on the staff, picks another string for it and takes the last step back. Notation and TAB follow the same note of one Rust session. The evidence recommends alphaTab 1.9.0 as the renderer. [No Mac has run this yet](#results-by-platform), and [four decisions](#decisions-for-the-owner) belong to the owner.
+
+All four pictures show the native window on Linux.
+
+| | |
+|---|---|
+| ![An empty guitar score with eight bars. The caret stands on string 1 of the TAB, a thin line marks the same beat on the staff.](s2/blank.png) | ![Four notes in bar 1. The third one is marked on the staff and in the TAB, string 2 fret 3.](s2/linked.png) |
+| **Blank entry.** The caret waits on string 1. | **Linked selection.** One note, marked in both views. |
+| ![A box beside the empty beat lists string 3 fret 2, string 4 fret 7, string 5 fret 12 and string 6 fret 17. A dashed 2 stands on string 3 of the TAB.](s2/choice.png) | ![Bars 246 to 256 of a long score. A chord in bar 256 is selected and has a new note on string 1 fret 7.](s2/late.png) |
+| **Choice of fingering.** Written A4 does not fit on string 1. | **The end of 256 bars,** after an edit in the last one. |
+
+## Revision and environment
+
+| Field | Value |
+|---|---|
+| Base | `d1503f0eb6845318e3a539d574eb4087d2d56269` on `main`, 916 tests in each profile |
+| Work | Local branch `s2-first-bar`, not published |
+| Machine | AMD Ryzen 9 5950X, 31 GB of memory, NVIDIA graphics, CachyOS with Linux 7.3.9, x86_64, Wayland |
+| Tools | Rust 1.100.1, Node 26.15.0, npm 12.2.3 |
+| Native window | Tauri 2.13.1 with WebKitGTK 2.54.5 |
+| Browser | Google Chrome 159.0.8154.112 |
+| In the window | alphaTab 1.9.0, React 19.3.1, TypeScript 7.1.2, Vite 8.4.5 |
+| Compared | Verovio 6.5.0 |
+
+Every version is pinned in a lock file. The Rust core still builds without any package from outside.
+
+## What was built
+
+| Part | Responsibility |
+|---|---|
+| [`apps/desktop/session`](../../apps/desktop/session/src/lib.rs) | One open score behind four calls. It owns the `CommandService`, hands out names for identities and projects a run of bars. |
+| [`apps/desktop/src`](../../apps/desktop/src/editor/editor.ts) | The window: caret, selection, keys, messages beside the music, and a queue that runs one gesture after the other. |
+| [`packages/notation-adapter`](../../packages/notation-adapter/src/contract.ts) | Draws a projection, tells where each note, column and line is, and keeps late drawings off the page. |
+| [`apps/desktop/src-tauri`](../../apps/desktop/src-tauri/src/lib.rs) | The native window. It passes on the four calls and [nothing else](../architecture/16-security-boundaries.md#the-page-of-the-desktop-window). |
+| [`tests/renderer-comparison`](../../tests/renderer-comparison) | The same scores drawn by alphaTab and Verovio through the same interface. |
+
+The core changed in one place: two functions that it used inside are public now. The editor needs them to offer strings for a note that does not exist yet and to know the pitch of each line and space. [Two tests](../../crates/project-core/tests/linked_projections.rs) hold their values.
+
+Identities of the core have 128 bits and revisions 64. The window sees neither as a number. The session hands out a name such as `s1n1` for each identity and forgets all names when it closes. Revisions travel as decimal text, onsets as exact fractions such as `7/2`. A session belongs to one project, so its name stands for both.
+
+## The first note, step by step
+
+The keys were typed into the real window without a click in between. `s1n1` and `s1e1` are the names of the note and its event.
+
+| Keys | Revision | Written | Sounding | MIDI | String / fret | Note, event |
+|---|---:|---|---|---:|---|---|
+| (empty bar) | 0 | | | | | |
+| `0` | 1 | E5 | E4 | 64 | 1 / 0 | `s1n1`, `s1e1` |
+| `2` `Enter` | 2 | F♯5 | F♯4 | 66 | 1 / 2 | the same |
+| `Alt+↓` | 3 | F♯5 | F♯4 | 66 | 2 / 7 | the same |
+| `Ctrl+Z` | 4 | F♯5 | F♯4 | 66 | 1 / 2 | the same |
+| `Ctrl+Y` | 5 | F♯5 | F♯4 | 66 | 2 / 7 | the same |
+| `2` `3` | 5 | F♯5 | F♯4 | 66 | 2 / 7 | the same. "There is no fret 23. The highest fret is 22." |
+
+The note keeps its onset 0, its length of one quarter and one potential attack. Both views mark it after every step.
+
+## Acceptance cases
+
+The Rust tests were written by someone who had not written the session, from the assignment alone. Expected values are literals. All of them run through the calls that the window uses.
+
+| Case | Where it is checked |
+|---|---|
+| **A.** One note through a fret, a string, Undo and Redo | [Session](../../apps/desktop/session/tests/acceptance.rs) `one_note_keeps_its_names_…` and [attack](../../apps/desktop/session/src/lib.rs) `the_note_of_the_first_walkthrough_…`, [typed keys](../../apps/desktop/test/typing.test.ts), [Chrome](../../apps/desktop/test/window.chrome.ts), native window |
+| **A.** A move to another string keeps the spelling | `a_move_to_another_string_keeps_the_spelling`, with a G♭ that the key would write as F♯ |
+| **B1.** Staff and TAB enter the same music, and the same spelling again changes nothing | `the_staff_and_the_tab_enter_the_same_music`, `confirming_the_same_spelling_leaves_the_history_alone` |
+| **B2.** Written D5 offers 2/3, 3/7, 4/12, 5/17 and 6/22, cancel or choose | `a_pitch_that_its_string_cannot_play_…`, typed keys, a click in Chrome, native window |
+| **B3.** A rest, a chord of two notes, an empty beat, each tone selected in both views | `a_rest_is_an_event_a_chord_is_one_event_…`, clicks in Chrome at three pixel densities |
+| **B4.** A short riff with the keyboard alone, frets 2 and 12, one Undo for two digits | Typed keys and Chrome. No clock is involved: `1` and `2` wait until the next key. |
+| **B5.** Fret 23, a quarter at 7/2, an overlap, a bad command after a good one | `invalid_music_is_refused_without_a_trace`, `an_invalid_edit_takes_the_valid_ones_…`, typed keys for the message and the caret |
+| **B5.** Two notes on one string are a finding, not an error | `two_notes_on_one_string_are_reported_and_kept`, typed keys |
+| **C.** Clicks on staff and TAB after an edit, a resize, a zoom, a scroll, Undo and Redo | Chrome, with places read from the painted signs and not from our own geometry |
+| **C.** Late answers of Rust | [Answers](../../apps/desktop/test/answers.test.ts) that are lost, slow, repeated or older |
+| **C.** Piano, drums and B♭ clarinet, written C4 gives MIDI 58 once, no TAB | `a_piano_has_two_staves_and_no_tab`, `drums_have_names_…`, typed keys, Chrome |
+
+## Results that arrive late
+
+[Layouts](../../packages/notation-adapter/test/stage.test.ts) finish in an order that the test decides. In each case the page kept the picture and the bounds of the same, newest layout.
+
+- Layout 1 of revision 8 finishes after layout 2 of revision 8, and also before it.
+- Revision 8 finishes after revision 9 is visible, or is asked for after it.
+- A score is closed and another one opened that starts again at the same or a lower revision. Then the old layout finishes, or the closed session asks for one more.
+- The view is gone before its layout finishes.
+- A layout fails. The last good drawing stays, and the failure is shown if nothing newer replaced it.
+
+The [answers of Rust](../../apps/desktop/test/answers.test.ts) are tested against the real session. A lost answer is asked for again under the same operation number, and the note is there once. Keys typed during a slow answer wait and act on its result. An old receipt after Undo brings nothing back. An answer with an older revision never replaces a newer one, also where both are the same number for JavaScript. If somebody else changed the score, the window shows the new score and asks the musician before it repeats the action.
+
+## The two renderers
+
+alphaTab 1.9.0 and Verovio 6.5.0 drew the same scores through the same interface in headless Chrome. Each drawing was checked against its score. The [full comparison](../../tests/renderer-comparison/README.md) has the method, all scores and what was not checked.
+
+| Point | alphaTab 1.9.0 | Verovio 6.5.0 |
+|---|---|---|
+| Notes, accidentals and rests of all scores | Right | Right |
+| Blank bars and empty time | Right, with a workaround | Right |
+| Clicks in 16 bars: notes, places, columns | 168, 168 and 164, all right | The same |
+| Two notes on one string | Unreadable in the TAB, 3 of 4 clicks right | Unreadable in the TAB, 4 of 4 |
+| Start to the first layout | 105 ms | 471 ms |
+| 16 of 256 bars, layout and paint proxy | 3.2 and 6.1 ms | 24.6 and 11.8 ms |
+| All 256 bars, layout and paint proxy | 38 and 80 ms | 370 and 185 ms |
+| Script with gzip | 308 kB and a font of 313 kB | 3.55 MB with its fonts |
+| Print of 256 bars on A4 | 11 pages, no system cut | 13 pages, no system cut |
+| Keyboard and screen reader | Nothing in the drawing. The editor supplies both. | The same |
+| Requests to other hosts | None | None |
+| Rules of notation that our code must add | None. Its model is overridden so that the spelling of Rust stays. | Beams, visible accidentals, places of drums, octaves of clefs |
+| Terms | MPL-2.0 with a credit in the score | LGPL-3.0, no credit in the score |
+
+Times are medians on a machine that also did other work. The paint proxy ends with the task after the frame and leaves out raster threads.
+
+**Recommendation: alphaTab 1.9.0.** No mandatory interaction failed in it, so there is no ADR for a change of renderer. Speed alone does not decide this, since 36 ms may be fast enough too. What counts more is that Verovio would need rules of notation from us. The price is a credit that must stay visible and an adapter that depends on the inside of alphaTab. The version stays pinned, and an update must pass the comparison and the drawing checks.
+
+## Results by platform
+
+| Check | Chrome 159 on Linux | Native window on Linux | macOS on Apple Silicon |
+|---|---|---|---|
+| First keys, refused fret | Passes with simulated keys | Passes with keys from the compositor | **Not run** |
+| Clicks after edits, resize, zoom and scroll | Pass at 1, 1.5 and 2 pixels per point | One scale only, single clicks | **Not run** |
+| Another window takes the keyboard and gives it back | Not a browser question | Passes with a **stand-in** window, by closing it and by Alt+Tab | **Not run** |
+| Real plug-in window | Not possible | **Not run**, there is no plug-in host yet | **Not run** |
+| Meters and a waveform during entry | Pass, **simulated** | Pass, **simulated**: 1,277 frames during 240 keys | **Not run** |
+| Start, close, start again | Sessions with late layouts, in tests | Pass, no process left. About 570 ms to a usable caret | **Not run** |
+| What the page may not do | Not a browser question | Pass: commands, scripts, styles, images and requests are refused | **Not run** |
+| No network | Pass | Pass | **Not run** |
+
+The native runs used a headless desktop with a real compositor on Wayland, so nobody watched a screen there. Twice the window also opened on the real desktop. It drew correctly.
+
+The window stays blank on X11 with this NVIDIA driver, 620.85.02, and WebKitGTK 2.54.5. The small browser of WebKitGTK itself fails in the same way. `WEBKIT_DISABLE_DMABUF_RENDERER=1` cures it. Xorg without Wayland and other graphics cards were not tried.
+
+**First step on a Mac:** `xcode-select --install`, then `npm ci` in the root and `npm run tauri dev` in `apps/desktop`. Type the [first keys](../../apps/desktop/README.md#try-this-first). Then look at these points:
+
+1. `⌘Z` and `⇧⌘Z` take exactly one step. The Edit menu that Tauri adds may take these keys or act twice.
+2. `⌘↑`, `⌥↓` and `⌘←` reach the score.
+3. Clicks hit the right note on a Retina display.
+4. Another window takes the focus and gives it back.
+5. `⌘W` and `⌘Q` end the program, and it starts again.
+
+Also missing on Linux: the time to a real screen, other scales and keyboard layouts in the native window, AMD and Intel graphics, and other distributions.
+
+## What it costs
+
+One digit changes the fret of a note. Times are minimum, median, 95th percentile and maximum. Release builds, window of 1360 by 820 points, scale 1.
+
+**Inside of the Rust session**, 1,000 samples, microseconds:
+
+| | min | median | p95 | max |
+|---|---:|---:|---:|---:|
+| Project 8 bars | 69 | 71 | 79 | 293 |
+| Change a fret and project 8 bars | 82 | 85 | 94 | 664 |
+| Project bars 1–16 of 256 | 562 | 576 | 688 | 1,208 |
+| Change a fret and project bars 1–16 | 1,026 | 1,104 | 1,240 | 3,085 |
+| Project bars 241–256 | 569 | 581 | 716 | 1,125 |
+| Change a fret and project bars 241–256 | 1,045 | 1,063 | 1,221 | 2,558 |
+
+**From the key to the new drawing in the page**, milliseconds. Chrome has 60 samples and talks to Rust through the development bridge. The native window has 240 and a clock with steps of 1 ms.
+
+| | Chrome: min | median | p95 | max | Native: min | median | p95 | max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 bars | 3.7 | 4.5 | 9.2 | 15.7 | 3 | 4 | 7 | 18 |
+| Bars 1–16 of 256 | 8.1 | 9.5 | 15.1 | 20.0 | 8 | 10 | 15 | 36 |
+| Bars 241–256 of 256 | 8.0 | 9.0 | 14.3 | 16.1 | 8 | 10 | 16 | 39 |
+| 8 bars beside simulated meters | 17.7 | 19.1 | 21.5 | 25.0 | 3 | 4 | 7 | 13 |
+
+**From the key to the task after its frame**, the stand-in for paint, milliseconds:
+
+| | Chrome: min | median | p95 | max | Native: min | median | p95 | max |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 bars | 14.4 | 16.5 | 17.1 | 19.8 | 5 | 11 | 18 | 23 |
+| Bars 1–16 of 256 | 16.6 | 18.1 | 21.7 | 26.3 | 16 | 19 | 27 | 48 |
+| Bars 241–256 of 256 | 17.4 | 17.9 | 20.6 | 28.0 | 16 | 19 | 26 | 51 |
+| 8 bars beside simulated meters | 31.6 | 33.2 | 33.6 | 34.1 | 5 | 11 | 18 | 20 |
+
+Neither number is the time to a lit screen, since both ran without one. Beside moving meters Chrome shows the note about one frame later, the native window does not. Layout alone is in the [comparison](#the-two-renderers): 3.2 ms for 16 bars. Other work ran on the machine, and the medians of repeated runs agreed within about 1 ms.
+
+## What failed on the way
+
+| What went wrong | What holds it now |
+|---|---|
+| A mistake in the request for the next page was noticed only after the edit. The window heard an error although the score had changed. | Rust reads the whole call first. `an_error_answer_has_no_effect` |
+| A refused chord tone offered strings that the chord already uses. | `a_chord_offers_only_the_strings_that_it_leaves_free` |
+| A click on a note far above or below the staff found the nearest lines instead of the note. | The note under the pointer comes first. Clicks in Chrome at three pixel densities |
+| A click for a new low note on the staff landed in the TAB. | The room above string 1 belongs to the ledger lines. [Hit tests](../../packages/notation-adapter/test/hit.test.ts), with the limit [below](#boundaries) |
+| alphaTab reported colliding heads and the frets of a chord beside the place where it paints them. | [Drawing checks](../../packages/notation-adapter/test/drawing.chrome.ts) compare every box with the painted sign. |
+| alphaTab left its credit out of a window of eight bars, although the score has 256. | The adapter tells it how long the score is. |
+| A staff without voices crashed the drawing. | It draws blank bars. |
+| In the native window the list of scores was unreadable, and the context menu offered to reload the page, which throws the music away. | Own colors for the list. The menu is off in the built program. |
+| A click beside the controls took the keyboard away from the score. | `a click beside the controls leaves the keyboard with the score` in Chrome |
+| Shortcuts did not work on a Cyrillic keyboard layout. | [Key tests](../../apps/desktop/test/keys.test.ts) |
+| The built window carried no license texts. | The build writes them beside the window. |
+
+## Boundaries
+
+- Nothing is saved. The scores are built in: an empty guitar score, a riff of 256 bars, a piano, a drum kit and a clarinet.
+- The window edits the first voice of a staff. It draws a second voice but offers no way to enter it.
+- Ties, grace notes, dynamics, repeats and tempo marks of the core are neither drawn nor entered here. No built-in score has them.
+- Accidentals beyond the key are entered with `Shift+↑` and `Shift+↓`. There is no command for courtesy accidentals.
+- The keys, the movement of the caret and the way two digits are entered are provisional.
+- A window of a long score shows 16 bars. Buttons at both ends lead on.
+- Bars near the ends of a window can be wider or narrower than in a drawing of the whole score, because the systems break elsewhere. Notes, order and heights are the same.
+- The room between staff and TAB grows only with low notes that are there. In a blank system the lowest places of the staff, such as written E3, lie almost on string 1, and a click there means the TAB. The keyboard reaches them.
+- Two notes on one string are printed over each other in the TAB, and a click there finds the first one. On the staff each can be clicked.
+- A rest that fills the bar stands at the start of the bar when another staff has shorter notes.
+- Every edit lays out the visible window again, on the main thread.
+- alphaTab reports some places wrongly, among them colliding heads of two voices. The adapter corrects them from the drawing, so a new version of alphaTab must pass the [drawing checks](../../packages/notation-adapter/test/drawing.chrome.ts) again.
+
+## Decisions for the owner
+
+| Decision | Recommendation | What it changes |
+|---|---|---|
+| **D-03**, the credit of alphaTab | Keep "♪ alphaTab.net" as it is while Too Loud is developed. Before the first release, ask the maintainers in writing which credit they accept in a finished product. | Without an agreement the credit stays in every score of more than ten bars. If that is unacceptable, Verovio is the alternative, with the costs in the [comparison](#the-two-renderers). |
+| **D-04**, the renderer | Take alphaTab 1.9.0 and stay on it. | Closes the comparison. The adapter keeps a later change in one package. |
+| **D-11**, a Mac | Name an Apple Silicon machine and run the [first keys](../../apps/desktop/README.md#try-this-first) there. | The one check without which S2 cannot close |
+| **Keys and gestures** | Play with the editor for an evening and say what is in the way. The [table of keys](../../apps/desktop/README.md#keys) is a proposal. | Confirmed keys go to [S4](../plan/editor.md#s4). |
+| **Desktop identifier** | Confirm `app.tooloud.studio`, which the build uses now. It is the name that the [handoff](../../LIBRECOMPOSE_START_EN.md#naming-and-migration) proposes. | It is hard to change once somebody has installed the program. |
+
+## Run it again
+
+A clean checkout with the [pinned Rust tools](../../rust-toolchain.toml), Node 22.18 or later and Google Chrome can run everything except the native window. That one also needs the [web view of the system](../../apps/desktop/README.md#set-up-once). Only the first two lines need a network.
+
+```sh
+npm ci
+cargo fetch --locked --manifest-path apps/desktop/session/Cargo.toml
+
+./scripts/check-desktop.sh
+npm run test:chrome
+node tests/renderer-comparison/compare.ts /tmp/renderer-comparison
+npm run build && node apps/desktop/test/cost.ts
+cargo run --release --locked --manifest-path apps/desktop/session/Cargo.toml --example cost
+```
+
+The [README of the desktop](../../apps/desktop/README.md#check-it) lists the checks of the native window. The gates of the core stay as they were.
+
+```sh
+./scripts/doctor.sh
+./scripts/check.sh
+cargo test --workspace --locked --offline --release
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
+git diff --check
+```
+
+## Independent review
+
+Pending.

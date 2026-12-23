@@ -1,6 +1,6 @@
 # Working on Too Loud
 
-Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust packages are `librecompose-project-core` and, around it, `librecompose-ai-studio` in [crates/ai-studio](crates/ai-studio/).
+Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust packages are `librecompose-project-core` and, around it, `librecompose-ai-studio` in [crates/ai-studio](crates/ai-studio/). The [desktop editor](apps/desktop/README.md) lives beside that workspace with its own packages.
 
 Follow the current assignment and stop at its boundary. A roadmap entry alone does not authorize implementation, a rename, a release or device access. Keep reviews and documentation tasks within their assigned scope.
 
@@ -71,6 +71,13 @@ For documentation changes, check links, anchors and examples using the files tha
 ./scripts/check.sh
 cargo test --workspace --locked --offline --release
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline --document-private-items
+```
+
+For changes in `apps/`, `packages/` or `tests/renderer-comparison/` also run the [checks of the desktop](apps/desktop/README.md#check-it). `npm ci` provides their packages once.
+
+```sh
+./scripts/check-desktop.sh
+npm run test:chrome
 ```
 
 Use the [pinned Rust toolchain](rust-toolchain.toml) and a native linker. Keep IDE settings and `../librecompose-refs/` outside the build. The doctor reports which tools it finds. Verify linking by building. The [setup notes](docs/development.md#setup-and-evidence) distinguish optional native tools from requirements for the Rust core.

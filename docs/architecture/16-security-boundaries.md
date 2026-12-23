@@ -33,6 +33,15 @@ Filenames, score text, model output, voice transcripts and imported metadata are
 
 The recorder retains custody of active capture files until it finalizes or relinquishes them. Process isolation limits faults but does not sandbox a native plugin running with the same user's permissions. Installing such a plugin still requires an explicit trust decision. Credentials, private paths, media and plugin blobs stay out of public logs and archives.
 
+## The page of the desktop window
+
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The page draws the score and has no power of its own.
+
+- Tauri lets the page call [four commands](../../apps/desktop/src-tauri/permissions/score.toml): open, read, submit and close. Window control, events, paths, files, shell and network are not granted. The [native check](../../apps/desktop/src-tauri/linux/shell-check.mjs) confirms the refusals.
+- The [content policy](../../apps/desktop/src-tauri/tauri.conf.json) loads scripts, styles, fonts and images only from the program itself and allows no connection except the calls to Rust. Style attributes are allowed, because the drawings set sizes and places with them.
+- Rust treats every call as unknown input. A name that the session never issued, a revision, an operation number or a time in a wrong form gets an error with a reason, and nothing changes.
+- The development server of the browser preview starts the Rust session for a page in the browser. It is a tool for development. The built program does not contain it.
+
 ## Crop dry sources before any processing
 
 **Accepted** · B2 releases only authorized finalized dry-source regions and channels, including every measurement, image and cached derivative.

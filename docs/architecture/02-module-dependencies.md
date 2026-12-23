@@ -36,6 +36,26 @@ The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in p
 
 Measure-relative offsets have no frame conversion. The unsigned absolute-time conversion applies only to an absolute `BeatPosition` and cannot locate a note within a measure.
 
+## Desktop beside the workspace
+
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The desktop has its own packages and lock files, so the checks of the core need neither Node nor a web view. An arrow means that the caller knows the contract at the arrowhead.
+
+```mermaid
+flowchart LR
+    Editor["apps/desktop/src: caret, selection, gestures"] --> Contract["Projection and geometry records"]
+    Editor --> Calls["Four calls: open, read, submit, close"]
+    Adapter["packages/notation-adapter: drawing, places, hit test"] --> Contract
+    Adapter --> Renderer["alphaTab"]
+    Native["apps/desktop/src-tauri: native window"] --> Calls
+    Browser["Development server"] --> Calls
+    Calls --> Session["apps/desktop/session: one open score"]
+    Session --> Core["project-core"]
+```
+
+- The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService`. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.
+- The [editor](../../apps/desktop/src/editor/editor.ts) holds a caret, a selection and a queue. It holds no music. Every pitch, fret, length and onset that it shows or sends came from Rust.
+- The [adapter](../../packages/notation-adapter/src/contract.ts) is the only package that knows the renderer. No object of alphaTab leaves it.
+
 ## Planned dependency direction
 
 **Proposed** · An arrow means the caller depends on the contract at the arrowhead. Boxes describe responsibilities. Create packages when the first working path needs them.

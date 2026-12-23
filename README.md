@@ -6,7 +6,7 @@ Too Loud is an AI-first digital audio workstation in development for [macOS on A
 
 The goal is to write standard notation and linked tablature, import Guitar Pro scores, record multiple tracks, play instruments through VST3, and mix and master a release. The musician should be able to delegate a studio task to GPT over MCP or an in-app agent, compare the result and keep selected changes in one undoable edit. Editing and recording must also work offline without an AI account.
 
-**Current state** — The Rust core supports multi-instrument scores, linked guitar notation and TAB, reviewable edits, Undo/Redo, exact musical time and clip placement. A scripted caller can prepare alternatives on isolated versions within limits, and the musician keeps single changes. No AI model is connected yet. The [tests](docs/development.md#current-checkpoint) have run on Linux. Native macOS verification is pending. The [research probes](docs/research/probes/README.md) are separate experiments. There is no desktop app, audio host, recorder or Too Loud MCP server to launch yet.
+**Current state** — The Rust core supports multi-instrument scores, linked guitar notation and TAB, reviewable edits, Undo/Redo, exact musical time and clip placement. A scripted caller can prepare alternatives on isolated versions within limits, and the musician keeps single changes. No AI model is connected yet. A [first desktop editor](apps/desktop/README.md) writes notation and TAB for one guitar and shows other instruments. It saves nothing and makes no sound. The [tests](docs/development.md#current-checkpoint) have run on Linux. Native macOS verification is pending. The [research probes](docs/research/probes/README.md) are separate experiments. There is no audio host, recorder or Too Loud MCP server to launch yet.
 
 ## What you should be able to ask
 
@@ -56,6 +56,8 @@ From the project directory, with Bash, a working native linker, Rust 1.100.1, Ca
 
 With rustup, install the [pinned toolchain](rust-toolchain.toml) and components before working offline. A distribution toolchain also works if it provides those tools. The check runs formatting, Clippy and tests offline with the dependency resolution in [Cargo.lock](Cargo.lock). It needs neither Node nor C++, a display, an audio device or sibling source trees.
 
+To type music, [start the desktop editor](apps/desktop/README.md#start-it). It needs Node and, for the native window, the web view of the system.
+
 The doctor also reports optional tools and research checkouts. See the [development plan](docs/development.md) for what each experiment needs. Keep private recordings, plugin state and personal sessions outside this repository or under the ignored `local/` directory. Only add original or appropriately licensed fixtures with provenance to source control.
 
 ## Where to work
@@ -66,6 +68,7 @@ The doctor also reports optional tools and research checkouts. See the [developm
 - [Code quality](docs/code-quality.md) applies DDD, KISS and DRY to musical rules, Rust ownership and realtime review.
 - [Studio service](crates/ai-studio/src/lib.rs) holds delegated work: runs with rights, limits, a deadline and jobs. It has a scripted caller and a mock sound so far.
 - [Project core](crates/project-core/src/lib.rs) is the Rust domain library. Introduce UI, protocol, storage and native adapters only when their first checks need them.
+- [Desktop editor](apps/desktop/README.md) holds the window, the Rust session behind it and the adapter of the notation renderer. It has its own packages and checks.
 - [Studio research](docs/research/studio-architecture.md) and [MCP research](docs/research/ai-first-mcp.md) expand the [archived November brief](docs/archive/brief-2026-11-03.md) and [early architecture review](docs/research/architecture-review.md). The brief preserves the original product decisions and historical proposals.
 - [Probe instructions and revisions](docs/research/probes/README.md) describe the optional sibling `../librecompose-refs/` directory. Neither copy its projects into Too Loud nor link the application to those working trees.
 
