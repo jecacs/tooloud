@@ -210,6 +210,22 @@ test.concurrent("every control has a name and a place in the order of the Tab ke
   ]);
 });
 
+test.concurrent("a click beside the controls leaves the keyboard with the score", async () => {
+  const window = await desk.open();
+  for (const [index, bar] of ["header", "footer"].entries()) {
+    for (const button of ["left", "right"] as const) {
+      const box = await window.page.locator(bar).boundingBox();
+      if (!box) throw new Error(`there is no ${bar}`);
+      // Between the tools of the header, and at the lower edge of the footer.
+      const x = index === 0 ? box.x + box.width * 0.75 : box.x + box.width / 2;
+      await window.page.mouse.click(x, box.y + box.height - 3, { button });
+      expect(await window.hasFocus(), `${button} button on the ${bar}`).toBe(true);
+    }
+  }
+  await window.press("7");
+  expect(await window.text()).toContain("string 1 fret 7");
+});
+
 test.concurrent("no instrument without frets shows a TAB", async () => {
   const window = await desk.open();
   expect((await window.tabClefs()).length).toBeGreaterThan(0);

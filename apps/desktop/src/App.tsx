@@ -36,6 +36,13 @@ const option = isMac ? "⌥" : "Alt+";
 /** Gives the keyboard back to the music. */
 const focusScore = () => document.querySelector<HTMLElement>(".sheet")?.focus();
 
+/** A click beside the controls takes nothing away from the score. */
+function keepFocus(event: MouseEvent) {
+  const { target } = event;
+  if (!(target instanceof Element) || !target.closest(".bar")) return;
+  if (!target.closest("button, input, label, select")) event.preventDefault();
+}
+
 export function App({ editor }: { editor: Editor }) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const [score, setScore] = useState<ScoreChoice>("guitar");
@@ -65,6 +72,11 @@ export function App({ editor }: { editor: Editor }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("mousedown", keepFocus);
+    return () => window.removeEventListener("mousedown", keepFocus);
   }, []);
 
   const value = state && currentValue(state);
