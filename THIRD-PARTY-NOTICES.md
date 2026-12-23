@@ -25,7 +25,7 @@ The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages b
 | Bravura, the music font inside of the alphaTab package | In the window, unchanged | [SIL Open Font License 1.1](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/font/bravura/Bravura-OFL.txt) |
 | React and React DOM 19.3.1, scheduler 0.28.0 | In the window | MIT |
 | Tauri API 2.13.0 | In the window | Apache-2.0 or MIT |
-| Tauri 2.13.1 with 241 other crates on Linux and 208 on macOS | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
+| Tauri 2.13.1 and the crates that it needs, together 234 on Linux and 201 on macOS (`cargo tree -e normal`) | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
 | Serde 1.0.230 and serde_json 1.0.157 | In the Rust session | MIT or Apache-2.0 |
 | WebKitGTK 4.1 on Linux, WebKit on macOS | Belongs to the system and is not part of the program | Terms of the system |
 | Verovio 6.5.0 | Only in the [renderer comparison](tests/renderer-comparison), never in the window | [LGPL-3.0](https://github.com/rism-digital/verovio/blob/version-6.5.0/COPYING.LESSER) |
@@ -33,8 +33,8 @@ The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages b
 
 What these terms ask of Too Loud:
 
-- **alphaTab's credit stays visible.** Its drawings carry a small "♪ alphaTab.net" in every score of more than ten bars. The editor shows a window of a long score, and the adapter keeps the credit there as in the whole score. The license header of 1.9.0 says that it must stay visible, and that hiding, covering or cropping it needs the permission of the maintainers. Whether this credit suits the product is [decision D-03](docs/development.md#decisions-and-failure-responses).
-- **A new version of alphaTab is a new decision.** The maintainers announced that a later release makes the credit a condition of a new license. Version 1.9.0 stays under MPL-2.0 with the header above.
+- **alphaTab's credit stays visible.** Its drawings carry a small "♪ alphaTab.net" in every score of more than ten bars or more than two tracks. The editor shows a window of a long score, and the adapter keeps the credit there as in the whole score. The license header of 1.9.0 says that it must stay visible, and that hiding, covering or cropping it needs the permission of the maintainers. Whether this credit suits the product is [decision D-03](docs/development.md#decisions-and-failure-responses).
+- **A new version of alphaTab is a new decision.** The [page about the credit](https://alphatab.net/docs/attribution) announces that a later release makes the credit a condition of a new license. Version 1.9.0 stays under MPL-2.0 with the header above.
 - **MPL-2.0** asks us to tell everyone who gets the program that it contains alphaTab, and where [its source](https://github.com/CoderLine/alphaTab/tree/v1.9.0) is. Too Loud uses the published package without changes.
 - **The font travels with its license.** The build puts `Bravura-OFL.txt` beside the window, `alphaTab-notice.txt` with the license header of alphaTab, and `licenses.md` with the terms of every JavaScript package in it.
 

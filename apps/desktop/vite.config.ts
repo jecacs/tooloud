@@ -90,16 +90,17 @@ function sessionPreview(): Plugin {
 /** Texts that must travel with the window and that the list of packages leaves out. */
 function rendererNotices(): Plugin {
   const font = fileURLToPath(import.meta.resolve("@coderline/alphatab/font/Bravura-OFL.txt"));
+  // The script begins with the condition about the visible credit and the libraries inside of alphaTab.
+  const script = readFileSync(join(dirname(font), "../alphaTab.core.mjs"), "utf8");
   const notices = {
-    "Bravura-OFL.txt": font,
-    // The condition about the visible credit, and the libraries inside of alphaTab.
-    "alphaTab-notice.txt": join(dirname(font), "../../LICENSE.header"),
+    "Bravura-OFL.txt": readFileSync(font, "utf8"),
+    "alphaTab-notice.txt": `${script.slice(0, script.indexOf("*/") + 2)}\n`,
   };
   return {
     name: "renderer-notices",
     generateBundle() {
-      for (const [fileName, path] of Object.entries(notices)) {
-        this.emitFile({ type: "asset", fileName, source: readFileSync(path) });
+      for (const [fileName, source] of Object.entries(notices)) {
+        this.emitFile({ type: "asset", fileName, source });
       }
     },
   };

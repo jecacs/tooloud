@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import type { Cell, Instrument, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
+import type { Cell, Clef, Instrument, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
 import { createAlphaTabRenderer, noteAt } from "../src/index.ts";
 import { accidentalsOf, finalLinesOf, headsOf, linesOf, middleOf, SIGN, signsOf, textsOf } from "./drawing.ts";
 import { blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
@@ -16,6 +16,58 @@ const restOfBar = [space("1", quarter), space("2", quarter), space("3", quarter)
 /** Counts lines and spaces down from the top line of a staff. One is 4.5 pixels. */
 const below = (layout: Layout, name: string, measure = "m1", staff = "guitar"): number =>
   (middleOf(layout, name, "staff").y - linesOf(layout, measure, "staff", staff).top) / 4.5;
+
+describe("signs", () => {
+  const { eighth, quarter } = { eighth: value("eighth"), quarter: value("quarter") };
+  const written = (length: Parameters<typeof value>[0]) => [notes("e1", "0", value(length), note("n1", "G4"))];
+  const clarinet = (cells: Cell[], clef: Clef = "treble", meter = { beats: 4, unit: 4 }) => {
+    const score = scoreWindow({ kind: "pitched" }, [{ name: "a", clef, key: 0, bars: [[cells]] }]);
+    return layOut({ ...score, measures: score.measures.map((head) => ({ ...head, meter })) });
+  };
+
+  // Heads and flags by their SMuFL numbers. The stem goes up.
+  test.each([
+    ["whole", 0xe0a2, null],
+    ["half", 0xe0a3, null],
+    ["quarter", 0xe0a4, null],
+    ["eighth", 0xe0a4, 0xe240],
+    ["sixteenth", 0xe0a4, 0xe242],
+    ["thirtySecond", 0xe0a4, 0xe244],
+    ["sixtyFourth", 0xe0a4, 0xe246],
+    ["hundredTwentyEighth", 0xe0a4, 0xe248],
+  ] as const)("draws a note of the length %s", async (length, head, flag) => {
+    const signs = signsOf(await clarinet(written(length))).map(({ code }) => code);
+    expect(signs.filter((code) => code >= 0xe0a0 && code <= 0xe0ff)).toEqual([head]);
+    expect(signs.filter((code) => code >= 0xe240 && code <= 0xe25f)).toEqual(flag === null ? [] : [flag]);
+  });
+
+  test.each([
+    [3, 4],
+    [6, 8],
+    [2, 2],
+  ])("draws the meter %i/%i", async (beats, unit) => {
+    const cells = [space("0", eighth), space("1/2", eighth), space("1", quarter)];
+    const digits = signsOf(await clarinet(cells, "treble", { beats, unit }))
+      .filter(({ code }) => code >= 0xe080 && code <= 0xe089)
+      .sort((a, b) => a.y - b.y);
+    expect(digits.map(({ code }) => code - 0xe080)).toEqual([beats, unit]);
+  });
+
+  // The sign and the line on which it sits, counted down from the top line.
+  test.each([
+    ["treble", 0xe050, 3],
+    ["trebleOctaveDown", 0xe052, 3],
+    ["bass", 0xe062, 1],
+    ["bassOctaveDown", 0xe064, 1],
+    ["alto", 0xe05c, 2],
+    ["tenor", 0xe05c, 1],
+  ] as const)("draws the clef %s", async (clef, sign, line) => {
+    const layout = await clarinet(written("quarter"), clef);
+    const found = signsOf(layout).filter(({ code }) => code >= 0xe050 && code <= 0xe06f);
+    expect(found.map(({ code }) => code)).toEqual([sign]);
+    expect(((found[0]?.y ?? 0) - linesOf(layout, "m1", "staff", "a").top) / 9).toBeCloseTo(line, 0);
+  });
+});
 
 describe("a guitar", () => {
   const withNote = (tone: NoteView) => layOut(guitar([notes("e1", "0", quarter, tone), ...restOfBar]));

@@ -1,4 +1,4 @@
-import type { NoteBase } from "@too-loud/notation-adapter";
+import { createAlphaTabRenderer, type NoteBase, type Renderer } from "@too-loud/notation-adapter";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BASES,
@@ -43,7 +43,13 @@ function keepFocus(event: MouseEvent) {
   if (!target.closest("button, input, label, select")) event.preventDefault();
 }
 
-export function App({ editor }: { editor: Editor }) {
+interface AppProps {
+  readonly editor: Editor;
+  /** Draws the score. A test may slow it down. */
+  readonly createRenderer?: () => Renderer;
+}
+
+export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const [score, setScore] = useState<ScoreChoice>("guitar");
   const [size, setSize] = useState(NORMAL_SIZE);
@@ -145,7 +151,9 @@ export function App({ editor }: { editor: Editor }) {
         </div>
       </header>
       <main>
-        {state && <Score editor={editor} state={state} scale={(NORMAL_SCALE * percent) / 100} />}
+        {state && (
+          <Score editor={editor} state={state} scale={(NORMAL_SCALE * percent) / 100} createRenderer={createRenderer} />
+        )}
         {failure && (
           <p className="failure" role="alert">
             The Rust session did not answer. {failure}
@@ -168,7 +176,7 @@ function Position({ editor, state }: { editor: Editor; state: EditorState }) {
       className="position"
       onSubmit={(event) => {
         event.preventDefault();
-        const bar = Number(new FormData(event.currentTarget).get("bar"));
+        const bar = Number(new FormData(event.currentTarget).get("bar") || Number.NaN);
         if (Number.isInteger(bar)) void editor.perform({ do: "goto", bar });
         focusScore();
       }}

@@ -73,6 +73,10 @@ export interface Click {
   readonly view: View;
   readonly staff: Name;
   readonly measure: Name;
+  /** The cell under the pointer, and how far the pointer is inside of it, from 0 to 1. */
+  readonly cell: number;
+  readonly within: number;
+  /** Where the cell begins. */
   readonly onset: Exact;
   /** The line or place beside the notes. */
   readonly string: number | null;
@@ -450,13 +454,17 @@ export class Editor {
   }
 
   async #click(click: Click): Promise<void> {
-    const { page } = this.#now();
-    const { measure, onset } = click;
-    const caret = page.stops.findIndex((stop) => stop.measure === measure && stop.onset === onset);
-    if (click.staff === page.staff && caret >= 0) this.#update({ caret });
-    else await this.#read({ measure, onset }, undefined, click.staff);
+    const { staff, measure, onset } = click;
+    // Rust lists the places of one staff at a time.
+    if (staff !== this.#now().page.staff) await this.#read({ measure, onset }, undefined, staff);
     const now = this.#now();
+    // Empty time has more places than cells, so take the nearest one.
+    const distance = (index: number) => Math.abs((now.page.stops[index]?.within ?? 0) - click.within);
+    const [caret] = now.page.stops
+      .flatMap((stop, index) => (stop.measure === measure && stop.cell === click.cell ? [index] : []))
+      .sort((a, b) => distance(a) - distance(b));
     this.#update({
+      caret: caret ?? now.caret,
       view: click.view,
       string: click.string ?? now.string,
       place: click.place ?? now.place,

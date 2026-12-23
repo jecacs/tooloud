@@ -2,13 +2,13 @@ import {
   type Box,
   type CellBox,
   cellAt,
-  createAlphaTabRenderer,
   type Geometry,
   type LinesBox,
   linesAt,
   type NoteBox,
   noteAt,
   placeAt,
+  type Renderer,
   type ScoreWindow,
   type Shown,
   Stage,
@@ -98,21 +98,18 @@ function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: 
   const hit = noteAt(geometry, x, y);
   const home = hit && geometry.cells.find(({ event }) => event === hit.event);
   if (hit && home) {
-    const { staff, measure, onset } = home;
-    return { score, view: hit.view, staff, measure, onset, string: null, place: null, note: hit.note };
+    const { staff, measure, index: cell, onset } = home;
+    return { score, view: hit.view, staff, measure, cell, within: 0, onset, string: null, place: null, note: hit.note };
   }
   const lines = linesAt(geometry, x, y);
   if (!lines) return null;
   const { staff, measure, view } = lines;
   const cell = cellAt(geometry, staff, page.voice, measure, x);
   if (!cell) return null;
-  // Empty time has more places than cells, so take the nearest one.
-  const distance = (stop: { within: number }) => Math.abs(xOf(cell, stop.within) - x);
-  const nearest = page.stops
-    .filter((stop) => staff === page.staff && stop.measure === measure && stop.cell === cell.index)
-    .sort((a, b) => distance(a) - distance(b))[0];
-  const onset = nearest?.onset ?? cell.onset;
-  return { score, view, staff, measure, onset, string: stringAt(lines, y), place: placeAt(lines, y), note: null };
+  const { index, onset } = cell;
+  const within = (x - cell.x) / (cell.end - cell.x);
+  const [string, place] = [stringAt(lines, y), placeAt(lines, y)];
+  return { score, view, staff, measure, cell: index, within, onset, string, place, note: null };
 }
 
 const at = ({ x, y, width, height }: Box) => ({ left: x, top: y, width, height });
@@ -125,10 +122,11 @@ interface Props {
   readonly editor: Editor;
   readonly state: EditorState;
   readonly scale: number;
+  readonly createRenderer: () => Renderer;
 }
 
 /** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
-export function Score({ editor, state, scale }: Props) {
+export function Score({ editor, state, scale, createRenderer }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const guide = useRef<HTMLDivElement>(null);
@@ -141,10 +139,11 @@ export function Score({ editor, state, scale }: Props) {
   const { score } = state.page;
   const drawing = drawingOf(score);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the sheet keeps its first renderer
   useLayoutEffect(() => {
     const [outer, inner] = [sheet.current, host.current];
     if (!outer || !inner) return;
-    const created = new Stage(inner, createAlphaTabRenderer());
+    const created = new Stage(inner, createRenderer());
     setStage(created);
     const observer = new ResizeObserver(() => {
       setWidth(inner.clientWidth);
@@ -164,8 +163,10 @@ export function Score({ editor, state, scale }: Props) {
     if (!stage || width === 0) return;
     stage.show({ score, width, scale }).then(
       (result) => {
+        // A layout that came too late says nothing about the newest one.
+        if (!result) return;
         // The marks move in the same frame as the drawing.
-        if (result) flushSync(() => setShown(result));
+        flushSync(() => setShown(result));
         setFailure(null);
       },
       (error: unknown) => setFailure(String(error)),
@@ -256,10 +257,18 @@ export function Score({ editor, state, scale }: Props) {
   );
 }
 
-/** Leads on from the end of the window, for those who scroll. */
+/** Leads on from the end of the window, for those who scroll. The button may vanish, so the score takes the keyboard. */
 function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
   return (
-    <button type="button" className="more" onPointerDown={(event) => event.stopPropagation()} onClick={onUse}>
+    <button
+      type="button"
+      className="more"
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.currentTarget.closest<HTMLElement>(".sheet")?.focus();
+        onUse();
+      }}
+    >
       {label}
     </button>
   );

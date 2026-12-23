@@ -86,6 +86,8 @@ The Rust tests were written by someone who had not written the session, from the
 - The view is gone before its layout finishes.
 - A layout fails. The last good drawing stays, and the failure is shown if nothing newer replaced it.
 
+The window itself also runs with a renderer that waits for the test. Until the newest drawing is there, the marks stay with the old one and a click does nothing.
+
 The [answers of Rust](../../apps/desktop/test/answers.test.ts) are tested against the real session. A lost answer is asked for again under the same operation number, and the note is there once. Keys typed during a slow answer wait and act on its result. An old receipt after Undo brings nothing back. An answer with an older revision never replaces a newer one, also where both are the same number for JavaScript. If somebody else changed the score, the window shows the new score and asks the musician before it repeats the action.
 
 ## The two renderers
@@ -102,7 +104,7 @@ alphaTab 1.9.0 and Verovio 6.5.0 drew the same scores through the same interface
 | 16 of 256 bars, layout and paint proxy | 3.2 and 6.1 ms | 24.6 and 11.8 ms |
 | All 256 bars, layout and paint proxy | 38 and 80 ms | 370 and 185 ms |
 | Script with gzip | 308 kB and a font of 313 kB | 3.55 MB with its fonts |
-| Print of 256 bars on A4 | 11 pages, no system cut | 13 pages, no system cut |
+| Print of 256 bars on A4 | 11 pages | 13 pages |
 | Keyboard and screen reader | Nothing in the drawing. The editor supplies both. | The same |
 | Requests to other hosts | None | None |
 | Rules of notation that our code must add | None. Its model is overridden so that the spelling of Rust stays. | Beams, visible accidentals, places of drums, octaves of clefs |
@@ -121,8 +123,8 @@ Times are medians on a machine that also did other work. The paint proxy ends wi
 | Another window takes the keyboard and gives it back | Not a browser question | Passes with a **stand-in** window, by closing it and by Alt+Tab | **Not run** |
 | Real plug-in window | Not possible | **Not run**, there is no plug-in host yet | **Not run** |
 | Meters and a waveform during entry | Pass, **simulated** | Pass, **simulated**: 1,277 frames during 240 keys | **Not run** |
-| Start, close, start again | Sessions with late layouts, in tests | Pass, no process left. About 570 ms to a usable caret | **Not run** |
-| What the page may not do | Not a browser question | Pass: commands, scripts, styles, images and requests are refused | **Not run** |
+| Start, close, start again | Sessions with late layouts, in tests | Pass, no process left. About 570 ms to a usable caret, timed once by hand in ten starts | **Not run** |
+| What the page may not do | Not a browser question | Pass: commands, scripts, styles, images, requests and other addresses are refused | **Not run** |
 | No network | Pass | Pass | **Not run** |
 
 The native runs used a headless desktop with a real compositor on Wayland, so nobody watched a screen there. Twice the window also opened on the real desktop. It drew correctly.
@@ -186,7 +188,9 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 | alphaTab left its credit out of a window of eight bars, although the score has 256. | The adapter tells it how long the score is. |
 | A staff without voices crashed the drawing. | It draws blank bars. |
 | In the native window the list of scores was unreadable, and the context menu offered to reload the page, which throws the music away. | Own colors for the list. The menu is off in the built program. |
-| A click beside the controls took the keyboard away from the score. | `a click beside the controls leaves the keyboard with the score` in Chrome |
+| A click beside the controls, or on the button for later bars, took the keyboard away from the score. | Clicks in Chrome on every part of the window |
+| A click on the other staff of a piano landed at the start of the beat instead of the place under the pointer. | A click in Chrome on the empty left hand |
+| A script in the page could lead the native window to another address. The music was gone, and the address could carry data away. | The program refuses every address except its own. The shell check tries four. |
 | Shortcuts did not work on a Cyrillic keyboard layout. | [Key tests](../../apps/desktop/test/keys.test.ts) |
 | The built window carried no license texts. | The build writes them beside the window. |
 

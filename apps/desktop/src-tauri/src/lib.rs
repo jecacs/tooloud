@@ -8,7 +8,8 @@ use std::sync::{Mutex, MutexGuard};
 use librecompose_desktop_session::{
     CallError, CloseCall, Host, OpenCall, Page, ReadCall, SubmitCall, Submitted,
 };
-use tauri::{Builder, Context, State, Wry};
+use tauri::plugin::{self, TauriPlugin};
+use tauri::{Builder, Context, Manager, State, Url, Webview, Wry};
 
 type Shared<'a> = State<'a, Mutex<Host>>;
 
@@ -44,7 +45,22 @@ fn session<'a>(host: &'a Mutex<Host>) -> MutexGuard<'a, Host> {
 pub fn app() -> Builder<Wry> {
     Builder::default()
         .manage(Mutex::new(Host::default()))
+        .plugin(stay())
         .invoke_handler(tauri::generate_handler![open, read, submit, close])
+}
+
+/// Keeps the window on its own page. Another page would throw the music away
+/// and could carry it off, and the content policy does not cover navigation.
+fn stay() -> TauriPlugin<Wry> {
+    plugin::Builder::new("stay").on_navigation(is_own).build()
+}
+
+fn is_own(webview: &Webview, url: &Url) -> bool {
+    let server = tauri::is_dev().then(|| webview.config().build.dev_url.clone());
+    match server.flatten() {
+        Some(server) => url.origin() == server.origin(),
+        None => url.scheme() == "tauri" && url.host_str() == Some("localhost"),
+    }
 }
 
 /// The configuration, the permissions and the page, all built into the program.

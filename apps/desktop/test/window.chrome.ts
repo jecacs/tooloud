@@ -65,10 +65,10 @@ describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale)
       expect([(await window.frets()).length, (await window.heads()).length], moved).toEqual([3, 3]);
     };
     await check("after the entry");
-    const wide = await window.frets();
+    expect(await window.drawingWidth()).toBeGreaterThan(1200);
     await window.page.setViewportSize({ width: 820, height: 600 });
     await window.settle();
-    expect(await window.frets()).not.toEqual(wide);
+    expect(await window.drawingWidth()).toBeLessThanOrEqual(820);
     await check("after a resize");
     await window.press("Control+=", "Control+=");
     await check("after a larger size");
@@ -143,6 +143,145 @@ test.concurrent("the mouse never takes the keyboard away from the score", async 
   await window.settle();
   expect(await window.text()).toBe("Bar 1, beat 1, at D5: D5, sounds D4, string 3 fret 7, half");
   expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("the buttons at the ends of a window lead on and keep the keyboard with the score", async () => {
+  const window = await desk.open();
+  await window.choose("longGuitar");
+  await window.press("Control+Home");
+  await window.page.getByRole("button", { name: "Later bars" }).click();
+  await window.settle();
+  expect(await window.text()).toMatch(/^Bar 17, beat 1,/);
+  await window.press("5");
+  expect(await window.text()).toContain("string 1 fret 5");
+  await window.press("Control+End", "Control+Home", "Control+End");
+  await window.page.getByRole("button", { name: "Earlier bars" }).click();
+  await window.settle();
+  expect(await window.text()).toMatch(/^Bar 240, beat 1,/);
+  expect(await window.hasFocus()).toBe(true);
+  // By keyboard as well. A window begins half its length before its bar, and in the first one the button itself goes away.
+  await window.press("Control+Home");
+  for (const [name, bar] of [
+    ["Later bars", 17],
+    ["Earlier bars", 8],
+  ] as const) {
+    await window.page.getByRole("button", { name }).focus();
+    await window.press("Enter");
+    expect(await window.text()).toMatch(new RegExp(`^Bar ${bar},`));
+    expect(await window.hasFocus()).toBe(true);
+  }
+  expect(await window.page.getByRole("button", { name: "Earlier bars" }).count()).toBe(0);
+});
+
+test.concurrent("a click on the other staff of a piano lands on the place under the pointer", async () => {
+  const window = await desk.open();
+  await window.choose("piano");
+  // Bar 3 is empty in both hands. The places are half a beat apart.
+  await window.page.getByRole("button", { name: "Eighth" }).click();
+  await window.press("Control+Home", "Control+ArrowRight", "Control+ArrowRight", "ArrowRight");
+  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2,/);
+  const [guide] = await window.marks("guide");
+  const clefs = await window.bassClefs();
+  await window.click(guide && { x: guide.x, y: clefs.find(({ y }) => y > guide.y)?.y ?? 0 });
+  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2,/);
+  await window.press("c");
+  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2, at C♯3: C♯3,/);
+});
+
+test.concurrent("the window shows waiting digits, findings and the string that a choice would take", async () => {
+  const window = await desk.open();
+  await window.press("2");
+  expect(await window.page.locator(".caret").innerText()).toBe("2");
+  await window.press("Escape", "0", "Control+ArrowUp", "d");
+  // The third string is two lines of 13 points and 1.25 scale below the first.
+  const top = (await window.frets())[0];
+  const offer = async () => (await window.marks("offer"))[0];
+  expect(await window.page.locator(".offer").innerText()).toBe("3");
+  expect(near(await offer(), top && { x: top.x, y: top.y + 13 * 1.25 })).toBe(true);
+  await window.press("ArrowDown");
+  expect(await window.page.locator(".offer").innerText()).toBe("7");
+  expect(near(await offer(), top && { x: top.x, y: top.y + 26 * 1.25 })).toBe(true);
+});
+
+test.concurrent("the tools and the bar field do what they say", async () => {
+  const window = await desk.open();
+  const use = async (name: string) => {
+    await window.page.getByRole("button", { name, exact: true }).click();
+    await window.settle();
+  };
+  const size = () => window.page.getByLabel("Size of the score").innerText();
+  await window.press("0");
+  await use("Dotted");
+  expect(await window.text()).toContain("dotted quarter");
+  await use("Larger");
+  expect(await size()).toBe("125 %");
+  await window.press("Control+-", "Control+-");
+  expect(await size()).toBe("80 %");
+  await window.press("Control+0");
+  expect(await size()).toBe("100 %");
+  const field = window.page.getByLabel("Bar", { exact: true });
+  for (const [typed, bar] of [
+    ["6", 6],
+    ["", 6],
+    ["99", 8],
+  ] as const) {
+    await field.fill(typed);
+    await window.press("Enter");
+    expect(await window.text(), `"${typed}"`).toMatch(new RegExp(`^Bar ${bar},`));
+    expect(await window.hasFocus()).toBe(true);
+  }
+});
+
+describe("with a slow renderer", () => {
+  const open = async () => {
+    const window = await desk.open({ path: "test/chrome/slow.html" });
+    /** Finishes one layout, counted from the first. */
+    const finish = async (index: number, error?: string) => {
+      await window.page.evaluate(([index, error]) => globalThis.window.layouts[index]?.(error), [
+        index,
+        error,
+      ] as const);
+      await window.settle();
+    };
+    const asked = () => window.page.evaluate(() => globalThis.window.layouts.length);
+    await finish(0);
+    expect(await asked()).toBe(1);
+    return { window, finish, asked };
+  };
+
+  test.concurrent("the marks wait for their drawing, and an old drawing never appears", async () => {
+    const { window, finish, asked } = await open();
+    const [start] = await window.marks("caret");
+    await window.press("7", "ArrowRight", "5");
+    expect(await asked()).toBe(3);
+    // The music went on, but the page still shows the empty bar and its caret.
+    expect(await window.text()).toContain("string 1 fret 5");
+    expect(await window.marks("caret")).toEqual([start]);
+    expect(await window.marks("selection")).toEqual([]);
+    // A click on the old drawing would mean something else by now.
+    await window.click(start && { x: start.x + 400, y: start.y });
+    expect(await window.text()).toContain("beat 2, string 1");
+    await finish(2);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["7", "5"]);
+    const [caret] = await window.marks("caret");
+    await finish(1);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["7", "5"]);
+    expect(await window.marks("caret")).toEqual([caret]);
+  });
+
+  test.concurrent("a failure stays on the page until a newer drawing is there", async () => {
+    const { window, finish } = await open();
+    const failure = window.page.locator(".failure");
+    await window.press("7", "ArrowRight", "5");
+    await finish(2, "no room");
+    expect(await failure.innerText()).toContain("no room");
+    await finish(1);
+    expect(await failure.innerText()).toContain("no room");
+    await window.press("8");
+    await finish(3);
+    expect(await failure.count()).toBe(0);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["7", "8"]);
+  });
 });
 
 test.concurrent("the caret stays in sight in a long score, at the end and after every change of size", async () => {

@@ -338,6 +338,8 @@ test("a click enters the waiting digit first and then moves", async () => {
     view: "tab",
     staff,
     measure: target.measure,
+    cell: target.cell,
+    within: target.within,
     onset: "2",
     string: 4,
     place: null,

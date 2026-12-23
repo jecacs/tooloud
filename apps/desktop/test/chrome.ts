@@ -27,11 +27,13 @@ export class Desk {
   ) {}
 
   /** Opens the window as a musician finds it. Nothing is clicked. */
-  async open({ scale = 1, width = 1360, height = 820 } = {}): Promise<Window> {
+  async open({ scale = 1, width = 1360, height = 820, path = "" } = {}): Promise<Window> {
     const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     const window = new Window(page);
-    await page.goto(this.server.resolvedUrls?.local[0] ?? "");
-    await page.waitForSelector(".caret", { timeout: 30_000 });
+    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`);
+    // A slow renderer shows no caret before its first layout.
+    await page.waitForSelector("#caret-text", { state: "attached", timeout: 30_000 });
+    if (!path) await page.waitForSelector(".caret");
     await window.settle();
     return window;
   }
@@ -93,6 +95,11 @@ export class Window {
     return this.page.locator("#caret-text").innerText();
   }
 
+  /** How wide the drawing is, in points of the page. */
+  drawingWidth(): Promise<number> {
+    return this.page.locator(".drawing > div").evaluate((drawing) => drawing.getBoundingClientRect().width);
+  }
+
   message(): Promise<string> {
     return this.page.locator(".message").innerText();
   }
@@ -121,6 +128,11 @@ export class Window {
   /** The clefs that say TAB. */
   tabClefs(): Promise<Ink[]> {
     return this.ink("\uE06D");
+  }
+
+  /** The bass clefs, for the left hand of a piano. */
+  bassClefs(): Promise<Ink[]> {
+    return this.ink("\uE062");
   }
 
   /** Finds drawn texts from left to right and from top to bottom. */

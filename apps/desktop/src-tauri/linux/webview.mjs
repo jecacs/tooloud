@@ -18,7 +18,9 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 /** What `npm run tauri build` makes. */
-export const RELEASE = fileURLToPath(new URL("../target/release/too-loud", import.meta.url));
+const RELEASE = fileURLToPath(new URL("../target/release/too-loud", import.meta.url));
+/** The program under test. */
+export const PROGRAM = process.env.TOO_LOUD_BINARY ?? RELEASE;
 const PORT = 4444;
 
 const KEYSYMS = { Enter: "Return", Backspace: "BackSpace", Space: "space", "-": "minus", "=": "equal", ".": "period" };
@@ -33,7 +35,7 @@ export async function press(key) {
 }
 
 /** Starts the application and waits until the caret stands in the score. Always `end` it. */
-export async function openApp({ binary = process.env.TOO_LOUD_BINARY ?? RELEASE, args = [] } = {}) {
+export async function openApp({ binary = PROGRAM, args = [] } = {}) {
   const env = { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true" };
   const driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "ignore", "inherit"] });
   const call = async (method, path, body) => {

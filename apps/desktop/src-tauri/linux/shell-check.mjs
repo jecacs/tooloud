@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
-import { openApp, RELEASE } from "./webview.mjs";
+import { look, openApp, PROGRAM } from "./webview.mjs";
 
 const passed = (what) => console.log(`ok  ${what}`);
 const hyprctl = (...args) => execFileSync("hyprctl", args, { encoding: "utf8" });
@@ -68,6 +68,21 @@ try {
   });
   assert.deepEqual(blocked, ["connect-src", "img-src", "no script ran", "script-src-elem", "style-src-elem"]);
   passed("blocked: style and script elements, remote images and requests");
+
+  await app.type("7", "Enter");
+  for (const address of [
+    "https://example.com/",
+    "http://127.0.0.1:9/",
+    "file:///etc/hostname",
+    "data:text/html,gone",
+  ]) {
+    await app.page((address) => {
+      location.href = address;
+    }, address);
+    await wait(300);
+    assert.match((await look(app)).caret, /string 1 fret 7/);
+    passed(`the page stays: ${address}`);
+  }
 } finally {
   await app.end();
 }
@@ -83,7 +98,7 @@ async function until(true_, what) {
 
 await until(() => helpers().length === 0, "helper processes stayed after the first run");
 for (const round of ["start and close", "start again and close"]) {
-  const child = spawn(RELEASE, { stdio: "ignore" });
+  const child = spawn(PROGRAM, { stdio: "ignore" });
   const ended = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal })));
   await until(windowIsOpen, "the window never opened");
   await until(() => helpers().length === 2, "the page never started");
