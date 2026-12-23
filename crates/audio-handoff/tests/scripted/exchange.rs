@@ -416,13 +416,13 @@ fn calls_that_are_no_periods_leave_a_waiting_result_as_it_was() {
     // The result of period 0 waits for the next period.
     let samples = |frames| (vec![vec![1.0; frames]; 6], vec![vec![1.0; frames]; 2]);
     let (input, output) = samples(0);
-    let empty = stage.call(256, 0, &input, output);
+    let empty = stage.call(256, 0, input, output);
     assert_eq!((empty.report, empty.is_silent()), (Report::Empty, true));
     let (input, output) = samples(256);
-    let behind = stage.call(255, 256, &input, output.clone());
+    let behind = stage.call(255, 256, input.clone(), output.clone());
     assert_eq!(behind.report, Report::Refused(Fault::Position));
     assert!(behind.is_silent());
-    let short = stage.call(256, 255, &input, output);
+    let short = stage.call(256, 255, input, output);
     assert_eq!(short.report, Report::Refused(Fault::Buffers));
     assert!(short.is_silent());
     let next = play(&mut stage, 256);
@@ -659,17 +659,17 @@ fn a_generation_is_attached_once_and_reclaimed_once() {
     let first = stage.world().attach(Plan::a());
     let second = stage.world().enlist(Plan::b());
     assert_eq!((first.get(), second.get()), (1, 2));
-    let again = stage.control(|control| control.attach(first));
+    let again = stage.control(move |control| control.attach(first));
     assert_eq!(again, Err(AttachError));
     assert_eq!(stage.control(Control::detach), Some(first));
-    let again = stage.control(|control| control.attach(first));
+    let again = stage.control(move |control| control.attach(first));
     assert_eq!(again, Err(AttachError));
 
     // The second one is gone before anybody attached it.
     stage.world().bury(second);
-    let gone = stage.control(|control| control.attach(second));
+    let gone = stage.control(move |control| control.attach(second));
     assert_eq!(gone, Err(AttachError));
-    assert!(!stage.control(|control| control.reclaim(Gone::vouched(second))));
+    assert!(!stage.control(move |control| control.reclaim(Gone::vouched(second))));
     assert_eq!(stage.world().enlist(Plan::a()).get(), 3);
 }
 

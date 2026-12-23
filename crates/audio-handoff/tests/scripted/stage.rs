@@ -14,6 +14,8 @@ use librecompose_audio_handoff::{
     Mode, Output, Pace, PeriodReport, Report, Setup, SharedRegion, TakeId, Worker,
 };
 
+use crate::seat::{Placement, Seat};
+
 /// Readings of the clock in one frame time.
 pub const TICKS: u64 = 1_000;
 /// The rate of the synthetic device.
@@ -164,7 +166,7 @@ impl Call {
 pub struct Player {
     generation: Generation,
     /// Its endpoint, until control has proof that it is gone.
-    worker: Option<Worker<Region>>,
+    worker: Option<Seat<Worker<Region>>>,
     plan: Plan,
     /// A dead worker does nothing more. Nobody knows of its death yet.
     alive: bool,
@@ -175,6 +177,7 @@ pub struct Player {
     pub completed: Vec<u64>,
 }
 
+#[derive(Clone, Copy)]
 struct Busy {
     /// The reading at which something happens to the period, if ever.
     due: Option<u64>,
@@ -188,8 +191,9 @@ type Action = Box<dyn FnOnce(&mut World) + Send>;
 pub struct World {
     /// The reading of the clock, in ticks.
     now: u64,
-    control: Control<Region>,
-    consumer: Consumer,
+    placement: Placement,
+    control: Seat<Control<Region>>,
+    consumer: Seat<Consumer>,
     pub heard: Vec<Heard>,
     players: Vec<Player>,
     /// What the effect does with a period, by its number.
@@ -208,8 +212,11 @@ pub struct World {
 
 impl World {
     /// Lets the control side act.
-    pub fn control<A>(&mut self, act: impl FnOnce(&mut Control<Region>) -> A) -> A {
-        act(&mut self.control)
+    pub fn control<A: Send + 'static>(
+        &mut self,
+        act: impl FnOnce(&mut Control<Region>) -> A + Send + 'static,
+    ) -> A {
+        self.control.act(act)
     }
 
     /// Starts a worker for a new generation, which reports ready.
@@ -218,9 +225,10 @@ impl World {
         let generation = enlisted.expect("a generation is left");
         let layout = self.setup.layout().expect("the setup is valid");
         let worker = Worker::open(Arc::clone(&self.region), layout, generation);
+        let worker = worker.expect("the region is the prepared one");
         self.players.push(Player {
             generation,
-            worker: Some(worker.expect("the region is the prepared one")),
+            worker: Some(Seat::new(self.placement, "worker", worker)),
             plan,
             alive: true,
             busy: None,
@@ -233,14 +241,14 @@ impl World {
     /// Starts a worker and attaches it.
     pub fn attach(&mut self, plan: Plan) -> Generation {
         let generation = self.enlist(plan);
-        let attached = self.control(|control| control.attach(generation));
+        let attached = self.control(move |control| control.attach(generation));
         attached.expect("the generation is new");
         generation
     }
 
     /// Ends a worker, whatever it is doing. Nobody has noticed yet.
     pub fn kill(&mut self, generation: Generation) {
-        self.player(generation).alive = false;
+        self.player(generation).die();
     }
 
     /// Gives control the proof that a worker is gone: it can touch the region
@@ -248,7 +256,14 @@ impl World {
     pub fn bury(&mut self, generation: Generation) {
         self.kill(generation);
         let worker = self.player(generation).worker.take();
-        let gone = Gone::returned(worker.expect("it is buried once"));
+        let gone = match worker.expect("it is buried once") {
+            Seat::Here(worker) => Gone::returned(worker),
+            Seat::Thread { thread, .. } => {
+                let (gone, ended) = Gone::joined(generation, thread);
+                assert!(ended.is_err(), "the thread died");
+                gone
+            }
+        };
         assert!(self.control(|control| control.reclaim(gone)));
     }
 
@@ -268,34 +283,23 @@ impl World {
     pub fn read(&mut self, at_most: usize) {
         let mut left = at_most;
         while left > 0 {
-            let heard = match self.consumer.read(left) {
-                None => return,
-                Some(Captured::Began(start)) => Heard::Began {
-                    take: start.take,
-                    epoch: start.epoch,
-                    rate: start.rate,
-                    inputs: start.inputs.to_vec(),
-                    first: start.first,
-                },
-                Some(Captured::Frames(frames)) => {
-                    left -= frames.count();
-                    let bits = frames.samples.iter().map(|sample| sample.to_bits());
-                    let width = frames.samples.len() / frames.count();
-                    if let Some(Heard::Frames { first, bits: piece }) = self.heard.last_mut()
-                        && *first + (piece.len() / width) as u64 == frames.first
-                    {
-                        piece.extend(bits);
-                        continue;
-                    }
-                    Heard::Frames {
-                        first: frames.first,
-                        bits: bits.collect(),
-                    }
-                }
-                Some(Captured::Gap { first, frames }) => Heard::Gap { first, frames },
-                Some(Captured::Ended { at, reason }) => Heard::Ended { at, reason },
+            let read = move |consumer: &mut Consumer| consumer.read(left).map(hear);
+            let Some((heard, frames)) = self.consumer.act(read) else {
+                return;
             };
-            self.heard.push(heard);
+            left -= frames;
+            match (self.heard.last_mut(), heard) {
+                (
+                    Some(Heard::Frames { first, bits }),
+                    Heard::Frames {
+                        first: next,
+                        bits: more,
+                    },
+                ) if *first + (bits.len() / (more.len() / frames)) as u64 == next => {
+                    bits.extend(more);
+                }
+                (_, heard) => self.heard.push(heard),
+            }
         }
     }
 
@@ -306,7 +310,7 @@ impl World {
 
     /// Releases the take, which works once its end was read.
     pub fn release(&mut self) -> bool {
-        self.consumer.release()
+        self.consumer.act(Consumer::release)
     }
 
     /// Lets every idle worker look for an offer.
@@ -318,7 +322,8 @@ impl World {
             if player.busy.is_some() || !player.alive {
                 continue;
             }
-            let Some(period) = player.worker.as_mut().and_then(Worker::take) else {
+            let worker = player.worker.as_mut();
+            let Some(period) = worker.and_then(|worker| worker.act(Worker::take)) else {
                 continue;
             };
             let usual = Effect::Takes(USUAL_EFFECT);
@@ -369,34 +374,74 @@ impl World {
 }
 
 impl Player {
-    /// Ends the time that the effect needs for a period. Every output has the
-    /// input of the same number times the gain.
+    /// Ends the time that the effect needs for a period.
     fn finish(&mut self, outputs: usize) {
         let busy = self.busy.take().expect("it holds a period");
         if let Effect::Dies(_) = busy.effect {
-            self.alive = false;
+            self.die();
             return;
         }
+        let plan = self.plan.clone();
         let worker = self.worker.as_mut().expect("it is alive");
-        for output in 0..outputs {
-            let mut block = vec![0.0; busy.period.frames];
-            worker.input(output, &mut block);
-            for (index, sample) in (0..).zip(&mut block) {
-                *sample *= self.plan.gain(busy.period.first.wrapping_add(index));
-            }
-            match busy.effect {
-                Effect::Spoils {
-                    output: spoiled,
-                    frame,
-                    bits,
-                } if spoiled == output => block[frame] = f32::from_bits(bits),
-                _ => {}
-            }
-            worker.output(output, &block);
-        }
-        if worker.complete() {
+        if worker.act(move |worker| process(worker, busy, &plan, outputs)) {
             self.completed.push(busy.period.sequence);
         }
+    }
+
+    /// Dies, and lets go of whatever it holds. Dying twice changes nothing.
+    fn die(&mut self) {
+        if self.alive {
+            self.alive = false;
+            self.worker.as_ref().expect("it is not buried").die();
+        }
+    }
+}
+
+/// What a worker does with a period: every output has the input of the same
+/// number times the gain. Returns whether it gave the period back.
+fn process(worker: &mut Worker<Region>, busy: Busy, plan: &Plan, outputs: usize) -> bool {
+    for output in 0..outputs {
+        let mut block = vec![0.0; busy.period.frames];
+        worker.input(output, &mut block);
+        for (index, sample) in (0..).zip(&mut block) {
+            *sample *= plan.gain(busy.period.first.wrapping_add(index));
+        }
+        match busy.effect {
+            Effect::Spoils {
+                output: spoiled,
+                frame,
+                bits,
+            } if spoiled == output => block[frame] = f32::from_bits(bits),
+            _ => {}
+        }
+        worker.output(output, &block);
+    }
+    worker.complete()
+}
+
+/// What the consumer read, and how many frames that were.
+fn hear(captured: Captured<'_>) -> (Heard, usize) {
+    match captured {
+        Captured::Began(start) => {
+            let began = Heard::Began {
+                take: start.take,
+                epoch: start.epoch,
+                rate: start.rate,
+                inputs: start.inputs.to_vec(),
+                first: start.first,
+            };
+            (began, 0)
+        }
+        Captured::Frames(frames) => {
+            let bits = frames.samples.iter().map(|sample| sample.to_bits());
+            let heard = Heard::Frames {
+                first: frames.first,
+                bits: bits.collect(),
+            };
+            (heard, frames.count())
+        }
+        Captured::Gap { first, frames } => (Heard::Gap { first, frames }, 0),
+        Captured::Ended { at, reason } => (Heard::Ended { at, reason }, 0),
     }
 }
 
@@ -442,7 +487,7 @@ impl Pace for Baton {
 
 /// The device, and through [`Stage::world`] everybody else.
 pub struct Stage {
-    callback: Option<Callback<Region, Baton>>,
+    callback: Option<Seat<Callback<Region, Baton>>>,
     world: SharedWorld,
     setup: Setup,
     /// The frame that the device presents next.
@@ -450,7 +495,12 @@ pub struct Stage {
 }
 
 impl Stage {
+    /// Everybody on the thread of the test.
     pub fn new(setup: Setup) -> Self {
+        Self::placed(setup, Placement::OneThread)
+    }
+
+    pub fn placed(setup: Setup, placement: Placement) -> Self {
         let layout = setup.layout().expect("the setup is valid");
         let region = Arc::new(SharedRegion::new(layout));
         let world = SharedWorld::default();
@@ -462,8 +512,9 @@ impl Stage {
         } = prepared.expect("the setup is valid");
         let everybody = World {
             now: 0,
-            control,
-            consumer,
+            placement,
+            control: Seat::new(placement, "control", control),
+            consumer: Seat::new(placement, "consumer", consumer),
             heard: Vec::new(),
             players: Vec::new(),
             effects: BTreeMap::new(),
@@ -476,7 +527,7 @@ impl Stage {
         };
         assert!(world.set(Mutex::new(everybody)).is_ok());
         Self {
-            callback: Some(callback),
+            callback: Some(Seat::new(placement, "device", callback)),
             world,
             setup,
             next: 0,
@@ -489,7 +540,10 @@ impl Stage {
     }
 
     /// Lets the control side act between two calls of the device.
-    pub fn control<A>(&self, act: impl FnOnce(&mut Control<Region>) -> A) -> A {
+    pub fn control<A: Send + 'static>(
+        &self,
+        act: impl FnOnce(&mut Control<Region>) -> A + Send + 'static,
+    ) -> A {
         self.world().control(act)
     }
 
@@ -507,7 +561,7 @@ impl Stage {
     /// Arms a take on inputs counted from 1.
     pub fn arm(&self, take: u128, inputs: &[u64]) {
         let inputs: Vec<usize> = inputs.iter().map(|input| *input as usize - 1).collect();
-        let armed = self.control(|control| control.arm(TakeId(take), &inputs));
+        let armed = self.control(move |control| control.arm(TakeId(take), &inputs));
         armed.expect("no take is in the way");
     }
 
@@ -531,7 +585,7 @@ impl Stage {
     /// The device presents a period whose samples a test chose.
     pub fn play_block(&mut self, first: u64, frames: usize, input: Vec<Vec<f32>>) -> Call {
         let output = vec![vec![f32::NAN; frames]; self.setup.outputs];
-        let call = self.call(first, frames, &input, output);
+        let call = self.call(first, frames, input, output);
         if let Report::Period(_) = call.report {
             self.next = first + frames as u64;
         }
@@ -543,15 +597,19 @@ impl Stage {
         &mut self,
         first: u64,
         frames: usize,
-        input: &[Vec<f32>],
+        input: Vec<Vec<f32>>,
         mut output: Vec<Vec<f32>>,
     ) -> Call {
         // The clock runs with the frames of the device. A call that goes back
         // comes when the next period was due.
         self.world().run_before(first.max(self.next) * TICKS);
-        let input: Vec<&[f32]> = input.iter().map(Vec::as_slice).collect();
-        let mut block: Vec<&mut [f32]> = output.iter_mut().map(Vec::as_mut_slice).collect();
-        let report = self.callback().period(first, frames, &input, &mut block);
+        let device = self.callback.as_mut().expect("the device runs");
+        let (report, output) = device.act(move |callback| {
+            let input: Vec<&[f32]> = input.iter().map(Vec::as_slice).collect();
+            let mut block: Vec<&mut [f32]> = output.iter_mut().map(Vec::as_mut_slice).collect();
+            let report = callback.period(first, frames, &input, &mut block);
+            (report, output)
+        });
         let woken = self.world().woken;
         assert_eq!(woken, self.counters().offered, "once for each offer");
         let returned = self.world().now;
@@ -564,14 +622,14 @@ impl Stage {
 
     /// The endpoint of the device, for a call that the clock cannot follow.
     pub fn callback(&mut self) -> &mut Callback<Region, Baton> {
-        self.callback.as_mut().expect("the device runs")
+        self.callback.as_mut().expect("the device runs").here()
     }
 
     /// The device stops: the callback's endpoint goes back to the control side.
     pub fn stop_device(&mut self) {
         let mut world = lock(&self.world);
         world.run_before(self.next * TICKS);
-        let callback = self.callback.take().expect("the device runs");
+        let callback = self.callback.take().expect("the device runs").leave();
         world.control(|control| control.close(callback));
     }
 }

@@ -1,4 +1,6 @@
 //! Prints the take through a failing effect, period by period, in both modes.
+//! The device, the workers, the consumer and control have a thread each, and a
+//! script forces the order in which they act.
 //!
 //! ```sh
 //! cargo run -p librecompose-audio-handoff --example walkthrough
@@ -13,6 +15,8 @@
 
 #[path = "../tests/scripted/script.rs"]
 mod script;
+#[path = "../tests/scripted/seat.rs"]
+mod seat;
 #[allow(dead_code)]
 #[path = "../tests/scripted/stage.rs"]
 mod stage;
@@ -20,14 +24,13 @@ mod stage;
 use librecompose_audio_handoff::{Capture, Mode, Output, Silence};
 
 use script::Run;
+use seat::Placement;
 use stage::{Heard, SAME_PERIOD};
 
 fn main() {
-    print(
-        "The result plays in the same period",
-        &script::run(SAME_PERIOD, true),
-    );
-    let later = script::run(Mode::OnePeriodLater, true);
+    let same = script::run(Placement::Threads, SAME_PERIOD, true);
+    print("The result plays in the same period", &same);
+    let later = script::run(Placement::Threads, Mode::OnePeriodLater, true);
     print("The result plays one period later", &later);
 }
 

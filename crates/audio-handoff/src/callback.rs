@@ -4,7 +4,8 @@
 //! up, and where:
 //!
 //! - **It allocates and frees nothing.** Everything it writes to was allocated
-//!   by the preparation, and no collection grows.
+//!   by the preparation, and no collection grows. No lint sees that. The tests
+//!   of `librecompose-audio-handoff-process` count it.
 //! - **It takes no lock and cannot panic.** The lints at the top of the crate
 //!   forbid blocking types, indexing, unwrapping, unchecked arithmetic and
 //!   panicking macros. They do not see a method that panics for some arguments
@@ -15,6 +16,10 @@
 //!   ends at the deadline. No bound comes from the shared region.
 //!
 //! The clock and the wake-up lie behind [`Pace`], which asks the same of them.
+//!
+//! The lints read the source. The example `cannot_panic` of
+//! `librecompose-audio-handoff-process` asks the optimizer about the compiled
+//! code: it links only if nothing here can panic.
 
 use std::sync::Arc;
 

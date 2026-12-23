@@ -663,7 +663,7 @@ fn a_call_whose_buffers_do_not_have_its_length_is_refused_whole() {
         (input(right), output(&[256, 256, 256])),
     ];
     for (index, (input, output)) in cases.into_iter().enumerate() {
-        let call = stage.call(256, 256, &input, output);
+        let call = stage.call(256, 256, input, output);
         assert_eq!(call.report, Report::Refused(Fault::Buffers), "case {index}");
         assert!(call.is_silent(), "case {index}");
     }

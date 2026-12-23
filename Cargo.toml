@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/ai-studio", "crates/audio-handoff", "crates/project-core"]
+members = [
+    "crates/ai-studio",
+    "crates/audio-handoff",
+    "crates/audio-handoff-process",
+    "crates/project-core",
+]
 resolver = "3"
 
 [workspace.package]

@@ -3,6 +3,7 @@
 use librecompose_audio_handoff::{Capture, End, Mode, Output, Silence, TakeId};
 
 use crate::script::{Run, TAKE, run};
+use crate::seat::Placement;
 use crate::stage::{EPOCH, Heard, SAME_PERIOD, dry, dry_bits};
 
 /// What the wet path gave each period.
@@ -89,11 +90,11 @@ fn assert_workers(run: &Run) {
     }
 }
 
-#[test]
-fn the_take_is_whole_whatever_the_effect_does() {
-    let same = run(SAME_PERIOD, true);
-    let later = run(Mode::OnePeriodLater, true);
-    let without = run(SAME_PERIOD, false);
+/// The take is the same in both modes and without any worker.
+fn check_the_take(placement: Placement) {
+    let same = run(placement, SAME_PERIOD, true);
+    let later = run(placement, Mode::OnePeriodLater, true);
+    let without = run(placement, SAME_PERIOD, false);
     let expected = [
         Heard::Began {
             take: TakeId(TAKE),
@@ -127,9 +128,8 @@ fn the_take_is_whole_whatever_the_effect_does() {
     assert_eq!(without.counters.no_worker, 32);
 }
 
-#[test]
-fn in_the_same_period_the_monitor_is_silent_exactly_where_the_table_says() {
-    let run = run(SAME_PERIOD, true);
+fn check_the_output_of_the_same_period(placement: Placement) {
+    let run = run(placement, SAME_PERIOD, true);
     assert_table(
         &run,
         &[
@@ -164,9 +164,8 @@ fn in_the_same_period_the_monitor_is_silent_exactly_where_the_table_says() {
     assert_workers(&run);
 }
 
-#[test]
-fn one_period_later_the_monitor_is_silent_exactly_where_the_table_says() {
-    let run = run(Mode::OnePeriodLater, true);
+fn check_the_output_one_period_later(placement: Placement) {
+    let run = run(placement, Mode::OnePeriodLater, true);
     assert_table(
         &run,
         &[
@@ -203,4 +202,34 @@ fn one_period_later_the_monitor_is_silent_exactly_where_the_table_says() {
     assert_blocks(&run, 1);
     // The worker completed period 31, and the device stopped before it.
     assert_workers(&run);
+}
+
+#[test]
+fn the_take_is_whole_whatever_the_effect_does() {
+    check_the_take(Placement::OneThread);
+}
+
+#[test]
+fn in_the_same_period_the_monitor_is_silent_exactly_where_the_table_says() {
+    check_the_output_of_the_same_period(Placement::OneThread);
+}
+
+#[test]
+fn one_period_later_the_monitor_is_silent_exactly_where_the_table_says() {
+    check_the_output_one_period_later(Placement::OneThread);
+}
+
+#[test]
+fn on_threads_the_take_is_whole_whatever_the_effect_does() {
+    check_the_take(Placement::Threads);
+}
+
+#[test]
+fn on_threads_the_monitor_of_the_same_period_is_silent_where_the_table_says() {
+    check_the_output_of_the_same_period(Placement::Threads);
+}
+
+#[test]
+fn on_threads_the_monitor_one_period_later_is_silent_where_the_table_says() {
+    check_the_output_one_period_later(Placement::Threads);
 }

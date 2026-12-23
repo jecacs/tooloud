@@ -8,6 +8,7 @@ use std::ops::Range;
 
 use librecompose_audio_handoff::{Control, Counters, Given, Mode, Output, Stop};
 
+use crate::seat::Placement;
 use crate::stage::{Call, Effect, Heard, Plan, Stage, fixture};
 
 /// The take of the script.
@@ -46,8 +47,8 @@ impl Run {
 
 /// Runs the script. Without workers the same take is recorded and nothing is
 /// played.
-pub fn run(mode: Mode, with_workers: bool) -> Run {
-    let mut stage = Stage::new(fixture(mode));
+pub fn run(placement: Placement, mode: Mode, with_workers: bool) -> Run {
+    let mut stage = Stage::placed(fixture(mode), placement);
     stage.world().effects.extend([
         (10, Effect::Takes(200)),
         (14, Effect::Takes(560)),
