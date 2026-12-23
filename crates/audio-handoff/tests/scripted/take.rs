@@ -1,8 +1,10 @@
 //! D1 to D6: what a take receives, whatever happens around it.
 
+use std::sync::Arc;
+
 use librecompose_audio_handoff::{
-    ArmError, Capture, Control, Counters, End, Epoch, Fault, Mode, NoTake, Output, Report, Setup,
-    Silence, Stop, TakeId,
+    ArmError, Capture, Captured, Control, Counters, End, Epoch, Fault, Mode, NoTake, Output,
+    Polling, Report, Setup, SharedRegion, Silence, Stop, TakeId,
 };
 
 use crate::stage::{EPOCH, Heard, Plan, SAME_PERIOD, Stage, dry, dry_bits, fixture};
@@ -328,15 +330,60 @@ fn a_long_backlog_arrives_whole() {
 }
 
 #[test]
-fn the_last_frames_that_have_a_number_are_recorded() {
-    // A lease can go on behind the last frame that has a number, either when it
-    // is renewed or from the first frame of the take on.
-    for lease in [300, 600] {
-        record_the_last_frames(lease);
+fn each_sparse_read_obeys_both_frame_limits() {
+    let setup = fixture(Mode::OnePeriodLater);
+    let region = Arc::new(SharedRegion::new(setup.layout().unwrap()));
+    let mut handoff = setup.prepare(region, Polling::new()).unwrap();
+    handoff.control.arm(TakeId(T1), &[4]).unwrap();
+    for first in (0..5_120).step_by(256) {
+        let selected: [f32; 256] = std::array::from_fn(|offset| dry(5, first + offset as u64));
+        let other = [0.0; 256];
+        let input = [&other, &other, &other, &other, &selected, &other].map(<[f32; 256]>::as_slice);
+        let mut output = [[0.0; 256]; 2];
+        let mut output = output.each_mut().map(<[f32; 256]>::as_mut_slice);
+        let report = handoff.callback.period(first, 256, &input, &mut output);
+        assert!(matches!(report, Report::Period(info) if info.capture == Capture::Admitted));
     }
+
+    let consumer = &mut handoff.consumer;
+    assert!(matches!(consumer.read(0), Some(Captured::Began(_))));
+    for (limit, expected) in [
+        (0, 0..0),
+        (1, 0..1),
+        (8_192, 1..4_097),
+        (1_024, 4_097..5_120),
+    ] {
+        let reply = consumer.read(limit);
+        if expected.is_empty() {
+            assert_eq!(reply, None, "a zero limit must leave the backlog untouched");
+            continue;
+        }
+        let Some(Captured::Frames(block)) = reply else {
+            panic!("expected frames {expected:?}, got {reply:?}");
+        };
+        assert_eq!(block.first, expected.start);
+        assert_eq!(block.count() as u64, expected.end - expected.start);
+        assert!(
+            block
+                .samples
+                .iter()
+                .copied()
+                .eq(expected.map(|frame| dry(5, frame)))
+        );
+    }
+    assert_eq!(consumer.read(usize::MAX), None);
 }
 
-fn record_the_last_frames(lease: u64) {
+#[test]
+fn the_last_frames_that_have_a_number_are_recorded() {
+    // Both renewed leases extend beyond the final position. The third lease
+    // ends exactly there, so it expires even though the last period fits.
+    record_the_last_frames(300, true, End::Stopped);
+    record_the_last_frames(600, true, End::Stopped);
+    record_the_last_frames(512, false, End::LeaseRanOut);
+}
+
+fn record_the_last_frames(lease: u64, renew: bool, reason: End) {
     let mut stage = Stage::new(Setup {
         lease,
         ..fixture(Mode::OnePeriodLater)
@@ -354,16 +401,28 @@ fn record_the_last_frames(lease: u64) {
     };
     let first = u64::MAX - 512;
     assert!(matches!(play(&mut stage, first), Report::Period(_)));
-    stage.control(Control::renew).expect("the take goes on");
+    if renew {
+        stage.control(Control::renew).expect("the take goes on");
+    }
     // The position after this period is u64::MAX, and that is the last one.
     let last = play(&mut stage, u64::MAX - 256);
     assert!(matches!(last, Report::Period(_)));
     let refused = Report::Refused(Fault::Position);
     assert_eq!(play(&mut stage, u64::MAX), refused);
     assert_eq!(play(&mut stage, u64::MAX - 254), refused);
+    if reason == End::Stopped {
+        assert_eq!(stop(&stage), Stop::Ending);
+    } else {
+        assert_eq!(stage.control(Control::stop), Err(NoTake));
+        assert_eq!(stage.control(Control::renew), Err(NoTake));
+    }
+    stage.stop_device();
     stage.world().read_all();
     let bits = vec![0.5_f32.to_bits(); 512];
-    assert_eq!(stage.world().heard[1..], [Heard::Frames { first, bits }]);
+    assert_eq!(
+        stage.world().heard[1..],
+        [Heard::Frames { first, bits }, ended(u64::MAX, reason)]
+    );
 }
 
 #[test]
@@ -544,6 +603,17 @@ fn a_period_may_end_at_the_bound_and_no_frame_later() {
     });
     assert_eq!(capture(&mut stage, 256), Capture::Admitted);
     assert_eq!(capture(&mut stage, 256), Capture::Admitted);
+    assert_eq!(stage.control(Control::renew), Err(NoTake));
+    assert_eq!(stage.control(Control::stop), Err(NoTake));
+    stage.world().read_all();
+    assert_eq!(
+        stage.world().heard,
+        [
+            began(T1, &[0, 1], 0),
+            frames(&[1, 2], 0..512),
+            ended(512, End::LeaseRanOut),
+        ]
+    );
     assert_eq!(capture(&mut stage, 1), Capture::NoTake);
 
     let mut stage = rolling(Setup {
@@ -556,6 +626,24 @@ fn a_period_may_end_at_the_bound_and_no_frame_later() {
     assert_eq!(
         stage.world().heard,
         [began(T1, &[0, 1], 0), ended(0, End::LeaseRanOut)]
+    );
+}
+
+#[test]
+fn closing_at_a_renewed_bound_keeps_the_lease_end() {
+    let mut stage = rolling(Setup {
+        lease: 512,
+        ..fixture(SAME_PERIOD)
+    });
+    assert_eq!(capture(&mut stage, 256), Capture::Admitted);
+    assert_eq!(stage.control(Control::renew), Ok(()));
+    assert_eq!(capture(&mut stage, 256), Capture::Admitted);
+    assert_eq!(capture(&mut stage, 256), Capture::Admitted);
+    stage.stop_device();
+    stage.world().read_all();
+    assert_eq!(
+        stage.world().heard.last(),
+        Some(&ended(768, End::LeaseRanOut))
     );
 }
 
@@ -599,6 +687,7 @@ fn a_stop_that_the_device_did_not_see_is_still_a_stop() {
     stage.play(256);
     assert_eq!(stop(&stage), Stop::Ending);
     assert_eq!(stop(&stage), Stop::Ending, "asking twice is no fault");
+    assert_eq!(stage.control(Control::renew), Err(NoTake));
     stage.stop_device();
     stage.world().read_all();
     assert_eq!(stage.world().heard.last(), Some(&ended(256, End::Stopped)));

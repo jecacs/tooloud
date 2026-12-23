@@ -26,4 +26,4 @@ mod mapping;
 mod process;
 
 pub use mapping::{Mapping, RegionFile};
-pub use process::{NotStarted, WorkerProcess, from_starter};
+pub use process::{NotStarted, StartError, WorkerProcess, from_starter};

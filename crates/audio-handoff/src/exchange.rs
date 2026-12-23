@@ -19,8 +19,14 @@ use crate::{Generation, Layout, Output, Pace, Region, Silence};
 pub(crate) enum Timing {
     /// So long after the start of the callback that made the offer.
     SamePeriod(Budget),
-    /// When the callback of the next period looks for it.
+    /// At the start of the callback of the next period.
     OnePeriodLater,
+}
+
+/// What the callback observed at entry to enforce the deadline.
+pub(crate) enum Deadline {
+    SamePeriod(u64),
+    OnePeriodLater { previous_ready: bool },
 }
 
 /// The callback's end of the exchange.
@@ -74,12 +80,23 @@ impl Exchange {
         }
     }
 
-    /// The deadline of a period whose callback starts now, if its own callback
-    /// waits for the result.
-    pub(crate) fn deadline<P: Pace>(&self, pace: &mut P, frames: usize) -> Option<u64> {
+    /// Marks the deadline at callback entry. In pipelined mode this looks at
+    /// the previous offer's ownership word once, without taking the result.
+    pub(crate) fn deadline<R: Region, P: Pace>(
+        &self,
+        region: &R,
+        pace: &mut P,
+        frames: usize,
+    ) -> Deadline {
         match self.timing {
-            Timing::SamePeriod(budget) => Some(pace.now().saturating_add(budget.of(frames))),
-            Timing::OnePeriodLater => None,
+            Timing::SamePeriod(budget) => {
+                Deadline::SamePeriod(pace.now().saturating_add(budget.of(frames)))
+            }
+            Timing::OnePeriodLater => Deadline::OnePeriodLater {
+                previous_ready: self
+                    .before
+                    .is_ok_and(|offer| self.is_returned(region, offer)),
+            },
         }
     }
 
@@ -100,8 +117,10 @@ impl Exchange {
             open: None,
         };
         let output = match block.deadline {
-            Some(deadline) => self.same_period(&mut round, pace, deadline, block),
-            None => self.one_period_later(&mut round, pace, block),
+            Deadline::SamePeriod(deadline) => self.same_period(&mut round, pace, deadline, block),
+            Deadline::OnePeriodLater { previous_ready } => {
+                self.one_period_later(&mut round, pace, previous_ready, block)
+            }
         };
 
         let mut held = self.out.iter().flatten();
@@ -131,7 +150,7 @@ impl Exchange {
         };
         pace.offered();
         let output = loop {
-            let returned = self.is_returned(round, offer);
+            let returned = self.is_returned(round.region, offer);
             // The clock is read after the look. If the deadline has not come
             // by then, it had not come when the result was found.
             if pace.now() >= deadline {
@@ -151,12 +170,11 @@ impl Exchange {
         &mut self,
         round: &mut Round<'_, R>,
         pace: &mut P,
+        previous_ready: bool,
         block: &mut Block<'_, '_>,
     ) -> Output {
-        // The callback looks once for the period before. This look is the
-        // deadline.
         let output = match self.before {
-            Ok(offer) if self.is_returned(round, offer) => self.accept(round, offer, block),
+            Ok(offer) if previous_ready => self.accept(round, offer, block),
             Ok(offer) => self.miss(round, offer),
             Err(silence) => Output::Silent(silence),
         };
@@ -175,7 +193,7 @@ impl Exchange {
             let Some(offer) = self.out.get(slot).copied().flatten() else {
                 continue;
             };
-            if self.is_returned(round, offer) {
+            if self.is_returned(round.region, offer) {
                 self.discard(round, offer);
             } else if round.desk.is_gone(offer.ticket.generation) {
                 self.free(offer);
@@ -203,7 +221,7 @@ impl Exchange {
             },
             frames: block.frames,
         };
-        let slot = self.slot(round, offer).ok_or(Silence::NoSlot)?;
+        let slot = self.slot(round.region, offer).ok_or(Silence::NoSlot)?;
         for (channel, input) in block.input.iter().enumerate() {
             for (place, sample) in slot.input(channel).iter().zip(*input) {
                 place.store(sample.to_bits());
@@ -218,8 +236,8 @@ impl Exchange {
         Ok(offer)
     }
 
-    fn is_returned<R: Region>(&self, round: &Round<'_, R>, offer: Offer) -> bool {
-        let slot = self.slot(round, offer);
+    fn is_returned<R: Region>(&self, region: &R, offer: Offer) -> bool {
+        let slot = self.slot(region, offer);
         slot.is_some_and(|slot| slot.is_returned(offer.ticket))
     }
 
@@ -233,7 +251,7 @@ impl Exchange {
         let generation = offer.ticket.generation;
         let sequence = offer.ticket.sequence;
         let fits = offer.frames == block.frames;
-        let slot = self.slot(round, offer).filter(|_| fits);
+        let slot = self.slot(round.region, offer).filter(|_| fits);
         let finite = slot.is_some_and(|slot| copy_finite(slot, block.output));
         // The fence is read last, after the whole block. If the worker is not
         // attached any more, nothing of it plays.
@@ -258,7 +276,7 @@ impl Exchange {
     /// The deadline of an offer came before a result was found.
     fn miss<R: Region>(&mut self, round: &mut Round<'_, R>, offer: Offer) -> Output {
         match self
-            .slot(round, offer)
+            .slot(round.region, offer)
             .map(|slot| slot.withdraw(offer.ticket))
         {
             Some(Withdrawal::Untaken) => {
@@ -291,8 +309,8 @@ impl Exchange {
         }
     }
 
-    fn slot<'a, R: Region>(&self, round: &Round<'a, R>, offer: Offer) -> Option<Slot<'a>> {
-        self.layout.slot(round.region, offer.slot)
+    fn slot<'a, R: Region>(&self, region: &'a R, offer: Offer) -> Option<Slot<'a>> {
+        self.layout.slot(region, offer.slot)
     }
 }
 

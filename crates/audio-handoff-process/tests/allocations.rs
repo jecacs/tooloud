@@ -137,7 +137,6 @@ impl Pace for Cue {
 
 struct Studio {
     setup: Setup,
-    region: Memory,
     callback: Callback<Memory, Cue>,
     cue: Cue,
     consumer: Consumer,
@@ -169,7 +168,6 @@ impl Studio {
         });
         Self {
             setup,
-            region,
             callback,
             cue,
             consumer,
@@ -181,12 +179,11 @@ impl Studio {
     }
 
     fn attach(&mut self) {
-        let layout = self.setup.layout().expect("it is valid");
         let mut cast = self.cue.cast();
-        let generation = cast.control.enlist().expect("a generation is left");
-        let worker = Worker::open(Arc::clone(&self.region), layout, generation);
+        let enlistment = cast.control.enlist().expect("a generation is left");
+        let worker = cast.control.open_worker(&enlistment);
         cast.workers.push(worker.expect("the region is prepared"));
-        cast.control.attach(generation).expect("it is new");
+        cast.control.attach(&enlistment).expect("it is new");
     }
 
     fn arm(&mut self, inputs: &[usize]) {
@@ -294,7 +291,10 @@ fn meet_everything(mode: Mode) {
     {
         let mut cast = studio.cue.cast();
         for worker in std::mem::take(&mut cast.workers) {
-            assert!(cast.control.reclaim(Gone::returned(worker)));
+            assert!(
+                cast.control
+                    .reclaim(Gone::returned(worker).expect("control opened the local worker"))
+            );
         }
     }
     studio.attach();

@@ -5,11 +5,13 @@
 //! cargo run --release -p librecompose-audio-handoff-process --example long_run -- 1300 1
 //! ```
 //!
-//! The first number says how many workers have to be gone in each of the eight
-//! runs, and the second is the seed. The runs, four lengths of a period in both
-//! modes, go on side by side and faster than a real device: a period lasts 150
-//! microseconds. Workers are killed out of nowhere, and at seeded periods they
-//! exit halfway through a block, hang, lag or return a NaN.
+//! The first number gives the minimum number of faults among attached workers
+//! in each of the eight runs, and the second is the seed. The runs, four lengths
+//! of a period in both modes, go on side by side and faster than a real device:
+//! a period lasts 150 microseconds. Workers are killed out of nowhere, and at
+//! seeded periods they exit halfway through a block, hang, lag or return a NaN.
+//! After the quota, the supervisor stops injecting faults and waits for
+//! replacement playback within the run's period limit.
 
 #[path = "../tests/rig/mod.rs"]
 mod rig;
@@ -38,6 +40,13 @@ const MODES: [Mode; 2] = [
     Mode::OnePeriodLater,
 ];
 
+struct Evidence {
+    tally: Tally,
+    faults: usize,
+    played_before_end_observed: usize,
+    checked_held_slots: usize,
+}
+
 fn main() {
     work_if_asked();
     let mut arguments = std::env::args().skip(1);
@@ -58,15 +67,31 @@ fn main() {
             }
         }
         for (mode, frames, run) in runs {
-            let tally = run.join().expect("the books agree");
-            println!("{mode:?}, periods of {frames} frames\n{tally}\n");
-            total += tally.workers;
+            let evidence = run.join().expect("the books agree");
+            let Evidence {
+                tally,
+                faults,
+                played_before_end_observed,
+                checked_held_slots,
+            } = evidence;
+            println!("{mode:?}, periods of {frames} frames\n{tally}");
+            println!(
+                "  All {faults} faults followed by playback from a newer generation \
+                 ({played_before_end_observed} before the worker's line was observed closed)"
+            );
+            println!(
+                "  {checked_held_slots} held slots checked from observed line closure until \
+                 immediately before reap, excluding shutdown\n"
+            );
+            total += faults;
         }
     });
-    println!("{total} workers are gone. Every take is whole, and all books agree.");
+    println!(
+        "{total} attached workers died after faults. Every take is whole, and all books agree."
+    );
 }
 
-fn run(mode: Mode, frames: usize, deaths: usize, seed: u64) -> Tally {
+fn run(mode: Mode, frames: usize, deaths: usize, seed: u64) -> Evidence {
     let rate = (frames * PERIODS_PER_SECOND) as u32;
     let setup = Setup {
         epoch: Epoch(seed),
@@ -126,6 +151,46 @@ fn run(mode: Mode, frames: usize, deaths: usize, seed: u64) -> Tally {
         panic!("there is one take: {:?}", books.takes);
     };
     assert_eq!((take.delivered, take.gaps.len()), (presented, 0));
-    assert!(tally.workers >= deaths);
-    tally
+    let faults: usize = tally.deaths.iter().sum();
+    assert!(
+        faults >= deaths,
+        "{mode:?}, {frames} frames: only {faults} deaths"
+    );
+
+    let recoveries = books.process_recoveries();
+    for recovery in &recoveries {
+        assert!(
+            recovery.first_played.is_some(),
+            "{mode:?}, {frames} frames: no later generation played after worker {} faulted",
+            recovery.death.generation.get()
+        );
+    }
+    let played_after_end_observed = recoveries
+        .iter()
+        .filter(|recovery| recovery.elapsed_since_observed_end().is_some())
+        .count();
+    assert!(
+        played_after_end_observed > 0,
+        "{mode:?}, {frames} frames: no replacement played after its predecessor's end was observed"
+    );
+
+    let checked_held_slots: usize = books.workers[..books.reaped_before_shutdown]
+        .iter()
+        .map(|worker| {
+            worker
+                .process_end
+                .expect("the process was reaped")
+                .checked_held_slots
+        })
+        .sum();
+    assert!(
+        checked_held_slots > 0,
+        "{mode:?}, {frames} frames: no held slots checked before reap during the run"
+    );
+    Evidence {
+        tally,
+        faults,
+        played_before_end_observed: faults - played_after_end_observed,
+        checked_held_slots,
+    }
 }

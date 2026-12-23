@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use crate::capture::{Recorder, Tape};
 use crate::desk::Desk;
-use crate::exchange::Exchange;
+use crate::exchange::{Deadline, Exchange};
 use crate::{Generation, Layout, Pace, Region};
 
 /// The endpoint of the device.
@@ -55,9 +55,7 @@ pub(crate) struct Block<'a, 'o> {
     pub(crate) sequence: u64,
     pub(crate) first: u64,
     pub(crate) frames: usize,
-    /// The reading of the clock at which the result of this period is too
-    /// late, if this very callback waits for it.
-    pub(crate) deadline: Option<u64>,
+    pub(crate) deadline: Deadline,
     pub(crate) input: &'a [&'a [f32]],
     pub(crate) output: &'a mut [&'o mut [f32]],
 }
@@ -175,8 +173,9 @@ impl<R: Region, P: Pace> Callback<R, P> {
     /// Handles one call of the device: `frames` frames that start at device
     /// frame `first`, with one buffer of that length for each channel.
     ///
-    /// The input goes to capture before anything else happens. The whole output
-    /// is written in every call.
+    /// The callback marks the deadline at entry, then gives the input to
+    /// capture before it handles the exchange. It writes the whole output in
+    /// every call.
     pub fn period(
         &mut self,
         first: u64,
@@ -184,8 +183,7 @@ impl<R: Region, P: Pace> Callback<R, P> {
         input: &[&[f32]],
         output: &mut [&mut [f32]],
     ) -> Report {
-        // The first thing of all, because the budget counts from here.
-        let deadline = self.exchange.deadline(&mut self.pace, frames);
+        let deadline = self.exchange.deadline(&self.region, &mut self.pace, frames);
         let report = match self.examine(first, frames, input, output) {
             Err(fault) => {
                 self.desk.tally.refused.add(1);

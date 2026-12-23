@@ -15,7 +15,7 @@
 //!   either the block that this worker made for exactly this offer or silence.
 //!   It allocates nothing, takes no lock and never waits past the deadline.
 //! - [`Control`] arms takes and renews their lease, and it attaches, detaches
-//!   and reclaims workers by their [`Generation`].
+//!   and reclaims workers by their [`Enlistment`].
 //! - The [`Consumer`] reads the take: its start, its frames in order, every gap
 //!   and its end. A file writer will stand here.
 //! - A [`Worker`] takes a period, reads its inputs, writes its outputs and
@@ -35,7 +35,7 @@
 //! use std::sync::Arc;
 //!
 //! use librecompose_audio_handoff::{
-//!     Captured, Epoch, Mode, Output, Polling, Report, Setup, SharedRegion, TakeId, Worker,
+//!     Captured, Epoch, Mode, Output, Polling, Report, Setup, SharedRegion, TakeId,
 //! };
 //!
 //! let setup = Setup {
@@ -52,12 +52,12 @@
 //! };
 //! let layout = setup.layout()?;
 //! let region = Arc::new(SharedRegion::new(layout));
-//! let mut handoff = setup.prepare(Arc::clone(&region), Polling::new())?;
+//! let mut handoff = setup.prepare(region, Polling::new())?;
 //!
 //! // Control attaches a worker once it is ready, and arms a take on input 0.
-//! let generation = handoff.control.enlist()?;
-//! let mut worker = Worker::open(region, layout, generation)?;
-//! handoff.control.attach(generation)?;
+//! let enlistment = handoff.control.enlist()?;
+//! let mut worker = handoff.control.open_worker(&enlistment)?;
+//! handoff.control.attach(&enlistment)?;
 //! handoff.control.arm(TakeId(7), &[0])?;
 //!
 //! // The device presents frames 0 to 63. There is nothing to play yet.
@@ -76,7 +76,7 @@
 //!
 //! // The next period plays the result.
 //! let report = handoff.callback.period(64, 64, &[&guitar], &mut [&mut monitor]);
-//! let played = Output::Played { generation, sequence: 0 };
+//! let played = Output::Played { generation: enlistment.generation(), sequence: 0 };
 //! assert!(matches!(report, Report::Period(period) if period.output == played));
 //! assert_eq!(monitor, [0.5; 64]);
 //!
@@ -137,7 +137,9 @@ mod worker;
 
 pub use callback::{Callback, Capture, Fault, Output, PeriodReport, Report, Silence};
 pub use capture::{Captured, Consumer, End, Frames, TakeId, TakeStart};
-pub use control::{ArmError, AttachError, Control, EnlistError, Gone, NoTake, Stop};
+pub use control::{
+    ArmError, AttachError, Control, EnlistError, Enlistment, Gone, NoTake, OpenWorkerError, Stop,
+};
 pub use counters::Counters;
 pub use pace::{Pace, Polling};
 pub use region::{ForeignRegion, LAYOUT_VERSION, Layout, Region, Sample, SharedRegion, Word};

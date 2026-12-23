@@ -64,7 +64,7 @@ flowchart TB
 | It crashes | Everything ends, also the take | The take is whole. A new worker plays again. |
 | It writes where it must not | Anything can break | It can garble the sound that plays. The take is whole. With the mapped file of A2a a hostile worker could still [end the recorder](../compatibility/a2a-dry-first-handoff.md#boundaries). |
 
-**Implemented** in A2a: each worker has a generation, and a result of an older one never plays. A slot comes back only when its worker gave it back, its thread was joined or its process was reaped. A worker process whose starter is gone ends by itself, also while its effect hangs. What decides when to kill and replace a worker is test code so far, and A2b builds it.
+**Implemented** in A2a: the parent registers each worker with its own prepared handoff. A local generation number identifies its offers. Proof of worker exit from another preparation cannot release this worker, even if both devices assigned generation 1. A slot comes back only when its worker gave it back, its thread was joined or its process was reaped. A worker process whose starter is gone ends by itself, also while its effect hangs. What decides when to kill and replace a worker is test code so far, and A2b builds it.
 
 After a timeout, a late result cannot overwrite a newer generation. A continuous dry take may coincide with silence on the processed monitor. If the desktop disappears, the recorder retains custody only through bounded finalization. A restarted desktop must wait for the writer to release the take before recovery.
 

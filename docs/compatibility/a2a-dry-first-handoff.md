@@ -1,8 +1,8 @@
 # A2a evidence · The dry-first handoff of a device period
 
-23 December 2026, on a local branch until the owner's architecture review · [Checkpoint](../development.md#current-checkpoint) · [Specification](../plan/audio.md#a2) · [Decision record](../adr/0007-device-period-handoff.md) · [Device periods](../architecture/09-audio-engine.md#execute-one-device-period) · [Recording](../architecture/10-recording-pipeline.md)
+23 December 2026, [review corrections](#architecture-follow-up) on a local branch pending the owner’s decision · [Checkpoint](../development.md#current-checkpoint) · [Specification](../plan/audio.md#a2) · [Decision record](../adr/0007-device-period-handoff.md) · [Device periods](../architecture/09-audio-engine.md#execute-one-device-period) · [Recording](../architecture/10-recording-pipeline.md)
 
-A musician says: “I record a guitar through an amp plug-in. If the plug-in stalls or dies in the middle of a take, I want the whole take. And tell me exactly when my monitor went silent.” A2a makes this true for a synthetic device and a synthetic effect. The callback of the device copies the dry input before it does anything else. Then it offers the period to a worker, waits no longer than a deadline, and plays either the block that this worker made for exactly this period or silence. It reports which of the two it was, and why.
+A musician says: “I record a guitar through an amp plug-in. If the plug-in stalls or dies in the middle of a take, I want the whole take. And tell me exactly when my monitor went silent.” A2a makes this true for a synthetic device and a synthetic effect. The callback marks its deadline at entry and captures the dry input before any processing. It offers a block to a worker and plays a matching, timely result or silence. Same-period monitoring waits up to its deadline. Delayed monitoring plays the preceding result without waiting. It reports which of the two it was, and why.
 
 A2a is the first half of roadmap package A2. It proves the rules three times with the same code: in scripted time, with the worker on a thread, and with the worker in another process that gets killed. It qualifies no hardware. That is [G1](../development.md#qualification-gates).
 
@@ -68,7 +68,7 @@ The safe crate [`librecompose-audio-handoff`](../../crates/audio-handoff/src/lib
 
 ### The rules in short
 
-- **A take loses nothing that the queue has room for.** The input goes to capture before the exchange is touched. A period is admitted whole or not at all, and what is missing is a gap that the consumer can state.
+- **A take loses nothing that the queue has room for.** Only the deadline observation precedes input validation. The callback captures dry input before reading processed samples, consuming a result or offering a new block. A period is admitted whole or not at all, and what is missing is a gap that the consumer can state.
 - **A block plays only if** the current worker made it for exactly this period, it was found before the deadline, it is as long as the period that plays it and every sample is finite. The current generation is read last, after the whole block was copied.
 - **A slot comes back only with proof.** The worker gave it back, its thread was joined or its process was reaped. A timeout is no proof. While workers hold every slot, nothing is offered.
 - **A take without control ends.** Each renewal allows at most the prepared lease from the next frame on. A take that ran out cannot be revived.
@@ -84,11 +84,11 @@ The safe crate [`librecompose-audio-handoff`](../../crates/audio-handoff/src/lib
 |---|---|
 | Preparation | `Setup::layout`, `Setup::prepare`, which refuses a region that was used before, `SharedRegion::new`, `Layout::new` and its sizes |
 | Device | `Callback::period`, which returns a `Report` |
-| Control | `Control::arm`, `renew`, `stop`, `position`, `enlist`, `attach`, `detach`, `reclaim`, `owed`, `hung`, `counters`, `close`. The proof is `Gone::returned`, `Gone::joined` or `Gone::vouched`. |
+| Control | `Control::arm`, `renew`, `stop`, `position`, `enlist`, `open_worker`, `attach`, `detach`, `reclaim`, `owed`, `hung`, `counters`, `close`. The proof is `Gone::returned`, `Gone::joined` or `Gone::vouched`. |
 | Consumer | `Consumer::read`, `Consumer::release` |
 | Worker | `Worker::open`, `generation`, `take`, `input`, `output`, `complete` |
 | Seams | `Pace` with the implementation `Polling`, `Region` with `Word` and `Sample` |
-| Between processes | `RegionFile::create`, `RegionFile::map`, `WorkerProcess::start`, `generation`, `line`, `kill`, `reap`, and `from_starter` in the worker. A start that fails returns `NotStarted` with the proof that there is no worker. |
+| Between processes | `RegionFile::create`, `RegionFile::map`, `WorkerProcess::start`, `generation`, `line`, `kill`, `reap`, and `from_starter` in the worker. A failed first spawn returns `StartError::NotStarted` with proof. A repeated attempt returns `StartError::Unavailable` without proof. |
 
 ## Why a sample that one side reads was written completely
 
@@ -126,6 +126,8 @@ It links. An index planted into the capture queue makes it fail. The second comm
 
 ## Tests
 
+These counts, walk sizes and mutation results describe the original submission at `6d56bb7`.
+
 | | At the start | With A2a |
 |---|---:|---:|
 | Tests in each profile | 916 | 1054 |
@@ -152,9 +154,25 @@ These are 83 unit tests, 948 acceptance tests, 14 documentation examples and 9 c
 No test asserts a duration. Each one forces the order itself or asserts what holds in every order. The tests of both crates also passed three times in a row while 48 busy loops loaded the 32 logical cores:
 
 ```sh
-for i in $(seq 48); do sh -c 'while :; do :; done' & done
-for i in 1 2 3; do cargo test --release --locked --offline -p librecompose-audio-handoff -p librecompose-audio-handoff-process; done
-kill $(jobs -p)
+bash <<'CHECK'
+set -eu
+workers=()
+cleanup() {
+    for pid in "${workers[@]}"; do
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+for ((i = 0; i < 48; i++)); do
+    sh -c 'while :; do :; done' &
+    workers+=("$!")
+done
+for i in 1 2 3; do
+    cargo test --release --locked --offline -p librecompose-audio-handoff -p librecompose-audio-handoff-process
+done
+CHECK
 ```
 
 What holds in every order also holds when next to nothing plays. Under that load the free runs of `threads.rs` and `processes.rs` played between 0 and 2,584 of their 5,000 periods. With `-- --nocapture` they say how often each outcome occurred.
@@ -266,6 +284,8 @@ From the application root, on the settled tree:
 
 ## Measurements
 
+The timing tables and original fault and long runs below describe the initial implementation at `6d56bb7`. Keep them separate from measurements of the corrected implementation.
+
 ```sh
 cargo run --release --locked --offline -p librecompose-audio-handoff-process --example measure -- 6 3
 ```
@@ -315,7 +335,7 @@ A percentile stands here only if at least ten periods lie above it, so there is 
 
 - **A process costs about as much as a thread in the median**, because both sides poll and no scheduler has to wake anybody. The largest difference is 0.52 µs, at 128 frames. The price is a busy core for each worker. With a real wake-up the figures will differ, and G1 measures that.
 - **The callback itself is small.** With the exchange its median is 0.14 % of a period of 64 frames and 0.09 % of one of 1,024.
-- **The rare long times come from the system.** One round trip of 128 frames took 1,127 µs, where the median is 2.04 µs. Nothing here has a realtime priority.
+- **The cause of the rare long times was not isolated.** One round trip of 128 frames took 1,127 µs, where the median is 2.04 µs. Nothing here has a realtime priority.
 - **Periods are missed when load and round trip no longer fit into the budget.** A load of 50 % misses every period at a budget of 50 % and next to none at 70 %. One period later there is room for 75 %.
 
 ## The fault run and the long run
@@ -326,7 +346,7 @@ A percentile stands here only if at least ten periods lie above it, so there is 
 cargo run --release --locked --offline -p librecompose-audio-handoff-process --example fault_run
 ```
 
-| Frames | Periods played | Frames of the take | Silent at the kills | At the hang | At the stall | Elsewhere | From each death to the next played period |
+| Frames | Periods played | Frames of the take | Silent at the kills | At the hang | At the stall | Elsewhere | From supervisor observation or action to next playback |
 |---:|---:|---:|---:|---:|---:|---:|---|
 | 64 | 8,060 of 8,250 | 528,000 of 528,000 | 0 | 201.3 ms | 50.7 ms | 1.3 ms | 1.3 ms, 1.9 ms, 1.3 ms |
 | 128 | 4,031 of 4,125 | 528,000 of 528,000 | 0 | 200.0 ms | 50.7 ms | 0 | 2.6 ms, 1.3 ms, 2.6 ms |
@@ -335,7 +355,7 @@ cargo run --release --locked --offline -p librecompose-audio-handoff-process --e
 
 At every length the take has each frame that the device presented and no gap, every block that played belongs to its offer, and there were three replacements, one of them by the hang rule. The silence at the hang is the hang limit and the silence at the stall is the stall, each to the next whole period. “Elsewhere” is a single period without a planned fault. Its block came late, and half a period of 64 frames is only 0.67 ms.
 
-The kills come right after a callback, and this small worker is ready again in about a millisecond, so a kill costs one period at most here. A real plug-in needs longer to start. These are measurements of one machine under the default scheduling. No test asserts them.
+These original figures start when the supervisor decides to end a worker or observes an exit. They end at the start of the next callback reporting playback, regardless of generation. They do not measure worker readiness or guarantee a maximum outage. A real plug-in can have a different startup cost.
 
 **The long run** lets workers die at seeded random moments, in eight runs side by side with one take each. A period lasts 150 µs, whatever its length, to get many deaths in a short time. Workers are killed from outside. At seeded periods they also exit halfway through a block, hang, lag or return a NaN.
 
@@ -401,6 +421,51 @@ The corrections went back to the same two agents. Both found all of their points
 | This page said too much about the lints, the clock of the standard library and the walks, and counted the breaks of the reviewers wrongly | Corrected |
 
 In a third, narrow round both looked at these corrections as well. Neither had an objection to the code or the tests, and they corrected three sentences here. One of them still saw the test of the living worker miss once in 3,600 runs. That is why it now does everything four times. The developer alone has checked this change and the three sentences.
+
+## Architecture follow-up
+
+The original four commits ending at `6d56bb7` passed 1,054 tests per profile on Linux. Independent cases found behaviors that the original checks allowed.
+
+| Case | Correction and regression |
+|---|---|
+| A worker completed during the next callback's dry copy. The delayed monitor played it. | A single read of the previous ownership word fixes the deadline at entry. The [regression](../../crates/audio-handoff/tests/pipelined_deadline.rs) forces completion after dry capture. The block is late, both output frames are positive zero and both dry samples are intact. |
+| A six-input device recorded one input. A read returned 5,120 frames. | The [consumer](../../crates/audio-handoff/src/capture.rs) limits each read to the smaller of the requested count and 4,096 frames. A zero limit leaves samples queued. |
+| A renewal succeeded after the callback had already decided to end the take. A stop could disagree with the end reason. | One atomic word arbitrates expiry, renewal, stop and device closure. [Forced schedules](../../crates/audio-handoff/src/capture/walk.rs) cover both winners and two competing renewals. A take armed at frame 100 with a four-frame lease admits [100, 104) and closes at 104. |
+| Proof for a worker numbered 1 from an earlier preparation could release a living worker numbered 1. | [Control](../../crates/audio-handoff/src/control.rs) retains the preparation identity through `Enlistment`. Attachment and reclamation reject foreign registrations. The callback uses the original 24-bit generation field. |
+| Two regions with different word and sample boundaries both used 1,424 bytes. | For one input and one output, two slots of 65 frames and three slots of 38 frames have equal byte lengths. The [mapping](../../crates/audio-handoff-process/src/mapping.rs) verifies the fixed six-word header before accessing the variable part in either direction. |
+| The long run counted planned replacements and shutdown toward its quota. The timing report could count a block from the old worker. | The [long run](../../crates/audio-handoff-process/examples/long_run.rs) counts faults among attached workers. The [fault run](../../crates/audio-handoff-process/examples/fault_run.rs) requires the immediate successor to play after each scheduled failure. |
+
+The control side opens a local worker through `Control::open_worker`. A registration allows one start across all clones and both placements. [Startup tests](../../crates/audio-handoff-process/tests/starts.rs) check a failed initial launch, a duplicate launch while the first worker is alive and an unused registration retired before launch. A process keeps its registration at the parent and receives the numeric generation. `Gone::returned` returns no proof for a worker opened by number alone. A trusted adapter must start the correct program against the matching region and pair a thread with its own registration. These rules add no allocation or synchronization to the device callback.
+
+The walks use the same bounds as above. The delayed walk now distinguishes a result available at entry from one completed during capture. The dry walks test competing end claims. The counts are for the revised set of states.
+
+| Walk | Short | Every atomic step |
+|---|---:|---:|
+| Takes | 165,585 | 864,366 |
+| Lease | 413,044 | 2,511,293 |
+| Same period | 2,241,532 | 12,253,839 |
+| One period later | 573,100 | 4,243,343 |
+
+Run the four full walks with the [command above](#every-order-of-steps). The two timing-accounting tests live in the example and need this additional invocation.
+
+```sh
+cargo test --release --locked --offline -p librecompose-audio-handoff-process --example fault_run
+```
+
+The timing interval starts when the parent first observes the old worker's line close. It ends at the return of the first callback that reports playback from a later generation. If playback already resumed before closure was observed, the report records the ordering without estimating an interval. A held-slot check compares the slot words at observed closure and immediately before reaping. The [forced ordering test](../../crates/audio-handoff-process/tests/worker_ends.rs) separately verifies that neither occupied slot can be offered again until the corresponding process is reaped and the registration reclaimed.
+
+**Linux recheck on 23 December 2026.** The corrected audio crates contribute 154 tests to the workspace. The four full walks and two example tests run separately. The [compiled panic check](#the-compiled-code) also passed with its test clock. The following observations came from the [fault and long run commands](#the-fault-run-and-the-long-run) with local process communication available. A restricted shell denied the worker's local socket query. The same tests ran in the IDE terminal without changing the protocol.
+
+| Frames per period | Played | Captured / presented frames | Immediate successors heard |
+|---:|---:|---:|---:|
+| 64 | 8,055 / 8,250 | 528,000 / 528,000 | 3 / 3 |
+| 128 | 4,031 / 4,125 | 528,000 / 528,000 | 3 / 3 |
+| 256 | 2,016 / 2,063 | 528,128 / 528,128 | 3 / 3 |
+| 1,024 | 504 / 516 | 528,384 / 528,384 | 3 / 3 |
+
+The long run with seed 1 covered 332,816 periods. All eight takes were gap-free. The supervisor counted 9,146 requested kills, 217 hang responses and 1,037 independent exits. Each of these 10,400 faults was followed by playback from a newer generation. One later block can establish recovery after several successive failures. In 65 cases playback resumed before the supervisor observed the line close. The run compared 4,506 held slots before reaping, excluding shutdown. These are counts from one execution under ordinary scheduling.
+
+After reaching its quota the supervisor stops requesting kills and proactive replacements. It waits for playback from a newer generation within the device's period limit. A further exit or hang resets that check. The final comparison requires a later generation to have played after every recorded fault. Neither successful playback nor any duration measured here qualifies real devices or plug-ins.
 
 ## Boundaries
 
@@ -487,7 +552,7 @@ The lease is how long a take goes on when the control side is gone. A longer one
 
 ### The hang limit
 
-The limit is how long the monitor stays silent before the supervisor kills a worker that does not answer. Killing too early turns a short stall into the start of a new process and loses what the plug-in had not saved. Killing too late prolongs the silence. **Proposal:** as long as the replacement takes. The silence is then never more than twice the shortest possible. The worker of this package is ready in [about a millisecond](#the-fault-run-and-the-long-run). A plug-in that loads its sounds needs longer, and nobody has measured it here. Until A2b has, one second, 48,000 frames at 48 kHz.
+The limit is how long the monitor stays silent before the supervisor kills a worker that does not answer. Killing too early turns a short stall into the start of a new process and loses what the plug-in had not saved. Killing too late prolongs the silence. The [fault run](#the-fault-run-and-the-long-run) measures a synthetic monitor interruption. It provides no upper bound for plug-in startup, state restoration or scheduler delay. **Proposal.** Start A2b with one second, 48,000 frames at 48 kHz, and compare it with measured stalls and recovery times before choosing a product threshold. The experiment above uses 9,600 frames.
 
 ### What G1 has to measure to choose the mode
 

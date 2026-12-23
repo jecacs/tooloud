@@ -90,7 +90,10 @@ impl RegionFile {
     ///
     /// Whatever the system says.
     pub fn map(&self) -> io::Result<Mapping> {
-        Mapping::new(&self.file, self.layout)
+        let mapping = Mapping::new(&self.file, self.layout)?;
+        // This is the layout used to create the file, even before preparation.
+        mapping.touch();
+        Ok(mapping)
     }
 
     /// Another handle to the file, for a process that is about to start.
@@ -131,8 +134,23 @@ unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
 impl Mapping {
-    /// Maps a file that holds a region of this layout.
-    pub(crate) fn new(file: &File, layout: Layout) -> io::Result<Self> {
+    /// Checks that the file holds a prepared region of the worker's layout
+    /// before touching the slots.
+    pub(crate) fn for_worker(file: &File, layout: Layout) -> io::Result<Self> {
+        let mapping = Self::new(file, layout)?;
+        // SAFETY: the mapping starts at a page boundary and its length covers
+        // the fixed header of Words. The slots are used only if it matches.
+        let header = unsafe { mapping.start.cast().as_ref() };
+        layout
+            .recognize_header(header)
+            .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        mapping.touch();
+        Ok(mapping)
+    }
+
+    /// Maps the bytes. The caller must know or check the layout before giving
+    /// the mapping out or touching anything beyond its fixed header.
+    fn new(file: &File, layout: Layout) -> io::Result<Self> {
         // An access behind the end of the file would end the process.
         if file.metadata()?.len() != length(layout) as u64 {
             let error = "the file does not have the size of the region";
@@ -153,12 +171,10 @@ impl Mapping {
         };
         // The one address that says that it failed is -1.
         let start = NonNull::new(start.cast()).filter(|start| start.addr().get() != usize::MAX);
-        let mapping = Self {
+        Ok(Self {
             start: start.ok_or_else(io::Error::last_os_error)?,
             layout,
-        };
-        mapping.touch();
-        Ok(mapping)
+        })
     }
 
     /// Reads all of it once, so that every page is in place before the first
@@ -204,6 +220,11 @@ impl Drop for Mapping {
 mod tests {
     use std::io::Seek;
     use std::os::unix::fs::MetadataExt;
+    use std::sync::Arc;
+
+    use librecompose_audio_handoff::{
+        Epoch, ForeignRegion, Generation, LAYOUT_VERSION, Mode, Polling, Setup, Worker,
+    };
 
     use super::*;
 
@@ -274,5 +295,70 @@ mod tests {
         fs::remove_file(path).expect("it is there");
         let refused = Mapping::new(&handle, layout()).expect_err("it is read-only");
         assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    }
+
+    fn prepare(file: &RegionFile) -> Arc<Mapping> {
+        let layout = file.layout;
+        let setup = Setup {
+            epoch: Epoch(1),
+            rate: 48_000,
+            inputs: layout.inputs(),
+            outputs: layout.outputs(),
+            queue_frames: 512,
+            slots: layout.slots(),
+            slot_frames: layout.slot_frames(),
+            mode: Mode::OnePeriodLater,
+            lease: 48_000,
+            hang_limit: 256,
+        };
+        let region = Arc::new(file.map().expect("the host can map a blank region"));
+        setup
+            .prepare(Arc::clone(&region), Polling::new())
+            .expect("the setup is valid");
+        region
+    }
+
+    fn refuse(file: &RegionFile, layout: Layout, reason: ForeignRegion) {
+        let error = Mapping::for_worker(&file.file, layout).expect_err("the layout is foreign");
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            error.get_ref().and_then(|error| error.downcast_ref()),
+            Some(&reason)
+        );
+    }
+
+    #[test]
+    fn equal_file_lengths_do_not_let_a_worker_see_another_slot_layout() {
+        let two = Layout::new(1, 1, 2, 65).expect("it is valid");
+        let three = Layout::new(1, 1, 3, 38).expect("it is valid");
+        assert_eq!((two.words(), three.words()), (48, 64));
+        for (host, foreign) in [(two, three), (three, two)] {
+            let file = RegionFile::create(host).expect("there is room");
+            assert_eq!(file.file.metadata().expect("it is open").len(), 1_424);
+            let _host = prepare(&file);
+            refuse(&file, foreign, ForeignRegion::Dimensions);
+
+            let matched = Mapping::for_worker(&file.file, host).expect("the header matches");
+            let generation = Generation::new(1).expect("it is valid");
+            Worker::open(matched, host, generation).expect("the worker can attach");
+        }
+    }
+
+    #[test]
+    fn a_worker_reports_a_wrong_length_or_header() {
+        let layout = layout();
+        let file = RegionFile::create(layout).expect("there is room");
+        let shorter = Layout::new(6, 2, 2, 99).expect("it is valid");
+        let error = Mapping::for_worker(&file.file, shorter).expect_err("the file is too long");
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            "the file does not have the size of the region"
+        );
+
+        refuse(&file, layout, ForeignRegion::Unprepared);
+        let host = prepare(&file);
+        host.words()[1].store(LAYOUT_VERSION + 1);
+        refuse(&file, layout, ForeignRegion::Version(LAYOUT_VERSION + 1));
     }
 }

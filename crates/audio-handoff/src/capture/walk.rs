@@ -20,7 +20,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::{Captured, Consumer, End, Phase, Progress, Recorder, Status, TakeId, Tape};
+use super::{
+    Captured, Consumer, End, LEASE_ENDED, Phase, Progress, Recorder, Status, TakeId, Tape,
+};
 use crate::desk::Desk;
 use crate::exchange::{Exchange, Timing};
 use crate::walk::steps::{Clock, Kind, Place, Side, Step, answer};
@@ -91,14 +93,16 @@ struct State {
     take: Take,
     /// The calls of the device that have ended.
     calls: u8,
-    /// What the present call found when it began.
-    before: Before,
+    /// What the present call found.
+    before: Period,
     /// How often control has begun to arm, to renew and to stop.
     begun: [u8; 3],
     /// Where the take stood when control began what it is doing.
     stage_before: Stage,
     /// The position that control has read for a renewal.
     position: u64,
+    /// Whether control has actually renewed or confirmed an armed take.
+    renewed: bool,
 }
 
 /// What really became of the take that was armed last.
@@ -109,11 +113,12 @@ struct Take {
     stage: Stage,
     /// Control has taken it back before it started.
     cancelled: bool,
-    /// Control has asked for its end.
-    stopping: bool,
     first: u64,
     /// The end of the last period that was presented to it.
     end: u64,
+    /// The frame from which the active lease is measured.
+    lease_from: u64,
+    /// The reason selected by the winner, once the end is decided.
     reason: u8,
     /// One bit for each frame that went into the queue.
     admitted: u32,
@@ -138,17 +143,29 @@ enum Learned {
     End,
 }
 
-/// What a call of the device finds. Whatever happens before it begins has to
-/// count, and whatever happens during it may.
-#[derive(Clone, Copy, Debug)]
-struct Before {
-    /// The number of the take that waits for a period, or zero.
-    armed: u8,
-    stopping: bool,
-    /// The queue has room for the period.
-    fits: bool,
-    /// The period ends after the lease.
-    over: bool,
+#[derive(Clone, Copy, Debug, Default)]
+struct Period {
+    lease: PeriodLease,
+    /// What room the callback found when it read the consumer's position.
+    fits: Option<bool>,
+    wrote: bool,
+    finished: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PeriodLease {
+    #[default]
+    NoTake,
+    Pending,
+    Rejected,
+    Presented,
+    Last,
+}
+
+impl PeriodLease {
+    fn presented(self) -> bool {
+        matches!(self, Self::Presented | Self::Last)
+    }
 }
 
 /// What came of a call of the device.
@@ -358,15 +375,11 @@ impl Dry {
             cells: [0; CELLS],
             take: Take::nothing(0, Stage::Gone),
             calls: 0,
-            before: Before {
-                armed: 0,
-                stopping: false,
-                fits: false,
-                over: false,
-            },
+            before: Period::default(),
             begun: [0; 3],
             stage_before: Stage::Gone,
             position: 0,
+            renewed: false,
         };
         (world, state)
     }
@@ -384,7 +397,7 @@ impl Dry {
         };
         let period = self.period(state);
         if point.is_first() {
-            state.before = state.finds(period, &self.plan);
+            state.before = Period::default();
         }
         let found = state.access(place, kind);
         self.check_access(state, period, place, kind, found)?;
@@ -416,15 +429,18 @@ impl Dry {
         let State { take, before, .. } = state;
         let stage = take.stage;
         let is_right = match (place, kind) {
-            (
-                Place::Status
-                | Place::Selected
-                | Place::Chosen(_)
-                | Place::Renewed
-                | Place::Written
-                | Place::Read,
-                Kind::Load,
-            ) => true,
+            (Place::Status, Kind::Load) => {
+                if period.is_some() && stage == Stage::Rolling {
+                    before.lease = PeriodLease::Pending;
+                }
+                true
+            }
+            (Place::Selected | Place::Chosen(_) | Place::Written, Kind::Load) => true,
+            (Place::Read, Kind::Load) => {
+                before.fits =
+                    period.map(|(_, count)| held + count as u64 <= self.plan.queue_frames as u64);
+                before.lease.presented()
+            }
             (Place::Position, Kind::Store(position)) => {
                 period.is_some_and(|(first, count)| position == first + count as u64)
             }
@@ -435,7 +451,9 @@ impl Dry {
                     take.stage = Stage::Rolling;
                     take.first = first;
                     take.end = first;
-                    stage == Stage::Armed
+                    take.lease_from = first;
+                    before.lease = PeriodLease::Pending;
+                    stage == Stage::Armed && state.cells[index(Place::Renewed)] == first
                 }
                 (Phase::Idle, None) => {
                     take.stage = Stage::Gone;
@@ -446,20 +464,68 @@ impl Dry {
             },
             (Place::Status, Kind::Store(to)) => {
                 take.stage = Stage::Ended;
-                take.reason = state.cells[index(Place::Reason)] as u8;
-                if take.stopping && take.reason != End::Stopped as u8 {
-                    self.seen.insert("a stop met another end");
-                }
-                let is_the_reason = match take.reason {
-                    1 => take.stopping,
-                    2 => period.is_some() && before.over && !before.stopping,
-                    3 => period.is_none() && !before.stopping,
+                before.finished = true;
+                let period_is_done = match (period, before.lease) {
+                    (None, _) | (Some(_), PeriodLease::Rejected) => true,
+                    (Some(_), PeriodLease::Last) => before.fits == Some(before.wrote),
                     _ => false,
                 };
-                stage == Stage::Rolling && Status::read(to).phase == Phase::Ended && is_the_reason
+                stage == Stage::Rolling
+                    && Status::read(to).phase == Phase::Ended
+                    && take.reason != 0
+                    && state.cells[index(Place::Reason)] == u64::from(take.reason)
+                    && state.cells[index(Place::End)] == take.end
+                    && period_is_done
             }
             (Place::Start, Kind::Store(_)) => matches!(stage, Stage::Gone | Stage::Armed),
-            (Place::End | Place::Reason, Kind::Store(_)) => stage == Stage::Rolling,
+            (Place::Renewed, Kind::Store(from)) => {
+                matches!(stage, Stage::Gone | Stage::Armed)
+                    && period.is_some_and(|(first, _)| from == first)
+            }
+            (Place::Renewed, Kind::Load) => {
+                let expected = if take.reason == 0 {
+                    take.lease_from
+                } else {
+                    LEASE_ENDED
+                };
+                let pending = period.is_none() || before.lease == PeriodLease::Pending;
+                observe_lease(before, take, period, self.plan.lease);
+                stage == Stage::Rolling && pending && found == expected
+            }
+            (Place::Renewed, Kind::Replace(from, LEASE_ENDED)) => {
+                if from == found {
+                    let live = take.reason == 0 && from == take.lease_from;
+                    let accepts_end = match period {
+                        None => {
+                            take.reason = End::DeviceStopped as u8;
+                            true
+                        }
+                        Some((first, count)) => {
+                            let end = first + count as u64;
+                            let bound = u128::from(take.lease_from) + u128::from(self.plan.lease);
+                            take.reason = End::LeaseRanOut as u8;
+                            before.lease = PeriodLease::Rejected;
+                            if u128::from(end) == bound {
+                                take.end = end;
+                                before.lease = PeriodLease::Last;
+                                self.seen.insert("a lease ended on an exact fit");
+                            }
+                            u128::from(end) >= bound
+                        }
+                    };
+                    stage == Stage::Rolling && live && accepts_end
+                } else {
+                    if period.is_some() && take.reason == 0 {
+                        self.seen.insert("a renewal won against expiry");
+                    }
+                    observe_lease(before, take, period, self.plan.lease);
+                    stage == Stage::Rolling
+                }
+            }
+            (Place::End, Kind::Store(end)) => stage == Stage::Rolling && end == take.end,
+            (Place::Reason, Kind::Store(reason)) => {
+                stage == Stage::Rolling && reason != 0 && reason == u64::from(take.reason)
+            }
             (Place::Number(_), Kind::Store(_)) => !is_unread,
             // Only what control selected goes into the queue.
             (Place::Sample(sample), Kind::Store(_)) => {
@@ -468,7 +534,13 @@ impl Dry {
             (Place::Written, Kind::Store(written)) => {
                 let (first, count) = period.expect("the device has not stopped");
                 take.admitted |= bits(first, first + count as u64);
-                written == found + count as u64 && held <= self.plan.queue_frames as u64
+                let first_write = !before.wrote;
+                before.wrote = true;
+                before.lease.presented()
+                    && before.fits == Some(true)
+                    && first_write
+                    && written == found + count as u64
+                    && held <= self.plan.queue_frames as u64
             }
             _ => false,
         };
@@ -486,7 +558,6 @@ impl Dry {
         (first, count): (u64, usize),
     ) -> Result<(), Broken> {
         let end = first + count as u64;
-        let is_still_over = state.finds(Some((first, count)), &self.plan).over;
         let position = state.cells[index(Place::Position)];
         let State { take, before, .. } = state;
         let Report::Period(report) = report else {
@@ -500,48 +571,63 @@ impl Dry {
             return Err(format!("D6: control is told the position {position}"));
         }
 
-        let admitted = take.admitted & bits(first, end);
-        let must_not_go_on = before.stopping || before.over && is_still_over;
+        let presented = before.lease.presented();
+        let finished = matches!(before.lease, PeriodLease::Rejected | PeriodLease::Last);
         let is_right = match report.capture {
-            Capture::NoTake => match take.stage {
-                Stage::Gone | Stage::Ended => true,
-                // It was armed after the callback had looked.
-                Stage::Armed => take.number != before.armed,
-                Stage::Rolling => false,
-            },
-            Capture::Admitted => {
-                let is_whole = admitted == bits(first, end);
-                take.stage == Stage::Rolling && !must_not_go_on && is_whole
+            Capture::NoTake => {
+                matches!(before.lease, PeriodLease::NoTake | PeriodLease::Rejected) && !before.wrote
             }
+            Capture::Admitted => presented && before.wrote,
             Capture::Full => {
                 self.seen.insert("a period found the queue full");
-                let is_left_out = admitted == 0 && !before.fits;
-                take.stage == Stage::Rolling && !must_not_go_on && is_left_out
+                presented && before.fits == Some(false) && !before.wrote
             }
         };
-        if report.capture != Capture::NoTake {
-            take.end = end;
-        }
-        is_right.then_some(()).ok_or_else(|| {
-            let capture = report.capture;
-            format!("D3, D5, D6: {capture:?} at {first} of {take:?} after {before:?}")
-        })
+        (is_right && before.finished == finished)
+            .then_some(())
+            .ok_or_else(|| {
+                let capture = report.capture;
+                format!("D3, D5, D6: {capture:?} at {first} of {take:?} after {before:?}")
+            })
     }
 
     fn step_control(&mut self, state: &mut State) -> Result<(), Broken> {
-        let Step::Access(place, kind) = self.control.at(state.control).step else {
+        let point = self.control.at(state.control);
+        let Step::Access(place, kind) = point.step else {
             unreachable!("it has decided, so it accesses a word");
         };
+        let decision = DECISIONS[point.first_answer().unwrap() as usize];
         let found = state.access(place, kind);
         let take = &mut state.take;
         let stage = take.stage;
         let is_right = match (place, kind) {
-            (Place::Status | Place::Closed, Kind::Load) => true,
+            (Place::Status, Kind::Load) => {
+                if decision == Decision::Renew && Status::read(found).phase == Phase::Armed {
+                    state.renewed = true;
+                }
+                true
+            }
+            (Place::Closed | Place::Renewed, Kind::Load) => true,
             (Place::Position, Kind::Load) => {
                 state.position = found;
                 true
             }
-            (Place::Renewed, Kind::Store(bound)) => bound == state.position + self.plan.lease,
+            (Place::Renewed, Kind::Replace(from, _)) if from != found => true,
+            (Place::Renewed, Kind::Replace(from, to)) => {
+                let live = stage == Stage::Rolling && take.reason == 0 && take.lease_from == from;
+                match decision {
+                    Decision::Stop if to == LEASE_ENDED => {
+                        take.reason = End::Stopped as u8;
+                        live
+                    }
+                    Decision::Renew if to == take.lease_from.max(state.position) => {
+                        state.renewed = true;
+                        take.lease_from = to;
+                        live
+                    }
+                    _ => false,
+                }
+            }
             (Place::Take(_) | Place::Selected | Place::Chosen(_), Kind::Store(_)) => {
                 stage == Stage::Gone
             }
@@ -557,10 +643,7 @@ impl Dry {
                     self.seen.insert("control cancelled a take");
                     stage == Stage::Armed
                 }
-                Phase::Stopping => {
-                    take.stopping = true;
-                    stage == Stage::Rolling
-                }
+                Phase::Stopping => stage == Stage::Rolling && take.reason == End::Stopped as u8,
                 _ => false,
             },
             _ => false,
@@ -583,8 +666,7 @@ impl Dry {
     fn check_told(&mut self, state: &State, told: Told) -> Result<(), Broken> {
         let take = state.take;
         let is_new = take.number == state.begun[Decision::Arm as usize];
-        let is_over = matches!(take.stage, Stage::Gone | Stage::Ended);
-        let was_there = matches!(state.stage_before, Stage::Armed | Stage::Rolling);
+        let cannot_extend = take.stage == Stage::Gone || take.reason != 0;
         let is_right = match told {
             Told::Armed(Ok(())) => is_new && !take.cancelled,
             Told::Armed(Err(ArmError::DeviceStopped)) => {
@@ -597,12 +679,25 @@ impl Dry {
                 state.stage_before != Stage::Gone && !is_new
             }
             Told::Armed(Err(_)) => false,
-            Told::Renewed(true) => was_there,
-            Told::Renewed(false) | Told::Stopped(None) => is_over,
+            Told::Renewed(answer) => {
+                if !answer
+                    && state.stage_before == Stage::Rolling
+                    && take.reason == End::LeaseRanOut as u8
+                {
+                    self.seen.insert("expiry won against a renewal");
+                }
+                answer == state.renewed && (answer || cannot_extend)
+            }
+            Told::Stopped(None) => {
+                if state.stage_before == Stage::Rolling && take.reason == End::DeviceStopped as u8 {
+                    self.seen.insert("device closure won against a stop");
+                }
+                cannot_extend && (take.reason != End::Stopped as u8 || take.stage != Stage::Rolling)
+            }
             Told::Stopped(Some(Stop::Cancelled)) => {
                 take.cancelled && take.learned == Learned::Nothing
             }
-            Told::Stopped(Some(Stop::Ending)) => take.stopping,
+            Told::Stopped(Some(Stop::Ending)) => take.reason == End::Stopped as u8,
         };
         is_right
             .then_some(())
@@ -742,6 +837,7 @@ impl World for Dry {
         if let Move::Decide(decision) = next {
             state.begun[decision as usize] += 1;
             state.stage_before = state.take.stage;
+            state.renewed = false;
             (state.control, _) = self.control.answer(state.control, decision as u64);
             if self.plan.every_step {
                 return Ok(state);
@@ -812,6 +908,7 @@ impl World for Dry {
             begun,
             stage_before,
             position,
+            renewed,
         } = *state;
         let flag = |flag: bool, bit: u32| u8::from(flag) << bit;
         let words = [
@@ -823,17 +920,19 @@ impl World for Dry {
                 take.reason,
                 take.learned as u8,
                 calls,
-                before.armed,
+                before.lease as u8,
                 stage_before as u8,
-                flag(take.stopping, 0)
-                    | flag(before.stopping, 1)
-                    | flag(before.fits, 2)
-                    | flag(before.over, 3)
-                    | flag(take.cancelled, 4),
+                flag(before.fits.is_some(), 0)
+                    | flag(before.fits == Some(true), 1)
+                    | flag(before.wrote, 2)
+                    | flag(take.cancelled, 3)
+                    | flag(renewed, 4)
+                    | flag(before.finished, 5),
             ]),
             u64::from_le_bytes([begun[0], begun[1], begun[2], 0, 0, 0, 0, 0]),
             take.first,
             take.end,
+            take.lease_from,
             take.next,
             position,
         ];
@@ -883,7 +982,7 @@ fn places(tape: &Tape, desk: &Desk) -> Rc<HashMap<usize, Place>> {
     word(&tape.first, Place::Start);
     word(&tape.end, Place::End);
     word(&tape.reason, Place::Reason);
-    word(&tape.renewed, Place::Renewed);
+    word(&tape.lease_from, Place::Renewed);
     word(&tape.position, Place::Position);
     word(&tape.closed, Place::Closed);
     word(&tape.written, Place::Written);
@@ -928,9 +1027,9 @@ impl Take {
             number,
             stage,
             cancelled: false,
-            stopping: false,
             first: 0,
             end: 0,
+            lease_from: 0,
             reason: 0,
             admitted: 0,
             learned: Learned::Nothing,
@@ -939,24 +1038,20 @@ impl Take {
     }
 }
 
-impl State {
-    /// What a call of the device finds at this moment.
-    fn finds(&self, period: Option<(u64, usize)>, plan: &Plan) -> Before {
-        let take = &self.take;
-        let (first, count) = period.unwrap_or_default();
+/// Checks a lease observation while the callback is deciding about a period.
+fn observe_lease(before: &mut Period, take: &mut Take, period: Option<(u64, usize)>, lease: u64) {
+    if let Some((first, count)) = period {
         let end = first + count as u64;
-        let is_armed = take.stage == Stage::Armed;
-        // An armed take starts with this period.
-        let start = if is_armed { first } else { take.first };
-        let bound = self.cells[index(Place::Renewed)].max(start + plan.lease);
-        Before {
-            armed: if is_armed { take.number } else { 0 },
-            stopping: take.stage == Stage::Rolling && take.stopping,
-            fits: self.held() + count as u64 <= plan.queue_frames as u64,
-            over: end > bound,
+        if take.reason != 0 {
+            before.lease = PeriodLease::Rejected;
+        } else if u128::from(end) < u128::from(take.lease_from) + u128::from(lease) {
+            take.end = end;
+            before.lease = PeriodLease::Presented;
         }
     }
+}
 
+impl State {
     /// The frames in the queue that the consumer has not read.
     fn held(&self) -> u64 {
         self.cells[index(Place::Written)] - self.cells[index(Place::Read)]
@@ -1013,6 +1108,9 @@ fn walk_the_lease(every_step: bool) {
     };
     let mut expected = BTreeSet::from(EVENTS);
     expected.insert("a lease ran out");
+    expected.insert("a lease ended on an exact fit");
+    expected.insert("a renewal won against expiry");
+    expected.insert("expiry won against a renewal");
     assert_eq!(events(plan), expected);
 }
 
@@ -1020,14 +1118,169 @@ fn walk_the_lease(every_step: bool) {
 const EVENTS: [&str; 9] = [
     "a gap was stated",
     "a period found the queue full",
-    "a stop met another end",
     "a take was in the way",
     "a take was stopped",
     "control cancelled a take",
+    "device closure won against a stop",
     "the device cancelled a take",
     "the device ended a take",
     "the device had stopped",
 ];
+
+fn advance_until(
+    dry: &mut Dry,
+    state: &mut State,
+    next: Move,
+    ready: impl Fn(&Dry, &State) -> bool,
+) {
+    for _ in 0..64 {
+        if ready(dry, state) {
+            return;
+        }
+        *state = dry.after(state, next).expect("the step follows the rules");
+    }
+    panic!("the expected step was not reached");
+}
+
+fn control_ready(dry: &Dry, state: &State) -> bool {
+    dry.control.at(state.control).step == Step::Choose
+}
+
+fn claim_ready(dry: &Dry, state: &State) -> bool {
+    matches!(
+        dry.callback.at(state.callback).step,
+        Step::Access(Place::Renewed, Kind::Replace(_, LEASE_ENDED))
+    )
+}
+
+#[test]
+fn an_in_flight_renewal_and_expiry_agree_on_who_won() {
+    for renewal_first in [false, true] {
+        let (mut dry, mut state) = Dry::new(Plan {
+            periods: &[(0, 2), (2, 2)],
+            queue_frames: 3,
+            lease: 3,
+            limits: [1, 1, 0],
+            at_most: 3,
+            every_step: true,
+        });
+        state = dry.after(&state, Move::Decide(Decision::Arm)).unwrap();
+        advance_until(&mut dry, &mut state, Move::Control, control_ready);
+        advance_until(&mut dry, &mut state, Move::Callback, |_, state| {
+            state.calls == 1
+        });
+        advance_until(&mut dry, &mut state, Move::Callback, claim_ready);
+        state = dry.after(&state, Move::Decide(Decision::Renew)).unwrap();
+        advance_until(&mut dry, &mut state, Move::Control, |dry, state| {
+            matches!(
+                dry.control.at(state.control).step,
+                Step::Access(Place::Renewed, Kind::Replace(0, 2))
+            )
+        });
+
+        if !renewal_first {
+            state = dry.after(&state, Move::Callback).unwrap();
+            assert_eq!(
+                state.take.stage,
+                Stage::Rolling,
+                "end has yet to be published"
+            );
+        }
+        advance_until(&mut dry, &mut state, Move::Control, control_ready);
+        assert_eq!(state.renewed, renewal_first);
+        advance_until(&mut dry, &mut state, Move::Callback, |_, state| {
+            state.calls == 2
+        });
+        if renewal_first {
+            assert_eq!((state.take.stage, state.take.end), (Stage::Rolling, 4));
+        } else {
+            assert_eq!(
+                (state.take.reason, state.take.end),
+                (End::LeaseRanOut as u8, 2)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_in_flight_stop_and_device_closure_agree_on_who_won() {
+    for stop_first in [false, true] {
+        let (mut dry, mut state) = Dry::new(Plan {
+            periods: &[(0, 2)],
+            queue_frames: 3,
+            lease: 3,
+            limits: [1, 0, 1],
+            at_most: 3,
+            every_step: true,
+        });
+        state = dry.after(&state, Move::Decide(Decision::Arm)).unwrap();
+        advance_until(&mut dry, &mut state, Move::Control, control_ready);
+        advance_until(&mut dry, &mut state, Move::Callback, claim_ready);
+        state = dry.after(&state, Move::Decide(Decision::Stop)).unwrap();
+        advance_until(&mut dry, &mut state, Move::Control, |dry, state| {
+            matches!(
+                dry.control.at(state.control).step,
+                Step::Access(Place::Renewed, Kind::Replace(0, LEASE_ENDED))
+            )
+        });
+
+        if !stop_first {
+            state = dry.after(&state, Move::Callback).unwrap();
+            assert_eq!(
+                state.take.stage,
+                Stage::Rolling,
+                "end has yet to be published"
+            );
+        }
+        advance_until(&mut dry, &mut state, Move::Control, control_ready);
+        advance_until(&mut dry, &mut state, Move::Callback, |_, state| {
+            state.calls == 2
+        });
+        let reason = if stop_first {
+            End::Stopped
+        } else {
+            End::DeviceStopped
+        };
+        assert_eq!((state.take.reason, state.take.end), (reason as u8, 2));
+    }
+}
+
+#[test]
+fn expiry_rechecks_both_an_earlier_and_a_current_renewal() {
+    let (mut dry, mut state) = Dry::new(Plan {
+        periods: &[(0, 2), (2, 2), (7, 2)],
+        queue_frames: 2,
+        lease: 6,
+        limits: [1, 2, 0],
+        at_most: 2,
+        every_step: true,
+    });
+    state = dry.after(&state, Move::Decide(Decision::Arm)).unwrap();
+    advance_until(&mut dry, &mut state, Move::Control, control_ready);
+    advance_until(&mut dry, &mut state, Move::Callback, |_, state| {
+        state.calls == 1
+    });
+    state = dry.after(&state, Move::Decide(Decision::Renew)).unwrap();
+    advance_until(&mut dry, &mut state, Move::Control, |dry, state| {
+        matches!(
+            dry.control.at(state.control).step,
+            Step::Access(Place::Renewed, Kind::Replace(0, 2))
+        )
+    });
+    advance_until(&mut dry, &mut state, Move::Callback, claim_ready);
+    advance_until(&mut dry, &mut state, Move::Control, control_ready);
+    state = dry.after(&state, Move::Callback).unwrap();
+    assert!(matches!(
+        dry.callback.at(state.callback).step,
+        Step::Access(Place::Renewed, Kind::Replace(2, LEASE_ENDED))
+    ));
+    state = dry.after(&state, Move::Decide(Decision::Renew)).unwrap();
+    advance_until(&mut dry, &mut state, Move::Control, control_ready);
+    advance_until(&mut dry, &mut state, Move::Callback, |_, state| {
+        state.calls == 3
+    });
+    assert_eq!((state.take.stage, state.take.end), (Stage::Rolling, 9));
+}
 
 #[test]
 fn no_order_of_steps_breaks_a_rule_of_the_takes() {

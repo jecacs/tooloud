@@ -1,7 +1,7 @@
 //! The worker's side of the exchange.
 
 use crate::slot::{Slot, Ticket};
-use crate::{ForeignRegion, Generation, Layout, Region};
+use crate::{Enlistment, ForeignRegion, Generation, Layout, Region};
 
 /// The endpoint of one worker, on a thread or in another process.
 ///
@@ -15,6 +15,7 @@ pub struct Worker<R> {
     region: R,
     layout: Layout,
     generation: Generation,
+    enlistment: Option<Enlistment>,
     held: Option<Held>,
     /// The outputs that were written since the period was taken.
     written: Box<[bool]>,
@@ -48,8 +49,10 @@ impl<R: Region> Worker<R> {
     /// Opens a region as the worker of a generation. The control side attaches
     /// the generation once the worker has reported that this succeeded.
     ///
-    /// A generation has one worker. Whoever proves that it is gone counts on
-    /// that.
+    /// This is the entry point for a worker in another process. A generation
+    /// has one worker. Whoever proves that it is gone counts on that. A local
+    /// worker opened by its control can instead give itself back as
+    /// [`crate::Gone::returned`].
     ///
     /// # Errors
     ///
@@ -57,14 +60,28 @@ impl<R: Region> Worker<R> {
     /// other dimensions or not at all.
     pub fn open(region: R, layout: Layout, generation: Generation) -> Result<Self, ForeignRegion> {
         layout.recognize(&region)?;
-        Ok(Self {
+        Ok(Self::new(region, layout, generation, None))
+    }
+
+    pub(crate) fn new(
+        region: R,
+        layout: Layout,
+        generation: Generation,
+        enlistment: Option<Enlistment>,
+    ) -> Self {
+        Self {
             region,
             layout,
             generation,
+            enlistment,
             held: None,
             written: vec![false; layout.outputs()].into_boxed_slice(),
             expected: None,
-        })
+        }
+    }
+
+    pub(crate) fn into_enlistment(self) -> Option<Enlistment> {
+        self.enlistment
     }
 
     /// The generation of this worker.

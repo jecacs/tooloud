@@ -200,7 +200,9 @@ fn a_hung_thread_is_not_waited_for_and_keeps_its_slot_for_good() {
     let mut hung = Vec::new();
     let mut release = Vec::new();
     for period in 0..2 {
-        let generation = control.enlist().expect("a generation is left");
+        let enlistment = control.enlist().expect("a generation is left");
+        assert!(enlistment.claim_start(), "one thread per registration");
+        let generation = enlistment.generation();
         let (let_go, hangs) = channel::<()>();
         let (region, has_it) = (Arc::clone(&region), has_it.clone());
         hung.push(thread::spawn(move || {
@@ -211,7 +213,7 @@ fn a_hung_thread_is_not_waited_for_and_keeps_its_slot_for_good() {
             })
         }));
         release.push(let_go);
-        control.attach(generation).expect("it is new");
+        control.attach(&enlistment).expect("it is new");
         assert_eq!(sound(period), Output::Silent(Silence::Missed));
         assert_eq!(control.detach(), Some(generation));
     }
@@ -222,8 +224,8 @@ fn a_hung_thread_is_not_waited_for_and_keeps_its_slot_for_good() {
     // A thread cannot be killed, so there is never a proof. No later worker
     // gets anything to do, however long it goes on.
     let third = control.enlist().expect("a generation is left");
-    let mut worker = Worker::open(Arc::clone(&region), layout, third).expect("it is prepared");
-    control.attach(third).expect("it is new");
+    let mut worker = control.open_worker(&third).expect("it is prepared");
+    control.attach(&third).expect("it is new");
     for period in 2..50 {
         assert_eq!(sound(period), Output::Silent(Silence::NoSlot));
         assert_eq!(worker.take(), None);
@@ -271,8 +273,10 @@ fn record_until_the_effect_aborts() {
     for period in 0..2 {
         println!("{:?}", present(&mut handoff.callback, period).capture);
     }
-    let generation = handoff.control.enlist().expect("one is left");
-    handoff.control.attach(generation).expect("it is new");
+    let enlistment = handoff.control.enlist().expect("one is left");
+    assert!(enlistment.claim_start(), "one thread per registration");
+    let generation = enlistment.generation();
+    handoff.control.attach(&enlistment).expect("it is new");
     let effect = thread::spawn(move || {
         take_one(region, layout, generation, has_it, |_| abort());
     });

@@ -31,8 +31,8 @@ use crate::hang::Debt;
 use crate::walk::steps::{BUDGET, Clock, Kind, Place, Side, Step, answer};
 use crate::walk::{Broken, World, mix, pair, walk};
 use crate::{
-    Epoch, Generation, Given, Gone, Mode, Output, Region, Sample, Setup, SharedRegion, Silence,
-    Word, Worker,
+    Enlistment, Epoch, Generation, Given, Gone, Mode, Output, Region, Sample, Setup, SharedRegion,
+    Silence, Word, Worker,
 };
 
 type Moves = crate::walk::Moves<Move>;
@@ -187,7 +187,7 @@ fn wet(generation: u8, period: u8, dry: f32) -> [Option<f32>; 2] {
 /// The callback handles one period.
 fn play(exchange: &mut Exchange, period: &mut u8, region: &Shared, desk: &Desk) -> Played {
     let [mut left, mut right] = [[f32::NAN]; 2];
-    let deadline = exchange.deadline(&mut Clock, 1);
+    let deadline = exchange.deadline(region, &mut Clock, 1);
     let mut block = Block {
         sequence: u64::from(*period),
         first: u64::from(*period),
@@ -226,14 +226,14 @@ fn work(worker: &mut Worker<Shared>) -> Worked {
 }
 
 /// The supervisor does one of the things that are left to do.
-fn decide(control: &mut Control<Shared>, decided: &mut u8, [first, second]: [Generation; 2]) {
+fn decide(control: &mut Control<Shared>, decided: &mut u8, [first, second]: &[Enlistment; 2]) {
     let decision = answer(Step::Choose);
     match DECISIONS[decision as usize] {
         Decision::Detach => {
             control.detach();
         }
         Decision::AttachSecond => control.attach(second).expect("it is attached once"),
-        Decision::ReclaimFirst => assert!(control.reclaim(Gone::vouched(first))),
+        Decision::ReclaimFirst => assert!(control.reclaim(Gone::vouched(first.clone()))),
     }
     *decided |= 1 << decision;
 }
@@ -286,8 +286,8 @@ impl Wet {
         let desk = Arc::new(Desk::new());
         let tape = Arc::new(Tape::new(&setup));
         let mut control = Control::new(region.clone(), layout, tape, Arc::clone(&desk), &setup);
-        let generations = [1, 2].map(|_| control.enlist().expect("a generation is left"));
-        control.attach(generations[0]).expect("it is new");
+        let enlistments = [1, 2].map(|_| control.enlist().expect("a generation is left"));
+        control.attach(&enlistments[0]).expect("it is new");
 
         let (places, cells) = memory(&region, &desk);
         let callback = {
@@ -299,7 +299,8 @@ impl Wet {
                 move |(exchange, period)| play(exchange, period, &region, &desk),
             )
         };
-        let workers = generations.map(|generation| {
+        let workers = enlistments.each_ref().map(|enlistment| {
+            let generation = enlistment.generation();
             let worker = Worker::open(region.clone(), layout, generation);
             let worker = worker.expect("the region is the prepared one");
             Side::new(&places, worker, Worker::between_two_calls, work)
@@ -308,7 +309,7 @@ impl Wet {
             &places,
             (control, 0),
             |(_, decided)| *decided,
-            move |(control, decided)| decide(control, decided, generations),
+            move |(control, decided)| decide(control, decided, &enlistments),
         );
         let world = Self {
             later: mode == Mode::OnePeriodLater,
@@ -427,7 +428,16 @@ impl Wet {
                 Truth::Held { job, by: worker }
             }
             Truth::Held { job, by } if by == worker => {
-                let in_time = self.later || job.period == state.period && !state.passed;
+                let in_time = if self.later {
+                    let at_entry = self.callback.at(state.callback).is_first();
+                    if job.period + 1 == state.period && !at_entry {
+                        self.seen
+                            .insert("the previous result came during the callback");
+                    }
+                    job.period == state.period || job.period + 1 == state.period && at_entry
+                } else {
+                    job.period == state.period && !state.passed
+                };
                 let attached = state.is_attached(job.generation);
                 if !in_time {
                     self.seen.insert("a result came after its deadline");
@@ -521,6 +531,9 @@ impl Wet {
                     return Err("W8: the callback reads a sample twice".to_owned());
                 }
                 state.copied[output] = Some((done, state.is_attached(done.job.generation)));
+                // In pipelined mode the entry load comes before the callback
+                // looks up the attached generation for this period.
+                state.answered |= state.attached == Some(done.job.generation);
             }
             other => return Err(format!("W8: the callback does {other:?}")),
         }
@@ -943,8 +956,7 @@ fn walk_the_same_period(every_step: bool) {
         every_step,
     };
     let mode = Mode::SamePeriod { budget_percent: 50 };
-    let own = "a result came after its deadline";
-    assert_eq!(events(mode, bounds), events_and(own));
+    assert_eq!(events(mode, bounds), events_in_both_modes());
 }
 
 /// Walks in the mode “one period later”, and checks that everything happened.
@@ -954,12 +966,16 @@ fn walk_one_period_later(every_step: bool) {
         periods: 4,
         every_step,
     };
-    let own = "a first period had nothing to play";
-    assert_eq!(events(Mode::OnePeriodLater, bounds), events_and(own));
+    let mut expected = events_in_both_modes();
+    expected.extend([
+        "a first period had nothing to play",
+        "the previous result came during the callback",
+    ]);
+    assert_eq!(events(Mode::OnePeriodLater, bounds), expected);
 }
 
-/// What can happen in both modes, and one thing that happens in only one.
-fn events_and(own: &'static str) -> BTreeSet<&'static str> {
+/// What can happen in both modes.
+fn events_in_both_modes() -> BTreeSet<&'static str> {
     BTreeSet::from([
         "a debt grew",
         "a detached worker completed a period",
@@ -967,12 +983,12 @@ fn events_and(own: &'static str) -> BTreeSet<&'static str> {
         "a period had no worker",
         "a period passed a worker by",
         "a period was missed",
+        "a result came after its deadline",
         "a result settled a debt",
         "a slot was taken back from a dead worker",
         "an offer was withdrawn",
         "the first worker played",
         "the second worker played",
-        own,
     ])
 }
 

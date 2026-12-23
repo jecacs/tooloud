@@ -15,7 +15,6 @@
 mod rig;
 
 use std::process::ExitCode;
-use std::time::Duration;
 
 use librecompose_audio_handoff::{Epoch, Mode, Output, PeriodReport, Setup, Silence};
 
@@ -107,10 +106,10 @@ fn record(frames: usize) -> bool {
         take.gaps.len()
     );
     print_the_silence(&books);
-    print_the_deaths(&books);
+    let every_replacement_played = print_the_deaths(&books);
     let [killed, hung, ended] = tally.deaths;
     let is_whole = take.delivered == presented && take.gaps.is_empty();
-    let is_as_expected = is_whole && (killed, hung, ended) == (2, 1, 0);
+    let is_as_expected = is_whole && (killed, hung, ended) == (2, 1, 0) && every_replacement_played;
     println!("As expected: {}", if is_as_expected { "yes" } else { "no" });
     is_as_expected
 }
@@ -150,36 +149,99 @@ fn print_the_silence(books: &Books) {
     }
 }
 
-/// How long it took from the death of each worker to the start of the callback
-/// that played again.
-fn print_the_deaths(books: &Books) {
-    let device = &books.device;
-    for death in &books.deaths {
-        let started = device
-            .started
-            .iter()
-            .map(|started| Duration::from_nanos(*started));
-        let mut later = device
-            .periods
-            .iter()
-            .zip(started)
-            .filter(|(_, started)| device.start + *started > death.at);
-        let next = later.find(|(period, _)| matches!(period.output, Output::Played { .. }));
-        let what = match death.cause {
-            Cause::Killed => "was killed",
-            Cause::Hung => "hung and was killed by the rule",
-            Cause::Ended => "ended by itself",
+/// Reports when the device received its first played period from a newer
+/// generation, and whether every immediate replacement played.
+fn print_the_deaths(books: &Books) -> bool {
+    let mut immediate_replacements = 0;
+    for recovery in books.process_recoveries() {
+        let worker = recovery.death.generation.get();
+        let what = match recovery.death.cause {
+            Cause::Killed => "kill requested",
+            Cause::Hung => "kill requested by the hang rule",
+            Cause::Ended => "exit observed",
         };
-        match next {
-            Some((_, started)) => println!(
-                "  worker {} {what}, and {:.1} ms later a period played",
-                death.generation.get(),
-                (device.start + started - death.at).as_secs_f64() * 1_000.0
-            ),
-            None => println!(
-                "  worker {} {what}, and nothing played after it",
-                death.generation.get()
-            ),
+        let Some((replacement, _)) = recovery.first_played else {
+            println!("  worker {worker}, {what}. No replacement played.");
+            continue;
+        };
+        let replacement = replacement.get();
+        immediate_replacements += usize::from(replacement == worker + 1);
+        if let Some(elapsed) = recovery.elapsed_since_observed_end() {
+            println!(
+                "  worker {worker}, {what}. {:.1} ms from observing its line close to the \
+                 first callback returning a played period from worker {replacement}",
+                elapsed.as_secs_f64() * 1_000.0
+            );
+        } else {
+            println!(
+                "  worker {worker}, {what}. Worker {replacement} already played before \
+                 its predecessor's line was observed closed"
+            );
         }
+    }
+    let faults = books.deaths.len();
+    println!("  {immediate_replacements} of {faults} immediate replacements played.");
+    immediate_replacements == faults
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use librecompose_audio_handoff::Generation;
+
+    use crate::rig::check::{Recovery, first_replacement};
+    use crate::rig::supervisor::{Cause, Death, ProcessEnd};
+
+    #[test]
+    fn playback_from_the_faulted_worker_does_not_show_recovery() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let worker = Generation::new(1).unwrap();
+        let successor = Generation::new(2).unwrap();
+        let death = Death {
+            generation: worker,
+            at: at(1),
+            cause: Cause::Killed,
+        };
+        let played = [(worker, at(2)), (successor, at(4)), (successor, at(6))];
+        assert_eq!(first_replacement(&played[..1], death), None);
+        assert_eq!(first_replacement(&played, death), Some((successor, at(4))));
+
+        let recovery = Recovery {
+            death,
+            end: ProcessEnd {
+                observed_at: at(3),
+                checked_held_slots: 0,
+            },
+            first_played: first_replacement(&played, death),
+        };
+        assert_eq!(
+            recovery.elapsed_since_observed_end(),
+            Some(Duration::from_millis(1))
+        );
+    }
+
+    #[test]
+    fn playback_can_resume_before_the_end_is_observed() {
+        let start = Instant::now();
+        let at = |millis| start + Duration::from_millis(millis);
+        let death = Death {
+            generation: Generation::new(1).unwrap(),
+            at: at(1),
+            cause: Cause::Hung,
+        };
+        let worker = Generation::new(3).unwrap();
+        let played = [(worker, at(4)), (worker, at(8))];
+        let recovery = Recovery {
+            death,
+            end: ProcessEnd {
+                observed_at: at(6),
+                checked_held_slots: 1,
+            },
+            first_played: first_replacement(&played, death),
+        };
+        assert_eq!(recovery.first_played, Some((worker, at(4))));
+        assert_eq!(recovery.elapsed_since_observed_end(), None);
     }
 }

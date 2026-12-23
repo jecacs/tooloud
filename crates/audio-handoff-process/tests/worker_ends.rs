@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use librecompose_audio_handoff::{
-    Callback, Capture, Captured, Consumer, Control, End, Epoch, Generation, Handoff, Mode, Output,
-    Pace, Region, Report, Setup, Silence, TakeId, Word,
+    Callback, Capture, Captured, Consumer, Control, End, Enlistment, Epoch, Generation, Handoff,
+    Mode, Output, Pace, Region, Report, Setup, Silence, TakeId, Word,
 };
 use librecompose_audio_handoff_process::{Mapping, RegionFile, WorkerProcess};
 
@@ -144,43 +144,51 @@ impl Stage {
         }
     }
 
-    fn order(&mut self, faults: &[(u64, Fate)]) -> Order {
-        Order {
-            generation: self.control.enlist().expect("a generation is left"),
+    fn order(&mut self, faults: &[(u64, Fate)]) -> (Enlistment, Order) {
+        let enlistment = self.control.enlist().expect("a generation is left");
+        let order = Order {
+            generation: enlistment.generation(),
             dimensions: [INPUTS, OUTPUTS, self.setup.slots, FRAMES],
             habits: Habits {
                 faults: faults.to_vec(),
                 ..Habits::default()
             },
             scribbles: false,
-        }
+        };
+        (enlistment, order)
     }
 
-    fn start(&self, command: Command, order: &Order) -> InProcess {
-        InProcess::start(command, order, &self.file, Arc::clone(&self.region))
+    fn start(&self, command: Command, enlistment: &Enlistment, order: &Order) -> InProcess {
+        InProcess::start(
+            command,
+            enlistment,
+            order,
+            &self.file,
+            Arc::clone(&self.region),
+        )
     }
 
     /// Starts a worker of which nobody keeps a book.
-    fn start_bare(&mut self, faults: &[(u64, Fate)]) -> WorkerProcess {
-        let order = self.order(faults);
+    fn start_bare(&mut self, faults: &[(u64, Fate)]) -> (Enlistment, WorkerProcess) {
+        let (enlistment, order) = self.order(faults);
         let command = order.tell(that_may_abort(PROGRAM));
-        let started = WorkerProcess::start(command, &self.file, order.generation);
-        started.expect("it can start")
+        let started = WorkerProcess::start(command, &self.file, &enlistment);
+        (enlistment, started.expect("it can start"))
     }
 
     /// Starts a worker with some faults and attaches it when it is ready.
     fn attach(&mut self, faults: &[(u64, Fate)]) -> InProcess {
-        let order = self.order(faults);
-        self.attach_by(&order)
+        let (enlistment, order) = self.order(faults);
+        self.attach_by(&enlistment, &order)
     }
 
-    fn attach_by(&mut self, order: &Order) -> InProcess {
-        let mut worker = self.start(order.tell(that_may_abort(PROGRAM)), order);
+    fn attach_by(&mut self, enlistment: &Enlistment, order: &Order) -> InProcess {
+        let mut worker = self.start(order.tell(that_may_abort(PROGRAM)), enlistment, order);
         while !worker.is_ready() {
             assert!(!worker.has_ended(), "it never got ready");
             thread::yield_now();
         }
-        let attached = self.control.attach(order.generation);
+        let attached = self.control.attach(enlistment);
         attached.expect("the generation is new");
         worker
     }
@@ -453,9 +461,9 @@ fn the_proof_comes_only_when_the_process_is_gone() {
 
 fn ask_for_the_proof_of_a_living_worker() {
     let mut stage = Stage::new(Mode::OnePeriodLater);
-    let worker = stage.start_bare(&[(0, Fate::Ends)]);
+    let (enlistment, worker) = stage.start_bare(&[(0, Fate::Ends)]);
     wait_until_ready(&worker);
-    let attached = stage.control.attach(worker.generation());
+    let attached = stage.control.attach(&enlistment);
     attached.expect("the generation is new");
 
     // The worker lives until it is given a period, and somebody asks for the
@@ -473,7 +481,7 @@ fn ask_for_the_proof_of_a_living_worker() {
     }
     // Another worker starts and ends meanwhile. That is time enough for the
     // question to do its harm in nearly every round.
-    let mut other = stage.start_bare(&[]);
+    let (_, mut other) = stage.start_bare(&[]);
     wait_until_ready(&other);
     other.kill().expect("it is a child of this process");
     other.reap().expect("it is a child of this process");
@@ -502,12 +510,12 @@ fn without_word_of_the_end_there_is_no_proof() {
 #[test]
 fn a_worker_goes_on_when_its_starter_speaks() {
     let mut stage = Stage::new(Mode::SamePeriod { budget_percent: 50 });
-    let mut worker = stage.start_bare(&[]);
+    let (enlistment, mut worker) = stage.start_bare(&[]);
     // The line does not hold as much, so this ends only if the worker reads it.
     let spoken = worker.line().write_all(&[1; 1 << 20]);
     spoken.expect("the worker lives");
     wait_until_ready(&worker);
-    let attached = stage.control.attach(worker.generation());
+    let attached = stage.control.attach(&enlistment);
     attached.expect("the generation is new");
     stage.period(Until::Answered);
     stage.close(&[Offer::Answered(1)]);
@@ -547,14 +555,14 @@ fn a_hung_process_is_not_waited_for() {
 fn a_worker_plays_after_a_noisy_one_wrote_over_everything() {
     for mode in MODES {
         let mut stage = Stage::new(mode);
-        let mut order = stage.order(&[]);
+        let (enlistment, mut order) = stage.order(&[]);
         order.scribbles = true;
         let header = |stage: &Stage| -> Vec<u64> {
             let words = stage.region.words();
             words[..6].iter().map(Word::load).collect()
         };
         let before = header(&stage);
-        let mut noisy = stage.attach_by(&order);
+        let mut noisy = stage.attach_by(&enlistment, &order);
         while header(&stage)
             .iter()
             .zip(&before)
@@ -581,12 +589,12 @@ fn a_worker_plays_after_a_noisy_one_wrote_over_everything() {
 /// it gives up.
 fn refusal(change: impl FnOnce(&mut Order, &Mapping)) -> String {
     let mut stage = Stage::new(MODES[0]);
-    let mut order = stage.order(&[]);
+    let (enlistment, mut order) = stage.order(&[]);
     change(&mut order, &stage.region);
     let (mut said, error) = std::io::pipe().expect("a pipe can be made");
     let mut command = order.tell(that_may_abort(PROGRAM));
     command.stderr(error);
-    let mut worker = stage.start(command, &order);
+    let mut worker = stage.start(command, &enlistment, &order);
     while !worker.has_ended() {
         assert!(!worker.is_ready(), "it attaches");
         thread::yield_now();

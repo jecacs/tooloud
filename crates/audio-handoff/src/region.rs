@@ -36,6 +36,8 @@ pub const LAYOUT_VERSION: u64 = 1;
 
 /// Marks memory that a preparation wrote.
 const MAGIC: u64 = u64::from_be_bytes(*b"TL-HANDO");
+/// Words that identify the layout, at the same offsets in every region.
+const HEADER_FIELDS: usize = 6;
 /// Words before the first slot.
 const HEADER_WORDS: usize = 16;
 /// Words of a slot. 128 bytes keep two slots off one cache line, also on Apple
@@ -241,7 +243,7 @@ impl Layout {
         region.words().len() == self.words() && region.samples().len() == self.samples()
     }
 
-    fn header(&self) -> [u64; 6] {
+    fn header(&self) -> [u64; HEADER_FIELDS] {
         let size = |size: NonZeroUsize| size.get() as u64;
         [
             MAGIC,
@@ -265,16 +267,32 @@ impl Layout {
         if !self.fits(region) {
             return Err(ForeignRegion::Dimensions);
         }
-        let mut found = region.words().iter().map(Word::load);
+        let header = region
+            .words()
+            .first_chunk()
+            .ok_or(ForeignRegion::Dimensions)?;
+        self.recognize_header(header)
+    }
+
+    /// Checks the fixed prefix of a region before an adapter interprets its
+    /// slots. The adapter checks the byte length separately.
+    ///
+    /// # Errors
+    /// [`ForeignRegion`] if the prefix is unprepared, has another version, or
+    /// describes other dimensions.
+    pub fn recognize_header(&self, words: &[Word; HEADER_FIELDS]) -> Result<(), ForeignRegion> {
         let [magic, version, dimensions @ ..] = self.header();
-        if found.next() != Some(magic) {
+        let [found_magic, found_version, found_dimensions @ ..] = words;
+        if found_magic.load() != magic {
             return Err(ForeignRegion::Unprepared);
         }
-        match found.next() {
-            Some(other) if other != version => return Err(ForeignRegion::Version(other)),
-            _ => {}
+        let found_version = found_version.load();
+        if found_version != version {
+            return Err(ForeignRegion::Version(found_version));
         }
-        if found
+        if found_dimensions
+            .iter()
+            .map(Word::load)
             .zip(dimensions)
             .any(|(found, expected)| found != expected)
         {

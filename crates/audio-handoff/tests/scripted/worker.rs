@@ -20,15 +20,15 @@ impl Pair {
         let setup = fixture(Mode::OnePeriodLater);
         let layout = setup.layout().expect("it is valid");
         let region = Arc::new(SharedRegion::new(layout));
-        let prepared = setup.prepare(Arc::clone(&region), Polling::new());
+        let prepared = setup.prepare(region, Polling::new());
         let Handoff {
             callback,
             mut control,
             ..
         } = prepared.expect("it is valid");
-        let generation = control.enlist().expect("a generation is left");
-        let worker = Worker::open(region, layout, generation).expect("it was prepared");
-        control.attach(generation).expect("it is new");
+        let enlistment = control.enlist().expect("a generation is left");
+        let worker = control.open_worker(&enlistment).expect("it was prepared");
+        control.attach(&enlistment).expect("it is new");
         Self {
             callback,
             worker,

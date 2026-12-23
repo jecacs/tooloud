@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::{self, JoinHandle};
 
-use librecompose_audio_handoff::{Generation, Given, Gone, Layout, SharedRegion, Worker};
+use librecompose_audio_handoff::{Enlistment, Given, Gone, Layout, SharedRegion, Worker};
 
 use super::effect::{Effect, Habits, Note};
 use super::supervisor::{Placed, Placement, WorkerBook};
@@ -36,7 +36,9 @@ impl Placement for Threads {
         Arc::clone(&self.region)
     }
 
-    fn start(&mut self, generation: Generation, position: u64) -> OnThread {
+    fn start(&mut self, enlistment: &Enlistment, position: u64) -> OnThread {
+        assert!(enlistment.claim_start(), "one thread per registration");
+        let generation = enlistment.generation();
         let is_ready = Arc::new(AtomicBool::new(false));
         let leaves = Arc::new(AtomicBool::new(false));
         let (notes, kept) = channel();
@@ -61,7 +63,7 @@ impl Placement for Threads {
             })
         };
         OnThread {
-            generation,
+            enlistment: enlistment.clone(),
             is_ready,
             leaves,
             notes: kept,
@@ -72,7 +74,7 @@ impl Placement for Threads {
 
 /// A worker on a thread.
 pub struct OnThread {
-    generation: Generation,
+    enlistment: Enlistment,
     is_ready: Arc<AtomicBool>,
     leaves: Arc<AtomicBool>,
     notes: Receiver<Note>,
@@ -95,11 +97,13 @@ impl Placed for OnThread {
     }
 
     fn bury(self) -> (Gone, WorkerBook) {
-        let (gone, _) = Gone::joined(self.generation, self.thread);
+        let generation = self.enlistment.generation();
+        let (gone, _) = Gone::joined(self.enlistment, self.thread);
         let book = WorkerBook {
-            generation: self.generation,
+            generation,
             notes: self.notes.try_iter().collect(),
             may_lack_a_note: false,
+            process_end: None,
         };
         (gone, book)
     }

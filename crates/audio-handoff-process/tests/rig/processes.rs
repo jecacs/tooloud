@@ -11,16 +11,17 @@ use std::path::PathBuf;
 use std::process::{Command, ExitStatus, Stdio, abort, exit};
 use std::sync::Arc;
 use std::thread;
+use std::time::Instant;
 
 use librecompose_audio_handoff::{
-    Epoch, Generation, Given, Gone, Layout, Mode, Polling, Region, Setup, Worker,
+    Enlistment, Epoch, Generation, Given, Gone, Layout, Mode, Polling, Region, Setup, Worker,
 };
 use librecompose_audio_handoff_process::{Mapping, RegionFile, WorkerProcess, from_starter};
 
 use super::effect::{Effect, Fate, Habits, Note};
 use super::noise::Noise;
 use super::signal::{INPUTS, OUTPUTS};
-use super::supervisor::{Placed, Placement, WorkerBook};
+use super::supervisor::{Placed, Placement, ProcessEnd, WorkerBook};
 
 /// The first argument of a program that is to be a worker. Numbers follow.
 const WORKER: &str = "worker";
@@ -202,10 +203,23 @@ fn is_open(file: &Metadata) -> io::Result<bool> {
 
 /// Starts a worker that ends at once, and asks for the proof that it is gone.
 pub fn lose_one(program: PathBuf) -> Result<Infallible, Box<dyn Error>> {
-    let generation = Generation::new(1).ok_or("they count from 1")?;
-    let file = RegionFile::create(Layout::new(1, 1, 2, 64)?)?;
+    let setup = Setup {
+        epoch: Epoch(1),
+        rate: 48_000,
+        inputs: 1,
+        outputs: 1,
+        queue_frames: 64,
+        slots: 2,
+        slot_frames: 64,
+        mode: Mode::OnePeriodLater,
+        lease: 48_000,
+        hang_limit: 9_600,
+    };
+    let file = RegionFile::create(setup.layout()?)?;
+    let mut handoff = setup.prepare(Arc::new(file.map()?), Polling::new())?;
+    let enlistment = handoff.control.enlist()?;
     // Without an order it has nothing to do.
-    let worker = WorkerProcess::start(Command::new(program), &file, generation)?;
+    let worker = WorkerProcess::start(Command::new(program), &file, &enlistment)?;
     match worker.reap() {
         Ok((gone, status)) => println!("{gone:?}, {status}"),
         Err(_) => println!("the worker is dead, and there is no proof"),
@@ -234,16 +248,16 @@ pub fn start_two(program: PathBuf) -> Result<Infallible, Box<dyn Error>> {
     };
     let mut processes = Processes::new(program, setup.layout()?, habits);
     let mut handoff = setup.prepare(processes.region(), Polling::new())?;
-    let mut idle = processes.start(handoff.control.enlist()?, 0);
-    let generation = handoff.control.enlist()?;
-    let mut hangs = processes.start(generation, 0);
+    let mut idle = processes.start(&handoff.control.enlist()?, 0);
+    let enlistment = handoff.control.enlist()?;
+    let mut hangs = processes.start(&enlistment, 0);
     while !idle.is_ready() || !hangs.is_ready() {
         if idle.has_ended() || hangs.has_ended() {
             return Err("a worker never got ready".into());
         }
         thread::yield_now();
     }
-    handoff.control.attach(generation)?;
+    handoff.control.attach(&enlistment)?;
     let input: [&[f32]; INPUTS] = [&[0.5; 64]; INPUTS];
     let output: &mut [&mut [f32]] = &mut [&mut [0.0; 64], &mut [0.0; 64]];
     handoff.callback.period(0, 64, &input, output);
@@ -327,11 +341,11 @@ impl Placement for Processes {
         Arc::clone(&self.region)
     }
 
-    fn start(&mut self, generation: Generation, position: u64) -> InProcess {
+    fn start(&mut self, enlistment: &Enlistment, position: u64) -> InProcess {
         let layout = self.layout;
         let (inputs, outputs) = (layout.inputs(), layout.outputs());
         let order = Order {
-            generation,
+            generation: enlistment.generation(),
             dimensions: [inputs, outputs, layout.slots(), layout.slot_frames()],
             habits: self.habits.from(position),
             scribbles: self.scribbles,
@@ -341,7 +355,7 @@ impl Placement for Processes {
             // Some of them refuse a region that their predecessor writes over.
             command.stderr(Stdio::null());
         }
-        InProcess::start(command, &order, &self.file, self.region())
+        InProcess::start(command, enlistment, &order, &self.file, self.region())
     }
 }
 
@@ -355,14 +369,20 @@ pub struct InProcess {
     heard: Vec<u8>,
     is_ready: bool,
     notes: Vec<Note>,
-    /// Once it is dead: the words of the slots that it still held.
-    held: Option<Vec<(usize, u64)>>,
+    /// When the line was first observed closed and the slots still held then.
+    ended: Option<(Instant, Vec<(usize, u64)>)>,
 }
 
 impl InProcess {
     /// Starts a program that follows an order.
-    pub fn start(command: Command, order: &Order, file: &RegionFile, region: Arc<Mapping>) -> Self {
-        let process = WorkerProcess::start(command, file, order.generation);
+    pub fn start(
+        command: Command,
+        enlistment: &Enlistment,
+        order: &Order,
+        file: &RegionFile,
+        region: Arc<Mapping>,
+    ) -> Self {
+        let process = WorkerProcess::start(command, file, enlistment);
         let process = process.expect("a process can be started");
         let quiet = process.line().set_nonblocking(true);
         quiet.expect("a socket can be asked not to wait");
@@ -373,16 +393,22 @@ impl InProcess {
             heard: Vec::new(),
             is_ready: false,
             notes: Vec::new(),
-            held: None,
+            ended: None,
         }
     }
 
     /// Hears what the worker has said, and returns whether it is dead.
     fn listen(&mut self) -> bool {
+        if self.ended.is_some() {
+            return true;
+        }
         let mut bytes = [0; 4_096];
         loop {
             match self.process.line().read(&mut bytes) {
-                Ok(0) => return true,
+                Ok(0) => {
+                    self.ended = Some((Instant::now(), self.holds()));
+                    return true;
+                }
                 Ok(count) => self.heard.extend(&bytes[..count]),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return false,
                 Err(error) => assert_eq!(error.kind(), ErrorKind::Interrupted, "{error}"),
@@ -448,16 +474,23 @@ impl InProcess {
     /// The proof that the process is gone, what it wrote down and how it ended.
     pub fn reap(mut self) -> (Gone, WorkerBook, ExitStatus) {
         self.wait_until_it_is_dead();
-        // Between its death and this moment nobody has used its slots.
-        if self.is_honest {
-            assert_eq!(self.held, Some(self.holds()), "a slot is used too early");
-        }
+        let (observed_at, held) = self.ended.take().expect("the line closed");
+        let checked_held_slots = if self.is_honest {
+            assert_eq!(held, self.holds(), "a slot is used too early");
+            held.len()
+        } else {
+            0
+        };
         let generation = self.process.generation();
         let (gone, status) = self.process.reap().expect("it is a child of this process");
         let book = WorkerBook {
             generation,
             notes: self.notes,
             may_lack_a_note: true,
+            process_end: Some(ProcessEnd {
+                observed_at,
+                checked_held_slots,
+            }),
         };
         (gone, book, status)
     }
@@ -470,11 +503,7 @@ impl Placed for InProcess {
     }
 
     fn has_ended(&mut self) -> bool {
-        let is_dead = self.listen();
-        if is_dead && self.held.is_none() {
-            self.held = Some(self.holds());
-        }
-        is_dead
+        self.listen()
     }
 
     fn end(&mut self) {

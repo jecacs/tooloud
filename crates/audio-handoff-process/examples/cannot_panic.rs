@@ -125,9 +125,11 @@ fn played(mode: Mode) -> usize {
     } = setup
         .prepare(Arc::clone(&region), Clock(0))
         .expect("the setup is valid");
-    let generation = control.enlist().expect("it is the first");
-    let mut worker = Worker::open(region, layout, generation).expect("it is the same region");
-    control.attach(generation).expect("it is new");
+    let enlistment = control.enlist().expect("it is the first");
+    let mut worker = control
+        .open_worker(&enlistment)
+        .expect("it is the same region");
+    control.attach(&enlistment).expect("it is new");
 
     let input = [vec![0.25; 64], vec![0.5; 64]];
     let mut output = [vec![0.0; 64], vec![0.0; 64]];

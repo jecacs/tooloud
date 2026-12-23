@@ -659,17 +659,19 @@ fn a_generation_is_attached_once_and_reclaimed_once() {
     let first = stage.world().attach(Plan::a());
     let second = stage.world().enlist(Plan::b());
     assert_eq!((first.get(), second.get()), (1, 2));
-    let again = stage.control(move |control| control.attach(first));
-    assert_eq!(again, Err(AttachError));
+    let attach = |generation| {
+        let enlistment = stage.world().player(generation).enlistment.clone();
+        stage.control(move |control| control.attach(&enlistment))
+    };
+    assert_eq!(attach(first), Err(AttachError));
     assert_eq!(stage.control(Control::detach), Some(first));
-    let again = stage.control(move |control| control.attach(first));
-    assert_eq!(again, Err(AttachError));
+    assert_eq!(attach(first), Err(AttachError));
 
     // The second one is gone before anybody attached it.
     stage.world().bury(second);
-    let gone = stage.control(move |control| control.attach(second));
-    assert_eq!(gone, Err(AttachError));
-    assert!(!stage.control(move |control| control.reclaim(Gone::vouched(second))));
+    assert_eq!(attach(second), Err(AttachError));
+    let enlistment = stage.world().player(second).enlistment.clone();
+    assert!(!stage.control(move |control| control.reclaim(Gone::vouched(enlistment))));
     assert_eq!(stage.world().enlist(Plan::a()).get(), 3);
 }
 
@@ -698,13 +700,13 @@ fn so_many_workers_may_be_alive_and_no_more() {
     let stage = Stage::new(fixture(SAME_PERIOD));
     let workers: Vec<_> = (0..64).map(|_| stage.world().enlist(Plan::a())).collect();
     let refused = stage.control(Control::enlist);
-    assert_eq!(refused, Err(EnlistError::TooManyWorkers));
+    assert_eq!(refused.unwrap_err(), EnlistError::TooManyWorkers);
     // One of them is proven to be gone, whichever it is.
     stage.world().bury(workers[40]);
     let next = stage.world().enlist(Plan::a());
     assert!(workers.iter().all(|earlier| *earlier < next));
     let refused = stage.control(Control::enlist);
-    assert_eq!(refused, Err(EnlistError::TooManyWorkers));
+    assert_eq!(refused.unwrap_err(), EnlistError::TooManyWorkers);
 }
 
 #[test]
@@ -720,7 +722,8 @@ fn a_worker_stays_gone_after_another_one_got_its_place() {
     play(&mut stage, 256);
     assert_eq!(stage.counters().reclaimed, 1);
     let reclaim = |number| {
-        let gone = Gone::vouched(generation(number));
+        let enlistment = stage.world().player(generation(number)).enlistment.clone();
+        let gone = Gone::vouched(enlistment);
         stage.control(move |control| control.reclaim(gone))
     };
     assert!(!reclaim(1));

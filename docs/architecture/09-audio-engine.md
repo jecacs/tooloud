@@ -23,7 +23,7 @@ Keep source and occurrence IDs, clip source frames and rates in the derived data
 
 ## Execute one device period
 
-**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md) as headless Rust, with a synthetic device and a synthetic effect · The dry copy comes before the exchange, the exchange is bounded, and every result names the period it was made for. **Accepted** for A3 and A4 · The worker cuts a period into prepared subblocks, each with a context of its own.
+**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md) as headless Rust, with a synthetic device and a synthetic effect · The callback captures dry input before offering a block or consuming a result. Every result names its period. **Accepted** for A3 and A4 · The worker cuts a period into prepared subblocks, each with a context of its own.
 
 ```mermaid
 sequenceDiagram
@@ -33,6 +33,7 @@ sequenceDiagram
     participant Exchange as DSP exchange
     participant Worker as DSP worker
     Device->>Callback: First frame, length, input
+    Callback->>Callback: Mark the deadline at entry
     Callback->>Capture: Dry copy if a take is armed
     Callback->>Exchange: Offer input, generation and number
     Exchange->>Worker: Take the period
@@ -51,7 +52,7 @@ sequenceDiagram
     end
 ```
 
-The diagram shows the mode “same period”. One period later, the callback looks once for the block of the period before, offers its own period and never waits. The mode is fixed at the preparation.
+The diagram shows the mode “same period”. In the delayed mode the callback records whether the previous offer was ready at entry with one atomic read. After the dry copy it handles the previous result, offers the new period and never waits. A result returned during that copy is late. The mode is fixed at the preparation.
 
 | Rule | Where it is |
 |---|---|

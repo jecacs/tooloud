@@ -17,7 +17,7 @@ use std::process::{Child, Command, ExitStatus, abort};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
-use librecompose_audio_handoff::{Generation, Gone, Layout};
+use librecompose_audio_handoff::{Enlistment, Generation, Gone, Layout};
 
 use crate::{Mapping, RegionFile};
 
@@ -27,7 +27,7 @@ use crate::{Mapping, RegionFile};
 /// it. Only [`reap`](Self::reap) gives the proof that it is gone.
 #[derive(Debug)]
 pub struct WorkerProcess {
-    generation: Generation,
+    enlistment: Enlistment,
     child: Child,
     line: UnixStream,
 }
@@ -37,36 +37,43 @@ impl WorkerProcess {
     /// arguments, its environment and its standard error. Standard input and
     /// standard output are set here.
     ///
+    /// Give the registration of the sole worker to start on this prepared
+    /// region. The caller passes its numeric generation to the child.
+    ///
     /// Several threads may start workers, and they do so one after the other. A
     /// process that something else starts at the same moment can keep the line
     /// of a dead worker open.
     ///
     /// # Errors
     ///
-    /// [`NotStarted`] with whatever the system says, for example that there is
-    /// no such program.
+    /// [`StartError::Unavailable`] if the registration has already been
+    /// claimed or reclaimed. Only [`StartError::NotStarted`] carries proof
+    /// that no worker was started.
     pub fn start(
         command: Command,
         region: &RegionFile,
-        generation: Generation,
-    ) -> Result<Self, NotStarted> {
+        enlistment: &Enlistment,
+    ) -> Result<Self, StartError> {
+        if !enlistment.claim_start() {
+            return Err(StartError::Unavailable);
+        }
         match spawn(command, region) {
             Ok((child, line)) => Ok(Self {
-                generation,
+                enlistment: enlistment.clone(),
                 child,
                 line,
             }),
             // A command that fails leaves no process behind.
-            Err(error) => Err(NotStarted {
-                gone: Gone::vouched(generation),
+            Err(error) => Err(StartError::NotStarted(NotStarted {
+                gone: Gone::vouched(enlistment.clone()),
                 error,
-            }),
+            })),
         }
     }
 
     /// The generation of the worker.
     pub fn generation(&self) -> Generation {
-        self.generation
+        self.enlistment.generation()
     }
 
     /// This end of the line, to hear what the worker says. It is at its end
@@ -103,7 +110,7 @@ impl WorkerProcess {
     /// child as soon as it ends.
     pub fn reap(mut self) -> io::Result<(Gone, ExitStatus)> {
         let status = self.child.wait()?;
-        Ok((Gone::vouched(self.generation), status))
+        Ok((Gone::vouched(self.enlistment), status))
     }
 }
 
@@ -125,6 +132,33 @@ fn spawn(mut command: Command, region: &RegionFile) -> io::Result<(Child, UnixSt
     // has one, so the line ends when the worker does.
     drop(command);
     Ok((child, line))
+}
+
+/// Why a worker process could not start.
+#[derive(Debug)]
+pub enum StartError {
+    /// This registration was claimed or reclaimed before this attempt.
+    Unavailable,
+    /// The attempt claimed the registration, but the system started no process.
+    NotStarted(NotStarted),
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => formatter.write_str("the registration is unavailable"),
+            Self::NotStarted(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl Error for StartError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Unavailable => None,
+            Self::NotStarted(error) => error.source(),
+        }
+    }
 }
 
 /// A worker process that was not started.
@@ -163,11 +197,11 @@ impl Error for NotStarted {
 ///
 /// # Errors
 ///
-/// If this process was not started in that way, if the file does not have the
-/// size of the layout, or whatever the system says.
+/// If this process was not started in that way, if the file does not hold a
+/// prepared region of this layout, or whatever the system says.
 pub fn from_starter(layout: Layout) -> io::Result<(Mapping, UnixStream)> {
     let file = File::from(io::stdin().as_fd().try_clone_to_owned()?);
-    let region = Mapping::new(&file, layout)?;
+    let region = Mapping::for_worker(&file, layout)?;
     drop(file);
     close_stdin()?;
 

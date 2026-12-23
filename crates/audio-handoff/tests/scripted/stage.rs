@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use librecompose_audio_handoff::{
-    Callback, Captured, Consumer, Control, Counters, End, Epoch, Generation, Given, Gone, Handoff,
-    Mode, Output, Pace, PeriodReport, Report, Setup, SharedRegion, TakeId, Worker,
+    Callback, Captured, Consumer, Control, Counters, End, Enlistment, Epoch, Generation, Given,
+    Gone, Handoff, Mode, Output, Pace, PeriodReport, Report, Setup, SharedRegion, TakeId, Worker,
 };
 
 use crate::seat::{Placement, Seat};
@@ -165,6 +165,7 @@ impl Call {
 /// A worker, the period it holds and the record it keeps.
 pub struct Player {
     generation: Generation,
+    pub enlistment: Enlistment,
     /// Its endpoint, until control has proof that it is gone.
     worker: Option<Seat<Worker<Region>>>,
     plan: Plan,
@@ -221,13 +222,15 @@ impl World {
 
     /// Starts a worker for a new generation, which reports ready.
     pub fn enlist(&mut self, plan: Plan) -> Generation {
-        let enlisted = self.control(Control::enlist);
-        let generation = enlisted.expect("a generation is left");
-        let layout = self.setup.layout().expect("the setup is valid");
-        let worker = Worker::open(Arc::clone(&self.region), layout, generation);
-        let worker = worker.expect("the region is the prepared one");
+        let (enlistment, worker) = self.control(|control| {
+            let enlistment = control.enlist().expect("a generation is left");
+            let worker = control.open_worker(&enlistment);
+            (enlistment, worker.expect("the region is the prepared one"))
+        });
+        let generation = enlistment.generation();
         self.players.push(Player {
             generation,
+            enlistment,
             worker: Some(Seat::new(self.placement, "worker", worker)),
             plan,
             alive: true,
@@ -241,7 +244,8 @@ impl World {
     /// Starts a worker and attaches it.
     pub fn attach(&mut self, plan: Plan) -> Generation {
         let generation = self.enlist(plan);
-        let attached = self.control(move |control| control.attach(generation));
+        let enlistment = self.player(generation).enlistment.clone();
+        let attached = self.control(move |control| control.attach(&enlistment));
         attached.expect("the generation is new");
         generation
     }
@@ -255,11 +259,12 @@ impl World {
     /// no more.
     pub fn bury(&mut self, generation: Generation) {
         self.kill(generation);
-        let worker = self.player(generation).worker.take();
+        let player = self.player(generation);
+        let worker = player.worker.take();
         let gone = match worker.expect("it is buried once") {
-            Seat::Here(worker) => Gone::returned(worker),
+            Seat::Here(worker) => Gone::returned(worker).expect("control opened the local worker"),
             Seat::Thread { thread, .. } => {
-                let (gone, ended) = Gone::joined(generation, thread);
+                let (gone, ended) = Gone::joined(player.enlistment.clone(), thread);
                 assert!(ended.is_err(), "the thread died");
                 gone
             }

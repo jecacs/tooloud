@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use librecompose_audio_handoff::{
-    Control, Counters, Generation, Gone, Handoff, Region, Setup, Stop, TakeId,
+    Control, Counters, Enlistment, Generation, Gone, Handoff, Region, Setup, Stop, TakeId,
 };
 
 use super::consumer::{Reader, TakeBook};
@@ -25,7 +25,7 @@ pub trait Placement {
     fn region(&self) -> Self::Region;
     /// Starts a worker while the device is at a position. It reports when it is
     /// ready.
-    fn start(&mut self, generation: Generation, position: u64) -> Self::Worker;
+    fn start(&mut self, enlistment: &Enlistment, position: u64) -> Self::Worker;
 }
 
 /// A worker that was started.
@@ -49,6 +49,16 @@ pub struct WorkerBook {
     /// Whether it may have been ended after completing a period and before
     /// writing that down.
     pub may_lack_a_note: bool,
+    pub process_end: Option<ProcessEnd>,
+}
+
+/// What was observed before obtaining proof that a process was gone.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessEnd {
+    /// The first time the worker's line was observed closed.
+    pub observed_at: Instant,
+    /// Slots observed held when the line closed and checked again before reap.
+    pub checked_held_slots: usize,
 }
 
 /// What the control side does beside keeping everything going.
@@ -68,7 +78,9 @@ pub struct Direction {
     pub kills: u64,
     /// It also does so when the device has come to these frames.
     pub kills_at: &'static [u64],
-    /// It stops the device when so many workers are gone. Zero stands for never.
+    /// After this many faults, control stops requesting kills and proactive
+    /// replacements. It waits for playback after the last fault, including any
+    /// later exit or hang in the effect. Zero disables this check.
     pub stops_after: usize,
 }
 
@@ -87,6 +99,7 @@ pub struct Armed {
 #[derive(Clone, Copy, Debug)]
 pub struct Death {
     pub generation: Generation,
+    /// When control requested a kill, detected a hang or observed an exit.
     pub at: Instant,
     pub cause: Cause,
 }
@@ -118,6 +131,8 @@ pub struct Books {
     /// Every take that control armed.
     pub armed: Vec<Armed>,
     pub workers: Vec<WorkerBook>,
+    /// The first workers in the book were reaped before shutdown.
+    pub reaped_before_shutdown: usize,
     pub counters: Counters,
     /// The attached workers that died before anybody had replaced them.
     pub deaths: Vec<Death>,
@@ -165,12 +180,23 @@ impl Studio {
             let (device, stop) = (self.device, Arc::clone(&stop));
             thread::spawn(move || device.run(callback, &stop, &trip))
         };
+        let mut recovery = None;
         while !device.is_finished() {
             supervisor.look_after_the_take();
             supervisor.look_after_the_workers();
-            let enough = self.direction.stops_after;
-            if enough > 0 && supervisor.workers.len() >= enough {
-                stop.store(true, Ordering::SeqCst);
+            if let Some(generation) = supervisor.last_fault_replacement() {
+                let played = supervisor.control.counters().played;
+                match recovery {
+                    Some((watching, baseline)) if watching == generation => {
+                        // One callback from before attachment can still be
+                        // counting its output. The books check the generation.
+                        if played - baseline >= 2 {
+                            stop.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    _ => recovery = Some((generation, played)),
+                }
             }
             thread::sleep(Duration::from_micros(20));
         }
@@ -179,6 +205,7 @@ impl Studio {
         supervisor.control.close(callback);
         over.store(true, Ordering::SeqCst);
         let takes = reader.join().expect("the consumer did its work");
+        let reaped_before_shutdown = supervisor.workers.len();
         supervisor.end_all();
         Books {
             setup: self.setup,
@@ -186,6 +213,7 @@ impl Studio {
             takes,
             armed: supervisor.armed,
             workers: supervisor.workers,
+            reaped_before_shutdown,
             counters: supervisor.control.counters(),
             deaths: supervisor.deaths,
             refused: supervisor.refused,
@@ -215,7 +243,7 @@ struct Supervisor<P: Placement> {
     noise: Noise,
     attached: Option<(Generation, P::Worker)>,
     /// A worker that has not reported yet.
-    coming: Option<(Generation, P::Worker)>,
+    coming: Option<(Enlistment, P::Worker)>,
     /// Whether the attached worker gets a successor although nothing is wrong.
     replaces: bool,
     /// Workers that are not attached any more. Some may still hold a slot.
@@ -284,6 +312,7 @@ impl<P: Placement> Supervisor<P> {
     }
 
     fn look_after_the_workers(&mut self) {
+        let injecting = !self.fault_quota_reached();
         if let Some((generation, worker)) = &mut self.attached {
             let is_hung = self.control.hung() == Some(*generation);
             if is_hung || worker.has_ended() {
@@ -291,36 +320,50 @@ impl<P: Placement> Supervisor<P> {
                 note(&mut self.deaths, *generation, cause);
                 self.control.detach();
                 self.let_go();
-            } else if self.noise.once_in(self.direction.replaces) {
+            } else if injecting && self.noise.once_in(self.direction.replaces) {
                 // The old one goes on until its successor is ready.
                 self.replaces = true;
             }
         }
-        self.maybe_kill();
+        if !self.fault_quota_reached() {
+            self.maybe_kill();
+        }
         self.bury_the_dead();
         if self.coming.is_none()
-            && (self.attached.is_none() || self.replaces)
-            && let Ok(generation) = self.control.enlist()
+            && (self.attached.is_none() || self.replaces && !self.fault_quota_reached())
+            && let Ok(enlistment) = self.control.enlist()
         {
             let position = self.control.position();
-            let worker = self.placement.start(generation, position);
-            self.coming = Some((generation, worker));
+            let worker = self.placement.start(&enlistment, position);
+            self.coming = Some((enlistment, worker));
         }
-        if let Some((generation, mut worker)) = self.coming.take() {
+        if let Some((enlistment, mut worker)) = self.coming.take() {
             if worker.is_ready() {
                 self.let_go();
-                let attached = self.control.attach(generation);
+                let attached = self.control.attach(&enlistment);
                 attached.expect("this generation is new");
-                self.attached = Some((generation, worker));
+                self.attached = Some((enlistment.generation(), worker));
                 self.replaces = false;
             } else if worker.has_ended() {
                 self.refused += 1;
                 assert!(self.refused < 1_000, "no worker ever gets ready");
                 self.leaving.push(worker);
             } else {
-                self.coming = Some((generation, worker));
+                self.coming = Some((enlistment, worker));
             }
         }
+    }
+
+    fn fault_quota_reached(&self) -> bool {
+        self.direction.stops_after > 0 && self.deaths.len() >= self.direction.stops_after
+    }
+
+    /// After the quota, the current worker can prove that playback resumed if
+    /// it was attached after the latest fault.
+    fn last_fault_replacement(&self) -> Option<Generation> {
+        let (generation, _) = self.attached.as_ref()?;
+        let last = self.deaths.last()?;
+        (self.fault_quota_reached() && *generation > last.generation).then_some(*generation)
     }
 
     /// Ends the attached worker now and then. Control has to find out like

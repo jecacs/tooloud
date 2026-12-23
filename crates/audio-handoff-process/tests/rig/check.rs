@@ -1,16 +1,17 @@
 //! Compares what everybody wrote down. Every assertion holds in every order of
 //! events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use librecompose_audio_handoff::{
-    Capture, Counters, End, Mode, Output, PeriodReport, Silence, Stop,
+    Capture, Counters, End, Generation, Mode, Output, PeriodReport, Silence, Stop,
 };
 
 use super::consumer::TakeBook;
-use super::supervisor::{Armed, Books, Cause, WorkerBook};
+use super::supervisor::{Armed, Books, Cause, Death, ProcessEnd, WorkerBook};
 
 /// How often everything occurred. A run could pass with every period missed, so
 /// a reader has to see this.
@@ -27,6 +28,31 @@ pub struct Tally {
     pub deaths: [usize; 3],
     /// How often a worker saw that periods or frames had passed it by.
     pub jumps: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Recovery {
+    pub death: Death,
+    pub end: ProcessEnd,
+    /// The newer generation and when its first played callback returned.
+    pub first_played: Option<(Generation, Instant)>,
+}
+
+impl Recovery {
+    pub fn elapsed_since_observed_end(self) -> Option<Duration> {
+        let (_, returned_at) = self.first_played?;
+        returned_at.checked_duration_since(self.end.observed_at)
+    }
+}
+
+/// Used after the device reports have been checked for ordering.
+pub fn first_replacement(
+    played: &[(Generation, Instant)],
+    death: Death,
+) -> Option<(Generation, Instant)> {
+    let first = played
+        .partition_point(|(generation, at)| *generation <= death.generation || *at < death.at);
+    played.get(first).copied()
 }
 
 const SILENCES: [Silence; 7] = [
@@ -46,6 +72,37 @@ impl Books {
         self.check_what_became_of_the_blocks();
         assert_eq!(self.refused, 0, "every worker finds its region");
         tally
+    }
+
+    /// Matches each attached fault to the first later generation that plays.
+    /// Call after checking the device reports.
+    pub fn process_recoveries(&self) -> Vec<Recovery> {
+        let ends: HashMap<_, _> = self
+            .workers
+            .iter()
+            .filter_map(|worker| worker.process_end.map(|end| (worker.generation, end)))
+            .collect();
+        let played: Vec<_> = self
+            .device
+            .periods
+            .iter()
+            .zip(self.device.started.iter().zip(&self.device.spent))
+            .filter_map(|(period, (started, spent))| match period.output {
+                Output::Played { generation, .. } => {
+                    let returned_at = self.device.start + Duration::from_nanos(started + spent);
+                    Some((generation, returned_at))
+                }
+                Output::Silent(_) => None,
+            })
+            .collect();
+        self.deaths
+            .iter()
+            .map(|&death| Recovery {
+                death,
+                end: *ends.get(&death.generation).expect("the process was reaped"),
+                first_played: first_replacement(&played, death),
+            })
+            .collect()
     }
 
     /// Checks what holds even if a worker writes anything anywhere.
@@ -160,7 +217,10 @@ impl Books {
         let is_right = match reason {
             End::Stopped => armed.stopped == Some(Stop::Ending),
             End::LeaseRanOut => {
-                next.is_some_and(|next| next.first + next.frames as u64 > first + lease)
+                // A period ending at the lease bound can expire it itself.
+                // The exact origin may have advanced during a recorded renewal.
+                end >= first + lease
+                    || next.is_some_and(|next| next.first + next.frames as u64 > first + lease)
             }
             End::DeviceStopped => next.is_none(),
         };

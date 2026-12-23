@@ -97,6 +97,15 @@ struct Number(AtomicU64);
 /// The frames of the queue in the order in which they are used.
 type Around<'a, T> = Chain<ChunksExact<'a, T>, ChunksExact<'a, T>>;
 
+/// No positive period starts here, so this value can claim the take's end.
+const LEASE_ENDED: u64 = u64::MAX;
+
+enum LeaseDecision {
+    Keep,
+    KeepAndExpire,
+    End(End),
+}
+
 /// What control, the callback and the consumer know about the take.
 #[derive(Debug)]
 pub(crate) struct Tape {
@@ -124,8 +133,8 @@ pub(crate) struct Tape {
     end: Word,
     reason: Word,
 
-    /// The first frame that the last renewal does not cover any more.
-    renewed: Word,
+    /// Where the lease starts, or LEASE_ENDED once either side claims the end.
+    lease_from: Word,
     /// The frame that the device will present next.
     position: Word,
     /// Not zero once no period will come any more.
@@ -150,7 +159,7 @@ impl Tape {
             first: Word::default(),
             end: Word::default(),
             reason: Word::default(),
-            renewed: Word::default(),
+            lease_from: Word::default(),
             position: Word::default(),
             closed: Word::default(),
         }
@@ -200,9 +209,62 @@ impl Tape {
         self.position.store(next);
     }
 
-    /// Control renews the lease: the take may go on up to this frame.
-    pub(crate) fn renew(&self, bound: u64) {
-        self.renewed.store(bound);
+    /// Renews a rolling take unless its end has already been claimed.
+    pub(crate) fn renew(&self) -> bool {
+        let from = self.lease_from.load();
+        if from == LEASE_ENDED {
+            return false;
+        }
+        // The first renewal is at the take's start, which may be ahead of the
+        // published position. At the final position there are no more frames.
+        let next = self.position();
+        let next = if next == LEASE_ENDED {
+            from
+        } else {
+            from.max(next)
+        };
+        self.lease_from.replace(from, next).is_ok()
+    }
+
+    /// Claims the end before acknowledging a stop of a rolling take.
+    pub(crate) fn stop(&self, rolling: Status) -> bool {
+        let from = self.lease_from.load();
+        if from == LEASE_ENDED || self.lease_from.replace(from, LEASE_ENDED).is_err() {
+            return false;
+        }
+        // A repeated stop can also be acknowledged until the callback has
+        // finished publishing the end. The callback may have done so already.
+        self.advance(rolling, Phase::Stopping);
+        true
+    }
+
+    /// Decides whether a period fits its lease, or closes the lease on device
+    /// shutdown. A renewal can win until the callback claims the end.
+    /// A claim already in the word belongs to control: the one callback stops
+    /// consulting the lease once it claims the end itself.
+    fn check_lease(&self, lease: u64, end: Option<u64>) -> LeaseDecision {
+        let mut from = self.lease_from.load();
+        // The position cannot advance while this callback is making its
+        // decision. At most one in-flight renewal uses an earlier position,
+        // and only the first at the current position can change the origin.
+        for _ in 0..3 {
+            if from == LEASE_ENDED {
+                return LeaseDecision::End(End::Stopped);
+            }
+            let elapsed = end.map(|end| end.saturating_sub(from));
+            let decision = match elapsed {
+                Some(elapsed) if elapsed < lease => return LeaseDecision::Keep,
+                Some(elapsed) if elapsed == lease => LeaseDecision::KeepAndExpire,
+                Some(_) => LeaseDecision::End(End::LeaseRanOut),
+                None => LeaseDecision::End(End::DeviceStopped),
+            };
+            match self.lease_from.replace(from, LEASE_ENDED) {
+                Ok(()) => return decision,
+                Err(current) => from = current,
+            }
+        }
+        // Only a stop can cause a third replacement to fail.
+        LeaseDecision::End(End::Stopped)
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -234,8 +296,6 @@ struct Rolling {
     status: Status,
     /// How many of the inputs were selected.
     selected: usize,
-    /// The first frame that the lease of the start does not cover.
-    bound: u64,
     /// The end of the last period that was presented to the take.
     end: u64,
 }
@@ -264,21 +324,25 @@ impl Recorder {
         let Some(rolling) = &mut self.rolling else {
             return Capture::NoTake;
         };
-        if status.phase == Phase::Stopping {
-            self.finish(tape, End::Stopped);
-            return Capture::NoTake;
-        }
-        if end > rolling.bound.max(tape.renewed.load()) {
-            self.finish(tape, End::LeaseRanOut);
-            return Capture::NoTake;
-        }
+        let expires = match tape.check_lease(self.lease, Some(end)) {
+            LeaseDecision::Keep => false,
+            LeaseDecision::KeepAndExpire => true,
+            LeaseDecision::End(reason) => {
+                self.finish(tape, reason);
+                return Capture::NoTake;
+            }
+        };
         rolling.end = end;
         let selected = rolling.selected;
-        if self.write(tape, first, selected, input) {
+        let capture = if self.write(tape, first, selected, input) {
             Capture::Admitted
         } else {
             Capture::Full
+        };
+        if expires {
+            self.finish(tape, End::LeaseRanOut);
         }
+        capture
     }
 
     /// Starts an armed take with the period at `first`, unless control has
@@ -290,11 +354,11 @@ impl Recorder {
             selected = selected.saturating_add(1);
         }
         tape.first.store(first);
+        tape.lease_from.store(first);
         if tape.advance(armed, Phase::Rolling) {
             self.rolling = Some(Rolling {
                 status: armed,
                 selected,
-                bound: first.saturating_add(self.lease),
                 end: first,
             });
         }
@@ -305,8 +369,7 @@ impl Recorder {
         if let Some(rolling) = self.rolling.take() {
             tape.end.store(rolling.end);
             tape.reason.store(reason as u64);
-            // Control may have asked for a stop in this very moment. The take
-            // has ended all the same.
+            // Publishes the last period and the reason selected by the lease.
             tape.status.store(rolling.status.with(Phase::Ended).word());
         }
     }
@@ -341,13 +404,13 @@ impl Recorder {
     pub(crate) fn close(&mut self, tape: &Tape) {
         tape.closed.store(1);
         let status = tape.status();
-        match status.phase {
-            Phase::Armed => {
-                // Control may be cancelling it too. Either way it is gone.
-                tape.advance(status, Phase::Idle);
-            }
-            Phase::Stopping => self.finish(tape, End::Stopped),
-            _ => self.finish(tape, End::DeviceStopped),
+        if status.phase == Phase::Armed {
+            // Control may be cancelling it too. Either way it is gone.
+            tape.advance(status, Phase::Idle);
+        } else if self.rolling.is_some()
+            && let LeaseDecision::End(reason) = tape.check_lease(self.lease, None)
+        {
+            self.finish(tape, reason);
         }
     }
 }
@@ -445,9 +508,9 @@ impl Consumer {
         }
     }
 
-    /// Reads what comes next, up to `at_most` frames and at least one if there
-    /// is any. One reading returns no more than 4,096 frames. Nothing means: not
-    /// yet.
+    /// Reads what comes next. A block of samples holds up to `at_most` frames
+    /// and never more than 4,096. A zero limit still allows start, gap and end
+    /// notices, and leaves queued samples for a later read.
     ///
     /// The frames of a period can be read as soon as the callback has copied
     /// them, before it turns to the effect.
@@ -479,6 +542,9 @@ impl Consumer {
                 frames: first.saturating_sub(next),
             });
         }
+        if at_most == 0 {
+            return None;
+        }
 
         let selected = self.inputs.len();
         let room = self.samples.len().checked_div(selected).unwrap_or(0);
@@ -487,7 +553,7 @@ impl Consumer {
             .zip(expected)
             .take_while(|(place, next)| number(place) == *next);
         let count = following
-            .take(at_most.min(room).saturating_sub(1))
+            .take(at_most.min(MOST_READ).min(room).saturating_sub(1))
             .count()
             .saturating_add(1);
         let places = self

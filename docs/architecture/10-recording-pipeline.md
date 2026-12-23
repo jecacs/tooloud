@@ -27,7 +27,8 @@ Registration includes take and source identity, channels, format, source offsets
 
 - Control arms a take with an identity and a selection of inputs. Before the first sample the reader learns the identity, the device epoch and its rate, the inputs and the first frame.
 - Every frame arrives once, in order, with its number and its bits unchanged, or it lies in a gap whose first frame and length the reader can state. A period is admitted whole or not at all.
-- A stop, a device that stops and a lease that control no longer renews each end the take with a reason of its own. The end arrives also when the queue is full. The next take waits until the reader has released the one before.
+- Each read returns at most 4,096 frames regardless of the number of selected inputs.
+- A stop, a device that stops and a lease that control no longer renews each end the take with a reason of its own. A period ending exactly at the unextended lease bound belongs to the take and closes it. A period crossing the bound stays out. The end arrives also when the queue is full. The next take waits until the reader has released the one before.
 
 The registration, the writer thread, segments and the journal are A5a.
 
