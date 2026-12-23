@@ -64,6 +64,8 @@ export interface EditorState {
   /** Digits of a fret that is not entered yet. */
   readonly typed: string;
   readonly problem: Problem | null;
+  /** How many typed keys wait for the open question. */
+  readonly waiting: number;
 }
 
 /** Where a click landed, in names of the drawing that was clicked. */
@@ -123,6 +125,10 @@ export class Editor {
   #opening = 0;
   /** Counts the moves that were given up. Keys typed after such a move meant another place. */
   #lostMoves = 0;
+  /** Gestures that have not run yet. */
+  #queued = 0;
+  /** The next gesture was typed for an action that was given up, so there is nothing for it to undo. */
+  #isUndone = false;
 
   constructor(port: SessionPort) {
     this.#port = port;
@@ -160,6 +166,7 @@ export class Editor {
         step: QUARTER,
         typed: "",
         problem: null,
+        waiting: 0,
       });
       this.#select();
     });
@@ -170,7 +177,13 @@ export class Editor {
     if (!this.#decide(gesture)) {
       const seen = this.#state?.problem ?? null;
       const moves = this.#lostMoves;
+      this.#queued += 1;
+      if (this.#answer) this.#update({ waiting: this.#queued });
       void this.#enqueue(async () => {
+        this.#queued -= 1;
+        const isUndone = this.#isUndone;
+        this.#isUndone = false;
+        if (isUndone && gesture.do === "undo") return;
         if (this.#opening === 0 && moves === this.#lostMoves) await this.#perform(gesture, seen);
       }).catch(() => {});
     }
@@ -209,10 +222,11 @@ export class Editor {
     return new Promise((resolve) => {
       this.#answer = (choice) => {
         this.#answer = null;
-        this.#update({ problem: null });
+        this.#isUndone = choice === null && this.#queued > 0;
+        this.#update({ problem: null, waiting: 0 });
         resolve(choice);
       };
-      this.#update({ problem: question });
+      this.#update({ problem: question, waiting: this.#queued });
     });
   }
 
@@ -222,7 +236,7 @@ export class Editor {
     if (!this.#answer || !problem || problem.kind === "refused") return false;
     const count = problem.kind === "choose" ? problem.choices.length : 1;
     const picked = problem.kind === "choose" ? problem.picked : 0;
-    // Undo takes back the last step, and that is the one in question.
+    // Undo gives up the step in question instead of the one before it.
     if (gesture.do === "cancel" || gesture.do === "undo") this.#answer(null);
     else if (gesture.do === "confirm") this.#answer(picked);
     else if (gesture.do === "choose" && gesture.index < count) this.#answer(gesture.index);
@@ -493,7 +507,8 @@ export class Editor {
   /**
    * Moves the caret to a click. The score may have changed since, but its names
    * still say which place was meant. If that place is gone, so is the meaning
-   * of the keys that were typed after the click.
+   * of the keys that were typed after the click. If a longer note covers the
+   * place by now, the click means that note.
    */
   async #click(click: Click): Promise<void> {
     const { score, staff, measure, onset, inside } = click;
@@ -626,6 +641,8 @@ export class Editor {
     const { session } = this.#now().page.score;
     const page = await this.#port.read(session, this.#request(this.#caretRequest())).catch(() => null);
     if (!page) return;
+    // It had arrived, so an Undo that waits has something to take back.
+    if (page.score.revision !== this.#now().page.score.revision) this.#isUndone = false;
     this.#show(page);
     this.#select();
   }

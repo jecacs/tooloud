@@ -1,5 +1,5 @@
 import { createAlphaTabRenderer, type NoteBase, type Renderer } from "@too-loud/notation-adapter";
-import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   BASES,
   currentBar,
@@ -55,12 +55,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [failure, setFailure] = useState<string | null>(null);
   const byPointer = useRef(false);
 
-  useEffect(() => {
-    editor.open("guitar").then(
-      () => setFailure(null),
-      (error: unknown) => setFailure(String(error)),
-    );
+  const start = useCallback(() => {
+    editor.open("guitar").catch((error: unknown) => setFailure(String(error)));
   }, [editor]);
+  useEffect(start, [start]);
 
   const perform = (gesture: Gesture) => () => void editor.perform(gesture);
   const percent = SIZES[size] ?? 100;
@@ -154,9 +152,12 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         {state && (
           <Score editor={editor} state={state} scale={(NORMAL_SCALE * percent) / 100} createRenderer={createRenderer} />
         )}
-        {failure && (
+        {failure && !state && (
           <p className="failure" role="alert">
-            The Rust session did not answer. {failure}
+            The Rust session did not answer. {failure}{" "}
+            <button type="button" onClick={start}>
+              Try again
+            </button>
           </p>
         )}
       </main>

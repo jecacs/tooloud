@@ -335,6 +335,11 @@ function Message({ editor, state, guide, width }: MessageProps) {
           <p className="hint">↑ ↓ and Enter to choose, Escape to cancel</p>
         </>
       )}
+      {state.waiting > 0 && (
+        <p className="hint">
+          {state.waiting === 1 ? "1 more key waits" : `${state.waiting} more keys wait`} for your decision.
+        </p>
+      )}
     </div>
   );
 }

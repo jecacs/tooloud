@@ -349,6 +349,26 @@ test("a click during an answer that is under way finds its place too", async () 
   ]);
 });
 
+test("an undo typed before a choice appears does not reach an earlier note", async () => {
+  await open();
+  await press("5", "ArrowRight", "Ctrl+ArrowUp", "c", "Ctrl+z");
+  expect(now()).toMatchObject({ problem: { kind: "choose" }, waiting: 1 });
+  await press("Escape");
+  expect(music()).toMatchObject([{ onset: "0", notes: [{ at: "1/5" }] }]);
+  expect(now()).toMatchObject({ problem: null, waiting: 0 });
+  // The next one is a new wish.
+  await press("Ctrl+z");
+  expect(music()).toEqual([]);
+});
+
+test("an undo after a choice without waiting keys works at once", async () => {
+  await open();
+  await press("5", "ArrowRight", "Ctrl+ArrowUp", "c");
+  await press("Escape");
+  await press("Ctrl+z");
+  expect(music()).toEqual([]);
+});
+
 test("a click inside of a beat keeps its place when the answer cuts the beat", async () => {
   await open();
   await press("-");

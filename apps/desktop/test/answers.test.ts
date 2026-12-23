@@ -180,6 +180,25 @@ test("an action that is given up although it arrived is shown", async () => {
   expect(notes(editor)).toEqual(["0: 1/0", "1: 1/7"]);
 });
 
+test("an undo that waited takes back the action that had arrived after all", async () => {
+  let isDeaf = true;
+  const editor = new Editor(
+    port(async (intent, page) => {
+      const answer = await rust.submit(intent, page);
+      if (isDeaf) throw new Error("the answer is lost");
+      return answer;
+    }),
+  );
+  await editor.open("guitar");
+  void editor.perform(digit(0));
+  await editor.perform({ do: "undo" });
+  isDeaf = false;
+  await editor.perform({ do: "cancel" });
+  await editor.idle();
+  expect(notes(editor)).toEqual([]);
+  expect(editor.state()?.page.score.revision).toBe("2");
+});
+
 test("a new score does not wait for the keys that were typed for the old one", async () => {
   const sent = new Set<string>();
   let cut = () => {};

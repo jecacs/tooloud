@@ -73,7 +73,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `R`, `Delete` | A rest, or remove the note |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
 
-When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. What you type before the list appears waits for your choice, also an `Enter`. `Ctrl+Z` closes the list like `Escape`. A click on a note or on an empty place moves the caret there and changes nothing.
+When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. Other keys wait for your choice, and the window counts them. That includes an `Enter` typed before the list appeared. `Ctrl+Z` closes the list like `Escape`. A click on a note or on an empty place moves the caret there and changes nothing.
 
 ## Check it
 

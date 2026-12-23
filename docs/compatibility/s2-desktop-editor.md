@@ -256,4 +256,20 @@ git diff --check
 
 ## Independent review
 
-Pending.
+Two reviewers who had not written the code read the work at `9a157ea`, ran it and planted faults in it. One took the music and the Rust session, the other the drawing, the window and this page. Both are AI agents of the same session as the author. The architecture review of the owner is still to come.
+
+Both answered "accept with fixes". The fixes were rechecked until both accepted them at `c1d1699`.
+
+| Finding | Result |
+|---|---|
+| A note without an answer was lost when the musician typed on | Fixed. An open question stops the queue. |
+| Keys typed during a choice of strings were dropped, or chose blindly | Fixed. They wait, and the window counts them. |
+| The first fixes dropped clicks during a slow answer, and later keys changed another note | Fixed in two steps. The exact place is taken when the click happens. |
+| A chord offered strings that it already uses, when one of its notes changed | Fixed in Rust |
+| Undo and Redo entered a waiting digit first, which ended Redo | Fixed |
+| The buttons for more bars took the keyboard | Fixed |
+| The native window could be led to another address | Fixed. A reload is a stated [limit](#boundaries). |
+| Tests did not notice late drawings, resizing, wrong flags, meters, clefs and several broken keys | Tests added. The planted faults behind them are caught. |
+| The close call had no caller | Removed |
+
+After that both named small remarks: an Undo typed before a list of strings appears could reach an earlier note, waiting keys were invisible, and a failure message stayed after a successful start. They are fixed with tests. The reviewers have not seen these last changes. Some planted faults still pass, for example the number of repeated calls and where the window of a long score begins. None of those changes the music.

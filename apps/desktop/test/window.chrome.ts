@@ -201,9 +201,15 @@ test.concurrent("the window shows waiting digits, findings, warnings and the str
   await window.press("ArrowDown");
   expect(await window.page.locator(".offer").innerText()).toBe("7");
   expect(near(await offer(), top && { x: top.x, y: top.y + 26 * 1.25 })).toBe(true);
+  // Any other key waits, and the window says so.
+  await window.press("r");
+  expect(await window.page.locator(".message").innerText()).toContain("1 more key waits for your decision.");
   // Undo takes back the pitch in question, not one that is chosen later.
   await window.press("Control+z");
   expect(await window.page.locator(".offer").count()).toBe(0);
+  // The rest that waited is written now. The note comes back.
+  expect(await window.text()).toContain("rest");
+  await window.press("Control+z");
   expect(await window.text()).toContain("string 1 fret 0");
   // Two notes on string 2: both are marked, and the reason is in words.
   await window.press("Control+ArrowDown", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown");
@@ -233,6 +239,10 @@ test.concurrent("a window without an answer from Rust says so", async () => {
   await window.page.reload();
   await window.page.locator(".failure").waitFor();
   expect(await window.page.locator(".failure").innerText()).toContain("The Rust session did not answer.");
+  await window.page.unroute("**/session");
+  await window.page.getByRole("button", { name: "Try again" }).click();
+  await window.page.waitForSelector(".caret");
+  expect(await window.page.locator(".failure").count()).toBe(0);
 });
 
 test.concurrent("the tools and the bar field do what they say", async () => {
