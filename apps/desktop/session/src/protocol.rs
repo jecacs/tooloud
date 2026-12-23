@@ -1,0 +1,512 @@
+//! The calls between the desktop window and the session.
+//!
+//! The same records in TypeScript are in `apps/desktop/src/session/protocol.ts`
+//! and `packages/notation-adapter/src/contract.ts`. Identities travel as names
+//! and exact times as text, because a JavaScript number holds neither.
+
+use librecompose_project_core::{
+    Alteration, NoteValue, Rational, SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
+};
+use serde::{Deserialize, Serialize};
+
+/// A name that one open session issued. See `Names`.
+pub type Name = String;
+
+/// The scores that the session can open. All of them are original examples.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScoreChoice {
+    Guitar,
+    LongGuitar,
+    Piano,
+    Percussion,
+    Clarinet,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Base {
+    Whole,
+    Half,
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    SixtyFourth,
+    HundredTwentyEighth,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Tuplet {
+    pub actual: u16,
+    pub normal: u16,
+}
+
+/// A written note value.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Value {
+    pub base: Base,
+    pub dots: u8,
+    pub tuplet: Option<Tuplet>,
+}
+
+impl From<WrittenValue> for Value {
+    fn from(value: WrittenValue) -> Self {
+        Self {
+            base: match value.base() {
+                NoteValue::Whole => Base::Whole,
+                NoteValue::Half => Base::Half,
+                NoteValue::Quarter => Base::Quarter,
+                NoteValue::Eighth => Base::Eighth,
+                NoteValue::Sixteenth => Base::Sixteenth,
+                NoteValue::ThirtySecond => Base::ThirtySecond,
+                NoteValue::SixtyFourth => Base::SixtyFourth,
+                NoteValue::HundredTwentyEighth => Base::HundredTwentyEighth,
+            },
+            dots: value.dots(),
+            tuplet: value.tuplet().map(|ratio| Tuplet {
+                actual: ratio.actual(),
+                normal: ratio.normal(),
+            }),
+        }
+    }
+}
+
+impl TryFrom<Value> for WrittenValue {
+    type Error = ValueError;
+
+    fn try_from(value: Value) -> Result<Self, ValueError> {
+        let base = match value.base {
+            Base::Whole => NoteValue::Whole,
+            Base::Half => NoteValue::Half,
+            Base::Quarter => NoteValue::Quarter,
+            Base::Eighth => NoteValue::Eighth,
+            Base::Sixteenth => NoteValue::Sixteenth,
+            Base::ThirtySecond => NoteValue::ThirtySecond,
+            Base::SixtyFourth => NoteValue::SixtyFourth,
+            Base::HundredTwentyEighth => NoteValue::HundredTwentyEighth,
+        };
+        match value.tuplet {
+            None => Self::new(base, value.dots),
+            Some(Tuplet { actual, normal }) => {
+                Self::with_tuplet(base, value.dots, TupletRatio::new(actual, normal)?)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum StepName {
+    C,
+    D,
+    E,
+    F,
+    G,
+    A,
+    B,
+}
+
+/// A spelled pitch. The alteration counts semitones from -2 to 2.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Pitch {
+    pub step: StepName,
+    pub alteration: i8,
+    pub octave: i8,
+}
+
+impl From<SpelledPitch> for Pitch {
+    fn from(pitch: SpelledPitch) -> Self {
+        Self {
+            step: match pitch.step() {
+                Step::C => StepName::C,
+                Step::D => StepName::D,
+                Step::E => StepName::E,
+                Step::F => StepName::F,
+                Step::G => StepName::G,
+                Step::A => StepName::A,
+                Step::B => StepName::B,
+            },
+            alteration: match pitch.alteration() {
+                Alteration::DoubleFlat => -2,
+                Alteration::Flat => -1,
+                Alteration::Natural => 0,
+                Alteration::Sharp => 1,
+                Alteration::DoubleSharp => 2,
+            },
+            octave: pitch.octave(),
+        }
+    }
+}
+
+impl Pitch {
+    /// Returns `None` for an alteration or a register that no score can hold.
+    pub(crate) fn spelled(self) -> Option<SpelledPitch> {
+        let step = match self.step {
+            StepName::C => Step::C,
+            StepName::D => Step::D,
+            StepName::E => Step::E,
+            StepName::F => Step::F,
+            StepName::G => Step::G,
+            StepName::A => Step::A,
+            StepName::B => Step::B,
+        };
+        let alteration = match self.alteration {
+            -2 => Alteration::DoubleFlat,
+            -1 => Alteration::Flat,
+            0 => Alteration::Natural,
+            1 => Alteration::Sharp,
+            2 => Alteration::DoubleSharp,
+            _ => return None,
+        };
+        SpelledPitch::new(step, alteration, self.octave).ok()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Stop {
+    pub string: u8,
+    pub fret: u8,
+}
+
+/// Reads an exact time such as `7/2` or `3`.
+pub(crate) fn exact(text: &str) -> Option<Rational> {
+    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
+    Rational::new(numerator.parse().ok()?, denominator.parse().ok()?).ok()
+}
+
+// The calls.
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct OpenCall {
+    pub score: ScoreChoice,
+    pub page: PageRequest,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReadCall {
+    pub session: Name,
+    pub page: PageRequest,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SubmitCall {
+    pub intent: Intent,
+    pub page: PageRequest,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CloseCall {
+    pub session: Name,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PageRequest {
+    pub first: usize,
+    pub count: usize,
+    pub step: Value,
+    pub staff: Option<Name>,
+    pub voice: u8,
+    pub caret: Option<CaretRequest>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CaretRequest {
+    At { measure: Name, onset: String },
+    InBar { number: usize, onset: Edge },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Edge {
+    First,
+    Last,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Intent {
+    pub session: Name,
+    pub expected: String,
+    pub operation: String,
+    pub action: Action,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(tag = "do", rename_all = "camelCase")]
+pub enum Action {
+    Edit { edits: Vec<Edit> },
+    Undo,
+    Redo,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Place {
+    pub staff: Name,
+    pub voice: u8,
+    pub measure: Name,
+    pub onset: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(tag = "do", rename_all = "camelCase")]
+pub enum Edit {
+    InsertFret {
+        at: Place,
+        value: Value,
+        stop: Stop,
+    },
+    InsertWritten {
+        at: Place,
+        value: Value,
+        pitch: Pitch,
+        string: Option<u8>,
+    },
+    InsertRest {
+        at: Place,
+        value: Value,
+    },
+    AddFret {
+        event: Name,
+        stop: Stop,
+    },
+    AddWritten {
+        event: Name,
+        pitch: Pitch,
+        string: Option<u8>,
+    },
+    ChangeFret {
+        note: Name,
+        stop: Stop,
+    },
+    ChangePitch {
+        note: Name,
+        pitch: Pitch,
+        string: Option<u8>,
+    },
+    ChangeDuration {
+        event: Name,
+        value: Value,
+    },
+    DeleteNote {
+        note: Name,
+    },
+    DeleteEvent {
+        event: Name,
+    },
+}
+
+// The answers.
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub score: ScoreWindow,
+    pub staff: Name,
+    pub voice: u8,
+    pub stops: Vec<CaretStop>,
+    pub caret: usize,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CaretStop {
+    pub measure: Name,
+    pub number: usize,
+    pub onset: String,
+    pub beat: String,
+    pub cell: usize,
+    pub within: f64,
+    pub event: Option<Name>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreWindow {
+    pub session: Name,
+    pub revision: String,
+    pub measure_count: usize,
+    pub measures: Vec<MeasureHead>,
+    pub parts: Vec<PartView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MeasureHead {
+    pub measure: Name,
+    pub number: usize,
+    pub meter: Option<Meter>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Meter {
+    pub beats: u8,
+    pub unit: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PartView {
+    pub part: Name,
+    pub instrument: Instrument,
+    pub staves: Vec<StaffView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Instrument {
+    Fretted {
+        strings: Vec<OpenString>,
+        capo: u8,
+        highest_fret: u8,
+    },
+    Pitched,
+    Percussion,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct OpenString {
+    pub string: usize,
+    pub open: Pitch,
+    pub midi: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StaffView {
+    pub staff: Name,
+    pub bars: Vec<BarView>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClefName {
+    Treble,
+    Bass,
+    Alto,
+    Tenor,
+    TrebleOctaveDown,
+    BassOctaveDown,
+    Percussion,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BarView {
+    pub measure: Name,
+    pub clef: ClefName,
+    pub written_key: i8,
+    pub ladder: Vec<LadderStep>,
+    pub voices: Vec<VoiceView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LadderStep {
+    pub place: i32,
+    pub pitch: Pitch,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VoiceView {
+    pub voice: u8,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Cell {
+    Notes {
+        event: Name,
+        onset: String,
+        value: Value,
+        notes: Vec<NoteView>,
+    },
+    Rest {
+        event: Name,
+        onset: String,
+        value: Value,
+    },
+    Space {
+        onset: String,
+        value: Value,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NoteView {
+    pub note: Name,
+    pub written: Option<Pitch>,
+    pub sounding: Option<Pitch>,
+    pub midi: Option<u8>,
+    pub stop: Option<Stop>,
+    pub percussion: Option<String>,
+    pub diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Submitted {
+    pub reply: Reply,
+    pub page: Page,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "result", rename_all = "camelCase")]
+pub enum Reply {
+    Done {
+        operation: String,
+        revision: String,
+        change: Change,
+    },
+    Stale {
+        current: String,
+    },
+    Refused {
+        refusal: Refusal,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Change {
+    Unchanged,
+    Edited {
+        transaction: Name,
+        notes: Vec<Name>,
+        events: Vec<Name>,
+    },
+    Undone {
+        transaction: Name,
+        notes: Vec<Name>,
+        events: Vec<Name>,
+    },
+    Redone {
+        transaction: Name,
+        notes: Vec<Name>,
+        events: Vec<Name>,
+    },
+}
+
+/// Why the score did not accept an action. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Refusal {
+    pub reason: &'static str,
+    pub message: String,
+    pub choices: Vec<Stop>,
+}
+
+/// Why a call could not be served at all.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CallError {
+    pub reason: &'static str,
+    pub message: String,
+}
+
+impl CallError {
+    pub(crate) fn new(reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+        }
+    }
+}

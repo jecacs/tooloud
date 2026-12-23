@@ -1,0 +1,620 @@
+//! Projects a run of measures, and the places where the caret can stand.
+//!
+//! A projection holds no editable state. Empty time appears as `space` cells,
+//! which keep room on the page and stand for nothing in the project.
+
+use std::collections::{HashMap, HashSet};
+
+use librecompose_project_core::{
+    Clef, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
+    MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, SpelledPitch, StaffId,
+    Step, VoiceNumber, VoiceSlot, WrittenValue,
+};
+
+use crate::names::Names;
+use crate::protocol::{
+    BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, Edge, Instrument, LadderStep,
+    MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView, Pitch, ScoreWindow,
+    StaffView, Stop, VoiceView, exact,
+};
+
+/// A cell with its place in time.
+struct TimedCell {
+    onset: Rational,
+    length: Rational,
+    cell: Cell,
+}
+
+/// Where the request wants the caret.
+#[derive(Clone, Copy)]
+enum Wanted {
+    At(Rational),
+    Edge(Edge),
+}
+
+/// A page request that this score can answer.
+///
+/// An action is applied only after its page request was read, so a mistake in
+/// the request never hides that the music changed.
+pub(crate) struct Wish {
+    step: Rational,
+    active: VoiceSlot,
+    first: usize,
+    count: usize,
+    caret_bar: usize,
+    wanted: Wanted,
+}
+
+impl Wish {
+    /// Reads a request. The window moves when the caret would lie outside of
+    /// it, so an answer always shows the caret.
+    pub(crate) fn read(
+        project: &Project,
+        names: &Names,
+        request: &PageRequest,
+    ) -> Result<Self, CallError> {
+        let step = WrittenValue::try_from(request.step)
+            .map_err(|error| CallError::new("badValue", error.to_string()))?
+            .length()
+            .value();
+        let score = project
+            .score()
+            .ok_or_else(|| CallError::new("noScore", "This project has no score."))?;
+        let staff = match &request.staff {
+            Some(name) => names.staves.find(name).ok_or_else(|| unknown(name))?,
+            None => score.parts()[0].staves()[0].id(),
+        };
+        let active = VoiceNumber::new(request.voice)
+            .ok()
+            .map(|voice| VoiceSlot::new(staff, voice))
+            .filter(|slot| score.voice(*slot).is_some())
+            .ok_or_else(|| CallError::new("unknownVoice", "The staff has no such voice."))?;
+        let measures = project.timeline().measures();
+        let (caret_bar, wanted) = match &request.caret {
+            None => (None, Wanted::Edge(Edge::First)),
+            Some(CaretRequest::InBar { number, onset }) => (
+                Some(number.saturating_sub(1).min(measures.len() - 1)),
+                Wanted::Edge(*onset),
+            ),
+            Some(CaretRequest::At { measure, onset }) => {
+                let bar = names
+                    .measures
+                    .find(measure)
+                    .and_then(|id| measures.iter().position(|measure| measure.id() == id))
+                    .ok_or_else(|| unknown(measure))?;
+                let onset = exact(onset)
+                    .filter(|onset| LocalOffset::new(*onset).is_ok())
+                    .ok_or_else(|| CallError::new("badOnset", format!("{onset:?} is no onset.")))?;
+                (Some(bar), Wanted::At(onset))
+            }
+        };
+        let count = request.count.clamp(1, measures.len());
+        let first = request.first.saturating_sub(1).min(measures.len() - count);
+        let mut wish = Self {
+            step,
+            active,
+            first,
+            count,
+            caret_bar: first,
+            wanted,
+        };
+        if let Some(bar) = caret_bar {
+            wish.move_to(bar);
+        }
+        Ok(wish)
+    }
+
+    /// Puts the caret where an action changed the music.
+    pub(crate) fn follow(&mut self, project: &Project, span: &RegionSpan) {
+        let mut measures = project.timeline().measures().iter();
+        if let Some(bar) = measures.position(|measure| measure.id() == span.measure) {
+            self.active = span.voice;
+            self.wanted = Wanted::At(span.start.value());
+            self.move_to(bar);
+        }
+    }
+
+    /// Moves the window only as far as the caret needs it.
+    fn move_to(&mut self, bar: usize) {
+        self.caret_bar = bar;
+        self.first = self
+            .first
+            .min(bar)
+            .max((bar + 1).saturating_sub(self.count));
+    }
+}
+
+/// Projects the requested measures and resolves the caret.
+pub(crate) fn page(
+    project: &Project,
+    names: &mut Names,
+    wish: &Wish,
+    can_undo: bool,
+    can_redo: bool,
+) -> Page {
+    let Wish {
+        step,
+        active,
+        first,
+        count,
+        caret_bar,
+        wanted,
+    } = *wish;
+    let measures = project.timeline().measures();
+    let window = &measures[first..first + count];
+    let notes = note_views(project, names, window);
+    let mut stops = Vec::new();
+    let mut parts = Vec::new();
+    for part in project.score().map_or(&[][..], |score| score.parts()) {
+        let mut staves = Vec::new();
+        for source in part.staves() {
+            let mut bars = Vec::new();
+            for (offset, measure) in window.iter().enumerate() {
+                let mut voices = Vec::new();
+                for voice in source.voices() {
+                    let slot = VoiceSlot::new(source.id(), voice.number());
+                    let events = voice
+                        .events()
+                        .iter()
+                        .filter(|event| event.position().measure() == measure.id());
+                    let cells = cells(project, names, slot, measure, events, &notes);
+                    if slot == active {
+                        let bar = first + offset;
+                        let keep = match wanted {
+                            Wanted::At(onset) if bar == caret_bar => Some(onset),
+                            _ => None,
+                        };
+                        let name = names.measures.name(measure.id());
+                        stops.extend(caret_stops(&cells, step, keep).into_iter().map(|stop| {
+                            CaretStop {
+                                measure: name.clone(),
+                                number: bar + 1,
+                                beat: beat(&stop.onset, measure),
+                                ..stop
+                            }
+                        }));
+                    }
+                    voices.push(VoiceView {
+                        voice: voice.number().get(),
+                        cells: cells.into_iter().map(|timed| timed.cell).collect(),
+                    });
+                }
+                bars.push(bar_view(project, names, part, source.id(), measure, voices));
+            }
+            staves.push(StaffView {
+                staff: names.staves.name(source.id()),
+                bars,
+            });
+        }
+        parts.push(PartView {
+            part: names.parts.name(part.id()),
+            instrument: instrument(part.instrument()),
+            staves,
+        });
+    }
+    // Every bar has a place at its start, so the caret always finds one.
+    let caret = resolve(&stops, caret_bar + 1, wanted).unwrap_or(0);
+    Page {
+        score: ScoreWindow {
+            session: names.session.clone(),
+            revision: project.revision().get().to_string(),
+            measure_count: measures.len(),
+            measures: window
+                .iter()
+                .enumerate()
+                .map(|(offset, measure)| MeasureHead {
+                    measure: names.measures.name(measure.id()),
+                    number: first + offset + 1,
+                    meter: measure.time_signature().map(|meter| Meter {
+                        beats: meter.numerator(),
+                        unit: meter.denominator(),
+                    }),
+                })
+                .collect(),
+            parts,
+        },
+        staff: names.staves.name(active.staff()),
+        voice: active.voice().get(),
+        stops,
+        caret,
+        can_undo,
+        can_redo,
+    }
+}
+
+pub(crate) fn unknown(name: &str) -> CallError {
+    CallError::new(
+        "unknownName",
+        format!("This session never issued the name {name:?}."),
+    )
+}
+
+/// Returns the index of the wanted stop, or of the last one before it. An
+/// onset inside of a note leads to that note.
+fn resolve(stops: &[CaretStop], number: usize, wanted: Wanted) -> Option<usize> {
+    let mut bar = stops
+        .iter()
+        .enumerate()
+        .filter(|(_, stop)| stop.number == number);
+    match wanted {
+        Wanted::Edge(Edge::First) => bar.next(),
+        Wanted::Edge(Edge::Last) => bar.next_back(),
+        Wanted::At(onset) => {
+            bar.rfind(|(_, stop)| exact(&stop.onset).is_some_and(|at| at <= onset))
+        }
+    }
+    .map(|(index, _)| index)
+}
+
+/// Describes every note of the window, with the findings that concern it.
+fn note_views(
+    project: &Project,
+    names: &mut Names,
+    window: &[Measure],
+) -> HashMap<NoteId, NoteView> {
+    let window: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
+    let mut findings: HashMap<NoteId, Vec<String>> = HashMap::new();
+    for diagnostic in project.diagnostics() {
+        for note in diagnostic.notes() {
+            findings.entry(note).or_default().push(finding(diagnostic));
+        }
+    }
+    project
+        .describe_notes()
+        .filter(|note| window.contains(&note.position.measure()))
+        .map(|note| {
+            let view = NoteView {
+                note: names.notes.name(note.note),
+                written: note.written().map(Pitch::from),
+                sounding: note.sounding().map(Pitch::from),
+                midi: note.midi(),
+                stop: note.fingering().map(|fingering| Stop {
+                    string: fingering.string().get(),
+                    fret: fingering.fret().get(),
+                }),
+                percussion: note.percussion().map(|(_, name)| name.to_owned()),
+                diagnostics: findings.remove(&note.note).unwrap_or_default(),
+            };
+            (note.note, view)
+        })
+        .collect()
+}
+
+fn finding(diagnostic: &Diagnostic) -> String {
+    match diagnostic {
+        Diagnostic::FingeringConflict { .. } => "This string and fret sound another pitch.",
+        Diagnostic::FretOutOfRange { .. } => "This fret lies past the end of the neck.",
+        Diagnostic::StringConflict { .. } => "One string cannot sound two notes at once.",
+        Diagnostic::UnmappedPercussionSound { .. } => "This drum sound has no MIDI note.",
+        _ => "This cannot be played as written.",
+    }
+    .to_owned()
+}
+
+/// Lists the events of one voice in one measure and the empty time between
+/// them.
+fn cells<'a>(
+    project: &Project,
+    names: &mut Names,
+    slot: VoiceSlot,
+    measure: &Measure,
+    events: impl Iterator<Item = &'a Event>,
+    notes: &HashMap<NoteId, NoteView>,
+) -> Vec<TimedCell> {
+    let mut cells: Vec<TimedCell> = events
+        .map(|event| {
+            let onset = event.position().offset().value();
+            let name = names.events.name(event.id());
+            let value = event.written_value().into();
+            let cell = if event.is_rest() {
+                Cell::Rest {
+                    event: name,
+                    onset: onset.to_string(),
+                    value,
+                }
+            } else {
+                Cell::Notes {
+                    event: name,
+                    onset: onset.to_string(),
+                    value,
+                    notes: event
+                        .notes()
+                        .iter()
+                        .filter_map(|note| notes.get(&note.id()).cloned())
+                        .collect(),
+                }
+            };
+            TimedCell {
+                onset,
+                length: event.length().value(),
+                cell,
+            }
+        })
+        .collect();
+    for gap in project.measure_gaps(slot, measure.id()).unwrap_or_default() {
+        let pieces = pieces(gap.start.value(), gap.end.value());
+        cells.extend(pieces.into_iter().map(|(onset, value)| TimedCell {
+            onset,
+            length: value.length().value(),
+            cell: Cell::Space {
+                onset: onset.to_string(),
+                value: value.into(),
+            },
+        }));
+    }
+    cells.sort_by_key(|cell| cell.onset);
+    cells
+}
+
+/// Cuts empty time at every quarter note, so that a blank bar keeps even room.
+///
+/// A rest of the time that no plain note value fills, such as the end of an
+/// incomplete tuplet, gets no room of its own.
+fn pieces(start: Rational, end: Rational) -> Vec<(Rational, WrittenValue)> {
+    const VALUES: [NoteValue; 6] = [
+        NoteValue::Quarter,
+        NoteValue::Eighth,
+        NoteValue::Sixteenth,
+        NoteValue::ThirtySecond,
+        NoteValue::SixtyFourth,
+        NoteValue::HundredTwentyEighth,
+    ];
+    let mut pieces = Vec::new();
+    let mut from = start;
+    while from < end {
+        let Some(beat) = Rational::new(1, 1).ok().and_then(|unit| next(from, unit)) else {
+            break;
+        };
+        let until = beat.min(end);
+        let mut at = from;
+        for value in VALUES
+            .iter()
+            .filter_map(|base| WrittenValue::new(*base, 0).ok())
+        {
+            while let Some(after) = at
+                .checked_add(value.length().value())
+                .filter(|after| *after <= until)
+            {
+                pieces.push((at, value));
+                at = after;
+            }
+        }
+        from = until;
+    }
+    pieces
+}
+
+/// Returns the first multiple of `unit` after `at`.
+fn next(at: Rational, unit: Rational) -> Option<Rational> {
+    let inverse = Rational::new(
+        i64::try_from(unit.denominator()).ok()?,
+        u64::try_from(unit.numerator()).ok()?,
+    )
+    .ok()?;
+    let ratio = at.checked_mul(inverse)?;
+    let whole = ratio
+        .numerator()
+        .div_euclid(i64::try_from(ratio.denominator()).ok()?);
+    Rational::new(whole.checked_add(1)?, 1)
+        .ok()?
+        .checked_mul(unit)
+}
+
+/// Lists the places for the caret in one bar.
+///
+/// Every event is one place. Empty time has a place where it begins, at every
+/// multiple of the input duration, and at `keep`, where the caret stands
+/// already, so that a longer input duration does not move it.
+fn caret_stops(cells: &[TimedCell], step: Rational, keep: Option<Rational>) -> Vec<CaretStop> {
+    let mut stops = Vec::new();
+    let mut gap_starts = true;
+    for (index, timed) in cells.iter().enumerate() {
+        let event = match &timed.cell {
+            Cell::Notes { event, .. } | Cell::Rest { event, .. } => Some(event.clone()),
+            Cell::Space { .. } => None,
+        };
+        let mut onsets = Vec::new();
+        if event.is_some() {
+            onsets.push(timed.onset);
+            gap_starts = true;
+        } else {
+            let end = timed.onset.checked_add(timed.length);
+            let inside = |at: &Rational| *at >= timed.onset && end.is_some_and(|end| *at < end);
+            if gap_starts || is_multiple(timed.onset, step) {
+                onsets.push(timed.onset);
+            }
+            gap_starts = false;
+            let mut at = next(timed.onset, step);
+            while let Some(onset) = at.filter(inside) {
+                onsets.push(onset);
+                at = next(onset, step);
+            }
+            if let Some(keep) = keep.filter(inside)
+                && !onsets.contains(&keep)
+            {
+                onsets.push(keep);
+                onsets.sort();
+            }
+        }
+        stops.extend(onsets.into_iter().map(|onset| CaretStop {
+            measure: String::new(),
+            number: 0,
+            onset: onset.to_string(),
+            beat: String::new(),
+            cell: index,
+            within: share(onset, timed),
+            event: event.clone(),
+        }));
+    }
+    stops
+}
+
+/// Counts beats from 1 in the unit of the meter, such as `4 1/2` for the
+/// second half of the last beat in 4/4.
+fn beat(onset: &str, measure: &Measure) -> String {
+    let unit = measure
+        .time_signature()
+        .map_or(4, |meter| i64::from(meter.denominator()));
+    let beats = exact(onset)
+        .zip(Rational::new(unit, 4).ok())
+        .and_then(|(onset, unit)| onset.checked_mul(unit));
+    let Some((beats, whole)) =
+        beats.and_then(|beats| Some((beats, i64::try_from(beats.denominator()).ok()?)))
+    else {
+        return onset.to_owned();
+    };
+    let count = beats.numerator() / whole + 1;
+    match beats.numerator() % whole {
+        0 => count.to_string(),
+        rest => format!("{count} {rest}/{whole}"),
+    }
+}
+
+fn is_multiple(at: Rational, unit: Rational) -> bool {
+    let inverse = i64::try_from(unit.denominator())
+        .ok()
+        .zip(u64::try_from(unit.numerator()).ok())
+        .and_then(|(top, bottom)| Rational::new(top, bottom).ok());
+    inverse
+        .and_then(|inverse| at.checked_mul(inverse))
+        .is_some_and(|ratio| ratio.denominator() == 1)
+}
+
+/// How far an onset lies into its cell. Only drawing uses this number.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a position on the screen needs no exact value"
+)]
+fn share(onset: Rational, timed: &TimedCell) -> f64 {
+    let number = |value: Rational| value.numerator() as f64 / value.denominator() as f64;
+    (number(onset) - number(timed.onset)) / number(timed.length)
+}
+
+fn bar_view(
+    project: &Project,
+    names: &mut Names,
+    part: &Part,
+    staff: StaffId,
+    measure: &Measure,
+    voices: Vec<VoiceView>,
+) -> BarView {
+    let start = MeasurePosition::new(measure.id(), LocalOffset::ZERO);
+    let instrument = part.instrument();
+    let clef = project.clef_at(staff, start).unwrap_or(match instrument {
+        InstrumentAssignment::Fretted(_) => Clef::TrebleOctaveDown,
+        InstrumentAssignment::Percussion(_) => Clef::Percussion,
+        InstrumentAssignment::Pitched(_) => Clef::Treble,
+    });
+    let key = project.written_key_at(staff, measure.id());
+    BarView {
+        measure: names.measures.name(measure.id()),
+        clef: match clef {
+            Clef::Treble => ClefName::Treble,
+            Clef::Bass => ClefName::Bass,
+            Clef::Alto => ClefName::Alto,
+            Clef::Tenor => ClefName::Tenor,
+            Clef::TrebleOctaveDown => ClefName::TrebleOctaveDown,
+            Clef::BassOctaveDown => ClefName::BassOctaveDown,
+            Clef::Percussion => ClefName::Percussion,
+        },
+        written_key: key.map_or(0, KeySignature::fifths),
+        ladder: ladder(instrument, clef, key),
+        voices,
+    }
+}
+
+/// Counts the steps of the scale from C0, so that neighbours differ by one.
+fn height(pitch: SpelledPitch) -> i32 {
+    i32::from(pitch.octave()) * 7
+        + STEPS
+            .iter()
+            .position(|step| *step == pitch.step())
+            .unwrap_or(0) as i32
+}
+
+const STEPS: [Step; 7] = [
+    Step::C,
+    Step::D,
+    Step::E,
+    Step::F,
+    Step::G,
+    Step::A,
+    Step::B,
+];
+
+/// Lists the written pitch of each place on the staff under the key.
+///
+/// A fretted instrument gets the places it can play. Others get the staff and
+/// some ledger lines on both sides. Percussion has no pitches.
+fn ladder(
+    instrument: &InstrumentAssignment,
+    clef: Clef,
+    key: Option<KeySignature>,
+) -> Vec<LadderStep> {
+    // The written pitch on the bottom line, as steps from C0. An octave clef
+    // changes what sounds, and the core has that in the transposition.
+    let bottom = match clef {
+        Clef::Treble | Clef::TrebleOctaveDown => 4 * 7 + 2,
+        Clef::Bass | Clef::BassOctaveDown => 2 * 7 + 4,
+        Clef::Alto => 3 * 7 + 3,
+        Clef::Tenor => 3 * 7 + 1,
+        Clef::Percussion => return Vec::new(),
+    };
+    let Some(key) = key.or_else(|| KeySignature::new(0).ok()) else {
+        return Vec::new();
+    };
+    let (low, high) = match instrument.fretted() {
+        None => (bottom - 10, bottom + 18),
+        Some(fretted) => {
+            let written = |midi: u8| {
+                let sounding = key.spell(midi)?;
+                Some(height(
+                    fretted.transposition().written_from_sounding(sounding)?,
+                ))
+            };
+            let open = fretted
+                .tuning()
+                .open_strings()
+                .iter()
+                .map(|open| open.midi());
+            let lowest = open.clone().min().and_then(written);
+            let highest = open
+                .max()
+                .and_then(|open| written(open.checked_add(fretted.highest_fret().get())?));
+            (lowest.unwrap_or(bottom), highest.unwrap_or(bottom + 8))
+        }
+    };
+    (low..=high)
+        .filter_map(|height| {
+            let step = STEPS[usize::try_from(height.rem_euclid(7)).ok()?];
+            let octave = i8::try_from(height.div_euclid(7)).ok()?;
+            let pitch = SpelledPitch::new(step, key.alteration_of(step), octave).ok()?;
+            Some(LadderStep {
+                place: height - bottom,
+                pitch: pitch.into(),
+            })
+        })
+        .collect()
+}
+
+fn instrument(assignment: &InstrumentAssignment) -> Instrument {
+    match assignment {
+        InstrumentAssignment::Fretted(fretted) => Instrument::Fretted {
+            strings: fretted
+                .tuning()
+                .open_strings()
+                .iter()
+                .enumerate()
+                .map(|(index, open)| OpenString {
+                    string: index + 1,
+                    open: (*open).into(),
+                    midi: open.midi(),
+                })
+                .collect(),
+            capo: fretted.capo().fret(),
+            highest_fret: fretted.highest_fret().get(),
+        },
+        InstrumentAssignment::Pitched(_) => Instrument::Pitched,
+        InstrumentAssignment::Percussion(_) => Instrument::Percussion,
+    }
+}

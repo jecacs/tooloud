@@ -1,0 +1,116 @@
+//! Says in plain words why the score did not accept an action.
+//!
+//! The core decides. This module gives each reason a stable word, which the
+//! window can test, and a sentence, which the musician can read.
+
+use librecompose_project_core::{CommandError, EditError, Rejection};
+
+use crate::protocol::{Refusal, Stop};
+
+pub(crate) fn refuse(reason: &'static str, message: impl Into<String>) -> Refusal {
+    Refusal {
+        reason,
+        message: message.into(),
+        choices: Vec::new(),
+    }
+}
+
+pub(crate) fn refusal(error: &CommandError) -> Refusal {
+    match error {
+        CommandError::NothingToUndo => refuse("nothingToUndo", "There is nothing to undo."),
+        CommandError::NothingToRedo => refuse("nothingToRedo", "There is nothing to redo."),
+        CommandError::OperationConflict(_) => refuse(
+            "operationConflict",
+            "Another action already used this operation number.",
+        ),
+        CommandError::Rejected { reason, .. } => rejection(reason),
+        _ => refuse("notAccepted", "The score did not accept this change."),
+    }
+}
+
+pub(crate) fn rejection(reason: &Rejection) -> Refusal {
+    match reason {
+        Rejection::MeasureOverflow { .. } => refuse(
+            "measureOverflow",
+            "This does not fit: the bar ends before the note does.",
+        ),
+        Rejection::Overlap { .. } => refuse(
+            "overlap",
+            "This would overlap the next note or rest of the same voice.",
+        ),
+        Rejection::RestHasNoNotes(_) => refuse(
+            "restHasNoNotes",
+            "A rest cannot hold a note. Delete the rest first.",
+        ),
+        Rejection::ChooseString(stops) => Refusal {
+            choices: stops
+                .iter()
+                .map(|stop| Stop {
+                    string: stop.string().get(),
+                    fret: stop.fret().get(),
+                })
+                .collect(),
+            ..refuse(
+                "chooseString",
+                "This pitch needs another string. Choose where to play it.",
+            )
+        },
+        Rejection::NoPlayableString => refuse(
+            "noPlayableString",
+            "No free string of this instrument can play that pitch.",
+        ),
+        Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
+        Rejection::UnknownEvent(_) => refuse(
+            "unknownEvent",
+            "This note or rest is no longer in the score.",
+        ),
+        Rejection::Note(error) => edit(error),
+        _ => refuse("notAccepted", "The score did not accept this change."),
+    }
+}
+
+fn edit(error: &EditError) -> Refusal {
+    match error {
+        EditError::FretOutOfRange {
+            fingering,
+            capo,
+            highest_fret,
+        } => {
+            let fret = fingering.fret().get();
+            let highest = highest_fret.get();
+            refuse(
+                "fretOutOfRange",
+                match capo.fret() {
+                    0 => format!("There is no fret {fret}. The highest fret is {highest}."),
+                    capo => format!(
+                        "There is no fret {fret} above the capo at fret {capo}. The highest fret is {highest}."
+                    ),
+                },
+            )
+        }
+        EditError::StringNotOnInstrument {
+            string,
+            string_count,
+        } => refuse(
+            "stringNotOnInstrument",
+            format!(
+                "There is no string {}. This instrument has {string_count}.",
+                string.get()
+            ),
+        ),
+        EditError::StringCannotPlay { string } => refuse(
+            "stringCannotPlay",
+            format!("String {} cannot play this pitch.", string.get()),
+        ),
+        EditError::WrongInstrumentKind => refuse(
+            "wrongInstrument",
+            "This instrument has no strings and frets, or no pitches.",
+        ),
+        EditError::UnrepresentableSoundingPitch | EditError::UnrepresentableWrittenPitch => refuse(
+            "pitchOutOfRange",
+            "This pitch lies outside of what a score can hold.",
+        ),
+        EditError::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
+        _ => refuse("notAccepted", "The score did not accept this change."),
+    }
+}
