@@ -1,5 +1,6 @@
 import { model, type Settings } from "@coderline/alphatab/core";
 import type { BarView, Cell, Clef, Instrument, NoteBase, NoteView, Pitch, ScoreWindow, StaffView } from "./contract.ts";
+import { FretRows } from "./rows.ts";
 
 /** One bar of one staff, with the alphaTab beat that stands for each cell. */
 export interface DrawnBar {
@@ -16,6 +17,8 @@ export interface Drawing {
   readonly barCount: number;
   readonly bars: ReadonlyMap<model.Bar, DrawnBar>;
   readonly notes: ReadonlyMap<model.Note, { readonly view: NoteView; readonly event: string }>;
+  /** The numbers that share a string. */
+  readonly rows: FretRows;
 }
 
 /**
@@ -67,6 +70,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   model.Score.resetIds();
   const bars = new Map<model.Bar, DrawnBar>();
   const notes = new Map<model.Note, { view: NoteView; event: string }>();
+  const rows = new FretRows();
   const score = new model.Score();
   quiet(score.stylesheet);
 
@@ -115,13 +119,29 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
         });
         // Nor can it draw a bar without voices.
         if (view.voices.length === 0) bar.addVoice(blankVoice());
+        for (const shared of sharedStrings(view, beats)) rows.add(shared);
         bars.set(bar, { staff: staffView, bar: view, beats });
       }
     }
   }
   score.finish(settings);
   keepNotesOnTheBeat(bars.values());
-  return { score, barCount, bars, notes };
+  return { score, barCount, bars, notes, rows };
+}
+
+/** Finds the notes of a bar, in any of its voices, that begin on one string at one time. */
+function sharedStrings({ voices }: BarView, beats: DrawnBar["beats"]): model.Note[][] {
+  const strings = new Map<string, model.Note[]>();
+  for (const [voice, { cells }] of voices.entries()) {
+    for (const [index, { onset }] of cells.entries()) {
+      for (const note of beats[voice]?.[index]?.notes ?? []) {
+        if (!note.isStringed) continue;
+        const place = `${onset} ${note.string}`;
+        strings.set(place, [...(strings.get(place) ?? []), note]);
+      }
+    }
+  }
+  return [...strings.values()].filter((notes) => notes.length > 1);
 }
 
 const ATTRIBUTED_BAR_COUNT = 11;

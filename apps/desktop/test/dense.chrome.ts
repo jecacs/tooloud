@@ -71,7 +71,14 @@ test.concurrent("a note entered between two 32nds at fret 12 changes neither of 
     change: { kind: "edited", events: [added?.event], notes: [added?.notes[0]?.note] },
   });
   expect(after.filter((event) => event !== added)).toEqual(before);
-  expect((await window.frets()).slice(0, 3).map(({ text }) => text)).toEqual(["12", "7", "12"]);
+  const [before12, seven, after12] = await window.frets();
+  expect([before12, seven, after12].map((ink) => ink?.text)).toEqual(["12", "7", "12"]);
+  // The caret frames the new number and touches neither of its neighbors.
+  const [frame] = await window.boxes("caret");
+  if (!before12 || !seven || !after12 || !frame) throw new Error("a number or the caret is missing");
+  expect(frame.x + frame.width / 2).toBeCloseTo(seven.x, 0);
+  expect(frame.x).toBeGreaterThan(before12.x + before12.width / 2);
+  expect(frame.x + frame.width).toBeLessThan(after12.x - after12.width / 2);
 
   const undone = await window.change(window.shortcuts.undo);
   expect(undone.reply).toMatchObject({ result: "done", revision: "18", change: { kind: "undone" } });
@@ -125,7 +132,9 @@ test.concurrent.each([
   expect(window.complaints).toEqual([]);
 });
 
-test.concurrent("a bar wider than the window scrolls inside of the score, and the other bars stay in it", async () => {
+test.concurrent("a bar wider than the window scrolls inside of the score, and the other bars stay in it", async ({
+  expect,
+}) => {
   const { window } = await openAlternating("12", 641);
   const sheet = window.page.locator(".sheet");
   const scrolled = () => sheet.evaluate(({ scrollLeft }) => scrollLeft);

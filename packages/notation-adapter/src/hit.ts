@@ -40,7 +40,18 @@ export function noteAt(geometry: Geometry, x: number, y: number): NoteBox | null
       least = distance;
     }
   }
-  return nearest;
+  return nearest ?? numberBetween(geometry, x, y);
+}
+
+/** Numbers of one beat that share a string stand in a row. Between two of them the nearer one is meant. */
+function numberBetween({ notes }: Geometry, x: number, y: number): NoteBox | null {
+  const level = notes
+    .filter(({ view, box }) => view === "tab" && y >= box.y && y <= box.y + box.height)
+    .sort((one, other) => one.box.x - other.box.x);
+  const next = level.findIndex(({ box }) => box.x > x);
+  const [left, right] = [level[next - 1], level[next]];
+  if (!left || !right || left.event !== right.event) return null;
+  return x - left.box.x - left.box.width < right.box.x - x ? left : right;
 }
 
 /** Returns the string at a height of a tab. String 1 is the top line. */

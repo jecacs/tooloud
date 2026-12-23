@@ -13,6 +13,7 @@ export function readGeometry(
   const cells: CellBox[] = [];
   const lines: LinesBox[] = [];
   const staves = new Set<model.Bar>();
+  const { scale } = settings.display;
   let painted: ReadonlyMap<number, readonly number[]> | null = null;
   const reported = lookup.staffSystems.flatMap(({ bars }) => bars.flatMap(({ bars }) => bars));
   for (const bounds of reported) {
@@ -34,11 +35,18 @@ export function readGeometry(
         if (!known) continue;
         // alphaTab centers the numbers of a chord, but reports them flush left.
         const x = view === "tab" ? beat.onNotesX - box.w / 2 : box.x + shift;
+        // For a number that shares its string, it reports the whole row.
+        const row = view === "tab" ? drawing.rows.placeOf(note) : null;
         notes.push({
           note: known.view.note,
           event: known.event,
           view,
-          box: { x, y: box.y, width: box.w, height: box.h },
+          box: {
+            x: x + (row ? row.left * scale : 0),
+            y: box.y,
+            width: row ? row.width * scale : box.w,
+            height: box.h,
+          },
         });
       }
     }

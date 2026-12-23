@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { Box } from "@too-loud/notation-adapter";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import type { Submitted } from "../src/session/protocol.ts";
@@ -188,14 +189,19 @@ export class Window {
     );
   }
 
-  /** The centers of the boxes with a class, such as "caret" or "selection". */
-  marks(name: string): Promise<Point[]> {
+  /** The boxes with a class, such as "caret" or "selection". */
+  boxes(name: string): Promise<Box[]> {
     return this.page.evaluate((name) => {
       return [...document.querySelectorAll(`.${name}`)].map((element) => {
         const { x, y, width, height } = element.getBoundingClientRect();
-        return { x: x + width / 2, y: y + height / 2 };
+        return { x, y, width, height };
       });
     }, name);
+  }
+
+  /** The centers of these boxes. */
+  async marks(name: string): Promise<Point[]> {
+    return (await this.boxes(name)).map(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }));
   }
 
   /** Tells whether the caret lies inside of the visible part of the sheet. */

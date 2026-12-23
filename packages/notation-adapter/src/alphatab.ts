@@ -33,6 +33,8 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   const renderer = new rendering.ScoreRenderer(settings);
   try {
     renderer.width = width;
+    if (!renderer.canvas) throw new Error("alphaTab has no canvas.");
+    drawing.rows.printOn(renderer.canvas);
     const overhang = keepSignsApart(renderer, scale);
     const pieces: Layout["pieces"][number][] = [];
     let size = { width: 0, height: 0 };

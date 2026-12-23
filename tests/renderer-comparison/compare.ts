@@ -96,7 +96,8 @@ function boxesOf(score: ScoreWindow, geometry: Geometry) {
 
 /**
  * Checks that each note has its boxes and that they lie where the music puts
- * them. Only a head may leave its column, to make room for its neighbour.
+ * them. A head may leave its column to make room for its neighbour, and so may
+ * a number that shares its string.
  */
 function placesOf(score: ScoreWindow, geometry: Geometry) {
   const missing: string[] = [];

@@ -38,10 +38,28 @@ const drawingOf = ({ session, revision, measures }: ScoreWindow): string =>
 const xOf = (cell: CellBox, within: number): number => cell.x + within * (cell.end - cell.x);
 
 /** The box around one string of the TAB. */
-const onString = (lines: LinesBox, string: number, x: number): Box => {
-  const [width, height] = [lines.gap * 1.7, lines.gap * 1.15];
+const onString = (lines: LinesBox, string: number, x: number, width = lines.gap * 1.7): Box => {
+  const height = lines.gap * 1.15;
   return { x: x - width / 2, y: lines.top + (string - 1) * lines.gap - height / 2, width, height };
 };
+
+/** The fret numbers on one string of the TAB. */
+const numbersOn = ({ notes }: Geometry, lines: LinesBox, string: number) =>
+  notes.filter(({ view, box }) => view === "tab" && stringAt(lines, box.y + box.height / 2) === string);
+
+/** Frames the selected number of a string, or the empty place at x. */
+function frameOn(geometry: Geometry, lines: LinesBox, string: number, selected: string | null, x: number): Box {
+  const numbers = numbersOn(geometry, lines, string);
+  const own = numbers.find(({ note }) => note === selected)?.box;
+  if (!own) return onString(lines, string, x);
+  // A number that shares its string stands beside the beat.
+  const center = own.x + own.width / 2;
+  const frame = onString(lines, string, center);
+  const air = lines.gap * 0.2;
+  const isClose = ({ box }: NoteBox) => box.x < frame.x + frame.width + air && box.x + box.width > frame.x - air;
+  // The frame closes around its number rather than reach for another one.
+  return numbers.filter(isClose).length > 1 ? onString(lines, string, center, own.width + 2 * air) : frame;
+}
 
 interface Marks {
   readonly caret: Box;
@@ -76,7 +94,7 @@ function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | 
   const width = gap * 2.2;
   const selection = geometry.notes.filter(({ note }) => note === selected);
   let caret: Box;
-  if (view === "tab") caret = onString(lines, string, x);
+  if (view === "tab") caret = frameOn(geometry, lines, string, selected, x);
   // Drums have no pitch to point at, so the caret spans the staff.
   else if (currentBar(state).ladder.length === 0)
     caret = { x: x - width / 2, y: top - gap, width, height: bottom - top + 2 * gap };
@@ -130,7 +148,12 @@ function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: 
   const cell = cellAt(geometry, staff, page.voice, measure, x);
   if (!cell) return null;
   const [string, place] = [stringAt(lines, y), placeAt(lines, y)];
-  const click = { score, view, staff, measure, string, place, note: null };
+  // Beside numbers that share the string, the nearer one is meant.
+  const away = ({ box }: NoteBox) => Math.abs(box.x + box.width / 2 - x);
+  const numbers = string === null ? [] : numbersOn(geometry, lines, string).filter(({ event }) => event === cell.event);
+  const [nearer] = numbers.length > 1 ? numbers.sort((a, b) => away(a) - away(b)) : [];
+  const note = nearer?.note ?? null;
+  const click = { score, view, staff, measure, string, place, note };
   if (staff !== page.staff) {
     const inside = { cell: cell.index, within: (x - cell.x) / (cell.end - cell.x) };
     return { ...click, onset: cell.onset, inside };

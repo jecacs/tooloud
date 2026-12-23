@@ -78,6 +78,41 @@ const SCORES: Record<string, ScoreWindow> = {
       ],
     },
   ]),
+  "notes that share a string": scoreWindow(GUITAR, [
+    {
+      name: "guitar",
+      clef: "trebleOctaveDown",
+      key: 1,
+      bars: [
+        [
+          [
+            notes(
+              "pair",
+              "0",
+              eighth,
+              fretted("moved", "E5", 2, 5),
+              fretted("there", "B4", 2, 0),
+              fretted("G4", "G4", 3, 0),
+            ),
+            notes("next", "1/2", eighth, fretted("after the pair", "C5", 2, 1)),
+            notes("wide", "1", quarter, fretted("E6", "E6", 1, 12), fretted("F#6", "F#6", 1, 14)),
+            notes(
+              "three",
+              "2",
+              half,
+              fretted("one", "B4", 2, 0),
+              fretted("two", "D5", 2, 3),
+              fretted("ten", "A5", 2, 10),
+            ),
+          ],
+        ],
+        [
+          [notes("up", "0", quarter, fretted("high", "E5", 2, 5)), space("1", quarter), space("2", half)],
+          [notes("down", "0", whole, fretted("low", "B4", 2, 0))],
+        ],
+      ],
+    },
+  ]),
   "a piano": scoreWindow({ kind: "pitched" }, [
     {
       name: "right",
@@ -120,6 +155,12 @@ const inside = (box: Box, ink: Box) => ({
   top: ink.y - box.y,
   bottom: box.y + box.height - ink.y - ink.height,
 });
+
+const meets = (one: Box, other: Box) =>
+  one.x < other.x + other.width &&
+  other.x < one.x + one.width &&
+  one.y < other.y + other.height &&
+  other.y < one.y + one.height;
 
 /** The frets of all notes, by the name of the note. */
 const fretsOf = ({ parts }: ScoreWindow): Map<string, number | undefined> => {
@@ -172,6 +213,12 @@ function expectInkInBoxes(score: ScoreWindow, layout: Layout, painted: { text: s
   }
   // Every head and every number belongs to a note.
   expect([...unused]).toEqual([]);
+  // No number covers another one.
+  const numbers = painted.filter(({ text }) => /^\d+$/.test(text));
+  for (const [index, { text, box }] of numbers.entries()) {
+    const covered = numbers.slice(index + 1).filter((other) => meets(box, other.box));
+    expect(covered, `under ${text}`).toEqual([]);
+  }
 }
 
 describe.each(Object.entries(SCORES))("%s", (name, sketch) => {

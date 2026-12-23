@@ -136,6 +136,28 @@ describe("noteAt", () => {
     expect(noteAt(geometry, 100, 226)).toEqual(note("G4", "tab", 94, 221));
   });
 
+  test("takes the nearer number between those of one beat on one string", () => {
+    // Two numbers of e1 and one of e2 on string 2, and one of e1 on string 3.
+    const number = (name: string, event: string, x: number, y = 208): NoteBox => ({
+      ...note(name, "tab", x, y),
+      event,
+    });
+    const notes = [
+      number("5", "e1", 80, 208),
+      number("0", "e1", 100),
+      number("7", "e2", 130),
+      number("2", "e1", 90, 221),
+    ];
+    const shared = { ...geometry, notes };
+    // The numbers end at 92 and 112, so the middle of the first gap is 96.
+    expect([92, 95, 97, 100].map((x) => noteAt(shared, x, 213)?.note)).toEqual(["5", "5", "0", "0"]);
+    // Between two beats and beside the row there is no number.
+    expect([79, 113, 121, 129, 143].map((x) => noteAt(shared, x, 213))).toEqual([null, null, null, null, null]);
+    // The other string has one number, and nothing lies between two strings.
+    expect(noteAt(shared, 88, 226)).toBeNull();
+    expect(noteAt(shared, 96, 219.5)).toBeNull();
+  });
+
   test("finds nothing beside a head", () => {
     expect(noteAt(geometry, 93, 130)).toBeNull();
     expect(noteAt(geometry, 107, 130)).toBeNull();

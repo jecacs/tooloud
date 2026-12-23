@@ -1,4 +1,4 @@
-import type { Layout, LinesBox, View } from "../src/contract.ts";
+import type { Box, Layout, LinesBox, View } from "../src/contract.ts";
 
 /** Signs of the music font by their SMuFL names. */
 export const SIGN = {
@@ -57,6 +57,18 @@ export function textsOf(layout: Layout): { text: string; x: number; y: number }[
       text: text ?? "",
       x: box.x + Number(x),
       y: box.y + Number(y),
+    })),
+  );
+}
+
+/** The pieces of the thin gray lines of all staves and tabs. A line leaves out what stands on it. */
+export function linePiecesOf(layout: Layout): Pick<Box, "x" | "y" | "width">[] {
+  const pattern = /<rect x="(\S+)" y="(\S+)" width="(\S+)" height="\S+" fill="#A5A5A5"/g;
+  return layout.pieces.flatMap(({ box, svg }) =>
+    [...svg.matchAll(pattern)].map(([, x, y, width]) => ({
+      x: box.x + Number(x),
+      y: box.y + Number(y),
+      width: Number(width),
     })),
   );
 }

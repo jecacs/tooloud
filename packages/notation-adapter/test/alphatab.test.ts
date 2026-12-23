@@ -1,7 +1,17 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Cell, Clef, Instrument, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
 import { createAlphaTabRenderer, noteAt } from "../src/index.ts";
-import { accidentalsOf, finalLinesOf, headsOf, linesOf, middleOf, SIGN, signsOf, textsOf } from "./drawing.ts";
+import {
+  accidentalsOf,
+  finalLinesOf,
+  headsOf,
+  linePiecesOf,
+  linesOf,
+  middleOf,
+  SIGN,
+  signsOf,
+  textsOf,
+} from "./drawing.ts";
 import { alternating, blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
 
 const layOut = (score: ScoreWindow, scale = 1, width = 980): Promise<Layout> =>
@@ -182,19 +192,130 @@ describe("a guitar", () => {
     expect(accidentalsOf(layout)).toEqual([]);
     expect(textsOf(layout).map(({ text }) => text)).toEqual(["1", "0"]);
   });
+});
 
-  test("shows two notes on one string, which nobody can play", async () => {
-    const chord = [note("open", "E5", { string: 1, fret: 0 }), note("fretted", "G5", { string: 1, fret: 3 })];
+describe("notes on one string at one time, which nobody can play", () => {
+  const tone = (name: string, written: string, string: number, fret: number) => note(name, written, { string, fret });
+  const boxOf = (layout: Layout, name: string) => {
+    const found = layout.geometry.notes.find((box) => box.note === name && box.view === "tab");
+    if (!found) throw new Error(`${name} has no number.`);
+    return found.box;
+  };
+
+  /**
+   * Compares some notes on one string with the drawing: their numbers stand in
+   * a row with air between them, the row is centered on the beat, and each
+   * number and each head can be hit.
+   */
+  function expectRow(layout: Layout, tones: readonly NoteView[], at: number) {
+    const tab = linesOf(layout, "m1", "tab");
+    const boxes = tones.map(({ note }) => boxOf(layout, note));
+    for (const [index, { note: name, stop }] of tones.entries()) {
+      const box = boxes[index];
+      if (!box || !stop) throw new Error(`${name} has no number.`);
+      const line = tab.top + (stop.string - 1) * tab.gap;
+      expect(box.y + box.height / 2, name).toBeCloseTo(line);
+      const drawn = textsOf(layout).filter(
+        ({ x, y }) => Math.abs(x - box.x) < 0.01 && Math.abs(y - line) < tab.gap / 2,
+      );
+      expect(drawn.map(({ text }) => text)).toEqual([String(stop.fret)]);
+      for (const view of ["staff", "tab"] as const) {
+        const { x, y } = middleOf(layout, name, view);
+        expect(noteAt(layout.geometry, x, y), `${name} in the ${view}`).toMatchObject({ note: name, view });
+      }
+      const next = boxes[index + 1];
+      if (next) expect(next.x - box.x - box.width, `after ${name}`).toBeGreaterThan(tab.gap / 4);
+    }
+    const [first, last] = [boxes[0], boxes.at(-1)];
+    expect(((first?.x ?? 0) + (last?.x ?? 0) + (last?.width ?? 0)) / 2).toBeCloseTo(at);
+  }
+
+  test.each([
+    ["an open string and a fret", [tone("open", "E5", 1, 0), tone("fretted", "G5", 1, 3)]],
+    ["a moved note and the one that was there", [tone("moved", "E5", 2, 5), tone("there", "B4", 2, 0)]],
+    ["frets of two digits", [tone("low", "E6", 1, 12), tone("high", "F#6", 1, 14)]],
+    ["frets of one and two digits", [tone("wide", "A5", 2, 10), tone("narrow", "C5", 2, 1)]],
+    ["the same pitch twice", [tone("one", "E5", 1, 0), tone("two", "E5", 1, 0)]],
+    ["three notes", [tone("a", "B4", 2, 0), tone("b", "E5", 2, 5), tone("c", "B5", 2, 12)]],
+  ])("stand side by side: %s", async (_, chord) => {
+    for (const scale of [0.75, 1, 2.5]) {
+      const layout = await layOut(guitar([notes("e1", "0", quarter, ...chord), ...restOfBar]), scale);
+      expect(layout.geometry.notes).toHaveLength(2 * chord.length);
+      expectRow(layout, chord, layout.geometry.cells[0]?.x ?? 0);
+    }
+  });
+
+  test("leave the other tones of their chord on the beat", async () => {
+    const [moved, there] = [tone("moved", "E5", 2, 5), tone("there", "B4", 2, 0)];
+    const others = [tone("above", "F5", 1, 13), tone("below", "G4", 3, 0)];
+    const layout = await layOut(guitar([notes("e1", "0", quarter, moved, ...others, there), ...restOfBar]));
+    const x = layout.geometry.cells[0]?.x ?? 0;
+    expectRow(layout, [moved, there], x);
+    for (const { note } of others) expect(middleOf(layout, note, "tab").x).toBeCloseTo(x);
+  });
+
+  test("keep their order while a fret changes", async () => {
+    const rowOf = async (fret: number, written: string) => {
+      const chord = [tone("moved", "E5", 2, 5), tone("there", written, 2, fret)];
+      const layout = await layOut(guitar([notes("e1", "0", quarter, ...chord), ...restOfBar]));
+      return chord.map(({ note }) => boxOf(layout, note).x);
+    };
+    expect(await rowOf(7, "F#5")).toEqual(await rowOf(0, "B4"));
+  });
+
+  test("have no line behind them", async () => {
+    const chord = [tone("moved", "E5", 2, 5), tone("there", "B4", 2, 0)];
     const layout = await layOut(guitar([notes("e1", "0", quarter, ...chord), ...restOfBar]));
-    // alphaTab draws both numbers at the same place of the tab.
-    expect(textsOf(layout).map(({ text }) => text)).toEqual(["1", "0", "3"]);
-    const [open, fretted] = [middleOf(layout, "open", "tab"), middleOf(layout, "fretted", "tab")];
-    expect(open).toEqual(fretted);
-    expect(noteAt(layout.geometry, open.x, open.y)).toMatchObject({ event: "e1", view: "tab" });
-    // The staff keeps them apart, so each one can be reached.
-    for (const name of ["open", "fretted"]) {
-      const { x, y } = middleOf(layout, name, "staff");
-      expect(noteAt(layout.geometry, x, y)?.note).toBe(name);
+    const { top, gap } = linesOf(layout, "m1", "tab");
+    const [first, last] = chord.map(({ note }) => boxOf(layout, note));
+    const pieces = linePiecesOf(layout).filter(({ y }) => Math.abs(y - top - gap) < 1);
+    expect(pieces.length).toBeGreaterThan(1);
+    const behind = pieces.filter(
+      ({ x, width }) => x < (last?.x ?? 0) + (last?.width ?? 0) && x + width > (first?.x ?? 0),
+    );
+    expect(behind).toEqual([]);
+  });
+
+  test("of two voices stand side by side as well", async () => {
+    const [up, down] = [tone("up", "E5", 2, 5), tone("down", "B4", 2, 0)];
+    const voices = [
+      [notes("a", "0", quarter, up), ...restOfBar],
+      [notes("b", "0", half, down), notes("c", "2", half, tone("later", "C5", 2, 1))],
+    ];
+    const layout = await layOut(
+      scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars: [voices] }]),
+    );
+    expectRow(layout, [up, down], layout.geometry.cells[0]?.x ?? 0);
+    for (const [name, event] of Object.entries({ up: "a", down: "b" })) {
+      const { x, y } = middleOf(layout, name, "tab");
+      expect(noteAt(layout.geometry, x, y)?.event).toBe(event);
+    }
+    // One note at a later time is alone on the string.
+    const later = layout.geometry.cells.find(({ event }) => event === "c");
+    expect(middleOf(layout, "later", "tab").x).toBeCloseTo(later?.x ?? 0);
+  });
+
+  test.each([641, 980])("cover nothing beside them in a dense bar of width %s", async (width) => {
+    // Two numbers of two digits, one number, and an empty place, eight times.
+    const length = value("thirtySecond");
+    const cells = Array.from({ length: 32 }, (_, index): Cell => {
+      const onset = `${index}/8`;
+      const pair = [tone(`${index}a`, "E6", 1, 12), tone(`${index}b`, "F#6", 1, 14)];
+      if (index % 4 === 0) return notes(`e${index}`, onset, length, ...pair);
+      return index % 4 === 1 ? notes(`e${index}`, onset, length, tone(`${index}`, "G6", 1, 15)) : space(onset, length);
+    });
+    const layout = await layOut(guitar(cells), 2.5, width);
+    const numbers = layout.geometry.notes.filter(({ view }) => view === "tab").sort((a, b) => a.box.x - b.box.x);
+    expect(numbers.map(({ note }) => note).slice(0, 4)).toEqual(["0a", "0b", "1", "4a"]);
+    expect(numbers).toHaveLength(24);
+    for (const [index, { note, box }] of numbers.entries()) {
+      expect(noteAt(layout.geometry, box.x + box.width / 2, box.y + box.height / 2)?.note).toBe(note);
+      const next = numbers[index + 1]?.box;
+      if (next) expect(next.x, `after ${note}`).toBeGreaterThan(box.x + box.width);
+    }
+    const { top } = linesOf(layout, "m1", "tab");
+    for (const { x, event, onset } of layout.geometry.cells) {
+      if (event === null) expect(noteAt(layout.geometry, x, top), onset).toBeNull();
     }
   });
 });
