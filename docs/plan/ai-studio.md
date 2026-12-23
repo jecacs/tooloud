@@ -36,7 +36,7 @@ Keep musical validation and version diffs in the Rust project service. Put run s
 
 **Request.** “Try two ways to finish these bars. Let me keep only the changes I choose.”
 
-**Verified in memory** · [Evidence](../compatibility/ai1-bounded-work.md) · [Corrections after the architecture review](../compatibility/ai1-bounded-work.md#architecture-review-and-corrections), local until the owner's recheck · [How it works](../architecture/06-command-system.md#bounded-work-on-isolated-versions)
+**Verified in memory** · [Evidence](../compatibility/ai1-bounded-work.md) · [Corrections after the architecture review](../compatibility/ai1-bounded-work.md#architecture-review-and-corrections), rechecked by the owner and published on 23 December 2026 · [How it works](../architecture/06-command-system.md#bounded-work-on-isolated-versions)
 
 Depends on [M0.4](core.md#m04). Deliver in-memory work versions, run scopes and review through the existing proposal and command service. Exercise trusted local approval and cancellation headlessly here. Desktop controls can start with S2 and complete their integrated check in AI4. Persistence follows P1, without introducing a second project authority.
 

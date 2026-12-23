@@ -590,7 +590,7 @@ impl WorkDelegate<'_> {
 ///
 /// A complete record of what the commands depend on leaves these checks
 /// nothing to refuse, and no request is known to reach them from outside.
-/// Each test here therefore makes one change forget what it read and what it
+/// The tests here therefore make a change forget what it read and what it
 /// requires, as a command with a dependency that the service does not record
 /// would leave it.
 #[cfg(test)]
