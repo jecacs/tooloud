@@ -413,10 +413,14 @@ impl Run {
     }
 
     /// Returns what is left of the limits when `running` jobs of the run are
-    /// running. An ended run has no time and no job left.
+    /// running. An ended run has no time left. Only an active run with the
+    /// caller's render right has jobs left to start.
     pub(crate) fn left(&self, now: Duration, running: u64) -> Limits {
         let (duration, jobs) = match self.state {
-            RunState::Active => (self.deadline.saturating_sub(now), self.left.jobs),
+            RunState::Active => {
+                let jobs = if self.renders { self.left.jobs } else { 0 };
+                (self.deadline.saturating_sub(now), jobs)
+            }
             RunState::Expired | RunState::Cancelled => (Duration::ZERO, 0),
         };
         Limits {

@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) use changes::{Finished, transplant_score};
+pub(crate) use names::{Access, Named};
 pub(crate) use notes::bound;
 
 use crate::edit::{Rewritten, percussion_note, refretted, rewritten, rewritten_on};

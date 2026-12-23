@@ -2384,6 +2384,231 @@ mod grants {
     }
 
     #[test]
+    fn a_narrower_grant_can_keep_an_edit_without_a_read_and_with_staged_references() {
+        let mut desk = Desk::passage();
+        let guitar = Target::Measures {
+            part: part(GUITAR),
+            measures: vec![bar(2)],
+        };
+        let grant = desk.grant(vec![guitar.clone()]);
+        let work = desk.open(grant, Playability::Report);
+        let mut changes = desk.stage(
+            work,
+            [
+                fretted(GUITAR_STAFF, at(2, 0, 1), 1, 0),
+                tone(EventRef::Inserted(0), 2, 5),
+            ],
+        );
+        let CommandResult::NoteInserted { note, .. } = desk.change(work, changes[0]).results()[0]
+        else {
+            panic!("expected a note");
+        };
+        changes.extend(desk.stage(work, [to_fret(note, 1, 2)]));
+        let proposal = desk.select(work, &changes).unwrap();
+        let old_review = desk.review(proposal);
+
+        let narrower = WorkScope {
+            read: vec![],
+            edit: vec![guitar],
+        };
+        desk.service.narrow_grant(grant, &narrower).unwrap();
+        let current = desk.service.work(work).unwrap().revision();
+        assert!(
+            desk.delegate(work)
+                .view(Some(work))
+                .unwrap()
+                .music
+                .is_empty()
+        );
+        assert_eq!(
+            desk.submit(Action::Approve {
+                proposal,
+                review: old_review
+            }),
+            Err(CommandError::ReviewRevoked(old_review))
+        );
+        let selected = desk.delegate(work).select(work, current, &changes).unwrap();
+        assert_eq!(
+            desk.service.proposal(proposal).unwrap().candidate(),
+            desk.service.proposal(selected).unwrap().candidate()
+        );
+        desk.publish(proposal).unwrap();
+        let notes: Vec<_> = desk
+            .service
+            .snapshot()
+            .describe_notes()
+            .filter(|note| note.part == part(GUITAR) && note.position.measure() == bar(2))
+            .filter_map(|note| note.midi())
+            .collect();
+        assert_eq!(notes, [66, 64]);
+        assert_eq!(desk.undo_stack().len(), 1);
+    }
+
+    #[test]
+    fn narrowing_checks_an_edit_target_even_when_the_command_wrote_nothing() {
+        let mut desk = Desk::passage();
+        let grant = desk.grant(melody_and_bass());
+        let work = desk.open(grant, Playability::Report);
+        let changes = desk.stage(work, [to_fret(note(G1), 1, 0), bass_c2()]);
+        assert_eq!(changes.len(), 2);
+        assert!(desk.change(work, changes[0]).effect().writes.is_empty());
+        let proposal = desk.select(work, &changes).unwrap();
+        let narrow = WorkScope {
+            read: melody_and_bass(),
+            edit: vec![Target::Measures {
+                part: part(BASS),
+                measures: vec![bar(3)],
+            }],
+        };
+        desk.service.narrow_grant(grant, &narrow).unwrap();
+        let before = desk.state();
+        let outside = CommandError::OutOfScope {
+            grant,
+            dependency: cell(GUITAR_STAFF, 1),
+        };
+        assert_eq!(
+            desk.select(work, &changes),
+            Err(WorkError::from(outside.clone()))
+        );
+        assert_eq!(desk.publish(proposal), Err(outside));
+        assert_eq!(desk.state(), before);
+        assert_eq!(desk.service.revision(), Revision::new(0));
+
+        let allowed = desk.select(work, &changes[1..]).unwrap();
+        assert_eq!(desk.publish(allowed).unwrap().revision, Revision::new(1));
+        assert_eq!(desk.undo_stack().len(), 1);
+    }
+
+    #[test]
+    fn a_narrower_grant_may_keep_the_source_of_a_clip_through_another_track() {
+        let project = passage(None);
+        let source = SourceId::new(TAKE).unwrap();
+        let original = TrackId::new(TRACK).unwrap();
+        let backup = TrackId::new(TRACK + 10).unwrap();
+        let range = SourceRange::new(SourceFrame::new(0), SourceFrame::new(48_000)).unwrap();
+        let backup_clip = Clip::new(
+            ClipId::new(CLIP + 10).unwrap(),
+            source,
+            range,
+            Anchor::Beat(quarters(0)),
+        );
+        let media = Media::new(
+            project.media().sources().iter().cloned(),
+            [
+                project.media().track(original).unwrap().clone(),
+                Track::new(backup, [backup_clip]).unwrap(),
+            ],
+        )
+        .unwrap();
+        let project = Project::with_media(
+            project.id(),
+            project.timeline().clone(),
+            project.score().cloned(),
+            media,
+        )
+        .unwrap();
+        let mut desk = Desk::start(project);
+        let initial = WorkScope {
+            read: vec![Target::Track(original), Target::Track(backup)],
+            edit: vec![Target::Track(original)],
+        };
+        let grant = desk.service.grant_work(&initial).unwrap();
+        let work = desk.open(grant, Playability::Report);
+        let changes = desk.stage(
+            work,
+            [Command::AddClip {
+                track: original,
+                source,
+                range,
+                anchor: Anchor::Beat(quarters(4)),
+                link: None,
+            }],
+        );
+        let proposal = desk.select(work, &changes).unwrap();
+        desk.service
+            .narrow_grant(
+                grant,
+                &WorkScope {
+                    read: vec![Target::Track(backup)],
+                    edit: initial.edit,
+                },
+            )
+            .unwrap();
+        desk.select(work, &changes).unwrap();
+        assert_eq!(desk.publish(proposal).unwrap().revision, Revision::new(1));
+        assert_eq!(
+            desk.service
+                .snapshot()
+                .media()
+                .track(original)
+                .unwrap()
+                .clips()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn narrow_source_occurrences_must_keep_every_pass_to_copy_the_bar() {
+        use librecompose_project_core::CopyScope;
+
+        let order = [1, 2, 1, 2, 3, 4, 5, 6, 7, 8];
+        let mut desk = Desk::start(passage(Some(&order)));
+        let guitar_bars = |number| {
+            vec![Target::Measures {
+                part: part(GUITAR),
+                measures: vec![bar(number)],
+            }]
+        };
+        let grant = desk
+            .service
+            .grant_work(&WorkScope {
+                read: guitar_bars(1),
+                edit: guitar_bars(2),
+            })
+            .unwrap();
+        let work = desk.open(grant, Playability::Report);
+        let changes = desk.stage(
+            work,
+            [Command::CopyMeasures {
+                source: vec![bar(1)],
+                target_start: bar(2),
+                scope: CopyScope::Parts(vec![part(GUITAR)]),
+            }],
+        );
+        let source_passes = |passes: &[u32]| WorkScope {
+            read: vec![Target::Occurrences {
+                part: part(GUITAR),
+                occurrences: passes
+                    .iter()
+                    .map(|&pass| Occurrence::new(bar(1), pass).unwrap())
+                    .collect(),
+            }],
+            edit: guitar_bars(2),
+        };
+
+        desk.service
+            .narrow_grant(grant, &source_passes(&[1, 2]))
+            .unwrap();
+        let proposal = desk.select(work, &changes).unwrap();
+        desk.service
+            .narrow_grant(grant, &source_passes(&[2]))
+            .unwrap();
+        let before = desk.state();
+        let outside = CommandError::OutOfScope {
+            grant,
+            dependency: cell(GUITAR_STAFF, 1),
+        };
+        assert_eq!(
+            desk.select(work, &changes),
+            Err(WorkError::from(outside.clone()))
+        );
+        assert_eq!(desk.publish(proposal), Err(outside));
+        assert_eq!(desk.state(), before);
+        assert_eq!(desk.service.revision(), Revision::new(0));
+    }
+
+    #[test]
     fn a_revoked_grant_closes_the_approval_of_its_selections() {
         let mut desk = Desk::passage();
         let grant = desk.grant(melody_and_bass());
