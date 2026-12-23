@@ -42,7 +42,7 @@ flowchart TB
 
 ## Keep the audio and storage paths independent
 
-**Accepted** · A3 establishes the dispatch contract early. P1 uses the registration agreement from A5a, so storage can proceed before live A5.
+**Accepted** · A3 establishes the dispatch contract early. P1 uses the registration agreement from A5a, so storage can proceed before live A5. The checkpoint [A2a](../compatibility/a2a-dry-first-handoff.md) has run with synthetic parts on Linux and waits for the owner's review. A2 stays open until A2b hosts a real plugin.
 
 ```mermaid
 flowchart TB

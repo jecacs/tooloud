@@ -1,6 +1,6 @@
 # Audio plans and device periods
 
-[Architecture](README.md) · [Native boundary](../adr/0003-foundations.md#native-boundary) · [Audio plan](../plan/audio.md)
+[Architecture](README.md) · [Native boundary](../adr/0003-foundations.md#native-boundary) · [Device periods](../adr/0007-device-period-handoff.md) · [Audio plan](../plan/audio.md)
 
 ## Compile a prepared playback plan
 
@@ -23,7 +23,7 @@ Keep source and occurrence IDs, clip source frames and rates in the derived data
 
 ## Execute one device period
 
-**Accepted** · A2a and A4 place the dry copy before DSP and require bounded exchange, fresh subblock context and tagged output.
+**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md) as headless Rust, with a synthetic device and a synthetic effect · The dry copy comes before the exchange, the exchange is bounded, and every result names the period it was made for. **Accepted** for A3 and A4 · The worker cuts a period into prepared subblocks, each with a context of its own.
 
 ```mermaid
 sequenceDiagram
@@ -32,25 +32,35 @@ sequenceDiagram
     participant Capture as Capture queue
     participant Exchange as DSP exchange
     participant Worker as DSP worker
-    Device->>Callback: Epoch and frame
-    Callback->>Capture: Dry copy if armed
-    Callback->>Exchange: Offer input
-    Exchange->>Worker: Get input and plan
+    Device->>Callback: First frame, length, input
+    Callback->>Capture: Dry copy if a take is armed
+    Callback->>Exchange: Offer input, generation and number
+    Exchange->>Worker: Take the period
     par DSP with prepared subblocks
-        Worker->>Worker: Update context
-        Worker->>Worker: Run DSP chain
-        Worker->>Exchange: Tag result
+        Worker->>Worker: Update context (A3)
+        Worker->>Worker: Run DSP chain (A3)
+        Worker->>Exchange: Give the period back
     and Device deadline
-        Callback->>Exchange: Poll by deadline
+        Callback->>Exchange: Look until the deadline
     end
-    alt Matching finite output available
-        Exchange-->>Callback: Completed output
-        Callback-->>Device: Output for this period
-    else Missing, stale or non-finite output
-        Callback-->>Device: Defined fallback
+    alt Finite block of this worker for this offer
+        Exchange-->>Callback: Copy and check
+        Callback-->>Device: Block, and a report that it played
+    else Missing, late, stale or not finite
+        Callback-->>Device: Silence, and a report why
     end
 ```
 
-Split work at prepared capacity, tempo, meter and navigation boundaries. The callback never executes plugins or writes files. DSP exchange has a fixed deadline and a defined fallback. A late worker retains its buffer slot until ownership is released. The device counter remains monotonic through seek and loop jumps.
+The diagram shows the mode “same period”. One period later, the callback looks once for the block of the period before, offers its own period and never waits. The mode is fixed at the preparation.
 
-Same-period exchange, a one-period pipeline and the monitoring fallback remain [open G1 choices](../research/final-audit.md#tradeoffs-and-owner-decisions). A DSP thread tests the protocol. Crash continuity requires a separate failure domain and measured evidence. [Recording](10-recording-pipeline.md) owns gap reporting and durable input progress.
+| Rule | Where it is |
+|---|---|
+| Who has a slot is one word that names the offer. It changes in one step. | [`slot.rs`](../../crates/audio-handoff/src/slot.rs) |
+| A block plays only if the current worker made it for this offer, in time, with this length and with finite samples. The current generation is read last. | [`exchange.rs`](../../crates/audio-handoff/src/exchange.rs) |
+| A late worker keeps its slot until it gives it back or is proven to be gone. | [`exchange.rs`](../../crates/audio-handoff/src/exchange.rs) |
+| Nothing a worker writes is used as an index or a length. | [`region.rs`](../../crates/audio-handoff/src/region.rs) |
+| What a worker left without an answer adds up in frames until it counts as hung. | [`hang.rs`](../../crates/audio-handoff/src/hang.rs) |
+
+Split work at prepared capacity, tempo, meter and navigation boundaries. The callback never executes plugins or writes files. The device counter remains monotonic through seek and loop jumps, and an offer carries audio and the device position, nothing musical.
+
+Which of the two modes a product uses and what the monitor plays when a block is missing remain [open G1 choices](../research/final-audit.md#tradeoffs-and-owner-decisions). A2a plays silence. Crash continuity requires a separate process, which A2a shows on Linux with synthetic parts, and evidence on real hardware. [Recording](10-recording-pipeline.md) owns gap reporting and durable input progress.

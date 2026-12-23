@@ -8,10 +8,10 @@ Open the [architecture diagrams](architecture/README.md) to trace a note, take o
 
 | Question | Authority | Update when |
 |---|---|---|
-| What works in this checkout? | Source and tests of the [project core](../crates/project-core/src/lib.rs) and the [studio service](../crates/ai-studio/src/lib.rs) plus dated verification evidence | Behavior or tested environment changes |
+| What works in this checkout? | Source and tests of the [project core](../crates/project-core/src/lib.rs), the [studio service](../crates/ai-studio/src/lib.rs), the [audio handoff](../crates/audio-handoff/src/lib.rs) and its [process side](../crates/audio-handoff-process/src/lib.rs) plus [dated verification evidence](compatibility/) | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
 | Which platform takes priority? | [Platform priority](development.md#platform-priority) and [ADR 0006](adr/0006-platform-priority.md) | Platform priorities or acceptance criteria change |
-| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control and [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery | A decision changes, with reason and replacement tests |
+| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control, [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery and [ADR 0007](adr/0007-device-period-handoff.md) for the handoff of a device period | A decision changes, with reason and replacement tests |
 | How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
 | How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |
 | What proves this package works? | The package specification below and the [shared example](development.md#shared-musical-example) | Acceptance criteria or interfaces change |
@@ -47,5 +47,6 @@ IDs stay stable when work moves earlier. For example, A3 establishes the dispatc
 | 19 December | [Final findings](research/final-audit.md), [working foundation](adr/0003-foundations.md) and [reproduction](research/probes/final-checks.md). The starting point for implementation. |
 | 20 December | [Studio control](adr/0004-ai-studio.md), [delivery order](development.md#ai-studio-delivery) and [source terms](../LICENSE). These supersede earlier scope and licensing assumptions. |
 | 20 December | [D-07 decision](adr/0005-project-history.md) and [M0.3 prompt](../LIBRECOMPOSE_START_EN.md#next-development-session). Session Undo/Redo, saved versions and recovery have distinct lifetimes. |
+| 23 December | [ADR 0007](adr/0007-device-period-handoff.md) and [the A2a evidence](compatibility/a2a-dry-first-handoff.md). How a take survives an effect that fails, with a synthetic device on Linux. |
 
 The [audit index](research/audit-index.md) maps public evidence to complete reports in the local archive. The historical reports preserve their original paths. Some links point into the original machine, audit scratch directories or upstream checkouts. Use the relative links in this index to navigate a standalone copy. The [reference pins](research/probes/README.md) identify optional inputs for repeating individual probes. Research commands can have special prerequisites. Read the relevant procedure before running one.

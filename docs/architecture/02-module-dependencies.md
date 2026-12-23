@@ -4,7 +4,9 @@
 
 ## Current workspace
 
-**Implemented** · The workspace has two Cargo members. [librecompose-project-core](../../crates/project-core/src/lib.rs) owns the project. [librecompose-ai-studio](../../crates/ai-studio/src/lib.rs) is the application service for delegated work and uses the core's public API alone. This diagram shows the call surface available to their tests and examples.
+**Implemented** · The workspace has four Cargo members in two groups that do not know each other.
+
+**The project.** [librecompose-project-core](../../crates/project-core/src/lib.rs) owns the project. [librecompose-ai-studio](../../crates/ai-studio/src/lib.rs) is the application service for delegated work and uses the core's public API alone. This diagram shows the call surface available to their tests and examples.
 
 ```mermaid
 flowchart LR
@@ -30,7 +32,23 @@ flowchart LR
     Block --> Local["Block offset"]
 ```
 
-Neither library has third-party Cargo dependencies. The core knows nothing of the studio. It learns of a run only as a grant. The studio starts no thread and has no timer, device, file or network access: its caller hands it a clock and reports what a worker did.
+**The device period.** [librecompose-audio-handoff](../../crates/audio-handoff/src/lib.rs) holds the rules between the callback of an audio device, the recorder and an effect that may fail. [librecompose-audio-handoff-process](../../crates/audio-handoff-process/src/lib.rs) puts the effect into a process of its own and holds all `unsafe` code of the workspace. [ADR 0007](../adr/0007-device-period-handoff.md) records why.
+
+```mermaid
+flowchart LR
+    Device["Synthetic device"] --> Callback["Callback: one call for each period"]
+    Callback --> Capture["Capture queue: dry frames, gaps, lease"]
+    Capture --> Consumer["Consumer: later the writer of A5a"]
+    Callback --> Exchange["Exchange: one offer, one deadline"]
+    Exchange --> Region["Region of atomic words"]
+    Worker["Worker: later the effect chain of A3"] --> Region
+    Control["Control: takes, generations, hang rule"] --> Capture
+    Control --> Exchange
+    Process["audio-handoff-process: mapped region, worker process, proof of its end"] --> Region
+    Process --> Control
+```
+
+No library has third-party Cargo dependencies. The core knows nothing of the studio. It learns of a run only as a grant. The studio starts no thread and has no timer, device, file or network access: its caller hands it a clock and reports what a worker did.
 
 The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules: one for each family of commands, one that finishes every batch and, since AI1, [one](../../crates/project-core/src/draft/names.rs) that reads off what a command names before it runs. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists the modules as the split left them.
 

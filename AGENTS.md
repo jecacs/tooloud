@@ -1,6 +1,6 @@
 # Working on Too Loud
 
-Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust packages are `librecompose-project-core` and, around it, `librecompose-ai-studio` in [crates/ai-studio](crates/ai-studio/).
+Too Loud is a digital audio workstation for macOS and Linux. Run Git and Cargo commands from the root of [jecacs/tooloud](https://github.com/jecacs/tooloud), the directory containing [Cargo.toml](Cargo.toml) and [crates/project-core](crates/project-core/). The Rust packages are `librecompose-project-core` and, around it, `librecompose-ai-studio` in [crates/ai-studio](crates/ai-studio/). Apart from them, `librecompose-audio-handoff` in [crates/audio-handoff](crates/audio-handoff/) and, around it, `librecompose-audio-handoff-process` in [crates/audio-handoff-process](crates/audio-handoff-process/) hold the handoff of a device period.
 
 Follow the current assignment and stop at its boundary. A roadmap entry alone does not authorize implementation, a rename, a release or device access. Keep reviews and documentation tasks within their assigned scope.
 
@@ -10,7 +10,7 @@ Follow the current assignment and stop at its boundary. A roadmap entry alone do
 
 1. Read the [handoff](LIBRECOMPOSE_START_EN.md) and [current checkpoint](docs/development.md#current-checkpoint). Use the [development plan](docs/development.md) to find the assigned package, its prerequisites and acceptance examples. The [documentation map](docs/README.md) links to supporting evidence.
 2. In a Git checkout, run `git status --short --branch --untracked-files=normal` and `git log -1 --oneline`. Preserve existing changes, untracked work and ignored audit material. With a source archive, use the included files and report any Git state you cannot verify.
-3. Check the [foundation decisions](docs/adr/0003-foundations.md). For studio automation and permissions, also read [ADR 0004](docs/adr/0004-ai-studio.md). For history, saved versions and recovery, read [ADR 0005](docs/adr/0005-project-history.md). Use the [final audit](docs/research/final-audit.md) for disputed choices. Archived briefs and earlier review prompts describe past work.
+3. Check the [foundation decisions](docs/adr/0003-foundations.md). For studio automation and permissions, also read [ADR 0004](docs/adr/0004-ai-studio.md). For history, saved versions and recovery, read [ADR 0005](docs/adr/0005-project-history.md). For the audio device, capture and the effect host, read [ADR 0007](docs/adr/0007-device-period-handoff.md). Use the [final audit](docs/research/final-audit.md) for disputed choices. Archived briefs and earlier review prompts describe past work.
 4. Compare the plan with the relevant source and tests. Resolve discrepancies before building on an assumption or marking work verified. Check the actual remote before claiming a commit was published.
 
 ## Development loop
@@ -44,7 +44,7 @@ Explain what the musician gains, which invariant the code protects and how it wa
 ## Engineering boundaries
 
 - Rust owns one project, one command path and one history. Keep `project-core` safe and independent of UI, audio I/O, storage and MCP. Runs, limits, clocks and jobs belong to `ai-studio`, which uses only the public API of the core. Preserve typed time coordinates, stable identity, immutable snapshots and one source per musical note.
-- Keep JUCE, renderer objects and wire formats behind adapters. Do not introduce a derived Tracktion Edit. Capture dry device input in bounded buffers before DSP. Keep plugins, file I/O, AI processing and unbounded waits out of the device callback.
+- Keep JUCE, renderer objects and wire formats behind adapters. Do not introduce a derived Tracktion Edit. Capture dry device input in bounded buffers before DSP. Keep plugins, file I/O, AI processing and unbounded waits out of the device callback. The rules of a device period belong to `audio-handoff`. Keep it safe, without dependencies and independent of the project core. All `unsafe` code of the handoff belongs to `audio-handoff-process`.
 - Keep one typed command path across manual, external MCP and built-in actions. For each new musician action add a scoped operation and parity tests or document the local-only reason. AI edits stay on isolated work versions until the desktop commits the reviewed selection once. Session control, live practice, media disclosure and export have independent grants. B2 stays dry-only. Apply [AI5 disclosure rules](docs/adr/0004-ai-studio.md#disclosure) to processed results and derivatives.
 - Preserve original media. Use synthetic or licensed fixtures with provenance. Keep personal sessions, credentials, private audio and plugin state out of version control, test output and archives.
 - Follow [the source license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md). Preserve earlier grants and historical material. Check JUCE terms before product integration. Never infer redistribution rights from a research checkout.

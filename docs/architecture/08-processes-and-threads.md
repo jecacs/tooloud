@@ -1,6 +1,6 @@
 # Processes and threads
 
-[Architecture](README.md) · [Native boundary](../adr/0003-foundations.md#native-boundary) · [A2 host experiment](../plan/audio.md#a2) · [AI studio decision](../adr/0004-ai-studio.md) · [AI studio plan](../plan/ai-studio.md)
+[Architecture](README.md) · [Native boundary](../adr/0003-foundations.md#native-boundary) · [Device periods](../adr/0007-device-period-handoff.md) · [A2 host experiment](../plan/audio.md#a2) · [AI studio decision](../adr/0004-ai-studio.md) · [AI studio plan](../plan/ai-studio.md)
 
 ## Runtime ownership
 
@@ -40,7 +40,7 @@ AI5 delivery from either adapter uses the same [disclosure checks](16-security-b
 
 ## Which failures can interrupt a take?
 
-**Open** · G1 compares the two placements under equivalent load. The thread experiment can qualify bounded handoff. A separate failure domain is required for continuity across a process crash.
+**Open** · G1 compares the two placements under equivalent load on real hardware. [A2a](../compatibility/a2a-dry-first-handoff.md) has run both with a synthetic device and a synthetic effect on Linux. The diagram shows what it found: a thread is enough for the bounded handoff, and only a separate process keeps the take when the effect crashes.
 
 ```mermaid
 flowchart TB
@@ -56,6 +56,15 @@ flowchart TB
     Gate -->|Pass| Scope["Record tested operating range"]
     Gate -->|Fail| Revise["Revise buffering, load or design"]
 ```
+
+| | Effect on a thread | Effect in a process |
+|---|---|---|
+| It stalls or hangs | The take is whole, the monitor is silent | The take is whole, the monitor is silent |
+| Afterwards | A hung thread keeps its slot for good. It cannot be ended. | The process is killed and reaped, and its slot is free again. |
+| It crashes | Everything ends, also the take | The take is whole. A new worker plays again. |
+| It writes where it must not | Anything can break | It can garble the sound that plays. The take is whole. With the mapped file of A2a a hostile worker could still [end the recorder](../compatibility/a2a-dry-first-handoff.md#boundaries). |
+
+**Implemented** in A2a: each worker has a generation, and a result of an older one never plays. A slot comes back only when its worker gave it back, its thread was joined or its process was reaped. A worker process whose starter is gone ends by itself, also while its effect hangs. What decides when to kill and replace a worker is test code so far, and A2b builds it.
 
 After a timeout, a late result cannot overwrite a newer generation. A continuous dry take may coincide with silence on the processed monitor. If the desktop disappears, the recorder retains custody only through bounded finalization. A restarted desktop must wait for the writer to release the take before recovery.
 
