@@ -187,7 +187,7 @@ impl CommandService {
 
     /// Returns the change that strays when the chosen changes, repeated on
     /// the current project, write a fact that none of them wrote in the
-    /// version: the first one, in staged order, after which the fact is
+    /// version: the first one, in staged order, after which any such fact is
     /// written. `writes` lists what the whole repetition writes.
     ///
     /// Only a refusal pays for finding the change, by repeating the changes
@@ -195,13 +195,17 @@ impl CommandService {
     fn stray(&self, chosen: &[&Change], writes: &[Dependency]) -> Option<ChangeId> {
         let staged = chosen.iter().flat_map(|change| &change.effect().writes);
         let staged: HashSet<&Dependency> = staged.collect();
-        let fact = writes.iter().find(|fact| !staged.contains(fact))?;
+        let strays = |writes: &[Dependency]| writes.iter().any(|fact| !staged.contains(fact));
+        if !strays(writes) {
+            return None;
+        }
         let mut draft = Draft::new(&self.snapshot);
         // The same changes were repeated a moment ago, and one of them wrote
-        // the fact. Should that ever not hold, the selection is still refused.
+        // such a fact. Should that ever not hold, the selection is still
+        // refused.
         let first = chosen.iter().find(|change| {
             let repeated = draft.replay(change.commands(), change.identities());
-            repeated.is_err() || draft.clone().finish().writes.contains(fact)
+            repeated.is_err() || strays(&draft.clone().finish().writes)
         });
         first.or(chosen.last()).map(|change| change.id())
     }
@@ -593,11 +597,11 @@ impl WorkDelegate<'_> {
 mod tests {
     use super::*;
     use crate::{
-        Action, Alteration, Capo, CopyScope, Event, EventId, Fingering, Fret, InstrumentAssignment,
-        KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, NoteInput,
-        NoteValue, OperationId, OrdinaryLength, Part, PartId, ProjectId, Rational, Request, Score,
-        SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, Target, Timeline, Voice,
-        VoiceNumber, VoiceSlot, WrittenValue,
+        Action, Alteration, Capo, Clef, CopyScope, Event, EventId, EventRef, Fingering, Fret,
+        InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note,
+        NoteId, NoteInput, NoteValue, OperationId, OrdinaryLength, Outcome, Part, PartId,
+        ProjectId, Rational, Request, Score, SessionId, SpelledPitch, Staff, StaffId, Step,
+        StringNumber, Target, Timeline, Voice, VoiceNumber, VoiceSlot, WrittenValue,
     };
 
     const GUITAR_STAFF: u128 = 1;
@@ -615,8 +619,12 @@ mod tests {
         PartId::new(2).unwrap()
     }
 
-    fn voice(staff: u128) -> VoiceSlot {
-        VoiceSlot::new(StaffId::new(staff).unwrap(), VoiceNumber::new(1).unwrap())
+    fn staff(id: u128) -> StaffId {
+        StaffId::new(id).unwrap()
+    }
+
+    fn voice(id: u128) -> VoiceSlot {
+        VoiceSlot::new(staff(id), VoiceNumber::new(1).unwrap())
     }
 
     fn quarter() -> WrittenValue {
@@ -677,9 +685,14 @@ mod tests {
 
     impl Bench {
         fn new() -> Self {
+            Self::promising(Playability::Report)
+        }
+
+        /// The version keeps the given promise about playable notes.
+        fn promising(playability: Playability) -> Self {
             let mut targets = vec![
                 Target::ScoreStructure,
-                Target::StaffMarkings(StaffId::new(PIANO_STAFF).unwrap()),
+                Target::StaffMarkings(staff(PIANO_STAFF)),
             ];
             for part in [guitar(), piano()] {
                 targets.push(Target::Instrument(part));
@@ -694,7 +707,7 @@ mod tests {
             };
             let mut service = CommandService::open(duo(), SessionId::new(1).unwrap());
             let grant = service.grant_work(&scope).unwrap();
-            let work = service.open_work(grant, Playability::Report).unwrap();
+            let work = service.open_work(grant, playability).unwrap();
             Self { service, work }
         }
 
@@ -721,21 +734,60 @@ mod tests {
             let expected = self.revision();
             self.service.select(self.work, expected, changes)
         }
+
+        /// Edits the project by hand, past the version, and returns what the
+        /// commands did.
+        fn by_hand(&mut self, commands: impl IntoIterator<Item = Command>) -> Vec<CommandResult> {
+            let expected = self.service.revision();
+            let by_hand = Request {
+                project: self.service.snapshot().id(),
+                session: self.service.session(),
+                expected,
+                operation: OperationId::new(u128::from(expected.get()) + 1).unwrap(),
+                action: Action::Edit {
+                    commands: commands.into_iter().collect(),
+                    playability: Playability::Report,
+                },
+            };
+            match self.service.submit(by_hand).unwrap().outcome {
+                Outcome::Edited { results, .. } => results,
+                other => panic!("expected an edit, got {other:?}"),
+            }
+        }
     }
 
-    fn copy_bar_one_onto_bar_two(scope: CopyScope) -> Command {
+    /// The refusal of a selection that names a change without a reason: what
+    /// each of the two checks answers.
+    fn not_repeatable(change: ChangeId) -> Result<ProposalId, WorkError> {
+        Err(WorkError::NotRepeatable {
+            change,
+            reason: None,
+        })
+    }
+
+    /// Copies one bar onto another.
+    fn copy(source: u128, target: u128, scope: CopyScope) -> Command {
         Command::CopyMeasures {
-            source: vec![bar(1)],
-            target_start: bar(2),
+            source: vec![bar(source)],
+            target_start: bar(target),
             scope,
         }
     }
 
+    fn copy_bar_one_onto_bar_two(scope: CopyScope) -> Command {
+        copy(1, 2, scope)
+    }
+
     /// A quarter note of the guitar on a beat of a bar.
     fn guitar_note(number: u128, beat: i64) -> Command {
+        open_string_at(voice(GUITAR_STAFF), number, beat)
+    }
+
+    /// A quarter note on the open first string of a guitar.
+    fn open_string_at(voice: VoiceSlot, number: u128, beat: i64) -> Command {
         let onset = LocalOffset::new(Rational::new(beat, 1).unwrap()).unwrap();
         Command::InsertNote {
-            voice: voice(GUITAR_STAFF),
+            voice,
             position: MeasurePosition::new(bar(number), onset),
             value: quarter(),
             input: NoteInput::Fret {
@@ -745,26 +797,25 @@ mod tests {
         }
     }
 
+    fn a_clef_in_bar_three(id: u128) -> Command {
+        Command::SetClef {
+            staff: staff(id),
+            position: MeasurePosition::new(bar(3), LocalOffset::ZERO),
+            clef: Clef::Bass,
+        }
+    }
+
     /// By hand, bar 1 of the guitar gets a second note. A copy of that bar
     /// which forgot that it read it is repeated, and makes two events where
-    /// the version showed one. Both land in the bar that the change wrote, so
-    /// only its results tell.
+    /// the version showed one. The refusal names the change by its results.
+    /// Without comparing them it would come later and name none: the second
+    /// event takes the identity of the note that was added by hand.
     #[test]
     fn a_change_that_would_give_other_results_is_not_repeated() {
         let mut bench = Bench::new();
         let scope = CopyScope::Parts(vec![guitar()]);
         let copy = bench.stage(copy_bar_one_onto_bar_two(scope));
-        let by_hand = Request {
-            project: bench.service.snapshot().id(),
-            session: bench.service.session(),
-            expected: bench.service.revision(),
-            operation: OperationId::new(1).unwrap(),
-            action: Action::Edit {
-                commands: vec![guitar_note(1, 2)],
-                playability: Playability::Report,
-            },
-        };
-        bench.service.submit(by_hand).unwrap();
+        bench.by_hand([guitar_note(1, 2)]);
         let stale = bench.select(&[copy]);
         assert!(
             matches!(stale, Err(WorkError::BaseChanged { .. })),
@@ -773,14 +824,23 @@ mod tests {
 
         bench.forget(copy);
         let main = bench.service.snapshot().clone();
-        assert_eq!(
-            bench.select(&[copy]),
-            Err(WorkError::NotRepeatable {
-                change: copy,
-                reason: None,
-            })
-        );
+        assert_eq!(bench.select(&[copy]), not_repeatable(copy));
         assert_eq!(bench.service.snapshot(), &main);
+    }
+
+    /// By hand the only note of the guitar is deleted, so the copy of its bar
+    /// would make nothing where the version showed a note. The project stays
+    /// valid and nothing strays: only the results tell.
+    #[test]
+    fn a_change_that_would_do_less_than_the_version_showed_is_not_repeated() {
+        let mut bench = Bench::new();
+        let scope = CopyScope::Parts(vec![guitar()]);
+        let copy = bench.stage(copy_bar_one_onto_bar_two(scope));
+        bench.by_hand([Command::DeleteEvent {
+            event: EventRef::Existing(EventId::new(0x10).unwrap()),
+        }]);
+        bench.forget(copy);
+        assert_eq!(bench.select(&[copy]), not_repeatable(copy));
     }
 
     /// In the version the piano is deleted before bar 1 is copied onto bar 2
@@ -802,16 +862,60 @@ mod tests {
 
         bench.forget(copy);
         let main = bench.service.snapshot().clone();
-        assert_eq!(
-            bench.select(&[copy]),
-            Err(WorkError::NotRepeatable {
-                change: copy,
-                reason: None,
-            })
-        );
+        assert_eq!(bench.select(&[copy]), not_repeatable(copy));
         assert_eq!(bench.service.snapshot(), &main);
         // With the deletion, the bar of the piano is among the facts written.
         assert!(bench.select(&[deletion, copy]).is_ok());
+    }
+
+    /// Not only bars can stray. By hand the staff of the piano gets a clef,
+    /// and the deletion of the staff, made without it, would take it along.
+    #[test]
+    fn a_selection_takes_no_markings_along_that_the_version_never_had() {
+        let mut bench = Bench::new();
+        let deletion = bench.stage(Command::DeleteStaff {
+            staff: staff(PIANO_STAFF),
+        });
+        bench.by_hand([a_clef_in_bar_three(PIANO_STAFF)]);
+        bench.forget(deletion);
+        assert_eq!(bench.select(&[deletion]), not_repeatable(deletion));
+    }
+
+    /// What a chosen change only read may not be written either. The first
+    /// copy read bar 2 of the piano. The last one was made without the piano
+    /// and would empty that bar.
+    #[test]
+    fn a_selection_does_not_write_what_its_changes_only_read() {
+        let mut bench = Bench::new();
+        let first = bench.stage(copy(2, 3, CopyScope::Parts(vec![piano()])));
+        bench.stage(Command::DeletePart { part: piano() });
+        let last = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        bench.forget(last);
+        assert_eq!(bench.select(&[first, last]), not_repeatable(last));
+    }
+
+    /// The version promises playable notes. By hand a second voice of the
+    /// guitar takes the string that the note of the version needs, so that
+    /// note alone is refused for its result. Together with the copy that
+    /// strays, the copy is named: what a selection writes is compared before
+    /// its result is checked.
+    #[test]
+    fn a_change_that_strays_is_named_before_the_result_is_checked() {
+        let mut bench = Bench::promising(Playability::Require);
+        bench.stage(Command::DeletePart { part: piano() });
+        let note = bench.stage(guitar_note(3, 0));
+        let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        let second = VoiceSlot::new(staff(GUITAR_STAFF), VoiceNumber::new(2).unwrap());
+        bench.by_hand([Command::AddVoice {
+            staff: second.staff(),
+            voice: second.voice(),
+        }]);
+        bench.by_hand([open_string_at(second, 3, 0)]);
+        bench.forget(note);
+        bench.forget(copy);
+        let alone = bench.select(&[note]);
+        assert!(matches!(alone, Err(WorkError::Command(_))), "{alone:?}");
+        assert_eq!(bench.select(&[note, copy]), not_repeatable(copy));
     }
 
     /// The refusal names the change that strays: neither the first nor the
@@ -824,12 +928,57 @@ mod tests {
         let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
         let after = bench.stage(guitar_note(4, 0));
         bench.forget(copy);
-        assert_eq!(
-            bench.select(&[before, copy, after]),
-            Err(WorkError::NotRepeatable {
-                change: copy,
-                reason: None,
-            })
-        );
+        assert_eq!(bench.select(&[before, copy, after]), not_repeatable(copy));
+    }
+
+    /// The changes are repeated one after the other: the second one gives the
+    /// note of the first another length and could not be repeated without it.
+    #[test]
+    fn a_change_that_builds_on_another_is_not_named_for_the_one_that_strays() {
+        let mut bench = Bench::new();
+        bench.stage(Command::DeletePart { part: piano() });
+        let note = bench.stage(guitar_note(3, 0));
+        let version = bench.service.work(bench.work).unwrap();
+        let CommandResult::NoteInserted { event, .. } = version.change(note).unwrap().results()[0]
+        else {
+            panic!("expected a note");
+        };
+        let longer = bench.stage(Command::ChangeDuration {
+            event: EventRef::Existing(event),
+            value: WrittenValue::new(NoteValue::Half, 0).unwrap(),
+        });
+        let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        bench.forget(copy);
+        assert_eq!(bench.select(&[note, longer, copy]), not_repeatable(copy));
+    }
+
+    /// Both changes stray. By hand the staff that the version deleted got a
+    /// clef, which the deletion would take along, and the score got a part
+    /// with a note in bar 2, which the copy would delete. The refusal names
+    /// the deletion, staged first, although the list of writes begins with
+    /// the bar that the copy empties.
+    #[test]
+    fn of_two_changes_that_stray_the_first_one_staged_is_named() {
+        let mut bench = Bench::new();
+        let deletion = bench.stage(Command::DeleteStaff {
+            staff: staff(PIANO_STAFF),
+        });
+        let copy = bench.stage(copy_bar_one_onto_bar_two(CopyScope::AllParts));
+        bench.by_hand([a_clef_in_bar_three(PIANO_STAFF)]);
+        let made = bench.by_hand([Command::AddPart {
+            instrument: InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            staves: 1,
+            voices_per_staff: 1,
+        }]);
+        let [CommandResult::PartAdded { staves, .. }] = &made[..] else {
+            panic!("expected a part, got {made:?}");
+        };
+        let new_voice = VoiceSlot::new(staves[0], VoiceNumber::new(1).unwrap());
+        bench.by_hand([open_string_at(new_voice, 2, 0)]);
+        bench.forget(deletion);
+        bench.forget(copy);
+        assert_eq!(bench.select(&[deletion]), not_repeatable(deletion));
+        assert_eq!(bench.select(&[copy]), not_repeatable(copy));
+        assert_eq!(bench.select(&[deletion, copy]), not_repeatable(deletion));
     }
 }
