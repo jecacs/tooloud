@@ -82,7 +82,7 @@ There is still one project, one `CommandService`, one publication path, one hist
 | Propose | Offer changes as a proposal | Reviewing or approving it |
 | Render | Start private jobs of its own versions, as many at a time as its limits allow. A run whose limits allow none has no right to render | Hearing or measuring the result |
 
-**A refusal tells a caller only what it may read.** A command on music outside the grant fails like one on nothing, and so does a copy of nothing, of no part or past the last measure. A reason that could name unreadable music is withheld: a note that cannot be played, a voice that is full, a tie, a written key. A caller whose work is out of date is told which facts have changed when it may read all of them, and never what they hold now. Otherwise this reason is withheld too, like the reason why a change no longer fits the current project. The rule lists every kind of refusal, so a new one is withheld or told by a decision and not by default. The debug forms of the two handles show the grant or the caller and nothing of the service behind them.
+**The service limits the detail in refusals.** See the [observable limits](#boundaries-of-support). A command on music outside the grant fails like one on nothing, and so does a copy of nothing, of no part or past the last measure. A reason that could name unreadable music is withheld: a note that cannot be played, a voice that is full, a tie, a written key. A caller whose work is out of date is told which facts have changed when it may read all of them, and never what they hold now. Otherwise this reason is withheld too, like the reason why a change no longer fits the current project. The rule lists every kind of refusal, so a new one is withheld or told by a decision and not by default. The debug forms of the two handles show the grant or the caller and nothing of the service behind them.
 
 **A grant covers what it named when it was issued.** A pass that the granted snapshot plays still counts after a version has changed the form, and a measure that it never plays stays outside every target of passes. So no change of its own opens more music to a holder. A staff that a version adds to a part belongs to that part: music in it is covered by the measures of the part, at the stage, at the selection and at the approval.
 
@@ -101,7 +101,7 @@ A request is charged completely before it runs, or refused completely. Failed, s
 
 **A run ends** when the musician cancels it or its deadline comes. The deadline itself is too late: a request at 29.999 s passes, one at 30.000 s does not. The studio reads its clock once at the start of every call that can change something, also when the musician sets a new sound, revokes the grants of expired runs and stops their jobs in the same call. The whole call is judged at that moment. An approval, whichever way it was prepared, then fails in the core with `GrantRevoked`. An approval that was completed earlier keeps its receipt, and a trusted retry still returns it. The versions stay to look at. The status of an ended run shows no time and no job left, since nothing of it can start, and the iterations, commands and frames that it did not use.
 
-**Narrowing** a run takes rights away, raises its generation, revokes the reviews of its proposals and stops its jobs. Work within the narrower rights can be reviewed again. A later, wider request gives nothing back.
+**Narrowing** a run takes rights away, raises its generation, revokes the reviews of its proposals and stops its jobs. Work within the narrower rights can be reviewed again. Selection and approval both check the rights required by the chosen commands. A later, wider request gives nothing back.
 
 **A job** gets immutable copies of the music and the sound. Its result is accepted once, while the job runs and the run is active. A late result names a job that is over and cannot touch the job that runs now.
 
@@ -142,6 +142,8 @@ The [corrections](#architecture-review-and-corrections) changed four things in t
 
 ## Tests
 
+The table describes the published baseline through `d1503f0`. The [follow-up](#follow-up-on-narrowing-and-shutdown) adds eight acceptance tests.
+
 | | Before AI1 | With AI1 | After the [corrections](#architecture-review-and-corrections) |
 |---|---:|---:|---:|
 | Tests in each profile | 695 | 871 | 916 |
@@ -150,7 +152,7 @@ The 916 are 72 unit tests, 822 acceptance tests, 13 documentation examples and 9
 
 | File | Tests | What they fix |
 |---|---:|---|
-| [`work_versions.rs`](../../crates/project-core/tests/work_versions.rs) | 108 | The walkthrough at the core. Stages, prerequisites, selections and their freshness, identities, the rights each command needs, narrowing, what a view or a refusal tells, and the parts and voices that a copy reaches |
+| [`work_versions.rs`](../../crates/project-core/tests/work_versions.rs) | 116 | The walkthrough at the core. Stages, prerequisites, selections and their freshness, identities, the rights each command needs, narrowing, what a view or a refusal tells, and the parts and voices that a copy reaches |
 | [`runs.rs`](../../crates/ai-studio/tests/runs.rs) | 53 | The walkthrough at the studio. Each right and each limit on its own, retries, endings, jobs and the mock sound |
 | [`acceptance.rs`](../../crates/ai-studio/tests/acceptance.rs) | 31 | The acceptance cases, written by an independent agent from the specification and the public API. See [Independent review](#independent-review) |
 
@@ -337,6 +339,16 @@ Each test fails when its rule is broken.
 | The inherited S1 suite on the committed code of `9835f2d`, unchanged | exit 0, and its 121 files keep their checksums |
 
 The 916 tests are 45 more than at `10068d4`. The corrections up to `65fa00f` added 31: 20 for copies and the parts they reach, 2 for an added part, 3 inside the crate for the two checks and 1 for the list of what copies reach, 2 for the studio and 3 for the budget of cells. `9835f2d` added the 14 that the owner's recheck asked for. Among the older tests, two of the budget now compare the whole list of reads, three were extended in place (a version of another grant after its discard, the published selection of a discarded version, the status of an ended run), the dice test deletes parts and staves, and two expectations changed as the review required: the stale copy of all parts and the render without a job. macOS on Apple Silicon was not run.
+
+## Follow-up on narrowing and shutdown
+
+At `d1503f0` a musician could allow copying guitar bar 1 into bar 2, then withdraw read access to bar 1 while leaving bar 2 editable. The service refused a new copy but allowed a selection of the staged copy. An existing proposal could also publish after a new score review. Selection, a new audition of an existing proposal and final approval now require the source right. A score-only review remains available for local inspection. A refusal leaves the main revision and history intact. Independent changes that still fit the grant remain available.
+
+At staging the service records what each command names against the layout at the start of its batch. Commands share the staff and repeat context for that stage. For operations across many bars, the service stores the voice and measure lists separately. One pass count represents a complete run of passes for that bar, while permission lists retain individual occurrences. A clip can still use a source if another authorized track held that source. This avoids keeping every intermediate score alive. After narrowing, the service checks the chosen targets before replay and again at audition or publication. For a clip, admission now scans all tracks for alternative sources of the read right, even when the first track qualifies. The cost on large media sessions remains unmeasured. The resulting writes still have their own check.
+
+A caller with no render right has zero available render slots. This does not change the musician's local audition rights. Dropping the studio signals outstanding render tickets to stop. Workers still have to observe that signal between blocks. Completed jobs keep their outcome.
+
+The follow-up brings the Linux suite to 924 tests per profile. Four new cases in [work_versions.rs](../../crates/project-core/tests/work_versions.rs) cover staged references, unchanged commands, alternative tracks and repeated bars. Four in [runs.rs](../../crates/ai-studio/tests/runs.rs) cover the guitar copy through selection, audition and approval, studio shutdown and render availability. Apple Silicon remains unverified.
 
 ## Boundaries of support
 

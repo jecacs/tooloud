@@ -247,7 +247,8 @@ pub enum CommandError {
     UnknownGrant(GrantId),
     /// The trusted caller revoked the grant.
     GrantRevoked(GrantId),
-    /// The proposal would write a fact that its grant does not cover.
+    /// The grant no longer covers a target of a selected command or does not
+    /// cover a proposed write.
     OutOfScope {
         /// The grant.
         grant: GrantId,
@@ -640,7 +641,8 @@ impl CommandService {
     /// approved, [`CommandError::GrantRevoked`] when its grant was revoked,
     /// [`CommandError::StaleProposal`] when a fact it read has changed,
     /// [`CommandError::AuditionNotCurrent`] for an audition of a proposal
-    /// whose base is no longer the current revision, and
+    /// whose base is no longer the current revision, [`CommandError::OutOfScope`]
+    /// when the grant no longer covers the proposal to audition, and
     /// [`CommandError::SessionIdentitiesExhausted`].
     pub fn review(
         &mut self,
@@ -697,7 +699,10 @@ impl CommandService {
         let shown = &self.reviewable(proposal)?.proposal;
         match shown.candidate() {
             // Work published since the base would join the candidate.
-            Some(candidate) if shown.base() == self.revision() => Ok(candidate),
+            Some(candidate) if shown.base() == self.revision() => {
+                self.check_proposal_grant(shown)?;
+                Ok(candidate)
+            }
             _ => Err(CommandError::AuditionNotCurrent {
                 proposal,
                 base: shown.base(),
@@ -928,6 +933,31 @@ impl CommandService {
         }
     }
 
+    /// Checks the grant against the writes of an open proposal and the
+    /// original targets of its selected work changes, if any.
+    fn check_proposal_grant(&self, proposal: &Proposal) -> Result<(), CommandError> {
+        let Some(grant) = proposal.grant() else {
+            return Ok(());
+        };
+        let selection = proposal.selection();
+        // A selection may add a staff that its candidate knows and the
+        // current project does not.
+        let after = selection
+            .and(proposal.candidate())
+            .unwrap_or(&self.snapshot);
+        self.within(
+            grant,
+            &self.snapshot,
+            after,
+            proposal.writes(),
+            proposal.occurrences(),
+        )?;
+        if let Some(selection) = selection {
+            self.check_selected_targets(grant, selection)?;
+        }
+        Ok(())
+    }
+
     /// Returns a proposal that can still be reviewed or approved.
     fn open_proposal(&self, proposal: ProposalId) -> Result<&Pending, CommandError> {
         let pending = self
@@ -1060,11 +1090,11 @@ impl CommandService {
     ///
     /// Everything the approval relies on is checked here, inside the same
     /// serialized step as the publication: the proposal is open, the review
-    /// is its live review, the grant still covers its writes, every fact it
-    /// read keeps its version and an audition still matches. When other work
-    /// was published since the base, only what was reviewed is applied to the
-    /// current snapshot: the voices and measures, the tempo map and the clips
-    /// of the tracks the proposal changed.
+    /// is its live review, the grant still covers its targets and writes,
+    /// every fact it read keeps its version and an audition still matches.
+    /// When other work was published since the base, only what was reviewed
+    /// is applied to the current snapshot: the voices and measures, the tempo
+    /// map and the clips of the tracks the proposal changed.
     fn plan_approval(
         &self,
         proposal: ProposalId,
@@ -1082,19 +1112,7 @@ impl CommandService {
             return Err(CommandError::ReviewRevoked(review));
         }
         let reviewed = &pending.proposal;
-        if let Some(grant) = reviewed.grant() {
-            // Only a selection can hold music in a staff that it adds, and
-            // its candidate knows that staff. Any other proposal is asked
-            // about the staves of the current project alone.
-            let added = reviewed.selection().and(reviewed.candidate());
-            self.within(
-                grant,
-                &self.snapshot,
-                added.unwrap_or(&self.snapshot),
-                reviewed.writes(),
-                reviewed.occurrences(),
-            )?;
-        }
+        self.check_proposal_grant(reviewed)?;
         let changed = pending.changed(&self.versions, self.revision());
         if !changed.is_empty() {
             return Err(CommandError::StaleProposal { proposal, changed });

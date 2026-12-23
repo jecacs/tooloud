@@ -3,29 +3,42 @@
 use super::{Cell, Draft, NoteHome};
 use crate::{
     Command, CopyScope, Dependency, EventId, EventRef, GraceEventId, MeasureFormPlacement,
-    MeasureId, NoteId, NoteRef, Part, PartId, VoiceSlot,
+    MeasureId, NoteId, NoteRef, Part, PartId, TrackId, VoiceSlot,
 };
 
+/// What a command needs permission to do with its named target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Access {
+    Edit,
+    Read,
+    Remove,
+    Describe,
+}
+
+/// What one command explicitly names. Keep a rectangle of voice bars as its
+/// two axes, even when it reaches too many cells to record individually.
+#[derive(Clone, Debug)]
+pub(crate) enum Named {
+    Fact(Access, Dependency),
+    Cells {
+        access: Access,
+        voices: Vec<VoiceSlot>,
+        measures: Vec<MeasureId>,
+    },
+    Source(Vec<TrackId>),
+}
+
 impl Draft<'_> {
-    /// Whether everything the command names exists in the draft and is
-    /// allowed: `edits` answers for what the command changes, `reads` for
-    /// music and media that it takes from elsewhere or that its refusal could
-    /// describe. `added` answers for what the holder's own version added to
-    /// the granted snapshot. That hides nothing, so a command may remove or
-    /// describe it without a target, which could not name it anyway.
-    ///
-    /// A reference to an earlier command of a batch names nothing of its own.
-    /// [`Draft::apply`] records everything the command then really touches.
+    /// Checks the targets a command names before it runs, in order. References
+    /// to earlier commands of the batch name nothing of their own.
     pub(crate) fn names_only(
         &mut self,
         command: &Command,
-        edits: impl Fn(Dependency) -> bool,
-        reads: impl Fn(Dependency) -> bool,
-        added: impl Fn(Dependency) -> bool,
+        mut allows: impl FnMut(Named) -> bool,
     ) -> bool {
-        let removes = |fact| edits(fact) || added(fact);
-        let describes = |fact| reads(fact) || added(fact);
-        let edits_cell = |cell: Option<Cell>| cell.is_some_and(|cell| edits(music(cell)));
+        let mut name = |access, fact| allows(Named::Fact(access, fact));
+        let mut edits_cell =
+            |cell: Option<Cell>| cell.is_some_and(|cell| name(Access::Edit, music(cell)));
         match *command {
             Command::InsertNote {
                 voice, position, ..
@@ -35,7 +48,7 @@ impl Draft<'_> {
             }
             | Command::InsertGraceNote {
                 voice, position, ..
-            } => edits(music((voice, position.measure()))),
+            } => name(Access::Edit, music((voice, position.measure()))),
             Command::AddChordTone { event, .. }
             | Command::ChangeDuration { event, .. }
             | Command::DeleteEvent { event } => match event {
@@ -60,16 +73,21 @@ impl Draft<'_> {
             | Command::SetWrittenKey { staff, .. }
             | Command::RemoveWrittenKey { staff, .. }
             | Command::SetDynamic { staff, .. }
-            | Command::RemoveDynamic { staff, .. } => edits(Dependency::StaffMarkings(staff)),
-            Command::SetTempo { .. } | Command::RemoveTempo { .. } => edits(Dependency::Tempo),
-            Command::ChangeForm { .. } => edits(Dependency::Form),
+            | Command::RemoveDynamic { staff, .. } => {
+                name(Access::Edit, Dependency::StaffMarkings(staff))
+            }
+            Command::SetTempo { .. } | Command::RemoveTempo { .. } => {
+                name(Access::Edit, Dependency::Tempo)
+            }
+            Command::ChangeForm { .. } => name(Access::Edit, Dependency::Form),
             Command::SetWrittenTempo { .. }
             | Command::RemoveWrittenTempo { .. }
-            | Command::SetRepeatMarkers { .. } => edits(Dependency::Grid),
+            | Command::SetRepeatMarkers { .. } => name(Access::Edit, Dependency::Grid),
             // A measure that joins the form moves every pass after it.
             Command::InsertMeasure { form, .. } => {
-                edits(Dependency::Grid)
-                    && (form == MeasureFormPlacement::GridOnly || edits(Dependency::Form))
+                name(Access::Edit, Dependency::Grid)
+                    && (form == MeasureFormPlacement::GridOnly
+                        || name(Access::Edit, Dependency::Form))
             }
             // A measure, a part or a staff goes with all the music and
             // markings it can hold. Whether it holds any must not decide the
@@ -79,42 +97,49 @@ impl Draft<'_> {
             Command::DeleteMeasure { measure } => {
                 let mut staves = self.parts.iter().flat_map(|part| part.staves());
                 self.measures.contains_key(&measure)
-                    && edits(Dependency::Grid)
-                    && edits(Dependency::Form)
-                    && staves.all(|staff| removes(Dependency::StaffMarkings(staff.id())))
-                    && self
-                        .voices()
-                        .all(|(_, voice)| removes(music((voice, measure))))
+                    && name(Access::Edit, Dependency::Grid)
+                    && name(Access::Edit, Dependency::Form)
+                    && staves
+                        .all(|staff| name(Access::Remove, Dependency::StaffMarkings(staff.id())))
+                    && allows(Named::Cells {
+                        access: Access::Remove,
+                        voices: self.voices().map(|(_, voice)| voice).collect(),
+                        measures: vec![measure],
+                    })
             }
             Command::DeletePart { part } => {
                 let Some(held) = self.parts.iter().find(|held| held.id() == part) else {
                     return false;
                 };
                 let mut staves = held.staves().iter();
-                edits(Dependency::ScoreStructure)
-                    && removes(Dependency::Instrument(part))
-                    && staves.all(|staff| removes(Dependency::StaffMarkings(staff.id())))
-                    && self.every_measure(|owner, _| owner == part, &removes)
+                name(Access::Edit, Dependency::ScoreStructure)
+                    && name(Access::Remove, Dependency::Instrument(part))
+                    && staves
+                        .all(|staff| name(Access::Remove, Dependency::StaffMarkings(staff.id())))
+                    && allows(self.named_cells(Access::Remove, |owner, _| owner == part))
             }
             Command::DeleteStaff { staff } => {
                 let mut staves = self.parts.iter().flat_map(|part| part.staves());
                 staves.any(|held| held.id() == staff)
-                    && edits(Dependency::ScoreStructure)
-                    && removes(Dependency::StaffMarkings(staff))
-                    && self.every_measure(|_, voice| voice.staff() == staff, &removes)
+                    && name(Access::Edit, Dependency::ScoreStructure)
+                    && name(Access::Remove, Dependency::StaffMarkings(staff))
+                    && allows(self.named_cells(Access::Remove, |_, voice| voice.staff() == staff))
             }
             // A refused length describes what lies past the new end.
             Command::SetMeasureLength { measure, .. } => {
                 let mut staves = self.parts.iter().flat_map(|part| part.staves());
                 self.measures.contains_key(&measure)
-                    && edits(Dependency::Grid)
-                    && staves.all(|staff| describes(Dependency::StaffMarkings(staff.id())))
-                    && self
-                        .voices()
-                        .all(|(_, voice)| describes(music((voice, measure))))
+                    && name(Access::Edit, Dependency::Grid)
+                    && staves
+                        .all(|staff| name(Access::Describe, Dependency::StaffMarkings(staff.id())))
+                    && allows(Named::Cells {
+                        access: Access::Describe,
+                        voices: self.voices().map(|(_, voice)| voice).collect(),
+                        measures: vec![measure],
+                    })
             }
             Command::AddPart { .. } | Command::AddStaff { .. } | Command::AddVoice { .. } => {
-                edits(Dependency::ScoreStructure)
+                name(Access::Edit, Dependency::ScoreStructure)
             }
             // A source is known through a track that plays it. A link shows
             // where its pass starts, which the form and the grid decide.
@@ -124,27 +149,36 @@ impl Draft<'_> {
                 link,
                 ..
             } => {
-                edits(Dependency::Track(track))
-                    && (link.is_none() || reads(Dependency::Form) && reads(Dependency::Grid))
-                    && self.media.tracks().iter().any(|holder| {
-                        holder.clips().iter().any(|clip| clip.source() == source)
-                            && reads(Dependency::Track(holder.id()))
-                    })
+                name(Access::Edit, Dependency::Track(track))
+                    && (link.is_none()
+                        || name(Access::Read, Dependency::Form)
+                            && name(Access::Read, Dependency::Grid))
+                    && allows(Named::Source(
+                        self.media
+                            .tracks()
+                            .iter()
+                            .filter(|holder| {
+                                holder.clips().iter().any(|clip| clip.source() == source)
+                            })
+                            .map(|holder| holder.id())
+                            .collect(),
+                    ))
             }
             Command::SplitClip { clip, .. } | Command::UnlinkClip { clip } => self
                 .media
                 .clip(clip)
-                .is_some_and(|(track, _)| edits(Dependency::Track(track.id()))),
+                .is_some_and(|(track, _)| name(Access::Edit, Dependency::Track(track.id()))),
             // A sound that loses its MIDI number leaves its hits unplayable,
             // and a refusal for that lists them wherever they are.
             Command::RemapPercussion { part, midi, .. } => {
-                edits(Dependency::Instrument(part))
-                    && (midi.is_some() || self.every_measure(|owner, _| owner == part, &describes))
+                name(Access::Edit, Dependency::Instrument(part))
+                    && (midi.is_some()
+                        || allows(self.named_cells(Access::Describe, |owner, _| owner == part)))
             }
             // A refused retuning can list notes of the whole part.
             Command::RetunePart { part, .. } => {
-                edits(Dependency::Instrument(part))
-                    && self.every_measure(|owner, _| owner == part, &describes)
+                name(Access::Edit, Dependency::Instrument(part))
+                    && allows(self.named_cells(Access::Describe, |owner, _| owner == part))
             }
             Command::CopyMeasures {
                 ref source,
@@ -174,7 +208,8 @@ impl Draft<'_> {
                         // A part that is named without a voice is known by
                         // its instrument alone, which the copy reads. Hidden,
                         // it gets the answer of a part that does not exist.
-                        None if all || describes(Dependency::Instrument(part.id())) => {}
+                        None if all
+                            || name(Access::Describe, Dependency::Instrument(part.id())) => {}
                         None => return false,
                     }
                 }
@@ -187,17 +222,19 @@ impl Draft<'_> {
                     .take(source.len())
                     .map(|measure| measure.id())
                     .collect();
-                let every = |allowed: &dyn Fn(Dependency) -> bool, measures: &[MeasureId]| {
-                    let mut cells = measures
-                        .iter()
-                        .flat_map(|&measure| voices.iter().map(move |&voice| (voice, measure)));
-                    cells.all(|cell| allowed(music(cell)))
-                };
                 !source.is_empty()
                     && !voices.is_empty()
                     && targets.len() == source.len()
-                    && every(&edits, &targets)
-                    && every(&reads, source)
+                    && allows(Named::Cells {
+                        access: Access::Edit,
+                        voices: voices.clone(),
+                        measures: targets,
+                    })
+                    && allows(Named::Cells {
+                        access: Access::Read,
+                        voices,
+                        measures: source.clone(),
+                    })
             }
         }
     }
@@ -236,18 +273,23 @@ impl Draft<'_> {
         })
     }
 
-    /// Whether `allowed` holds for every measure of the chosen voices.
-    fn every_measure(
-        &self,
-        chosen: impl Fn(PartId, VoiceSlot) -> bool,
-        allowed: &impl Fn(Dependency) -> bool,
-    ) -> bool {
-        let grid = self.timeline.measures();
-        let mut voices = self.voices().filter(|&(part, voice)| chosen(part, voice));
-        voices.all(|(_, voice)| {
-            let mut cells = grid.iter().map(|measure| (voice, measure.id()));
-            cells.all(|cell| allowed(music(cell)))
-        })
+    /// Names all of the chosen voices over the whole grid.
+    fn named_cells(&self, access: Access, chosen: impl Fn(PartId, VoiceSlot) -> bool) -> Named {
+        let voices = self
+            .voices()
+            .filter_map(|(part, voice)| chosen(part, voice).then_some(voice))
+            .collect();
+        let measures = self
+            .timeline
+            .measures()
+            .iter()
+            .map(|measure| measure.id())
+            .collect();
+        Named::Cells {
+            access,
+            voices,
+            measures,
+        }
     }
 }
 
