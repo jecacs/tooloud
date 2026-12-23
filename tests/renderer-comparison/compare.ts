@@ -259,15 +259,14 @@ function countOf(signs: readonly Sign[]): Record<string, number> {
 /** A page with one renderer that has drawn an empty score. */
 class Desk {
   readonly page: Page;
-  readonly requests: string[] = [];
   /** Milliseconds from an empty page to the first finished layout. */
   start = Number.NaN;
 
-  static async open(browser: Browser, url: string, name: RendererName): Promise<Desk> {
+  static async open(browser: Browser, url: string, name: RendererName, requests: string[]): Promise<Desk> {
     const context = await browser.newContext({ viewport: { width: WIDTH, height: 900 }, deviceScaleFactor: RATIO });
-    const desk = new Desk(await context.newPage());
-    const { page, requests } = desk;
     context.on("request", (request) => requests.push(request.url()));
+    const desk = new Desk(await context.newPage());
+    const { page } = desk;
     page.on("pageerror", (error) => console.error(name, error));
     page.on("console", (message) => message.type() === "error" && console.error(name, message.text()));
     await page.goto(url);
@@ -314,8 +313,8 @@ async function inspect(desk: Desk, name: RendererName, fixture: ScoreName, score
   };
 }
 
-async function inspectAll(browser: Browser, url: string, name: RendererName) {
-  const desk = await Desk.open(browser, url, name);
+async function inspectAll(browser: Browser, url: string, name: RendererName, requests: string[]) {
+  const desk = await Desk.open(browser, url, name, requests);
   const { page } = desk;
   const drawings: Partial<Record<ScoreName, Awaited<ReturnType<typeof inspect>>>> = {};
   for (const [fixture, score] of Object.entries(scores) as [ScoreName, ScoreWindow][]) {
@@ -349,14 +348,13 @@ async function inspectAll(browser: Browser, url: string, name: RendererName) {
 
   // A renderer that has drawn other things draws like a new one. The pictures
   // show a short score, because alphaTab never draws its credit line twice alike.
-  const fresh = await Desk.open(browser, url, name);
+  const fresh = await Desk.open(browser, url, name, requests);
   const windows = [await desk.show(scores.last16), await fresh.show(scores.last16)];
   await desk.show(scores.riff);
   await fresh.show(scores.riff);
   const pictures = [await shoot(page, `${name}-used`), await shoot(fresh.page, `${name}-fresh`)];
   const places = windows.map(({ geometry }) => JSON.stringify(geometry));
   const likeFresh = { geometry: places[0] === places[1], pixels: pictures[0] === pictures[1] };
-  const { requests } = fresh;
   await fresh.close();
   await desk.close();
   return { drawings, scaled, access, pages, likeFresh, requests };
@@ -378,14 +376,14 @@ function spread(times: readonly number[]) {
 }
 
 /** The renderers take turns, so that a busy moment of the machine meets both. */
-async function timeAll(browser: Browser, url: string) {
+async function timeAll(browser: Browser, url: string, requests: Record<RendererName, string[]>) {
   const times: Record<string, number[]> = {};
   const keep = (what: string, more: readonly number[]) => {
     times[what] = [...(times[what] ?? []), ...more];
   };
   for (let round = 0; round < 5; round++) {
     for (const name of NAMES) {
-      const desk = await Desk.open(browser, url, name);
+      const desk = await Desk.open(browser, url, name, requests[name]);
       keep(`${name}: start`, [desk.start]);
       // Chrome compiles what runs often, so the first layouts do not count.
       await desk.time(scores.last16, 30);
@@ -421,6 +419,9 @@ const url = server.resolvedUrls?.local[0] ?? "";
 const alone = "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1";
 const browser = await chromium.launch({ channel: "chrome", args: [alone] });
 const chrome = browser.version();
+// Keep every request, including the repeated loads in fresh contexts.
+const requests: Record<RendererName, string[]> = { alphaTab: [], verovio: [] };
+const origin = new URL(url).origin;
 try {
   const results = {
     machine: { cpu: cpus()[0]?.model, system: `${process.platform} ${release()}`, chrome, load: loadavg()[0] },
@@ -429,9 +430,9 @@ try {
       const [gzip, brotli] = [gzipSync(bytes).length, brotliCompressSync(bytes).length];
       return { file: file.fileName, bytes: bytes.length, gzip, brotli };
     }),
-    alphaTab: await inspectAll(browser, url, "alphaTab"),
-    verovio: await inspectAll(browser, url, "verovio"),
-    times: await timeAll(browser, url),
+    alphaTab: await inspectAll(browser, url, "alphaTab", requests.alphaTab),
+    verovio: await inspectAll(browser, url, "verovio", requests.verovio),
+    times: await timeAll(browser, url, requests),
   };
   writeFileSync(join(out, "results.json"), `${JSON.stringify(results, null, 2)}\n`);
 
@@ -452,13 +453,13 @@ try {
     console.table(Object.fromEntries(tidy));
     console.table(Object.fromEntries(Object.entries(scaled).map(([what, some]) => [what, row(some as never)])));
     const spelled = drawings.spelling?.accidentals ?? [];
-    const outside = requests.filter((request) => !request.startsWith(url));
+    const outside = requests.filter((request) => new URL(request).origin !== origin);
     console.log({
       accidentals: spelled.join() === SPELLING.join() ? "right" : spelled,
       pages,
       likeFresh,
       focusable: access.focusable,
-      requests: `${requests.length}, ${outside.length} of them to other hosts`,
+      requests: `${requests.length} across all contexts, ${outside.length} off origin`,
     });
   }
   console.table(results.times);

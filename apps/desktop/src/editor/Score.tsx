@@ -3,6 +3,7 @@ import {
   type CellBox,
   cellAt,
   type Geometry,
+  type LayoutRequest,
   type LinesBox,
   linesAt,
   type NoteBox,
@@ -14,7 +15,16 @@ import {
   Stage,
   stringAt,
 } from "@too-loud/notation-adapter";
-import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { type Click, currentBar, currentStop, type Editor, type EditorState, selectedNote } from "./editor.ts";
 import { gestureFor } from "./keys.ts";
@@ -62,12 +72,18 @@ function marksOf(geometry: Geometry, state: EditorState): Marks | null {
   const { top, gap, count } = lines;
   const bottom = top + (count - 1) * gap;
   const width = gap * 2.2;
+  const selection = geometry.notes.filter(({ note }) => note === selected);
   let caret: Box;
   if (view === "tab") caret = onString(lines, string, x);
   // Drums have no pitch to point at, so the caret spans the staff.
   else if (currentBar(state).ladder.length === 0)
     caret = { x: x - width / 2, y: top - gap, width, height: bottom - top + 2 * gap };
-  else caret = { x: x - width / 2, y: bottom - (place * gap) / 2 - gap * 0.8, width, height: gap * 1.6 };
+  else {
+    // Chord heads can be shifted sideways. Follow the selected head while the caret is on its pitch.
+    const head = selection.find(({ view }) => view === "staff")?.box;
+    const center = head && placeAt(lines, head.y + head.height / 2) === place ? head.x + head.width / 2 : x;
+    caret = { x: center - width / 2, y: bottom - (place * gap) / 2 - gap * 0.8, width, height: gap * 1.6 };
+  }
 
   const highest = Math.min(...inBar.map((lines) => lines.top));
   const lowest = Math.max(...inBar.map((lines) => lines.top + (lines.count - 1) * lines.gap));
@@ -77,7 +93,7 @@ function marksOf(geometry: Geometry, state: EditorState): Marks | null {
   return {
     caret,
     guide: { x, y: highest, width: 0, height: lowest - highest },
-    selection: geometry.notes.filter(({ note }) => note === selected),
+    selection,
     warnings: geometry.notes.filter(({ note }) => bad.has(note)),
     offer: tab && picked ? { box: onString(tab, picked.string, x), fret: picked.fret } : null,
   };
@@ -133,6 +149,11 @@ interface Props {
   readonly createRenderer: () => Renderer;
 }
 
+interface Installed {
+  readonly request: LayoutRequest;
+  readonly shown: Shown;
+}
+
 /** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
 export function Score({ editor, state, scale, createRenderer }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
@@ -140,12 +161,15 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const guide = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage | null>(null);
-  const [shown, setShown] = useState<Shown | null>(null);
+  const [installed, setInstalled] = useState<Installed | null>(null);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const { score } = state.page;
   const drawing = drawingOf(score);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: requests follow the drawing, and a retry asks for another layout
+  const request = useMemo(() => ({ score, width, scale }), [drawing, width, scale, attempt]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the sheet keeps its first renderer
   useLayoutEffect(() => {
@@ -166,27 +190,40 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
     };
   }, []);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only another drawing needs a new layout
   useLayoutEffect(() => {
-    if (!stage || width === 0) return;
-    stage.show({ score, width, scale }).then(
+    if (!stage || request.width === 0) return;
+    let active = true;
+    stage.show(request).then(
       (result) => {
         // A layout that came too late says nothing about the newest one.
-        if (!result) return;
+        if (!active || !result || stage.shown !== result) return;
         // The marks move in the same frame as the drawing.
-        flushSync(() => setShown(result));
-        setFailure(null);
+        flushSync(() => {
+          setInstalled({ request, shown: result });
+          setFailure(null);
+        });
       },
-      (error: unknown) => setFailure(String(error)),
+      (error: unknown) => {
+        if (active) setFailure(String(error));
+      },
     );
-  }, [stage, drawing, width, scale]);
+    return () => {
+      active = false;
+    };
+  }, [stage, request]);
 
-  // Until the drawing of the newest page is there, the marks stay with the old one.
-  const isCurrent = shown !== null && drawingOf(shown.score) === drawing;
+  // Stage owns the pixels. A completion can only supply marks while its drawing is still on the page.
+  const shown = stage?.shown === installed?.shown ? (installed?.shown ?? null) : null;
+  const current = installed?.request === request ? shown : null;
+  // Old ink keeps its last caret and selection. Input belongs to the current drawing.
   const [settled, setSettled] = useState(state);
-  if (isCurrent && settled !== state) setSettled(state);
-  const marked = isCurrent ? state : settled;
+  if (current && settled !== state) setSettled(state);
+  const marked = current ? state : settled;
   const marks = shown && marksOf(shown.layout.geometry, marked);
+  const typed = current ? state.typed : "";
+  const messageGuide = current ? (marks?.guide ?? null) : null;
+  const question = state.problem !== null && state.problem.kind !== "refused";
+  const showSeparateMessage = !messageGuide && (question || failure !== null);
 
   const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
   // biome-ignore lint/correctness/useExhaustiveDependencies: a moved caret has to stay in sight
@@ -204,9 +241,12 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   };
 
   const onPointerDown = (event: PointerEvent) => {
-    if (!isCurrent || !host.current || event.button !== 0) return;
-    const origin = host.current.getBoundingClientRect();
-    const click = clickAt(shown, state, event.clientX - origin.left, event.clientY - origin.top);
+    const inner = host.current;
+    // The width can change before ResizeObserver has reported it to React.
+    if (!current || stage?.shown !== current || !inner || inner.clientWidth !== request.width || event.button !== 0)
+      return;
+    const origin = inner.getBoundingClientRect();
+    const click = clickAt(current, state, event.clientX - origin.left, event.clientY - origin.top);
     if (click) void editor.perform({ do: "click", click });
   };
 
@@ -227,6 +267,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
       onPointerDown={onPointerDown}
     >
       {first > 1 && <MoreBars label="Earlier bars" onUse={() => void editor.perform({ do: "goto", bar: first - 1 })} />}
+      {showSeparateMessage && <Message editor={editor} state={state} guide={null} width={width} />}
       <div className="page">
         <div ref={host} className="drawing" aria-hidden="true" />
         {marks && (
@@ -234,28 +275,37 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
             <div ref={guide} className="guide" style={at(marks.guide)} />
             {boxes("warning", marks.warnings)}
             {boxes("selection", marks.selection)}
-            {marks.offer && (
+            {current && marks.offer && (
               <div className="offer" style={{ ...at(marks.offer.box), fontSize: marks.offer.box.height * 0.95 }}>
                 {marks.offer.fret}
               </div>
             )}
             <div
               ref={caret}
-              className={state.typed ? "caret typing" : "caret"}
+              className={typed ? "caret typing" : "caret"}
               style={{ ...at(marks.caret), fontSize: marks.caret.height * 0.95 }}
             >
-              {state.typed}
+              {typed}
             </div>
           </div>
         )}
-        {marks && <Message editor={editor} state={state} guide={marks.guide} width={width} />}
+        {messageGuide && <Message editor={editor} state={state} guide={messageGuide} width={width} />}
       </div>
       {last < score.measureCount && (
         <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />
       )}
       {failure && (
         <p className="failure" role="alert">
-          The score could not be drawn. {failure}
+          The score could not be drawn. {failure}{" "}
+          <button
+            type="button"
+            onClick={() => {
+              sheet.current?.focus();
+              setAttempt((previous) => previous + 1);
+            }}
+          >
+            Try again
+          </button>
         </p>
       )}
       <p id="caret-text" className="spoken" aria-live="polite">
@@ -285,13 +335,12 @@ function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
 interface MessageProps {
   readonly editor: Editor;
   readonly state: EditorState;
-  readonly guide: Box;
+  readonly guide: Box | null;
   readonly width: number;
 }
 
 /**
- * Speaks up right below the music it is about: why an action was refused, which
- * strings could play a pitch, or why the selected note cannot be played.
+ * Shows the question or finding beside its music, or with a bar and beat while the drawing is unavailable.
  */
 function Message({ editor, state, guide, width }: MessageProps) {
   const box = useRef<HTMLDivElement>(null);
@@ -302,7 +351,10 @@ function Message({ editor, state, guide, width }: MessageProps) {
     if (text) box.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [text]);
   if (!text) return null;
-  const style = { left: Math.max(0, Math.min(guide.x - 20, width - 300)), top: guide.y + guide.height + 14 };
+  const stop = guide ? null : currentStop(state);
+  const style: CSSProperties = guide
+    ? { left: Math.max(0, Math.min(guide.x - 20, width - 300)), top: guide.y + guide.height + 14 }
+    : { position: "sticky", top: 0 };
   return (
     <div
       ref={box}
@@ -310,6 +362,11 @@ function Message({ editor, state, guide, width }: MessageProps) {
       role={problem ? "alert" : "status"}
       style={style}
     >
+      {stop && (
+        <p>
+          Bar {stop.number}, beat {stop.beat}
+        </p>
+      )}
       <p>{text}</p>
       {problem?.kind === "choose" && (
         <>

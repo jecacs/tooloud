@@ -20,8 +20,8 @@ test.concurrent("the first walkthrough needs no click, and both views mark the s
     [["0"], "Bar 1, beat 1, string 1: E5, sounds E4, string 1 fret 0, quarter"],
     [["2", "Enter"], "Bar 1, beat 1, string 1: F♯5, sounds F♯4, string 1 fret 2, quarter"],
     [["Alt+ArrowDown"], "Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7, quarter"],
-    [["Control+z"], "Bar 1, beat 1, string 1: F♯5, sounds F♯4, string 1 fret 2, quarter"],
-    [["Control+y"], "Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7, quarter"],
+    [[window.shortcuts.undo], "Bar 1, beat 1, string 1: F♯5, sounds F♯4, string 1 fret 2, quarter"],
+    [[window.shortcuts.redo], "Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7, quarter"],
   ];
   for (const [keys, text] of walk) {
     await window.press(...keys);
@@ -70,25 +70,25 @@ describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale)
     await window.settle();
     expect(await window.drawingWidth()).toBeLessThanOrEqual(820);
     await check("after a resize");
-    await window.press("Control+=", "Control+=");
+    await window.press(window.shortcuts.zoomIn, window.shortcuts.zoomIn);
     await check("after a larger size");
     await window.page.locator(".sheet").evaluate((sheet) => sheet.scrollBy(0, 40));
     await check("after scrolling");
-    await window.press("Control+0", "Control+z");
+    await window.press(window.shortcuts.resetZoom, window.shortcuts.undo);
     expect((await window.heads()).length).toBe(2);
-    await window.press("Control+y");
+    await window.press(window.shortcuts.redo);
     await check("after undo and redo");
     expect(window.complaints).toEqual([]);
   });
 
   test.concurrent("an empty place under the pointer is the place that the keys reach", async () => {
     const window = await desk.open({ scale });
-    await window.press("Control+ArrowRight", "ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowDown");
+    await window.press(window.shortcuts.nextBar, "ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowDown");
     const text = "Bar 2, beat 3, string 4: empty";
     expect(await window.text()).toBe(text);
     const [target] = await window.marks("caret");
     if (!target) throw new Error("there is no caret");
-    await window.press("Control+Home");
+    await window.press(window.shortcuts.firstBar);
     expect(await window.text()).not.toBe(text);
     await window.click(target);
     expect(await window.text()).toBe(text);
@@ -101,12 +101,13 @@ describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale)
 
 test.concurrent("a note far from its staff is found where it is drawn, at every size", async () => {
   const window = await desk.open();
+  const { firstBar, nextBar, resetZoom, zoomIn } = window.shortcuts;
   // The lowest note of the guitar hangs close to the TAB, the highest one close to the bars above.
   await window.press("ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "0");
-  const toBar5 = ["Control+ArrowRight", "Control+ArrowRight", "Control+ArrowRight", "Control+ArrowRight"];
+  const toBar5 = [nextBar, nextBar, nextBar, nextBar];
   await window.press(...toBar5, "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "2", "2");
-  for (const larger of [[], ["Control+="], ["Control+=", "Control+=", "Control+="]]) {
-    await window.press("Control+0", ...larger, "Control+Home", "ArrowRight", "ArrowRight");
+  for (const larger of [[], [zoomIn], [zoomIn, zoomIn, zoomIn]]) {
+    await window.press(resetZoom, ...larger, firstBar, "ArrowRight", "ArrowRight");
     await window.click(await window.headOf("0"));
     expect(await window.text(), larger.join()).toBe("Bar 1, beat 1, at E3: E3, sounds E2, string 6 fret 0, quarter");
     await window.press(...toBar5, "ArrowRight", "ArrowRight");
@@ -138,7 +139,7 @@ test.concurrent("the mouse never takes the keyboard away from the score", async 
   expect(await window.text()).toBe("Bar 1, beat 3, string 1: empty");
 
   // D5 needs another string, and a click may pick it.
-  await window.press("ArrowLeft", "Control+ArrowUp", "d");
+  await window.press("ArrowLeft", window.shortcuts.staff, "d");
   await window.page.getByRole("option", { name: "String 3, fret 7" }).click();
   await window.settle();
   expect(await window.text()).toBe("Bar 1, beat 1, at D5: D5, sounds D4, string 3 fret 7, half");
@@ -148,19 +149,19 @@ test.concurrent("the mouse never takes the keyboard away from the score", async 
 test.concurrent("the buttons at the ends of a window lead on and keep the keyboard with the score", async () => {
   const window = await desk.open();
   await window.choose("longGuitar");
-  await window.press("Control+Home");
+  await window.press(window.shortcuts.firstBar);
   await window.page.getByRole("button", { name: "Later bars" }).click();
   await window.settle();
   expect(await window.text()).toMatch(/^Bar 17, beat 1,/);
   await window.press("5");
   expect(await window.text()).toContain("string 1 fret 5");
-  await window.press("Control+End", "Control+Home", "Control+End");
+  await window.press(window.shortcuts.lastBar, window.shortcuts.firstBar, window.shortcuts.lastBar);
   await window.page.getByRole("button", { name: "Earlier bars" }).click();
   await window.settle();
   expect(await window.text()).toMatch(/^Bar 240, beat 1,/);
   expect(await window.hasFocus()).toBe(true);
   // By keyboard as well. A window begins half its length before its bar, and in the first one the button itself goes away.
-  await window.press("Control+Home");
+  await window.press(window.shortcuts.firstBar);
   for (const [name, bar] of [
     ["Later bars", 17],
     ["Earlier bars", 8],
@@ -178,7 +179,7 @@ test.concurrent("a click on the other staff of a piano lands on the place under 
   await window.choose("piano");
   // Bar 3 is empty in both hands. The places are half a beat apart.
   await window.page.getByRole("button", { name: "Eighth" }).click();
-  await window.press("Control+Home", "Control+ArrowRight", "Control+ArrowRight", "ArrowRight");
+  await window.press(window.shortcuts.firstBar, window.shortcuts.nextBar, window.shortcuts.nextBar, "ArrowRight");
   expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2,/);
   const [guide] = await window.marks("guide");
   const clefs = await window.bassClefs();
@@ -192,7 +193,7 @@ test.concurrent("the window shows waiting digits, findings, warnings and the str
   const window = await desk.open();
   await window.press("2");
   expect(await window.page.locator(".caret").innerText()).toBe("2");
-  await window.press("Escape", "0", "Control+ArrowUp", "d");
+  await window.press("Escape", "0", window.shortcuts.staff, "d");
   // The third string is two lines of 13 points and 1.25 scale below the first.
   const top = (await window.frets())[0];
   const offer = async () => (await window.marks("offer"))[0];
@@ -205,14 +206,14 @@ test.concurrent("the window shows waiting digits, findings, warnings and the str
   await window.press("r");
   expect(await window.page.locator(".message").innerText()).toContain("1 more key waits for your decision.");
   // Undo takes back the pitch in question, not one that is chosen later.
-  await window.press("Control+z");
+  await window.press(window.shortcuts.undo);
   expect(await window.page.locator(".offer").count()).toBe(0);
   // The rest that waited is written now. The note comes back.
   expect(await window.text()).toContain("rest");
-  await window.press("Control+z");
+  await window.press(window.shortcuts.undo);
   expect(await window.text()).toContain("string 1 fret 0");
   // Two notes on string 2: both are marked, and the reason is in words.
-  await window.press("Control+ArrowDown", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown");
+  await window.press(window.shortcuts.tab, "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown");
   expect(await window.page.locator(".finding").innerText()).toBe("One string cannot sound two notes at once.");
   expect((await window.marks("warning")).length).toBeGreaterThanOrEqual(2);
 });
@@ -257,9 +258,9 @@ test.concurrent("the tools and the bar field do what they say", async () => {
   expect(await window.text()).toContain("dotted quarter");
   await use("Larger");
   expect(await size()).toBe("125 %");
-  await window.press("Control+-", "Control+-");
+  await window.press(window.shortcuts.zoomOut, window.shortcuts.zoomOut);
   expect(await size()).toBe("80 %");
-  await window.press("Control+0");
+  await window.press(window.shortcuts.resetZoom);
   expect(await size()).toBe("100 %");
   const field = window.page.getByLabel("Bar", { exact: true });
   for (const [typed, bar] of [
@@ -330,7 +331,7 @@ describe("with a slow renderer", () => {
 test.concurrent("the caret stays in sight in a long score, at the end and after every change of size", async () => {
   const window = await desk.open();
   await window.choose("longGuitar");
-  await window.press("Control+End", "7");
+  await window.press(window.shortcuts.lastBar, "7");
   expect(await window.text()).toBe("Bar 256, beat 1, string 1: B5, sounds B4, string 1 fret 7, quarter");
   expect(await window.caretInSight()).toBe(true);
   for (const [width, height] of [
@@ -341,14 +342,14 @@ test.concurrent("the caret stays in sight in a long score, at the end and after 
     await window.page.setViewportSize({ width, height });
     await window.settle();
     expect(await window.caretInSight(), `${width} by ${height}`).toBe(true);
-    await window.press("Control+=", "Control+=");
+    await window.press(window.shortcuts.zoomIn, window.shortcuts.zoomIn);
     expect(await window.caretInSight(), `${width} by ${height}, larger`).toBe(true);
-    await window.press("Control+0");
+    await window.press(window.shortcuts.resetZoom);
   }
-  await window.press("Control+Home");
+  await window.press(window.shortcuts.firstBar);
   expect(await window.caretInSight()).toBe(true);
   // Half a window further on, the caret is still there.
-  await window.press(...Array.from({ length: 19 }, () => "Control+ArrowRight"));
+  await window.press(...Array.from({ length: 19 }, () => window.shortcuts.nextBar));
   expect(await window.text()).toMatch(/^Bar 20,/);
   expect(await window.caretInSight()).toBe(true);
 });
@@ -364,7 +365,7 @@ test.concurrent("a riff with a rest, a chord, other lengths and frets 2 and 12 n
   expect((await window.frets()).map(({ text }) => text)).toEqual(["0", "0", "0", "2", "12"]);
   expect(await window.heads()).toHaveLength(5);
   // The two digits were one step.
-  await window.press("Control+z");
+  await window.press(window.shortcuts.undo);
   expect((await window.frets()).map(({ text }) => text)).toEqual(["0", "0", "0", "2"]);
   expect(await window.hasFocus()).toBe(true);
 });

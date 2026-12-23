@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { CellBox, Geometry, LinesBox, NoteBox } from "../src/contract.ts";
-import { cellAt, linesAt, noteAt, placeAt, stringAt } from "../src/index.ts";
+import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, stringAt } from "../src/index.ts";
+import { linesOf } from "./drawing.ts";
+import { blank, guitar, notes, space, note as tone, value } from "./scores.ts";
 
 // Two bars of a guitar: the staff lies from 100 to 140, the tab from 200 to 265.
 const staff: LinesBox = { staff: "g", measure: "m1", view: "staff", left: 50, right: 250, top: 100, gap: 10, count: 5 };
@@ -39,6 +41,38 @@ const geometry: Geometry = {
 };
 
 describe("linesAt", () => {
+  test.each([0.75, 1, 1.25, 1.5625, 2, 2.5])(
+    "leaves blank low ledger positions above TAB at scale %s",
+    async (scale) => {
+      const renderer = createAlphaTabRenderer();
+      try {
+        const layout = await renderer.layout({ score: guitar(blank()), width: 900, scale });
+        const { geometry } = layout;
+        const staff = linesOf(layout, "m1", "staff");
+        const tab = linesOf(layout, "m1", "tab");
+        const x = (staff.left + staff.right) / 2;
+        const bottom = staff.top + (staff.count - 1) * staff.gap;
+        // F3 and E3 occupy adjacent half-spaces below the bottom line of treble clef.
+        for (const place of [-6, -7]) {
+          const center = bottom - (place * staff.gap) / 2;
+          for (const offset of [-0.24, 0, 0.24]) {
+            const y = center + offset * staff.gap;
+            expect(linesAt(geometry, x, y)).toBe(staff);
+            expect(placeAt(staff, y)).toBe(place);
+          }
+        }
+        // String 1 still accepts the same half-gap above its center as all other strings.
+        for (const offset of [-0.49, 0, 0.49]) {
+          const y = tab.top + offset * tab.gap;
+          expect(linesAt(geometry, x, y)).toBe(tab);
+          expect(stringAt(tab, y)).toBe(1);
+        }
+      } finally {
+        renderer.dispose();
+      }
+    },
+  );
+
   test.each([
     ["inside the staff", 120, 120, staff],
     ["inside the tab", 120, 230, tab],
@@ -144,6 +178,34 @@ describe("placeAt", () => {
 
 describe("cellAt", () => {
   const indexAt = (x: number, voice = 1, measure = "m1") => cellAt(geometry, "g", voice, measure, x)?.index;
+
+  test.each([641, 656])("keeps alternating 32nd-note gaps clickable at large zoom and width %s", async (width) => {
+    const length = value("thirtySecond");
+    const first = Array.from({ length: 32 }, (_, index) => {
+      const onset = `${index}/8`;
+      return index % 2 === 0
+        ? notes(`e${index}`, onset, length, tone(`n${index}`, "E5", { string: 1, fret: 0 }))
+        : space(onset, length);
+    });
+    const score = guitar(first, ...Array.from({ length: 7 }, blank));
+    const renderer = createAlphaTabRenderer();
+    try {
+      const layout = await renderer.layout({ score, width, scale: 2.5 });
+      const { geometry } = layout;
+      const tab = linesOf(layout, "m1", "tab");
+      const y = tab.top + 2 * tab.gap;
+      const empty = geometry.cells.filter(({ measure, event }) => measure === "m1" && event === null);
+      expect(empty).toHaveLength(16);
+      for (const cell of empty) {
+        for (const x of [cell.x, cell.x + 0.4 * (cell.end - cell.x)]) {
+          expect(noteAt(geometry, x, y)).toBeNull();
+          expect(cellAt(geometry, cell.staff, cell.voice, cell.measure, x)).toBe(cell);
+        }
+      }
+    } finally {
+      renderer.dispose();
+    }
+  });
 
   test("gives each cell the room up to the next head", () => {
     expect([100, 143, 145, 150, 193, 195, 249].map((x) => indexAt(x))).toEqual([0, 0, 1, 1, 1, 2, 2]);

@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
+import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -15,21 +16,24 @@ export interface Ink extends Point {
 
 /** Serves the window with the real Rust session and opens it in Google Chrome. */
 export class Desk {
+  private readonly server: ViteDevServer;
+  private readonly browser: Browser;
+
   static async start(): Promise<Desk> {
     const server = await createServer({ root, server: { port: 5300, strictPort: false }, logLevel: "error" });
     await server.listen();
     return new Desk(server, await chromium.launch({ channel: "chrome" }));
   }
 
-  private constructor(
-    private readonly server: ViteDevServer,
-    private readonly browser: Browser,
-  ) {}
+  private constructor(server: ViteDevServer, browser: Browser) {
+    this.server = server;
+    this.browser = browser;
+  }
 
   /** Opens the window as a musician finds it. Nothing is clicked. */
   async open({ scale = 1, width = 1360, height = 820, path = "" } = {}): Promise<Window> {
     const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
-    const window = new Window(page);
+    const window = new Window(page, await shortcutsIn(page));
     await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`);
     // A slow renderer shows no caret before its first layout.
     await page.waitForSelector("#caret-text", { state: "attached", timeout: 30_000 });
@@ -45,12 +49,16 @@ export class Desk {
 }
 
 export class Window {
+  readonly page: Page;
+  readonly shortcuts: ReturnType<typeof editorShortcuts>;
   /** Everything that the page complained about. */
   readonly complaints: string[] = [];
   /** Calls to Rust that have no answer yet. */
   private waiting = 0;
 
-  constructor(readonly page: Page) {
+  constructor(page: Page, shortcuts: ReturnType<typeof editorShortcuts>) {
+    this.page = page;
+    this.shortcuts = shortcuts;
     // A missing element should fail the test soon.
     page.setDefaultTimeout(5000);
     page.on("request", () => (this.waiting += 1));

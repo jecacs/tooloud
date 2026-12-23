@@ -61,8 +61,9 @@ export function placeAt(lines: LinesBox, y: number): number | null {
 /**
  * Finds the cell of a voice at a horizontal position.
  *
- * Notes are centered on their cell, so a cell begins half a notehead before its
- * line. Everything before the first cell, such as the clef, belongs to it.
+ * A cell starts up to half a notehead before its center, with the midpoint
+ * between centers as the limit when a bar is crowded. The clef and other space
+ * before the first cell belong to that cell.
  */
 export function cellAt(geometry: Geometry, staff: Name, voice: number, measure: Name, x: number): CellBox | null {
   const lines = geometry.lines.find((lines) => lines.staff === staff && lines.measure === measure);
@@ -71,5 +72,10 @@ export function cellAt(geometry: Geometry, staff: Name, voice: number, measure: 
     (cell) => cell.staff === staff && cell.voice === voice && cell.measure === measure,
   );
   const half = lines.gap * 0.6;
-  return cells.findLast((cell, index) => index === 0 || x >= cell.x - half) ?? null;
+  return (
+    cells.findLast((cell, index) => {
+      const previous = cells[index - 1];
+      return !previous || x >= cell.x - Math.min(half, (cell.x - previous.x) / 2);
+    }) ?? null
+  );
 }

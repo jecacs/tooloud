@@ -1,0 +1,194 @@
+import { afterAll, beforeAll, expect, test } from "vitest";
+import { Desk } from "./chrome.ts";
+
+let desk: Desk;
+beforeAll(async () => {
+  desk = await Desk.start();
+});
+afterAll(() => desk.end());
+
+async function openSlow() {
+  const window = await desk.open({ path: "test/chrome/slow.html" });
+  const asked = () => window.page.evaluate(() => globalThis.window.layouts.length);
+  const finish = async (index: number, error?: string) => {
+    await window.page.evaluate(
+      ([index, error]) => {
+        const finish = globalThis.window.layouts[index];
+        if (!finish) throw new Error(`Layout ${index} was never requested.`);
+        finish(error);
+      },
+      [index, error] as const,
+    );
+    await window.settle();
+  };
+  expect(await asked()).toBe(1);
+  await finish(0);
+  return { window, asked, finish };
+}
+
+test.concurrent("only the latest resize and zoom can supply click targets at the same revision", async () => {
+  const { window, asked, finish } = await openSlow();
+  const [first, second] = ["beat 1, string 1", "beat 2, string 1"];
+  await window.press("7", "ArrowRight", "5");
+  await finish(2);
+  await finish(1);
+  const wide = await window.drawingWidth();
+
+  await window.page.setViewportSize({ width: 1060, height: 820 });
+  await window.settle();
+  expect(await asked()).toBe(4);
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toContain(second);
+
+  await window.page.setViewportSize({ width: 860, height: 820 });
+  await window.settle();
+  expect(await asked()).toBe(5);
+  await finish(4);
+  const narrow = await window.drawingWidth();
+  expect(narrow).toBeLessThan(wide);
+  expect(narrow).toBeLessThanOrEqual(860);
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toContain(first);
+  const frets = await window.frets();
+  expect(frets.map(({ text }) => text)).toEqual(["7", "5"]);
+  await finish(3);
+  expect(await window.drawingWidth()).toBe(narrow);
+  expect(await window.frets()).toEqual(frets);
+  await window.click((await window.frets())[1]);
+  expect(await window.text()).toContain(second);
+
+  await window.press(window.shortcuts.zoomIn);
+  expect(await asked()).toBe(6);
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toContain(second);
+  await finish(5);
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toContain(first);
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("old ink and hits stay retired after a guitar is reopened", async () => {
+  const { window, asked, finish } = await openSlow();
+  await window.press("ArrowRight", "7");
+  await finish(1);
+  await window.press(window.shortcuts.zoomIn);
+  await window.choose("piano");
+  await window.choose("guitar");
+  expect(await asked()).toBe(5);
+  expect(await window.text()).toBe("Bar 1, beat 1, string 1: empty");
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toBe("Bar 1, beat 1, string 1: empty");
+
+  await finish(4);
+  const tabs = await window.tabClefs();
+  expect(tabs.length).toBeGreaterThan(0);
+  await finish(3);
+  await finish(2);
+  expect(await window.tabClefs()).toEqual(tabs);
+  expect(await window.heads()).toEqual([]);
+  expect(await window.frets()).toEqual([]);
+
+  await window.press("5");
+  await finish(5);
+  await window.press("ArrowRight");
+  await window.click((await window.frets())[0]);
+  expect(await window.text()).toContain("beat 1, string 1: A5");
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("waiting digits appear only on their own drawing", async () => {
+  const { window, finish } = await openSlow();
+  const caret = window.page.locator(".caret");
+  await window.press("0", "ArrowRight", "2");
+  expect(await window.text()).toBe("Bar 1, beat 2, string 1: empty");
+  expect(await caret.innerText()).toBe("");
+  expect(await window.frets()).toEqual([]);
+
+  await finish(1);
+  expect(await caret.innerText()).toBe("2");
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["0"]);
+});
+
+test.concurrent("a fingering can be picked before its drawing arrives", async () => {
+  const { window, finish } = await openSlow();
+  const sheet = window.page.getByRole("application", { name: "Score" });
+  const choices = window.page.getByRole("listbox", { name: "Ways to play D5" });
+  const picked = choices.getByRole("option", { selected: true });
+  await window.press("0", "ArrowRight", "0", window.shortcuts.staff, "d");
+  expect(await choices.isVisible()).toBe(true);
+  expect(await window.message()).toContain("Bar 1, beat 2");
+  expect(await picked.innerText()).toBe("String 2, fret 3");
+  expect(await sheet.getAttribute("aria-activedescendant")).toBe("picked");
+  expect(await window.page.locator(".offer").count()).toBe(0);
+
+  await window.click((await window.marks("caret"))[0]);
+  expect(await window.text()).toContain("beat 2");
+  expect(await window.message()).not.toContain("key waits");
+  await window.press("ArrowDown");
+  expect(await picked.innerText()).toBe("String 3, fret 7");
+  await window.press("Enter");
+  expect(await choices.count()).toBe(0);
+  expect(await window.text()).toContain("D5, sounds D4, string 3 fret 7");
+  expect(await window.frets()).toEqual([]);
+
+  await finish(3);
+  const selection = await window.marks("selection");
+  expect(selection).toHaveLength(2);
+  await finish(2);
+  await finish(1);
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["0", "7"]);
+  expect(await window.marks("selection")).toEqual(selection);
+  expect(await window.text()).toContain("beat 2, at D5: D5, sounds D4, string 3 fret 7");
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("a pending fingering stays actionable after a failure and attaches to the retried drawing", async () => {
+  const { window, finish } = await openSlow();
+  const sheet = window.page.getByRole("application", { name: "Score" });
+  const choices = window.page.getByRole("listbox");
+  const offer = window.page.locator(".offer");
+  await window.press("0", window.shortcuts.staff, "d");
+  expect(await window.message()).toContain("Bar 1, beat 1");
+  expect(await choices.isVisible()).toBe(true);
+  expect(await offer.count()).toBe(0);
+  expect(await sheet.getAttribute("aria-activedescendant")).toBe("picked");
+
+  await finish(1, "no room");
+  expect(await window.page.locator(".failure").innerText()).toContain("no room");
+  expect(await window.message()).toContain("Bar 1, beat 1");
+  expect(await choices.getByRole("option", { selected: true }).innerText()).toBe("String 2, fret 3");
+  expect(await offer.count()).toBe(0);
+  await window.page.getByRole("button", { name: "Try again" }).click();
+  expect(await window.hasFocus()).toBe(true);
+  await window.settle();
+  await finish(2);
+  expect(await window.page.locator(".failure").count()).toBe(0);
+  expect(await window.message()).not.toContain("Bar 1, beat 1");
+  expect(await offer.innerText()).toBe("3");
+  expect(await sheet.getAttribute("aria-activedescendant")).toBe("picked");
+
+  await window.press("Enter");
+  await finish(3);
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["3"]);
+  expect(await choices.count()).toBe(0);
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("the staff caret follows the selected head of a unison and can still move away", async () => {
+  const window = await desk.open();
+  await window.press("0", "ArrowDown", "5");
+  const [left, right] = await window.heads();
+  if (!left || !right) throw new Error("The unison needs both heads.");
+  expect(left.x).toBeLessThan(right.x);
+  await window.click(left);
+  expect(await window.text()).toContain("string 2 fret 5");
+  const [onHead] = await window.marks("caret");
+  expect(onHead?.x).toBeCloseTo(left.x, 0);
+  expect(onHead?.y).toBeCloseTo(left.y, 0);
+
+  await window.press("ArrowUp");
+  const [moved] = await window.marks("caret");
+  expect(moved?.x).toBeCloseTo(right.x, 0);
+  expect(moved?.y).toBeLessThan(left.y);
+  expect(await window.text()).toContain("string 2 fret 5");
+});

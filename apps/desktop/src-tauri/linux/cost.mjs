@@ -17,18 +17,53 @@ import { look, openApp, press } from "./webview.mjs";
 
 const SAMPLES = 240;
 
-for (const [score, jump, name] of [
-  ["guitar", "Ctrl+Home", "8 bars"],
-  ["longGuitar", "Ctrl+Home", "bars 1 to 16 of 256"],
-  ["longGuitar", "Ctrl+End", "bars 241 to 256 of 256"],
-  ["guitar", "Ctrl+Home", "8 bars beside moving meters"],
+for (const [score, bar, first, last, total, name] of [
+  ["guitar", 1, 1, 8, 8, "8 bars"],
+  ["longGuitar", 1, 1, 16, 256, "bars 1 to 16 of 256"],
+  ["longGuitar", 256, 241, 256, 256, "bars 241 to 256 of 256"],
+  ["guitar", 1, 1, 8, 8, "8 bars beside moving meters"],
 ]) {
   const app = await openApp();
   try {
     const place = await app.page(() => `${innerWidth} by ${innerHeight} points, scale ${devicePixelRatio}`);
     await app.openScore(score);
-    await app.type(jump, "0");
-    await app.until(() => document.querySelector("#caret-text")?.textContent?.includes("fret 0"));
+    await app.until(
+      ({ score, total }) =>
+        document.querySelector('select[aria-label="Open a score"]')?.value === score &&
+        document.querySelector(".position")?.textContent?.includes(`of ${total},`) &&
+        document.activeElement?.classList.contains("sheet"),
+      { score, total },
+    );
+
+    const jump = bar === 1 ? "Ctrl+Home" : "Ctrl+End";
+    const atBar = (bar) =>
+      document.querySelector("#caret-text")?.textContent?.startsWith(`Bar ${bar}, beat 1, string 1:`);
+    await app.type(jump);
+    await app.until(atBar, bar);
+
+    // The edge button leads to the first bar just outside the rendered window.
+    const edge = await app.page(() =>
+      [...document.querySelectorAll(".sheet .more")].map((button) => button.textContent),
+    );
+    assert.deepEqual(edge, first > 1 ? ["Earlier bars"] : last < total ? ["Later bars"] : [], name);
+    if (edge.length) {
+      await app.page(() => document.querySelector(".sheet .more").click());
+      await app.until(atBar, first > 1 ? first - 1 : last + 1);
+      await app.type(jump);
+      await app.until(atBar, bar);
+    }
+
+    await app.type("0");
+    await app.until(
+      ({ bar, first }) =>
+        document
+          .querySelector("#caret-text")
+          ?.textContent?.startsWith(`Bar ${bar}, beat 1, string 1: E5, sounds E4, string 1 fret 0, `) &&
+        document.querySelectorAll(".selection").length === 2 &&
+        (first === 1 ||
+          [...document.querySelectorAll(".drawing text")].some((text) => text.textContent === String(first))),
+      { bar, first },
+    );
     const frames = () => app.page(() => Number(document.querySelector("canvas[data-frames]")?.dataset.frames ?? 0));
     if (name.includes("meters")) await app.page(moveMeters);
     const framesBefore = await frames();
@@ -42,6 +77,7 @@ for (const [score, jump, name] of [
     const samples = await app.page(costs);
     // The numbers count only if the typing worked and the meters really moved.
     const { caret, marks } = await look(app);
+    assert.ok(caret.startsWith(`Bar ${bar}, beat 1, string 1:`), name);
     assert.match(caret, new RegExp(`fret ${FRETS[(SAMPLES - 1) % FRETS.length]}\\b`));
     assert.equal(marks, 2);
     const drawn = (await frames()) - framesBefore;

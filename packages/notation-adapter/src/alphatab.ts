@@ -22,28 +22,36 @@ export function createAlphaTabRenderer(): Renderer {
 
 function layOut({ score, width, scale }: LayoutRequest): Layout {
   const settings = createSettings(scale);
+  if (score.parts.some(({ instrument }) => instrument.kind === "fretted")) {
+    // Leave room for guitar ledger positions through E3 above the hit area of string 1.
+    const engraving = settings.display.resources.engravingSettings;
+    engraving.staffContentPadding += engraving.oneStaffSpace;
+  }
   const drawing = buildDrawing(score, settings);
   settings.display.barCount = drawing.barCount;
 
   const renderer = new rendering.ScoreRenderer(settings);
-  renderer.width = width;
-  const pieces: Layout["pieces"][number][] = [];
-  let size = { width: 0, height: 0 };
-  renderer.partialRenderFinished.on((piece) => {
-    pieces.push({
-      box: { x: piece.x, y: piece.y, width: piece.width, height: piece.height },
-      svg: withMusicFont(String(piece.renderResult), settings),
+  try {
+    renderer.width = width;
+    const pieces: Layout["pieces"][number][] = [];
+    let size = { width: 0, height: 0 };
+    renderer.partialRenderFinished.on((piece) => {
+      pieces.push({
+        box: { x: piece.x, y: piece.y, width: piece.width, height: piece.height },
+        svg: withMusicFont(String(piece.renderResult), settings),
+      });
     });
-  });
-  renderer.renderFinished.on((result) => {
-    size = { width: result.totalWidth, height: result.totalHeight };
-  });
-  // Not renderScore, which hides an exception in an event.
-  renderer.renderTracks(drawing.score.tracks);
-  if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
-  const geometry = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
-  renderer.destroy();
-  return { ...size, pieces, geometry };
+    renderer.renderFinished.on((result) => {
+      size = { width: result.totalWidth, height: result.totalHeight };
+    });
+    // Not renderScore, which hides an exception in an event.
+    renderer.renderTracks(drawing.score.tracks);
+    if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
+    const geometry = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
+    return { ...size, pieces, geometry };
+  } finally {
+    renderer.destroy();
+  }
 }
 
 /**
