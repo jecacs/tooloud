@@ -89,6 +89,7 @@ try {
     "http://127.0.0.1:9/",
     "file:///etc/hostname",
     "data:text/html,gone",
+    "tauri://localhost/licenses.md",
   ]) {
     await app.page((address) => {
       location.href = address;

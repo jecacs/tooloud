@@ -11,3 +11,10 @@ cargo fmt --manifest-path "$session" --check
 cargo clippy --manifest-path "$session" --all-targets --locked -- -D warnings
 cargo test --manifest-path "$session" --locked
 npm run check
+
+# What the build must carry, and what the page may ask of the native window.
+for notice in Bravura-OFL.txt alphaTab-notice.txt licenses.md; do
+  [[ -s apps/desktop/dist/$notice ]] || { echo "The build lacks $notice." >&2; exit 1; }
+done
+[[ $(node -p 'require("./apps/desktop/src-tauri/capabilities/editor.json").permissions.join()') == score ]] ||
+  { echo "The page may ask for more than the score." >&2; exit 1; }

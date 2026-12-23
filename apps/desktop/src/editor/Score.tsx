@@ -98,18 +98,26 @@ function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: 
   const hit = noteAt(geometry, x, y);
   const home = hit && geometry.cells.find(({ event }) => event === hit.event);
   if (hit && home) {
-    const { staff, measure, index: cell, onset } = home;
-    return { score, view: hit.view, staff, measure, cell, within: 0, onset, string: null, place: null, note: hit.note };
+    const { staff, measure, onset } = home;
+    return { score, view: hit.view, staff, measure, onset, inside: null, string: null, place: null, note: hit.note };
   }
   const lines = linesAt(geometry, x, y);
   if (!lines) return null;
   const { staff, measure, view } = lines;
   const cell = cellAt(geometry, staff, page.voice, measure, x);
   if (!cell) return null;
-  const { index, onset } = cell;
-  const within = (x - cell.x) / (cell.end - cell.x);
   const [string, place] = [stringAt(lines, y), placeAt(lines, y)];
-  return { score, view, staff, measure, cell: index, within, onset, string, place, note: null };
+  const click = { score, view, staff, measure, string, place, note: null };
+  if (staff !== page.staff) {
+    const inside = { cell: cell.index, within: (x - cell.x) / (cell.end - cell.x) };
+    return { ...click, onset: cell.onset, inside };
+  }
+  // Empty time has more places than cells, so take the nearest one.
+  const distance = (stop: { within: number }) => Math.abs(xOf(cell, stop.within) - x);
+  const nearest = page.stops
+    .filter((stop) => stop.measure === measure && stop.cell === cell.index)
+    .sort((a, b) => distance(a) - distance(b))[0];
+  return { ...click, onset: nearest?.onset ?? cell.onset, inside: null };
 }
 
 const at = ({ x, y, width, height }: Box) => ({ left: x, top: y, width, height });

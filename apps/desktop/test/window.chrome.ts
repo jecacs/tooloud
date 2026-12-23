@@ -188,7 +188,7 @@ test.concurrent("a click on the other staff of a piano lands on the place under 
   expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2, at C♯3: C♯3,/);
 });
 
-test.concurrent("the window shows waiting digits, findings and the string that a choice would take", async () => {
+test.concurrent("the window shows waiting digits, findings, warnings and the string that a choice would take", async () => {
   const window = await desk.open();
   await window.press("2");
   expect(await window.page.locator(".caret").innerText()).toBe("2");
@@ -201,6 +201,38 @@ test.concurrent("the window shows waiting digits, findings and the string that a
   await window.press("ArrowDown");
   expect(await window.page.locator(".offer").innerText()).toBe("7");
   expect(near(await offer(), top && { x: top.x, y: top.y + 26 * 1.25 })).toBe(true);
+  // Undo takes back the pitch in question, not one that is chosen later.
+  await window.press("Control+z");
+  expect(await window.page.locator(".offer").count()).toBe(0);
+  expect(await window.text()).toContain("string 1 fret 0");
+  // Two notes on string 2: both are marked, and the reason is in words.
+  await window.press("Control+ArrowDown", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown");
+  expect(await window.page.locator(".finding").innerText()).toBe("One string cannot sound two notes at once.");
+  expect((await window.marks("warning")).length).toBeGreaterThanOrEqual(2);
+});
+
+test.concurrent("a score that does not open leaves the old one and its name in the list", async () => {
+  const window = await desk.open();
+  await window.press("3");
+  const list = window.page.getByLabel("Open a score");
+  await window.page.route("**/session", (route) => route.abort());
+  await list.selectOption("piano");
+  await window.page.getByText("No answer came.").waitFor();
+  await window.page.unroute("**/session");
+  await window.page.locator(".sheet").focus();
+  await window.press("Escape");
+  expect(await list.inputValue()).toBe("guitar");
+  expect(await window.text()).toContain("string 1 fret 3");
+  await window.choose("piano");
+  expect(await list.inputValue()).toBe("piano");
+});
+
+test.concurrent("a window without an answer from Rust says so", async () => {
+  const window = await desk.open();
+  await window.page.route("**/session", (route) => route.abort());
+  await window.page.reload();
+  await window.page.locator(".failure").waitFor();
+  expect(await window.page.locator(".failure").innerText()).toContain("The Rust session did not answer.");
 });
 
 test.concurrent("the tools and the bar field do what they say", async () => {
@@ -223,6 +255,7 @@ test.concurrent("the tools and the bar field do what they say", async () => {
   for (const [typed, bar] of [
     ["6", 6],
     ["", 6],
+    ["  ", 6],
     ["99", 8],
   ] as const) {
     await field.fill(typed);

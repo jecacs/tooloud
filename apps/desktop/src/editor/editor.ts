@@ -48,6 +48,8 @@ type Question =
 export type Problem = Question | { readonly kind: "refused"; readonly message: string };
 
 export interface EditorState {
+  /** Which score is open. */
+  readonly score: ScoreChoice;
   readonly page: Page;
   /** The index of the caret in `page.stops`. */
   readonly caret: number;
@@ -71,11 +73,13 @@ export interface Click {
   readonly view: View;
   readonly staff: Name;
   readonly measure: Name;
-  /** The cell under the pointer, and how far the pointer is inside of it, from 0 to 1. */
-  readonly cell: number;
-  readonly within: number;
-  /** Where the cell begins. */
+  /** The place under the pointer, or the start of its cell on another staff. */
   readonly onset: Exact;
+  /**
+   * For empty time on another staff, whose places the page does not list: the
+   * cell, and how far the pointer is inside of it, from 0 to 1.
+   */
+  readonly inside: { readonly cell: number; readonly within: number } | null;
   /** The line or place beside the notes. */
   readonly string: number | null;
   readonly place: number | null;
@@ -146,6 +150,7 @@ export class Editor {
       }
       const fretted = page.score.parts[0]?.instrument.kind === "fretted";
       this.#set({
+        score,
         page,
         caret: page.caret,
         view: fretted ? "tab" : "staff",
@@ -217,7 +222,8 @@ export class Editor {
     if (!this.#answer || !problem || problem.kind === "refused") return false;
     const count = problem.kind === "choose" ? problem.choices.length : 1;
     const picked = problem.kind === "choose" ? problem.picked : 0;
-    if (gesture.do === "cancel") this.#answer(null);
+    // Undo takes back the last step, and that is the one in question.
+    if (gesture.do === "cancel" || gesture.do === "undo") this.#answer(null);
     else if (gesture.do === "confirm") this.#answer(picked);
     else if (gesture.do === "choose" && gesture.index < count) this.#answer(gesture.index);
     else if (gesture.do === "line" && problem.kind === "choose") {
@@ -490,25 +496,27 @@ export class Editor {
    * of the keys that were typed after the click.
    */
   async #click(click: Click): Promise<void> {
-    const { score, staff, measure, onset } = click;
+    const { score, staff, measure, onset, inside } = click;
     const { page } = this.#now();
-    // Rust lists the places of one staff at a time, and Undo may have led to other bars.
-    if (staff !== page.staff || !page.stops.some((stop) => stop.measure === measure)) {
+    const listed = page.stops.findIndex((stop) => stop.measure === measure && stop.onset === onset);
+    let caret: number | undefined = listed;
+    if (staff !== page.staff || listed < 0) {
+      // Rust lists the places of one staff at a time. It also knows which note covers the place by now.
       const bar = score.measures.find((bar) => bar.measure === measure)?.number;
       if (!(await this.#read({ measure, onset }, bar, staff))) return;
+      caret = this.#now().caret;
     }
     const now = this.#now();
-    const hit = cellIn(score, staff, now.page.voice, measure, click.cell);
-    const own = cellIn(now.page.score, staff, now.page.voice, measure, click.cell);
-    const isSame = own?.onset === hit?.onset && own?.kind === hit?.kind;
-    // Empty time has more places than cells, so take the nearest one.
-    const distance = (index: number) => Math.abs((now.page.stops[index]?.within ?? 0) - click.within);
-    const [caret] = now.page.stops
-      .flatMap((stop, index) => {
-        const isHere = isSame ? stop.cell === click.cell : stop.onset === onset;
-        return stop.measure === measure && isHere ? [index] : [];
-      })
-      .sort((a, b) => distance(a) - distance(b));
+    if (inside) {
+      const { stops, voice } = now.page;
+      const [then, own] = [score, now.page.score].map((score) => cellIn(score, staff, voice, measure, inside.cell));
+      const isSame = JSON.stringify([then?.onset, then?.value]) === JSON.stringify([own?.onset, own?.value]);
+      const distance = (index: number) => Math.abs((stops[index]?.within ?? 0) - inside.within);
+      const places = stops.flatMap((stop, index) =>
+        isSame && stop.measure === measure && stop.cell === inside.cell ? [index] : [],
+      );
+      caret = places.sort((a, b) => distance(a) - distance(b))[0];
+    }
     if (caret === undefined) {
       this.#lostMoves += 1;
       return;

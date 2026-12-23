@@ -51,17 +51,16 @@ interface AppProps {
 
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
-  const [score, setScore] = useState<ScoreChoice>("guitar");
   const [size, setSize] = useState(NORMAL_SIZE);
   const [failure, setFailure] = useState<string | null>(null);
   const byPointer = useRef(false);
 
   useEffect(() => {
-    editor.open(score).then(
+    editor.open("guitar").then(
       () => setFailure(null),
       (error: unknown) => setFailure(String(error)),
     );
-  }, [editor, score]);
+  }, [editor]);
 
   const perform = (gesture: Gesture) => () => void editor.perform(gesture);
   const percent = SIZES[size] ?? 100;
@@ -93,11 +92,12 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         <span className="select">
           <select
             aria-label="Open a score"
-            value={score}
+            value={state?.score ?? "guitar"}
             onPointerDown={() => (byPointer.current = true)}
             onKeyDown={() => (byPointer.current = false)}
             onChange={(event) => {
-              setScore(event.target.value as ScoreChoice);
+              // The list shows the new name once that score is there.
+              void editor.open(event.target.value as ScoreChoice).catch(() => {});
               // Arrow keys walk through the list, so they keep the focus here.
               if (byPointer.current) focusScore();
             }}
@@ -176,7 +176,7 @@ function Position({ editor, state }: { editor: Editor; state: EditorState }) {
       className="position"
       onSubmit={(event) => {
         event.preventDefault();
-        const bar = Number(new FormData(event.currentTarget).get("bar") || Number.NaN);
+        const bar = Number(new FormData(event.currentTarget).get("bar")?.toString().trim() || Number.NaN);
         if (Number.isInteger(bar)) void editor.perform({ do: "goto", bar });
         focusScore();
       }}

@@ -186,6 +186,8 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 | A refused chord tone offered strings that the chord already uses. The first repair covered new tones and missed changed ones. | `a_chord_offers_only_the_strings_that_it_leaves_free`, `a_changed_note_of_a_chord_is_offered_only_free_strings` |
 | When no answer came and the musician typed on, the note was gone without a word. Keys typed during a choice of strings were dropped, and an `Enter` typed before the list was visible chose from it. | A question stops the queue, and only a later key answers it. [Answers](../../apps/desktop/test/answers.test.ts), [typed keys](../../apps/desktop/test/typing.test.ts) |
 | A click during a slow answer was dropped, and the next key changed the note at the old place. | The names in the click find the place in the newer score. `a click that waits for a choice still finds its place, …` |
+| `Ctrl+Z` during a choice of strings waited and then removed the note that was chosen. | It closes the list. Chrome |
+| After a score did not open, the list showed its name beside the old score. | The list shows the score that is open. Chrome |
 | Undo and Redo first entered a waiting digit, which ended Redo. | They forget the digit. `undo takes back a waiting digit, and redo survives it` |
 | A click on a note far above or below the staff found the nearest lines instead of the note. | The note under the pointer comes first. Clicks in Chrome at three pixel densities |
 | A click for a new low note on the staff landed in the TAB. | The room above string 1 belongs to the ledger lines. [Hit tests](../../packages/notation-adapter/test/hit.test.ts), with the limit [below](#boundaries) |
@@ -195,7 +197,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 | In the native window the list of scores was unreadable, and the context menu offered to reload the page, which throws the music away. | Own colors for the list. The menu is off in the built program. |
 | A click beside the controls, or on the button for later bars, took the keyboard away from the score. | Clicks in Chrome on every part of the window |
 | A click on the other staff of a piano landed at the start of the beat instead of the place under the pointer. | A click in Chrome on the empty left hand |
-| A script in the page could lead the native window to another address. The music was gone, and the address could carry data away. | The program refuses every address except its own. The shell check tries four. |
+| A script in the page could lead the native window to another address. The music was gone, and the address could carry data away. | The program refuses every address except its own. The shell check tries five. |
 | Shortcuts did not work on a Cyrillic keyboard layout. | [Key tests](../../apps/desktop/test/keys.test.ts) |
 | The built window carried no license texts. | The build writes them beside the window. |
 
@@ -205,6 +207,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 - The window edits the first voice of a staff. It draws a second voice but offers no way to enter it.
 - Ties, grace notes, dynamics, repeats and tempo marks of the core are neither drawn nor entered here. No built-in score has them.
 - Accidentals beyond the key are entered with `Shift+↑` and `Shift+↓`. There is no command for courtesy accidentals.
+- A script in the page could still load the window anew, and that empties the score. Nothing in the page does so.
 - A refusal stands beside the caret. If the next key was typed before the refusal appeared, the caret has moved on, and the message stands there.
 - No key leads to the other staff of a piano. A click does.
 - The keys, the movement of the caret and the way two digits are entered are provisional.

@@ -1,6 +1,6 @@
 //! The native window of Too Loud.
 //!
-//! The shell carries four calls from the page to the Rust session. It knows no
+//! The shell carries three calls from the page to the Rust session. It knows no
 //! music. `permissions/score.toml` lists the calls, and Tauri refuses all others.
 
 use std::sync::{Mutex, MutexGuard};
@@ -54,7 +54,10 @@ fn is_own(webview: &Webview, url: &Url) -> bool {
     let server = tauri::is_dev().then(|| webview.config().build.dev_url.clone());
     match server.flatten() {
         Some(server) => url.origin() == server.origin(),
-        None => url.scheme() == "tauri" && url.host_str() == Some("localhost"),
+        None => {
+            url.as_str().split('#').next() == Some("tauri://localhost/")
+                || url.as_str() == "tauri://localhost"
+        }
     }
 }
 

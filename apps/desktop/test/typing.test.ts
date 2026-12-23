@@ -319,8 +319,8 @@ function clickInBar3(): Click {
   const { score, staff, stops } = now().page;
   const stop = stops.find(({ number, within }) => number === 3 && within > 0);
   if (!stop) throw new Error("bar 3 has no place inside of a beat");
-  const { measure, cell, within } = stop;
-  return { score, view: "tab", staff, measure, cell, within, onset: "0", string: 4, place: null, note: null };
+  const { measure, onset } = stop;
+  return { score, view: "tab", staff, measure, onset, inside: null, string: 4, place: null, note: null };
 }
 
 test("a click that waits for a choice still finds its place, and so do the keys after it", async () => {
@@ -349,11 +349,42 @@ test("a click during an answer that is under way finds its place too", async () 
   ]);
 });
 
+test("a click inside of a beat keeps its place when the answer cuts the beat", async () => {
+  await open();
+  await press("-");
+  const click = { ...clickInBar3(), measure: currentStop(now()).measure, onset: "1/2" };
+  void editor.perform({ do: "digit", digit: 5 });
+  void editor.perform({ do: "click", click: { ...click, string: 1 } });
+  await press("7");
+  expect(music()).toMatchObject([
+    { onset: "0", notes: [{ at: "1/5" }] },
+    { onset: "1/2", notes: [{ at: "1/7" }] },
+  ]);
+  // The place of the click is filled by the answer, so the next tone joins the chord.
+  await press("ArrowRight", "ArrowRight");
+  const later = { ...click, score: now().page.score, onset: "3/2", string: 2 };
+  expect(currentStop(now()).onset).toBe("3/2");
+  void editor.perform({ do: "digit", digit: 5 });
+  void editor.perform({ do: "click", click: later });
+  await press("7");
+  expect(music()?.[2]).toMatchObject({ onset: "3/2", notes: [{ at: "1/5" }, { at: "2/7" }] });
+});
+
+test("a click into the middle of a note that an answer made longer finds that note", async () => {
+  await open();
+  await press("-", "5");
+  const click = { ...clickInBar3(), measure: currentStop(now()).measure, onset: "1/2", string: 2 };
+  void editor.perform({ do: "length", by: 1 });
+  void editor.perform({ do: "click", click });
+  await press("7");
+  expect(music()).toMatchObject([{ onset: "0", value: "quarter", notes: [{ at: "1/5" }, { at: "2/7" }] }]);
+});
+
 test("a click on a note that is gone by then changes no other one", async () => {
   await open();
   await press("-", "0", "ArrowDown", "0");
   const { page, selected } = now();
-  const click = { ...clickInBar3(), score: page.score, measure: currentStop(now()).measure, cell: 0, within: 0 };
+  const click = { ...clickInBar3(), score: page.score, measure: currentStop(now()).measure, onset: "0" };
   void editor.perform({ do: "delete" });
   void editor.perform({ do: "click", click: { ...click, string: null, note: selected } });
   await press("7");
@@ -433,7 +464,7 @@ test("a click on the staff takes the height, and on the other hand of a piano th
   const click = { score: now().page.score, view: "staff", staff: left?.staff ?? "", measure } as const;
   await editor.perform({
     do: "click",
-    click: { ...click, cell: 0, within: 0, onset: "0", string: null, place: 1, note: null },
+    click: { ...click, onset: "0", inside: { cell: 0, within: 0.1 }, string: null, place: 1, note: null },
   });
   expect(now()).toMatchObject({ place: 1, page: { staff: left?.staff } });
   await press("Enter");
@@ -511,8 +542,7 @@ test("a click enters the waiting digit first and then moves", async () => {
     view: "tab",
     staff,
     measure: target.measure,
-    cell: target.cell,
-    within: target.within,
+    inside: null,
     onset: "2",
     string: 4,
     place: null,
