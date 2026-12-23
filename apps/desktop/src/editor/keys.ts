@@ -1,0 +1,89 @@
+import type { Pitch } from "@too-loud/notation-adapter";
+import type { Gesture } from "./editor.ts";
+
+/** Command on a Mac, Control elsewhere. */
+export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
+
+type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+
+/** Cyrillic, Greek and other layouts keep the letters of the keys, as shortcuts do everywhere. */
+function latin({ key, code }: Key): string {
+  const isForeign = key.length === 1 && key > "~" && /^Key[A-Z]$/.test(code);
+  return isForeign ? code.slice(-1).toLowerCase() : key;
+}
+
+/**
+ * Translates a key into a gesture. These defaults are provisional until
+ * musicians have tried them.
+ *
+ * Keys that this returns null for keep their usual meaning. Tab always leaves
+ * the score, so nobody gets stuck in it.
+ */
+export function gestureFor(event: Key, mac = isMac): Gesture | null {
+  const { altKey: alt, shiftKey: shift } = event;
+  const key = latin(event);
+  const command = mac ? event.metaKey : event.ctrlKey;
+  if (mac ? event.ctrlKey : event.metaKey) return null;
+  if (command) {
+    if (alt) return null;
+    switch (key.toLowerCase()) {
+      case "z":
+        return { do: shift ? "redo" : "undo" };
+      case "y":
+        return mac ? null : { do: "redo" };
+      case "arrowup":
+        return { do: "view", view: "staff" };
+      case "arrowdown":
+        return { do: "view", view: "tab" };
+      case "arrowleft":
+        return { do: "bar", by: -1 };
+      case "arrowright":
+        return { do: "bar", by: 1 };
+      case "home":
+        return { do: "goto", bar: 1 };
+      case "end":
+        return { do: "goto", bar: Number.MAX_SAFE_INTEGER };
+      default:
+        return null;
+    }
+  }
+  if (key === "ArrowUp" || key === "ArrowDown") {
+    const up = key === "ArrowUp";
+    // String 1 is the top line, so a higher line has the lower number.
+    if (alt) return { do: "string", by: up ? -1 : 1 };
+    return { do: shift ? "semitone" : "line", by: up ? 1 : -1 };
+  }
+  if (alt) return null;
+  if (/^[0-9]$/.test(key)) return { do: "digit", digit: Number(key) };
+  if (/^[a-gA-G]$/.test(key)) return { do: "letter", letter: key.toUpperCase() as Pitch["step"] };
+  switch (key) {
+    case "ArrowLeft":
+      return { do: "time", by: -1 };
+    case "ArrowRight":
+      return { do: "time", by: 1 };
+    case "Home":
+      return { do: "edge", to: "first" };
+    case "End":
+      return { do: "edge", to: "last" };
+    case "Enter":
+      return { do: shift ? "addTone" : "confirm" };
+    case "Escape":
+      return { do: "cancel" };
+    case "Backspace":
+      return { do: "eraseDigit" };
+    case "Delete":
+      return { do: "delete" };
+    case "r":
+    case "R":
+      return { do: "rest" };
+    case "+":
+    case "=":
+      return { do: "length", by: 1 };
+    case "-":
+      return { do: "length", by: -1 };
+    case ".":
+      return { do: "dot" };
+    default:
+      return null;
+  }
+}

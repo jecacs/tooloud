@@ -1,0 +1,171 @@
+import { fileURLToPath } from "node:url";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { createServer, type ViteDevServer } from "vite";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+
+export interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface Ink extends Point {
+  readonly text: string;
+}
+
+/** Serves the window with the real Rust session and opens it in Google Chrome. */
+export class Desk {
+  static async start(): Promise<Desk> {
+    const server = await createServer({ root, server: { port: 5300, strictPort: false }, logLevel: "error" });
+    await server.listen();
+    return new Desk(server, await chromium.launch({ channel: "chrome" }));
+  }
+
+  private constructor(
+    private readonly server: ViteDevServer,
+    private readonly browser: Browser,
+  ) {}
+
+  /** Opens the window as a musician finds it. Nothing is clicked. */
+  async open({ scale = 1, width = 1360, height = 820 } = {}): Promise<Window> {
+    const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
+    const window = new Window(page);
+    await page.goto(this.server.resolvedUrls?.local[0] ?? "");
+    await page.waitForSelector(".caret", { timeout: 30_000 });
+    await window.settle();
+    return window;
+  }
+
+  async end(): Promise<void> {
+    await this.browser.close();
+    await this.server.close();
+  }
+}
+
+export class Window {
+  /** Everything that the page complained about. */
+  readonly complaints: string[] = [];
+  /** Calls to Rust that have no answer yet. */
+  private waiting = 0;
+
+  constructor(readonly page: Page) {
+    // A missing element should fail the test soon.
+    page.setDefaultTimeout(5000);
+    page.on("request", () => (this.waiting += 1));
+    page.on("requestfinished", () => (this.waiting -= 1));
+    page.on("requestfailed", () => (this.waiting -= 1));
+    page.on("pageerror", (error) => this.complaints.push(String(error)));
+    page.on("console", (message) => {
+      if (["error", "warning"].includes(message.type())) this.complaints.push(message.text());
+    });
+  }
+
+  async press(...keys: string[]): Promise<void> {
+    for (const key of keys) await this.page.keyboard.press(key);
+    await this.settle();
+  }
+
+  /** Clicks on something in the visible part of the sheet. */
+  async click(at: Point | undefined): Promise<void> {
+    const inSight =
+      at && (await this.page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".sheet"), at));
+    if (!at || !inSight) throw new Error("there is nothing to click");
+    await this.page.mouse.click(at.x, at.y);
+    await this.settle();
+  }
+
+  async choose(score: string): Promise<void> {
+    await this.page.selectOption("select", score);
+    await this.settle();
+  }
+
+  /** Waits until every answer has arrived and its drawing is on the screen. */
+  async settle(): Promise<void> {
+    let quiet = 0;
+    while (quiet < 2) {
+      await this.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+      quiet = this.waiting === 0 ? quiet + 1 : 0;
+    }
+  }
+
+  /** What a screen reader hears, such as "Bar 1, beat 1, string 1: empty". */
+  text(): Promise<string> {
+    return this.page.locator("#caret-text").innerText();
+  }
+
+  message(): Promise<string> {
+    return this.page.locator(".message").innerText();
+  }
+
+  hasFocus(): Promise<boolean> {
+    return this.page.evaluate(() => document.activeElement?.className === "sheet");
+  }
+
+  /** The centers of the noteheads, read from the ink and not from our geometry. */
+  heads(): Promise<Ink[]> {
+    return this.ink("[\uE0A2-\uE0A4\uE0A9]");
+  }
+
+  /** The centers of the fret numbers. */
+  frets(): Promise<Ink[]> {
+    return this.ink("[0-9]+", "middle");
+  }
+
+  /** The notehead of the note with this fret, which must be on the page only once. */
+  async headOf(fret: string): Promise<Ink | undefined> {
+    const number = (await this.frets()).find(({ text }) => text === fret);
+    const above = (await this.heads()).filter(({ x, y }) => number && Math.abs(x - number.x) < 3 && y < number.y);
+    return above.at(-1);
+  }
+
+  /** The clefs that say TAB. */
+  tabClefs(): Promise<Ink[]> {
+    return this.ink("\uE06D");
+  }
+
+  /** Finds drawn texts from left to right and from top to bottom. */
+  private async ink(pattern: string, baseline = ""): Promise<Ink[]> {
+    return this.page.evaluate(
+      ([pattern, baseline]) => {
+        const texts = [...document.querySelectorAll<SVGTextElement>(".drawing text")].filter(
+          (text) =>
+            new RegExp(`^${pattern}$`).test(text.textContent ?? "") &&
+            (baseline === "" || text.style.dominantBaseline === baseline),
+        );
+        return texts
+          .map((text) => {
+            // A notehead is centered on its baseline, and so is a fret number.
+            const start = text.getStartPositionOfChar(0);
+            const end = text.getEndPositionOfChar(text.getNumberOfChars() - 1);
+            const middle = new DOMPoint((start.x + end.x) / 2, start.y);
+            const { x, y } = middle.matrixTransform(text.getScreenCTM() ?? undefined);
+            return { x, y, text: text.textContent ?? "" };
+          })
+          .sort((a, b) => (Math.abs(a.x - b.x) > 3 ? a.x - b.x : a.y - b.y));
+      },
+      [pattern, baseline] as const,
+    );
+  }
+
+  /** The centers of the boxes with a class, such as "caret" or "selection". */
+  marks(name: string): Promise<Point[]> {
+    return this.page.evaluate((name) => {
+      return [...document.querySelectorAll(`.${name}`)].map((element) => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+      });
+    }, name);
+  }
+
+  /** Tells whether the caret lies inside of the visible part of the sheet. */
+  caretInSight(): Promise<boolean> {
+    return this.page.evaluate(() => {
+      const caret = document.querySelector(".caret")?.getBoundingClientRect();
+      const sheet = document.querySelector(".sheet")?.getBoundingClientRect();
+      if (!caret || !sheet) return false;
+      return (
+        caret.top >= sheet.top && caret.bottom <= sheet.bottom && caret.left >= sheet.left && caret.right <= sheet.right
+      );
+    });
+  }
+}

@@ -1,0 +1,323 @@
+import {
+  type Box,
+  type CellBox,
+  cellAt,
+  createAlphaTabRenderer,
+  type Geometry,
+  type LinesBox,
+  linesAt,
+  type NoteBox,
+  noteAt,
+  placeAt,
+  type ScoreWindow,
+  type Shown,
+  Stage,
+  stringAt,
+} from "@too-loud/notation-adapter";
+import { type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { type Click, currentBar, currentStop, type Editor, type EditorState, selectedNote } from "./editor.ts";
+import { gestureFor } from "./keys.ts";
+import { describe, pitchText } from "./words.ts";
+
+/** Two pages with the same key look the same, wherever the caret is. */
+const drawingOf = ({ session, revision, measures }: ScoreWindow): string =>
+  [session, revision, measures[0]?.measure, measures.length].join(" ");
+
+/** The horizontal place of a caret stop inside of its cell. */
+const xOf = (cell: CellBox, within: number): number => cell.x + within * (cell.end - cell.x);
+
+/** The box around one string of the TAB. */
+const onString = (lines: LinesBox, string: number, x: number): Box => {
+  const [width, height] = [lines.gap * 1.7, lines.gap * 1.15];
+  return { x: x - width / 2, y: lines.top + (string - 1) * lines.gap - height / 2, width, height };
+};
+
+interface Marks {
+  readonly caret: Box;
+  readonly guide: Box;
+  readonly selection: readonly NoteBox[];
+  /** Notes that cannot be played as written. */
+  readonly warnings: readonly NoteBox[];
+  /** Where the picked string would put the note. */
+  readonly offer: { readonly box: Box; readonly fret: number } | null;
+}
+
+/** Finds the places of everything that lies on top of the drawing. */
+function marksOf(geometry: Geometry, state: EditorState): Marks | null {
+  const { page, view, string, place, selected, problem } = state;
+  const stop = currentStop(state);
+  const cell = geometry.cells.find(
+    (cell) =>
+      cell.staff === page.staff &&
+      cell.voice === page.voice &&
+      cell.measure === stop.measure &&
+      cell.index === stop.cell,
+  );
+  const inBar = geometry.lines.filter((lines) => lines.staff === page.staff && lines.measure === stop.measure);
+  const lines = inBar.find((lines) => lines.view === view);
+  if (!cell || !lines) return null;
+
+  const x = xOf(cell, stop.within);
+  const { top, gap, count } = lines;
+  const bottom = top + (count - 1) * gap;
+  const width = gap * 2.2;
+  let caret: Box;
+  if (view === "tab") caret = onString(lines, string, x);
+  // Drums have no pitch to point at, so the caret spans the staff.
+  else if (currentBar(state).ladder.length === 0)
+    caret = { x: x - width / 2, y: top - gap, width, height: bottom - top + 2 * gap };
+  else caret = { x: x - width / 2, y: bottom - (place * gap) / 2 - gap * 0.8, width, height: gap * 1.6 };
+
+  const highest = Math.min(...inBar.map((lines) => lines.top));
+  const lowest = Math.max(...inBar.map((lines) => lines.top + (lines.count - 1) * lines.gap));
+  const tab = inBar.find((lines) => lines.view === "tab");
+  const picked = problem?.kind === "choose" ? problem.choices[problem.picked] : undefined;
+  const bad = unplayable(page.score);
+  return {
+    caret,
+    guide: { x, y: highest, width: 0, height: lowest - highest },
+    selection: geometry.notes.filter(({ note }) => note === selected),
+    warnings: geometry.notes.filter(({ note }) => bad.has(note)),
+    offer: tab && picked ? { box: onString(tab, picked.string, x), fret: picked.fret } : null,
+  };
+}
+
+function unplayable(score: ScoreWindow): Set<string> {
+  const cells = score.parts.flatMap(({ staves }) =>
+    staves.flatMap(({ bars }) => bars.flatMap(({ voices }) => voices.flatMap(({ cells }) => cells))),
+  );
+  const notes = cells.flatMap((cell) => (cell.kind === "notes" ? cell.notes : []));
+  return new Set(notes.filter(({ diagnostics }) => diagnostics.length > 0).map(({ note }) => note));
+}
+
+/** Finds what lies under the pointer, in the names of the drawing on the screen. */
+function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: number): Click | null {
+  const { geometry } = layout;
+  // Ledger lines carry a note far from its staff, so the note itself comes first.
+  const hit = noteAt(geometry, x, y);
+  const home = hit && geometry.cells.find(({ event }) => event === hit.event);
+  if (hit && home) {
+    const { staff, measure, onset } = home;
+    return { score, view: hit.view, staff, measure, onset, string: null, place: null, note: hit.note };
+  }
+  const lines = linesAt(geometry, x, y);
+  if (!lines) return null;
+  const { staff, measure, view } = lines;
+  const cell = cellAt(geometry, staff, page.voice, measure, x);
+  if (!cell) return null;
+  // Empty time has more places than cells, so take the nearest one.
+  const distance = (stop: { within: number }) => Math.abs(xOf(cell, stop.within) - x);
+  const nearest = page.stops
+    .filter((stop) => staff === page.staff && stop.measure === measure && stop.cell === cell.index)
+    .sort((a, b) => distance(a) - distance(b))[0];
+  const onset = nearest?.onset ?? cell.onset;
+  return { score, view, staff, measure, onset, string: stringAt(lines, y), place: placeAt(lines, y), note: null };
+}
+
+const at = ({ x, y, width, height }: Box) => ({ left: x, top: y, width, height });
+
+/** A note has at most one box in each view. */
+const boxes = (className: string, notes: readonly NoteBox[]) =>
+  notes.map(({ note, view, box }) => <div key={`${note} ${view}`} className={className} style={at(box)} />);
+
+interface Props {
+  readonly editor: Editor;
+  readonly state: EditorState;
+  readonly scale: number;
+}
+
+/** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
+export function Score({ editor, state, scale }: Props) {
+  const sheet = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const guide = useRef<HTMLDivElement>(null);
+  const caret = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState<Stage | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
+  const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
+  const [failure, setFailure] = useState<string | null>(null);
+  const { score } = state.page;
+  const drawing = drawingOf(score);
+
+  useLayoutEffect(() => {
+    const [outer, inner] = [sheet.current, host.current];
+    if (!outer || !inner) return;
+    const created = new Stage(inner, createAlphaTabRenderer());
+    setStage(created);
+    const observer = new ResizeObserver(() => {
+      setWidth(inner.clientWidth);
+      setHeight(outer.clientHeight);
+    });
+    observer.observe(outer);
+    observer.observe(inner);
+    outer.focus();
+    return () => {
+      observer.disconnect();
+      created.dispose();
+    };
+  }, []);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only another drawing needs a new layout
+  useLayoutEffect(() => {
+    if (!stage || width === 0) return;
+    stage.show({ score, width, scale }).then(
+      (result) => {
+        // The marks move in the same frame as the drawing.
+        if (result) flushSync(() => setShown(result));
+        setFailure(null);
+      },
+      (error: unknown) => setFailure(String(error)),
+    );
+  }, [stage, drawing, width, scale]);
+
+  // Until the drawing of the newest page is there, the marks stay with the old one.
+  const isCurrent = shown !== null && drawingOf(shown.score) === drawing;
+  const [settled, setSettled] = useState(state);
+  if (isCurrent && settled !== state) setSettled(state);
+  const marked = isCurrent ? state : settled;
+  const marks = shown && marksOf(shown.layout.geometry, marked);
+
+  const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a moved caret has to stay in sight
+  useEffect(() => {
+    // Both views of the bar if they fit, and the caret in any case.
+    for (const mark of [guide, caret]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [caretX, caretY, shown, height]);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.target !== event.currentTarget) return;
+    const gesture = gestureFor(event.nativeEvent);
+    if (!gesture) return;
+    event.preventDefault();
+    void editor.perform(gesture);
+  };
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (!isCurrent || !host.current || event.button !== 0) return;
+    const origin = host.current.getBoundingClientRect();
+    const click = clickAt(shown, state, event.clientX - origin.left, event.clientY - origin.top);
+    if (click) void editor.perform({ do: "click", click });
+  };
+
+  const first = score.measures[0]?.number ?? 1;
+  const last = first + score.measures.length - 1;
+  const spoken = `Bar ${currentStop(state).number}, ${describe(state)}`;
+  return (
+    <div
+      ref={sheet}
+      className="sheet"
+      role="application"
+      aria-label="Score"
+      aria-describedby="caret-text"
+      aria-activedescendant={state.problem?.kind === "choose" ? "picked" : undefined}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the score is the editor
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      onPointerDown={onPointerDown}
+    >
+      {first > 1 && <MoreBars label="Earlier bars" onUse={() => void editor.perform({ do: "goto", bar: first - 1 })} />}
+      <div className="page">
+        <div ref={host} className="drawing" aria-hidden="true" />
+        {marks && (
+          <div className="marks" aria-hidden="true">
+            <div ref={guide} className="guide" style={at(marks.guide)} />
+            {boxes("warning", marks.warnings)}
+            {boxes("selection", marks.selection)}
+            {marks.offer && (
+              <div className="offer" style={{ ...at(marks.offer.box), fontSize: marks.offer.box.height * 0.95 }}>
+                {marks.offer.fret}
+              </div>
+            )}
+            <div
+              ref={caret}
+              className={state.typed ? "caret typing" : "caret"}
+              style={{ ...at(marks.caret), fontSize: marks.caret.height * 0.95 }}
+            >
+              {state.typed}
+            </div>
+          </div>
+        )}
+        {marks && <Message editor={editor} state={state} guide={marks.guide} width={width} />}
+      </div>
+      {last < score.measureCount && (
+        <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />
+      )}
+      {failure && (
+        <p className="failure" role="alert">
+          The score could not be drawn. {failure}
+        </p>
+      )}
+      <p id="caret-text" className="spoken" aria-live="polite">
+        {spoken}
+      </p>
+    </div>
+  );
+}
+
+/** Leads on from the end of the window, for those who scroll. */
+function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
+  return (
+    <button type="button" className="more" onPointerDown={(event) => event.stopPropagation()} onClick={onUse}>
+      {label}
+    </button>
+  );
+}
+
+interface MessageProps {
+  readonly editor: Editor;
+  readonly state: EditorState;
+  readonly guide: Box;
+  readonly width: number;
+}
+
+/**
+ * Speaks up right below the music it is about: why an action was refused, which
+ * strings could play a pitch, or why the selected note cannot be played.
+ */
+function Message({ editor, state, guide, width }: MessageProps) {
+  const box = useRef<HTMLDivElement>(null);
+  const { problem } = state;
+  const finding = selectedNote(state)?.diagnostics[0];
+  const text = problem?.message ?? finding;
+  useEffect(() => {
+    if (text) box.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [text]);
+  if (!text) return null;
+  const style = { left: Math.max(0, Math.min(guide.x - 20, width - 300)), top: guide.y + guide.height + 14 };
+  return (
+    <div
+      ref={box}
+      className={problem ? "message" : "message finding"}
+      role={problem ? "alert" : "status"}
+      style={style}
+    >
+      <p>{text}</p>
+      {problem?.kind === "choose" && (
+        <>
+          <div className="choices" role="listbox" aria-label={`Ways to play ${pitchText(problem.pitch)}`}>
+            {problem.choices.map(({ string, fret }, index) => (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: the sheet has the keyboard
+              <div
+                key={string}
+                id={index === problem.picked ? "picked" : undefined}
+                role="option"
+                tabIndex={-1}
+                aria-selected={index === problem.picked}
+                onPointerDown={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+                onClick={() => void editor.perform({ do: "choose", index })}
+              >
+                String {string}, fret {fret}
+              </div>
+            ))}
+          </div>
+          <p className="hint">↑ ↓ and Enter to choose, Escape to cancel</p>
+        </>
+      )}
+    </div>
+  );
+}

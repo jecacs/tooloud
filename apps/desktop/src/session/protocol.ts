@@ -1,0 +1,139 @@
+/**
+ * The calls between the desktop and the Rust session. The Rust side of each
+ * record is in apps/desktop/session/src/protocol.rs.
+ *
+ * Tests and the browser preview send the same calls as one line of JSON:
+ *
+ *   {"call":"open","score":"guitar","page":{...}}
+ *   {"call":"read","session":"s1","page":{...}}
+ *   {"call":"submit","intent":{...},"page":{...}}
+ *   {"call":"close","session":"s1"}
+ *
+ * The answer is {"ok":...} with the value that the port below returns, or
+ * {"error":{"reason":"...","message":"..."}} when the call itself is wrong, for
+ * example because its session is closed.
+ */
+import type { Exact, Name, Pitch, ScoreWindow, Stop, WrittenValue } from "@too-loud/notation-adapter";
+
+/** The scores that the session can open. All of them are original examples. */
+export type ScoreChoice = "guitar" | "longGuitar" | "piano" | "percussion" | "clarinet";
+
+export interface Place {
+  readonly staff: Name;
+  readonly voice: number;
+  readonly measure: Name;
+  readonly onset: Exact;
+}
+
+/** One musical change. Several of them in one action apply together or not at all. */
+export type Edit =
+  | { readonly do: "insertFret"; readonly at: Place; readonly value: WrittenValue; readonly stop: Stop }
+  | {
+      readonly do: "insertWritten";
+      readonly at: Place;
+      readonly value: WrittenValue;
+      readonly pitch: Pitch;
+      /** Null for an instrument without frets, or to ask which free strings can play it. */
+      readonly string: number | null;
+    }
+  | { readonly do: "insertRest"; readonly at: Place; readonly value: WrittenValue }
+  | { readonly do: "addFret"; readonly event: Name; readonly stop: Stop }
+  | { readonly do: "addWritten"; readonly event: Name; readonly pitch: Pitch; readonly string: number | null }
+  | { readonly do: "changeFret"; readonly note: Name; readonly stop: Stop }
+  /** Without a string the note keeps the one it has. */
+  | { readonly do: "changePitch"; readonly note: Name; readonly pitch: Pitch; readonly string: number | null }
+  | { readonly do: "changeDuration"; readonly event: Name; readonly value: WrittenValue }
+  | { readonly do: "deleteNote"; readonly note: Name }
+  | { readonly do: "deleteEvent"; readonly event: Name };
+
+export type Action =
+  { readonly do: "edit"; readonly edits: readonly Edit[] } | { readonly do: "undo" } | { readonly do: "redo" };
+
+export interface Intent {
+  readonly session: Name;
+  /** The revision on which the musician acted. */
+  readonly expected: string;
+  /** 32 hexadecimal digits. A retry after a lost reply sends the same ones. */
+  readonly operation: string;
+  readonly action: Action;
+}
+
+/** Where the caret should be. Rust answers with the nearest place that exists. */
+export type CaretRequest =
+  { readonly measure: Name; readonly onset: Exact } | { readonly number: number; readonly onset: "first" | "last" };
+
+/** What the desktop wants to see. */
+export interface PageRequest {
+  /** The number of the first bar, counted from 1. */
+  readonly first: number;
+  readonly count: number;
+  /** The input duration, which sets the caret stops in empty time. */
+  readonly step: WrittenValue;
+  readonly staff: Name | null;
+  readonly voice: number;
+  readonly caret: CaretRequest | null;
+}
+
+/** One place where the caret can stand, in the order of time. */
+export interface CaretStop {
+  readonly measure: Name;
+  readonly number: number;
+  readonly onset: Exact;
+  /** For the reader: "1" is the first beat, "4 1/2" the second half of the fourth. */
+  readonly beat: string;
+  /** The cell that holds this place, and how far into it: 0 at its onset, below 1. */
+  readonly cell: number;
+  readonly within: number;
+  readonly event: Name | null;
+}
+
+export interface Page {
+  readonly score: ScoreWindow;
+  readonly staff: Name;
+  readonly voice: number;
+  readonly stops: readonly CaretStop[];
+  /** The index in `stops`. */
+  readonly caret: number;
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+}
+
+export type Change =
+  | { readonly kind: "unchanged" }
+  | {
+      readonly kind: "edited" | "undone" | "redone";
+      readonly transaction: Name;
+      /** The notes and events that the edits created, in their order. */
+      readonly notes: readonly Name[];
+      readonly events: readonly Name[];
+    };
+
+export interface Refusal {
+  /** A stable word for the kind of problem, such as "overlap". */
+  readonly reason: string;
+  readonly message: string;
+  /** The stops that can play the requested pitch, string 1 first. */
+  readonly choices: readonly Stop[];
+}
+
+export type Reply =
+  | { readonly result: "done"; readonly operation: string; readonly revision: string; readonly change: Change }
+  | { readonly result: "stale"; readonly current: string }
+  | { readonly result: "refused"; readonly refusal: Refusal };
+
+export interface Submitted {
+  readonly reply: Reply;
+  /**
+   * The score as it is now, whatever the reply says. After Undo and Redo the
+   * caret stands where the music changed, not where the request wanted it.
+   */
+  readonly page: Page;
+}
+
+/** The whole surface between the window and Rust. */
+export interface SessionPort {
+  open(score: ScoreChoice, page: PageRequest): Promise<Page>;
+  read(session: Name, page: PageRequest): Promise<Page>;
+  submit(intent: Intent, page: PageRequest): Promise<Submitted>;
+  close(session: Name): Promise<void>;
+}

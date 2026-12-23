@@ -1,0 +1,239 @@
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { Desk, type Point } from "./chrome.ts";
+import { moveMeters } from "./probe.ts";
+
+let desk: Desk;
+beforeAll(async () => {
+  desk = await Desk.start();
+});
+afterAll(() => desk.end());
+
+const near = (a: Point | undefined, b: Point | undefined, distance = 4) =>
+  a !== undefined && b !== undefined && Math.hypot(a.x - b.x, a.y - b.y) <= distance;
+
+test.concurrent("the first walkthrough needs no click, and both views mark the same note", async () => {
+  const window = await desk.open();
+  expect(await window.hasFocus()).toBe(true);
+  expect(await window.text()).toBe("Bar 1, beat 1, string 1: empty");
+
+  const walk: [string[], string][] = [
+    [["0"], "Bar 1, beat 1, string 1: E5, sounds E4, string 1 fret 0, quarter"],
+    [["2", "Enter"], "Bar 1, beat 1, string 1: F♯5, sounds F♯4, string 1 fret 2, quarter"],
+    [["Alt+ArrowDown"], "Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7, quarter"],
+    [["Control+z"], "Bar 1, beat 1, string 1: F♯5, sounds F♯4, string 1 fret 2, quarter"],
+    [["Control+y"], "Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7, quarter"],
+  ];
+  for (const [keys, text] of walk) {
+    await window.press(...keys);
+    expect(await window.text()).toBe(text);
+    expect(await window.hasFocus()).toBe(true);
+    const [heads, frets, marks] = [await window.heads(), await window.frets(), await window.marks("selection")];
+    expect([heads.length, frets.length, marks.length]).toEqual([1, 1, 2]);
+    expect(marks.some((mark) => near(mark, heads[0]))).toBe(true);
+    expect(marks.some((mark) => near(mark, frets[0]))).toBe(true);
+  }
+
+  await window.press("2", "3");
+  expect(await window.message()).toBe("There is no fret 23. The highest fret is 22.");
+  expect(await window.text()).toBe(walk[4]?.[1]);
+  expect(await window.hasFocus()).toBe(true);
+  expect(window.complaints).toEqual([]);
+});
+
+describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale) => {
+  test.concurrent("a click finds the same note in both views, whatever moved the music", async () => {
+    const window = await desk.open({ scale });
+    // A chord, a rest, an empty beat, and one more note.
+    await window.press("0", "ArrowDown", "0", "ArrowRight", "r", "ArrowRight", "ArrowRight", "5");
+    const notes = [
+      { beat: "beat 1", string: "string 1", pitch: "E5", note: "E5, sounds E4, string 1 fret 0, quarter" },
+      { beat: "beat 1", string: "string 2", pitch: "B4", note: "B4, sounds B3, string 2 fret 0, quarter" },
+      { beat: "beat 4", string: "string 2", pitch: "E5", note: "E5, sounds E4, string 2 fret 5, quarter" },
+    ];
+    const check = async (moved: string) => {
+      for (const [index, { beat, string, note, pitch }] of notes.entries()) {
+        // A click may scroll the bar into sight, so every place is read anew.
+        const fret = async () => (await window.frets())[index];
+        const head = async () => (await window.heads())[index];
+        await window.click(await fret());
+        expect(await window.text(), moved).toBe(`Bar 1, ${beat}, ${string}: ${note}`);
+        expect(near((await window.marks("caret"))[0], await fret()), moved).toBe(true);
+        await window.click(await head());
+        expect(await window.text(), moved).toBe(`Bar 1, ${beat}, at ${pitch}: ${note}`);
+        expect(near((await window.marks("caret"))[0], await head()), moved).toBe(true);
+      }
+      expect([(await window.frets()).length, (await window.heads()).length], moved).toEqual([3, 3]);
+    };
+    await check("after the entry");
+    const wide = await window.frets();
+    await window.page.setViewportSize({ width: 820, height: 600 });
+    await window.settle();
+    expect(await window.frets()).not.toEqual(wide);
+    await check("after a resize");
+    await window.press("Control+=", "Control+=");
+    await check("after a larger size");
+    await window.page.locator(".sheet").evaluate((sheet) => sheet.scrollBy(0, 40));
+    await check("after scrolling");
+    await window.press("Control+0", "Control+z");
+    expect((await window.heads()).length).toBe(2);
+    await window.press("Control+y");
+    await check("after undo and redo");
+    expect(window.complaints).toEqual([]);
+  });
+
+  test.concurrent("an empty place under the pointer is the place that the keys reach", async () => {
+    const window = await desk.open({ scale });
+    await window.press("Control+ArrowRight", "ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowDown");
+    const text = "Bar 2, beat 3, string 4: empty";
+    expect(await window.text()).toBe(text);
+    const [target] = await window.marks("caret");
+    if (!target) throw new Error("there is no caret");
+    await window.press("Control+Home");
+    expect(await window.text()).not.toBe(text);
+    await window.click(target);
+    expect(await window.text()).toBe(text);
+    // No click so far has changed the music.
+    expect(await window.page.getByRole("button", { name: "Undo" }).isDisabled()).toBe(true);
+    await window.press("9");
+    expect(await window.text()).toBe("Bar 2, beat 3, string 4: B4, sounds B3, string 4 fret 9, quarter");
+  });
+});
+
+test.concurrent("a note far from its staff is found where it is drawn, at every size", async () => {
+  const window = await desk.open();
+  // The lowest note of the guitar hangs close to the TAB, the highest one close to the bars above.
+  await window.press("ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "ArrowDown", "0");
+  const toBar5 = ["Control+ArrowRight", "Control+ArrowRight", "Control+ArrowRight", "Control+ArrowRight"];
+  await window.press(...toBar5, "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "2", "2");
+  for (const larger of [[], ["Control+="], ["Control+=", "Control+=", "Control+="]]) {
+    await window.press("Control+0", ...larger, "Control+Home", "ArrowRight", "ArrowRight");
+    await window.click(await window.headOf("0"));
+    expect(await window.text(), larger.join()).toBe("Bar 1, beat 1, at E3: E3, sounds E2, string 6 fret 0, quarter");
+    await window.press(...toBar5, "ArrowRight", "ArrowRight");
+    expect(await window.text(), larger.join()).toMatch(/^Bar 5, beat 3, .*: empty$/);
+    await window.click(await window.headOf("22"));
+    expect(await window.text(), larger.join()).toBe("Bar 5, beat 1, at D7: D7, sounds D6, string 1 fret 22, quarter");
+  }
+});
+
+test.concurrent("clicks beside the music change nothing", async () => {
+  const window = await desk.open();
+  for (let x = 10; x < 1360; x += 110) {
+    for (let y = 60; y < 780; y += 90) await window.page.mouse.click(x, y);
+  }
+  await window.settle();
+  expect(await window.heads()).toEqual([]);
+  expect(await window.page.getByRole("button", { name: "Undo" }).isDisabled()).toBe(true);
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("the mouse never takes the keyboard away from the score", async () => {
+  const window = await desk.open();
+  await window.press("7");
+  await window.page.getByRole("button", { name: "Undo" }).click();
+  await window.press("0");
+  expect(await window.text()).toBe("Bar 1, beat 1, string 1: E5, sounds E4, string 1 fret 0, quarter");
+  await window.page.getByRole("button", { name: "Half" }).click();
+  await window.press("ArrowRight");
+  expect(await window.text()).toBe("Bar 1, beat 3, string 1: empty");
+
+  // D5 needs another string, and a click may pick it.
+  await window.press("ArrowLeft", "Control+ArrowUp", "d");
+  await window.page.getByRole("option", { name: "String 3, fret 7" }).click();
+  await window.settle();
+  expect(await window.text()).toBe("Bar 1, beat 1, at D5: D5, sounds D4, string 3 fret 7, half");
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("the caret stays in sight in a long score, at the end and after every change of size", async () => {
+  const window = await desk.open();
+  await window.choose("longGuitar");
+  await window.press("Control+End", "7");
+  expect(await window.text()).toBe("Bar 256, beat 1, string 1: B5, sounds B4, string 1 fret 7, quarter");
+  expect(await window.caretInSight()).toBe(true);
+  for (const [width, height] of [
+    [700, 500],
+    [1700, 420],
+    [1360, 820],
+  ] as const) {
+    await window.page.setViewportSize({ width, height });
+    await window.settle();
+    expect(await window.caretInSight(), `${width} by ${height}`).toBe(true);
+    await window.press("Control+=", "Control+=");
+    expect(await window.caretInSight(), `${width} by ${height}, larger`).toBe(true);
+    await window.press("Control+0");
+  }
+  await window.press("Control+Home");
+  expect(await window.caretInSight()).toBe(true);
+  // Half a window further on, the caret is still there.
+  await window.press(...Array.from({ length: 19 }, () => "Control+ArrowRight"));
+  expect(await window.text()).toMatch(/^Bar 20,/);
+  expect(await window.caretInSight()).toBe(true);
+});
+
+test.concurrent("a riff with a rest, a chord, other lengths and frets 2 and 12 needs only the keyboard", async () => {
+  const window = await desk.open();
+  const beat1 = ["0", "ArrowRight"];
+  const rest = ["r", "ArrowRight"];
+  const chord = ["0", "ArrowDown", "0", "ArrowUp", "ArrowRight"];
+  const eighths = ["-", "2", "ArrowRight", "1", "2"];
+  await window.press(...beat1, ...rest, ...chord, ...eighths);
+  expect(await window.text()).toBe("Bar 1, beat 4 1/2, string 1: E6, sounds E5, string 1 fret 12, eighth");
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["0", "0", "0", "2", "12"]);
+  expect(await window.heads()).toHaveLength(5);
+  // The two digits were one step.
+  await window.press("Control+z");
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["0", "0", "0", "2"]);
+  expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("every control has a name and a place in the order of the Tab key", async () => {
+  const window = await desk.open();
+  await window.press("0");
+  const names: string[] = [];
+  for (let step = 0; step < 15; step += 1) {
+    await window.press("Tab");
+    names.push(
+      await window.page.evaluate(() => {
+        const element = document.activeElement;
+        if (element === document.body) return "(the end of the page)";
+        const label = element instanceof HTMLInputElement ? element.labels?.[0]?.textContent.trim() : null;
+        return label ?? element?.getAttribute("aria-label") ?? "nameless";
+      }),
+    );
+  }
+  expect(names).toEqual([
+    ...["Bar", "(the end of the page)"],
+    ...["Open a score", "Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Dotted", "Rest"],
+    // Redo has nothing to do, so the Tab key passes it by.
+    ...["Undo", "Smaller", "Larger", "Score"],
+  ]);
+});
+
+test.concurrent("no instrument without frets shows a TAB", async () => {
+  const window = await desk.open();
+  expect((await window.tabClefs()).length).toBeGreaterThan(0);
+  for (const score of ["piano", "percussion", "clarinet"]) {
+    await window.choose(score);
+    expect((await window.heads()).length, score).toBeGreaterThan(0);
+    expect(await window.tabClefs(), score).toEqual([]);
+    expect(await window.frets(), score).toEqual([]);
+  }
+  expect(await window.text()).toBe("Bar 1, beat 1, at C4: C4, sounds B♭3, quarter");
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("simulated meters and a waveform disturb neither the entry nor the selection", async () => {
+  const window = await desk.open();
+  await window.page.evaluate(moveMeters);
+  for (const [index, fret] of ["0", "3", "5", "7", "8", "7", "5", "3"].entries()) {
+    if (index > 0) await window.press("ArrowRight");
+    await window.press(fret);
+    expect(await window.text()).toContain(`string 1 fret ${fret}, quarter`);
+    expect(await window.marks("selection")).toHaveLength(2);
+  }
+  expect(await window.heads()).toHaveLength(8);
+  const frames = await window.page.locator("canvas").getAttribute("data-frames");
+  expect(Number(frames)).toBeGreaterThan(20);
+  expect(window.complaints).toEqual([]);
+});

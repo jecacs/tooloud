@@ -1,0 +1,49 @@
+import { expect, test } from "vitest";
+import { gestureFor } from "../src/editor/keys.ts";
+
+const key = (key: string, more: Partial<KeyboardEvent> = {}) => ({
+  key,
+  code: "",
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...more,
+});
+
+test("undo and redo follow the platform", () => {
+  expect(gestureFor(key("z", { ctrlKey: true }), false)).toEqual({ do: "undo" });
+  expect(gestureFor(key("Z", { ctrlKey: true, shiftKey: true }), false)).toEqual({ do: "redo" });
+  expect(gestureFor(key("y", { ctrlKey: true }), false)).toEqual({ do: "redo" });
+  expect(gestureFor(key("z", { metaKey: true }), true)).toEqual({ do: "undo" });
+  expect(gestureFor(key("z", { metaKey: true, shiftKey: true }), true)).toEqual({ do: "redo" });
+  // The key of the other platform means nothing here.
+  expect(gestureFor(key("z", { ctrlKey: true }), true)).toBeNull();
+  expect(gestureFor(key("z", { metaKey: true }), false)).toBeNull();
+});
+
+test("letters work on a Cyrillic layout, and on a French one they are the printed ones", () => {
+  expect(gestureFor(key("я", { code: "KeyZ", ctrlKey: true }), false)).toEqual({ do: "undo" });
+  expect(gestureFor(key("Я", { code: "KeyZ", ctrlKey: true, shiftKey: true }), false)).toEqual({ do: "redo" });
+  expect(gestureFor(key("к", { code: "KeyR" }), false)).toEqual({ do: "rest" });
+  expect(gestureFor(key("у", { code: "KeyE" }), false)).toEqual({ do: "letter", letter: "E" });
+  expect(gestureFor(key("a", { code: "KeyQ" }), false)).toEqual({ do: "letter", letter: "A" });
+  // The digits of a French layout need Shift.
+  expect(gestureFor(key("2", { code: "Digit2", shiftKey: true }), false)).toEqual({ do: "digit", digit: 2 });
+});
+
+test("the arrows move, and with a modifier they change the note", () => {
+  expect(gestureFor(key("ArrowUp"), false)).toEqual({ do: "line", by: 1 });
+  expect(gestureFor(key("ArrowUp", { shiftKey: true }), false)).toEqual({ do: "semitone", by: 1 });
+  // One string up is one number down.
+  expect(gestureFor(key("ArrowUp", { altKey: true }), false)).toEqual({ do: "string", by: -1 });
+  expect(gestureFor(key("ArrowUp", { ctrlKey: true }), false)).toEqual({ do: "view", view: "staff" });
+});
+
+test("the window keeps the keys that move the focus, change the size or belong to the system", () => {
+  for (const other of [key("Tab"), key("="), key("F5"), key("c", { ctrlKey: true }), key("e", { altKey: true })]) {
+    const isLength = other.key === "=";
+    expect(gestureFor(other, false)).toEqual(isLength ? { do: "length", by: 1 } : null);
+  }
+  expect(gestureFor(key("=", { ctrlKey: true }), false)).toBeNull();
+});
