@@ -431,23 +431,17 @@ fn check(page: &Value) {
                 assert_eq!(head["measure"], bar["measure"]);
                 for voice in list(&bar["voices"]) {
                     let cells = list(&voice["cells"]);
-                    // What an unfinished tuplet leaves has no plain note value.
-                    let plain = cells.iter().all(|cell| cell["value"]["tuplet"].is_null());
                     let mut time = 0;
                     for cell in cells {
                         let onset = ticks(&cell["onset"]);
-                        assert!(onset >= time, "an overlap at {cell}");
-                        assert!(onset == time || !plain, "a hole before {cell}");
+                        assert_eq!(onset, time, "a hole or overlap at {cell}");
                         time = onset + length(&cell["value"]);
                         assert!(cell["event"].is_null() || seen.insert(text(&cell["event"])));
                     }
                     if let Some(beats) = head["meter"]["beats"].as_u64() {
                         let unit = head["meter"]["unit"].as_u64().unwrap();
                         let end = beats * 4 * QUARTER / unit;
-                        assert!(
-                            time == end || (time < end && !plain),
-                            "bar {head} is not full"
-                        );
+                        assert_eq!(time, end, "bar {head} must be full");
                     }
                 }
             }
@@ -789,6 +783,61 @@ fn a_new_note_of_a_chord_does_not_take_a_string_that_sounds() {
 }
 
 #[test]
+fn a_batch_can_replace_a_chord_tone_on_the_string_it_frees() {
+    let mut desk = Desk::open("guitar");
+    let (chord, low) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 2, 0)])));
+    let high = desk.done(edit([add_fret(&chord, 1, 0)]))["notes"][0].clone();
+    let revision = desk.revision();
+
+    let change = desk.done(edit([
+        json!({"do": "deleteNote", "note": high}),
+        add_written(&chord, pitch("F", 1, 5), Some(1)),
+    ]));
+    let new = text(&change["notes"][0]).to_owned();
+    assert_ne!(new, high);
+    assert_eq!(desk.revision(), revision + 1);
+    assert_eq!(
+        desk.music(),
+        [
+            "bar 1 at 0, quarter: F♯5 F♯4 66 1/2",
+            "bar 1 at 0, quarter: B4 B3 59 2/0",
+        ]
+    );
+    assert!(desk.names().contains(&(chord.clone(), low)));
+    assert!(desk.names().contains(&(chord.clone(), new)));
+
+    desk.done(undo());
+    assert_eq!(desk.names().len(), 2);
+    assert!(desk.names().contains(&(chord, text(&high).to_owned())));
+}
+
+#[test]
+fn a_batch_offers_only_strings_still_free_at_the_failed_edit() {
+    let mut desk = Desk::open("guitar");
+    let (chord, high) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)])));
+
+    let refusal = desk.refused(edit([
+        add_fret(&chord, 2, 0),
+        add_written(&chord, pitch("F", 1, 5), Some(2)),
+    ]));
+    assert_eq!(refusal["reason"], "chooseString");
+    assert_eq!(
+        refusal["choices"],
+        json!([stop(3, 11), stop(4, 16), stop(5, 21)])
+    );
+
+    let refusal = desk.refused(edit([
+        add_fret(&chord, 2, 0),
+        change_pitch(&high, pitch("D", 0, 5), None),
+    ]));
+    assert_eq!(refusal["reason"], "chooseString");
+    assert_eq!(
+        refusal["choices"],
+        json!([stop(3, 7), stop(4, 12), stop(5, 17), stop(6, 22)])
+    );
+}
+
+#[test]
 fn a_triple_sharp_and_a_string_above_the_first_are_refused_in_plain_words() {
     let mut desk = Desk::open("guitar");
     let (_, note) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)])));
@@ -940,6 +989,81 @@ fn a_triplet_stands_on_exact_thirds() {
         [&first, &second, &third].map(|onset| (onset, &eighth_of_three))
     );
     assert_eq!(desk.empty(1), [(1.0, 4.0)]);
+}
+
+#[test]
+fn a_gap_shorter_than_a_notated_rest_keeps_its_exact_insertion_points() {
+    for (onset, halfway, tuplet) in [
+        ("1/1000", "1/2000", json!({"actual": 125, "normal": 4})),
+        // The large prime in the denominator does not fit the written tuplet.
+        ("1/65537", "1/131074", Value::Null),
+    ] {
+        let mut desk = Desk::open("guitar");
+        let at = desk.at(1, onset);
+        let intent = desk.intent(edit([insert_fret(at.clone(), "quarter", 1, 0)]));
+        let mut request = window(1, 8);
+        request["caret"] = json!({"measure": at["measure"], "onset": halfway});
+        // The common fixture assertions use ticks. This test checks exact fractions.
+        let answer = ok(call(
+            &mut desk.host,
+            &json!({"call": "submit", "intent": intent, "page": request}),
+        ));
+        let reply = &answer["reply"];
+        assert_eq!(reply["result"], "done", "{reply}");
+        let page = &answer["page"];
+        let stops = list(&page["stops"]);
+        let caret = page["caret"].as_u64().unwrap() as usize;
+        assert_eq!(stops[0]["onset"], "0");
+        assert!(stops[0]["event"].is_null());
+        assert_eq!(stops[caret]["onset"], halfway);
+        assert!(stops[caret]["event"].is_null());
+        assert_eq!(stops[caret]["within"], 0.5);
+        assert_eq!(stops[caret + 1]["onset"], onset);
+        assert_eq!(stops[caret + 1]["event"], reply["change"]["events"][0]);
+        let gap = cells(page).next().unwrap().1;
+        assert_eq!(gap["kind"], "space");
+        assert_eq!(gap["onset"], "0");
+        assert_eq!(gap["value"]["base"], "hundredTwentyEighth");
+        assert_eq!(gap["value"]["tuplet"], tuplet);
+    }
+}
+
+#[test]
+fn a_large_onset_fraction_keeps_the_nearby_input_grid() {
+    let mut desk = Desk::open("guitar");
+    let onset = "400000000000000001/1000000000000000007";
+    let intent = desk.intent(edit([insert_fret(desk.at(1, onset), "quarter", 1, 0)]));
+    let mut page = window(1, 1);
+    page["step"] = value("hundredTwentyEighth");
+    let answer = ok(call(
+        &mut desk.host,
+        &json!({"call": "submit", "intent": intent, "page": page}),
+    ));
+    assert_eq!(answer["reply"]["result"], "done");
+    let stops = list(&answer["page"]["stops"]);
+    let note = stops
+        .iter()
+        .position(|stop| stop["onset"] == onset)
+        .expect("the exact onset has a stop");
+    assert_eq!(stops[note - 1]["onset"], "3/8");
+    assert_eq!(stops[note]["event"], answer["reply"]["change"]["events"][0]);
+    // The note ends just below 1.4 quarters. The gap starts there, and
+    // then has a stop on every 1/32 of a quarter.
+    let after = &stops[note + 1..note + 6];
+    assert_eq!(
+        after
+            .iter()
+            .map(|stop| text(&stop["onset"]))
+            .collect::<Vec<_>>(),
+        [
+            "1400000000000000008/1000000000000000007",
+            "45/32",
+            "23/16",
+            "47/32",
+            "3/2",
+        ]
+    );
+    assert!(after.iter().all(|stop| stop["event"].is_null()));
 }
 
 #[test]
@@ -1148,6 +1272,41 @@ fn a_retry_after_a_lost_reply_inserts_once() {
     // The same holds for the Undo itself.
     assert_eq!(desk.send(&undone), undo_reply);
     assert_eq!(desk.state(), after);
+}
+
+#[test]
+fn the_page_names_the_operation_that_advanced_its_revision() {
+    let mut desk = Desk::open("guitar");
+    assert_eq!(desk.page.get("lastOperation"), Some(&Value::Null));
+    desk.refused(undo());
+    assert_eq!(desk.page.get("lastOperation"), Some(&Value::Null));
+
+    let insert = desk.intent(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)]));
+    let inserted = desk.send(&insert);
+    assert_eq!(desk.page["lastOperation"], insert["operation"]);
+    let note = text(&inserted["change"]["notes"][0]);
+    let changed = desk.intent(edit([change_fret(note, 1, 2)]));
+    desk.send(&changed);
+    assert_eq!(desk.page["lastOperation"], changed["operation"]);
+
+    let unchanged = desk.intent(edit([change_fret(note, 1, 2)]));
+    assert_eq!(desk.send(&unchanged)["change"]["kind"], "unchanged");
+    let mut stale = desk.intent(undo());
+    stale["expected"] = insert["expected"].clone();
+    assert_eq!(desk.send(&stale)["result"], "stale");
+    desk.refused(edit([change_fret(note, 1, 23)]));
+    assert_eq!(desk.send(&insert), inserted);
+    desk.read(window(1, 8));
+    assert_eq!(desk.page["lastOperation"], changed["operation"]);
+
+    for action in [undo(), redo()] {
+        let intent = desk.intent(action);
+        assert_eq!(desk.send(&intent)["result"], "done");
+        assert_eq!(desk.page["lastOperation"], intent["operation"]);
+    }
+
+    let reopened = Desk::open_on(desk.host, "longGuitar");
+    assert_eq!(reopened.page.get("lastOperation"), Some(&Value::Null));
 }
 
 #[test]
@@ -1467,6 +1626,39 @@ fn undo_and_redo_lead_back_from_the_end_of_a_long_score() {
         desk.done(action);
         assert_eq!(desk.caret(), (bar, onset.as_str()));
         assert_eq!(desk.music().contains(&line), there, "{:?}", desk.music());
+    }
+}
+
+#[test]
+fn old_undo_and_redo_receipts_leave_the_current_caret_in_its_window() {
+    let mut desk = Desk::open("longGuitar");
+    desk.read(window(249, 8));
+    desk.done(edit([insert_fret(desk.at(256, "3"), "quarter", 1, 0)]));
+    desk.read(window(1, 8));
+    let first = on_the_last_beat(&desk, 1, 8, 1);
+    desk.read(first.clone());
+
+    let mut receipts = Vec::new();
+    for action in [undo(), redo()] {
+        let intent = desk.intent(action);
+        let reply = desk.send(&intent);
+        assert_eq!(reply["result"], "done");
+        assert_eq!(desk.caret(), (256, "3"));
+        assert_eq!(desk.send(&intent), reply);
+        assert_eq!(desk.caret(), (256, "3"));
+        receipts.push((intent, reply));
+    }
+    desk.read(first);
+    let index = desk.page["caret"].as_u64().unwrap() as usize;
+    let event = desk.page["stops"][index]["event"].clone();
+    let edit = desk.intent(edit([json!({"do": "deleteEvent", "event": event})]));
+    assert_eq!(desk.send(&edit)["result"], "done");
+    let now = desk.page.clone();
+
+    for (intent, reply) in receipts {
+        assert_eq!(desk.send(&intent), reply);
+        assert_eq!(desk.caret(), (1, "3"));
+        assert_eq!(desk.page, now);
     }
 }
 

@@ -125,10 +125,15 @@ export class Editor {
   #opening = 0;
   /** Counts the moves that were given up. Keys typed after such a move meant another place. */
   #lostMoves = 0;
+  /** Keys typed behind a click need that click to find its target. A new click gives them a new target. */
+  #pendingClick: { placed: boolean } | null = null;
   /** Gestures that have not run yet. */
   #queued = 0;
-  /** The next gesture was typed for an action that was given up, so there is nothing for it to undo. */
-  #isUndone = false;
+  #lastGesture = 0;
+  /** Keys already waiting when the edit's target disappeared need a fresh click or input. */
+  #lostTargetThrough = 0;
+  /** Only Undo gestures already waiting need proof of the edit they were meant to undo. */
+  #waitingUndo: { through: number; operation: string | null } | null = null;
 
   constructor(port: SessionPort) {
     this.#port = port;
@@ -154,6 +159,8 @@ export class Editor {
         this.#lostMoves += 1;
         return;
       }
+      this.#lostTargetThrough = 0;
+      this.#waitingUndo = null;
       const fretted = page.score.parts[0]?.instrument.kind === "fretted";
       this.#set({
         score,
@@ -177,14 +184,25 @@ export class Editor {
     if (!this.#decide(gesture)) {
       const seen = this.#state?.problem ?? null;
       const moves = this.#lostMoves;
+      const click = gesture.do === "click" ? { placed: false } : null;
+      if (click) this.#pendingClick = click;
+      const anchor = this.#pendingClick;
+      const number = ++this.#lastGesture;
       this.#queued += 1;
       if (this.#answer) this.#update({ waiting: this.#queued });
       void this.#enqueue(async () => {
         this.#queued -= 1;
-        const isUndone = this.#isUndone;
-        this.#isUndone = false;
-        if (isUndone && gesture.do === "undo") return;
-        if (this.#opening === 0 && moves === this.#lostMoves) await this.#perform(gesture, seen);
+        try {
+          if (this.#opening > 0 || moves !== this.#lostMoves) return;
+          if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
+          const placed = await this.#perform(gesture, seen, number);
+          if (click && placed === true) {
+            click.placed = true;
+            this.#lostTargetThrough = 0;
+          }
+        } finally {
+          if (click && this.#pendingClick === click) this.#pendingClick = null;
+        }
       }).catch(() => {});
     }
     return this.idle();
@@ -222,7 +240,7 @@ export class Editor {
     return new Promise((resolve) => {
       this.#answer = (choice) => {
         this.#answer = null;
-        this.#isUndone = choice === null && this.#queued > 0;
+        if (choice === null) this.#protectWaitingUndo();
         this.#update({ problem: null, waiting: 0 });
         resolve(choice);
       };
@@ -261,7 +279,7 @@ export class Editor {
   }
 
   /** `seen` is what the window said when the key was pressed. Anything newer stays, because nobody has read it. */
-  async #perform(gesture: Gesture, seen: Problem | null): Promise<void> {
+  async #perform(gesture: Gesture, seen: Problem | null, number: number) {
     if (!this.#state) return;
     const { typed, problem, page } = this.#state;
     if (gesture.do === "click") {
@@ -281,6 +299,7 @@ export class Editor {
         // Every other key first enters the digits that are waiting.
         await this.#enterFret(Number(typed));
         if (gesture.do === "confirm") return;
+        if (gesture.do !== "click" && number <= this.#lostTargetThrough) return;
       }
     }
     switch (gesture.do) {
@@ -324,9 +343,16 @@ export class Editor {
       case "delete":
       case "eraseDigit":
         return this.#delete();
-      case "undo":
+      case "undo": {
+        const waiting = this.#waitingUndo;
+        if (waiting && number <= waiting.through && (!waiting.operation || waiting.operation !== page.lastOperation)) {
+          return;
+        }
+        await this.#submit({ do: "undo" });
+        return;
+      }
       case "redo":
-        await this.#submit({ do: gesture.do });
+        await this.#submit({ do: "redo" });
         return;
     }
   }
@@ -353,7 +379,11 @@ export class Editor {
     const stop = { string: state.string, fret };
     const cell = currentCell(state);
     if (cell.kind === "notes") {
-      const note = cell.notes.find((note) => note.stop?.string === state.string);
+      const selected = selectedNote(state);
+      const note =
+        selected?.stop?.string === state.string
+          ? selected
+          : cell.notes.find((note) => note.stop?.string === state.string);
       return this.#edit(
         note ? { do: "changeFret", note: note.note, stop } : { do: "addFret", event: cell.event, stop },
       );
@@ -380,20 +410,20 @@ export class Editor {
       .sort((a, b) => Math.abs(a.place - state.place) - Math.abs(b.place - state.place))[0];
     if (!near) return;
     this.#update({ place: near.place });
-    await this.#writePlace("change");
+    await this.#writePlace("change", near.pitch);
   }
 
   /** Writes the pitch at the caret: into the selected note, or as a new one. */
-  async #writePlace(how: "change" | "add"): Promise<void> {
+  async #writePlace(how: "change" | "add", explicit?: Pitch): Promise<void> {
     const state = this.#now();
     if (state.view !== "staff") return;
-    const pitch = currentBar(state).ladder.find(({ place }) => place === state.place)?.pitch;
+    const note = how === "change" ? selectedNote(state) : null;
+    const pitch = explicit ?? pitchAtCaret(state, note);
     if (!pitch) return;
+    if (note) return this.#changePitch(note, pitch, null);
     const string = isFretted(state) ? state.string : null;
     const cell = currentCell(state);
     if (cell.kind === "notes") {
-      const note = selectedNote(state);
-      if (how === "change" && note) return this.#changePitch(note, pitch, null);
       await this.#edit({ do: "addWritten", event: cell.event, pitch, string });
       return;
     }
@@ -437,7 +467,7 @@ export class Editor {
     const cell = currentCell(this.#now());
     if (cell.kind !== "space" && !(await this.#edit({ do: "changeDuration", event: cell.event, value }))) return;
     this.#update({ step: value });
-    await this.#read(this.#caretRequest());
+    if (!(await this.#read(this.#caretRequest()))) this.#lostMoves += 1;
   }
 
   async #delete(): Promise<void> {
@@ -466,7 +496,10 @@ export class Editor {
     const inBar = page.stops.flatMap((stop, index) => (stop.number === number ? [index] : []));
     const caret = onset === "first" ? inBar[0] : inBar.at(-1);
     if (caret !== undefined) this.#update({ caret });
-    else if (!(await this.#read({ number, onset }, number))) return;
+    else if (!(await this.#read({ number, onset }, number))) {
+      this.#lostMoves += 1;
+      return;
+    }
     this.#select();
   }
 
@@ -510,7 +543,7 @@ export class Editor {
    * of the keys that were typed after the click. If a longer note covers the
    * place by now, the click means that note.
    */
-  async #click(click: Click): Promise<void> {
+  async #click(click: Click): Promise<boolean> {
     const { score, staff, measure, onset, inside } = click;
     const { page } = this.#now();
     const listed = page.stops.findIndex((stop) => stop.measure === measure && stop.onset === onset);
@@ -518,7 +551,7 @@ export class Editor {
     if (staff !== page.staff || listed < 0) {
       // Rust lists the places of one staff at a time. It also knows which note covers the place by now.
       const bar = score.measures.find((bar) => bar.measure === measure)?.number;
-      if (!(await this.#read({ measure, onset }, bar, staff))) return;
+      if (!(await this.#read({ measure, onset }, bar, staff))) return false;
       caret = this.#now().caret;
     }
     const now = this.#now();
@@ -532,9 +565,10 @@ export class Editor {
       );
       caret = places.sort((a, b) => distance(a) - distance(b))[0];
     }
-    if (caret === undefined) {
-      this.#lostMoves += 1;
-      return;
+    if (caret === undefined) return false;
+    if (click.note !== null) {
+      const cell = currentCell({ ...now, caret });
+      if (cell.kind !== "notes" || !cell.notes.some(({ note }) => note === click.note)) return false;
     }
     this.#update({
       caret,
@@ -543,7 +577,7 @@ export class Editor {
       place: click.place ?? now.place,
     });
     this.#select(click.note ?? undefined);
-    if (click.note && this.#now().selected !== click.note) this.#lostMoves += 1;
+    return true;
   }
 
   /**
@@ -576,33 +610,53 @@ export class Editor {
   // The calls to Rust.
 
   async #edit(...edits: Edit[]): Promise<boolean> {
+    const { selected } = this.#now();
     const reply = await this.#submit({ do: "edit", edits });
+    if (reply?.result === "done") return true;
     const pitch = edits.flatMap((edit) => ("pitch" in edit ? [edit.pitch] : []))[0];
-    if (reply?.result !== "refused" || reply.refusal.choices.length === 0 || !pitch) return reply?.result === "done";
-    const { message, choices } = reply.refusal;
-    const choice = choices[(await this.#ask({ kind: "choose", message, choices, picked: 0, pitch })) ?? -1];
-    if (choice)
-      return this.#edit(...edits.map((edit) => ("string" in edit ? { ...edit, string: choice.string } : edit)));
-    this.#select();
+    if (!pitch) return false;
+    if (reply?.result === "refused" && reply.refusal.choices.length > 0) {
+      const { message, choices } = reply.refusal;
+      const choice = choices[(await this.#ask({ kind: "choose", message, choices, picked: 0, pitch })) ?? -1];
+      if (choice)
+        return this.#edit(...edits.map((edit) => ("string" in edit ? { ...edit, string: choice.string } : edit)));
+    }
+    this.#select(selected);
     return false;
   }
 
   async #submit(action: Action): Promise<Reply | null> {
-    const { page: old, selected } = this.#now();
-    const { session, revision } = old.score;
+    const before = this.#now();
+    const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     const request = this.#request(this.#caretRequest());
     const answer = await this.#reach(() => this.#port.submit(intent, request));
     if (!answer) {
-      await this.#refresh();
+      await this.#refresh(intent.operation, before);
       return null;
     }
     const { reply, page } = answer;
-    this.#show(page);
+    const through = this.#lastGesture;
+    if ((reply.result === "done" && reply.operation !== intent.operation) || !this.#show(page)) {
+      this.#protectWaitingUndo();
+      return null;
+    }
     if (reply.result === "done") {
-      const created = reply.change.kind === "edited" ? reply.change.notes[0] : undefined;
-      this.#select(created ?? selected);
+      if (page.lastOperation === intent.operation) this.#waitingUndo = null;
+      else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
+      const created = reply.change.kind === "edited" ? reply.change : null;
+      const note = created?.notes[0] ?? (created?.events[0] ? null : before.selected);
+      if (reply.revision !== page.score.revision) {
+        const event = created?.events[0] ?? currentStop(before).event;
+        if (!hasTarget(currentCell(this.#now()), note, event)) {
+          this.#lostTargetThrough = through;
+          this.#select();
+          return null;
+        }
+      }
+      this.#select(note);
     } else if (reply.result === "refused") {
+      this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
     } else {
       const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
@@ -635,16 +689,24 @@ export class Editor {
     return null;
   }
 
+  #protectWaitingUndo(): void {
+    this.#waitingUndo = { through: this.#lastGesture, operation: null };
+  }
+
   /** Looks once whether an action that was given up had arrived after all. */
-  async #refresh(): Promise<void> {
+  async #refresh(operation: string, before: EditorState): Promise<void> {
     if (this.#opening > 0) return;
-    const { session } = this.#now().page.score;
+    const { session, revision } = before.page.score;
+    const waiting = this.#waitingUndo;
     const page = await this.#port.read(session, this.#request(this.#caretRequest())).catch(() => null);
-    if (!page) return;
-    // It had arrived, so an Undo that waits has something to take back.
-    if (page.score.revision !== this.#now().page.score.revision) this.#isUndone = false;
-    this.#show(page);
-    this.#select();
+    if (!page || !this.#show(page)) return;
+    if (waiting && page.lastOperation === operation) {
+      this.#waitingUndo = { ...waiting, operation };
+    } else if (waiting && page.score.revision !== revision) {
+      const { event } = currentStop(before);
+      if (!hasTarget(currentCell(this.#now()), before.selected, event)) this.#lostTargetThrough = waiting.through;
+    }
+    this.#select(before.selected);
   }
 
   async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
@@ -653,16 +715,15 @@ export class Editor {
     const page = await this.#reach(() =>
       this.#port.read(session, staff === undefined ? request : { ...request, staff }),
     );
-    if (page) this.#show(page);
-    else this.#lostMoves += 1;
-    return page !== null;
+    return page !== null && this.#show(page);
   }
 
-  /** Shows a page unless a newer one of the same session is there already. */
-  #show(page: Page): void {
+  /** Only a page for the current session can replace it, and revisions never go backwards. */
+  #show(page: Page): boolean {
     const { score } = this.#now().page;
-    const older = page.score.session === score.session && BigInt(page.score.revision) < BigInt(score.revision);
-    if (!older) this.#update({ page, caret: page.caret });
+    if (page.score.session !== score.session || BigInt(page.score.revision) < BigInt(score.revision)) return false;
+    this.#update({ page, caret: page.caret });
+    return true;
   }
 
   #caretRequest(): CaretRequest {
@@ -713,6 +774,11 @@ export function currentCell(state: EditorState): Cell {
   return cell;
 }
 
+function hasTarget(cell: Cell, note: Name | null, event: Name | null): boolean {
+  if (note !== null) return cell.kind === "notes" && cell.notes.some((own) => own.note === note);
+  return cell.kind === "space" ? event === null : cell.event === event;
+}
+
 function cellIn(score: ScoreWindow, staff: Name, voice: number, measure: Name, index: number): Cell | undefined {
   const own = score.parts.flatMap((part) => part.staves).find((own) => own.staff === staff);
   const bar = own?.bars.find((bar) => bar.measure === measure);
@@ -723,6 +789,13 @@ export function selectedNote(state: EditorState): NoteView | null {
   const cell = currentCell(state);
   if (cell.kind !== "notes") return null;
   return cell.notes.find((note) => note.note === state.selected) ?? null;
+}
+
+/** The staff position uses a note's written spelling when the cursor is on that selected note. */
+export function pitchAtCaret(state: EditorState, note = selectedNote(state)): Pitch | undefined {
+  const { ladder } = currentBar(state);
+  if (note?.written && placeOf(ladder, note) === state.place) return note.written;
+  return ladder.find(({ place }) => place === state.place)?.pitch;
 }
 
 /** The length of the note or rest at the caret, or what a new one would get. */

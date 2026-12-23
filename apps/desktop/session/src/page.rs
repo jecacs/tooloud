@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Clef, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
     MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, SpelledPitch, StaffId,
-    Step, VoiceNumber, VoiceSlot, WrittenValue,
+    Step, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::names::Names;
@@ -21,7 +21,7 @@ use crate::protocol::{
 /// A cell with its place in time.
 struct TimedCell {
     onset: Rational,
-    length: Rational,
+    end: Rational,
     cell: Cell,
 }
 
@@ -129,6 +129,7 @@ pub(crate) fn page(
     project: &Project,
     names: &mut Names,
     wish: &Wish,
+    last_operation: Option<String>,
     can_undo: bool,
     can_redo: bool,
 ) -> Page {
@@ -195,6 +196,7 @@ pub(crate) fn page(
     // Every bar has a place at its start, so the caret always finds one.
     let caret = resolve(&stops, caret_bar + 1, wanted).unwrap_or(0);
     Page {
+        last_operation,
         score: ScoreWindow {
             session: names.session.clone(),
             revision: project.revision().get().to_string(),
@@ -326,39 +328,36 @@ fn cells<'a>(
             };
             TimedCell {
                 onset,
-                length: event.length().value(),
+                end: event.end().value(),
                 cell,
             }
         })
         .collect();
     for gap in project.measure_gaps(slot, measure.id()).unwrap_or_default() {
-        let pieces = pieces(gap.start.value(), gap.end.value());
-        cells.extend(pieces.into_iter().map(|(onset, value)| TimedCell {
-            onset,
-            length: value.length().value(),
-            cell: Cell::Space {
-                onset: onset.to_string(),
-                value: value.into(),
-            },
-        }));
+        cells.extend(pieces(gap.start.value(), gap.end.value()));
     }
     cells.sort_by_key(|cell| cell.onset);
     cells
 }
 
 /// Cuts empty time at every quarter note, so that a blank bar keeps even room.
-///
-/// A rest of the time that no plain note value fills, such as the end of an
-/// incomplete tuplet, gets no room of its own.
-fn pieces(start: Rational, end: Rational) -> Vec<(Rational, WrittenValue)> {
+fn pieces(start: Rational, end: Rational) -> Vec<TimedCell> {
     const VALUES: [NoteValue; 6] = [
         NoteValue::Quarter,
         NoteValue::Eighth,
         NoteValue::Sixteenth,
         NoteValue::ThirtySecond,
         NoteValue::SixtyFourth,
-        NoteValue::HundredTwentyEighth,
+        SHORTEST_SPACE,
     ];
+    let space = |onset: Rational, end, value: WrittenValue| TimedCell {
+        onset,
+        end,
+        cell: Cell::Space {
+            onset: onset.to_string(),
+            value: value.into(),
+        },
+    };
     let mut pieces = Vec::new();
     let mut from = start;
     while from < end {
@@ -375,29 +374,53 @@ fn pieces(start: Rational, end: Rational) -> Vec<(Rational, WrittenValue)> {
                 .checked_add(value.length().value())
                 .filter(|after| *after <= until)
             {
-                pieces.push((at, value));
+                pieces.push(space(at, after, value));
                 at = after;
             }
+        }
+        if at < until {
+            // The caret uses exact endpoints even when the remaining space has
+            // no exact written value and the drawing needs a placeholder.
+            let value = space_remainder(at, until).unwrap_or_else(|| {
+                WrittenValue::new(SHORTEST_SPACE, 0).expect("an undotted value is valid")
+            });
+            pieces.push(space(at, until, value));
         }
         from = until;
     }
     pieces
 }
 
+const SHORTEST_SPACE: NoteValue = NoteValue::HundredTwentyEighth;
+
+/// Expresses a small remainder as a fraction of a 128th note, for drawing.
+fn space_remainder(start: Rational, end: Rational) -> Option<WrittenValue> {
+    let negative_start = Rational::new(-start.numerator(), start.denominator()).ok()?;
+    let length = end.checked_add(negative_start)?;
+    let ratio = length.checked_mul(Rational::new(32, 1).ok()?)?;
+    let actual = u16::try_from(ratio.denominator()).ok()?;
+    let normal = u16::try_from(ratio.numerator()).ok()?;
+    let ratio = TupletRatio::new(actual, normal).ok()?;
+    WrittenValue::with_tuplet(SHORTEST_SPACE, 0, ratio).ok()
+}
+
 /// Returns the first multiple of `unit` after `at`.
 fn next(at: Rational, unit: Rational) -> Option<Rational> {
-    let inverse = Rational::new(
-        i64::try_from(unit.denominator()).ok()?,
-        u64::try_from(unit.numerator()).ok()?,
-    )
-    .ok()?;
-    let ratio = at.checked_mul(inverse)?;
-    let whole = ratio
-        .numerator()
-        .div_euclid(i64::try_from(ratio.denominator()).ok()?);
-    Rational::new(whole.checked_add(1)?, 1)
+    let (numerator, denominator) = grid_ratio(at, unit);
+    let whole = numerator.div_euclid(denominator);
+    Rational::new(i64::try_from(whole + 1).ok()?, 1)
         .ok()?
         .checked_mul(unit)
+}
+
+/// Keeps `at / unit` wide until division by the positive grid unit. The
+/// intermediate ratio can exceed `Rational` even for small musical positions.
+fn grid_ratio(at: Rational, unit: Rational) -> (i128, i128) {
+    debug_assert!(unit.numerator() > 0);
+    (
+        i128::from(at.numerator()) * i128::from(unit.denominator()),
+        i128::from(at.denominator()) * i128::from(unit.numerator()),
+    )
 }
 
 /// Lists the places for the caret in one bar.
@@ -418,8 +441,7 @@ fn caret_stops(cells: &[TimedCell], step: Rational, keep: Option<Rational>) -> V
             onsets.push(timed.onset);
             gap_starts = true;
         } else {
-            let end = timed.onset.checked_add(timed.length);
-            let inside = |at: &Rational| *at >= timed.onset && end.is_some_and(|end| *at < end);
+            let inside = |at: &Rational| *at >= timed.onset && *at < timed.end;
             if gap_starts || is_multiple(timed.onset, step) {
                 onsets.push(timed.onset);
             }
@@ -471,13 +493,8 @@ fn beat(onset: &str, measure: &Measure) -> String {
 }
 
 fn is_multiple(at: Rational, unit: Rational) -> bool {
-    let inverse = i64::try_from(unit.denominator())
-        .ok()
-        .zip(u64::try_from(unit.numerator()).ok())
-        .and_then(|(top, bottom)| Rational::new(top, bottom).ok());
-    inverse
-        .and_then(|inverse| at.checked_mul(inverse))
-        .is_some_and(|ratio| ratio.denominator() == 1)
+    let (numerator, denominator) = grid_ratio(at, unit);
+    numerator % denominator == 0
 }
 
 /// How far an onset lies into its cell. Only drawing uses this number.
@@ -486,8 +503,13 @@ fn is_multiple(at: Rational, unit: Rational) -> bool {
     reason = "a position on the screen needs no exact value"
 )]
 fn share(onset: Rational, timed: &TimedCell) -> f64 {
-    let number = |value: Rational| value.numerator() as f64 / value.denominator() as f64;
-    (number(onset) - number(timed.onset)) / number(timed.length)
+    let distance = |end: Rational| {
+        // Subtract before converting so near-equal endpoints remain distinct.
+        let numerator = i128::from(end.numerator()) * i128::from(timed.onset.denominator())
+            - i128::from(timed.onset.numerator()) * i128::from(end.denominator());
+        numerator as f64 / end.denominator() as f64
+    };
+    (distance(onset) / distance(timed.end)).min(1.0 - f64::EPSILON / 2.0)
 }
 
 fn bar_view(

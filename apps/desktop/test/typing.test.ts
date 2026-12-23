@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type Click, currentCell, currentStop, Editor, selectedNote } from "../src/editor/editor.ts";
 import { gestureFor } from "../src/editor/keys.ts";
+import { describe as describePosition } from "../src/editor/words.ts";
 import type { ScoreChoice } from "../src/session/protocol.ts";
 import { type RustPort, startRust } from "./rust.ts";
 
@@ -202,6 +203,22 @@ describe("the staff", () => {
 
     // The same pitch again is no change.
     await press("Enter");
+    expect(now().page.score.revision).toBe("2");
+  });
+
+  test("Enter preserves an existing natural, and typing its letter uses the key signature", async () => {
+    await open();
+    await press("1", "Enter", "Ctrl+ArrowUp");
+    const note = selectedNote(now())?.note;
+    expect(note).toBeTruthy();
+    expect(describePosition(now())).toBe("beat 1, at F5: F5, sounds F4, string 1 fret 1, quarter");
+    await press("Enter");
+    expect(selectedNote(now())).toMatchObject({ note, written: { step: "F", alteration: 0, octave: 5 } });
+    expect(music()).toMatchObject([{ notes: [{ written: "F5", midi: 65, at: "1/1" }] }]);
+    expect(now().page).toMatchObject({ score: { revision: "1" }, canUndo: true, canRedo: false });
+
+    await press("f");
+    expect(music()).toMatchObject([{ notes: [{ note, written: "F♯5", midi: 66, at: "1/2" }] }]);
     expect(now().page.score.revision).toBe("2");
   });
 
@@ -525,6 +542,23 @@ test("two notes on one string are written and reported, not refused", async () =
   expect(now().problem).toBeNull();
   expect(selectedNote(now())?.diagnostics).toEqual(["One string cannot sound two notes at once."]);
   expect(now().page.score.revision).toBe("3");
+});
+
+test("a fret edits the selected tone when two notes share its string", async () => {
+  await open();
+  await press("0", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown");
+  const [e, b] = music()?.[0]?.notes ?? [];
+  expect(e).toMatchObject({ written: "E5", at: "2/5" });
+  expect(b).toMatchObject({ written: "B4", at: "2/0" });
+  await press("Ctrl+ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown", "Ctrl+ArrowDown");
+  expect(now().selected).toBe(b?.note);
+
+  await press("7");
+  expect(music()).toMatchObject([{ notes: [e, { note: b?.note, midi: 66, at: "2/7" }] }]);
+  expect(now()).toMatchObject({ selected: b?.note, page: { score: { revision: "4" } } });
+  await press("Ctrl+z");
+  expect(music()).toMatchObject([{ notes: [e, b] }]);
+  expect(now()).toMatchObject({ selected: b?.note, page: { score: { revision: "5" } } });
 });
 
 test("longer and shorter begin at the note under the caret", async () => {

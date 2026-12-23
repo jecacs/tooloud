@@ -239,6 +239,21 @@ describe("time", () => {
     expect(rests[0]?.x).toBeLessThan(cell?.x ?? 0);
   });
 
+  test("gives a gap shorter than a renderer tick its own insertion column", async () => {
+    const gap = value("hundredTwentyEighth", 0, { actual: 125, normal: 4 });
+    const layout = await layOut(
+      guitar([space("0", gap), notes("e1", "1/1000", quarter, note("n1", "E5", { string: 1, fret: 0 }))]),
+    );
+    const [empty, sounded] = layout.geometry.cells;
+    expect(empty).toMatchObject({ onset: "0", event: null });
+    expect(sounded).toMatchObject({ onset: "1/1000", event: "e1" });
+    expect(empty?.end).toBeGreaterThan(empty?.x ?? Infinity);
+    expect(empty?.end).toBe(sounded?.x);
+    const signs = signsOf(layout);
+    expect(signs.filter(({ code }) => code >= 0xe4e0 && code <= 0xe4f4)).toHaveLength(0);
+    expect(signs.filter(({ code }) => code >= 0xe880 && code <= 0xe889)).toHaveLength(0);
+  });
+
   test("keeps a whole note on its beat and centers a whole rest", async () => {
     const tone = note("n1", "A4", { string: 3, fret: 2 });
     const layout = await layOut(guitar(blank(), [notes("e1", "0", whole, tone)], [rest("e2", "0", whole)]));

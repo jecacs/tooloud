@@ -191,7 +191,9 @@ test("an undo that waited takes back the action that had arrived after all", asy
   );
   await editor.open("guitar");
   void editor.perform(digit(0));
+  void editor.perform(right);
   await editor.perform({ do: "undo" });
+  expect(editor.state()).toMatchObject({ problem: { kind: "lost" }, waiting: 2 });
   isDeaf = false;
   await editor.perform({ do: "cancel" });
   await editor.idle();

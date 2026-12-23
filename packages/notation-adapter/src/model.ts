@@ -102,6 +102,11 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
           const built = voiceView.cells.map((cell) => {
             const beat = buildBeat(cell, part.instrument, notes);
             voice.addBeat(beat);
+            if (cell.kind === "space" && cell.value.tuplet) {
+              // alphaTab truncates to MIDI ticks. A shorter gap still needs a column.
+              beat.updateDurations();
+              if (beat.displayDuration === 0) beat.overrideDisplayDuration = 1;
+            }
             return beat;
           });
           // alphaTab cannot chain a voice without beats.

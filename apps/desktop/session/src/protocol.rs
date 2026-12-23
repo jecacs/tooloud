@@ -296,6 +296,8 @@ pub enum Edit {
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub score: ScoreWindow,
+    /// The operation that advanced the revision, or None in a newly opened session.
+    pub last_operation: Option<String>,
     pub staff: Name,
     pub voice: u8,
     pub stops: Vec<CaretStop>,
@@ -422,10 +424,9 @@ pub enum Cell {
         onset: String,
         value: Value,
     },
-    Space {
-        onset: String,
-        value: Value,
-    },
+    /// Empty time. If an exact gap does not fit a written value, the value
+    /// supplies room for drawing and the session still places the caret exactly.
+    Space { onset: String, value: Value },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -442,6 +443,8 @@ pub struct NoteView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Submitted {
     pub reply: Reply,
+    /// The current score. Undo and Redo follow the changed region when their
+    /// receipt still describes the current revision.
     pub page: Page,
 }
 

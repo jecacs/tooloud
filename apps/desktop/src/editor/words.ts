@@ -1,5 +1,5 @@
 import type { NoteBase, NoteView, Pitch, WrittenValue } from "@too-loud/notation-adapter";
-import { currentBar, currentCell, currentStop, type EditorState, selectedNote } from "./editor.ts";
+import { currentCell, currentStop, type EditorState, pitchAtCaret, selectedNote } from "./editor.ts";
 
 const SIGNS: Readonly<Record<number, string>> = { [-2]: "𝄫", [-1]: "♭", 0: "", 1: "♯", 2: "𝄪" };
 
@@ -22,7 +22,7 @@ const valueText = ({ base, dots }: WrittenValue): string =>
 /** Says where in its bar the caret is and what is there, for the eye and for screen readers. */
 export function describe(state: EditorState): string {
   const { beat } = currentStop(state);
-  const pitch = currentBar(state).ladder.find(({ place }) => place === state.place)?.pitch;
+  const pitch = state.view === "staff" ? pitchAtCaret(state) : undefined;
   const line = state.view === "tab" ? `, string ${state.string}` : pitch ? `, at ${pitchText(pitch)}` : "";
   return `beat ${beat}${line}: ${contentText(state)}`;
 }

@@ -88,6 +88,8 @@ export interface CaretStop {
 
 export interface Page {
   readonly score: ScoreWindow;
+  /** The operation that advanced the revision, or null in a newly opened session. */
+  readonly lastOperation: string | null;
   readonly staff: Name;
   readonly voice: number;
   readonly stops: readonly CaretStop[];
@@ -123,8 +125,8 @@ export type Reply =
 export interface Submitted {
   readonly reply: Reply;
   /**
-   * The score as it is now, whatever the reply says. After Undo and Redo the
-   * caret stands where the music changed, not where the request wanted it.
+   * The current score. Undo and Redo follow the changed region when their
+   * receipt still describes the current revision.
    */
   readonly page: Page;
 }

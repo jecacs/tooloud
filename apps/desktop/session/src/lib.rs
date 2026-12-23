@@ -19,9 +19,8 @@ use std::collections::HashMap;
 use librecompose_project_core::{
     Action as CoreAction, Command, CommandError, CommandResult, CommandService, EditError, Event,
     EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId, MeasurePosition,
-    Note, NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan,
-    Rejection, Request, Revision, SessionId, StaffId, StringNumber, VoiceNumber, VoiceSlot,
-    WrittenValue,
+    NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan, Rejection,
+    Request, Revision, SessionId, StaffId, StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +124,7 @@ fn json<T: Serialize>(result: Result<T, CallError>) -> String {
 struct Session {
     service: CommandService,
     names: Names,
+    last_operation: Option<String>,
     /// Every accepted action with the request that the core compared. A retry
     /// must send the same request again, even if the music has changed since.
     accepted: HashMap<OperationId, (Intent, Request)>,
@@ -149,6 +149,7 @@ impl Session {
         Ok(Self {
             service: CommandService::open(project, session),
             names: Names::new(format!("s{number}")),
+            last_operation: None,
             accepted: HashMap::new(),
         })
     }
@@ -161,7 +162,14 @@ impl Session {
         let can_undo = self.service.undo_stack().len() > 0;
         let can_redo = self.service.redo_stack().len() > 0;
         let project = self.service.snapshot();
-        page::page(project, &mut self.names, wish, can_undo, can_redo)
+        page::page(
+            project,
+            &mut self.names,
+            wish,
+            self.last_operation.clone(),
+            can_undo,
+            can_redo,
+        )
     }
 
     /// Submits one action. After Undo and Redo it also returns where the music
@@ -193,8 +201,13 @@ impl Session {
             Ok(receipt) => {
                 let text = intent.operation.clone();
                 self.accepted.insert(operation, (intent, request));
-                if let Outcome::Undone { region, .. } | Outcome::Redone { region, .. } =
-                    &receipt.outcome
+                let revision = self.service.revision();
+                if revision != current {
+                    self.last_operation = Some(text.clone());
+                }
+                if receipt.revision == revision
+                    && let Outcome::Undone { region, .. } | Outcome::Redone { region, .. } =
+                        &receipt.outcome
                 {
                     restored = region.first().copied();
                 }
@@ -208,7 +221,7 @@ impl Session {
                 current: current.get().to_string(),
             },
             Err(error) => {
-                let choices = self.free_strings(&intent.action, &error);
+                let choices = self.free_strings(&intent.action, &request.action, &error);
                 Reply::Refused {
                     refusal: choices.unwrap_or_else(|| refusal(&error)),
                 }
@@ -221,17 +234,31 @@ impl Session {
     /// note of the chord uses. The core knows the strings for a note that
     /// exists. A new note gets them here, when its action names none or one
     /// that cannot play it.
-    fn free_strings(&self, action: &Action, error: &CommandError) -> Option<Refusal> {
+    fn free_strings(
+        &self,
+        action: &Action,
+        request: &CoreAction,
+        error: &CommandError,
+    ) -> Option<Refusal> {
         let CommandError::Rejected { command, reason } = error else {
             return None;
         };
-        let Action::Edit { edits } = action else {
+        let (Action::Edit { edits }, CoreAction::Edit { commands, .. }) = (action, request) else {
             return None;
         };
         let edit = edits.get(*command)?;
+        let before = &commands[..*command];
         let (mut stops, others) = match (reason, edit) {
             (Rejection::ChooseString(stops), Edit::ChangePitch { note, .. }) => {
-                (stops.clone(), self.others(self.names.notes.find(note)?))
+                let note = self.names.notes.find(note)?;
+                let (_, event) = self
+                    .events()
+                    .find(|(_, event)| event.notes().iter().any(|own| own.id() == note))?;
+                let others = occupied_strings(event, before)
+                    .into_iter()
+                    .filter(|(own, _)| *own != Some(note))
+                    .collect();
+                (stops.clone(), others)
             }
             (
                 Rejection::Note(
@@ -249,11 +276,11 @@ impl Session {
                 Edit::AddWritten { event, pitch, .. },
             ) => {
                 let (staff, event) = self.find(self.names.events.find(event)?)?;
-                (self.stops(staff, *pitch)?, strings(event.notes()))
+                (self.stops(staff, *pitch)?, occupied_strings(event, before))
             }
             _ => return None,
         };
-        stops.retain(|stop| !others.contains(&stop.string()));
+        stops.retain(|stop| others.iter().all(|(_, string)| *string != stop.string()));
         Some(rejection(&if stops.is_empty() {
             Rejection::NoPlayableString
         } else {
@@ -272,15 +299,6 @@ impl Session {
         Some(instrument.fingerings_for(sounding.midi()))
     }
 
-    /// Returns the strings of the other notes in the chord of a note.
-    fn others(&self, note: NoteId) -> Vec<StringNumber> {
-        let event = self
-            .events()
-            .find(|(_, event)| event.notes().iter().any(|own| own.id() == note));
-        let notes = event.map_or(&[][..], |(_, event)| event.notes());
-        strings(notes.iter().filter(|own| own.id() != note))
-    }
-
     fn request(
         &self,
         intent: &Intent,
@@ -290,13 +308,16 @@ impl Session {
         let action = match &intent.action {
             Action::Undo => CoreAction::Undo,
             Action::Redo => CoreAction::Redo,
-            Action::Edit { edits } => CoreAction::Edit {
-                commands: edits
-                    .iter()
-                    .map(|edit| self.command(edit))
-                    .collect::<Result<_, _>>()?,
-                playability: Playability::Report,
-            },
+            Action::Edit { edits } => {
+                let mut commands = Vec::with_capacity(edits.len());
+                for edit in edits {
+                    commands.push(self.command(edit, &commands)?);
+                }
+                CoreAction::Edit {
+                    commands,
+                    playability: Playability::Report,
+                }
+            }
         };
         Ok(Request {
             project: self.service.snapshot().id(),
@@ -307,7 +328,7 @@ impl Session {
         })
     }
 
-    fn command(&self, edit: &Edit) -> Result<Command, Refused> {
+    fn command(&self, edit: &Edit, before: &[Command]) -> Result<Command, Refused> {
         Ok(match edit {
             Edit::InsertFret { at, value, stop } => {
                 let (voice, position) = self.place(at)?;
@@ -360,10 +381,22 @@ impl Session {
                 event,
                 pitch,
                 string,
-            } => Command::AddChordTone {
-                event: EventRef::Existing(self.event(event)?),
-                input: written_input(*pitch, self.free(event, *string))?,
-            },
+            } => {
+                let event = self.event(event)?;
+                // A string already used in the chord is treated as a request
+                // for a choice, just like a missing string.
+                let string = string.filter(|requested| {
+                    self.find(event).is_none_or(|(_, event)| {
+                        occupied_strings(event, before)
+                            .into_iter()
+                            .all(|(_, string)| string.get() != *requested)
+                    })
+                });
+                Command::AddChordTone {
+                    event: EventRef::Existing(event),
+                    input: written_input(*pitch, string)?,
+                }
+            }
             Edit::ChangeFret { note, stop } => {
                 let note = self.note(note)?;
                 let description = self.service.snapshot().describe_note(note);
@@ -418,14 +451,6 @@ impl Session {
 
     fn event(&self, name: &str) -> Result<EventId, CallError> {
         self.names.events.find(name).ok_or_else(|| unknown(name))
-    }
-
-    /// Drops the wish for a string that already plays a note of the chord. Then
-    /// the musician is asked, as for any pitch without a string.
-    fn free(&self, event: &str, string: Option<u8>) -> Option<u8> {
-        let event = self.names.events.find(event).and_then(|id| self.find(id));
-        let taken = event.map_or_else(Vec::new, |(_, event)| strings(event.notes()));
-        string.filter(|string| taken.iter().all(|taken| taken.get() != *string))
     }
 
     /// Finds an event that is still in the score, and its staff.
@@ -499,9 +524,54 @@ impl Session {
     }
 }
 
-fn strings<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Vec<StringNumber> {
-    let stops = notes.into_iter().filter_map(Note::fingering);
-    stops.map(Fingering::string).collect()
+/// Tracks which strings earlier commands would use in this chord. Only the
+/// core applies and validates the batch. New tones have no name a later
+/// command could target.
+fn occupied_strings(event: &Event, before: &[Command]) -> Vec<(Option<NoteId>, StringNumber)> {
+    let mut strings: Vec<_> = event
+        .notes()
+        .iter()
+        .filter_map(|note| Some((Some(note.id()), note.fingering()?.string())))
+        .collect();
+    for command in before {
+        let (note, changed) = match *command {
+            Command::AddChordTone {
+                event: EventRef::Existing(id),
+                input,
+            } if id == event.id() => {
+                let string = match input {
+                    NoteInput::Fret { fingering, .. } => fingering.string(),
+                    NoteInput::Written { string, .. } => string,
+                    _ => continue,
+                };
+                strings.push((None, string));
+                continue;
+            }
+            Command::DeleteEvent {
+                event: EventRef::Existing(id),
+            } if id == event.id() => {
+                strings.clear();
+                break;
+            }
+            Command::DeleteNote { note } => {
+                strings.retain(|(id, _)| *id != Some(note));
+                continue;
+            }
+            Command::ChangeFret {
+                note, fingering, ..
+            } => (note, fingering.string()),
+            Command::ChangeWrittenPitch {
+                note,
+                string: Some(string),
+                ..
+            } => (note, string),
+            _ => continue,
+        };
+        if let Some((_, string)) = strings.iter_mut().find(|(id, _)| *id == Some(note)) {
+            *string = changed;
+        }
+    }
+    strings
 }
 
 /// Reads an operation number: exactly 32 lower-case hexadecimal digits.
