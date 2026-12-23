@@ -62,7 +62,7 @@ impl KeySignature {
     }
 
     /// Returns the alteration that the signature gives a step.
-    fn alteration_of(self, step: Step) -> Alteration {
+    pub fn alteration_of(self, step: Step) -> Alteration {
         const SHARPS: [Step; 7] = [
             Step::F,
             Step::C,

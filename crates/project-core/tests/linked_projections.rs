@@ -6,9 +6,9 @@
 
 use librecompose_project_core::{
     Alteration, AttackSound, Capo, Diagnostic, EditError, Event, EventId, Fingering, Fret,
-    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition,
-    NotationNote, NotationPitch, Note, NoteId, NoteReplacement, NoteSource, NoteValue,
-    OrdinaryLength, Part, PartId, PotentialAttack, Project, ProjectId, Rational, Score,
+    FrettedInstrument, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
+    MeasurePosition, NotationNote, NotationPitch, Note, NoteId, NoteReplacement, NoteSource,
+    NoteValue, OrdinaryLength, Part, PartId, PotentialAttack, Project, ProjectId, Rational, Score,
     SpelledPitch, Staff, StaffId, Step, StringCount, StringNumber, TabNote, Timeline, Tuning,
     ValueError, Voice, VoiceNumber, VoiceSlot, WrittenPitchEdit, WrittenValue,
 };
@@ -367,6 +367,38 @@ mod instrument {
     }
 
     #[test]
+    fn a_neck_lists_every_stop_of_a_pitch_from_string_one() {
+        let stops = |highest_fret, capo, midi| {
+            FrettedInstrument::guitar(
+                Tuning::standard_guitar(),
+                Fret::new(highest_fret),
+                Capo::at_fret(capo),
+            )
+            .unwrap()
+            .fingerings_for(midi)
+            .iter()
+            .map(|stop| (stop.string().get(), stop.fret().get()))
+            .collect::<Vec<_>>()
+        };
+
+        // Sounding D4.
+        assert_eq!(
+            stops(22, 0, 62),
+            [(2, 3), (3, 7), (4, 12), (5, 17), (6, 22)]
+        );
+        assert_eq!(stops(21, 0, 62), [(2, 3), (3, 7), (4, 12), (5, 17)]);
+        // Frets count from the capo, and the neck ends where it did.
+        assert_eq!(
+            stops(22, 2, 62),
+            [(2, 1), (3, 5), (4, 10), (5, 15), (6, 20)]
+        );
+        // The highest pitch of the neck, and the first ones past both ends.
+        assert_eq!(stops(22, 0, 86), [(1, 22)]);
+        assert_eq!(stops(22, 0, 87), []);
+        assert_eq!(stops(22, 0, 39), []);
+    }
+
+    #[test]
     fn a_stop_past_the_fretboard_reports_its_range_before_its_pitch() {
         // E4 stored at string 1 fret 23 on a 22-fret guitar: the stop lies past
         // the fretboard and would sound E♭6 rather than E4.
@@ -714,6 +746,25 @@ fn replacement(edit: WrittenPitchEdit) -> NoteReplacement {
         WrittenPitchEdit::Replacement(replacement) => replacement,
         other => panic!("expected a replacement, got {other:?}"),
     }
+}
+
+#[test]
+fn a_key_alters_the_steps_that_it_names() {
+    use Step::{A, B, C, D, E, F, G};
+    let altered = |fifths, alteration| {
+        [C, D, E, F, G, A, B]
+            .into_iter()
+            .filter(|step| key(fifths).alteration_of(*step) == alteration)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(altered(1, Alteration::Sharp), [F]);
+    assert_eq!(altered(1, Alteration::Natural), [C, D, E, G, A, B]);
+    assert_eq!(altered(0, Alteration::Natural), [C, D, E, F, G, A, B]);
+    assert_eq!(altered(-2, Alteration::Flat), [E, B]);
+    assert_eq!(altered(-2, Alteration::Natural), [C, D, F, G, A]);
+    assert_eq!(altered(7, Alteration::Sharp), [C, D, E, F, G, A, B]);
+    assert_eq!(altered(-7, Alteration::Flat), [C, D, E, F, G, A, B]);
 }
 
 mod fret_edits {

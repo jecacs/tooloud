@@ -355,7 +355,7 @@ impl FrettedInstrument {
 
     /// Returns every string and fret that stops a MIDI note within the
     /// fretboard, string 1 first.
-    pub(crate) fn fingerings_for(&self, midi: u8) -> Vec<Fingering> {
+    pub fn fingerings_for(&self, midi: u8) -> Vec<Fingering> {
         (1..=u8::MAX)
             .take(self.tuning.open_strings().len())
             .filter_map(|number| {
