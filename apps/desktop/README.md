@@ -59,7 +59,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Where | Keys | Effect |
 |---|---|---|
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
-| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Any other key enters it first. |
+| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Any other key enters it first. |
 | TAB | `↑` `↓` | Another string |
 | Staff | `A`–`G` | Write the nearest pitch of that name in the key |
 | Staff | `↑` `↓`, `Enter` | Pick a line or a space, then write its pitch or give it to the selected note |
@@ -73,7 +73,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `R`, `Delete` | A rest, or remove the note |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
 
-When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. A click on a note or on an empty place moves the caret there and changes nothing.
+When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. What you type before the list appears waits for your choice, also an `Enter`. A click on a note or on an empty place moves the caret there and changes nothing.
 
 ## Check it
 
@@ -111,8 +111,8 @@ src-tauri/linux/local-webkit.sh run npm run tauri dev
 
 | Folder | Content |
 |---|---|
-| `session` | One open score behind four calls: open, read, submit, close. It uses the project core and knows no window system. |
-| `src-tauri` | The native window. It passes the four calls on and refuses every other. |
+| `session` | One open score behind three calls: open, read, submit. It uses the project core and knows no window system. |
+| `src-tauri` | The native window. It passes the three calls on and refuses every other. |
 | `src/editor` | The caret, the selection and the queue of gestures. It holds no music. |
 | `src/session` | The messages between the window and Rust |
 | `test` | Tests of the window against the real Rust session |

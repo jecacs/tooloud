@@ -19,7 +19,7 @@ use crate::protocol::{CallError, ScoreChoice};
 const FIRST: u128 = 1 << 100;
 
 /// Why an example could not be built. Only a mistake in this file does that.
-struct Broken(String);
+pub(crate) struct Broken(String);
 
 impl From<ValueError> for Broken {
     fn from(error: ValueError) -> Self {
@@ -39,12 +39,12 @@ impl From<librecompose_project_core::CommandError> for Broken {
     }
 }
 
-type Built<T> = Result<T, Broken>;
+pub(crate) type Built<T> = Result<T, Broken>;
 
 pub(crate) fn project(choice: ScoreChoice) -> Result<Project, CallError> {
     match choice {
-        ScoreChoice::Guitar => guitar(8, false),
-        ScoreChoice::LongGuitar => guitar(256, true),
+        ScoreChoice::Guitar => guitar(8, 1, false),
+        ScoreChoice::LongGuitar => guitar(256, 1, true),
         ScoreChoice::Piano => piano(),
         ScoreChoice::Percussion => percussion(),
         ScoreChoice::Clarinet => clarinet(),
@@ -56,11 +56,11 @@ pub(crate) fn no_sharps_or_flats() -> KeySignature {
     KeySignature::new(0).expect("a key without sharps or flats exists")
 }
 
-/// A standard six-string guitar in G major, 4/4, with 22 frets and no capo.
-/// Empty, or with a riff that repeats every four bars.
-fn guitar(bars: usize, riff: bool) -> Built<Project> {
+/// A standard six-string guitar in 4/4, with 22 frets and no capo. The key has
+/// so many sharps, or flats below zero. Empty, or with a riff that repeats every four bars.
+pub(crate) fn guitar(bars: usize, sharps: i8, riff: bool) -> Built<Project> {
     let instrument = InstrumentAssignment::standard_guitar(Capo::NONE)?;
-    let key = KeySignature::new(1)?;
+    let key = KeySignature::new(sharps)?;
     let blank = blank(bars, instrument, &[(Clef::TrebleOctaveDown, Some(key))])?;
     if !riff {
         return Ok(blank);

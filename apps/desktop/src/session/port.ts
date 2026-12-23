@@ -11,7 +11,7 @@ export class CallError extends Error {
   }
 }
 
-type Send = <T>(call: "open" | "read" | "submit" | "close", body: object) => Promise<T>;
+type Send = <T>(call: "open" | "read" | "submit", body: object) => Promise<T>;
 
 /** The native window asks Rust directly. */
 const native: Send = async <T>(call: string, body: object) => {
@@ -49,8 +49,5 @@ export function connect(): SessionPort {
     open: (score, page) => send<Page>("open", { score, page }),
     read: (session, page) => send<Page>("read", { session, page }),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
-    close: async (session) => {
-      await send("close", { session });
-    },
   };
 }

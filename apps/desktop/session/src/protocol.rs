@@ -195,11 +195,6 @@ pub struct SubmitCall {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub struct CloseCall {
-    pub session: Name,
-}
-
-#[derive(Clone, Debug, Deserialize)]
 pub struct PageRequest {
     pub first: usize,
     pub count: usize,

@@ -43,10 +43,24 @@ try {
   passed("a right click does not offer to reload the page");
 
   const error = await app.page(() =>
-    window.__TAURI_INTERNALS__.invoke("close", { call: { session: "none" } }).then(
-      () => null,
-      (error) => error,
-    ),
+    window.__TAURI_INTERNALS__
+      .invoke("read", {
+        call: {
+          session: "none",
+          page: {
+            first: 1,
+            count: 8,
+            step: { base: "quarter", dots: 0, tuplet: null },
+            staff: null,
+            voice: 1,
+            caret: null,
+          },
+        },
+      })
+      .then(
+        () => null,
+        (error) => error,
+      ),
   );
   assert.equal(error.reason, "closedSession");
   passed("a wrong call of an allowed command answers with a reason");

@@ -32,15 +32,15 @@ Every version is pinned in a lock file. The Rust core still builds without any p
 
 | Part | Responsibility |
 |---|---|
-| [`apps/desktop/session`](../../apps/desktop/session/src/lib.rs) | One open score behind four calls. It owns the `CommandService`, hands out names for identities and projects a run of bars. |
+| [`apps/desktop/session`](../../apps/desktop/session/src/lib.rs) | One open score behind three calls. It owns the `CommandService`, hands out names for identities and projects a run of bars. |
 | [`apps/desktop/src`](../../apps/desktop/src/editor/editor.ts) | The window: caret, selection, keys, messages beside the music, and a queue that runs one gesture after the other. |
 | [`packages/notation-adapter`](../../packages/notation-adapter/src/contract.ts) | Draws a projection, tells where each note, column and line is, and keeps late drawings off the page. |
-| [`apps/desktop/src-tauri`](../../apps/desktop/src-tauri/src/lib.rs) | The native window. It passes on the four calls and [nothing else](../architecture/16-security-boundaries.md#the-page-of-the-desktop-window). |
+| [`apps/desktop/src-tauri`](../../apps/desktop/src-tauri/src/lib.rs) | The native window. It passes on the three calls and [nothing else](../architecture/16-security-boundaries.md#the-page-of-the-desktop-window). |
 | [`tests/renderer-comparison`](../../tests/renderer-comparison) | The same scores drawn by alphaTab and Verovio through the same interface. |
 
 The core changed in one place: two functions that it used inside are public now. The editor needs them to offer strings for a note that does not exist yet and to know the pitch of each line and space. [Two tests](../../crates/project-core/tests/linked_projections.rs) hold their values.
 
-Identities of the core have 128 bits and revisions 64. The window sees neither as a number. The session hands out a name such as `s1n1` for each identity and forgets all names when it closes. Revisions travel as decimal text, onsets as exact fractions such as `7/2`. A session belongs to one project, so its name stands for both.
+Identities of the core have 128 bits and revisions 64. The window sees neither as a number. The session hands out a name such as `s1n1` for each identity and forgets all names when another score opens. Revisions travel as decimal text, onsets as exact fractions such as `7/2`. A session belongs to one project, so its name stands for both.
 
 ## The first note, step by step
 
@@ -60,7 +60,7 @@ The note keeps its onset 0, its length of one quarter and one potential attack. 
 
 ## Acceptance cases
 
-The Rust tests were written by someone who had not written the session, from the assignment alone. Expected values are literals. All of them run through the calls that the window uses.
+Most Rust tests were written from the assignment, apart from the code of the session. Expected values are literals. All of them run through the calls that the window uses.
 
 | Case | Where it is checked |
 |---|---|
@@ -89,6 +89,8 @@ The Rust tests were written by someone who had not written the session, from the
 The window itself also runs with a renderer that waits for the test. Until the newest drawing is there, the marks stay with the old one and a click does nothing.
 
 The [answers of Rust](../../apps/desktop/test/answers.test.ts) are tested against the real session. A lost answer is asked for again under the same operation number, and the note is there once. Keys typed during a slow answer wait and act on its result. An old receipt after Undo brings nothing back. An answer with an older revision never replaces a newer one, also where both are the same number for JavaScript. If somebody else changed the score, the window shows the new score and asks the musician before it repeats the action.
+
+If no answer comes after three attempts, the window asks too. Keys typed meanwhile wait for the decision and then act in their order. If the musician gives up a move, the keys typed after it are dropped, because they meant another place.
 
 ## The two renderers
 
@@ -181,7 +183,9 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 | What went wrong | What holds it now |
 |---|---|
 | A mistake in the request for the next page was noticed only after the edit. The window heard an error although the score had changed. | Rust reads the whole call first. `an_error_answer_has_no_effect` |
-| A refused chord tone offered strings that the chord already uses. | `a_chord_offers_only_the_strings_that_it_leaves_free` |
+| A refused chord tone offered strings that the chord already uses. The first repair covered new tones and missed changed ones. | `a_chord_offers_only_the_strings_that_it_leaves_free`, `a_changed_note_of_a_chord_is_offered_only_free_strings` |
+| When no answer came and the musician typed on, the note was gone without a word. Keys typed during a choice of strings were dropped, and an `Enter` typed before the list was visible chose from it. | A question stops the queue, and only a later key answers it. [Answers](../../apps/desktop/test/answers.test.ts), [typed keys](../../apps/desktop/test/typing.test.ts) |
+| Undo and Redo first entered a waiting digit, which ended Redo. | They forget the digit. `undo takes back a waiting digit, and redo survives it` |
 | A click on a note far above or below the staff found the nearest lines instead of the note. | The note under the pointer comes first. Clicks in Chrome at three pixel densities |
 | A click for a new low note on the staff landed in the TAB. | The room above string 1 belongs to the ledger lines. [Hit tests](../../packages/notation-adapter/test/hit.test.ts), with the limit [below](#boundaries) |
 | alphaTab reported colliding heads and the frets of a chord beside the place where it paints them. | [Drawing checks](../../packages/notation-adapter/test/drawing.chrome.ts) compare every box with the painted sign. |
@@ -200,6 +204,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 - The window edits the first voice of a staff. It draws a second voice but offers no way to enter it.
 - Ties, grace notes, dynamics, repeats and tempo marks of the core are neither drawn nor entered here. No built-in score has them.
 - Accidentals beyond the key are entered with `Shift+↑` and `Shift+↓`. There is no command for courtesy accidentals.
+- No key leads to the other staff of a piano. A click does.
 - The keys, the movement of the caret and the way two digits are entered are provisional.
 - A window of a long score shows 16 bars. Buttons at both ends lead on.
 - Bars near the ends of a window can be wider or narrower than in a drawing of the whole score, because the systems break elsewhere. Notes, order and heights are the same.

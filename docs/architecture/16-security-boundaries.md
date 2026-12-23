@@ -35,9 +35,9 @@ The recorder retains custody of active capture files until it finalizes or relin
 
 ## The page of the desktop window
 
-**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The page draws the score. It can reach Rust through four calls and nothing else.
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The page draws the score. It can reach Rust through three calls and nothing else.
 
-- Tauri lets the page call [four commands](../../apps/desktop/src-tauri/permissions/score.toml): open, read, submit and close. Window control, events, paths, files, shell and network are not granted. The [native check](../../apps/desktop/src-tauri/linux/shell-check.mjs) confirms the refusals.
+- Tauri lets the page call [three commands](../../apps/desktop/src-tauri/permissions/score.toml): open, read and submit. Window control, events, paths, files, shell and network are not granted. The [native check](../../apps/desktop/src-tauri/linux/shell-check.mjs) confirms the refusals.
 - The [content policy](../../apps/desktop/src-tauri/tauri.conf.json) loads scripts, styles, fonts and images only from the program itself and allows no request except the calls to Rust. The policy does not cover navigation, so the [program](../../apps/desktop/src-tauri/src/lib.rs) itself refuses every address except its own. Style attributes are allowed, because the drawings set sizes and places with them.
 - Rust treats every call as unknown input. A name that the session never issued, a revision, an operation number or a time in a wrong form gets an error with a reason, and nothing changes.
 - The development server of the browser preview starts the Rust session for a page in the browser. It is a tool for development. The built program does not contain it.

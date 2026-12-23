@@ -19,8 +19,9 @@ use std::collections::HashMap;
 use librecompose_project_core::{
     Action as CoreAction, Command, CommandError, CommandResult, CommandService, EditError, Event,
     EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId, MeasurePosition,
-    NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan, Rejection, Request,
-    Revision, SessionId, StaffId, StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
+    Note, NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan,
+    Rejection, Request, Revision, SessionId, StaffId, StringNumber, VoiceNumber, VoiceSlot,
+    WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +44,6 @@ enum Call {
     Open(OpenCall),
     Read(ReadCall),
     Submit(SubmitCall),
-    Close(CloseCall),
 }
 
 #[derive(Debug, Serialize)]
@@ -88,20 +88,12 @@ impl Host {
         Ok(Submitted { reply, page })
     }
 
-    /// Closes the session. Its names mean nothing from now on.
-    pub fn close(&mut self, call: CloseCall) -> Result<(), CallError> {
-        self.session(&call.session)?;
-        self.session = None;
-        Ok(())
-    }
-
     /// Serves one call as a line of JSON and returns one line of JSON.
     pub fn answer(&mut self, line: &str) -> String {
         match serde_json::from_str(line) {
             Ok(Call::Open(call)) => json(self.open(call)),
             Ok(Call::Read(call)) => json(self.read(call)),
             Ok(Call::Submit(call)) => json(self.submit(call)),
-            Ok(Call::Close(call)) => json(self.close(call)),
             Err(error) => json::<()>(Err(CallError::new("badCall", error.to_string()))),
         }
     }
@@ -111,7 +103,10 @@ impl Host {
             .as_mut()
             .filter(|session| session.names.session == name)
             .ok_or_else(|| {
-                CallError::new("closedSession", format!("Session {name:?} is not open."))
+                CallError::new(
+                    "closedSession",
+                    "This score is no longer open. Open it again.",
+                )
             })
     }
 }
@@ -222,45 +217,68 @@ impl Session {
         Ok((reply, restored))
     }
 
-    /// Offers the strings that can play a new note, when the action names none
-    /// or one that cannot. The core offers them itself for a note that exists.
+    /// Offers the strings that can play a pitch, except those that another
+    /// note of the chord uses. The core knows the strings for a note that
+    /// exists. A new note gets them here, when its action names none or one
+    /// that cannot play it.
     fn free_strings(&self, action: &Action, error: &CommandError) -> Option<Refusal> {
-        let CommandError::Rejected {
-            command,
-            reason:
-                Rejection::Note(EditError::StringCannotPlay { .. } | EditError::WrongInstrumentKind),
-        } = error
-        else {
+        let CommandError::Rejected { command, reason } = error else {
             return None;
         };
         let Action::Edit { edits } = action else {
             return None;
         };
-        let (staff, pitch, chord) = match edits.get(*command)? {
-            Edit::InsertWritten { at, pitch, .. } => {
-                (self.names.staves.find(&at.staff)?, pitch, None)
+        let edit = edits.get(*command)?;
+        let (mut stops, others) = match (reason, edit) {
+            (Rejection::ChooseString(stops), Edit::ChangePitch { note, .. }) => {
+                (stops.clone(), self.others(self.names.notes.find(note)?))
             }
-            Edit::AddWritten { event, pitch, .. } => {
+            (
+                Rejection::Note(
+                    EditError::StringCannotPlay { .. } | EditError::WrongInstrumentKind,
+                ),
+                Edit::InsertWritten { at, pitch, .. },
+            ) => (
+                self.stops(self.names.staves.find(&at.staff)?, *pitch)?,
+                Vec::new(),
+            ),
+            (
+                Rejection::Note(
+                    EditError::StringCannotPlay { .. } | EditError::WrongInstrumentKind,
+                ),
+                Edit::AddWritten { event, pitch, .. },
+            ) => {
                 let (staff, event) = self.find(self.names.events.find(event)?)?;
-                (staff, pitch, Some(event))
+                (self.stops(staff, *pitch)?, strings(event.notes()))
             }
             _ => return None,
         };
-        let mut parts = self.service.snapshot().score()?.parts().iter();
-        let part = parts.find(|part| part.staves().iter().any(|own| own.id() == staff))?;
-        let instrument = part.instrument().fretted()?;
-        let written = pitch.spelled()?;
-        let sounding = instrument.transposition().sounding_from_written(written)?;
-        let mut stops = instrument.fingerings_for(sounding.midi());
-        // One string plays one note of a chord.
-        for note in chord.map_or(&[][..], Event::notes) {
-            stops.retain(|stop| Some(stop.string()) != note.fingering().map(Fingering::string));
-        }
+        stops.retain(|stop| !others.contains(&stop.string()));
         Some(rejection(&if stops.is_empty() {
             Rejection::NoPlayableString
         } else {
             Rejection::ChooseString(stops)
         }))
+    }
+
+    /// Lists every place where the fretted instrument of a staff plays a pitch.
+    fn stops(&self, staff: StaffId, pitch: Pitch) -> Option<Vec<Fingering>> {
+        let mut parts = self.service.snapshot().score()?.parts().iter();
+        let part = parts.find(|part| part.staves().iter().any(|own| own.id() == staff))?;
+        let instrument = part.instrument().fretted()?;
+        let sounding = instrument
+            .transposition()
+            .sounding_from_written(pitch.spelled()?)?;
+        Some(instrument.fingerings_for(sounding.midi()))
+    }
+
+    /// Returns the strings of the other notes in the chord of a note.
+    fn others(&self, note: NoteId) -> Vec<StringNumber> {
+        let event = self
+            .events()
+            .find(|(_, event)| event.notes().iter().any(|own| own.id() == note));
+        let notes = event.map_or(&[][..], |(_, event)| event.notes());
+        strings(notes.iter().filter(|own| own.id() != note))
     }
 
     fn request(
@@ -344,7 +362,7 @@ impl Session {
                 string,
             } => Command::AddChordTone {
                 event: EventRef::Existing(self.event(event)?),
-                input: written_input(*pitch, *string)?,
+                input: written_input(*pitch, self.free(event, *string))?,
             },
             Edit::ChangeFret { note, stop } => {
                 let note = self.note(note)?;
@@ -394,7 +412,7 @@ impl Session {
         ))
     }
 
-    fn note(&self, name: &str) -> Result<librecompose_project_core::NoteId, CallError> {
+    fn note(&self, name: &str) -> Result<NoteId, CallError> {
         self.names.notes.find(name).ok_or_else(|| unknown(name))
     }
 
@@ -402,19 +420,31 @@ impl Session {
         self.names.events.find(name).ok_or_else(|| unknown(name))
     }
 
+    /// Drops the wish for a string that already plays a note of the chord. Then
+    /// the musician is asked, as for any pitch without a string.
+    fn free(&self, event: &str, string: Option<u8>) -> Option<u8> {
+        let event = self.names.events.find(event).and_then(|id| self.find(id));
+        let taken = event.map_or_else(Vec::new, |(_, event)| strings(event.notes()));
+        string.filter(|string| taken.iter().all(|taken| taken.get() != *string))
+    }
+
     /// Finds an event that is still in the score, and its staff.
     fn find(&self, event: EventId) -> Option<(StaffId, &Event)> {
-        let staves = self
+        self.events().find(|(_, own)| own.id() == event)
+    }
+
+    /// Goes through every event of the score with its staff.
+    fn events(&self) -> impl Iterator<Item = (StaffId, &Event)> {
+        let parts = self
             .service
             .snapshot()
-            .score()?
-            .parts()
+            .score()
+            .map_or(&[][..], |score| score.parts());
+        parts
             .iter()
-            .flat_map(|part| part.staves());
-        staves
+            .flat_map(|part| part.staves())
             .flat_map(|staff| staff.voices().iter().map(move |voice| (staff.id(), voice)))
             .flat_map(|(staff, voice)| voice.events().iter().map(move |event| (staff, event)))
-            .find(|(_, candidate)| candidate.id() == event)
     }
 
     /// Returns the concert key that spells a pitch entered as a fret. Where
@@ -469,6 +499,11 @@ impl Session {
     }
 }
 
+fn strings<'a>(notes: impl IntoIterator<Item = &'a Note>) -> Vec<StringNumber> {
+    let stops = notes.into_iter().filter_map(Note::fingering);
+    stops.map(Fingering::string).collect()
+}
+
 /// Reads an operation number: exactly 32 lower-case hexadecimal digits.
 fn operation(text: &str) -> Result<OperationId, CallError> {
     u128::from_str_radix(text, 16)
@@ -497,8 +532,12 @@ fn written_value(value: Value) -> Result<WrittenValue, Refused> {
 }
 
 fn string_number(string: u8) -> Result<StringNumber, Refused> {
-    StringNumber::new(string)
-        .map_err(|_| Refused::Action(refuse("stringNotOnInstrument", "Strings count from 1.")))
+    StringNumber::new(string).map_err(|_| {
+        Refused::Action(refuse(
+            "stringNotOnInstrument",
+            "There is no string above string 1.",
+        ))
+    })
 }
 
 fn fingering(stop: Stop) -> Result<Fingering, Refused> {
@@ -512,7 +551,11 @@ fn spelled(pitch: Pitch) -> Result<librecompose_project_core::SpelledPitch, Refu
     pitch.spelled().ok_or_else(|| {
         Refused::Action(refuse(
             "pitchOutOfRange",
-            "This pitch lies outside of what a score can hold.",
+            if pitch.alteration.abs() > 2 {
+                "A note has at most two sharps or two flats."
+            } else {
+                "This pitch lies outside of what a score can hold."
+            },
         ))
     })
 }
@@ -530,6 +573,8 @@ fn written_input(pitch: Pitch, string: Option<u8>) -> Result<NoteInput, Refused>
 
 #[cfg(test)]
 mod tests {
+    use librecompose_project_core::{Alteration, Step};
+
     use super::*;
 
     /// Two views show the note, but it sounds once. Its identities, place and
@@ -608,5 +653,68 @@ mod tests {
             assert_eq!(attack.midi(), Some(midi));
             assert_eq!(*source.get_or_insert(attack.source), attack.source);
         }
+    }
+
+    /// No built-in guitar has flats, so this one is made here: E♭ major.
+    #[test]
+    fn a_fret_is_spelled_in_the_key_of_its_bar() {
+        let quarter = Value {
+            base: Base::Quarter,
+            dots: 0,
+            tuplet: None,
+        };
+        let page = PageRequest {
+            first: 1,
+            count: 8,
+            step: quarter,
+            staff: None,
+            voice: 1,
+            caret: None,
+        };
+        let Ok(project) = scores::guitar(1, -3, false) else {
+            panic!("the score cannot be built");
+        };
+        let mut host = Host::default();
+        let mut shown = host.open_project(project, &page).unwrap();
+        let at = Place {
+            staff: shown.staff.clone(),
+            voice: 1,
+            measure: shown.stops[0].measure.clone(),
+            onset: "0".into(),
+        };
+        let stop = |string, fret| Stop { string, fret };
+        let edits = [
+            Edit::InsertFret {
+                at,
+                value: quarter,
+                stop: stop(1, 0),
+            },
+            Edit::AddFret {
+                event: "s1e1".into(),
+                stop: stop(2, 4),
+            },
+            Edit::ChangeFret {
+                note: "s1n1".into(),
+                stop: stop(1, 4),
+            },
+        ];
+        for (number, edit) in (1..).zip(edits) {
+            let intent = Intent {
+                session: shown.score.session,
+                expected: shown.score.revision,
+                operation: format!("{number:032x}"),
+                action: Action::Edit { edits: vec![edit] },
+            };
+            let page = page.clone();
+            shown = host.submit(SubmitCall { intent, page }).unwrap().page;
+        }
+        let project = host.session.as_ref().unwrap().service.snapshot();
+        let written: Vec<_> = project
+            .describe_notes()
+            .filter_map(|note| note.written())
+            .map(|pitch| (pitch.step(), pitch.alteration()))
+            .collect();
+        let flat = Alteration::Flat;
+        assert_eq!(written, [(Step::A, flat), (Step::E, flat)]);
     }
 }

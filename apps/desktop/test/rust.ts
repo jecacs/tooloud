@@ -28,7 +28,6 @@ export function startRust(): RustPort {
     open: (score, page) => send<Page>("open", { score, page }),
     read: (session, page) => send<Page>("read", { session, page }),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
-    close: (session) => send<void>("close", { session }),
     end: () => child.stdin.end(),
   };
 }

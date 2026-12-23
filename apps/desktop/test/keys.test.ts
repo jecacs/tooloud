@@ -20,6 +20,8 @@ test("undo and redo follow the platform", () => {
   // The key of the other platform means nothing here.
   expect(gestureFor(key("z", { ctrlKey: true }), true)).toBeNull();
   expect(gestureFor(key("z", { metaKey: true }), false)).toBeNull();
+  // A Mac has no Redo on Y.
+  expect(gestureFor(key("y", { metaKey: true }), true)).toBeNull();
 });
 
 test("letters work on a Cyrillic layout, and on a French one they are the printed ones", () => {

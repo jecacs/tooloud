@@ -7,7 +7,6 @@
  *   {"call":"open","score":"guitar","page":{...}}
  *   {"call":"read","session":"s1","page":{...}}
  *   {"call":"submit","intent":{...},"page":{...}}
- *   {"call":"close","session":"s1"}
  *
  * The answer is {"ok":...} with the value that the port below returns, or
  * {"error":{"reason":"...","message":"..."}} when the call itself is wrong, for
@@ -135,5 +134,4 @@ export interface SessionPort {
   open(score: ScoreChoice, page: PageRequest): Promise<Page>;
   read(session: Name, page: PageRequest): Promise<Page>;
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;
-  close(session: Name): Promise<void>;
 }

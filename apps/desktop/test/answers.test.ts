@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { currentStop, Editor } from "../src/editor/editor.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { currentStop, Editor, type Gesture } from "../src/editor/editor.ts";
 import type { Intent, Page, PageRequest, SessionPort, Submitted } from "../src/session/protocol.ts";
 import { type RustPort, startRust } from "./rust.ts";
 
@@ -12,7 +12,7 @@ afterEach(() => rust.end());
 
 /** Passes every call to Rust and lets a test hold back or lose an answer. */
 function port(submit: (intent: Intent, page: PageRequest) => Promise<Submitted>): SessionPort {
-  return { open: rust.open, read: rust.read, close: rust.close, submit };
+  return { open: rust.open, read: rust.read, submit };
 }
 
 const notes = (editor: Editor) =>
@@ -65,6 +65,132 @@ test("when no answer comes at all, Enter sends the same request and nothing is e
   expect(editor.state()?.problem).toBeNull();
   expect(notes(editor)).toEqual(["0: 1/0"]);
   expect(editor.state()?.page.score.revision).toBe("1");
+});
+
+/** An editor whose line to Rust can be cut before anything arrives. */
+async function cuttable() {
+  const line = { isDead: false };
+  const pass = <A extends unknown[], T>(call: (...given: A) => Promise<T>) => {
+    return (...given: A): Promise<T> => (line.isDead ? Promise.reject(new Error("cut")) : call(...given));
+  };
+  const editor = new Editor({ open: pass(rust.open), read: pass(rust.read), submit: pass(rust.submit) });
+  await editor.open("guitar");
+  const type = async (...gestures: Gesture[]) => {
+    for (const gesture of gestures) void editor.perform(gesture);
+    await editor.idle();
+  };
+  return { line, editor, type };
+}
+
+const digit = (digit: number): Gesture => ({ do: "digit", digit });
+const right: Gesture = { do: "time", by: 1 };
+
+test("while no answer comes, nothing that was typed is lost, and only a later key answers the question", async () => {
+  const { line, editor, type } = await cuttable();
+  line.isDead = true;
+  // This Enter was typed before anyone could see the question.
+  await type(digit(0), right, digit(7), { do: "confirm" });
+  expect(editor.state()?.problem?.kind).toBe("lost");
+  expect(notes(editor)).toEqual([]);
+  await type(right, digit(5));
+  expect(editor.state()?.problem?.kind).toBe("lost");
+  // The line is still dead, so Enter leads to the same question.
+  await type({ do: "confirm" });
+  expect(editor.state()?.problem?.kind).toBe("lost");
+  line.isDead = false;
+  await type({ do: "confirm" });
+  expect(notes(editor)).toEqual(["0: 1/0", "1: 1/7", "2: 1/5"]);
+  expect(editor.state()?.problem).toBeNull();
+});
+
+test("Escape gives up the lost action alone", async () => {
+  const { line, editor, type } = await cuttable();
+  line.isDead = true;
+  await type(digit(0), right, digit(7));
+  line.isDead = false;
+  await type({ do: "cancel" });
+  expect(notes(editor)).toEqual(["1: 1/7"]);
+});
+
+test("a move that gets no answer can be repeated, and no key after it lands in the wrong bar", async () => {
+  const { line, editor, type } = await cuttable();
+  await editor.open("longGuitar");
+  const bar = () => editor.state()?.page.stops[editor.state()?.caret ?? 0]?.number;
+  const revision = editor.state()?.page.score.revision;
+  line.isDead = true;
+  await type({ do: "goto", bar: 200 }, digit(9));
+  expect(editor.state()?.problem?.kind).toBe("lost");
+  line.isDead = false;
+  await type({ do: "cancel" });
+  expect([bar(), editor.state()?.page.score.revision]).toEqual([1, revision]);
+  line.isDead = true;
+  await type({ do: "goto", bar: 200 }, digit(9));
+  line.isDead = false;
+  await type({ do: "confirm" });
+  expect(bar()).toBe(200);
+  expect(editor.state()?.page.score.revision).not.toBe(revision);
+});
+
+test("a score that did not open can be asked for again, or another one instead", async () => {
+  const { line, editor, type } = await cuttable();
+  line.isDead = true;
+  const opened = editor.open("piano");
+  await editor.idle();
+  expect(editor.state()?.problem?.kind).toBe("lost");
+  line.isDead = false;
+  await type({ do: "confirm" });
+  await opened;
+  expect(editor.state()?.page.score.parts[0]?.staves).toHaveLength(2);
+
+  line.isDead = true;
+  await type({ do: "undo" }, digit(3));
+  line.isDead = false;
+  await editor.open("guitar");
+  expect(editor.state()).toMatchObject({ problem: null, view: "tab" });
+  expect(notes(editor)).toEqual([]);
+});
+
+test("a new score does not wait for the keys that were typed for the old one", async () => {
+  const sent = new Set<string>();
+  let cut = () => {};
+  const isCut = new Promise<void>((resolve) => (cut = resolve));
+  const editor = new Editor(
+    port(async ({ operation }) => {
+      sent.add(operation);
+      await isCut;
+      throw new Error("cut");
+    }),
+  );
+  await editor.open("guitar");
+  void editor.perform(digit(3));
+  void editor.perform(digit(4));
+  await vi.waitFor(() => expect(sent.size).toBe(1));
+  const opened = editor.open("piano");
+  cut();
+  await opened;
+  expect(sent.size).toBe(1);
+  expect(editor.state()).toMatchObject({ view: "staff", problem: null });
+});
+
+test("a call that Rust turns down is not repeated", async () => {
+  let calls = 0;
+  const editor = new Editor(
+    port((intent, page) => {
+      calls += 1;
+      return rust.submit(intent, page);
+    }),
+  );
+  await editor.open("guitar");
+  const { page } = editor.state() ?? {};
+  if (!page) throw new Error("no score is open");
+  const request = { first: 1, count: 8, step: { base: "quarter", dots: 0, tuplet: null }, voice: 1 } as const;
+  await rust.open("guitar", { ...request, staff: null, caret: null });
+  await editor.perform(digit(3));
+  expect(calls).toBe(1);
+  expect(editor.state()?.problem).toEqual({
+    kind: "refused",
+    message: "This score is no longer open. Open it again.",
+  });
 });
 
 test("keys typed during a slow answer wait for it and then act on its result", async () => {

@@ -144,6 +144,16 @@ describe("a fret of two digits", () => {
     expect(music()).toMatchObject([{ notes: [{ at: "1/2" }] }]);
   });
 
+  test("undo takes back a waiting digit, and redo survives it", async () => {
+    await open();
+    await press("5", "1", "Ctrl+z");
+    expect(now()).toMatchObject({ typed: "", page: { score: { revision: "1" } } });
+    expect(music()).toMatchObject([{ notes: [{ at: "1/5" }] }]);
+    await press("Ctrl+z", "1", "Ctrl+y");
+    expect(music()).toMatchObject([{ notes: [{ at: "1/5" }] }]);
+    expect(now()).toMatchObject({ typed: "", problem: null, page: { score: { revision: "3" } } });
+  });
+
   test("a waiting digit is entered before the caret moves on", async () => {
     await open();
     await press("2", "ArrowRight", "7");
@@ -266,6 +276,116 @@ describe("a chord on the staff", () => {
     await press("Escape");
     expect(now()).toMatchObject({ problem: null, page: { score: { revision: "1" } } });
   });
+});
+
+test("a choice holds what was typed before it was seen, and then everything finds its place", async () => {
+  await open();
+  await press("Ctrl+ArrowUp", "c", "ArrowRight", "e", "ArrowRight", "Enter");
+  // The Enter was no answer to a question that nobody had seen.
+  expect(now()).toMatchObject({ problem: { kind: "choose", picked: 0 }, page: { score: { revision: "0" } } });
+  await press("r");
+  expect(now()).toMatchObject({ problem: { kind: "choose" }, page: { score: { revision: "0" } } });
+  await press("ArrowDown", "Enter");
+  expect(music()).toMatchObject([
+    { onset: "0", notes: [{ written: "C5", at: "3/5" }] },
+    { onset: "1", notes: [{ written: "E5", at: "3/9" }] },
+    { onset: "2", notes: [] },
+  ]);
+  expect(now().problem).toBeNull();
+});
+
+test("a changed tone of a chord is offered only the strings that are free", async () => {
+  await open();
+  await press("0", "ArrowDown", "0", "ArrowUp", "Ctrl+ArrowUp", "ArrowDown", "Enter");
+  const { problem } = now();
+  expect(problem?.kind === "choose" && problem.choices.map(({ string }) => string)).toEqual([3, 4, 5, 6]);
+});
+
+test("a refusal stays until a key is pressed that could have seen it", async () => {
+  await open();
+  const message = "This would overlap the next note or rest of the same voice.";
+  await press("ArrowRight", "5", "ArrowLeft", "+", "7", "ArrowRight");
+  expect(now().problem).toEqual({ kind: "refused", message });
+  await press("ArrowLeft");
+  expect(now().problem).toBeNull();
+  // A digit that waits and is refused then does not hold up the key that entered it.
+  await press("2", "ArrowRight");
+  expect(now().problem).toEqual({ kind: "refused", message });
+  expect(currentStop(now()).onset).toBe("1");
+});
+
+describe("changes of what is there", () => {
+  test("delete removes a note, then a rest, and leaves empty time", async () => {
+    await open();
+    await press("5", "Delete");
+    expect(music()).toEqual([]);
+    await press("r", "Delete");
+    expect(music()).toEqual([]);
+    expect(now().page.score.revision).toBe("4");
+    await press("Delete");
+    expect(now().page.score.revision).toBe("4");
+  });
+
+  test("a dot comes and goes", async () => {
+    await open();
+    const dots = () => {
+      const cell = currentCell(now());
+      return cell.kind === "space" ? null : cell.value.dots;
+    };
+    await press("5", ".");
+    expect([dots(), now().step.dots]).toEqual([1, 1]);
+    await press(".");
+    expect([dots(), now().step.dots]).toEqual([0, 0]);
+  });
+
+  test("a note over a rest and a rest over a note keep the length that was there", async () => {
+    await open();
+    await press("+", "r", "ArrowRight", "-", "ArrowLeft", "5");
+    expect(now().step.base).toBe("quarter");
+    expect(music()).toMatchObject([{ onset: "0", value: "half", notes: [{ at: "1/5" }] }]);
+    await press("r");
+    expect(music()).toMatchObject([{ onset: "0", value: "half", notes: [] }]);
+  });
+
+  test("two sharps are possible, and a third is refused in words", async () => {
+    await open();
+    await press("0", "Ctrl+ArrowUp", "Shift+ArrowUp");
+    expect(music()).toMatchObject([{ notes: [{ written: "E♯5", midi: 65, at: "1/1" }] }]);
+    await press("Shift+ArrowUp");
+    expect(music()).toMatchObject([{ notes: [{ written: "E♯♯5", midi: 66, at: "1/2" }] }]);
+    await press("Shift+ArrowUp");
+    expect(now().problem?.message).toBe("A note has at most two sharps or two flats.");
+  });
+});
+
+test("the caret goes back over a bar line to the last beat, and stays on the strings that exist", async () => {
+  await open("longGuitar");
+  await press("Ctrl+End", ...Array(15).fill("Ctrl+ArrowLeft"));
+  expect(now().page.score.measures[0]?.number).toBe(currentStop(now()).number);
+  await press("ArrowLeft");
+  expect(currentStop(now())).toMatchObject({ number: 240, onset: "3" });
+  await open();
+  await press("Ctrl+ArrowRight", "ArrowLeft");
+  expect(currentStop(now())).toMatchObject({ number: 1, onset: "3" });
+  await press("ArrowUp");
+  expect(now().string).toBe(1);
+  await press(...Array(8).fill("ArrowDown"));
+  expect(now().string).toBe(6);
+});
+
+test("a click on the staff takes the height, and on the other hand of a piano the staff", async () => {
+  await open("piano");
+  const [, left] = now().page.score.parts[0]?.staves ?? [];
+  const measure = now().page.score.measures[2]?.measure ?? "";
+  const click = { score: now().page.score, view: "staff", staff: left?.staff ?? "", measure } as const;
+  await editor.perform({
+    do: "click",
+    click: { ...click, cell: 0, within: 0, onset: "0", string: null, place: 1, note: null },
+  });
+  expect(now()).toMatchObject({ place: 1, page: { staff: left?.staff } });
+  await press("Enter");
+  // The lowest space of the bass clef.
+  expect(selectedNote(now())).toMatchObject({ written: { step: "A", octave: 2 } });
 });
 
 describe("what does not fit is refused, and the caret stays where it was", () => {

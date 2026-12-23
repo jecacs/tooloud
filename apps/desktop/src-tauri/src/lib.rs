@@ -6,7 +6,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use librecompose_desktop_session::{
-    CallError, CloseCall, Host, OpenCall, Page, ReadCall, SubmitCall, Submitted,
+    CallError, Host, OpenCall, Page, ReadCall, SubmitCall, Submitted,
 };
 use tauri::plugin::{self, TauriPlugin};
 use tauri::{Builder, Context, Manager, State, Url, Webview, Wry};
@@ -31,11 +31,6 @@ fn submit(host: Shared<'_>, call: SubmitCall) -> Result<Submitted, CallError> {
     session(&host).submit(call)
 }
 
-#[tauri::command]
-fn close(host: Shared<'_>, call: CloseCall) -> Result<(), CallError> {
-    session(&host).close(call)
-}
-
 fn session<'a>(host: &'a Mutex<Host>) -> MutexGuard<'a, Host> {
     host.lock()
         .expect("a call that panics on the main thread ends the application")
@@ -46,7 +41,7 @@ pub fn app() -> Builder<Wry> {
     Builder::default()
         .manage(Mutex::new(Host::default()))
         .plugin(stay())
-        .invoke_handler(tauri::generate_handler![open, read, submit, close])
+        .invoke_handler(tauri::generate_handler![open, read, submit])
 }
 
 /// Keeps the window on its own page. Another page would throw the music away

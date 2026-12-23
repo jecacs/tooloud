@@ -1,5 +1,5 @@
 # Everything that the page may ask of Rust.
 [[permission]]
 identifier = "score"
-description = "Open, read, change and close the one score of the Rust session."
-commands.allow = ["open", "read", "submit", "close"]
+description = "Open, read and change the one score of the Rust session."
+commands.allow = ["open", "read", "submit"]

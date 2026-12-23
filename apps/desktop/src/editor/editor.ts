@@ -31,9 +31,8 @@ export const WINDOW = 16;
 /** The input durations, from long to short. */
 export const BASES: readonly NoteBase[] = ["whole", "half", "quarter", "eighth", "sixteenth", "thirtySecond"];
 
-/** Something that the musician has to know or decide, shown beside the music. */
-export type Problem =
-  | { readonly kind: "refused"; readonly message: string }
+/** Something that the musician has to decide. Whatever is typed meanwhile waits for it. */
+type Question =
   /** The pitch needs another string. Nothing changes before one is chosen. */
   | {
       readonly kind: "choose";
@@ -41,13 +40,12 @@ export type Problem =
       readonly choices: readonly Stop[];
       readonly picked: number;
       readonly pitch: Pitch;
-      /** What to do on the chosen string. */
-      readonly edits: readonly Edit[];
     }
-  /** The score had changed before the action arrived. */
-  | { readonly kind: "stale"; readonly message: string; readonly action: Action }
-  /** No answer came, so nobody knows whether the action arrived. */
-  | { readonly kind: "lost"; readonly message: string; readonly intent: Intent };
+  /** The score had changed before the action arrived, or no answer came at all. */
+  | { readonly kind: "stale" | "lost"; readonly message: string };
+
+/** What the window says beside the music. */
+export type Problem = Question | { readonly kind: "refused"; readonly message: string };
 
 export interface EditorState {
   readonly page: Page;
@@ -106,12 +104,21 @@ const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
  * It holds no music of its own. Every gesture runs after the ones before it
  * were answered, on the page that Rust sent last, so fast typing never acts on
  * an old score and nothing typed is lost while an answer is under way.
+ *
+ * A question to the musician stops the queue. Only a key pressed after the
+ * question appeared can answer it.
  */
 export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
   #state: EditorState | null = null;
   #queue: Promise<void> = Promise.resolve();
+  /** Ends the open question. Null leaves the matter as it is. */
+  #answer: ((choice: number | null) => void) | null = null;
+  /** Scores that wait to be opened. What was typed for the old one ends here. */
+  #opening = 0;
+  /** Counts the moves that were given up. Keys typed after such a move meant another place. */
+  #lostMoves = 0;
 
   constructor(port: SessionPort) {
     this.#port = port;
@@ -126,15 +133,13 @@ export class Editor {
 
   /** Opens a score and closes the one before. */
   open(score: ScoreChoice): Promise<void> {
+    this.#opening += 1;
+    this.#answer?.(null);
     return this.#enqueue(async () => {
-      const page = await this.#port.open(score, {
-        first: 1,
-        count: WINDOW,
-        step: QUARTER,
-        staff: null,
-        voice: 1,
-        caret: null,
-      });
+      this.#opening -= 1;
+      const request = { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
+      const page = await this.#reach(() => this.#port.open(score, request));
+      if (!page) return;
       const fretted = page.score.parts[0]?.instrument.kind === "fretted";
       this.#set({
         page,
@@ -151,22 +156,70 @@ export class Editor {
     });
   }
 
-  /** Runs one gesture after all earlier ones. */
+  /** Answers the open question or runs after all earlier gestures. Resolves like `idle`. */
   perform(gesture: Gesture): Promise<void> {
-    return this.#enqueue(() => this.#perform(gesture));
+    if (!this.#decide(gesture)) {
+      const seen = this.#state?.problem ?? null;
+      const moves = this.#lostMoves;
+      void this.#enqueue(async () => {
+        if (this.#opening === 0 && moves === this.#lostMoves) await this.#perform(gesture, seen);
+      }).catch(() => {});
+    }
+    return this.idle();
   }
 
-  /** Resolves when every gesture so far has been answered. */
-  async idle(): Promise<void> {
-    await this.#queue;
+  /** Resolves when every gesture so far has been answered, or when a question waits for the musician. */
+  idle(): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        stop();
+        resolve();
+      };
+      const stop = this.subscribe(() => {
+        if (this.#answer) end();
+      });
+      void this.#queue.then(end);
+      if (this.#answer) end();
+    });
   }
 
   #enqueue(work: () => Promise<void>): Promise<void> {
     const done = this.#queue.then(work);
     this.#queue = done.catch((error: unknown) => {
-      if (this.#state) this.#update({ problem: { kind: "refused", message: String(error) } });
+      const message = error instanceof Error ? error.message : String(error);
+      if (this.#state) this.#update({ problem: { kind: "refused", message } });
     });
     return done;
+  }
+
+  // Questions to the musician.
+
+  /** Stops the queue until the musician decides. */
+  #ask(question: Question): Promise<number | null> {
+    if (this.#opening > 0) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      this.#answer = (choice) => {
+        this.#answer = null;
+        this.#update({ problem: null });
+        resolve(choice);
+      };
+      this.#update({ problem: question });
+    });
+  }
+
+  /** Uses a gesture for the open question. Returns false if it means something else. */
+  #decide(gesture: Gesture): boolean {
+    const problem = this.#state?.problem;
+    if (!this.#answer || !problem || problem.kind === "refused") return false;
+    const count = problem.kind === "choose" ? problem.choices.length : 1;
+    const picked = problem.kind === "choose" ? problem.picked : 0;
+    if (gesture.do === "cancel") this.#answer(null);
+    else if (gesture.do === "confirm") this.#answer(picked);
+    else if (gesture.do === "choose" && gesture.index < count) this.#answer(gesture.index);
+    else if (gesture.do === "line" && problem.kind === "choose") {
+      this.#update({ problem: { ...problem, picked: (picked - gesture.by + count) % count } });
+    } else return false;
+    return true;
   }
 
   #set(state: EditorState): void {
@@ -183,7 +236,8 @@ export class Editor {
     return this.#state;
   }
 
-  async #perform(gesture: Gesture): Promise<void> {
+  /** `seen` is what the window said when the key was pressed. Anything newer stays, because nobody has read it. */
+  async #perform(gesture: Gesture, seen: Problem | null): Promise<void> {
     if (!this.#state) return;
     const { typed, problem, page } = this.#state;
     if (gesture.do === "click") {
@@ -191,18 +245,21 @@ export class Editor {
       const { session, revision } = gesture.click.score;
       if (session !== page.score.session || revision !== page.score.revision) return;
     }
-    if (problem?.kind === "choose") return this.#choosing(problem, gesture);
+    if (problem && problem === seen) this.#update({ problem: null });
     if (gesture.do === "digit") return this.#digit(gesture.digit);
-    if (gesture.do === "cancel") return this.#update({ typed: "", problem: null });
+    if (gesture.do === "cancel") return this.#update({ typed: "" });
     if (typed !== "") {
       if (gesture.do === "eraseDigit") return this.#update({ typed: typed.slice(0, -1) });
-      // Every other key first enters the digits that are waiting.
-      const entered = await this.#enterFret(Number(typed));
-      if (!entered || gesture.do === "confirm") return;
-    } else if (gesture.do === "confirm" && (problem?.kind === "stale" || problem?.kind === "lost")) {
-      return this.#again(problem);
+      if (gesture.do === "undo" || gesture.do === "redo") {
+        // The digit is the last step, so Undo takes back only that. To enter it would end Redo.
+        this.#update({ typed: "" });
+        if (gesture.do === "undo") return;
+      } else {
+        // Every other key first enters the digits that are waiting.
+        await this.#enterFret(Number(typed));
+        if (gesture.do === "confirm") return;
+      }
     }
-    if (this.#now().problem) this.#update({ problem: null });
     switch (gesture.do) {
       case "time":
         return this.#moveInTime(gesture.by);
@@ -262,13 +319,13 @@ export class Editor {
     const digits = typed + digit;
     const highest = instrument.highestFret - instrument.capo;
     if (typed === "" && digit > 0 && digit * 10 <= highest) {
-      return this.#update({ typed: digits, problem: null });
+      return this.#update({ typed: digits });
     }
     await this.#enterFret(Number(digits));
   }
 
   async #enterFret(fret: number): Promise<boolean> {
-    this.#update({ typed: "", problem: null });
+    this.#update({ typed: "" });
     const state = this.#now();
     const stop = { string: state.string, fret };
     const cell = currentCell(state);
@@ -314,9 +371,7 @@ export class Editor {
     if (cell.kind === "notes") {
       const note = selectedNote(state);
       if (how === "change" && note) return this.#changePitch(note, pitch, null);
-      // One string plays one note, so Rust offers the free ones instead.
-      const taken = cell.notes.some((note) => note.stop?.string === string);
-      await this.#edit({ do: "addWritten", event: cell.event, pitch, string: taken ? null : string });
+      await this.#edit({ do: "addWritten", event: cell.event, pitch, string });
       return;
     }
     await this.#insert(cell, (at, value) => ({ do: "insertWritten", at, value, pitch, string }));
@@ -325,8 +380,7 @@ export class Editor {
   async #semitone(by: -1 | 1): Promise<void> {
     const note = selectedNote(this.#now());
     if (!note?.written) return;
-    const alteration = note.written.alteration + by;
-    if (Math.abs(alteration) <= 2) await this.#changePitch(note, { ...note.written, alteration }, null);
+    await this.#changePitch(note, { ...note.written, alteration: note.written.alteration + by }, null);
   }
 
   /** Plays the same pitch on a neighbouring string. Rust finds the fret. */
@@ -337,32 +391,6 @@ export class Editor {
 
   async #changePitch(note: NoteView, pitch: Pitch, string: number | null): Promise<void> {
     await this.#edit({ do: "changePitch", note: note.note, pitch, string });
-  }
-
-  async #choosing(problem: Problem & { kind: "choose" }, gesture: Gesture): Promise<void> {
-    const { choices, picked, edits } = problem;
-    let index = picked;
-    switch (gesture.do) {
-      case "line":
-        return this.#update({
-          problem: { ...problem, picked: (picked - gesture.by + choices.length) % choices.length },
-        });
-      case "choose":
-        index = gesture.index;
-        break;
-      case "confirm":
-        break;
-      case "cancel":
-        this.#update({ problem: null });
-        return this.#select();
-      default:
-        // A decision is open, so other keys wait for it.
-        return;
-    }
-    const choice = choices[index];
-    if (!choice) return;
-    this.#update({ problem: null });
-    await this.#edit(...edits.map((edit) => ("string" in edit ? { ...edit, string: choice.string } : edit)));
   }
 
   // Rests, durations and deletion.
@@ -415,7 +443,7 @@ export class Editor {
     const inBar = page.stops.flatMap((stop, index) => (stop.number === number ? [index] : []));
     const caret = onset === "first" ? inBar[0] : inBar.at(-1);
     if (caret !== undefined) this.#update({ caret });
-    else await this.#read({ number, onset }, number);
+    else if (!(await this.#read({ number, onset }, number))) return;
     this.#select();
   }
 
@@ -456,7 +484,7 @@ export class Editor {
   async #click(click: Click): Promise<void> {
     const { staff, measure, onset } = click;
     // Rust lists the places of one staff at a time.
-    if (staff !== this.#now().page.staff) await this.#read({ measure, onset }, undefined, staff);
+    if (staff !== this.#now().page.staff && !(await this.#read({ measure, onset }, undefined, staff))) return;
     const now = this.#now();
     // Empty time has more places than cells, so take the nearest one.
     const distance = (index: number) => Math.abs((now.page.stops[index]?.within ?? 0) - click.within);
@@ -503,76 +531,70 @@ export class Editor {
 
   async #edit(...edits: Edit[]): Promise<boolean> {
     const reply = await this.#submit({ do: "edit", edits });
-    if (reply?.result === "refused" && reply.refusal.choices.length > 0) {
-      const { message, choices } = reply.refusal;
-      const pitch = edits.flatMap((edit) => ("pitch" in edit ? [edit.pitch] : []))[0];
-      if (pitch) this.#update({ problem: { kind: "choose", message, choices, picked: 0, pitch, edits } });
-    }
-    return reply?.result === "done";
+    const pitch = edits.flatMap((edit) => ("pitch" in edit ? [edit.pitch] : []))[0];
+    if (reply?.result !== "refused" || reply.refusal.choices.length === 0 || !pitch) return reply?.result === "done";
+    const { message, choices } = reply.refusal;
+    const choice = choices[(await this.#ask({ kind: "choose", message, choices, picked: 0, pitch })) ?? -1];
+    if (choice)
+      return this.#edit(...edits.map((edit) => ("string" in edit ? { ...edit, string: choice.string } : edit)));
+    this.#select();
+    return false;
   }
 
-  #submit(action: Action): Promise<Reply | null> {
-    const { score } = this.#now().page;
-    return this.#send({
-      session: score.session,
-      expected: score.revision,
-      operation: newOperation(),
-      action,
-    });
-  }
-
-  /**
-   * Sends one action. If no answer comes, it sends exactly the same request
-   * again: Rust knows the operation number and never applies it twice.
-   */
-  async #send(intent: Intent): Promise<Reply | null> {
-    const before = this.#now();
-    let answer: Awaited<ReturnType<SessionPort["submit"]>> | null = null;
-    for (let attempt = 0; attempt < 3 && !answer; attempt += 1) {
-      try {
-        answer = await this.#port.submit(intent, this.#request(this.#caretRequest()));
-      } catch (error) {
-        if (error instanceof Error && "reason" in error) throw error;
-      }
-    }
-    if (!answer) {
-      this.#update({
-        problem: { kind: "lost", message: "No answer came. Press Enter to send it again.", intent },
-      });
-      return null;
-    }
+  async #submit(action: Action): Promise<Reply | null> {
+    const { page: old, selected } = this.#now();
+    const { session, revision } = old.score;
+    const intent: Intent = { session, expected: revision, operation: newOperation(), action };
+    const request = this.#request(this.#caretRequest());
+    const answer = await this.#reach(() => this.#port.submit(intent, request));
+    if (!answer) return null;
     const { reply, page } = answer;
     this.#show(page);
     if (reply.result === "done") {
       const created = reply.change.kind === "edited" ? reply.change.notes[0] : undefined;
-      this.#select(created ?? before.selected);
+      this.#select(created ?? selected);
     } else if (reply.result === "refused") {
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
     } else {
-      this.#update({
-        problem: {
-          kind: "stale",
-          message: "The score had changed. Press Enter to do this again, or Escape to leave it.",
-          action: intent.action,
-        },
-      });
+      const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
+      if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
     }
     return reply;
   }
 
-  async #again(problem: Problem & { kind: "stale" | "lost" }): Promise<void> {
-    this.#update({ problem: null });
-    if (problem.kind === "lost") await this.#send(problem.intent);
-    else await this.#submit(problem.action);
+  /**
+   * Calls Rust. If no answer comes, it makes exactly the same call again, and
+   * after three times it asks the musician. That is safe for an edit too: Rust
+   * knows its operation number and never applies it twice.
+   */
+  async #reach<T>(call: () => Promise<T>): Promise<T | null> {
+    do {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          return await call();
+        } catch (error) {
+          if (error instanceof Error && "reason" in error) throw error;
+        }
+      }
+      if (!this.#state) throw new Error("No answer came.");
+    } while (
+      (await this.#ask({
+        kind: "lost",
+        message: "No answer came. Press Enter to try again, or Escape to leave it.",
+      })) !== null
+    );
+    return null;
   }
 
-  async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<void> {
+  async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
     const request = this.#request(caret, bar);
-    const page = await this.#port.read(
-      this.#now().page.score.session,
-      staff === undefined ? request : { ...request, staff },
+    const { session } = this.#now().page.score;
+    const page = await this.#reach(() =>
+      this.#port.read(session, staff === undefined ? request : { ...request, staff }),
     );
-    this.#show(page);
+    if (page) this.#show(page);
+    else this.#lostMoves += 1;
+    return page !== null;
   }
 
   /** Shows a page unless a newer one of the same session is there already. */

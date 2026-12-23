@@ -763,6 +763,45 @@ fn a_chord_offers_only_the_strings_that_it_leaves_free() {
     );
 }
 
+/// A string that plays another note of the chord is not free for a changed
+/// pitch either. To ask for it by name is still allowed, and reported.
+#[test]
+fn a_changed_note_of_a_chord_is_offered_only_free_strings() {
+    let mut desk = Desk::open("guitar");
+    let (chord, high) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)])));
+    desk.done(edit([add_fret(&chord, 2, 0)]));
+
+    let refusal = desk.refused(edit([change_pitch(&high, pitch("D", 0, 5), None)]));
+    let free = json!([stop(3, 7), stop(4, 12), stop(5, 17), stop(6, 22)]);
+    assert_eq!(refusal["reason"], "chooseString");
+    assert_eq!(refusal["choices"], free);
+}
+
+/// The caret stands on string 1, which plays the E already. F sharp would fit there.
+#[test]
+fn a_new_note_of_a_chord_does_not_take_a_string_that_sounds() {
+    let mut desk = Desk::open("guitar");
+    let (chord, _) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)])));
+    let refusal = desk.refused(edit([add_written(&chord, pitch("F", 1, 5), Some(1))]));
+    assert_eq!(refusal["reason"], "chooseString");
+    let free = json!([stop(2, 7), stop(3, 11), stop(4, 16), stop(5, 21)]);
+    assert_eq!(refusal["choices"], free);
+}
+
+#[test]
+fn a_triple_sharp_and_a_string_above_the_first_are_refused_in_plain_words() {
+    let mut desk = Desk::open("guitar");
+    let (_, note) = created(&desk.done(edit([insert_fret(desk.at(1, "0"), "quarter", 1, 0)])));
+    desk.done(edit([change_pitch(&note, pitch("E", 2, 5), None)]));
+    let refusal = desk.refused(edit([change_pitch(&note, pitch("E", 3, 5), None)]));
+    assert_eq!(
+        refusal["message"],
+        "A note has at most two sharps or two flats."
+    );
+    let refusal = desk.refused(edit([change_pitch(&note, pitch("E", 2, 5), Some(0))]));
+    assert_eq!(refusal["message"], "There is no string above string 1.");
+}
+
 /// Only the sixth string reaches down to F3, and the chord has a note there.
 #[test]
 fn a_chord_without_a_free_string_for_a_pitch_offers_none() {
@@ -1187,10 +1226,8 @@ fn names_and_calls_of_a_closed_session_reach_nothing() {
     let (event, note) = created(&old.done(edit([insert_fret(old.at(1, "0"), "quarter", 1, 0)])));
     let old_undo = old.intent(undo());
     let old_session = old.session().clone();
-    let close = json!({"call": "close", "session": old_session});
-    ok(call(&mut old.host, &close));
     let read = json!({"call": "read", "session": old_session, "page": window(1, 8)});
-    assert_error(&call(&mut old.host, &read));
+    ok(call(&mut old.host, &read));
 
     // The same score opens again with the same revisions and the same first
     // note, so only the names tell the two sessions apart.
@@ -1202,7 +1239,6 @@ fn names_and_calls_of_a_closed_session_reach_nothing() {
     for late in [
         read,
         json!({"call": "submit", "intent": old_undo, "page": window(1, 8)}),
-        close,
     ] {
         assert_error(&call(&mut desk.host, &late));
     }

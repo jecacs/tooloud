@@ -43,7 +43,7 @@ Measure-relative offsets have no frame conversion. The unsigned absolute-time co
 ```mermaid
 flowchart LR
     Editor["apps/desktop/src: caret, selection, gestures"] --> Contract["Projection and geometry records"]
-    Editor --> Calls["Four calls: open, read, submit, close"]
+    Editor --> Calls["Three calls: open, read, submit"]
     Adapter["packages/notation-adapter: drawing, places, hit test"] --> Contract
     Adapter --> Renderer["alphaTab"]
     Native["apps/desktop/src-tauri: native window"] --> Calls
