@@ -1,0 +1,5 @@
+{
+  "extends": "../../packages/notation-adapter/tsconfig.json",
+  "compilerOptions": { "types": ["node", "vite/client"] },
+  "include": ["."]
+}

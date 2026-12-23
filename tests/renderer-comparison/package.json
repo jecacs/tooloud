@@ -1,0 +1,9 @@
+{
+  "name": "@too-loud/renderer-comparison",
+  "private": true,
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "type": "module",
+  "devDependencies": {
+    "verovio": "6.5.0"
+  }
+}
