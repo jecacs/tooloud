@@ -30,7 +30,7 @@ S5 begins with a proposal diff. [AI4](../plan/ai-studio.md#ai4) adds versions, e
 
 ## One gesture at a time
 
-**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A key or a click becomes one gesture. The next one starts when Rust has answered the one before it, on the page that came with the answer. So fast typing never acts on an old score.
+**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A key or a click becomes one gesture. The next one starts when Rust has answered the one before it, on the page that came with the answer. Later keystrokes that rely on a failed move or an obsolete click must not edit a different position. An explicit valid click can establish a new target.
 
 ```mermaid
 sequenceDiagram
@@ -46,12 +46,14 @@ sequenceDiagram
     E->>R: Move n1 to string 2 at revision 1, operation B
     R--xE: The answer is lost
     E->>R: The same request again, operation B
-    R-->>E: The first receipt, page of revision 2
+    R-->>E: The first receipt, page of revision 2, lastOperation B
     E->>S: Draw revision 2
     S-->>M: Both views show n1
 ```
 
 The [editor](../../apps/desktop/src/editor/editor.ts) knows no musical rule. Rust lists the places where the caret can stand, the pitch of each line and space, and the strings that can play a pitch. The digits of a fret wait in the editor until they are complete, then become one command. After three attempts without an answer the window says so and keeps the request for `Enter`. If the score changed before an action arrived, the window shows the new score and asks whether to do it again.
+
+The receipt identifies the original result. The page identifies the current state. Its `lastOperation` names the request that advanced the revision, or is null at open. Refusals, unchanged edits and retries leave it alone. When an answer was lost, a newer revision alone cannot prove that the queued Undo belongs to that edit. Replaying a historical Undo or Redo after later work cannot pull the viewport back to the old region.
 
 ## Which note did the musician click?
 
@@ -81,7 +83,7 @@ sequenceDiagram
     end
 ```
 
-In a blank bar there is no note to hit. Rust lists the places of the insertion grid, and the [adapter](../../packages/notation-adapter/src/hit.ts) tells which one lies under the pointer. Empty time is drawn from cells without an identity, so padding never reaches the document. The [stage](../../packages/notation-adapter/src/stage.ts) replaces drawing and bounds together and refuses every layout of an older request, an older revision or a closed session. Until the drawing of the newest revision is there, the marks stay with the old one and a click does nothing. A window of 16 bars is laid out afresh after each edit, near bar 1 as well as near bar 256.
+In a blank bar there is no note to hit. Rust lists the places of the insertion grid, and the [adapter](../../packages/notation-adapter/src/hit.ts) tells which one lies under the pointer. Empty time is drawn from cells without an identity, so padding never reaches the document. The [stage](../../packages/notation-adapter/src/stage.ts) replaces drawing and bounds together and refuses every layout of an older request, an older revision or a closed session. A new width or zoom creates another layout even at the same revision. Until it arrives, stale marks are inert. Pending digits and fingering choices cannot be placed on stale geometry. The staff caret follows the selected head of a unison. A window of 16 bars is laid out afresh after each edit, near bar 1 as well as near bar 256.
 
 ## Import without changing the open document
 

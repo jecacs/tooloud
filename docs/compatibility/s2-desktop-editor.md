@@ -2,7 +2,7 @@
 
 23 December 2026 · [Specification](../plan/editor.md#s2) · [Checkpoint](../development.md#current-checkpoint) · [How to start it](../../apps/desktop/README.md) · [Desktop diagrams](../architecture/15-desktop-ui.md) · [Notices](../../THIRD-PARTY-NOTICES.md#desktop)
 
-**S2 is open.** On Linux a musician opens a window with an empty guitar bar, types a riff, corrects a pitch on the staff, picks another string for it and takes the last step back. Notation and TAB follow the same note of one Rust session. The evidence recommends alphaTab 1.9.0 as the renderer. [No Mac has run this yet](#results-by-platform), and [four decisions](#decisions-for-the-owner) belong to the owner.
+**S2 is open.** On Linux a musician opens a window with an empty guitar bar, types a riff, corrects a pitch on the staff, picks another string for it and takes the last step back. Notation and TAB follow the same note of one Rust session. The evidence recommends alphaTab 1.9.0 as the renderer. [No Mac has run this yet](#results-by-platform), and [five questions](#decisions-for-the-owner) remain with the owner. See the [architecture recheck](#architecture-recheck) for the corrections after `080a286`.
 
 All four pictures show the native window on Linux.
 
@@ -26,7 +26,7 @@ All four pictures show the native window on Linux.
 | In the window | alphaTab 1.9.0, React 19.3.1, TypeScript 7.1.2, Vite 8.4.5 |
 | Compared | Verovio 6.5.0 |
 
-Every version is pinned in a lock file. The Rust core still builds without any package from outside.
+Package versions are pinned in the lockfiles. The operating system, WebView and browser versions identify the test environment. The Rust core still builds without any package from outside.
 
 ## What was built
 
@@ -94,7 +94,7 @@ If no answer comes after three attempts, the window asks too. Keys typed meanwhi
 
 ## The two renderers
 
-alphaTab 1.9.0 and Verovio 6.5.0 drew the same scores through the same interface in headless Chrome. Each drawing was checked against its score. The [full comparison](../../tests/renderer-comparison/README.md) has the method, all scores and what was not checked.
+The table below records the original comparison at `080a286`. The [recheck](#architecture-recheck) updates its interaction, request and print evidence. alphaTab 1.9.0 and Verovio 6.5.0 drew the same scores through the same interface in headless Chrome. Each drawing was checked against its score. The [full comparison](../../tests/renderer-comparison/README.md) has the method, all scores and what was not checked.
 
 | Point | alphaTab 1.9.0 | Verovio 6.5.0 |
 |---|---|---|
@@ -107,16 +107,18 @@ alphaTab 1.9.0 and Verovio 6.5.0 drew the same scores through the same interface
 | All 256 bars, layout and paint proxy | 38 and 80 ms | 370 and 185 ms |
 | Script with gzip | 308 kB and a font of 313 kB | 3.55 MB with its fonts |
 | Print of 256 bars on A4 | 11 pages | 13 pages |
-| Keyboard and screen reader | Nothing in the drawing. The editor supplies both. | The same |
+| Keyboard and screen reader | Nothing in the drawing. The editor supplies the keyboard and accessible text. | The same |
 | Requests to other hosts | None | None |
 | Rules of notation that our code must add | None. Its model is overridden so that the spelling of Rust stays. | Beams, visible accidentals, places of drums, octaves of clefs |
 | Terms | MPL-2.0 with a credit in the score | LGPL-3.0, no credit in the score |
 
 Times are medians on a machine that also did other work. The paint proxy ends with the task after the frame and leaves out raster threads.
 
-**Recommendation: alphaTab 1.9.0.** No mandatory interaction failed in it, so there is no ADR for a change of renderer. Speed alone does not decide this, since 36 ms may be fast enough too. What counts more is that Verovio would need rules of notation from us. The price is a credit that must stay visible and an adapter that depends on the inside of alphaTab. The version stays pinned, and an update must pass the comparison and the drawing checks.
+**Recommendation for development.** Keep alphaTab 1.9.0 behind the adapter. The [renderer proposal](../adr/0008-editor-renderer.md) describes the corrected mapping and open limitations. Speed alone does not decide this, since 36 ms may be fast enough too. What counts more is that Verovio would need rules of notation from us. The price is a credit that must stay visible and an adapter that depends on the inside of alphaTab. The version stays pinned, and an update must pass the comparison and the drawing checks.
 
 ## Results by platform
+
+These observations describe the submission at `080a286`. The [architecture recheck](#architecture-recheck) records the changes and remaining limits.
 
 | Check | Chrome 159 on Linux | Native window on Linux | macOS on Apple Silicon |
 |---|---|---|---|
@@ -145,7 +147,7 @@ Also missing on Linux: the time to a real screen, other scales and keyboard layo
 
 ## What it costs
 
-One digit changes the fret of a note. Times are minimum, median, 95th percentile and maximum. Release builds, window of 1360 by 820 points, scale 1.
+The following tables are the original measurements at `080a286`. One digit changes the fret of a note. Times are minimum, median, 95th percentile and maximum. Release builds, window of 1360 by 820 points, scale 1.
 
 **Inside of the Rust session**, 1,000 samples, microseconds:
 
@@ -213,7 +215,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 - The keys, the movement of the caret and the way two digits are entered are provisional.
 - A window of a long score shows 16 bars. Buttons at both ends lead on.
 - Bars near the ends of a window can be wider or narrower than in a drawing of the whole score, because the systems break elsewhere. Notes, order and heights are the same.
-- The room between staff and TAB grows only with low notes that are there. In a blank system the lowest places of the staff, such as written E3, lie almost on string 1, and a click there means the TAB. The keyboard reaches them.
+- Empty time can be shorter than a drawing tick. The adapter reserves a visible position for it. A remainder too small for the projection’s tuplet fields uses a 128th-note display placeholder. The session keeps the exact gap endpoints. These spacers have no project identity.
 - Two notes on one string are printed over each other in the TAB, and a click there finds the first one. On the staff each can be clicked.
 - A rest that fills the bar stands at the start of the bar when another staff has shorter notes.
 - Every edit lays out the visible window again, on the main thread.
@@ -225,7 +227,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 |---|---|---|
 | **D-03**, the credit of alphaTab | Keep "♪ alphaTab.net" as it is while Too Loud is developed. Before the first release, ask the maintainers in writing which credit they accept in a finished product. | Without an agreement the credit stays in every score of more than ten bars. If that is unacceptable, Verovio is the alternative, with the costs in the [comparison](#the-two-renderers). |
 | **D-04**, the renderer | Take alphaTab 1.9.0 and stay on it. | Closes the comparison. The adapter keeps a later change in one package. |
-| **D-11**, a Mac | Name an Apple Silicon machine and run the [first keys](../../apps/desktop/README.md#try-this-first) there. | The one check without which S2 cannot close |
+| **D-11**, a Mac | Name an Apple Silicon machine and run the [first keys](../../apps/desktop/README.md#try-this-first) there. | Native WebView qualification remains open until the Mac checks are recorded |
 | **Keys and gestures** | Play with the editor for an evening and say what is in the way. The [table of keys](../../apps/desktop/README.md#keys) is a proposal. | Confirmed keys go to [S4](../plan/editor.md#s4). |
 | **Desktop identifier** | Confirm `app.tooloud.studio`, which the build uses now. It is the name that the [handoff](../../LIBRECOMPOSE_START_EN.md#naming-and-migration) proposes. | It is hard to change once somebody has installed the program. |
 
@@ -240,6 +242,7 @@ cargo fetch --locked --manifest-path apps/desktop/session/Cargo.toml
 ./scripts/check-desktop.sh
 npm run test:chrome
 node tests/renderer-comparison/compare.ts /tmp/renderer-comparison
+node tests/renderer-comparison/edit.ts /tmp/renderer-edit
 npm run build && node apps/desktop/test/cost.ts
 cargo run --release --locked --manifest-path apps/desktop/session/Cargo.toml --example cost
 ```
@@ -256,7 +259,7 @@ git diff --check
 
 ## Independent review
 
-Two reviewers who had not written the code read the work at `9a157ea`, ran it and planted faults in it. One took the music and the Rust session, the other the drawing, the window and this page. Both are AI agents of the same session as the author. The architecture review of the owner is still to come.
+Two reviewers who had not written the code read the work at `9a157ea`, ran it and planted faults in it. One took the music and the Rust session, the other the drawing, the window and this page. Both are AI agents of the same session as the author. The [subsequent review](#architecture-recheck) starts from the submitted commit.
 
 Both answered "accept with fixes". The fixes were rechecked until both accepted them at `c1d1699`.
 
@@ -272,4 +275,44 @@ Both answered "accept with fixes". The fixes were rechecked until both accepted 
 | Tests did not notice late drawings, resizing, wrong flags, meters, clefs and several broken keys | Tests added. The planted faults behind them are caught. |
 | The close call had no caller | Removed |
 
-After that both named small remarks: an Undo typed before a list of strings appears could reach an earlier note, waiting keys were invisible, and a failure message stayed after a successful start. They are fixed with tests. The reviewers have not seen these last changes. Some planted faults still pass, for example the number of repeated calls and where the window of a long score begins. None of those changes the music.
+After that both named small remarks: an Undo typed before a list of strings appears could reach an earlier note, waiting keys were invisible, and a failure message stayed after a successful start. They are fixed with tests. Those reviewers stopped at `c1d1699`. The architecture recheck includes the final eight-file change. Some planted faults still pass, for example the number of repeated calls and where the window of a long score begins. None of those changes the music.
+
+## Architecture recheck
+
+**Local corrections after `080a286`.** The session and input corrections are in `5c26cd8`, the geometry and interaction checks in `a54d255`. The corrected Linux candidate passes the unchanged 918 core tests per profile, 52 Rust session tests in both profiles, 204 frontend tests and 45 Chrome tests. These totals count separate suites. S2 remains open.
+
+The submitted branch at `080a286` passed 918 core tests per profile, 46 Rust session tests, 175 frontend tests and 39 Chrome tests. These totals describe the starting point. Additional checks reproduced the following defects.
+
+| Reproduction | Correct behavior and evidence |
+|---|---|
+| In G major type `1 Enter`, switch to the staff and press Enter without moving. | The note stays F natural, written F5 and sounding F4, MIDI 65. One Undo removes the original note. The status text and pitch command use the same spelling. See [typing tests](../../apps/desktop/test/typing.test.ts). |
+| Cancel a string choice in a chord, or change one of two notes using the same string. | Restore the selected tone by ID and edit that tone. The physical conflict still has a diagnostic and overprinted fret numbers. |
+| An old click arrives during reopen, a selected note disappears, or a request for a different bar returns an old page. | Dependent input cannot land on the wrong note. A fresh explicit click establishes its own target. See [queue tests](../../apps/desktop/test/queue.test.ts). |
+| The reply to a change is lost while an Undo waits and another edit advances the revision. | The session reports the last operation that advanced the revision. A different operation cannot stand in for the missing edit. A historical Undo or Redo receipt preserves the requested viewport on a newer page. |
+| A written chord tone replaces a deleted one in the same batch. | Choices reflect the strings occupied after the preceding commands. Rust still commits the whole request once. |
+| A note starts at `1/1000` of a quarter. | The preceding gap remains addressable, including its start at zero. Grid division uses widened products. See [session regressions](../../apps/desktop/session/tests/acceptance.rs). |
+| A delayed layout lets a digit or string choice appear on earlier music. | A digit follows its own drawing. While a layout is pending, the choice remains visible and actionable with the current bar and beat. It attaches to its own geometry when that drawing arrives. Old clicks stay disabled through pending resize, zoom or reopen. See the [controlled browser checks](../../apps/desktop/test/layout.chrome.ts). |
+| Click written E3 in a blank bar or target an empty 32nd-note position at 200% zoom. | The first lands on the staff. In a dense bar the next cell cannot claim the previous center. See [hit tests](../../packages/notation-adapter/test/hit.test.ts). |
+| Change a bar near each end of 256 bars. | The [window tests](../../packages/notation-adapter/test/window.test.ts) compare each edited 16-bar view against a fresh edited 256-bar layout, including painted signs and insertion positions. Different line breaks can move absolute coordinates. |
+
+A lost reply can also arrive as an old receipt paired with a newer page. Replacing the original note at the same onset and fret cannot redirect waiting input to the replacement. Both retry and cancellation followed by refresh have regressions. Independent review also found that the first layout fix hid an unanswered question and that dividing large rational coordinates before reducing the quotient could skip grid stops. The recheck covers a visible pending question, intentional choice of another string, and the empty positions through `3/2` after a note starting at `400000000000000001/1000000000000000007`.
+
+The [interactive comparison](../../tests/renderer-comparison/edit.ts) drove both candidates through the real Rust session in headless Chrome on Linux. Both preserved the same note and event through revisions 1–5 and through selection on the painted staff and TAB. The [updated comparison](../../tests/renderer-comparison/README.md#editor-recheck) records pagination, timing and local requests. See [ADR 0008](../adr/0008-editor-renderer.md) for what this establishes.
+
+The [Linux lifecycle test](../../apps/desktop/src-tauri/linux/lifecycle-check.mjs) closes the editor while a simulated meter and deferred drawing callback are pending in the WebView, checks that the processes exit, then reopens a blank score with working input. The [Stage tests](../../packages/notation-adapter/test/stage.test.ts) separately check disposal. Native focus used a stand-in. The browser and Linux timing probes now verify the target bar before collecting samples. The browser shortcut driver chooses the platform modifier. The release build passed the native guitar walkthrough, the F-natural confirmation, two-digit entry and Undo, editing in bar 256, window restart, page capability checks and focus return from a stand-in. Native Apple Silicon interaction, actual plug-in focus and time to the physical display remain unverified.
+
+**Limits of the evidence.** The renderer can still compress an unusually dense bar at large zoom and warn about overlap. The dense test verifies the 16 empty hit centers under test at 200%. It does not establish that all dense chords are legible. The renderer comparison counts the two simultaneous numbers on one physical string separately, even though their ink overlaps. The status text and diagnostic remain important in that case.
+
+
+### Verification of the corrected editor
+
+Two independent reviewers rechecked the session and queue, and the drawing and test harness. The second pass covered replacement notes after a lost reply, queued Undo after refusal, exact grid division and the visibility of an unanswered fingering choice. The native Linux run also checked `0 Ctrl+Up d Escape d Down Enter Ctrl+Z Ctrl+Y`. The first D5 request offered all five fingerings. Escape kept E5 at 1/0. Choosing 3/7, Undo and Redo preserved the linked selection.
+
+The native [timing check](../../apps/desktop/src-tauri/linux/cost.mjs) on the corrected build verifies the target bar and viewport before sampling. The same Linux setup, 240 samples per row, 1360 × 820 at scale 1, produced the following times in milliseconds. The frame proxy includes the drawing time. Neither column measures time to the display.
+
+| Window | Key to drawing, median / p95 | Key to frame proxy, median / p95 |
+|---|---:|---:|
+| Eight bars | 4 / 8 | 10 / 18 |
+| Bars 1–16 | 10 / 14 | 19 / 25 |
+| Bars 241–256 | 10 / 14 | 19 / 25 |
+| Eight bars with simulated meters | 4 / 7 | 11 / 19 |

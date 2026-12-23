@@ -59,7 +59,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Where | Keys | Effect |
 |---|---|---|
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
-| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Any other key enters it first. |
+| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Another editing or navigation gesture enters it first. |
 | TAB | `↑` `↓` | Another string |
 | Staff | `A`–`G` | Write the nearest pitch of that name in the key |
 | Staff | `↑` `↓`, `Enter` | Pick a line or a space, then write its pitch or give it to the selected note |
@@ -73,7 +73,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `R`, `Delete` | A rest, or remove the note |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
 
-When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. Other keys wait for your choice, and the window counts them. That includes an `Enter` typed before the list appeared. `Ctrl+Z` closes the list like `Escape`. A click on a note or on an empty place moves the caret there and changes nothing.
+When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. Other score gestures wait for your choice. The count includes gestures already queued, even an `Enter` typed before the list appeared. Cancelling restores the previous tone. `Ctrl+Z` closes the list like `Escape`. A click selects a note or an empty place once the drawing is current. Resolve a pending fret first with `Enter` or `Escape`. A click on a stale target cannot direct a later fret edit.
 
 ## Check it
 
@@ -86,12 +86,15 @@ When a string cannot play a pitch, the window lists the strings that can. `↑` 
 
 [The core checks](../../scripts/check.sh) stay as they were. They need neither Node nor a network.
 
+For a first-bar comparison of both candidates through the editor, run `node tests/renderer-comparison/edit.ts /tmp/too-loud-edit` from the repository root. See the [renderer experiment](../../tests/renderer-comparison/README.md).
+
 The native window has its own checks. Run them in `apps/desktop` after `npm run tauri build -- --no-bundle`. They run on Linux only, on a desktop of their own that no screen shows, and need Hyprland, KWin, bubblewrap and WebKitWebDriver, `wtype` for the focus check and `grim` for pictures.
 
 | Command | What it covers |
 |---|---|
 | `src-tauri/linux/headless.sh node src-tauri/linux/webview.mjs 0 2 Enter Alt+Down Ctrl+Z Ctrl+Y` | Types real keys and prints what the window says after each |
 | `src-tauri/linux/headless.sh node src-tauri/linux/shell-check.mjs` | What the page may not do, and a clean start and end |
+| `src-tauri/linux/headless.sh node src-tauri/linux/lifecycle-check.mjs` | Close with a simulated meter and delayed drawing pending, then verify the reopened score, history and focus |
 | `src-tauri/linux/headless.sh node src-tauri/linux/focus-check.mjs` | The keyboard after another native window had it. The script names the extra build. |
 | `src-tauri/linux/headless.sh node src-tauri/linux/cost.mjs` | Time from a key to the new drawing |
 

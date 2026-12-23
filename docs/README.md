@@ -15,6 +15,7 @@ Open the [architecture diagrams](architecture/README.md) to trace a note, take o
 | How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
 | How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |
 | What proves this package works? | The package specification below and the [shared example](development.md#shared-musical-example) | Acceptance criteria or interfaces change |
+| Which renderer is under evaluation? | [ADR 0008](adr/0008-editor-renderer.md) and the [S2 review](compatibility/s2-desktop-editor.md#architecture-recheck) | Interaction, attribution or platform evidence changes |
 | Which decisions still belong to the owner? | [Decision register](development.md#decisions-and-failure-responses) | The owner decides, or a proposed option changes |
 | Why did we choose this direction? | [Final audit](research/final-audit.md) and its [verification notes](research/probes/final-checks.md) | New evidence warrants an addendum or superseding ADR |
 

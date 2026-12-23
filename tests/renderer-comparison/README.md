@@ -8,11 +8,18 @@ The same scores are drawn by alphaTab 1.9.0 and by Verovio 6.5.0 through the sam
 
 ```sh
 node tests/renderer-comparison/compare.ts /tmp/renderer-comparison
+node tests/renderer-comparison/edit.ts /tmp/renderer-edit
 ```
 
 It needs the packages of `npm ci` and Google Chrome, and takes about 80 seconds. It prints the tables and leaves pictures, PDFs and `results.json` in the folder. It is not part of `npm test`, and it asserts nothing about durations.
 
 The scores are in [`scores.ts`](scores.ts): blank bars, a riff of 8 bars, chords, spellings, two notes on one string, a piano, drums, a clarinet, and a guitar score of 256 bars of which 8, 16 or all are drawn. Each drawing is checked against its score, not against the other renderer.
+
+## Editor recheck
+
+The second command drives the same editor with each renderer in a separate Chrome context. It uses the real Rust session to enter open E in TAB, change to fret 2, move to string 2 fret 7, Undo and Redo. It selects the note from an empty beat by clicking each painted glyph. The driver writes `editor-results.json` and screenshots and fails on an incorrect interaction. Both candidates passed on Linux. Verovio stays in the test entry point.
+
+The first command reports geometry, image comparisons, print feasibility and timings. Inspect the reported mismatches even on a successful exit. The tables below record the original submission at `080a286`. The [follow-up](../../docs/adr/0008-editor-renderer.md) measured the revised spacing and pagination. The revised request count includes both inspection contexts and the five timing rounds. There were 28 requests per candidate in that run, all to the local origin.
 
 ## Results
 
@@ -96,7 +103,7 @@ Neither drawing has anything that takes the focus. alphaTab offers a screen read
 
 ### Local fonts
 
-Each page made four requests, none of them to another host, and Chrome could not resolve any host name.
+The original request log retained only the fresh context, where it observed four local requests. The recheck above covers the other contexts as well.
 
 - **alphaTab** takes the music font from our files. Fret and bar numbers ask for `Arial, sans-serif`, so they differ from machine to machine. To settle this, ship a text font and name it in `settings.display.resources`.
 - **Verovio** draws everything as outlines from the fonts inside its module: Leipzig, Bravura and Tinos.

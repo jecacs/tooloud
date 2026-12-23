@@ -36,7 +36,7 @@ Use [jecacs/tooloud](https://github.com/jecacs/tooloud) for the source and main 
 |---|---|---|
 | Rust packages | `librecompose-project-core`, `librecompose-ai-studio` | `tooloud-project-core`, `tooloud-ai-studio` |
 | Desktop, engine and bridge | `librecompose-desktop` and `librecompose-desktop-session` build the development program `too-loud`. No engine or bridge yet. | `tooloud`, `tooloud-engine`, `tooloud-mcp` |
-| Desktop ID and project suffix | No shipped format or bundle | `app.tooloud.studio`, `.tooloud` |
+| Desktop ID and project suffix | The development build uses `app.tooloud.studio`. No shipped format or bundle. | Confirm the identifier before distribution. The proposed suffix is `.tooloud`. |
 
 When migrating, update Cargo metadata and lockfile, scripts, live docs, examples, handoff links and remote URLs together. Check the research paths in the doctor and probes if the sibling directory moves. Preserve the historical brief and third-party checkouts. Verify the common checks, documentation links and remote identity after the move. Keep the rename separate from feature changes.
 
@@ -80,7 +80,7 @@ The [Rust library](crates/project-core/src/lib.rs) builds a validated, immutable
 
 The [studio service](crates/ai-studio/src/lib.rs) lets a caller work for the musician. A run has separate rights to read, edit, tune, propose and render, limits that add up over the whole run, and a deadline. The caller stages alternatives on isolated versions. The musician keeps editing, chooses single changes and approves the exact result once, as one Undo step. The caller in the tests is a script, and the sound and the render worker are mocks. Watch it with `cargo run --release --locked --offline --example two_endings`.
 
-The [desktop editor](apps/desktop/README.md) opens an empty guitar bar and writes notes from the keyboard. Notation and TAB show the same notes of one Rust session. Start it with `npm run dev` for a browser or `npm run tauri dev` for a native window. It is the open package [S2](docs/compatibility/s2-desktop-editor.md): it works on Linux, saves nothing and makes no sound.
+The [desktop editor](apps/desktop/README.md) opens an empty guitar bar and writes notes from the keyboard. Notation and TAB show the same notes of one Rust session. From the repository root run `npm run dev` for a browser. For the native window run `npm run tauri dev` in `apps/desktop`. Follow the [setup instructions](apps/desktop/README.md#set-up-once) first. It is the open package [S2](docs/compatibility/s2-desktop-editor.md): it works on Linux, saves nothing and makes no sound.
 
 918 tests of the Rust workspace pass on Linux in debug and release. The desktop has [its own checks](apps/desktop/README.md#check-it). See the [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md), [M0 review corrections](docs/compatibility/m0-review-corrections.md), [S1](docs/compatibility/s1-multi-instrument-score.md), [S1 review corrections](docs/compatibility/s1-review-corrections.md), [split of the edit draft](docs/compatibility/editing-core-split.md), [tie validation](docs/compatibility/validation-tie-index.md) and [AI1](docs/compatibility/ai1-bounded-work.md) evidence. The last page also records the [corrections after the architecture review of AI1](docs/compatibility/ai1-bounded-work.md#architecture-review-and-corrections), which the owner rechecked on 22 December 2026 and which were published on 23 December 2026.
 
@@ -94,9 +94,9 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-M0, S1 and AI1 are on `main`, AI1 with its corrections after the architecture review since 23 December 2026. [S2](docs/compatibility/s2-desktop-editor.md) is open on the local branch `s2-first-bar`. Close it first: run the [first keys](apps/desktop/README.md#try-this-first) in the native window on a Mac with Apple Silicon, record what differs, and take the [decisions that belong to the owner](docs/compatibility/s2-desktop-editor.md#decisions-for-the-owner).
+M0, S1 and AI1 are on `main`, AI1 with its corrections after the architecture review since 23 December 2026. [S2](docs/compatibility/s2-desktop-editor.md) is open on the local branch `s2-first-bar`. The [review corrections](docs/compatibility/s2-desktop-editor.md#architecture-recheck) follow the original submission at `080a286`. This branch starts at `d1503f0`. It does not contain the separate local AI1 and A2a follow-ups. Preserve those histories during integration. To qualify S2, run the [first keys](apps/desktop/README.md#try-this-first) in the native window on a Mac with Apple Silicon, record what differs, and take the [decisions that belong to the owner](docs/compatibility/s2-desktop-editor.md#decisions-for-the-owner).
 
-Use this prompt when the owner assigns the next package, for example [S3](docs/plan/editor.md#s3), or A2a followed by A3 as shown in the [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
+Use this prompt when the owner assigns the next package, for example [S3](docs/plan/editor.md#s3), or audio work after checking the relevant branch and [integration order](docs/development.md#integration-order). Replace the package and its expected results using the current checkpoint. Preserve the distinction between accepted engineering guidance and [open product choices](docs/development.md#decisions-and-failure-responses).
 
 ```text
 Continue Too Loud. Implement <package> only, as specified in
