@@ -60,7 +60,7 @@ The note keeps its onset 0, its length of one quarter and one potential attack. 
 
 ## Acceptance cases
 
-Most Rust tests were written from the assignment, apart from the code of the session. Expected values are literals. All of them run through the calls that the window uses.
+Most Rust tests were written from the assignment, apart from the code of the session. Expected values are literals. Almost all of them run through the calls that the window uses.
 
 | Case | Where it is checked |
 |---|---|
@@ -90,7 +90,7 @@ The window itself also runs with a renderer that waits for the test. Until the n
 
 The [answers of Rust](../../apps/desktop/test/answers.test.ts) are tested against the real session. A lost answer is asked for again under the same operation number, and the note is there once. Keys typed during a slow answer wait and act on its result. An old receipt after Undo brings nothing back. An answer with an older revision never replaces a newer one, also where both are the same number for JavaScript. If somebody else changed the score, the window shows the new score and asks the musician before it repeats the action.
 
-If no answer comes after three attempts, the window asks too. Keys typed meanwhile wait for the decision and then act in their order. If the musician gives up a move, the keys typed after it are dropped, because they meant another place.
+If no answer comes after three attempts, the window asks too. Keys typed meanwhile wait for the decision and then act in their order. If the musician gives up a move or the opening of a score, the keys typed after it are dropped, because they meant another place. A click during a slow answer finds its place by name in the newer score.
 
 ## The two renderers
 
@@ -185,6 +185,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 | A mistake in the request for the next page was noticed only after the edit. The window heard an error although the score had changed. | Rust reads the whole call first. `an_error_answer_has_no_effect` |
 | A refused chord tone offered strings that the chord already uses. The first repair covered new tones and missed changed ones. | `a_chord_offers_only_the_strings_that_it_leaves_free`, `a_changed_note_of_a_chord_is_offered_only_free_strings` |
 | When no answer came and the musician typed on, the note was gone without a word. Keys typed during a choice of strings were dropped, and an `Enter` typed before the list was visible chose from it. | A question stops the queue, and only a later key answers it. [Answers](../../apps/desktop/test/answers.test.ts), [typed keys](../../apps/desktop/test/typing.test.ts) |
+| A click during a slow answer was dropped, and the next key changed the note at the old place. | The names in the click find the place in the newer score. `a click that waits for a choice still finds its place, …` |
 | Undo and Redo first entered a waiting digit, which ended Redo. | They forget the digit. `undo takes back a waiting digit, and redo survives it` |
 | A click on a note far above or below the staff found the nearest lines instead of the note. | The note under the pointer comes first. Clicks in Chrome at three pixel densities |
 | A click for a new low note on the staff landed in the TAB. | The room above string 1 belongs to the ledger lines. [Hit tests](../../packages/notation-adapter/test/hit.test.ts), with the limit [below](#boundaries) |
@@ -204,6 +205,7 @@ Neither number is the time to a lit screen, since both ran without one. Beside m
 - The window edits the first voice of a staff. It draws a second voice but offers no way to enter it.
 - Ties, grace notes, dynamics, repeats and tempo marks of the core are neither drawn nor entered here. No built-in score has them.
 - Accidentals beyond the key are entered with `Shift+↑` and `Shift+↓`. There is no command for courtesy accidentals.
+- A refusal stands beside the caret. If the next key was typed before the refusal appeared, the caret has moved on, and the message stands there.
 - No key leads to the other staff of a piano. A click does.
 - The keys, the movement of the caret and the way two digits are entered are provisional.
 - A window of a long score shows 16 bars. Buttons at both ends lead on.

@@ -150,6 +150,36 @@ test("a score that did not open can be asked for again, or another one instead",
   expect(notes(editor)).toEqual([]);
 });
 
+test("keys for a score that did not open do not reach the old one", async () => {
+  const { line, editor, type } = await cuttable();
+  line.isDead = true;
+  void editor.open("longGuitar");
+  await type(right, digit(7));
+  line.isDead = false;
+  await type({ do: "cancel" });
+  expect(notes(editor)).toEqual([]);
+});
+
+test("an action that is given up although it arrived is shown", async () => {
+  let isDeaf = true;
+  const editor = new Editor(
+    port(async (intent, page) => {
+      const answer = await rust.submit(intent, page);
+      if (isDeaf) throw new Error("the answer is lost");
+      return answer;
+    }),
+  );
+  await editor.open("guitar");
+  await editor.perform(digit(0));
+  void editor.perform(right);
+  void editor.perform(digit(7));
+  isDeaf = false;
+  await editor.perform({ do: "cancel" });
+  await editor.idle();
+  expect(editor.state()?.problem).toBeNull();
+  expect(notes(editor)).toEqual(["0: 1/0", "1: 1/7"]);
+});
+
 test("a new score does not wait for the keys that were typed for the old one", async () => {
   const sent = new Set<string>();
   let cut = () => {};

@@ -139,7 +139,11 @@ export class Editor {
       this.#opening -= 1;
       const request = { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
       const page = await this.#reach(() => this.#port.open(score, request));
-      if (!page) return;
+      if (!page) {
+        // What was typed since was meant for the score that did not open.
+        this.#lostMoves += 1;
+        return;
+      }
       const fretted = page.score.parts[0]?.instrument.kind === "fretted";
       this.#set({
         page,
@@ -241,9 +245,8 @@ export class Editor {
     if (!this.#state) return;
     const { typed, problem, page } = this.#state;
     if (gesture.do === "click") {
-      // Such a click hit an older drawing, so nobody knows what it meant.
-      const { session, revision } = gesture.click.score;
-      if (session !== page.score.session || revision !== page.score.revision) return;
+      // The names of another session mean nothing here.
+      if (gesture.click.score.session !== page.score.session) return;
     }
     if (problem && problem === seen) this.#update({ problem: null });
     if (gesture.do === "digit") return this.#digit(gesture.digit);
@@ -481,23 +484,43 @@ export class Editor {
     this.#select(note?.note);
   }
 
+  /**
+   * Moves the caret to a click. The score may have changed since, but its names
+   * still say which place was meant. If that place is gone, so is the meaning
+   * of the keys that were typed after the click.
+   */
   async #click(click: Click): Promise<void> {
-    const { staff, measure, onset } = click;
-    // Rust lists the places of one staff at a time.
-    if (staff !== this.#now().page.staff && !(await this.#read({ measure, onset }, undefined, staff))) return;
+    const { score, staff, measure, onset } = click;
+    const { page } = this.#now();
+    // Rust lists the places of one staff at a time, and Undo may have led to other bars.
+    if (staff !== page.staff || !page.stops.some((stop) => stop.measure === measure)) {
+      const bar = score.measures.find((bar) => bar.measure === measure)?.number;
+      if (!(await this.#read({ measure, onset }, bar, staff))) return;
+    }
     const now = this.#now();
+    const hit = cellIn(score, staff, now.page.voice, measure, click.cell);
+    const own = cellIn(now.page.score, staff, now.page.voice, measure, click.cell);
+    const isSame = own?.onset === hit?.onset && own?.kind === hit?.kind;
     // Empty time has more places than cells, so take the nearest one.
     const distance = (index: number) => Math.abs((now.page.stops[index]?.within ?? 0) - click.within);
     const [caret] = now.page.stops
-      .flatMap((stop, index) => (stop.measure === measure && stop.cell === click.cell ? [index] : []))
+      .flatMap((stop, index) => {
+        const isHere = isSame ? stop.cell === click.cell : stop.onset === onset;
+        return stop.measure === measure && isHere ? [index] : [];
+      })
       .sort((a, b) => distance(a) - distance(b));
+    if (caret === undefined) {
+      this.#lostMoves += 1;
+      return;
+    }
     this.#update({
-      caret: caret ?? now.caret,
+      caret,
       view: click.view,
       string: click.string ?? now.string,
       place: click.place ?? now.place,
     });
     this.#select(click.note ?? undefined);
+    if (click.note && this.#now().selected !== click.note) this.#lostMoves += 1;
   }
 
   /**
@@ -547,7 +570,10 @@ export class Editor {
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     const request = this.#request(this.#caretRequest());
     const answer = await this.#reach(() => this.#port.submit(intent, request));
-    if (!answer) return null;
+    if (!answer) {
+      await this.#refresh();
+      return null;
+    }
     const { reply, page } = answer;
     this.#show(page);
     if (reply.result === "done") {
@@ -584,6 +610,16 @@ export class Editor {
       })) !== null
     );
     return null;
+  }
+
+  /** Looks once whether an action that was given up had arrived after all. */
+  async #refresh(): Promise<void> {
+    if (this.#opening > 0) return;
+    const { session } = this.#now().page.score;
+    const page = await this.#port.read(session, this.#request(this.#caretRequest())).catch(() => null);
+    if (!page) return;
+    this.#show(page);
+    this.#select();
   }
 
   async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
@@ -650,6 +686,12 @@ export function currentCell(state: EditorState): Cell {
   const cell = voice?.cells[currentStop(state).cell];
   if (!cell) throw new Error("the caret has no cell");
   return cell;
+}
+
+function cellIn(score: ScoreWindow, staff: Name, voice: number, measure: Name, index: number): Cell | undefined {
+  const own = score.parts.flatMap((part) => part.staves).find((own) => own.staff === staff);
+  const bar = own?.bars.find((bar) => bar.measure === measure);
+  return bar?.voices.find((own) => own.voice === voice)?.cells[index];
 }
 
 export function selectedNote(state: EditorState): NoteView | null {

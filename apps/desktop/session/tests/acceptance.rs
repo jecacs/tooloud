@@ -798,6 +798,8 @@ fn a_triple_sharp_and_a_string_above_the_first_are_refused_in_plain_words() {
         refusal["message"],
         "A note has at most two sharps or two flats."
     );
+    let refusal = desk.refused(edit([change_pitch(&note, pitch("E", -128, 5), None)]));
+    assert_eq!(refusal["reason"], "pitchOutOfRange");
     let refusal = desk.refused(edit([change_pitch(&note, pitch("E", 2, 5), Some(0))]));
     assert_eq!(refusal["message"], "There is no string above string 1.");
 }

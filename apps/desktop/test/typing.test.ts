@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { currentCell, currentStop, Editor, selectedNote } from "../src/editor/editor.ts";
+import { type Click, currentCell, currentStop, Editor, selectedNote } from "../src/editor/editor.ts";
 import { gestureFor } from "../src/editor/keys.ts";
 import type { ScoreChoice } from "../src/session/protocol.ts";
 import { type RustPort, startRust } from "./rust.ts";
@@ -314,6 +314,52 @@ test("a refusal stays until a key is pressed that could have seen it", async () 
   expect(currentStop(now()).onset).toBe("1");
 });
 
+/** A click on string 4 of the TAB, in the empty beat 1½ of bar 3 of the page of now. */
+function clickInBar3(): Click {
+  const { score, staff, stops } = now().page;
+  const stop = stops.find(({ number, within }) => number === 3 && within > 0);
+  if (!stop) throw new Error("bar 3 has no place inside of a beat");
+  const { measure, cell, within } = stop;
+  return { score, view: "tab", staff, measure, cell, within, onset: "0", string: 4, place: null, note: null };
+}
+
+test("a click that waits for a choice still finds its place, and so do the keys after it", async () => {
+  await open();
+  await press("-", "Ctrl+ArrowUp", "c");
+  expect(now().problem?.kind).toBe("choose");
+  void editor.perform({ do: "click", click: clickInBar3() });
+  await press("5");
+  await press("Enter");
+  expect(music()).toMatchObject([
+    { bar: 1, onset: "0", notes: [{ written: "C5", at: "2/1" }] },
+    { bar: 3, onset: "1/2", notes: [{ at: "4/5" }] },
+  ]);
+});
+
+test("a click during an answer that is under way finds its place too", async () => {
+  await open();
+  await press("-");
+  const click = clickInBar3();
+  void editor.perform({ do: "digit", digit: 5 });
+  void editor.perform({ do: "click", click });
+  await press("7");
+  expect(music()).toMatchObject([
+    { bar: 1, onset: "0", notes: [{ at: "1/5" }] },
+    { bar: 3, onset: "1/2", notes: [{ at: "4/7" }] },
+  ]);
+});
+
+test("a click on a note that is gone by then changes no other one", async () => {
+  await open();
+  await press("-", "0", "ArrowDown", "0");
+  const { page, selected } = now();
+  const click = { ...clickInBar3(), score: page.score, measure: currentStop(now()).measure, cell: 0, within: 0 };
+  void editor.perform({ do: "delete" });
+  void editor.perform({ do: "click", click: { ...click, string: null, note: selected } });
+  await press("7");
+  expect(music()).toMatchObject([{ notes: [{ at: "1/0" }] }]);
+});
+
 describe("changes of what is there", () => {
   test("delete removes a note, then a rest, and leaves empty time", async () => {
     await open();
@@ -345,6 +391,13 @@ describe("changes of what is there", () => {
     expect(music()).toMatchObject([{ onset: "0", value: "half", notes: [{ at: "1/5" }] }]);
     await press("r");
     expect(music()).toMatchObject([{ onset: "0", value: "half", notes: [] }]);
+  });
+
+  test("a refused length of a rest does not become the input duration", async () => {
+    await open();
+    await press("r", "ArrowRight", "5", "ArrowLeft", "+");
+    expect(now().problem?.message).toBe("This would overlap the next note or rest of the same voice.");
+    expect(now().step.base).toBe("quarter");
   });
 
   test("two sharps are possible, and a third is refused in words", async () => {
@@ -469,9 +522,11 @@ test("a click enters the waiting digit first and then moves", async () => {
   expect(music()).toMatchObject([{ bar: 1, onset: "0", notes: [{ at: "1/2" }] }]);
   expect(currentStop(now())).toMatchObject({ number: 3, onset: "2" });
   expect(now().string).toBe(4);
-  // The drawing under this click is old by now.
+  // The score is older than the note in bar 1, but its names still find the same beat.
+  await press("Ctrl+Home");
   await editor.perform({ do: "click", click: { ...click, string: 6 } });
-  expect(now().string).toBe(4);
+  expect(currentStop(now())).toMatchObject({ number: 3, onset: "2" });
+  expect(now().string).toBe(6);
 });
 
 describe("the other instruments", () => {

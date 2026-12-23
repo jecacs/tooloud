@@ -551,7 +551,7 @@ fn spelled(pitch: Pitch) -> Result<librecompose_project_core::SpelledPitch, Refu
     pitch.spelled().ok_or_else(|| {
         Refused::Action(refuse(
             "pitchOutOfRange",
-            if pitch.alteration.abs() > 2 {
+            if pitch.alteration.unsigned_abs() > 2 {
                 "A note has at most two sharps or two flats."
             } else {
                 "This pitch lies outside of what a score can hold."
