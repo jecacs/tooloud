@@ -5,6 +5,11 @@ edition.workspace = true
 license-file.workspace = true
 publish.workspace = true
 
+# What the tests start as a worker. It has no tests of its own.
+[[bin]]
+name = "synthetic-worker"
+test = false
+
 # It links only with whole-program optimization, and only if it proves its point.
 [[example]]
 name = "cannot_panic"
@@ -13,7 +18,7 @@ required-features = ["panic-proof"]
 [features]
 panic-proof = []
 
-[dev-dependencies]
+[dependencies]
 librecompose-audio-handoff = { path = "../audio-handoff" }
 
 # The workspace forbids `unsafe`, and a member cannot relax a lint that is

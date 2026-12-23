@@ -36,20 +36,21 @@ impl Placement for Threads {
         Arc::clone(&self.region)
     }
 
-    fn start(&mut self, generation: Generation) -> OnThread {
+    fn start(&mut self, generation: Generation, position: u64) -> OnThread {
         let is_ready = Arc::new(AtomicBool::new(false));
         let leaves = Arc::new(AtomicBool::new(false));
         let (notes, kept) = channel();
         let thread = {
-            let (region, layout, habits) = (self.region(), self.layout, self.habits);
+            let (region, layout) = (self.region(), self.layout);
+            let mut habits = self.habits.from(position);
             let (is_ready, leaves) = (Arc::clone(&is_ready), Arc::clone(&leaves));
             thread::spawn(move || {
                 let worker = Worker::open(region, layout, generation);
                 let mut worker = worker.expect("the region is the prepared one");
-                let mut effect = Effect::new(generation, layout.slot_frames());
+                let mut effect = Effect::new(generation, layout.slot_frames(), habits.load);
                 is_ready.store(true, Ordering::SeqCst);
                 while !leaves.load(Ordering::SeqCst) {
-                    let fate = |given: &Given| habits.fate(generation, given.sequence);
+                    let fate = |given: &Given| habits.fate(generation, given);
                     // The thread dies as it stands, without a word.
                     let end = |fate| resume_unwind(Box::new(fate));
                     match effect.step(&mut worker, fate, end) {

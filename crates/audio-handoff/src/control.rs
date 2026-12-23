@@ -130,7 +130,8 @@ impl<R: Region> Control<R> {
     ///
     /// Start the worker after this call. An earlier one may have written over
     /// the header of the region, and a new worker would not open it then. So
-    /// the header is written again here.
+    /// the header is written again here. An earlier one that is still alive and
+    /// goes on writing can keep new workers out until it is gone.
     ///
     /// So many generations can be out at once, and each keeps its place until
     /// it is [reclaimed](Self::reclaim). That includes one whose worker was

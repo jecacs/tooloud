@@ -18,6 +18,7 @@ pub mod counting;
 pub mod device;
 pub mod effect;
 pub mod noise;
+pub mod processes;
 pub mod signal;
 pub mod supervisor;
 pub mod threads;

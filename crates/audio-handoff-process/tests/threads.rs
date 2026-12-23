@@ -49,6 +49,7 @@ fn studio(mode: Mode, seed: u64) -> (Studio, Habits) {
             periods: 5_000,
             slips: 100,
             later: mode == Mode::OnePeriodLater,
+            noisy: false,
         },
         reader: Reader {
             seed,
@@ -60,6 +61,9 @@ fn studio(mode: Mode, seed: u64) -> (Studio, Habits) {
             one_take: false,
             forgets: 50,
             replaces: 100,
+            kills: 0,
+            kills_at: &[],
+            stops_after: 0,
         },
     };
     let habits = Habits {
@@ -67,7 +71,8 @@ fn studio(mode: Mode, seed: u64) -> (Studio, Habits) {
         lags: 30,
         longest_lag: 4_000,
         spoils: 60,
-        dies: 100,
+        ends: 100,
+        ..Habits::default()
     };
     (studio, habits)
 }

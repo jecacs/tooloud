@@ -2,16 +2,16 @@
 //! brings the whole studio to its end.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use librecompose_audio_handoff::{
-    Control, Counters, Generation, Gone, Handoff, Polling, Region, Setup, Stop, TakeId,
+    Control, Counters, Generation, Gone, Handoff, Region, Setup, Stop, TakeId,
 };
 
 use super::consumer::{Reader, TakeBook};
-use super::device::{Book, Device};
+use super::device::{Book, Device, Strict};
 use super::effect::Note;
 use super::noise::Noise;
 use super::signal::INPUTS;
@@ -23,14 +23,15 @@ pub trait Placement {
 
     /// The memory for the workers.
     fn region(&self) -> Self::Region;
-    /// Starts a worker. It reports when it is ready.
-    fn start(&mut self, generation: Generation) -> Self::Worker;
+    /// Starts a worker while the device is at a position. It reports when it is
+    /// ready.
+    fn start(&mut self, generation: Generation, position: u64) -> Self::Worker;
 }
 
 /// A worker that was started.
 pub trait Placed {
     fn is_ready(&mut self) -> bool;
-    /// Whether it is dead or has left.
+    /// Whether it is dead or has left. That is no proof yet.
     fn has_ended(&mut self) -> bool;
     /// Ends it, as far as that can be done from outside.
     fn end(&mut self);
@@ -51,7 +52,7 @@ pub struct WorkerBook {
 }
 
 /// What the control side does beside keeping everything going.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Direction {
     pub seed: u64,
     /// One take on every input goes on over the whole run. Otherwise takes
@@ -62,6 +63,13 @@ pub struct Direction {
     pub forgets: u64,
     /// Once in so many looks it replaces a worker that did nothing wrong.
     pub replaces: u64,
+    /// Once in so many looks it ends the attached worker without a thought for
+    /// what comes then.
+    pub kills: u64,
+    /// It also does so when the device has come to these frames.
+    pub kills_at: &'static [u64],
+    /// It stops the device when so many workers are gone. Zero stands for never.
+    pub stops_after: usize,
 }
 
 /// A take that control armed, and what control did with it.
@@ -73,6 +81,24 @@ pub struct Armed {
     pub renewed_at: u64,
     /// What the stop did, if there was one.
     pub stopped: Option<Stop>,
+}
+
+/// The end of a worker that was attached, as control saw it.
+#[derive(Clone, Copy, Debug)]
+pub struct Death {
+    pub generation: Generation,
+    pub at: Instant,
+    pub cause: Cause,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cause {
+    /// Control ended it out of nowhere.
+    Killed,
+    /// It owed more than the hang limit, so control ended it.
+    Hung,
+    /// It ended by itself.
+    Ended,
 }
 
 /// Everything that is fixed before a run.
@@ -93,14 +119,18 @@ pub struct Books {
     pub armed: Vec<Armed>,
     pub workers: Vec<WorkerBook>,
     pub counters: Counters,
-    /// The workers that were replaced because they counted as hung.
-    pub hung: u64,
+    /// The attached workers that died before anybody had replaced them.
+    pub deaths: Vec<Death>,
+    /// The workers that did not attach.
+    pub refused: usize,
 }
 
 impl Studio {
     /// Runs everything until the device has presented its periods.
     pub fn run<P: Placement>(&self, placement: P) -> Books {
-        let prepared = self.setup.prepare(placement.region(), Polling::new());
+        let trip = Arc::new(AtomicU64::new(0));
+        let pace = Strict::new(self.setup.mode, Arc::clone(&trip));
+        let prepared = self.setup.prepare(placement.region(), pace);
         let Handoff {
             callback,
             control,
@@ -119,7 +149,9 @@ impl Studio {
             workers: Vec::new(),
             armed: Vec::new(),
             forgets_until: 0,
-            hung: 0,
+            kills_at: self.direction.kills_at.iter(),
+            deaths: Vec::new(),
+            refused: 0,
         };
         supervisor.prepare();
 
@@ -128,13 +160,18 @@ impl Studio {
             let (reader, over) = (self.reader, Arc::clone(&over));
             thread::spawn(move || reader.run(consumer, &over))
         };
+        let stop = Arc::new(AtomicBool::new(false));
         let device = {
-            let device = self.device;
-            thread::spawn(move || device.run(callback))
+            let (device, stop) = (self.device, Arc::clone(&stop));
+            thread::spawn(move || device.run(callback, &stop, &trip))
         };
         while !device.is_finished() {
             supervisor.look_after_the_take();
             supervisor.look_after_the_workers();
+            let enough = self.direction.stops_after;
+            if enough > 0 && supervisor.workers.len() >= enough {
+                stop.store(true, Ordering::SeqCst);
+            }
             thread::sleep(Duration::from_micros(20));
         }
 
@@ -150,8 +187,23 @@ impl Studio {
             armed: supervisor.armed,
             workers: supervisor.workers,
             counters: supervisor.control.counters(),
-            hung: supervisor.hung,
+            deaths: supervisor.deaths,
+            refused: supervisor.refused,
         }
+    }
+}
+
+/// Writes a death down. Nobody dies twice, and the first cause counts.
+fn note(deaths: &mut Vec<Death>, generation: Generation, cause: Cause) {
+    if deaths
+        .last()
+        .is_none_or(|last| last.generation != generation)
+    {
+        deaths.push(Death {
+            generation,
+            at: Instant::now(),
+            cause,
+        });
     }
 }
 
@@ -172,7 +224,10 @@ struct Supervisor<P: Placement> {
     armed: Vec<Armed>,
     /// The frame until which nobody renews the lease.
     forgets_until: u64,
-    hung: u64,
+    kills_at: std::slice::Iter<'static, u64>,
+    deaths: Vec<Death>,
+    /// Workers that ended before they were ready.
+    refused: usize,
 }
 
 impl<P: Placement> Supervisor<P> {
@@ -232,7 +287,8 @@ impl<P: Placement> Supervisor<P> {
         if let Some((generation, worker)) = &mut self.attached {
             let is_hung = self.control.hung() == Some(*generation);
             if is_hung || worker.has_ended() {
-                self.hung += u64::from(is_hung);
+                let cause = if is_hung { Cause::Hung } else { Cause::Ended };
+                note(&mut self.deaths, *generation, cause);
                 self.control.detach();
                 self.let_go();
             } else if self.noise.once_in(self.direction.replaces) {
@@ -240,12 +296,15 @@ impl<P: Placement> Supervisor<P> {
                 self.replaces = true;
             }
         }
+        self.maybe_kill();
         self.bury_the_dead();
         if self.coming.is_none()
             && (self.attached.is_none() || self.replaces)
             && let Ok(generation) = self.control.enlist()
         {
-            self.coming = Some((generation, self.placement.start(generation)));
+            let position = self.control.position();
+            let worker = self.placement.start(generation, position);
+            self.coming = Some((generation, worker));
         }
         if let Some((generation, mut worker)) = self.coming.take() {
             if worker.is_ready() {
@@ -254,11 +313,29 @@ impl<P: Placement> Supervisor<P> {
                 attached.expect("this generation is new");
                 self.attached = Some((generation, worker));
                 self.replaces = false;
+            } else if worker.has_ended() {
+                self.refused += 1;
+                assert!(self.refused < 1_000, "no worker ever gets ready");
+                self.leaving.push(worker);
             } else {
-                // Nothing was offered to it, so nothing can have gone wrong.
-                assert!(!worker.has_ended(), "{generation:?} never got ready");
                 self.coming = Some((generation, worker));
             }
+        }
+    }
+
+    /// Ends the attached worker now and then. Control has to find out like
+    /// everybody else.
+    fn maybe_kill(&mut self) {
+        let at = self.kills_at.as_slice().first();
+        let is_time = at.is_some_and(|at| self.control.position() >= *at);
+        if (is_time || self.noise.once_in(self.direction.kills))
+            && let Some((generation, worker)) = &mut self.attached
+        {
+            if is_time {
+                self.kills_at.next();
+            }
+            note(&mut self.deaths, *generation, Cause::Killed);
+            worker.end();
         }
     }
 
@@ -270,11 +347,12 @@ impl<P: Placement> Supervisor<P> {
         }
     }
 
-    /// Takes the slots back from those that are proven to be gone.
+    /// Takes the slots back from those that are proven to be gone. There is no
+    /// hurry about the proof, so that somebody could use the slots before.
     fn bury_the_dead(&mut self) {
         let mut index = 0;
         while index < self.leaving.len() {
-            if self.leaving[index].has_ended() {
+            if self.leaving[index].has_ended() && self.noise.once_in(3) {
                 let worker = self.leaving.swap_remove(index);
                 self.bury(worker);
             } else {

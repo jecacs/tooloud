@@ -8,6 +8,11 @@
 //! | 16 × (slot + 1) | Who has the slot |
 //! | the next two | First frame and length of the period in it |
 //!
+//! The word that says who has a slot names an offer. Bits 0 to 37 are the number
+//! of the period, bits 38 to 61 the generation, and bits 62 and 63 say that the
+//! offer is open (1), taken (2) or returned with a result (3). Zero says that no
+//! worker has a claim to the slot.
+//!
 //! Each slot has the samples of every input and then of every output, one
 //! channel after the other, each as long as the longest period.
 //!
@@ -48,6 +53,9 @@ pub(crate) const MAX_SAMPLES: usize = 1 << 27;
 /// another core see two plain writes in either order. It may not reorder them
 /// around these accesses: whoever reads a value from a `Word` also sees
 /// everything that was written before the value was stored.
+///
+/// It has the size and the alignment of eight bytes, and every value of them is
+/// valid. An adapter may lay it over memory that other processes write to.
 #[derive(Debug, Default)]
 #[repr(transparent)]
 pub struct Word(AtomicU64);
@@ -75,6 +83,9 @@ impl Word {
 ///
 /// Nothing orders these accesses by themselves. Whoever reads a sample has
 /// read, before it, the [`Word`] that its writer stored after it.
+///
+/// It has the size and the alignment of four bytes, and every value of them is
+/// valid.
 #[derive(Debug, Default)]
 #[repr(transparent)]
 pub struct Sample(AtomicU32);

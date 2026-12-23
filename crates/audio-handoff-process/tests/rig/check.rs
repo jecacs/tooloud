@@ -10,7 +10,7 @@ use librecompose_audio_handoff::{
 };
 
 use super::consumer::TakeBook;
-use super::supervisor::{Armed, Books, WorkerBook};
+use super::supervisor::{Armed, Books, Cause, WorkerBook};
 
 /// How often everything occurred. A run could pass with every period missed, so
 /// a reader has to see this.
@@ -23,8 +23,8 @@ pub struct Tally {
     /// that ended with the device.
     pub ends: [usize; 3],
     pub workers: usize,
-    /// Workers that were replaced because they counted as hung.
-    pub hung: u64,
+    /// The attached ones that were killed, that hung and that ended.
+    pub deaths: [usize; 3],
     /// How often a worker saw that periods or frames had passed it by.
     pub jumps: usize,
 }
@@ -42,25 +42,41 @@ const SILENCES: [Silence; 7] = [
 impl Books {
     /// Checks everything, and says how often each outcome occurred.
     pub fn check(&self) -> Tally {
+        let tally = self.check_the_device_side();
+        self.check_what_became_of_the_blocks();
+        assert_eq!(self.refused, 0, "every worker finds its region");
+        tally
+    }
+
+    /// Checks what holds even if a worker writes anything anywhere.
+    pub fn check_the_device_side(&self) -> Tally {
         let periods = &self.device.periods;
+        let mut newest = None;
         let mut next = None;
         for (sequence, period) in periods.iter().enumerate() {
             assert_eq!(period.sequence, sequence as u64);
             let lost = period.first - next.unwrap_or(period.first);
             assert_eq!(period.lost, lost, "{period:?}");
             next = Some(period.first + period.frames as u64);
+            if let Output::Played { generation, .. } = period.output {
+                assert!(newest <= Some(generation), "an older generation plays");
+                newest = Some(generation);
+            }
         }
         self.check_takes();
         assert!(self.device.wrong.is_none(), "{:?}", self.device.wrong);
         self.check_the_counts();
         let workers = self.workers.iter();
         let jumps = workers.map(|worker| check_a_worker(worker, periods)).sum();
-        self.check_what_became_of_the_blocks();
         assert_eq!(self.device.allocations, 0, "on the thread of the device");
 
         let ended = |end| {
             let of = |take: &&TakeBook| take.ended.is_some_and(|(_, reason)| reason == end);
             self.takes.iter().filter(of).count()
+        };
+        let died = |cause| {
+            let deaths = self.deaths.iter();
+            deaths.filter(|death| death.cause == cause).count()
         };
         Tally {
             counters: self.counters,
@@ -68,7 +84,7 @@ impl Books {
             gaps: self.takes.iter().map(|take| take.gaps.len()).sum(),
             ends: [End::Stopped, End::LeaseRanOut, End::DeviceStopped].map(ended),
             workers: self.workers.len(),
-            hung: self.hung,
+            deaths: [Cause::Killed, Cause::Hung, Cause::Ended].map(died),
             jumps,
         }
     }
@@ -314,10 +330,13 @@ impl fmt::Display for Tally {
              {device} ended with the device",
             self.takes, self.gaps
         )?;
+        let [killed, hung, ended] = self.deaths;
+        let rest = self.workers.saturating_sub(killed + hung + ended);
         write!(
             formatter,
-            "{} workers, {} of them hung, {} jumps in their periods",
-            self.workers, self.hung, self.jumps
+            "{} workers with {} jumps in their periods: {killed} killed, {hung} hung, \
+             {ended} ended by themselves, {rest} replaced or left at the end",
+            self.workers, self.jumps
         )
     }
 }

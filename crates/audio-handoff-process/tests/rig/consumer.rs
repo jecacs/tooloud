@@ -9,8 +9,8 @@ use librecompose_audio_handoff::{Captured, Consumer, End, Epoch, TakeId};
 use super::noise::Noise;
 use super::signal::dry;
 
-/// How the consumer reads.
-#[derive(Clone, Copy, Debug)]
+/// How the consumer reads. By default it never pauses.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Reader {
     pub seed: u64,
     /// Once in so many readings it stops for a while. Zero stands for never.

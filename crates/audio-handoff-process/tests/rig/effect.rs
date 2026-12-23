@@ -17,42 +17,54 @@ pub enum Fate {
     Lags(u64),
     /// Completes it with a NaN as its last sample.
     Spoils,
-    /// Ends when it has written half of the block.
-    Dies,
-    /// Neither completes it nor lets go of it.
+    /// The worker ends when it has written half of the block.
+    Ends,
+    /// The same, but the process aborts.
+    Aborts,
+    /// Neither completes it nor lets go of it, once half of it is written.
     Hangs,
 }
 
-/// How an effect fails. The seed decides it for each period of each
-/// generation, whenever the period is processed.
-#[derive(Clone, Copy, Debug)]
+/// How the effects of a run fail.
+#[derive(Clone, Debug, Default)]
 pub struct Habits {
+    /// Decides the fate of each period of each generation, whenever it is
+    /// processed.
     pub seed: u64,
-    /// It lags once in so many periods. Zero stands for never.
+    /// It lags once in so many periods. Zero stands for never, here and below.
     pub lags: u64,
     /// By at most so many microseconds.
     pub longest_lag: u64,
-    /// It returns a NaN once in so many periods.
     pub spoils: u64,
-    /// It dies once in so many periods.
-    pub dies: u64,
+    pub ends: u64,
+    pub hangs: u64,
+    /// The nanoseconds that it works on every period beside its plan.
+    pub load: u64,
+    /// What happens for certain, each at the first period that ends behind a
+    /// frame.
+    pub faults: Vec<(u64, Fate)>,
 }
 
 impl Habits {
-    /// An effect that never fails.
-    pub const NONE: Self = Self {
-        seed: 0,
-        lags: 0,
-        longest_lag: 0,
-        spoils: 0,
-        dies: 0,
-    };
+    /// Those of a worker that starts when the device is at a position. What
+    /// was to happen before has happened to an earlier one.
+    pub fn from(&self, position: u64) -> Self {
+        let mut habits = self.clone();
+        habits.faults.retain(|(frame, _)| *frame >= position);
+        habits
+    }
 
-    pub fn fate(&self, generation: Generation, sequence: u64) -> Fate {
-        let thing = u64::from(generation.get()) << 40 | sequence;
+    pub fn fate(&mut self, generation: Generation, given: &Given) -> Fate {
+        let end = given.first + given.frames as u64;
+        if let Some(index) = self.faults.iter().position(|(frame, _)| *frame < end) {
+            return self.faults.remove(index).1;
+        }
+        let thing = u64::from(generation.get()) << 40 | given.sequence;
         let mut noise = Noise::of(self.seed, thing);
-        if noise.once_in(self.dies) {
-            Fate::Dies
+        if noise.once_in(self.ends) {
+            Fate::Ends
+        } else if noise.once_in(self.hangs) {
+            Fate::Hangs
         } else if noise.once_in(self.spoils) {
             Fate::Spoils
         } else if noise.once_in(self.lags) {
@@ -78,18 +90,21 @@ pub struct Note {
 pub struct Effect {
     plan: Plan,
     block: Vec<f32>,
+    load: Duration,
 }
 
 impl Effect {
-    pub fn new(generation: Generation, slot_frames: usize) -> Self {
+    pub fn new(generation: Generation, slot_frames: usize, load: u64) -> Self {
         Self {
             plan: Plan::of(generation.get()),
             block: vec![0.0; slot_frames],
+            load: Duration::from_nanos(load),
         }
     }
 
     /// Takes the next period and completes it, if there is one. `fate` decides
-    /// what else happens, and `end` ends a worker whose effect dies or hangs.
+    /// what else happens. `end` is what becomes of a worker that does not get
+    /// to the second half of the block.
     pub fn step<R: Region>(
         &mut self,
         worker: &mut Worker<R>,
@@ -99,12 +114,14 @@ impl Effect {
         let before = allocations();
         let given = worker.take()?;
         let fate = fate(&given);
-        if let Fate::Lags(microseconds) = fate {
-            work_for(Duration::from_micros(microseconds));
-        }
+        let lag = match fate {
+            Fate::Lags(microseconds) => Duration::from_micros(microseconds),
+            _ => Duration::ZERO,
+        };
+        work_for(self.load + lag);
         let block = &mut self.block[..given.frames];
         for output in 0..OUTPUTS {
-            if output == 1 && matches!(fate, Fate::Dies | Fate::Hangs) {
+            if output == 1 && matches!(fate, Fate::Ends | Fate::Aborts | Fate::Hangs) {
                 end(fate);
                 return None;
             }
@@ -127,9 +144,11 @@ impl Effect {
 }
 
 /// Keeps a core busy for a while.
-pub fn work_for(time: Duration) {
-    let start = Instant::now();
-    while start.elapsed() < time {
-        std::hint::spin_loop();
+fn work_for(time: Duration) {
+    if !time.is_zero() {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            std::hint::spin_loop();
+        }
     }
 }
