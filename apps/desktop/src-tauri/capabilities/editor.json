@@ -1,0 +1,6 @@
+{
+  "identifier": "editor",
+  "description": "The editor window reaches the score session and nothing else: no window control, no events, no files, no shell and no network.",
+  "windows": ["main"],
+  "permissions": ["score"]
+}

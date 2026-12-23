@@ -1,0 +1,28 @@
+# The native window. It has its own workspace and lockfile, so the offline
+# checks of the core need neither Tauri nor a system WebView.
+[workspace]
+
+[package]
+name = "librecompose-desktop"
+version = "0.1.0-dev"
+edition = "2024"
+license-file = "../../../LICENSE"
+publish = false
+
+[[bin]]
+name = "too-loud"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+librecompose-desktop-session = { path = "../session" }
+tauri = { version = "=2.13.1", features = [] }
+
+# Only for examples/plugin_window_stand_in.rs, which opens a window without a page.
+[dev-dependencies]
+tauri-runtime-wry = { version = "=2.14.0", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Six strings and one fretted note. The margin follows the macOS icon grid. -->
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="#17202a"/>
+  <path d="M220 302H804M220 386H804M220 470H804M220 554H804M220 638H804M220 722H804" stroke="#8fa3b5" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="592" cy="470" r="118" fill="#17202a"/>
+  <circle cx="592" cy="470" r="90" fill="#ff8a3d"/>
+</svg>
