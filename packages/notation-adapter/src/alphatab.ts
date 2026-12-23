@@ -33,6 +33,7 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   const renderer = new rendering.ScoreRenderer(settings);
   try {
     renderer.width = width;
+    const overhang = keepSignsApart(renderer, scale);
     const pieces: Layout["pieces"][number][] = [];
     let size = { width: 0, height: 0 };
     renderer.partialRenderFinished.on((piece) => {
@@ -48,10 +49,60 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     renderer.renderTracks(drawing.score.tracks);
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
     const geometry = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
-    return { ...size, pieces, geometry };
+    return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();
   }
+}
+
+/** What alphaTab knows about the width of a bar, in its own units. Its types leave this out. */
+interface BarSpacing {
+  /** The clef, the meter and their like. */
+  readonly preBeatSize: number;
+  /** The least width in which no sign of the music covers its neighbor. */
+  readonly minVoiceWidth: number;
+  readonly postBeatSize: number;
+}
+
+/** One line of the page. */
+interface System {
+  readonly x: number;
+  /** The brace before the first bar. */
+  readonly accoladeWidth: number;
+  readonly masterBarsRenderers: readonly { readonly layoutingInfo: BarSpacing }[];
+}
+
+interface PageLayout {
+  _scaleToWidth(system: System, width: number): void;
+}
+
+/**
+ * Lets a bar reach over the edge of the page if its signs would cover each other inside of it.
+ *
+ * alphaTab gives every system the width of the page, even one bar that needs
+ * more, and then warns that fret numbers overlap. Nobody can read or click
+ * them. Such a system gets the least width that keeps its signs apart. All
+ * other systems and the line breaks stay as they are.
+ *
+ * Returns a function that tells, after the layout, how far such systems reach
+ * in CSS pixels. It is 0 if all of them fit.
+ */
+function keepSignsApart(renderer: rendering.ScoreRenderer, scale: number): () => number {
+  const { layout } = renderer as unknown as { readonly layout: PageLayout };
+  const fit = layout._scaleToWidth;
+  let edge = 0;
+  layout._scaleToWidth = (system, width) => {
+    const bars = system.masterBarsRenderers.map(({ layoutingInfo }) => layoutingInfo);
+    const least = bars.reduce(
+      (sum, { preBeatSize, minVoiceWidth, postBeatSize }) => sum + preBeatSize + minVoiceWidth + postBeatSize,
+      system.accoladeWidth,
+    );
+    // alphaTab forgives one unit, which nobody can see.
+    if (least <= width + 1) return fit.call(layout, system, width);
+    edge = Math.max(edge, (system.x + least) * scale + PADDING);
+    return fit.call(layout, system, least);
+  };
+  return () => edge;
 }
 
 /**
@@ -64,6 +115,9 @@ function withMusicFont(svg: string, settings: Settings): string {
   return svg.replace('class="at-surface-svg"', `style="${style}"`);
 }
 
+/** The empty margin of the page in CSS pixels. */
+const PADDING = 12;
+
 function createSettings(scale: number): Settings {
   const settings = new Settings();
   settings.core.engine = "svg";
@@ -72,7 +126,7 @@ function createSettings(scale: number): Settings {
   settings.core.includeNoteBounds = true;
   settings.display.layoutMode = LayoutMode.Page;
   settings.display.scale = scale;
-  settings.display.padding = [12, 12];
+  settings.display.padding = [PADDING, PADDING];
   // A window mostly ends inside of a longer score, so its last system is an
   // ordinary one. Only a few bars stay at their natural width.
   settings.display.lastSystemFillThreshold = 0.5;

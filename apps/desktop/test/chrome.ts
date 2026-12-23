@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
+import type { Submitted } from "../src/session/protocol.ts";
 import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -12,6 +13,7 @@ export interface Point {
 
 export interface Ink extends Point {
   readonly text: string;
+  readonly width: number;
 }
 
 /** Serves the window with the real Rust session and opens it in Google Chrome. */
@@ -73,6 +75,20 @@ export class Window {
   async press(...keys: string[]): Promise<void> {
     for (const key of keys) await this.page.keyboard.press(key);
     await this.settle();
+  }
+
+  /** Presses keys that make one change, and returns the answer of Rust to it. */
+  async change(...keys: string[]): Promise<Submitted> {
+    const [answer] = await Promise.all([
+      this.page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/session" && response.request().postDataJSON()?.call === "submit",
+      ),
+      this.press(...keys),
+    ]);
+    const { ok } = (await answer.json()) as { ok?: Submitted };
+    if (!ok) throw new Error("the session took the change for a mistake");
+    return ok;
   }
 
   /** Clicks on something in the visible part of the sheet. */
@@ -155,11 +171,16 @@ export class Window {
         return texts
           .map((text) => {
             // A notehead is centered on its baseline, and so is a fret number.
-            const start = text.getStartPositionOfChar(0);
-            const end = text.getEndPositionOfChar(text.getNumberOfChars() - 1);
-            const middle = new DOMPoint((start.x + end.x) / 2, start.y);
-            const { x, y } = middle.matrixTransform(text.getScreenCTM() ?? undefined);
-            return { x, y, text: text.textContent ?? "" };
+            const onScreen = ({ x, y }: DOMPoint) =>
+              new DOMPoint(x, y).matrixTransform(text.getScreenCTM() ?? undefined);
+            const start = onScreen(text.getStartPositionOfChar(0));
+            const end = onScreen(text.getEndPositionOfChar(text.getNumberOfChars() - 1));
+            return {
+              x: (start.x + end.x) / 2,
+              y: start.y,
+              width: end.x - start.x,
+              text: text.textContent ?? "",
+            };
           })
           .sort((a, b) => (Math.abs(a.x - b.x) > 3 ? a.x - b.x : a.y - b.y));
       },

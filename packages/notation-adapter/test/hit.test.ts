@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { CellBox, Geometry, LinesBox, NoteBox } from "../src/contract.ts";
 import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, stringAt } from "../src/index.ts";
 import { linesOf } from "./drawing.ts";
-import { blank, guitar, notes, space, note as tone, value } from "./scores.ts";
+import { alternating, blank, guitar } from "./scores.ts";
 
 // Two bars of a guitar: the staff lies from 100 to 140, the tab from 200 to 265.
 const staff: LinesBox = { staff: "g", measure: "m1", view: "staff", left: 50, right: 250, top: 100, gap: 10, count: 5 };
@@ -179,27 +179,27 @@ describe("placeAt", () => {
 describe("cellAt", () => {
   const indexAt = (x: number, voice = 1, measure = "m1") => cellAt(geometry, "g", voice, measure, x)?.index;
 
-  test.each([641, 656])("keeps alternating 32nd-note gaps clickable at large zoom and width %s", async (width) => {
-    const length = value("thirtySecond");
-    const first = Array.from({ length: 32 }, (_, index) => {
-      const onset = `${index}/8`;
-      return index % 2 === 0
-        ? notes(`e${index}`, onset, length, tone(`n${index}`, "E5", { string: 1, fret: 0 }))
-        : space(onset, length);
-    });
-    const score = guitar(first, ...Array.from({ length: 7 }, blank));
+  test.each([
+    { fret: 0, written: "E5", width: 641 },
+    { fret: 0, written: "E5", width: 656 },
+    { fret: 12, written: "E6", width: 641 },
+    { fret: 12, written: "E6", width: 656 },
+  ])("keeps the gaps between 32nds at fret $fret clickable at large zoom and width $width", async (bar) => {
+    const score = guitar(alternating(bar), ...Array.from({ length: 7 }, blank));
     const renderer = createAlphaTabRenderer();
     try {
-      const layout = await renderer.layout({ score, width, scale: 2.5 });
+      const layout = await renderer.layout({ score, width: bar.width, scale: 2.5 });
       const { geometry } = layout;
       const tab = linesOf(layout, "m1", "tab");
-      const y = tab.top + 2 * tab.gap;
       const empty = geometry.cells.filter(({ measure, event }) => measure === "m1" && event === null);
-      expect(empty).toHaveLength(16);
-      for (const cell of empty) {
-        for (const x of [cell.x, cell.x + 0.4 * (cell.end - cell.x)]) {
-          expect(noteAt(geometry, x, y)).toBeNull();
-          expect(cellAt(geometry, cell.staff, cell.voice, cell.measure, x)).toBe(cell);
+      expect(empty.map(({ onset }) => onset)).toEqual(Array.from({ length: 16 }, (_, k) => `${2 * k + 1}/8`));
+      for (const string of [1, 3]) {
+        const y = tab.top + (string - 1) * tab.gap;
+        for (const cell of empty) {
+          for (const x of [cell.x, cell.x + 0.4 * (cell.end - cell.x)]) {
+            expect(noteAt(geometry, x, y), `string ${string} at ${cell.onset}`).toBeNull();
+            expect(cellAt(geometry, cell.staff, cell.voice, cell.measure, x)).toBe(cell);
+          }
         }
       }
     } finally {

@@ -60,6 +60,17 @@ export function blank(): Cell[] {
   return ["0", "1", "2", "3"].map((onset) => space(onset, value("quarter")));
 }
 
+/** A 4/4 bar in which a 32nd on string 1 and an empty 32nd take turns, sixteen times. */
+export function alternating({ fret, written }: { readonly fret: number; readonly written: string }): Cell[] {
+  const length = value("thirtySecond");
+  return Array.from({ length: 32 }, (_, index) => {
+    const onset = `${index}/8`;
+    return index % 2 === 0
+      ? notes(`e${index}`, onset, length, note(`n${index}`, written, { string: 1, fret }))
+      : space(onset, length);
+  });
+}
+
 export const GUITAR: Instrument = {
   kind: "fretted",
   strings: [

@@ -46,6 +46,8 @@ const onString = (lines: LinesBox, string: number, x: number): Box => {
 interface Marks {
   readonly caret: Box;
   readonly guide: Box;
+  /** The music that should be in sight together with the caret. */
+  readonly around: Box;
   readonly selection: readonly NoteBox[];
   /** Notes that cannot be played as written. */
   readonly warnings: readonly NoteBox[];
@@ -53,8 +55,8 @@ interface Marks {
   readonly offer: { readonly box: Box; readonly fret: number } | null;
 }
 
-/** Finds the places of everything that lies on top of the drawing. */
-function marksOf(geometry: Geometry, state: EditorState): Marks | null {
+/** Finds the places of everything that lies on top of the drawing. The window shows a part of it as wide as `room`. */
+function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | null {
   const { page, view, string, place, selected, problem } = state;
   const stop = currentStop(state);
   const cell = geometry.cells.find(
@@ -69,7 +71,7 @@ function marksOf(geometry: Geometry, state: EditorState): Marks | null {
   if (!cell || !lines) return null;
 
   const x = xOf(cell, stop.within);
-  const { top, gap, count } = lines;
+  const { left, right, top, gap, count } = lines;
   const bottom = top + (count - 1) * gap;
   const width = gap * 2.2;
   const selection = geometry.notes.filter(({ note }) => note === selected);
@@ -87,12 +89,17 @@ function marksOf(geometry: Geometry, state: EditorState): Marks | null {
 
   const highest = Math.min(...inBar.map((lines) => lines.top));
   const lowest = Math.max(...inBar.map((lines) => lines.top + (lines.count - 1) * lines.gap));
+  const guide = { x, y: highest, width: 0, height: lowest - highest };
+  // A dense bar can be wider than the window. Its beginning comes back with its first beat.
+  const fits = right - left <= room;
+  const start = fits || (cell.index === 0 && stop.within === 0) ? left : x;
   const tab = inBar.find((lines) => lines.view === "tab");
   const picked = problem?.kind === "choose" ? problem.choices[problem.picked] : undefined;
   const bad = unplayable(page.score);
   return {
     caret,
-    guide: { x, y: highest, width: 0, height: lowest - highest },
+    guide,
+    around: { ...guide, x: start, width: (fits ? right : x) - start },
     selection,
     warnings: geometry.notes.filter(({ note }) => bad.has(note)),
     offer: tab && picked ? { box: onString(tab, picked.string, x), fret: picked.fret } : null,
@@ -158,7 +165,7 @@ interface Installed {
 export function Score({ editor, state, scale, createRenderer }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
-  const guide = useRef<HTMLDivElement>(null);
+  const around = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage | null>(null);
   const [installed, setInstalled] = useState<Installed | null>(null);
@@ -219,7 +226,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const [settled, setSettled] = useState(state);
   if (current && settled !== state) setSettled(state);
   const marked = current ? state : settled;
-  const marks = shown && marksOf(shown.layout.geometry, marked);
+  const marks = shown && marksOf(shown.layout.geometry, marked, width);
   const typed = current ? state.typed : "";
   const messageGuide = current ? (marks?.guide ?? null) : null;
   const question = state.problem !== null && state.problem.kind !== "refused";
@@ -229,7 +236,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: a moved caret has to stay in sight
   useEffect(() => {
     // Both views of the bar if they fit, and the caret in any case.
-    for (const mark of [guide, caret]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    for (const mark of [around, caret]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [caretX, caretY, shown, height]);
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -272,7 +279,8 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
         <div ref={host} className="drawing" aria-hidden="true" />
         {marks && (
           <div className="marks" aria-hidden="true">
-            <div ref={guide} className="guide" style={at(marks.guide)} />
+            <div ref={around} className="around" style={at(marks.around)} />
+            <div className="guide" style={at(marks.guide)} />
             {boxes("warning", marks.warnings)}
             {boxes("selection", marks.selection)}
             {current && marks.offer && (
@@ -289,7 +297,9 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
             </div>
           </div>
         )}
-        {messageGuide && <Message editor={editor} state={state} guide={messageGuide} width={width} />}
+        {current && messageGuide && (
+          <Message editor={editor} state={state} guide={messageGuide} width={current.layout.width} />
+        )}
       </div>
       {last < score.measureCount && (
         <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />
@@ -336,6 +346,7 @@ interface MessageProps {
   readonly editor: Editor;
   readonly state: EditorState;
   readonly guide: Box | null;
+  /** The room for the message, from the left edge of its parent. */
   readonly width: number;
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { Cell, Clef, Instrument, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
 import { createAlphaTabRenderer, noteAt } from "../src/index.ts";
 import { accidentalsOf, finalLinesOf, headsOf, linesOf, middleOf, SIGN, signsOf, textsOf } from "./drawing.ts";
-import { blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
+import { alternating, blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
 
 const layOut = (score: ScoreWindow, scale = 1, width = 980): Promise<Layout> =>
   createAlphaTabRenderer().layout({ score, width, scale });
@@ -519,6 +519,28 @@ describe("the window", () => {
     // Everything fits on the page.
     expect(layout.width).toBeLessThanOrEqual(980 * scale + 0.01);
     for (const { right } of layout.geometry.lines) expect(right).toBeLessThanOrEqual(layout.width);
+  });
+
+  test("lets only a bar that cannot fit reach over the edge of the page", async () => {
+    const warn = vi.spyOn(console, "warn");
+    const dense = alternating({ fret: 12, written: "E6" });
+    const layout = await layOut(guitar(blank(), dense, blank(), blank()), 2.5, 641);
+    const rightOf = (measure: string) => linesOf(layout, measure, "tab").right;
+    // The page keeps twelve pixels free at each side.
+    for (const measure of ["m1", "m3", "m4"]) expect(rightOf(measure)).toBeLessThan(641 - 11);
+    expect(rightOf("m2")).toBeGreaterThan(641);
+    expect(layout.width).toBeCloseTo(rightOf("m2") + 12);
+    // No number covers the next one, and the empty 32nd between them takes no more than it needs.
+    const numbers = layout.geometry.notes.filter(({ view }) => view === "tab").map(({ box }) => box);
+    expect(numbers).toHaveLength(16);
+    for (const [index, { x, width }] of numbers.slice(1).entries()) {
+      const before = numbers[index];
+      const space = x - (before ? before.x + before.width : x);
+      expect(space).toBeGreaterThan(0);
+      expect(space).toBeLessThan(1.5 * width);
+    }
+    // alphaTab warns about every bar in which signs overlap.
+    expect(warn).not.toHaveBeenCalled();
   });
 
   test("starts at bar 241 of 256 with its own numbers and names", async () => {

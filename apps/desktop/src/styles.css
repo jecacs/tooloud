@@ -221,9 +221,13 @@ main {
   position: absolute;
 }
 
+/* It draws nothing. The sheet scrolls to it. */
+.around {
+  scroll-margin: 48px;
+}
+
 .guide {
   border-left: 1px solid var(--mark);
-  scroll-margin: 48px;
   opacity: 0.35;
 }
 
