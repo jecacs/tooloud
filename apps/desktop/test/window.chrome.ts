@@ -389,8 +389,13 @@ test.concurrent("the caret stays in sight in a long score, at the end and after 
   }
   await window.press(window.shortcuts.firstBar);
   expect(await window.caretInSight()).toBe(true);
+  // The caret comes from above, so its line stands at the lower edge of the window. Now this edge moves up.
+  await window.press(...Array.from({ length: 12 }, () => window.shortcuts.nextBar));
+  await window.page.setViewportSize({ width: 1360, height: 560 });
+  await window.settle();
+  expect(await window.caretInSight()).toBe(true);
   // Half a window further on, the caret is still there.
-  await window.press(...Array.from({ length: 19 }, () => window.shortcuts.nextBar));
+  await window.press(...Array.from({ length: 7 }, () => window.shortcuts.nextBar));
   expect(await window.text()).toMatch(/^Bar 20,/);
   expect(await window.caretInSight()).toBe(true);
 });

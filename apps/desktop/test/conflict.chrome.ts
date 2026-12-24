@@ -210,9 +210,14 @@ test.concurrent("undoing the move to one string takes the warning away, and redo
   ]);
   expect(await window.boxes("warning")).toEqual([]);
   expect(await window.page.locator(".finding").count()).toBe(0);
-  // Without a conflict both numbers stand on their beat again.
+  // Without a conflict both numbers stand on their beat again, and the caret has its usual size.
   const [upper, lower] = await window.frets();
   expect(upper?.x).toBeCloseTo(lower?.x ?? 0);
+  const [onNumber] = await window.boxes("caret");
+  await window.press("ArrowRight");
+  const [onNothing] = await window.boxes("caret");
+  expect(onNumber?.width).toBeCloseTo(onNothing?.width ?? 0);
+  await window.press("ArrowLeft");
 
   const again = await window.change(window.shortcuts.redo);
   expect(again.reply).toMatchObject({ result: "done", revision: "5", change: { kind: "redone" } });
