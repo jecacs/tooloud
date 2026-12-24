@@ -1,6 +1,6 @@
 # 0008 — Linked editing and the renderer decision
 
-23 December 2026 · Proposed for S2 · [Editor plan](../plan/editor.md#s2) · [Evidence](../compatibility/s2-desktop-editor.md#architecture-recheck) · [Comparison](../../tests/renderer-comparison/README.md)
+23 December 2026, updated on 24 December · Proposed for S2 · [Editor plan](../plan/editor.md#s2) · [Evidence](../compatibility/s2-desktop-editor.md#architecture-recheck) · [Comparison](../../tests/renderer-comparison/README.md)
 
 ## Decision under evaluation
 
@@ -14,8 +14,10 @@ Both candidates passed the [first-bar interaction](../../tests/renderer-comparis
 
 The [fixture comparison](../../tests/renderer-comparison/compare.ts) on the same host measured median layout times of 3.1 ms for alphaTab and 24.8 ms for Verovio for the last 16 of 256 bars, with 60 samples per candidate. The corresponding paint proxies were 6.1 and 11.9 ms. Both produced 13 A4 pages in the revised full-score fixture. The extra space for ledger lines changed the alphaTab pagination from 11 pages. These are measurements of one setup.
 
-The Verovio adapter supplies more engraving decisions, including visible accidentals and percussion positions. The alphaTab adapter depends on renderer internals and corrects bounds from the drawing. Retain the drawing and interaction tests on every upgrade. Both renderers overprint simultaneous notes on one physical string. The comparison still misses one of four direct targets for that alphaTab fixture. Keep the diagnostic, allow selection on the staff and preserve the selected identity when editing the fret. The overprinted pair remains visually ambiguous.
+The Verovio adapter supplies more engraving decisions, including visible accidentals and percussion positions. The alphaTab adapter depends on renderer internals and corrects bounds from the drawing. Since 24 December it also replaces a private method, `_scaleToWidth`, because no public setting gives a dense bar the width that its signs need. [The names that it takes from inside alphaTab](../compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) are recorded with the tests that notice their loss. Keep the version pinned and retain the drawing and interaction tests on every upgrade.
+
+Neither renderer separates simultaneous notes on one physical string. At `3670e8e` both overprinted them, and the comparison missed one of four direct targets in the alphaTab fixture. The alphaTab adapter now prints the numbers side by side, and all four targets are found. Verovio still overprints them in the comparison. Keep the diagnostic in either case, because nobody can play such notes.
 
 ## Conditions for reconsideration
 
-Compare both candidates again on the same fixtures if the native Mac interaction fails, an upgrade changes geometry or attribution, or the owner rejects the credit. Reproduce the failing gesture and check whether it originates in the renderer, shared hit testing or the command path before changing the dependency. Keep the product renderer behind the [adapter](../../packages/notation-adapter/src/contract.ts) and record a new decision when the owner settles the choice.
+Compare both candidates again on the same fixtures if the native Mac interaction fails, an upgrade changes geometry, attribution or a method that the adapter replaces, or the owner rejects the credit. Reproduce the failing gesture and check whether it originates in the renderer, shared hit testing or the command path before changing the dependency. Keep the product renderer behind the [adapter](../../packages/notation-adapter/src/contract.ts) and record a new decision when the owner settles the choice.

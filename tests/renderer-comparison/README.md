@@ -19,7 +19,22 @@ The scores are in [`scores.ts`](scores.ts): blank bars, a riff of 8 bars, chords
 
 The second command drives the same editor with each renderer in a separate Chrome context. It uses the real Rust session to enter open E in TAB, change to fret 2, move to string 2 fret 7, Undo and Redo. It selects the note from an empty beat by clicking each painted glyph. The driver writes `editor-results.json` and screenshots and fails on an incorrect interaction. Both candidates passed on Linux. Verovio stays in the test entry point.
 
-The first command reports geometry, image comparisons, print feasibility and timings. Inspect the reported mismatches even on a successful exit. The tables below record the original submission at `080a286`. The [follow-up](../../docs/adr/0008-editor-renderer.md) measured the revised spacing and pagination. The revised request count includes both inspection contexts and the five timing rounds. There were 28 requests per candidate in that run, all to the local origin.
+The first command reports geometry, image comparisons, print feasibility and timings. Inspect the reported mismatches even on a successful exit. The tables under [Results](#results) record the original submission at `080a286`. The [follow-up](../../docs/adr/0008-editor-renderer.md) measured the revised spacing and pagination. The revised request count includes both inspection contexts and the five timing rounds. There were 28 requests per candidate in that run, all to the local origin.
+
+## After the corrections of 24 December 2026
+
+The same input on the corrected code. The [S2 evidence](../../docs/compatibility/s2-desktop-editor.md#crowded-signs-and-far-ledger-lines) has the causes and pictures.
+
+| Point | alphaTab 1.9.0 | Verovio 6.5.0 |
+|---|---|---|
+| Riff, places | 26 of 26, was 25 | 26 of 26, was 25 |
+| Two notes on one string, notes | 4 of 4, was 3 | 4 of 4, as before |
+| Two notes on one string, the numbers | Side by side. Each stands 7.6 pixels beside its column on purpose. | **Still overprinted** |
+| All other scores, six of them also at scales 0.75 and 2 | Right at every point | Right at every point |
+| Missing notes, stray signs in empty time, requests to other hosts | None | None |
+| 16 of 256 bars, layout and paint, medians | 3.6 and 7.2 ms | 27.3 and 12.8 ms |
+
+Both use the shared [`hit.ts`](../../packages/notation-adapter/src/hit.ts), so both find the place beside fret 22. Only the alphaTab adapter separates the numbers. The times are a little longer than below for both, and other programs were running on the machine.
 
 ## Results
 
@@ -41,7 +56,7 @@ The first command reports geometry, image comparisons, print feasibility and tim
 
 No note is missing in any score. All 11 accidentals of `spelling` are right. Fret numbers stand exactly on their column. Heads do too, except the displaced head of a second, which belongs one head width aside, and drum heads, which are less than half a pixel off. Heads are at most 0.12 of a staff gap off their line in Verovio and not measurably off in alphaTab. A renderer that has drawn other scores gives the same geometry and the same pixels as a fresh one.
 
-To see the overprinted numbers, open `alphaTab-conflict.png` and `verovio-conflict.png`. The app has to mark such a pair itself.
+To see the overprinted numbers, open `verovio-conflict.png`. At `080a286` the same was true of `alphaTab-conflict.png`. The app marks such a pair itself.
 
 ### Clicks
 
@@ -58,7 +73,7 @@ Correct answers at scale 1. A click goes to the middle of every note, to the pla
 | Riff | Places | 25 of 26 | 25 of 26 |
 | Two notes on one string | Notes | 3 of 4 | 4 of 4 |
 
-All other scores are right at every point. Six scores were also clicked at scales 0.75 and 2 with the same results. The one missed place is beside fret 22 on string 1, far above the staff. The shared [`hit.ts`](../../packages/notation-adapter/src/hit.ts) reaches five gaps, so this is no difference between the renderers.
+All other scores are right at every point. Six scores were also clicked at scales 0.75 and 2 with the same results. The one missed place is beside fret 22 on string 1, far above the staff. The shared [`hit.ts`](../../packages/notation-adapter/src/hit.ts) reached five gaps then, so this was no difference between the renderers.
 
 ### Empty time
 
@@ -117,6 +132,8 @@ The original request log retained only the fresh context, where it observed four
 - It centres TAB numbers itself, because their reported boxes are flush left.
 - It reads the shift of heads in a second voice from the painted SVG.
 - It pads short windows of a long score to 11 bars, so that the credit appears there too.
+- It gives a dense bar more room than the page has, by replacing the private method `_scaleToWidth`. The S2 evidence lists [every name that it takes from inside alphaTab](../../docs/compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) and what an update could break.
+- It measures and prints the numbers of notes that share a string itself, on the canvas of alphaTab, so that they stand side by side.
 
 **Verovio** needed an adapter of its own, [`verovio.ts`](verovio.ts):
 
@@ -155,7 +172,7 @@ Keep alphaTab 1.9.0 behind the adapter. It draws 16 bars in about 9 ms against 3
 
 The weak points:
 
-- The adapter leans on alphaTab's internals. Pin the version, and run this comparison and the adapter tests before every update.
+- The adapter leans on alphaTab's internals, one of them a private method. Pin the version, and run this comparison, the adapter tests and the browser tests before every update.
 - The credit is mandatory. Whether it is acceptable in the finished product is decision D-03. If it is not, Verovio is the alternative, with the LGPL question and the missing rules above.
 - Fret and bar numbers depend on a system font until we ship one.
 - Printing relies on the browser to break pages.
