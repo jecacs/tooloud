@@ -503,7 +503,7 @@ test.concurrent("every control has a name and a place in the order of the Tab ke
   const window = await desk.open();
   await window.press("0");
   const names: string[] = [];
-  for (let step = 0; step < 15; step += 1) {
+  for (let step = 0; step < 16; step += 1) {
     await window.press("Tab");
     names.push(
       await window.page.evaluate(() => {
@@ -516,7 +516,8 @@ test.concurrent("every control has a name and a place in the order of the Tab ke
   }
   expect(names).toEqual([
     ...["Bar", "(the end of the page)"],
-    ...["Open a score", "Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Dotted", "Rest"],
+    ...["Open a score", "Import score…"],
+    ...["Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Dotted", "Rest"],
     // Redo has nothing to do, so the Tab key passes it by.
     ...["Undo", "Smaller", "Larger", "Score"],
   ]);

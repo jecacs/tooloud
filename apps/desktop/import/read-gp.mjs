@@ -1,0 +1,131 @@
+// Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker has
+// already identified the format and supplies either a GP5 stream or one checked
+// GPIF payload in a canonical stored ZIP. No file names come from the document.
+import { Environment, io, meta, Settings } from "@coderline/alphatab/core";
+
+const MAX_INPUT = 16 * 1024 * 1024 + 1024;
+const MAX_OUTPUT = 16 * 1024 * 1024;
+const MAX_PROJECTION = 65536;
+
+const IMPORTER = { gp5: "Guitar Pro 3-5", gpif: "Guitar Pro 7-8" };
+
+class Refusal extends Error {}
+
+function insist(condition, message) {
+  if (!condition) throw new Refusal(message);
+}
+
+async function sourceBytes() {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.byteLength;
+    insist(length <= MAX_INPUT, "The GP reader input exceeds its byte limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, length);
+}
+
+function readScore(bytes, format) {
+  insist(
+    meta.version === "1.9.0" && meta.commit === "9f1aa10460df1b326123d28a2222f7b20d081e61",
+    "The pinned GP reader is unavailable.",
+  );
+  insist(Object.hasOwn(IMPORTER, format), "Unknown GP reader mode.");
+  const readers = Environment.buildImporters().filter((reader) => reader.name === IMPORTER[format]);
+  insist(readers.length === 1, "The pinned format-specific GP reader is unavailable.");
+  const settings = new Settings();
+  settings.importer.maxDecodingBufferSize = MAX_INPUT;
+  const bytesIn = io.ByteBuffer.fromBuffer(bytes);
+  const reader = readers[0];
+  reader.init(bytesIn, settings);
+  const score = reader.readScore();
+  if (format === "gp5")
+    insist(bytesIn.position === bytesIn.length, "The GP5 reader did not consume the complete file.");
+  return score;
+}
+
+function project(score) {
+  insist(
+    score.tracks.length === 1 && score.tracks[0].staves.length === 1,
+    "One guitar track with one staff is supported.",
+  );
+  const track = score.tracks[0];
+  const staff = track.staves[0];
+  insist(
+    !staff.isPercussion && track.playbackInfo.program >= 24 && track.playbackInfo.program <= 31,
+    "The selected GP track must identify a guitar instrument.",
+  );
+  insist(
+    staff.tuning.length === 6 && staff.transpositionPitch === 0 && staff.displayTranspositionPitch === -12,
+    "A six-string guitar with octave-down written transposition is required.",
+  );
+  insist(
+    staff.bars.length > 0 && staff.bars.length === score.masterBars.length,
+    "The GP stave and master bar counts disagree.",
+  );
+  let events = 0;
+  return {
+    tuning: staff.tuning,
+    capo: staff.capo,
+    program: track.playbackInfo.program,
+    bars: staff.bars.map((bar, i) => {
+      const master = score.masterBars[i];
+      insist(
+        bar.voices.length >= 1 && bar.voices.slice(1).every((voice) => voice.isEmpty),
+        "The GP score must use only voice 1.",
+      );
+      insist(
+        bar.clef === 4 && bar.clefOttava === 2,
+        "The GP guitar needs a treble clef with ordinary octave placement.",
+      );
+      return {
+        meter: [master.timeSignatureNumerator, master.timeSignatureDenominator],
+        pickup: master.isAnacrusis,
+        key: bar.keySignature,
+        minor: bar.keySignatureType === 1,
+        repeatStart: master.isRepeatStart,
+        repeatCount: master.repeatCount,
+        tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
+        beats: bar.voices[0].beats.map((beat) => {
+          events += 1 + beat.notes.length;
+          insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.");
+          insist(beat.graceType === 0, "GP grace notes are outside the projected profile.");
+          return {
+            empty: beat.isEmpty,
+            base: beat.duration,
+            dots: beat.dots,
+            tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
+            notes: beat.notes.map((note) => {
+              insist(
+                note.isStringed && note.string >= 1 && note.string <= staff.tuning.length,
+                "A GP note has no valid guitar string.",
+              );
+              return {
+                string: staff.tuning.length + 1 - note.string,
+                fret: note.fret,
+                sounding: note.realValue,
+                written: note.displayValue,
+                accidental: note.accidentalMode,
+              };
+            }),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+let response;
+try {
+  const projected = project(readScore(await sourceBytes(), process.argv[2]));
+  const encoded = JSON.stringify({ score: projected });
+  insist(Buffer.byteLength(encoded) <= MAX_OUTPUT, "The GP projection exceeds its response limit.");
+  response = encoded;
+} catch (error) {
+  // Parser exceptions may contain arbitrary source text; a short literal refusal
+  // is preferable to forwarding a dependency stack or input string.
+  const ownError = error instanceof Refusal;
+  response = JSON.stringify({ error: ownError ? error.message.slice(0, 180) : "The GP reader rejected this score." });
+}
+process.stdout.write(response);

@@ -16,6 +16,8 @@ import type {
   CaretRequest,
   CaretStop,
   Edit,
+  ImportAccepted,
+  ImportUpload,
   Intent,
   Page,
   PageRequest,
@@ -49,7 +51,7 @@ export type Problem = Question | { readonly kind: "refused"; readonly message: s
 
 export interface EditorState {
   /** Which score is open. */
-  readonly score: ScoreChoice;
+  readonly score: ScoreChoice | "imported";
   readonly page: Page;
   /** The index of the caret in `page.stops`. */
   readonly caret: number;
@@ -103,6 +105,14 @@ export type Gesture =
   | { readonly do: "click"; readonly click: Click };
 
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
+const IMPORT_REPLY_MS = 2000;
+
+/** A decision may already have reached Rust. Only the same intent can reconcile it. */
+export class ImportReplyLost extends Error {
+  constructor() {
+    super("The import result is still unknown. Check the result to continue.");
+  }
+}
 
 /**
  * The editor behind the window: a caret, a selection and a queue of gestures.
@@ -129,6 +139,10 @@ export class Editor {
   #pendingClick: { placed: boolean } | null = null;
   /** Gestures that have not run yet. */
   #queued = 0;
+  /** Includes work already removed from the gesture queue but still awaiting its answer. */
+  #pending = 0;
+  #importDecision: { readonly token: string; readonly operation: string } | null = null;
+  #accepting = false;
   #lastGesture = 0;
   /** Keys already waiting when the edit's target disappeared need a fresh click or input. */
   #lostTargetThrough = 0;
@@ -146,8 +160,70 @@ export class Editor {
 
   state = (): EditorState | null => this.#state;
 
+  get imports(): ImportUpload | undefined {
+    return this.#port.imports;
+  }
+
+  /** Import must never settle unresolved notes, choices or queued edits on the musician's behalf. */
+  requireIdleForImport(): void {
+    if (!this.#state || this.#pending > 0 || this.#answer || this.#state.typed !== "" || this.#importDecision)
+      throw new Error("Finish or cancel the current input before importing a score.");
+  }
+
+  startImport(name: string, size: number): Promise<{ readonly token: string }> {
+    this.requireIdleForImport();
+    const port = this.#port.imports;
+    if (!port) throw new Error("Import is unavailable in this window.");
+    const { session, revision } = this.#now().page.score;
+    return port.start(session, revision, name, size);
+  }
+
+  async acceptImport(token: string): Promise<ImportAccepted> {
+    const port = this.#port.imports;
+    if (!port) throw new Error("Import is unavailable in this window.");
+    if (this.#accepting || (this.#importDecision && this.#importDecision.token !== token))
+      throw new Error("An import decision is already in progress.");
+    if (!this.#importDecision) {
+      this.requireIdleForImport();
+      this.#importDecision = { token, operation: newOperation() };
+    }
+
+    this.#accepting = true;
+    try {
+      const { operation } = this.#importDecision;
+      const { session } = this.#now().page.score;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          // Retiring a reply wait leaves the Rust decision intact. A retry sends the same intent.
+          const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new ImportReplyLost()), IMPORT_REPLY_MS);
+          });
+          const result = await Promise.race([port.accept(token, operation), deadline]);
+          const { receipt, page } = result;
+          if (receipt.token !== token || receipt.operation !== operation || receipt.session === session) continue;
+          if (page && page.score.session !== receipt.session) continue;
+          if (page) this.#showOpened("imported", page);
+          this.#importDecision = null;
+          return result;
+        } catch (error) {
+          if (error instanceof Error && "reason" in error) {
+            this.#importDecision = null;
+            throw error;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      throw new ImportReplyLost();
+    } finally {
+      this.#accepting = false;
+    }
+  }
+
   /** Opens a score and closes the one before. */
   open(score: ScoreChoice): Promise<void> {
+    if (this.#importDecision) return Promise.reject(new ImportReplyLost());
     this.#opening += 1;
     this.#answer?.(null);
     return this.#enqueue(async () => {
@@ -159,28 +235,33 @@ export class Editor {
         this.#lostMoves += 1;
         return;
       }
-      this.#lostTargetThrough = 0;
-      this.#waitingUndo = null;
-      const fretted = page.score.parts[0]?.instrument.kind === "fretted";
-      this.#set({
-        score,
-        page,
-        caret: page.caret,
-        view: fretted ? "tab" : "staff",
-        string: 1,
-        place: 4,
-        selected: null,
-        step: QUARTER,
-        typed: "",
-        problem: null,
-        waiting: 0,
-      });
-      this.#select();
+      this.#showOpened(score, page);
     });
+  }
+
+  #showOpened(score: EditorState["score"], page: Page): void {
+    this.#lostTargetThrough = 0;
+    this.#waitingUndo = null;
+    const fretted = page.score.parts[0]?.instrument.kind === "fretted";
+    this.#set({
+      score,
+      page,
+      caret: page.caret,
+      view: fretted ? "tab" : "staff",
+      string: 1,
+      place: 4,
+      selected: null,
+      step: QUARTER,
+      typed: "",
+      problem: null,
+      waiting: 0,
+    });
+    this.#select();
   }
 
   /** Answers the open question or runs after all earlier gestures. Resolves like `idle`. */
   perform(gesture: Gesture): Promise<void> {
+    if (this.#importDecision) return this.idle();
     if (!this.#decide(gesture)) {
       const seen = this.#state?.problem ?? null;
       const moves = this.#lostMoves;
@@ -224,7 +305,10 @@ export class Editor {
   }
 
   #enqueue(work: () => Promise<void>): Promise<void> {
-    const done = this.#queue.then(work);
+    this.#pending += 1;
+    const done = this.#queue.then(work).finally(() => {
+      this.#pending -= 1;
+    });
     this.#queue = done.catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       if (this.#state) this.#update({ problem: { kind: "refused", message } });

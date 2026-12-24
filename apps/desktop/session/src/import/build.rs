@@ -1,0 +1,756 @@
+//! Validates the bounded wire records through the existing project constructors.
+
+use std::collections::{BTreeMap, HashMap};
+
+use librecompose_project_core::{
+    BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
+    Fingering, Fret, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange,
+    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, OrdinaryLength,
+    Part, PartId, PercussionKit, PercussionSound, PercussionSoundId, Project, ProjectId, Rational,
+    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMark, Tie,
+    TimeSignature, Timeline, Transposition, Tuning, Voice, VoiceNumber, WrittenTempo, WrittenValue,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{Base, Pitch, Stop, Value};
+
+use super::{Association, Candidate, Issue, Location, NOTE_LIMIT};
+
+pub(in crate::import) const PART_LIMIT: usize = 32;
+pub(in crate::import) const STAFF_LIMIT: usize = 8;
+pub(in crate::import) const VOICE_LIMIT: u8 = 16;
+pub(in crate::import) const BAR_LIMIT: usize = 1024;
+const EDITABLE_EVENTS_PER_BAR: usize = 128;
+const EDITABLE_NOTES_PER_CHORD: usize = 16;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) struct Fraction(i64, u64);
+
+impl Fraction {
+    pub(in crate::import) const ZERO: Self = Self(0, 1);
+
+    pub(in crate::import) fn checked(self) -> Result<Rational, Issue> {
+        core(Rational::new(self.0, self.1))
+    }
+}
+
+impl From<Rational> for Fraction {
+    fn from(value: Rational) -> Self {
+        Self(value.numerator(), value.denominator())
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(in crate::import) struct ScoreData {
+    pub bars: Vec<Bar>,
+    pub parts: Vec<PartData>,
+    pub tempos: Vec<TempoData>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) struct Bar {
+    pub number: String,
+    pub beats: u8,
+    pub beat_type: u8,
+    pub length: Fraction,
+    pub pickup: bool,
+    pub repeat_start: bool,
+    pub repeat_end: Option<u8>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(in crate::import) struct PartData {
+    pub staves: Vec<StaffData>,
+    pub tuning: Vec<Pitch>,
+    pub needs_tuning: bool,
+    pub capo: u8,
+    pub transpose: Option<[i8; 2]>,
+    pub sounds: Vec<Sound>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(in crate::import) struct Sound {
+    pub source: String,
+    pub name: String,
+    pub midi: Option<u8>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub(in crate::import) struct StaffData {
+    pub voices: BTreeMap<u8, Vec<EventData>>,
+    pub clefs: Vec<(u16, Fraction, ClefData)>,
+    pub keys: Vec<(u16, i8)>,
+    pub dynamics: Vec<(u16, Fraction, Option<u8>, DynamicData)>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) enum ClefData {
+    Treble,
+    Bass,
+    Alto,
+    Tenor,
+    TrebleOctaveDown,
+    BassOctaveDown,
+    Percussion,
+}
+
+impl From<ClefData> for Clef {
+    fn from(value: ClefData) -> Self {
+        match value {
+            ClefData::Treble => Clef::Treble,
+            ClefData::Bass => Clef::Bass,
+            ClefData::Alto => Clef::Alto,
+            ClefData::Tenor => Clef::Tenor,
+            ClefData::TrebleOctaveDown => Clef::TrebleOctaveDown,
+            ClefData::BassOctaveDown => Clef::BassOctaveDown,
+            ClefData::Percussion => Clef::Percussion,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) enum DynamicData {
+    Ppp,
+    Pp,
+    P,
+    Mp,
+    Mf,
+    F,
+    Ff,
+    Fff,
+}
+
+impl From<DynamicData> for Dynamic {
+    fn from(value: DynamicData) -> Self {
+        match value {
+            DynamicData::Ppp => Dynamic::Ppp,
+            DynamicData::Pp => Dynamic::Pp,
+            DynamicData::P => Dynamic::P,
+            DynamicData::Mp => Dynamic::Mp,
+            DynamicData::Mf => Dynamic::Mf,
+            DynamicData::F => Dynamic::F,
+            DynamicData::Ff => Dynamic::Ff,
+            DynamicData::Fff => Dynamic::Fff,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(in crate::import) struct EventData {
+    pub bar: u16,
+    pub onset: Fraction,
+    pub length: Fraction,
+    pub value: Value,
+    pub notes: Vec<NoteData>,
+    pub grace: Option<GraceData>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) struct GraceData {
+    pub sequence: u16,
+    pub slashed: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(in crate::import) struct NoteData {
+    pub written: Option<Pitch>,
+    pub stop: Option<Stop>,
+    pub sound: Option<u16>,
+    pub tie_start: bool,
+    pub tie_stop: bool,
+    pub location: Location,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(in crate::import) struct TempoData {
+    pub bar: u16,
+    pub onset: Fraction,
+    pub beat: Value,
+    pub per_minute: Fraction,
+}
+
+fn core<T>(result: Result<T, impl std::fmt::Display>) -> Result<T, Issue> {
+    result.map_err(|error| Issue::new("coreValidation", error.to_string()))
+}
+
+fn measure_id(bar: u16) -> Result<MeasureId, Issue> {
+    if usize::from(bar) >= BAR_LIMIT {
+        return Err(Issue::new("measureLimit", "Too many measures for import."));
+    }
+    core(MeasureId::new(u128::from(bar) + 1))
+}
+
+fn position(bar: u16, onset: Fraction) -> Result<MeasurePosition, Issue> {
+    Ok(MeasurePosition::new(
+        measure_id(bar)?,
+        core(LocalOffset::new(onset.checked()?))?,
+    ))
+}
+
+fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Issue> {
+    if data.bars.is_empty() || data.bars.len() > BAR_LIMIT {
+        return Err(Issue::new(
+            "measureLimit",
+            "A score must have between 1 and 1024 measures.",
+        ));
+    }
+    let mut measures = Vec::with_capacity(data.bars.len());
+    let mut repeat_marks = Vec::new();
+    for (index, bar) in data.bars.iter().enumerate() {
+        let measure = measure_id(index as u16)?;
+        let meter = core(TimeSignature::new(bar.beats, bar.beat_type))?;
+        let length = core(OrdinaryLength::new(bar.length.checked()?))?;
+        if length.value() > Rational::new(32, 1).expect("valid rational") {
+            candidate.loss(
+                "meterDisplay",
+                "The measure is too long for the bounded editor projection.",
+                Some(Location {
+                    measure: index as u16 + 1,
+                    ..Location::default()
+                }),
+            );
+        }
+        let item = if bar.pickup {
+            candidate.loss(
+                "pickupDisplay",
+                "The short pickup is preserved. The editor cannot show its pickup marking.",
+                Some(Location {
+                    measure: index as u16 + 1,
+                    ..Location::default()
+                }),
+            );
+            core(Measure::pickup(measure, length, meter))?
+        } else if length == meter.nominal_length() {
+            Measure::with_time_signature(measure, meter)
+        } else {
+            return Err(Issue::new(
+                "measureLength",
+                "A regular measure must have its declared length.",
+            ));
+        };
+        measures.push(item);
+        if bar.repeat_start || bar.repeat_end.is_some() {
+            let start = if bar.repeat_start {
+                BarlineStart::RepeatStart
+            } else {
+                BarlineStart::Normal
+            };
+            let end = match bar.repeat_end {
+                Some(times) => BarlineEnd::RepeatEnd {
+                    times: core(RepeatCount::new(times))?,
+                },
+                None => BarlineEnd::Normal,
+            };
+            repeat_marks.push(RepeatMarker::new(measure, start, end, None));
+            candidate.loss(
+                "repeatDisplay",
+                "The editor does not draw this repeat marker.",
+                Some(Location {
+                    measure: index as u16 + 1,
+                    ..Location::default()
+                }),
+            );
+        }
+    }
+    let mut timeline = core(Timeline::new(measures))?;
+    if !repeat_marks.is_empty() {
+        timeline = core(timeline.with_repeat_markers(repeat_marks))?;
+    }
+    let mut tempos = Vec::new();
+    for tempo in &data.tempos {
+        let mark = core(TempoMark::new(
+            core(WrittenValue::try_from(tempo.beat))?,
+            tempo.per_minute.checked()?,
+        ))?;
+        tempos.push(WrittenTempo::new(position(tempo.bar, tempo.onset)?, mark));
+        candidate.loss(
+            "tempoDisplay",
+            "Written tempo is preserved. The editor cannot show it.",
+            Some(Location {
+                measure: tempo.bar + 1,
+                ..Location::default()
+            }),
+        );
+    }
+    core(timeline.with_written_tempos(tempos))
+}
+
+fn instrument(part: &PartData) -> Result<InstrumentAssignment, Issue> {
+    let transpose = part
+        .transpose
+        .map_or(Transposition::CONCERT, |[diatonic, chromatic]| {
+            Transposition::new(diatonic, chromatic)
+        });
+    if !part.tuning.is_empty() {
+        if !part.sounds.is_empty() {
+            return Err(Issue::new(
+                "mixedInstrument",
+                "One imported part cannot be both fretted and unpitched.",
+            ));
+        }
+        if part.transpose.is_none() {
+            return Err(Issue::new(
+                "missingTransposition",
+                "A fretted part must name its written transposition.",
+            ));
+        }
+        let open = part
+            .tuning
+            .iter()
+            .map(|pitch| {
+                pitch
+                    .spelled()
+                    .ok_or_else(|| Issue::new("invalidTuning", "A tuning pitch is out of range."))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return core(InstrumentAssignment::fretted_instrument(
+            core(Tuning::new(open))?,
+            Fret::new(24),
+            Capo::at_fret(part.capo),
+            transpose,
+        ));
+    }
+    if part.needs_tuning || part.capo != 0 {
+        return Err(Issue::new(
+            "missingTuning",
+            "A fretted part needs explicit tuning for every string.",
+        ));
+    }
+    if part.sounds.is_empty() {
+        return Ok(InstrumentAssignment::pitched_instrument(transpose));
+    }
+    let mut sounds = Vec::with_capacity(part.sounds.len());
+    for (index, sound) in part.sounds.iter().enumerate() {
+        sounds.push(core(PercussionSound::new(
+            sound_id(index)?,
+            &sound.name,
+            sound.midi,
+        ))?);
+    }
+    Ok(InstrumentAssignment::percussion_kit(core(
+        PercussionKit::new(sounds),
+    )?))
+}
+
+fn sound_id(index: usize) -> Result<PercussionSoundId, Issue> {
+    core(PercussionSoundId::new(index as u128 + 1))
+}
+
+fn make_note(
+    data: &NoteData,
+    id: NoteId,
+    assignment: &InstrumentAssignment,
+) -> Result<Note, Issue> {
+    let bad = |message| Issue::new("invalidNote", message).at(data.location);
+    if let Some(sound) = data.sound {
+        if data.stop.is_some() || data.written.is_some() || assignment.kit().is_none() {
+            return Err(bad(
+                "An unpitched note must refer to a named sound in a percussion part.",
+            ));
+        }
+        return Ok(Note::percussion(id, sound_id(usize::from(sound))?));
+    }
+    let written = data
+        .written
+        .and_then(Pitch::spelled)
+        .ok_or_else(|| bad("A note needs a supported written pitch."))?;
+    let sounding = assignment
+        .transposition()
+        .and_then(|transpose| transpose.sounding_from_written(written))
+        .ok_or_else(|| bad("The transposed pitch cannot be represented."))?;
+    let note = match (data.stop, assignment.fretted()) {
+        (Some(stop), Some(_)) => Note::fretted(
+            id,
+            sounding,
+            Fingering::new(core(StringNumber::new(stop.string))?, Fret::new(stop.fret)),
+        ),
+        (None, None) => Note::pitched(id, sounding),
+        _ => {
+            return Err(bad(
+                "Every fretted note needs a source string and fret with explicit tuning.",
+            ));
+        }
+    };
+    core(note.with_written_override(written))
+}
+
+#[derive(Default)]
+struct Allocation {
+    next_id: u128,
+    ties: Vec<Tie>,
+    associations: Vec<Association>,
+    events: usize,
+}
+
+impl Allocation {
+    fn id(&mut self) -> u128 {
+        self.next_id += 1;
+        (1 << 100) + self.next_id
+    }
+}
+
+fn voices(
+    data: &mut StaffData,
+    assignment: &InstrumentAssignment,
+    alloc: &mut Allocation,
+    candidate: &mut Candidate,
+) -> Result<Vec<Voice>, Issue> {
+    let mut result = Vec::new();
+    for (number, mut events) in std::mem::take(&mut data.voices) {
+        if number == 0 || number > VOICE_LIMIT {
+            return Err(Issue::new(
+                "voiceLimit",
+                "The supported voice numbers are 1 through 16.",
+            ));
+        }
+        let mut ordered = Vec::with_capacity(events.len());
+        for event in events.drain(..) {
+            ordered.push((
+                (
+                    event.bar,
+                    event.onset.checked()?,
+                    event.grace.map(|grace| grace.sequence),
+                ),
+                event,
+            ));
+        }
+        ordered.sort_by_key(|(key, _)| *key);
+        let mut normal = Vec::new();
+        let mut grace_events = Vec::new();
+        let mut open_ties: HashMap<(SpelledPitch, Option<Fingering>), NoteId> = HashMap::new();
+        let mut current_bar = None;
+        let mut events_in_bar = 0;
+        for (_, event) in ordered {
+            alloc.events += 1;
+            if alloc.events > NOTE_LIMIT
+                || alloc.associations.len() + event.notes.len() > NOTE_LIMIT
+            {
+                return Err(Issue::new(
+                    "noteLimit",
+                    "The source exceeds 65,536 notes or events.",
+                ));
+            }
+            if current_bar != Some(event.bar) {
+                current_bar = Some(event.bar);
+                events_in_bar = 0;
+            }
+            events_in_bar += 1;
+            if events_in_bar == EDITABLE_EVENTS_PER_BAR + 1
+                || event.notes.len() > EDITABLE_NOTES_PER_CHORD
+            {
+                candidate.loss(
+                    "displayDensity",
+                    "This measure has too many events or simultaneous notes for the editor.",
+                    Some(Location {
+                        measure: event.bar + 1,
+                        voice: number,
+                        ..Location::default()
+                    }),
+                );
+            }
+            if matches!(
+                event.value.base,
+                Base::SixtyFourth | Base::HundredTwentyEighth
+            ) || event.value.dots > 1
+                || event.value.tuplet.is_some()
+            {
+                candidate.loss("rhythmEdit", "The written value is preserved. Its duration is outside the editor keyboard profile.", Some(Location { measure: event.bar + 1, voice: number, ..Location::default() }));
+            }
+            let at = position(event.bar, event.onset)?;
+            let value = core(WrittenValue::try_from(event.value))?;
+            let event_id = if event.grace.is_none() {
+                Some(core(EventId::new(alloc.id()))?)
+            } else {
+                None
+            };
+            let mut notes = Vec::new();
+            for source in event.notes {
+                let id = core(NoteId::new(alloc.id()))?;
+                alloc.associations.push(Association {
+                    note: id,
+                    event: event_id,
+                    location: source.location,
+                });
+                let note = make_note(&source, id, assignment)?;
+                if source.tie_start || source.tie_stop {
+                    let tie_error = |message| Issue::new("invalidTie", message).at(source.location);
+                    if event.grace.is_some() {
+                        return Err(tie_error(
+                            "Ties on grace notes are outside the import profile.",
+                        ));
+                    }
+                    let key = (
+                        note.sounding().ok_or_else(|| {
+                            tie_error("Ties on unpitched sounds are outside the import profile.")
+                        })?,
+                        note.fingering(),
+                    );
+                    if source.tie_stop {
+                        let from = open_ties
+                            .remove(&key)
+                            .ok_or_else(|| tie_error("A tie stop has no matching predecessor."))?;
+                        alloc.ties.push(Tie::new(from, id));
+                        candidate.loss(
+                            "tieDisplay",
+                            "The editor cannot draw the preserved tie.",
+                            Some(source.location),
+                        );
+                    }
+                    if source.tie_start && open_ties.insert(key, id).is_some() {
+                        return Err(tie_error(
+                            "Overlapping ties on the same note are outside the import profile.",
+                        ));
+                    }
+                }
+                notes.push(note);
+            }
+            if let Some(grace) = event.grace {
+                if event.length.checked()? != Rational::ZERO {
+                    return Err(Issue::new(
+                        "graceDuration",
+                        "A grace event cannot advance the written cursor.",
+                    ));
+                }
+                let kind = if grace.slashed {
+                    GraceKind::Acciaccatura
+                } else {
+                    GraceKind::Appoggiatura
+                };
+                grace_events.push(core(GraceEvent::chord(
+                    core(GraceEventId::new(alloc.id()))?,
+                    at,
+                    grace.sequence,
+                    kind,
+                    value,
+                    notes,
+                ))?);
+                candidate.loss(
+                    "graceDisplay",
+                    "The editor cannot draw this preserved grace note.",
+                    Some(Location {
+                        measure: event.bar + 1,
+                        voice: number,
+                        ..Location::default()
+                    }),
+                );
+            } else if let Some(event_id) = event_id {
+                if event.length.checked()? != value.length().value() {
+                    return Err(Issue::new(
+                        "rhythmMismatch",
+                        "Written value and effective duration disagree.",
+                    ));
+                }
+                normal.push(if notes.is_empty() {
+                    core(Event::rest(event_id, at, value))?
+                } else {
+                    core(Event::chord(event_id, at, value, notes))?
+                });
+            }
+        }
+        if !open_ties.is_empty() {
+            return Err(Issue::new(
+                "invalidTie",
+                "A tie start has no matching continuation.",
+            ));
+        }
+        result.push(core(
+            core(Voice::new(core(VoiceNumber::new(number))?, normal))?
+                .with_grace_events(grace_events),
+        )?);
+    }
+    Ok(result)
+}
+
+fn staff(
+    mut data: StaffData,
+    assignment: &InstrumentAssignment,
+    alloc: &mut Allocation,
+    candidate: &mut Candidate,
+) -> Result<Staff, Issue> {
+    let id = core(StaffId::new(alloc.id()))?;
+    let voices = voices(&mut data, assignment, alloc, candidate)?;
+    let clefs = data
+        .clefs
+        .into_iter()
+        .map(|(bar, onset, clef)| {
+            if onset != Fraction::ZERO {
+                candidate.loss(
+                    "clefDisplay",
+                    "The editor cannot draw a mid-measure clef change.",
+                    Some(Location {
+                        measure: bar + 1,
+                        ..Location::default()
+                    }),
+                );
+            }
+            Ok(ClefChange::new(position(bar, onset)?, clef.into()))
+        })
+        .collect::<Result<Vec<_>, Issue>>()?;
+    let keys = data
+        .keys
+        .into_iter()
+        .map(|(bar, fifths)| {
+            Ok(KeyChange::new(
+                measure_id(bar)?,
+                core(KeySignature::new(fifths))?,
+            ))
+        })
+        .collect::<Result<Vec<_>, Issue>>()?;
+    let dynamics = data
+        .dynamics
+        .into_iter()
+        .map(|(bar, onset, voice, dynamic)| {
+            candidate.loss(
+                "dynamicDisplay",
+                "The editor cannot draw this preserved dynamic marking.",
+                Some(Location {
+                    measure: bar + 1,
+                    voice: voice.unwrap_or(0),
+                    ..Location::default()
+                }),
+            );
+            let voice = core(voice.map(VoiceNumber::new).transpose())?;
+            Ok(DynamicMark::new(
+                position(bar, onset)?,
+                voice,
+                dynamic.into(),
+            ))
+        })
+        .collect::<Result<Vec<_>, Issue>>()?;
+    let staff = core(Staff::new(id, voices))?;
+    let staff = core(staff.with_clefs(clefs))?;
+    let staff = core(staff.with_key_changes(keys))?;
+    core(staff.with_dynamics(dynamics))
+}
+
+pub(in crate::import) fn project(
+    data: ScoreData,
+    candidate: &mut Candidate,
+) -> Result<(Project, Vec<Association>), Issue> {
+    if data.parts.is_empty() || data.parts.len() > PART_LIMIT {
+        return Err(Issue::new(
+            "partLimit",
+            "A score must have between 1 and 32 parts.",
+        ));
+    }
+    if data.parts.len() != 1 {
+        candidate.loss(
+            "partDisplay",
+            "The editor can edit one guitar part at a time.",
+            None,
+        );
+    }
+    let timeline = timeline(&data, candidate)?;
+    let mut parts = Vec::new();
+    let mut alloc = Allocation::default();
+    for part in data.parts {
+        if part.staves.is_empty() || part.staves.len() > STAFF_LIMIT {
+            return Err(Issue::new(
+                "staffLimit",
+                "A part must have between 1 and 8 staves.",
+            ));
+        }
+        let instrument = instrument(&part)?;
+        let editable_guitar = instrument.fretted().is_some_and(|fretted| {
+            if fretted.capo().fret() != 0 || fretted.tuning() != &Tuning::standard_guitar() {
+                candidate.loss(
+                    "tuningDisplay",
+                    "The capo and alternate tuning are preserved. The editor does not draw them.",
+                    None,
+                );
+            }
+            fretted.tuning().open_strings().len() == 6
+                && fretted.transposition() == Transposition::OCTAVE_DOWN
+        });
+        if !editable_guitar
+            || part.staves.len() != 1
+            || part
+                .staves
+                .iter()
+                .any(|staff| staff.voices.len() != 1 || !staff.voices.contains_key(&1))
+        {
+            candidate.loss(
+                "editorProfile",
+                "Only a six-string octave-transposing guitar on one staff in voice 1 is editable.",
+                None,
+            );
+        }
+        if editable_guitar && part.staves.len() == 1 {
+            let first_voice = part.staves[0].voices.get(&1);
+            let mut occupied = vec![false; data.bars.len()];
+            for event in first_voice
+                .into_iter()
+                .flatten()
+                .filter(|event| event.grace.is_none())
+            {
+                if let Some(slot) = occupied.get_mut(usize::from(event.bar)) {
+                    *slot = true;
+                }
+            }
+            for (index, _) in occupied
+                .iter()
+                .enumerate()
+                .filter(|&(_, occupied)| !occupied)
+            {
+                candidate.loss(
+                    "emptyMeasure",
+                    "Every editable measure needs explicit notes or written rests.",
+                    Some(Location {
+                        measure: index as u16 + 1,
+                        ..Location::default()
+                    }),
+                );
+            }
+        }
+        let mut staves = Vec::new();
+        for staff_data in part.staves {
+            staves.push(staff(staff_data, &instrument, &mut alloc, candidate)?);
+        }
+        parts.push(core(Part::new(
+            core(PartId::new(alloc.id()))?,
+            instrument,
+            staves,
+        ))?);
+    }
+    let project_id = core(ProjectId::new(alloc.id()))?;
+    let score = core(core(Score::new(parts))?.with_ties(alloc.ties))?;
+    let project = core(Project::new(project_id, timeline, Some(score)))?;
+    let locations: HashMap<_, _> = alloc
+        .associations
+        .iter()
+        .map(|association| (association.note, association.location))
+        .collect();
+    for diagnostic in project.diagnostics() {
+        use librecompose_project_core::Diagnostic::*;
+        let (code, message, note) = match *diagnostic {
+            FingeringConflict { note } => (
+                "fingeringConflict",
+                "The source pitch contradicts its string, fret, tuning or capo. Both are preserved for review.",
+                Some(note),
+            ),
+            FretOutOfRange { note } => (
+                "fretRange",
+                "The source stop is outside the editor's fretboard.",
+                Some(note),
+            ),
+            StringConflict { note, .. } => (
+                "stringConflict",
+                "The source assigns overlapping notes to one string.",
+                Some(note),
+            ),
+            UnmappedPercussionSound { note, .. } => (
+                "unmappedPercussion",
+                "This named sound has no MIDI mapping.",
+                Some(note),
+            ),
+            IncompleteMeasure { .. } | IncompleteVoice { .. } => (
+                "incompleteRhythm",
+                "The source contains incomplete written rhythm. Gaps and rests remain distinct.",
+                None,
+            ),
+        };
+        let location = note.and_then(|id| locations.get(&id).copied());
+        candidate.loss(code, message, location);
+    }
+    Ok((project, alloc.associations))
+}

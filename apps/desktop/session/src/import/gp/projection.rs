@@ -1,0 +1,537 @@
+//! Translate the one-staff projection into the shared bounded validation input.
+
+use std::fmt::Write as _;
+
+use librecompose_project_core::{
+    KeySignature, NoteValue, Rational, SpelledPitch, TimeSignature, TupletRatio, WrittenValue,
+};
+use serde::Deserialize;
+
+use super::super::{CANDIDATE_LIMIT, Issue, Location};
+use super::{
+    Pitch,
+    preflight::{self, Bar as SourceBar, Gpif, Rhythm, Tempo},
+    problem,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Score {
+    tuning: Vec<u8>,
+    capo: u8,
+    program: u8,
+    bars: Vec<Bar>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Bar {
+    meter: [u8; 2],
+    pickup: bool,
+    key: i8,
+    minor: bool,
+    repeat_start: bool,
+    repeat_count: u8,
+    tempo: Vec<(u16, f64)>,
+    beats: Vec<Beat>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Beat {
+    empty: bool,
+    base: u16,
+    dots: u8,
+    tuplet: Option<[u16; 2]>,
+    notes: Vec<Note>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Note {
+    string: u8,
+    fret: u8,
+    sounding: u8,
+    written: u8,
+    accidental: u8,
+}
+
+pub(super) struct Projection {
+    pub xml: String,
+    // Indexed by measure and by the generated XML measure child's ordinal.
+    // Measures can include synthesized attributes and source-wide markings.
+    beats_by_child: Vec<Vec<u32>>,
+}
+
+impl Projection {
+    pub fn source_beat(&self, location: Location) -> u32 {
+        location
+            .measure
+            .checked_sub(1)
+            .and_then(|measure| self.beats_by_child.get(usize::from(measure)))
+            .and_then(|children| {
+                location
+                    .element
+                    .checked_sub(1)
+                    .and_then(|child| children.get(child as usize))
+            })
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+pub(super) fn score_xml(score: &Score, source: Option<&Gpif>) -> Result<Projection, Issue> {
+    if score.tuning.len() != 6 || score.bars.is_empty() || score.bars.len() > u16::MAX as usize {
+        return Err(problem(
+            "gpStructure",
+            "A GP projection needs six tuning pitches and a bounded bar count.",
+        ));
+    }
+    if let Some(source) = source
+        && (source.tuning != score.tuning
+            || source.capo != score.capo
+            || source.program != score.program
+            || source.bars.len() != score.bars.len())
+    {
+        return Err(disagrees());
+    }
+    let mut xml = String::from(
+        "<score-partwise version=\"4.0\"><part-list><score-part id=\"guitar\"><part-name>Guitar</part-name></score-part></part-list><part id=\"guitar\">",
+    );
+    let mut beats_by_child = Vec::with_capacity(score.bars.len());
+    for (index, bar) in score.bars.iter().enumerate() {
+        let source_bar = source.map(|source| &source.bars[index]);
+        if source.is_some_and(|source| bar.pickup != (index == 0 && source.pickup)) {
+            return Err(disagrees());
+        }
+        let children = measure(&mut xml, score, index, bar, source_bar).map_err(|issue| {
+            if issue.location.is_some() {
+                issue
+            } else {
+                issue.at(beat_location(index, 0))
+            }
+        })?;
+        beats_by_child.push(children);
+        if xml.len() > CANDIDATE_LIMIT {
+            return Err(problem(
+                "gpProjectionLimit",
+                "The GP projection exceeded its 16 MiB envelope.",
+            ));
+        }
+    }
+    xml.push_str("</part></score-partwise>");
+    Ok(Projection {
+        xml,
+        beats_by_child,
+    })
+}
+
+fn measure(
+    xml: &mut String,
+    score: &Score,
+    index: usize,
+    bar: &Bar,
+    source: Option<&SourceBar>,
+) -> Result<Vec<u32>, Issue> {
+    if source.is_some_and(|source| {
+        source.meter != bar.meter
+            || source.key != bar.key
+            || source.minor != bar.minor
+            || source.beats.len() != bar.beats.len()
+            || (source.repeat_start, source.repeat_count) != (bar.repeat_start, bar.repeat_count)
+    }) {
+        return Err(disagrees());
+    }
+    let meter = TimeSignature::new(bar.meter[0], bar.meter[1])
+        .map_err(|error| problem("gpMeter", error.to_string()))?;
+    let key = KeySignature::new(bar.key).map_err(|error| problem("gpKey", error.to_string()))?;
+    let values = bar
+        .beats
+        .iter()
+        .map(|beat| {
+            if beat.empty {
+                return Err(problem(
+                    "gpEmptyBeat",
+                    "The GP reader left an implicit empty beat.",
+                ));
+            }
+            written_value(beat)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = values
+        .iter()
+        .try_fold(Rational::ZERO, |total, (value, _)| {
+            total
+                .checked_add(value.length().value())
+                .ok_or_else(duration_limit)
+        })?;
+    let nominal = meter.nominal_length().value();
+    let length = if bar.pickup { total } else { nominal };
+    if total > nominal {
+        return Err(problem(
+            "gpBarOverflow",
+            format!("GP notes and rests end at quarter {total} in a bar of length {nominal}."),
+        ));
+    }
+    let tempos = tempos(bar, source)?;
+    let tempo_positions = tempos
+        .iter()
+        .map(|tempo| tempo.ratio.checked_mul(length).ok_or_else(duration_limit))
+        .collect::<Result<Vec<_>, _>>()?;
+    let divisions = values
+        .iter()
+        .map(|(value, _)| value.length().value().denominator())
+        .chain(
+            tempo_positions
+                .iter()
+                .map(|position| position.denominator()),
+        )
+        .try_fold(1, common_denominator)?;
+    // These values come from bounded integers and static names. Formatting to a
+    // String is infallible and never interpolates source text as XML markup.
+    let _ = write!(
+        xml,
+        "<measure number=\"{}\"{}><attributes><divisions>{divisions}</divisions><key><fifths>{}</fifths><mode>{}</mode></key><time><beats>{}</beats><beat-type>{}</beat-type></time>",
+        index + 1,
+        if bar.pickup { " implicit=\"yes\"" } else { "" },
+        bar.key,
+        if bar.minor { "minor" } else { "major" },
+        bar.meter[0],
+        bar.meter[1]
+    );
+    if index == 0 {
+        xml.push_str("<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><staff-details><staff-lines>6</staff-lines>");
+        for (index, midi) in score.tuning.iter().rev().enumerate() {
+            let Pitch {
+                step,
+                alter,
+                octave,
+            } = infer_pitch(key, *midi, 0)?;
+            let _ = write!(
+                xml,
+                "<staff-tuning line=\"{}\"><tuning-step>{step}</tuning-step><tuning-alter>{alter}</tuning-alter><tuning-octave>{octave}</tuning-octave></staff-tuning>",
+                index + 1
+            );
+        }
+        let _ = write!(
+            xml,
+            "<capo>{}</capo></staff-details><transpose><diatonic>0</diatonic><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>",
+            score.capo
+        );
+    }
+    xml.push_str("</attributes>");
+    let mut children = vec![0];
+    if bar.repeat_start {
+        children.push(0);
+        xml.push_str("<barline location=\"left\"><repeat direction=\"forward\"/></barline>");
+    }
+    for (tempo, position) in tempos.iter().zip(tempo_positions) {
+        children.push(0);
+        let offset = units(position, divisions)?;
+        let _ = write!(
+            xml,
+            "<direction><offset>{offset}</offset><sound tempo=\"{}\"/></direction>",
+            tempo.bpm
+        );
+    }
+    for (beat_index, (beat, (value, name))) in bar.beats.iter().zip(values).enumerate() {
+        let beat_ordinal = beat_index as u32 + 1;
+        let raw = source.map(|source| &source.beats[beat_index]);
+        if raw.is_some_and(|raw| {
+            raw.rhythm
+                != Rhythm {
+                    base: beat.base,
+                    dots: beat.dots,
+                    tuplet: beat.tuplet,
+                }
+                || raw.notes.len() != beat.notes.len()
+        }) {
+            return Err(disagrees().at(beat_location(index, beat_ordinal)));
+        }
+        if let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
+            children.push(beat_ordinal);
+            let _ = write!(
+                xml,
+                "<direction><direction-type><dynamics><{dynamic}/></dynamics></direction-type></direction>"
+            );
+        }
+        let duration = units(value.length().value(), divisions)?;
+        if beat.notes.is_empty() {
+            children.push(beat_ordinal);
+            xml.push_str("<note><rest/>");
+            value_xml(xml, value, name, duration);
+            xml.push_str("</note>");
+        }
+        for (note_index, note) in beat.notes.iter().enumerate() {
+            let pitch = written_note(score, key, note, raw.map(|raw| &raw.notes[note_index]))
+                .map_err(|issue| issue.at(beat_location(index, beat_ordinal)))?;
+            children.push(beat_ordinal);
+            let Pitch {
+                step,
+                alter,
+                octave,
+            } = pitch;
+            xml.push_str("<note>");
+            if note_index != 0 {
+                xml.push_str("<chord/>");
+            }
+            let _ = write!(
+                xml,
+                "<pitch><step>{step}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>"
+            );
+            value_xml(xml, value, name, duration);
+            let _ = write!(
+                xml,
+                "<notations><technical><string>{}</string><fret>{}</fret></technical></notations></note>",
+                note.string, note.fret
+            );
+        }
+    }
+    if bar.repeat_count != 0 {
+        children.push(0);
+        let _ = write!(
+            xml,
+            "<barline location=\"right\"><repeat direction=\"backward\" times=\"{}\"/></barline>",
+            bar.repeat_count
+        );
+    }
+    xml.push_str("</measure>");
+    Ok(children)
+}
+
+fn beat_location(measure: usize, element: u32) -> Location {
+    Location {
+        part: 1,
+        staff: 1,
+        voice: 1,
+        measure: measure as u16 + 1,
+        element,
+    }
+}
+
+fn tempos(bar: &Bar, source: Option<&SourceBar>) -> Result<Vec<Tempo>, Issue> {
+    if let Some(source) = source {
+        // alphaTab inserts a default when GPIF omits tempo. Compare only the
+        // authored source positions, then use their exact decimal rationals.
+        for tempo in &source.tempos {
+            let ratio = tempo.ratio.numerator() as f64 / tempo.ratio.denominator() as f64;
+            if !bar.tempo.contains(&(tempo.bpm, ratio)) {
+                return Err(disagrees());
+            }
+        }
+        return Ok(source
+            .tempos
+            .iter()
+            .map(|mark| Tempo {
+                ratio: mark.ratio,
+                bpm: mark.bpm,
+            })
+            .collect());
+    }
+    let mut tempos: Vec<Tempo> = Vec::new();
+    for &(bpm, ratio) in &bar.tempo {
+        let ratio = preflight::decimal_ratio(&ratio.to_string())?;
+        if !tempos
+            .iter()
+            .any(|tempo| (tempo.bpm, tempo.ratio) == (bpm, ratio))
+        {
+            tempos.push(Tempo { ratio, bpm });
+        }
+    }
+    Ok(tempos)
+}
+
+fn written_note(
+    score: &Score,
+    key: KeySignature,
+    note: &Note,
+    source: Option<&preflight::Note>,
+) -> Result<Pitch, Issue> {
+    let tuning = note
+        .string
+        .checked_sub(1)
+        .and_then(|index| score.tuning.get(usize::from(index)))
+        .ok_or_else(|| problem("gpString", "A GP note addresses an unavailable string."))?;
+    let sounding = u16::from(*tuning) + u16::from(score.capo) + u16::from(note.fret);
+    if sounding != u16::from(note.sounding) || sounding + 12 != u16::from(note.written) {
+        return Err(problem(
+            "gpFingeringConflict",
+            "The GP reader pitch disagrees with source tuning, capo or fingering.",
+        ));
+    }
+    let Some(source) = source else {
+        return infer_pitch(key, note.written, note.accidental);
+    };
+    if (source.string, source.fret) != (note.string, note.fret)
+        || source.midi.is_some_and(|midi| midi != note.sounding)
+    {
+        return Err(problem(
+            "gpFingeringConflict",
+            "An encoded GP pitch or position disagrees with the source fingering.",
+        ));
+    }
+    if source
+        .concert
+        .map(Pitch::midi)
+        .transpose()?
+        .is_some_and(|midi| midi != note.sounding)
+        || source
+            .written
+            .map(Pitch::midi)
+            .transpose()?
+            .is_some_and(|midi| midi != note.written)
+    {
+        return Err(problem(
+            "gpPitchConflict",
+            "Encoded GP concert or written pitch contradicts the guitar stop.",
+        ));
+    }
+    if let (Some(concert), Some(written)) = (source.concert, source.written)
+        && (concert.step, concert.alter) != (written.step, written.alter)
+    {
+        return Err(problem(
+            "gpSpellingConflict",
+            "Written and concert GP spellings disagree under octave transposition.",
+        ));
+    }
+    source
+        .written
+        .map_or_else(|| infer_pitch(key, note.written, note.accidental), Ok)
+}
+
+fn infer_pitch(key: KeySignature, midi: u8, force: u8) -> Result<Pitch, Issue> {
+    let automatic = key
+        .spell(midi)
+        .ok_or_else(|| problem("gpPitch", "A GP pitch is outside the MIDI range."))?;
+    let forced = match force {
+        2 => Some(0),
+        3 => Some(1),
+        4 => Some(2),
+        5 => Some(-1),
+        6 => Some(-2),
+        _ => None,
+    };
+    let automatic = pitch_value(automatic);
+    if let Some(alter) = forced {
+        let octave = automatic.octave;
+        for octave in [octave, octave - 1, octave + 1] {
+            for step in ['C', 'D', 'E', 'F', 'G', 'A', 'B'] {
+                let pitch = Pitch {
+                    step,
+                    alter,
+                    octave,
+                };
+                if pitch.midi().ok() == Some(midi) {
+                    return Ok(pitch);
+                }
+            }
+        }
+        return Err(problem(
+            "gpAccidental",
+            "The GP pitch cannot use its requested accidental.",
+        ));
+    }
+    Ok(automatic)
+}
+
+fn pitch_value(pitch: SpelledPitch) -> Pitch {
+    use librecompose_project_core::{Alteration, Step};
+    let step = match pitch.step() {
+        Step::A => 'A',
+        Step::B => 'B',
+        Step::C => 'C',
+        Step::D => 'D',
+        Step::E => 'E',
+        Step::F => 'F',
+        Step::G => 'G',
+    };
+    let alter = match pitch.alteration() {
+        Alteration::DoubleFlat => -2,
+        Alteration::Flat => -1,
+        Alteration::Natural => 0,
+        Alteration::Sharp => 1,
+        Alteration::DoubleSharp => 2,
+    };
+    Pitch {
+        step,
+        alter,
+        octave: pitch.octave(),
+    }
+}
+
+fn written_value(beat: &Beat) -> Result<(WrittenValue, &'static str), Issue> {
+    let (base, name) = match beat.base {
+        1 => (NoteValue::Whole, "whole"),
+        2 => (NoteValue::Half, "half"),
+        4 => (NoteValue::Quarter, "quarter"),
+        8 => (NoteValue::Eighth, "eighth"),
+        16 => (NoteValue::Sixteenth, "16th"),
+        32 => (NoteValue::ThirtySecond, "32nd"),
+        64 => (NoteValue::SixtyFourth, "64th"),
+        128 => (NoteValue::HundredTwentyEighth, "128th"),
+        _ => {
+            return Err(problem(
+                "gpValue",
+                "A GP beat has an unsupported written value.",
+            ));
+        }
+    };
+    let value = match beat.tuplet {
+        Some([actual, normal]) => TupletRatio::new(actual, normal)
+            .and_then(|tuplet| WrittenValue::with_tuplet(base, beat.dots, tuplet)),
+        None => WrittenValue::new(base, beat.dots),
+    }
+    .map_err(|error| problem("gpValue", error.to_string()))?;
+    Ok((value, name))
+}
+
+fn value_xml(xml: &mut String, value: WrittenValue, name: &str, duration: i64) {
+    let _ = write!(
+        xml,
+        "<duration>{duration}</duration><voice>1</voice><type>{name}</type>"
+    );
+    for _ in 0..value.dots() {
+        xml.push_str("<dot/>");
+    }
+    if let Some(tuplet) = value.tuplet() {
+        let _ = write!(
+            xml,
+            "<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes></time-modification>",
+            tuplet.actual(),
+            tuplet.normal()
+        );
+    }
+}
+
+fn common_denominator(left: u64, right: u64) -> Result<u64, Issue> {
+    let mut a = left;
+    let mut b = right;
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    (left / a)
+        .checked_mul(right)
+        .filter(|divisions| *divisions <= 1_000_000)
+        .ok_or_else(duration_limit)
+}
+
+fn units(value: Rational, divisions: u64) -> Result<i64, Issue> {
+    value
+        .numerator()
+        .checked_mul((divisions / value.denominator()) as i64)
+        .ok_or_else(duration_limit)
+}
+
+fn disagrees() -> Issue {
+    problem(
+        "gpReaderDisagrees",
+        "The pinned GP reader changed source notation during normalization.",
+    )
+}
+
+fn duration_limit() -> Issue {
+    problem(
+        "gpRhythmLimit",
+        "GP rhythms and tempo positions exceed the exact timing budget.",
+    )
+}

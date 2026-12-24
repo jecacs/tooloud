@@ -87,21 +87,24 @@ In a blank bar there is no note to hit. Rust lists the places of the insertion g
 
 ## Import without changing the open document
 
-**Accepted** · S3 validates a candidate in isolation. The parser and renderer can change independently.
+**Local S3 candidate** · The file input sends bounded chunks to the Rust host. The host keeps the current score open while a disposable worker parses the selected bytes.
 
 ```mermaid
 flowchart TB
-    File["Selected score"] --> Worker["Bounded import worker"]
+    File["Selected score"] --> Upload["Upload bound to the current session and revision"]
+    Upload --> Worker["Bounded import worker"]
     Worker -->|Guitar Pro| GP["GP adapter"]
     Worker -->|MusicXML or MXL| XML["XML adapter"]
     GP --> Result["Candidate and loss report"]
     XML --> Result
     Result --> Check{"Rust validation"}
     Check -->|Valid| Review["Show diagnostics"]
-    Review -->|Accept| Open["Open new document"]
+    Review -->|Explicit acceptance of editable candidate| Open["Open a new session with empty history"]
     Review -->|Decline| Keep["Keep current document"]
     Check -->|Invalid| Keep
     Worker -->|Cancel or failure| Keep
 ```
 
-The proposed GP reader uses a pinned headless alphaTab version. MusicXML has a separate Rust path. Compare spellings, string choices, tempo and navigation against fixtures before claiming support. See [trust boundaries](16-security-boundaries.md) and [the measured import differences](../research/final-audit.md#evidence-that-changes-the-design).
+Review shows the source format, diagnostic counts and supported content. Decline keeps the current selection and history. Cancel, expiry, a new upload or a newer document revision retires the review. Before replacement, the host rechecks the issued token and revision. A repeated acceptance returns its recorded receipt, with a current page if that session is still open. The editor discards old drawing and gesture targets when it opens the imported session.
+
+MusicXML uses a Rust reader. The headless GP path uses pinned alphaTab. Display eligibility is narrower than headless validation because the linked editor cannot draw some markings or edit additional voices. See [S3 import evidence](../compatibility/s3-import.md) and [trust boundaries](16-security-boundaries.md).

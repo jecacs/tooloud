@@ -8,24 +8,49 @@ import react from "@vitejs/plugin-react";
 import { type Connect, defineConfig, type Plugin } from "vite";
 
 const crate = fileURLToPath(new URL("./session", import.meta.url));
+const importLimit = 96 * 1024;
+const sessionLimit = 8 * 1024 * 1024;
+type Profile = "dev" | "release";
+
+function buildSession(profile: Profile): Promise<void> {
+  const cargo = ["build", "--quiet", "--locked", "--offline", "--profile", profile, "--bins"];
+  return new Promise((resolve, reject) => {
+    const build = spawn("cargo", cargo, { cwd: crate, stdio: "inherit" });
+    build.once("error", reject);
+    build.once("exit", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`the Rust session build ended with ${code}`));
+    });
+  });
+}
 
 /** One Rust session process. It answers one line for each line, in order. */
 class Session {
   readonly #process: ChildProcessByStdio<Writable, Readable, null>;
   readonly #waiting: { resolve: (line: string) => void; reject: (error: Error) => void }[] = [];
+  #ended?: Error;
 
-  constructor(profile: "dev" | "release") {
-    const cargo = ["run", "--quiet", "--locked", "--profile", profile, "--bin", "session-stdio"];
-    this.#process = spawn("cargo", cargo, { cwd: crate, stdio: ["pipe", "pipe", "inherit"] });
+  constructor(profile: Profile) {
+    const directory = profile === "dev" ? "debug" : profile;
+    const program = join(crate, "target", directory, "session-stdio");
+    this.#process = spawn(program, [], { cwd: crate, stdio: ["pipe", "pipe", "inherit"] });
     createInterface({ input: this.#process.stdout }).on("line", (line) => this.#waiting.shift()?.resolve(line));
-    this.#process.on("exit", (code) => {
-      for (const { reject } of this.#waiting.splice(0)) reject(new Error(`the Rust session ended with ${code}`));
-    });
+    const fail = (error: Error) => {
+      this.#ended = error;
+      for (const { reject } of this.#waiting.splice(0)) reject(error);
+    };
+    this.#process.on("error", fail);
+    this.#process.stdin.on("error", fail);
+    this.#process.on("close", (code) => fail(new Error(`the Rust session ended with ${code}`)));
+  }
+
+  get busy(): boolean {
+    return this.#waiting.length >= 32;
   }
 
   ask(line: string): Promise<string> {
     return new Promise((resolve, reject) => {
-      if (this.#process.exitCode !== null) return reject(new Error("the Rust session has ended"));
+      if (this.#ended) return reject(this.#ended);
       this.#waiting.push({ resolve, reject });
       this.#process.stdin.write(`${line}\n`);
     });
@@ -43,31 +68,80 @@ class Session {
  */
 function sessionPreview(): Plugin {
   const sessions = new Map<string, Session>();
+  const builds = new Map<Profile, Promise<void>>();
+  let closed = false;
   const end = () => {
+    closed = true;
     for (const session of sessions.values()) session.end();
+    sessions.clear();
   };
-  const answer = (profile: "dev" | "release"): Connect.NextHandleFunction => {
+  const answer = (profile: Profile, importing: boolean): Connect.NextHandleFunction => {
     return (request, response) => {
-      const client = String(request.headers["x-client"]);
-      let body = "";
-      request.setEncoding("utf8");
-      request.on("data", (part: string) => {
-        body += part;
+      const client = request.headers["x-client"];
+      if (request.method !== "POST" || typeof client !== "string" || client.length === 0 || client.length > 128) {
+        response.statusCode = 400;
+        response.end("The session request has invalid headers.");
+        return;
+      }
+      const limit = importing ? importLimit : sessionLimit;
+      const body: Buffer[] = [];
+      let total = 0;
+      let denied = false;
+      request.on("data", (part: Buffer) => {
+        if (denied) return;
+        total += part.length;
+        if (total > limit) {
+          denied = true;
+          body.length = 0;
+          response.statusCode = 413;
+          response.end("The session request exceeds the transport limit.");
+          return;
+        }
+        body.push(part);
       });
       request.on("end", async () => {
-        const session = sessions.get(client) ?? new Session(profile);
-        sessions.set(client, session);
-        // A reloaded page never comes back, so only the latest ones stay.
-        for (const [old, session] of [...sessions].slice(0, -16)) {
-          session.end();
-          sessions.delete(old);
-        }
+        if (denied) return;
+        let line: string;
         try {
-          const line = await session.ask(body.replaceAll("\n", " "));
+          line = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(body, total));
+        } catch {
+          response.statusCode = 400;
+          response.end("The session request is not UTF-8.");
+          return;
+        }
+        let session: Session | undefined;
+        try {
+          let build = builds.get(profile);
+          if (!build) {
+            build = buildSession(profile).catch((error) => {
+              builds.delete(profile);
+              throw error;
+            });
+            builds.set(profile, build);
+          }
+          await build;
+          if (closed) throw new Error("the session preview has shut down");
+          session = sessions.get(client) ?? new Session(profile);
+          sessions.set(client, session);
+          // A reloaded page never comes back, so only the latest ones stay.
+          for (const [old, session] of [...sessions].slice(0, -16)) {
+            session.end();
+            sessions.delete(old);
+          }
+          if (session.busy) {
+            response.statusCode = 429;
+            response.end("The session has too many requests waiting.");
+            return;
+          }
+          const prefix = importing ? "import " : "";
+          const result = await session.ask(prefix + line.replaceAll("\n", " "));
           response.setHeader("content-type", "application/json");
-          response.end(line);
+          response.end(result);
         } catch (error) {
-          sessions.delete(client);
+          if (session && sessions.get(client) === session) {
+            session.end();
+            sessions.delete(client);
+          }
           response.statusCode = 502;
           response.end(String(error));
         }
@@ -77,11 +151,13 @@ function sessionPreview(): Plugin {
   return {
     name: "session-preview",
     configureServer(server) {
-      server.middlewares.use("/session", answer("dev"));
+      server.middlewares.use("/session/import", answer("dev", true));
+      server.middlewares.use("/session", answer("dev", false));
       server.httpServer?.on("close", end);
     },
     configurePreviewServer(server) {
-      server.middlewares.use("/session", answer("release"));
+      server.middlewares.use("/session/import", answer("release", true));
+      server.middlewares.use("/session", answer("release", false));
       server.httpServer.on("close", end);
     },
   };

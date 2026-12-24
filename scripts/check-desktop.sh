@@ -9,6 +9,7 @@ export RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true
 session=apps/desktop/session/Cargo.toml
 cargo fmt --manifest-path "$session" --check
 cargo clippy --manifest-path "$session" --all-targets --locked -- -D warnings
+cargo build --manifest-path "$session" --locked --bins
 cargo test --manifest-path "$session" --locked
 npm run check
 
@@ -18,3 +19,13 @@ for notice in Bravura-OFL.txt alphaTab-notice.txt licenses.md; do
 done
 [[ $(node -p 'require("./apps/desktop/src-tauri/capabilities/editor.json").permissions.join()') == score ]] ||
   { echo "The page may ask for more than the score." >&2; exit 1; }
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const scope = readFileSync("apps/desktop/src-tauri/permissions/score.toml", "utf8");
+const commands = JSON.parse(scope.match(/^commands\.allow\s*=\s*(\[[^\]]*\])/m)?.[1] ?? "null");
+assert.deepEqual(commands?.sort(), [
+  "open", "read", "submit",
+  "import_start", "import_chunk", "import_finish", "import_status", "import_cancel", "import_accept",
+].sort());
+JS

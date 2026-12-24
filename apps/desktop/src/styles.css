@@ -52,6 +52,7 @@ body {
 
 header.bar {
   flex-wrap: wrap;
+  position: relative;
 }
 
 h1 {
@@ -124,6 +125,10 @@ h1 {
   color: #77727f;
 }
 
+.bar .import-actions button {
+  border-color: var(--rule);
+}
+
 .bar button:hover:not(:disabled) {
   background: var(--ink-raised);
 }
@@ -136,6 +141,74 @@ h1 {
 .bar :focus-visible {
   outline: 2px solid var(--mark-on-ink);
   outline-offset: 1px;
+}
+
+.import-review {
+  position: absolute;
+  z-index: 3;
+  inset: calc(100% + 8px) 16px auto auto;
+  width: min(430px, calc(100vw - 32px));
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  box-shadow: 0 8px 22px rgb(23 22 26 / 20%);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.import-review h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.import-review p {
+  margin: 12px 0;
+  line-height: 1.4;
+}
+
+.import-review [role="alert"] {
+  color: var(--warn);
+}
+
+.import-source {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.import-diagnostics {
+  max-height: min(310px, 42vh);
+  overflow: auto;
+  padding-inline-start: 22px;
+  line-height: 1.5;
+}
+
+.import-diagnostics li + li {
+  margin-top: 6px;
+}
+
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.bar .import-actions button:hover {
+  background: var(--mark-soft);
+}
+
+.bar .import-actions .import-accept {
+  border-color: var(--mark);
+  color: var(--mark);
+}
+
+.import-review :focus-visible {
+  outline-color: var(--mark);
 }
 
 /* One line, whatever it says, so that the sheet never changes its height. */

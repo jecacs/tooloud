@@ -4,9 +4,9 @@
   "identifier": "app.tooloud.studio",
   "build": {
     "frontendDist": "../dist",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "cargo build --manifest-path session/Cargo.toml --release --locked --offline --bin import-worker && npm run build",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "npm run dev"
+    "beforeDevCommand": "cargo build --manifest-path session/Cargo.toml --locked --offline --bin import-worker && npm run dev"
   },
   "app": {
     "windows": [

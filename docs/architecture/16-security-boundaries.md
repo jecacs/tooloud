@@ -35,12 +35,16 @@ The recorder retains custody of active capture files until it finalizes or relin
 
 ## The page of the desktop window
 
-**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The page draws the score. It can reach Rust through three calls and nothing else.
+**Local S3 candidate** · The score capability carries the existing editor calls and the scoped import lifecycle.
 
-- Tauri lets the page call [three commands](../../apps/desktop/src-tauri/permissions/score.toml): open, read and submit. Window control, events, paths, files, shell and network are not granted. The [native check](../../apps/desktop/src-tauri/linux/shell-check.mjs) confirms the refusals.
+- Tauri grants the editor window [open, read, submit and six import operations](../../apps/desktop/src-tauri/permissions/score.toml). The import operations carry a bounded upload and a review decision. Window control, events, paths, general file access, shell and network are outside the capability. The [native shell check](../../apps/desktop/src-tauri/linux/shell-check.mjs) covers those boundaries.
 - The [content policy](../../apps/desktop/src-tauri/tauri.conf.json) loads scripts, styles, fonts and images only from the program itself and allows no request except the calls to Rust. The policy does not cover navigation, so the [program](../../apps/desktop/src-tauri/src/lib.rs) itself refuses every address except its own. Style attributes are allowed, because the drawings set sizes and places with them.
 - Rust treats every call as unknown input. A name that the session never issued, a revision, an operation number or a time in a wrong form gets an error with a reason, and nothing changes.
 - The development server of the browser preview starts the Rust session for a page in the browser. It is a tool for development. The built program does not contain it.
+
+The file input supplies a display name and selected bytes. It never gives the import protocol a path. The page sends one chunk in flight, up to 64 KiB decoded. Rust verifies the issued token, offset, decoded size and remaining length before retaining bytes. The preview and stdio apply separate raw bounds for import and ordinary score traffic. Tauri deserializes its typed invoke before the Rust handler, so its IPC allocation precedes the handler's decoded-size check. The worker limits contain ordinary parser faults and resource use. This design assumes the trusted editor page and local development binaries.
+
+The worker receives bytes through bounded pipes. Rust checks archive paths and headers in memory, and the XML reader refuses DTD and external resolution. A candidate earns editor eligibility after Rust validation and a display-profile check. Import cannot use an old review to replace a newer document. Supported cases, worker costs and outstanding platform checks are recorded in [S3 import evidence](../compatibility/s3-import.md).
 
 ## Crop dry sources before any processing
 

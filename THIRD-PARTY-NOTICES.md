@@ -20,13 +20,17 @@ The desktop editor in [apps/desktop](apps/desktop/README.md) uses the packages b
 
 | Component | Where it is | Terms |
 |---|---|---|
-| alphaTab 1.9.0 | In the window. It draws the score. | [MPL-2.0](https://github.com/CoderLine/alphaTab/blob/v1.9.0/LICENSE). Its license header requires a [visible credit](https://alphatab.net/docs/attribution). |
+| alphaTab 1.9.0 | Draws the score in the window and reads the declared GP subset in a separate headless worker. | [MPL-2.0](https://github.com/CoderLine/alphaTab/blob/v1.9.0/LICENSE). Its license header requires a [visible credit](https://alphatab.net/docs/attribution). |
 | TinySoundFont and SFZero, inside of the alphaTab script | In the window. The editor plays no sound with them. | MIT |
 | Bravura, the music font inside of the alphaTab package | In the window, unchanged | [SIL Open Font License 1.1](https://github.com/CoderLine/alphaTab/blob/v1.9.0/packages/alphatab/font/bravura/Bravura-OFL.txt) |
 | React and React DOM 19.3.1, scheduler 0.28.0 | In the window | MIT |
 | Tauri API 2.13.0 | In the window | Apache-2.0 or MIT |
 | Tauri 2.13.1 and the crates that it needs, together 234 on Linux and 201 on macOS (`cargo tree -e normal`) | In the native program | Mostly MIT or Apache-2.0. Five are under MPL-2.0: cssparser, cssparser-macros, dtoa-short, option-ext and selectors. |
 | Serde 1.0.230 and serde_json 1.0.157 | In the Rust session | MIT or Apache-2.0 |
+| quick-xml 0.42.0 and zip 9.10.0 | The Rust import worker reads XML and stored or deflated archive members. | MIT |
+| flate2 1.1.11 and crc32fast 1.5.6 | Strict deflate stream and archive member checksum checks. | MIT or Apache-2.0 |
+| base64 0.22.1 and sha2 0.10.9 | Import chunk decoding and source content identity. | MIT or Apache-2.0 |
+| nix 0.32.0 | Linux import worker process supervision. | MIT |
 | WebKitGTK 4.1 on Linux, WebKit on macOS | Belongs to the system and is not part of the program | Terms of the system |
 | Verovio 6.5.0 | Only in the [renderer comparison](tests/renderer-comparison), never in the window | [LGPL-3.0](https://github.com/rism-digital/verovio/blob/version-6.5.0/COPYING.LESSER) |
 | Vite, Vitest, TypeScript, Biome, Playwright Core, the Tauri command line and type packages | Tools that build and test | MIT or Apache-2.0 |

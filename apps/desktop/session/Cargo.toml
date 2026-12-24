@@ -11,6 +11,15 @@ publish = false
 librecompose-project-core = { path = "../../../crates/project-core" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+base64 = "=0.22.1"
+crc32fast = "=1.5.6"
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-rs"] }
+quick-xml = "=0.42.0"
+sha2 = "=0.10.9"
+zip = { version = "=9.10.0", default-features = false, features = ["deflate"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "=0.32.0", default-features = false, features = ["fs", "poll", "signal"] }

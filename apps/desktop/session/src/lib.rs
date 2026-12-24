@@ -8,6 +8,9 @@
 //! The crate knows no window system, so the same code serves the native
 //! window, the browser preview and the tests.
 
+pub mod import;
+mod import_jobs;
+mod import_session;
 mod names;
 mod page;
 mod protocol;
@@ -24,6 +27,11 @@ use librecompose_project_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use import_session::Imports;
+pub use import_session::{
+    ImportAcceptCall, ImportAccepted, ImportChunkCall, ImportStartCall, ImportStarted,
+    ImportStatus, ImportTokenCall,
+};
 use names::Names;
 use page::{Wish, unknown};
 pub use protocol::*;
@@ -34,6 +42,7 @@ use refusal::{refusal, refuse, rejection};
 pub struct Host {
     opened: u64,
     session: Option<Session>,
+    imports: Imports,
 }
 
 /// One call as a line of JSON.
@@ -43,6 +52,12 @@ enum Call {
     Open(OpenCall),
     Read(ReadCall),
     Submit(SubmitCall),
+    ImportStart(ImportStartCall),
+    ImportChunk(ImportChunkCall),
+    ImportFinish(ImportTokenCall),
+    ImportStatus(ImportTokenCall),
+    ImportCancel(ImportTokenCall),
+    ImportAccept(ImportAcceptCall),
 }
 
 #[derive(Debug, Serialize)]
@@ -59,17 +74,22 @@ impl Host {
     }
 
     fn open_project(&mut self, project: Project, page: &PageRequest) -> Result<Page, CallError> {
-        let number = self.opened + 1;
+        let number = self
+            .opened
+            .checked_add(1)
+            .ok_or_else(|| CallError::new("badSession", "No more session identities remain."))?;
         let mut session = Session::open(project, number)?;
         let wish = session.wish(page)?;
         let page = session.page(&wish);
         self.opened = number;
         self.session = Some(session);
+        self.imports.invalidate();
         Ok(page)
     }
 
     /// Shows the score as it is now.
     pub fn read(&mut self, call: ReadCall) -> Result<Page, CallError> {
+        self.imports.expire_idle();
         let session = self.session(&call.session)?;
         let wish = session.wish(&call.page)?;
         Ok(session.page(&wish))
@@ -77,13 +97,18 @@ impl Host {
 
     /// Hands one action to the core and shows the score as it is afterwards.
     pub fn submit(&mut self, call: SubmitCall) -> Result<Submitted, CallError> {
+        self.imports.expire_idle();
         let session = self.session(&call.intent.session)?;
         let mut wish = session.wish(&call.page)?;
+        let before = session.service.revision();
         let (reply, restored) = session.submit(call.intent)?;
         if let Some(span) = restored {
             wish.follow(session.service.snapshot(), &span);
         }
         let page = session.page(&wish);
+        if session.service.revision() != before {
+            self.imports.invalidate();
+        }
         Ok(Submitted { reply, page })
     }
 
@@ -93,6 +118,12 @@ impl Host {
             Ok(Call::Open(call)) => json(self.open(call)),
             Ok(Call::Read(call)) => json(self.read(call)),
             Ok(Call::Submit(call)) => json(self.submit(call)),
+            Ok(Call::ImportStart(call)) => json(self.import_start(call)),
+            Ok(Call::ImportChunk(call)) => json(self.import_chunk(call)),
+            Ok(Call::ImportFinish(call)) => json(self.import_finish(call)),
+            Ok(Call::ImportStatus(call)) => json(self.import_status(call)),
+            Ok(Call::ImportCancel(call)) => json(self.import_cancel(call)),
+            Ok(Call::ImportAccept(call)) => json(self.import_accept(call)),
             Err(error) => json::<()>(Err(CallError::new("badCall", error.to_string()))),
         }
     }
@@ -128,6 +159,7 @@ struct Session {
     /// Every accepted action with the request that the core compared. A retry
     /// must send the same request again, even if the music has changed since.
     accepted: HashMap<OperationId, (Intent, Request)>,
+    imported: Option<import_session::ImportedSource>,
 }
 
 /// Why an action did not become a request to the core.
@@ -151,6 +183,7 @@ impl Session {
             names: Names::new(format!("s{number}")),
             last_operation: None,
             accepted: HashMap::new(),
+            imported: None,
         })
     }
 

@@ -131,9 +131,62 @@ export interface Submitted {
   readonly page: Page;
 }
 
+export interface ImportLocation {
+  readonly part: number;
+  readonly staff: number;
+  readonly voice: number;
+  readonly measure: number;
+  readonly element: number;
+}
+
+export interface ImportReport {
+  readonly editable: boolean;
+  readonly source: {
+    readonly format: "musicXml" | "mxl" | "gp5" | "gp7" | "gp8" | "gpFamily";
+    readonly version: string | null;
+    readonly displayName: string;
+    readonly contentId: string;
+  };
+  readonly diagnostics: readonly {
+    readonly severity: "fatal" | "loss";
+    readonly code: string;
+    readonly message: string;
+    readonly location: ImportLocation | null;
+  }[];
+  readonly fatal: number;
+  readonly losses: number;
+  readonly omitted: number;
+  readonly capabilities: readonly string[];
+}
+
+export type ImportStatus =
+  | { readonly state: "uploading" | "parsing" }
+  | { readonly state: "review"; readonly report: ImportReport }
+  | { readonly state: "failed"; readonly message: string };
+
+export interface ImportAccepted {
+  readonly receipt: { readonly token: string; readonly operation: string; readonly session: Name };
+  /** Null if the accepted session has since been replaced. */
+  readonly page: Page | null;
+}
+
+/** Import staging for this window. Only acceptance can change the open session. */
+export interface ImportUpload {
+  chunk(token: string, offset: number, data: string): Promise<void>;
+  finish(token: string): Promise<void>;
+  status(token: string): Promise<ImportStatus>;
+  cancel(token: string): Promise<void>;
+}
+
+export interface ImportPort extends ImportUpload {
+  start(session: Name, revision: string, name: string, size: number): Promise<{ readonly token: string }>;
+  accept(token: string, operation: string): Promise<ImportAccepted>;
+}
+
 /** The whole surface between the window and Rust. */
 export interface SessionPort {
   open(score: ScoreChoice, page: PageRequest): Promise<Page>;
   read(session: Name, page: PageRequest): Promise<Page>;
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;
+  readonly imports?: ImportPort;
 }

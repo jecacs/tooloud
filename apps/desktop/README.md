@@ -52,6 +52,19 @@ The caret waits on string 1 of the TAB, so start typing.
 
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
+## Review an imported score
+
+On Linux, build the desktop session and import worker from the repository root before starting the editor. Use the same profile when running the editor and its worker.
+
+```sh
+cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline --bins
+cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline --release --bins
+```
+
+Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the unsaved score and starts a fresh history. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
+
+Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See the [S3 support matrix and checks](../../docs/compatibility/s3-import.md) for what can be edited, reviewed or refused.
+
 ## Keys
 
 These keys are provisional. They wait for the opinion of musicians who tried them.
@@ -92,6 +105,7 @@ The native window has its own checks. Run them in `apps/desktop` after `npm run 
 
 | Command | What it covers |
 |---|---|
+| `src-tauri/linux/headless.sh --software node src-tauri/linux/import-check.mjs` | Native file input, reviewed XML/MXL import, linked editing, loss reporting and scoped IPC checks on a private software compositor |
 | `src-tauri/linux/headless.sh node src-tauri/linux/webview.mjs 0 2 Enter Alt+Down Ctrl+Z Ctrl+Y` | Types real keys and prints what the window says after each |
 | `src-tauri/linux/headless.sh node src-tauri/linux/click-check.mjs` | Clicks where signs stand close together: a dense bar, two numbers on one string, the gap between them beside a number of the next string, a far ledger line, and a refused fret below a dense bar |
 | `src-tauri/linux/headless.sh node src-tauri/linux/shell-check.mjs` | What the page may not do, and a clean start and end |
@@ -115,8 +129,8 @@ src-tauri/linux/local-webkit.sh run npm run tauri dev
 
 | Folder | Content |
 |---|---|
-| `session` | One open score behind three calls: open, read, submit. It uses the project core and knows no window system. |
-| `src-tauri` | The native window. It passes the three calls on and refuses every other. |
+| `session` | The open score, its history, and upload, review and acceptance. It uses the project core and knows no window system. |
+| `src-tauri` | The native window and the scoped score and import calls. |
 | `src/editor` | The caret, the selection and the queue of gestures. It holds no music. |
 | `src/session` | The messages between the window and Rust |
 | `test` | Tests of the window against the real Rust session |

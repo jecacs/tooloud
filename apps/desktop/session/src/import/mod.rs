@@ -1,0 +1,313 @@
+//! Versioned interchange between the bounded import worker and desktop session.
+
+use librecompose_project_core::{EventId, NoteId, Project};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub mod archive;
+mod build;
+pub mod gp;
+pub mod xml;
+
+pub const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
+pub const EXPANSION_LIMIT: usize = 32 * 1024 * 1024;
+pub const CANDIDATE_LIMIT: usize = 16 * 1024 * 1024;
+pub const DETAIL_LIMIT: usize = 100;
+const DEPTH_LIMIT: usize = 64;
+const ELEMENT_LIMIT: usize = 250_000;
+const NOTE_LIMIT: usize = 65_536;
+const SCHEMA: u8 = 1;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceFormat {
+    MusicXml,
+    Mxl,
+    Gp5,
+    Gp7,
+    Gp8,
+    GpFamily,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Source {
+    pub format: SourceFormat,
+    pub display_name: String,
+    pub version: Option<String>,
+    pub content_id: String,
+}
+
+impl Source {
+    /// Constructs the identity from the entire original container or document.
+    pub fn new(format: SourceFormat, name: &str, bytes: &[u8]) -> Self {
+        let basename = name.rsplit(['/', '\\']).next().unwrap_or_default();
+        let display_name = basename
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(128)
+            .collect();
+        Self {
+            format,
+            display_name,
+            version: None,
+            content_id: format!("sha256:{:x}", Sha256::digest(bytes)),
+        }
+    }
+}
+
+/// One-based source ordinals. Zero means the source location has no such scope.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Location {
+    pub part: u16,
+    pub staff: u8,
+    pub voice: u8,
+    pub measure: u16,
+    pub element: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    Fatal,
+    Loss,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub code: String,
+    pub message: String,
+    pub location: Option<Location>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub source: Source,
+    pub editable: bool,
+    pub fatal: u32,
+    pub losses: u32,
+    pub omitted: u32,
+    pub capabilities: Vec<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Report {
+    fn consistent(&self) -> bool {
+        let detailed_fatal = self
+            .diagnostics
+            .iter()
+            .filter(|item| item.severity == Severity::Fatal)
+            .count() as u32;
+        let detailed_losses = self.diagnostics.len() as u32 - detailed_fatal;
+        let totals = self.fatal.checked_add(self.losses);
+        self.diagnostics.len() <= DETAIL_LIMIT
+            && detailed_fatal <= self.fatal
+            && detailed_losses <= self.losses
+            && totals == self.omitted.checked_add(self.diagnostics.len() as u32)
+            && totals.is_some_and(|count| count <= ELEMENT_LIMIT as u32 * 4)
+            && (self.omitted == 0 || self.diagnostics.len() == DETAIL_LIMIT)
+            && self
+                .diagnostics
+                .iter()
+                .all(|item| item.code.len() <= 256 && item.message.len() <= 1280)
+            && self.capabilities.len() <= 32
+            && self.capabilities.iter().all(|item| item.len() <= 64)
+    }
+
+    fn add(
+        &mut self,
+        severity: Severity,
+        code: &str,
+        message: impl Into<String>,
+        location: Option<Location>,
+    ) {
+        match severity {
+            Severity::Fatal => self.fatal += 1,
+            Severity::Loss => self.losses += 1,
+        }
+        if self.diagnostics.len() == DETAIL_LIMIT {
+            self.omitted += 1;
+            return;
+        }
+        self.diagnostics.push(Diagnostic {
+            severity,
+            code: code.chars().take(64).collect(),
+            message: message.into().chars().take(320).collect(),
+            location,
+        });
+    }
+}
+
+#[derive(Debug)]
+pub struct Issue {
+    pub code: &'static str,
+    pub message: String,
+    pub location: Option<Location>,
+}
+
+impl Issue {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            location: None,
+        }
+    }
+
+    fn at(mut self, location: Location) -> Self {
+        self.location = Some(location);
+        self
+    }
+}
+
+/// Compact worker-to-session representation. Only `prepare` can produce a project.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candidate {
+    schema: u8,
+    report: Report,
+    score: Option<build::ScoreData>,
+}
+
+impl Candidate {
+    fn new(source: Source) -> Self {
+        Self {
+            schema: SCHEMA,
+            report: Report {
+                source,
+                editable: true,
+                fatal: 0,
+                losses: 0,
+                omitted: 0,
+                capabilities: Vec::new(),
+                diagnostics: Vec::new(),
+            },
+            score: None,
+        }
+    }
+
+    pub fn failure(source: Source, code: &str, message: impl Into<String>) -> Self {
+        let mut candidate = Self::new(source);
+        candidate.fatal(code, message, None);
+        candidate
+    }
+
+    pub fn loss(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
+        self.report.editable = false;
+        self.warning(code, message, location);
+    }
+
+    fn warning(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
+        self.report.add(Severity::Loss, code, message, location);
+    }
+
+    fn fatal(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
+        self.report.editable = false;
+        self.report.add(Severity::Fatal, code, message, location);
+    }
+
+    fn issue(&mut self, issue: Issue) {
+        self.fatal(issue.code, issue.message, issue.location);
+    }
+
+    pub fn source(&self) -> &Source {
+        &self.report.source
+    }
+
+    pub fn prepare(mut self) -> Prepared {
+        if self.schema != SCHEMA || !self.report.consistent() {
+            self = Self::failure(
+                self.report.source,
+                "invalidCandidate",
+                "The worker returned an invalid score envelope.",
+            );
+        }
+        let mut project = None;
+        let mut associations = Vec::new();
+        if self.report.fatal == 0 {
+            match self.score.take() {
+                Some(score) => match build::project(score, &mut self) {
+                    Ok((validated, locations)) => {
+                        project = Some(validated);
+                        associations = locations;
+                    }
+                    Err(issue) => self.issue(issue),
+                },
+                None => self.fatal("missingScore", "The worker returned no score.", None),
+            }
+        }
+        self.report.editable &= self.report.fatal == 0 && project.is_some();
+        Prepared {
+            project,
+            report: self.report,
+            associations,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Association {
+    pub note: NoteId,
+    pub event: Option<EventId>,
+    pub location: Location,
+}
+
+#[derive(Debug)]
+pub struct Prepared {
+    pub project: Option<Project>,
+    pub report: Report,
+    pub associations: Vec<Association>,
+}
+
+/// Classifies by content, including a checked MXL rootfile for ZIP input.
+pub fn parse_xml_or_mxl(name: &str, bytes: &[u8]) -> Candidate {
+    let compressed = bytes.starts_with(b"PK");
+    let format = if compressed {
+        SourceFormat::Mxl
+    } else {
+        SourceFormat::MusicXml
+    };
+    if bytes.len() > SOURCE_LIMIT {
+        return Candidate::failure(
+            Source::new(format, name, &[]),
+            "sourceLimit",
+            "Score files may contain at most 4 MiB.",
+        );
+    }
+    let source = Source::new(format, name, bytes);
+    if compressed {
+        match archive::Archive::read(bytes).and_then(|archive| {
+            if archive.get("Content/score.gpif").is_some()
+                && archive.get("META-INF/container.xml").is_some()
+            {
+                return Err(Issue::new(
+                    "conflictingFormats",
+                    "The archive claims both MXL and Guitar Pro score formats.",
+                ));
+            }
+            let rootfile = archive.musicxml_rootfile()?;
+            Ok(parse_musicxml(source.clone(), rootfile))
+        }) {
+            Ok(candidate) => candidate,
+            Err(issue) => {
+                let mut candidate = Candidate::new(source);
+                candidate.issue(issue);
+                candidate
+            }
+        }
+    } else {
+        parse_musicxml(source, bytes)
+    }
+}
+
+/// Reads score-partwise 4.0, or the same bounded representation from the GP adapter.
+pub fn parse_musicxml(source: Source, bytes: &[u8]) -> Candidate {
+    let mut candidate = Candidate::new(source);
+    match xml::read_tree(bytes).and_then(|root| xml::score(&root, &mut candidate)) {
+        Ok(data) => candidate.score = Some(data),
+        Err(issue) => candidate.issue(issue),
+    }
+    candidate
+}

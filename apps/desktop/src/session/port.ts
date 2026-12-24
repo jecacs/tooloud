@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Page, SessionPort, Submitted } from "./protocol.ts";
+import type { ImportAccepted, ImportStatus, Page, SessionPort, Submitted } from "./protocol.ts";
 
 /** Rust answered that the call itself is wrong, for example because its session is closed. */
 export class CallError extends Error {
@@ -11,12 +11,24 @@ export class CallError extends Error {
   }
 }
 
-type Send = <T>(call: "open" | "read" | "submit", body: object) => Promise<T>;
+const IMPORT_CALLS = {
+  importStart: "import_start",
+  importChunk: "import_chunk",
+  importFinish: "import_finish",
+  importStatus: "import_status",
+  importCancel: "import_cancel",
+  importAccept: "import_accept",
+} as const;
+
+type ImportCall = keyof typeof IMPORT_CALLS;
+type Call = "open" | "read" | "submit" | ImportCall;
+type Send = <T>(call: Call, body: object) => Promise<T>;
+const isImport = (call: Call): call is ImportCall => call in IMPORT_CALLS;
 
 /** The native window asks Rust directly. */
-const native: Send = async <T>(call: string, body: object) => {
+const native: Send = async <T>(call: Call, body: object) => {
   try {
-    return await invoke<T>(call, { call: body });
+    return await invoke<T>(isImport(call) ? IMPORT_CALLS[call] : call, { call: body });
   } catch (error) {
     const known = error as { reason?: unknown; message?: unknown };
     if (typeof known?.reason === "string") throw new CallError(known.reason, String(known.message));
@@ -29,8 +41,8 @@ const native: Send = async <T>(call: string, body: object) => {
  * session, through the development server. See vite.config.ts.
  */
 function preview(client: string): Send {
-  return async <T>(call: string, body: object) => {
-    const response = await fetch("/session", {
+  return async <T>(call: Call, body: object) => {
+    const response = await fetch(isImport(call) ? "/session/import" : "/session", {
       method: "POST",
       headers: { "x-client": client },
       body: JSON.stringify({ call, ...body }),
@@ -49,5 +61,14 @@ export function connect(): SessionPort {
     open: (score, page) => send<Page>("open", { score, page }),
     read: (session, page) => send<Page>("read", { session, page }),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
+    imports: {
+      start: (session, revision, name, size) =>
+        send<{ token: string }>("importStart", { session, revision, name, size }),
+      chunk: (token, offset, data) => send<void>("importChunk", { token, offset, data }),
+      finish: (token) => send<void>("importFinish", { token }),
+      status: (token) => send<ImportStatus>("importStatus", { token }),
+      cancel: (token) => send<void>("importCancel", { token }),
+      accept: (token, operation) => send<ImportAccepted>("importAccept", { token, operation }),
+    },
   };
 }

@@ -12,6 +12,7 @@
 // focus. WebKitWebDriver only starts the application, reads the page and
 // clicks. On Arch Linux it is part of the package webkitgtk-6.0.
 import { execFile, spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -24,6 +25,32 @@ export const PROGRAM = process.env.TOO_LOUD_BINARY ?? RELEASE;
 const PORT = 4444;
 
 const KEYSYMS = { Enter: "Return", Backspace: "BackSpace", Space: "space", "-": "minus", "=": "equal", ".": "period" };
+const DRIVER_KEYS = {
+  Backspace: "\uE003",
+  Enter: "\uE007",
+  Shift: "\uE008",
+  Ctrl: "\uE009",
+  Alt: "\uE00A",
+  Escape: "\uE00C",
+  Space: "\uE00D",
+  End: "\uE010",
+  Home: "\uE011",
+  Left: "\uE012",
+  Up: "\uE013",
+  Right: "\uE014",
+  Down: "\uE015",
+  Delete: "\uE017",
+};
+const ELEMENT_ID = "element-6066-11e4-a52e-4f735466cecf";
+
+/** Converts a shortcut into balanced WebDriver Actions. */
+function driverKeys(key) {
+  const keys = key.split("+").map((part) => DRIVER_KEYS[part] ?? part.toLowerCase());
+  return [
+    ...keys.map((value) => ({ type: "keyDown", value })),
+    ...keys.reverse().map((value) => ({ type: "keyUp", value })),
+  ];
+}
 
 /** Presses a key such as `7`, `Enter`, `Shift+=` or `Ctrl+Z`, wherever the focus is. */
 export async function press(key) {
@@ -81,10 +108,26 @@ export async function openApp({ binary = PROGRAM, args = [] } = {}) {
             watch.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
           }),
       ),
-    /** Presses keys one after the other, as fast as the compositor takes them. */
+    /** Uses WebDriver in the software-only compositor, otherwise the compositor's keyboard. */
     type: async (...keys) => {
-      for (const key of keys) await press(key);
+      if (process.env.TOO_LOUD_WEBVIEW_KEYS === "webdriver" && keys.length > 0) {
+        await call("POST", `${session}/actions`, {
+          actions: [{ type: "key", id: "keyboard", actions: keys.flatMap(driverKeys) }],
+        });
+      } else {
+        for (const key of keys) await press(key);
+      }
       await app.settled();
+    },
+    /** Selects a real fixture-backed File using WebDriver, bypassing the platform chooser dialog. */
+    selectFile: async (selector, path) => {
+      const element = await call("POST", `${session}/element`, { using: "css selector", value: selector });
+      await call("POST", `${session}/element/${element[ELEMENT_ID]}/value`, { text: path });
+    },
+    /** Saves the WebView's own screenshot without needing compositor capture. */
+    screenshot: async (path) => {
+      const png = await call("GET", `${session}/screenshot`);
+      await writeFile(path, Buffer.from(png, "base64"));
     },
     /** Opens one of the scores by the value that it has in the list. */
     openScore: async (value) => {

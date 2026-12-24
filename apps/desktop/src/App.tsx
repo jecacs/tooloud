@@ -13,6 +13,7 @@ import {
 import { isMac } from "./editor/keys.ts";
 import { Score } from "./editor/Score.tsx";
 import { BASE_NAMES, describe } from "./editor/words.ts";
+import { ImportScore } from "./ImportScore.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
 
 const SCORES: readonly { readonly choice: ScoreChoice; readonly title: string }[] = [
@@ -105,8 +106,23 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
                 {title}
               </option>
             ))}
+            {state?.score === "imported" && (
+              <option value="imported" disabled>
+                Imported score
+              </option>
+            )}
           </select>
         </span>
+        {editor.imports && (
+          <ImportScore
+            editor={editor}
+            port={editor.imports}
+            ready={state !== null}
+            session={state?.page.score.session}
+            revision={state?.page.score.revision}
+            focusScore={focusScore}
+          />
+        )}
         <div className="tools" role="toolbar" aria-label="Note length">
           {BASES.map((base) => (
             <Tool
