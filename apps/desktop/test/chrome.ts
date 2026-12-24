@@ -119,6 +119,14 @@ export class Window {
     await this.settle();
   }
 
+  /** Goes to a bar by its number in the field below the score. */
+  async goTo(bar: number | string): Promise<void> {
+    const field = this.page.getByLabel("Bar", { exact: true });
+    await field.fill(String(bar));
+    await field.press("Enter");
+    await this.settle();
+  }
+
   /** Waits until every answer has arrived and its drawing is on the screen. */
   async settle(): Promise<void> {
     let quiet = 0;

@@ -92,7 +92,7 @@ function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | 
   if (!cell || !lines) return null;
 
   const x = xOf(geometry, cell, stop.within);
-  const { left, right, top, gap, count } = lines;
+  const { right, top, gap, count } = lines;
   const bottom = top + (count - 1) * gap;
   const width = gap * 2.2;
   const selection = geometry.notes.filter(({ note }) => note === selected);
@@ -111,9 +111,9 @@ function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | 
   const highest = Math.min(...inBar.map((lines) => lines.top));
   const lowest = Math.max(...inBar.map((lines) => lines.top + (lines.count - 1) * lines.gap));
   const guide = { x, y: highest, width: 0, height: lowest - highest };
-  // A dense bar can be wider than the window. Its beginning comes back with its first beat.
-  const fits = right - left <= room;
-  const start = fits || (cell.index === 0 && stop.within === 0) ? left : x;
+  // A line shows from its clef. A dense bar reaches out of the window, and its clef comes back with its first beat.
+  const fits = right <= room;
+  const start = fits || (cell.index === 0 && stop.within === 0) ? 0 : x;
   const tab = inBar.find((lines) => lines.view === "tab");
   const picked = problem?.kind === "choose" ? problem.choices[problem.picked] : undefined;
   const bad = unplayable(page.score);

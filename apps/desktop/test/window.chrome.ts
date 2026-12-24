@@ -268,15 +268,13 @@ test.concurrent("the tools and the bar field do what they say", async () => {
   expect(await window.size()).toBe("80 %");
   await window.press(window.shortcuts.resetZoom);
   expect(await window.size()).toBe("100 %");
-  const field = window.page.getByLabel("Bar", { exact: true });
   for (const [typed, bar] of [
     ["6", 6],
     ["", 6],
     ["  ", 6],
     ["99", 8],
   ] as const) {
-    await field.fill(typed);
-    await window.press("Enter");
+    await window.goTo(typed);
     expect(await window.text(), `"${typed}"`).toMatch(new RegExp(`^Bar ${bar},`));
     expect(await window.hasFocus()).toBe(true);
   }

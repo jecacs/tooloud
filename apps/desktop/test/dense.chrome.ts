@@ -303,3 +303,30 @@ test.concurrent.each([
   }
   expect(window.complaints).toEqual([]);
 });
+
+test.concurrent("a line that fits comes back as a whole after the far end of a dense bar", async () => {
+  const window = await desk.open();
+  const { zoomIn, firstBar } = window.shortcuts;
+  await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
+  await window.press(...Array(16).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat());
+  // The dense bar has a line of its own. Two bars share each of the next lines.
+  expect(await window.drawingWidth()).toBeGreaterThan((await roomOf(window)) + 100);
+  for (const bar of [2, 3, 4, 5]) {
+    await window.press(firstBar, "End");
+    expect(await scrolled(window)).toBeGreaterThan(100);
+    await window.goTo(bar);
+    expect(await window.text()).toBe(`Bar ${bar}, beat 1, string 1: empty`);
+    expect([bar, await clefInSight(window), await scrolled(window)]).toEqual([bar, true, 0]);
+    // The line also has room for some ledger lines.
+    const [[sheet], [guide]] = [await window.boxes("sheet"), await window.boxes("guide")];
+    if (!sheet || !guide) throw new Error("the sheet or the guide is missing");
+    const room = [guide.y - sheet.y, sheet.y + sheet.height - guide.y - guide.height];
+    expect(Math.min(...room), `bar ${bar}`).toBeGreaterThan(40);
+  }
+  // So it does at any beat, when somebody has scrolled away and goes on with the keyboard.
+  await window.page.locator(".sheet").evaluate((sheet) => sheet.scrollBy(200, 0));
+  await window.press("ArrowRight");
+  expect(await window.text()).toBe("Bar 5, beat 1 1/8, string 1: empty");
+  expect([await clefInSight(window), await scrolled(window)]).toEqual([true, 0]);
+  expect(window.complaints).toEqual([]);
+});

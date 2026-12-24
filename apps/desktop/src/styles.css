@@ -223,7 +223,7 @@ main {
 
 /* It draws nothing. The sheet scrolls to it. */
 .around {
-  scroll-margin: 48px;
+  scroll-margin: 48px 32px;
 }
 
 .guide {
