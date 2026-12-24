@@ -214,6 +214,12 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   expect(await window.text()).toBe("Bar 1, beat 4 7/8, string 1: empty");
   expect(await window.caretInSight()).toBe(true);
 
+  // A step to a place that is in sight already moves nothing.
+  const end = await scrolled(window);
+  await window.press("ArrowLeft");
+  expect(await window.text()).toBe(last);
+  expect(await scrolled(window)).toBe(end);
+
   // Without the keyboard: the wheel leads to the end of the bar as well, and a click finds its last note.
   await window.press("Home");
   await window.page.mouse.move(300, 300);

@@ -387,6 +387,9 @@ interface MessageProps {
  */
 function Message({ box, editor, state, guide, width }: MessageProps) {
   const { problem } = state;
+  // The second refusal in the same words is news too, but a screen reader hears only what is new in the page.
+  const [latest, setLatest] = useState({ problem, count: 0 });
+  if (problem?.kind === "refused" && problem !== latest.problem) setLatest({ problem, count: latest.count + 1 });
   const finding = selectedNote(state)?.diagnostics[0];
   const text = problem?.message ?? finding;
   if (!text) return null;
@@ -406,7 +409,7 @@ function Message({ box, editor, state, guide, width }: MessageProps) {
           Bar {stop.number}, beat {stop.beat}
         </p>
       )}
-      <p>{text}</p>
+      <p key={latest.count}>{text}</p>
       {problem?.kind === "choose" && (
         <>
           <div className="choices" role="listbox" aria-label={`Ways to play ${pitchText(problem.pitch)}`}>

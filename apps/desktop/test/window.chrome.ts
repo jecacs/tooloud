@@ -153,9 +153,13 @@ test.concurrent("the buttons at the ends of a window lead on and keep the keyboa
   const window = await desk.open();
   await window.choose("longGuitar");
   await window.press(window.shortcuts.firstBar);
-  await window.page.getByRole("button", { name: "Later bars" }).click();
-  await window.settle();
-  expect(await window.text()).toMatch(/^Bar 17, beat 1,/);
+  // Bar 25 stands in its window where bar 17 stands in the one before, so only the drawing is new.
+  for (const bar of [17, 25]) {
+    await window.page.getByRole("button", { name: "Later bars" }).click();
+    await window.settle();
+    expect(await window.text()).toMatch(new RegExp(`^Bar ${bar}, beat 1,`));
+    expect(await window.caretInSight(), `bar ${bar}`).toBe(true);
+  }
   await window.press("5");
   expect(await window.text()).toContain("string 1 fret 5");
   await window.press(window.shortcuts.lastBar, window.shortcuts.firstBar, window.shortcuts.lastBar);
@@ -248,6 +252,27 @@ test.concurrent("the window shows waiting digits, findings, warnings and the str
   expect((await window.marks("warning")).length).toBeGreaterThanOrEqual(2);
 });
 
+test.concurrent("a screen reader hears a refusal again that says the same, but no question twice", async () => {
+  const window = await desk.open();
+  // A live region speaks when something in it is new, so the test marks what has been said.
+  const text = window.page.locator(".message > p").first();
+  const say = () => text.evaluate((text) => text.setAttribute("data-said", ""));
+  const isNew = () => text.evaluate((text) => !text.hasAttribute("data-said"));
+  await window.press("0", "ArrowRight", "0", "ArrowLeft", "+");
+  const overlap = await window.message();
+  expect(overlap).toMatch(/^This would overlap/);
+  await say();
+  await window.press("+");
+  expect(await window.message()).toBe(overlap);
+  expect(await isNew()).toBe(true);
+  // The arrow keys move the choice, and the list tells that itself.
+  await window.press("Escape", window.shortcuts.staff, "d");
+  expect(await window.message()).toContain("This pitch needs another string.");
+  await say();
+  await window.press("ArrowDown");
+  expect(await isNew()).toBe(false);
+});
+
 test.concurrent("a score that does not open leaves the old one and its name in the list", async () => {
   const window = await desk.open();
   await window.press("3");
@@ -312,19 +337,21 @@ test.concurrent("a finding comes in sight as a whole, also after one with the sa
   const window = await desk.open();
   const { zoomIn } = window.shortcuts;
   await window.press(zoomIn, zoomIn, zoomIn);
-  // Bars 3 and 5 begin a line each. On their first beats two notes share string 2, one place below the other.
-  for (const bar of [3, 5]) {
+  // Bars 3 and 7 begin a line each, and no window of this height shows both. On their first beats two notes share
+  // string 2, one place below the other.
+  for (const bar of [3, 7]) {
     await window.goTo(bar);
     await window.press("0", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown", "ArrowUp");
   }
   await window.press("ArrowDown");
   const [first] = await window.marks("caret");
-  for (const bar of [3, 5, 3]) {
+  for (const bar of [3, 7, 3]) {
     await window.goTo(bar);
     expect(await window.text()).toContain(`Bar ${bar}, beat 1, string 2: E5,`);
     expect((await window.marks("caret"))[0]?.x).toBe(first?.x);
     expect(await window.message()).toBe("One string cannot sound two notes at once.");
     expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
+    expect(await window.caretInSight(), `bar ${bar}`).toBe(true);
   }
   // A low window shows the caret in the TAB with the finding, but not the whole bar.
   await window.page.setViewportSize({ width: 1360, height: 480 });
@@ -335,6 +362,13 @@ test.concurrent("a finding comes in sight as a whole, also after one with the sa
   await window.press(window.shortcuts.staff);
   expect(await window.text()).toContain("Bar 3, beat 1, at E5: E5,");
   expect(await window.isInSight("message")).toBe(false);
+  expect(await window.caretInSight()).toBe(true);
+  // A refusal has to be read, so it goes before the caret until the next key. A dotted whole note does not fit.
+  await window.press("+", "+", ".");
+  expect(await window.page.locator(".message").getAttribute("role")).toBe("alert");
+  expect(await window.isInSight("message")).toBe(true);
+  expect(await window.caretInSight()).toBe(false);
+  await window.press("Escape");
   expect(await window.caretInSight()).toBe(true);
   expect(window.complaints).toEqual([]);
 });
