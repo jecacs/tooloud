@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { Box } from "@too-loud/notation-adapter";
-import { type Browser, chromium, type Page, type Request } from "playwright-core";
+import { type Browser, type ConsoleMessage, chromium, type Page, type Request } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import type { Submitted } from "../src/session/protocol.ts";
 import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
@@ -16,12 +16,6 @@ export interface Ink extends Point {
   readonly text: string;
   readonly width: number;
 }
-
-/**
- * Chrome drops all that it is loading, even from this computer, when a network
- * interface comes or goes, such as that of a container. No page can help that.
- */
-const isDropped = (reason = "") => reason.includes("net::ERR_NETWORK_CHANGED");
 
 /** Serves the window with the real Rust session and opens it in Google Chrome. */
 export class Desk {
@@ -40,26 +34,155 @@ export class Desk {
   }
 
   /** Opens the window as a musician finds it. Nothing is clicked. */
-  async open({ scale = 1, width = 1360, height = 820, path = "" } = {}): Promise<Window> {
-    const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
-    const window = new Window(page, await shortcutsIn(page));
-    const loadAgain = (request: Request) => {
-      if (isDropped(request.failure()?.errorText)) void page.reload().catch(() => {});
-    };
-    page.on("requestfailed", loadAgain);
-    // A busy computer loads the page slowly, and a slow renderer shows no caret before its first layout.
-    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`, { timeout: 30_000, waitUntil: "commit" });
-    await page.waitForSelector("#caret-text", { state: "attached", timeout: 30_000 });
-    page.off("requestfailed", loadAgain);
-    if (!path) await page.waitForSelector(".caret");
-    await window.settle();
-    return window;
+  open(options?: Parameters<typeof openWindow>[2]): Promise<Window> {
+    return openWindow(this.browser, `${this.server.resolvedUrls?.local[0]}`, options);
   }
 
   async end(): Promise<void> {
     await this.browser.close();
     await this.server.close();
   }
+}
+
+/** A window has this time to get ready, together with its second page if it needs one. */
+const OPENING = 30_000;
+/** A page that is given up has this time to close. */
+const CLOSING = 5000;
+
+/**
+ * Chrome drops what it is loading, even from this computer, when a network
+ * interface comes or goes, such as that of a container. No page can help that.
+ */
+class Dropped extends Error {}
+const isDropped = (reason: string) => reason.includes("net::ERR_NETWORK_CHANGED");
+
+/** What Chrome lets a page throw when something did not load. The failed request tells why. */
+const isAboutLoading = (error: Error) => /^(NetworkError|TypeError: Failed to fetch)/.test(String(error));
+
+const isComplaint = (message: ConsoleMessage) => ["error", "warning"].includes(message.type());
+
+/**
+ * Opens the window in a new page and waits until it is ready.
+ *
+ * If Chrome has dropped a file of that page, and nothing else went wrong, the
+ * page is closed and a second one gets the rest of the time. There is no third.
+ */
+export async function openWindow(
+  browser: Pick<Browser, "newPage">,
+  address: string,
+  { scale = 1, width = 1360, height = 820, path = "" } = {},
+): Promise<Window> {
+  const troubles: Error[] = [];
+  const late = timeLimit(OPENING, () => {
+    const cause = troubles[0];
+    return new Error(`the window was not ready after ${OPENING / 1000} seconds`, cause && { cause });
+  });
+  const open = () => {
+    const coming = browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
+    // A slow renderer shows no caret before its first layout.
+    return openPage({ coming, url: address + path, hasCaret: !path, troubles, late: late.passed });
+  };
+  try {
+    return await open().catch((error) => {
+      if (error instanceof Dropped) return open();
+      throw error;
+    });
+  } finally {
+    late.stop();
+  }
+}
+
+interface Opening {
+  readonly coming: Promise<Page>;
+  readonly url: string;
+  readonly hasCaret: boolean;
+  /** Everything that went wrong so far. */
+  readonly troubles: Error[];
+  /** Fails when the time is over. */
+  readonly late: Promise<never>;
+}
+
+/** Tries it with one page. It fails with `Dropped` only if nothing else went wrong. */
+async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Promise<Window> {
+  const page = await Promise.race([coming, late]).catch((error) => {
+    // The page can still come, but nobody needs it any more.
+    coming.then((page) => page.close()).catch(() => {});
+    throw error;
+  });
+
+  // The first file that does not load, or the first exception, ends the wait.
+  let stop: (error: Error) => void = () => {};
+  const failed = new Promise<never>((_, reject) => {
+    stop = reject;
+  });
+  const fail = (error: Error) => {
+    troubles.push(error);
+    stop(error);
+  };
+  const lose = (reason: string, message: string) => {
+    // A closing page gives up its requests. That is no trouble.
+    if (!reason.includes("net::ERR_ABORTED")) fail(isDropped(reason) ? new Dropped(message) : new Error(message));
+  };
+  const onRequestFailed = (request: Request) => {
+    const reason = request.failure()?.errorText ?? "";
+    lose(reason, `${request.url()}: ${reason}`);
+  };
+  const onPageError = (error: Error) => {
+    if (!isAboutLoading(error)) fail(error);
+  };
+  const onConsole = (message: ConsoleMessage) => {
+    if (isComplaint(message) && !isDropped(message.text())) troubles.push(new Error(message.text()));
+  };
+  page.on("requestfailed", onRequestFailed);
+  page.on("pageerror", onPageError);
+  page.on("console", onConsole);
+
+  const load = async () => {
+    const window = new Window(page, await shortcutsIn(page));
+    await page.goto(url, { timeout: 0, waitUntil: "commit" }).catch((error: Error) => {
+      if (error.message.includes("net::")) lose(error.message, error.message);
+      throw error;
+    });
+    await page.waitForSelector("#caret-text", { state: "attached", timeout: 0 });
+    if (hasCaret) await page.waitForSelector(".caret");
+    await window.settle();
+    return window;
+  };
+  const loading = load();
+  const giveUp = async () => {
+    await page.close();
+    // Now everything that still waits for the page ends too.
+    await loading.catch(() => {});
+    page.removeAllListeners();
+  };
+
+  try {
+    return await Promise.race([loading, failed, late]);
+  } catch (error) {
+    if (error instanceof Dropped) {
+      // Another fault can still show up until the page is closed.
+      await Promise.race([giveUp(), late]);
+      throw troubles.find((trouble) => !(trouble instanceof Dropped)) ?? error;
+    }
+    const patience = timeLimit(CLOSING, () => new Error("the page does not close"));
+    await Promise.race([giveUp(), patience.passed]).catch(() => {});
+    patience.stop();
+    throw error;
+  } finally {
+    page.off("requestfailed", onRequestFailed);
+    page.off("pageerror", onPageError);
+    page.off("console", onConsole);
+  }
+}
+
+/** Fails after some time, unless it is stopped. */
+function timeLimit(time: number, error: () => Error) {
+  let stop = () => {};
+  const passed = new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(error()), time);
+    stop = () => clearTimeout(timer);
+  });
+  return { passed, stop };
 }
 
 export class Window {
@@ -80,9 +203,7 @@ export class Window {
     page.on("requestfailed", () => (this.waiting -= 1));
     page.on("pageerror", (error) => this.complaints.push(String(error)));
     page.on("console", (message) => {
-      if (["error", "warning"].includes(message.type()) && !isDropped(message.text())) {
-        this.complaints.push(message.text());
-      }
+      if (isComplaint(message)) this.complaints.push(message.text());
     });
   }
 
