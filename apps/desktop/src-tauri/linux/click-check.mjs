@@ -94,6 +94,60 @@ await check("two numbers on one string are picked and changed one at a time", as
   assert.equal(finding, "One string cannot sound two notes at once.");
 });
 
+await check("a click between two numbers stays on their string beside a number of the next one", async (app) => {
+  // Frets 12 and 7 share string 2. The open string 3 lies under the gap between them.
+  await app.type("7", "Down", "7", "Down", "0", "Up", "Up", "Alt+Down");
+  const pick = async (x, y) => {
+    await app.type("Right");
+    await app.click(x, y);
+    return caretOf(app);
+  };
+  let tried = 0;
+  for (const zoom of ["100 %", "125 %", "160 %", "200 %"]) {
+    if (zoom !== "100 %") await app.type("Ctrl+=");
+    const size = () => app.page(() => document.querySelector("[aria-label='Size of the score']").textContent);
+    assert.equal(await size(), zoom);
+    const frets = await fretsOf(app);
+    const row = frets[0].y;
+    const chord = async () => (await fretsOf(app)).map(({ text, y }) => `${Math.abs(y - row) < 1 ? 2 : 3}/${text}`);
+    const before = ["2/12", "3/0", "2/7"];
+    assert.deepEqual(await chord(), before);
+
+    // The mark in the TAB shows how far a number reaches.
+    const boxes = [];
+    for (const { x, y } of frets) {
+      await pick(x, y);
+      const marks = await app.page(() =>
+        [...document.querySelectorAll(".selection")].map((mark) => mark.getBoundingClientRect().toJSON()),
+      );
+      boxes.push(marks.sort((one, other) => one.top - other.top).at(-1));
+    }
+    const [twelve, zero, seven] = boxes;
+    // Real clicks land on whole points. This one lies beside the 0, before the 7 and on the side of string 2.
+    const [x, y] = [Math.floor(zero.right) + 1, Math.floor(zero.top) + 1];
+    const middle = (twelve.top + twelve.bottom + zero.top + zero.bottom) / 4;
+    if (x >= seven.left || y >= middle) {
+      console.log(`    not tried at ${zoom}: no whole point there`, JSON.stringify({ twelve, seven, zero }));
+      continue;
+    }
+    tried += 1;
+    assert.match(await pick(frets[1].x, frets[1].y), /string 3: G4, sounds G3, string 3 fret 0,/);
+    assert.match(await pick(twelve.right + 2, row), /string 2: B5, sounds B4, string 2 fret 12,/);
+    assert.match(await pick(x, y), /string 2: F♯5, sounds F♯4, string 2 fret 7,/, `the click at ${zoom}`);
+    const after = ["2/12", "3/0", "2/9"];
+    for (const [key, expected] of [
+      ["9", after],
+      ["Ctrl+Z", before],
+      ["Ctrl+Y", after],
+      ["Ctrl+Z", before],
+    ]) {
+      await app.type(key);
+      assert.deepEqual(await chord(), expected, `${key} at ${zoom}`);
+    }
+  }
+  assert.ok(tried > 0, "no zoom has a whole point there");
+});
+
 await check("the height of a D7 belongs to its own staff", async (app) => {
   await app.type("Ctrl+End", "2", "2");
   const head = (await painted(app, "[\uE0A2-\uE0A4]"))[0];

@@ -64,13 +64,29 @@ export function noteAt(geometry: Geometry, x: number, y: number): NoteBox | null
   return nearest ?? numberBetween(geometry, x, y);
 }
 
-/** Numbers of one beat that share a string stand in a row. Between two of them the nearer one is meant. */
-function numberBetween({ notes }: Geometry, x: number, y: number): NoteBox | null {
-  const level = notes
+/**
+ * Numbers of one beat that share a string stand in a row. Between two of them
+ * the nearer one is meant.
+ *
+ * Numbers can be taller than the distance between two strings, so those of two
+ * strings reach the same heights. There only the nearer string counts.
+ */
+function numberBetween(geometry: Geometry, x: number, y: number): NoteBox | null {
+  const under = linesAt(geometry, x, y);
+  const tab = geometry.lines.find(
+    ({ view, staff, measure }) => view === "tab" && staff === under?.staff && measure === under.measure,
+  );
+  if (!tab) return null;
+  // Beyond the outer strings the outer one is still the nearest.
+  const string = stringAt(tab, y) ?? (y < tab.top ? 1 : tab.count);
+  const isInBar = ({ event }: NoteBox) =>
+    geometry.cells.some((cell) => cell.event === event && cell.staff === tab.staff && cell.measure === tab.measure);
+  const row = geometry.notes
     .filter(({ view, box }) => view === "tab" && y >= box.y && y <= box.y + box.height)
+    .filter((note) => stringAt(tab, note.box.y + note.box.height / 2) === string && isInBar(note))
     .sort((one, other) => one.box.x - other.box.x);
-  const next = level.findIndex(({ box }) => box.x > x);
-  const [left, right] = [level[next - 1], level[next]];
+  const next = row.findIndex(({ box }) => box.x > x);
+  const [left, right] = [row[next - 1], row[next]];
   if (!left || !right || left.event !== right.event) return null;
   return x - left.box.x - left.box.width < right.box.x - x ? left : right;
 }

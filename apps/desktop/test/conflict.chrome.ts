@@ -1,3 +1,4 @@
+import type { Box } from "@too-loud/notation-adapter";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Submitted } from "../src/session/protocol.ts";
 import { Desk, type Ink, type Point, type Window } from "./chrome.ts";
@@ -35,6 +36,9 @@ async function signsOf(window: Window): Promise<{ heads: Ink[]; numbers: Map<str
 
 const apart = (a: Point | undefined, b: Point | undefined) =>
   a && b ? Math.hypot(a.x - b.x, a.y - b.y) : Number.POSITIVE_INFINITY;
+
+const centerOf = (box: Box | undefined): Point | undefined =>
+  box && { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 
 test.concurrent("two notes on one string can be read, and each one is picked by its head and by its number", async () => {
   const { window, made, e, b } = await openConflict();
@@ -179,6 +183,126 @@ test.concurrent("a click beside two numbers on one string means the nearer one",
     await window.click(at);
     expect(await window.text()).toContain(`string 2 fret ${number.text}, quarter`);
   }
+  expect(window.complaints).toEqual([]);
+});
+
+/** Every note of the score by its name, as Rust has it. */
+const notesIn = ({ page }: Submitted) =>
+  page.score.parts
+    .flatMap(({ staves }) => staves.flatMap(({ bars }) => bars.flatMap(({ voices }) => voices)))
+    .flatMap(({ cells }) => cells.flatMap((cell) => (cell.kind === "notes" ? cell.notes : [])))
+    .map(({ note, midi, stop }) => `${note} ${stop?.string}/${stop?.fret} ${midi}`);
+
+/** A place between two others, close to the first one. A mouse stops at whole points, so it is one if there is one. */
+const justAfter = (from: number, to: number) => {
+  const whole = Math.floor(from) + 1;
+  return whole < to ? whole : from + (to - from) / 4;
+};
+
+test.concurrent.each([
+  { zoom: "60 %", steps: -2 },
+  { zoom: "80 %", steps: -1 },
+  { zoom: "100 %", steps: 0 },
+  { zoom: "125 %", steps: 1 },
+  { zoom: "160 %", steps: 2 },
+  { zoom: "200 %", steps: 3 },
+])("a click between two numbers stays on their string beside a number of the next one, at $zoom", async (size) => {
+  const window = await desk.open();
+  const { zoomIn, zoomOut, undo, redo } = window.shortcuts;
+  await window.press(...Array(Math.abs(size.steps)).fill(size.steps > 0 ? zoomIn : zoomOut));
+  expect(await window.size()).toBe(size.zoom);
+
+  // B5 at fret 12 and F♯5 at fret 7 of string 2, and the open G4 of string 3 under the gap between them.
+  await window.press("7", "ArrowDown", "7", "ArrowDown", "0", "ArrowUp", "ArrowUp");
+  const made = await window.change("Alt+ArrowDown");
+  const chord = chordOf(made);
+  const [b, f, g] = chord.notes;
+  if (!b || !f || !g) throw new Error("the chord has lost a note");
+  expect(chord).toMatchObject({
+    onset: "0",
+    value: { base: "quarter", dots: 0, tuplet: null },
+    notes: [
+      { midi: 71, stop: { string: 2, fret: 12 }, diagnostics: [FINDING] },
+      { midi: 66, stop: { string: 2, fret: 7 }, diagnostics: [FINDING] },
+      { midi: 55, stop: { string: 3, fret: 0 }, diagnostics: [] },
+    ],
+  });
+  const submitted: unknown[] = [];
+  window.page.on("request", (request) => {
+    const { call, intent } = request.postDataJSON() ?? {};
+    if (call === "submit") submitted.push(intent.action);
+  });
+
+  const { heads, numbers } = await signsOf(window);
+  expect(heads).toHaveLength(3);
+  const [twelve, seven, zero] = ["12", "7", "0"].map((text) => numbers.get(text)) as [Ink, Ink, Ink];
+  /** Leaves the chord and clicks. The marks must lie on the head and the number of one note. */
+  const pick = async (at: Point, head: Ink | undefined, number: Ink, text: string): Promise<Box> => {
+    await window.press("ArrowRight");
+    expect(await window.text()).toMatch(/^Bar 1, beat 2, .+: empty$/);
+    expect(await window.marks("selection")).toEqual([]);
+    await window.click(at);
+    expect(await window.text()).toBe(`Bar 1, beat 1, ${text}, quarter`);
+    const marks = (await window.boxes("selection")).sort((one, other) => one.y - other.y);
+    const signs = [head, number].map((sign, index) => apart(sign, centerOf(marks[index])));
+    expect(Math.max(...signs)).toBeLessThan(3);
+    expect(marks).toHaveLength(2);
+    return marks[1] as Box;
+  };
+  const [onB, onF, onG] = [
+    "string 2: B5, sounds B4, string 2 fret 12",
+    "string 2: F♯5, sounds F♯4, string 2 fret 7",
+    "string 3: G4, sounds G3, string 3 fret 0",
+  ] as const;
+
+  // The marks show how far each number reaches. Between the strings the 0 reaches higher than the numbers above it end.
+  const wide = await pick(twelve, heads[0], twelve, onB);
+  const narrow = await pick(seven, heads[1], seven, onF);
+  const low = await pick(zero, heads[2], zero, onG);
+  const middle = (twelve.y + zero.y) / 2;
+  const at = { x: justAfter(low.x + low.width, narrow.x), y: justAfter(low.y, middle) };
+  for (const { x, y, width, height } of [wide, narrow, low]) {
+    expect(at.x > x && at.x < x + width && at.y > y && at.y < y + height).toBe(false);
+  }
+  expect([at.x > wide.x + wide.width, at.x < narrow.x, at.y > low.y, at.y < wide.y + wide.height]).toEqual(
+    Array(4).fill(true),
+  );
+  expect(Math.abs(at.y - seven.y)).toBeLessThan(Math.abs(at.y - zero.y));
+
+  // Beside the 12 the 0 covers that height, so this half of the gap is clicked in the middle of the string.
+  const gap = narrow.x - wide.x - wide.width;
+  await pick({ x: wide.x + wide.width + 0.2 * gap, y: twelve.y }, heads[0], twelve, onB);
+  await pick(at, heads[1], seven, onF);
+  expect(submitted).toEqual([]);
+
+  const changed = await window.change("9");
+  expect(submitted).toEqual([
+    { do: "edit", edits: [{ do: "changeFret", note: f.note, stop: { string: 2, fret: 9 } }] },
+  ]);
+  expect(changed.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+  expect(notesIn(made)).toEqual([`${b.note} 2/12 71`, `${f.note} 2/7 66`, `${g.note} 3/0 55`]);
+  expect(notesIn(changed)).toEqual([`${b.note} 2/12 71`, `${f.note} 2/9 68`, `${g.note} 3/0 55`]);
+  // The event, its time and the other two notes are the same, and so is the warning.
+  const gSharp = { step: "G", alteration: 1 };
+  const higher = {
+    ...f,
+    written: { ...gSharp, octave: 5 },
+    sounding: { ...gSharp, octave: 4 },
+    midi: 68,
+    stop: { string: 2, fret: 9 },
+  };
+  expect(chordOf(changed)).toEqual({ ...chord, notes: [b, higher, g] });
+  expect(await window.boxes("warning")).toHaveLength(4);
+  expect(await window.page.locator(".finding").innerText()).toBe(FINDING);
+
+  const undone = await window.change(undo);
+  expect(undone.reply).toMatchObject({ result: "done", change: { kind: "undone" } });
+  expect(chordOf(undone)).toEqual(chord);
+  expect(notesIn(undone)).toEqual(notesIn(made));
+  const redone = await window.change(redo);
+  expect(redone.reply).toMatchObject({ result: "done", change: { kind: "redone" } });
+  expect(chordOf(redone)).toEqual(chordOf(changed));
+  expect(notesIn(redone)).toEqual(notesIn(changed));
   expect(window.complaints).toEqual([]);
 });
 

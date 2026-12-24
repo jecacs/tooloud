@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { CellBox, Geometry, Layout, LinesBox, NoteBox } from "../src/contract.ts";
 import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, roomOf, stringAt } from "../src/index.ts";
 import { linesOf, middleOf } from "./drawing.ts";
-import { alternating, blank, guitar, note as named, notes, scoreWindow, space, value } from "./scores.ts";
+import { alternating, blank, GUITAR, guitar, note as named, notes, scoreWindow, space, value } from "./scores.ts";
 
 // Two bars of a guitar: the staff lies from 100 to 140, the tab from 200 to 265.
 const staff: LinesBox = { staff: "g", measure: "m1", view: "staff", left: 50, right: 250, top: 100, gap: 10, count: 5 };
@@ -268,20 +268,178 @@ describe("noteAt", () => {
       number("7", "e2", 130),
       number("2", "e1", 90, 221),
     ];
-    const shared = { ...geometry, notes };
-    // The numbers end at 92 and 112, so the middle of the first gap is 96.
-    expect([92, 95, 97, 100].map((x) => noteAt(shared, x, 213)?.note)).toEqual(["5", "5", "0", "0"]);
+    const cells = [cell(0, 96, 136, { event: "e1" }), cell(1, 136, 250, { event: "e2" })];
+    const shared = { ...geometry, cells, notes };
+    // The numbers end at 92 and 112, so the middle of the first gap is 96. There the right one is meant.
+    expect([92, 95, 96, 97, 100].map((x) => noteAt(shared, x, 213)?.note)).toEqual(["5", "5", "0", "0", "0"]);
     // Between two beats and beside the row there is no number.
     expect([79, 113, 121, 129, 143].map((x) => noteAt(shared, x, 213))).toEqual([null, null, null, null, null]);
     // The other string has one number, and nothing lies between two strings.
     expect(noteAt(shared, 88, 226)).toBeNull();
     expect(noteAt(shared, 96, 219.5)).toBeNull();
+    // String 2 begins at 206.5, but its numbers at 208 and end at 218.
+    expect([207, 208, 218, 219].map((y) => noteAt(shared, 95, y)?.note)).toEqual([undefined, "5", "5", undefined]);
+  });
+
+  test("looks for two such numbers only in the bar and on the staff under the point", () => {
+    // A renderer may list the notes in any order. A head at the height of a string is no number.
+    const signs = [note("right", "tab", 100, 208), note("left", "tab", 80, 208), note("head", "staff", 120, 208)];
+    const notes = signs.map((sign) => ({ ...sign, event: "e9" }));
+    const nameAt = (x: number, ...cells: CellBox[]) => noteAt({ ...geometry, cells, notes }, x, 213)?.note;
+    const own = cell(1, 96, 250, { event: "e9" });
+    expect([95, 97, 116].map((x) => nameAt(x, own))).toEqual(["left", "right", undefined]);
+    expect(nameAt(97, { ...own, voice: 2 })).toBe("right");
+    // Bar m1 of staff g has a beat of its own here.
+    const here = cell(0, 60, 96, { event: "e1" });
+    expect(nameAt(97, here, { ...own, measure: "m2" })).toBeUndefined();
+    expect(nameAt(97, here, { ...own, staff: "other" })).toBeUndefined();
+    expect(nameAt(97, here)).toBeUndefined();
   });
 
   test("finds nothing beside a head", () => {
     expect(noteAt(geometry, 93, 130)).toBeNull();
     expect(noteAt(geometry, 107, 130)).toBeNull();
     expect(noteAt(geometry, 100, 136)).toBeNull();
+  });
+});
+
+/** Written pitches of a guitar by string and fret. */
+const WRITTEN = {
+  ...{ "1/12": "E6", "1/7": "B5", "2/12": "B5", "2/7": "F#5", "2/0": "B4" },
+  ...{ "3/12": "G5", "3/7": "D5", "3/0": "G4", "6/12": "E4", "6/7": "B3" },
+} as const;
+type Fret = keyof typeof WRITTEN;
+
+/** A quarter with these frets, which also name its notes. */
+const chord = (event: string, onset: string, ...frets: readonly Fret[]) => {
+  const tones = frets.map((name) => {
+    const [string = 0, fret = 0] = name.split("/").map(Number);
+    return named(`${event} ${name}`, WRITTEN[name], { string, fret });
+  });
+  return notes(event, onset, value("quarter"), ...tones);
+};
+
+/** The box of a number, and its middle height. */
+const numberOf = ({ geometry }: Layout, name: string) => {
+  const box = geometry.notes.find(({ note, view }) => note === name && view === "tab")?.box;
+  if (!box) throw new Error(`${name} has no number.`);
+  return { left: box.x, right: box.x + box.width, top: box.y, bottom: box.y + box.height, y: box.y + box.height / 2 };
+};
+
+describe.each([0.75, 1, 1.25, 1.5625, 2, 2.5])("the gap between two numbers on one string at scale %s", (scale) => {
+  const renderer = createAlphaTabRenderer();
+  afterAll(() => renderer.dispose());
+
+  // A single number of the next string covers the half of the gap beside the 12. The half beside the 7 lies free.
+  test.each([
+    { row: ["2/12", "2/7"], single: "3/0", covered: 0.4, free: 0.6 },
+    { row: ["2/7", "2/12"], single: "3/0", covered: 0.6, free: 0.4 },
+    { row: ["3/12", "3/7"], single: "2/0", covered: 0.4, free: 0.6 },
+    { row: ["3/7", "3/12"], single: "2/0", covered: 0.6, free: 0.4 },
+  ] as const)(
+    "belongs to $row.0 and $row.1, although $single reaches up to it",
+    async ({ row, single, covered, free }) => {
+      const bar = [chord("e", "0", ...row, single), ...blank().slice(1)];
+      const layout = await renderer.layout({ score: guitar(bar), width: 900, scale });
+      const { geometry } = layout;
+      const tab = linesOf(layout, "m1", "tab");
+      const [first, last, other] = [
+        numberOf(layout, `e ${row[0]}`),
+        numberOf(layout, `e ${row[1]}`),
+        numberOf(layout, `e ${single}`),
+      ];
+      // How far a point lies on the way from one number of the row to the other, and from its string to the next one.
+      const xAt = (share: number) => first.right + share * (last.left - first.right);
+      const yAt = (share: number) => first.y + share * (other.y - first.y);
+      const nameAt = (x: number, y: number) => noteAt(geometry, xAt(x), yAt(y))?.note;
+      const coveringAt = (x: number, y: number) =>
+        geometry.notes
+          .filter(({ box }) => xAt(x) >= box.x && xAt(x) <= box.x + box.width)
+          .filter(({ box }) => yAt(y) >= box.y && yAt(y) <= box.y + box.height)
+          .map(({ note }) => note);
+      expect(last.left - first.right).toBeGreaterThan(4 * scale);
+
+      // Just before half of the way the string of the row is still the nearer one, but both strings have numbers there.
+      const [near, beyond] = [0.48, 0.52];
+      expect([near, beyond].map((y) => linesAt(geometry, xAt(free), yAt(y)))).toEqual([tab, tab]);
+      expect([near, beyond].map((y) => `${stringAt(tab, yAt(y))}`)).toEqual([row[0][0], single[0]]);
+      for (const { top, bottom } of [first, last, other]) {
+        expect([near, beyond].map((y) => yAt(y) > top && yAt(y) < bottom)).toEqual([true, true]);
+      }
+      expect([near, beyond].map((y) => coveringAt(free, y))).toEqual([[], []]);
+      const seven = row.find((name) => name.endsWith("/7"));
+      expect(nameAt(free, near)).toBe(`e ${seven}`);
+      // The next string has only one number, so nothing lies between two of them.
+      expect(nameAt(free, beyond)).toBeUndefined();
+
+      // A number means itself wherever it reaches.
+      expect(coveringAt(covered, near)).toEqual([`e ${single}`]);
+      expect(nameAt(covered, near)).toBe(`e ${single}`);
+      expect(noteAt(geometry, (other.left + other.right) / 2, other.y)?.note).toBe(`e ${single}`);
+      // In the middle of the string nothing covers the gap, and the row ends with its numbers.
+      expect([0.1, 0.4, 0.6, 0.9].map((x) => nameAt(x, 0))).toEqual([0, 0, 1, 1].map((index) => `e ${row[index]}`));
+      expect([first.left - scale, last.right + scale].map((x) => noteAt(geometry, x, first.y))).toEqual([null, null]);
+    },
+  );
+
+  // Beyond the outer strings there is no other string, and a number reaches a little farther than half of the way.
+  test.each([
+    { row: ["1/12", "1/7"], heights: [-0.53, -0.48, 0, 0.48], next: 0.52, string: 2 },
+    { row: ["6/12", "6/7"], heights: [0.53, 0.48, 0, -0.48], next: -0.52, string: 5 },
+  ] as const)("reaches as far as $row.0 and $row.1 themselves", async ({ row, heights, next, string }) => {
+    const bar = [chord("e", "0", ...row), ...blank().slice(1)];
+    const layout = await renderer.layout({ score: guitar(bar), width: 900, scale });
+    const { geometry } = layout;
+    const tab = linesOf(layout, "m1", "tab");
+    const [first, last] = [numberOf(layout, `e ${row[0]}`), numberOf(layout, `e ${row[1]}`)];
+    const namesAt = (height: number) =>
+      [0.25, 0.75].map((share) => {
+        const x = first.right + share * (last.left - first.right);
+        return noteAt(geometry, x, first.y + height * tab.gap)?.note;
+      });
+    for (const height of heights) expect(namesAt(height), `${height}`).toEqual(row.map((name) => `e ${name}`));
+    expect(stringAt(tab, first.y + heights[0] * tab.gap)).toBeNull();
+    // The other side ends at the room of the next string, and nothing reaches beyond the numbers.
+    expect(stringAt(tab, first.y + next * tab.gap)).toBe(string);
+    expect([next, heights[0] + Math.sign(heights[0]) * 0.02].flatMap(namesAt)).toEqual(Array(4).fill(undefined));
+  });
+
+  test("ends with its beat", async () => {
+    const bar = [chord("one", "0", "2/12", "2/7"), chord("two", "1", "2/12", "2/7"), ...blank().slice(2)];
+    const layout = await renderer.layout({ score: guitar(bar), width: 900, scale });
+    const { geometry } = layout;
+    const played = geometry.cells.filter(({ event }) => event !== null).map(({ event, measure }) => [event, measure]);
+    expect(played).toEqual([
+      ["one", "m1"],
+      ["two", "m1"],
+    ]);
+    const [last, next] = [numberOf(layout, "one 2/7"), numberOf(layout, "two 2/12")];
+    expect([last.y, next.y].map((y) => stringAt(linesOf(layout, "m1", "tab"), y))).toEqual([2, 2]);
+    for (const share of [0.1, 0.5, 0.9]) {
+      expect(noteAt(geometry, last.right + share * (next.left - last.right), last.y)).toBeNull();
+    }
+  });
+
+  test("means nothing on another staff or in another system", async () => {
+    // Two guitars of twelve bars. Only the second one plays, and only in the last bar.
+    const empty = Array.from({ length: 12 }, () => [blank()]);
+    const played = [[chord("e", "0", "2/12", "2/7"), ...blank().slice(1)]];
+    const staves = [
+      { name: "first", bars: empty },
+      { name: "second", bars: [...empty.slice(1), played] },
+    ].map((staff) => ({ ...staff, clef: "trebleOctaveDown" as const, key: 1 }));
+    const layout = await renderer.layout({ score: scoreWindow(GUITAR, staves), width: 900, scale });
+    const { geometry } = layout;
+    const [first, last] = [numberOf(layout, "e 2/12"), numberOf(layout, "e 2/7")];
+    const x = first.right + 0.75 * (last.left - first.right);
+    // String 2 of every tab above this gap, and its own.
+    const found = geometry.lines
+      .filter(({ view, left, right }) => view === "tab" && left <= x && x < right)
+      .map((tab) => ({ staff: tab.staff, measure: tab.measure, note: noteAt(geometry, x, tab.top + tab.gap)?.note }));
+    expect(found.filter(({ note }) => note)).toEqual([{ staff: "second", measure: "m12", note: "e 2/7" }]);
+    // Both guitars of the last system and of at least one before it.
+    expect(found.length).toBeGreaterThanOrEqual(4);
+    expect(found.filter(({ measure }) => measure === "m12").map(({ staff }) => staff)).toEqual(["first", "second"]);
   });
 });
 
