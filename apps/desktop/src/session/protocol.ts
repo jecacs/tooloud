@@ -170,16 +170,30 @@ export interface ImportAccepted {
   readonly page: Page | null;
 }
 
+export interface ImportSelection {
+  readonly session: Name;
+  readonly revision: string;
+  /** Nonzero decimal u64, increasing for the life of this session. */
+  readonly generation: string;
+}
+
+export interface ImportStart extends ImportSelection {
+  readonly name: string;
+  readonly size: number;
+}
+
+export type ImportCancel = { readonly token: string } | ImportSelection;
+
 /** Import staging for this window. Only acceptance can change the open session. */
 export interface ImportUpload {
-  chunk(token: string, offset: number, data: string): Promise<void>;
-  finish(token: string): Promise<void>;
-  status(token: string): Promise<ImportStatus>;
-  cancel(token: string): Promise<void>;
+  chunk(token: string, offset: number, data: string, signal: AbortSignal): Promise<void>;
+  finish(token: string, signal: AbortSignal): Promise<void>;
+  status(token: string, signal: AbortSignal): Promise<ImportStatus>;
+  cancel(call: ImportCancel): Promise<void>;
 }
 
 export interface ImportPort extends ImportUpload {
-  start(session: Name, revision: string, name: string, size: number): Promise<{ readonly token: string }>;
+  start(call: ImportStart, signal: AbortSignal): Promise<{ readonly token: string }>;
   accept(token: string, operation: string): Promise<ImportAccepted>;
 }
 

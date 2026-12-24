@@ -104,6 +104,7 @@ impl Report {
         let totals = self.fatal.checked_add(self.losses);
         self.diagnostics.len() <= DETAIL_LIMIT
             && detailed_fatal <= self.fatal
+            && (self.fatal == 0 || detailed_fatal > 0)
             && detailed_losses <= self.losses
             && totals == self.omitted.checked_add(self.diagnostics.len() as u32)
             && totals.is_some_and(|count| count <= ELEMENT_LIMIT as u32 * 4)
@@ -129,7 +130,11 @@ impl Report {
         }
         if self.diagnostics.len() == DETAIL_LIMIT {
             self.omitted += 1;
-            return;
+            if severity != Severity::Fatal || self.fatal != 1 {
+                return;
+            }
+            // Every retained detail so far is a loss. Keep the first cause that prevents opening.
+            self.diagnostics.pop();
         }
         self.diagnostics.push(Diagnostic {
             severity,

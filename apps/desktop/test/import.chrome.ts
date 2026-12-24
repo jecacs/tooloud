@@ -19,6 +19,24 @@ function calls(request: Request, name: string, path = "/session/import"): boolea
   return new URL(request.url()).pathname === path && request.postDataJSON()?.call === name;
 }
 
+/** Deliver a late response even where the installed native invoke could not abort its transport. */
+async function keepRequestAlive(window: Window, command: string, filename?: string): Promise<void> {
+  await window.page.evaluate(
+    ({ command, filename }) => {
+      const request = globalThis.fetch;
+      globalThis.fetch = (input, options) => {
+        if (input === "/session/import" && typeof options?.body === "string") {
+          const call = JSON.parse(options.body) as { call: string; name?: string };
+          if (call.call === command && (filename === undefined || call.name === filename))
+            return request(input, { ...options, signal: null });
+        }
+        return request(input, options);
+      };
+    },
+    { command, filename },
+  );
+}
+
 async function answerOf<T>(response: Response): Promise<T> {
   const answer = (await response.json()) as { ok: T } | { error: { message: string } };
   if ("error" in answer) throw new Error(answer.error.message);
@@ -210,7 +228,22 @@ async function readOriginal(window: Window, client: string, page: Page): Promise
 const history = (answer: Submitted) =>
   answer.reply.result === "done" ? answer.reply.change.kind : answer.reply.result;
 
-test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff and TAB edit", async (name) => {
+test.each([
+  {
+    feature: "conflicting capo declarations",
+    name: "conflicting-capo.musicxml",
+    before: "<attributes>",
+    after: "<attributes><staff-details><capo>2</capo></staff-details></attributes><attributes>",
+    diagnosis: /Blocked.*capo declarations conflict: fret 2 and fret 0.*one fixed capo setting/i,
+  },
+  {
+    feature: "a mid-bar TAB clef",
+    name: "mid-bar-tab-clef.musicxml",
+    before: "</note>",
+    after: "</note><attributes><clef><sign>TAB</sign><line>5</line></clef></attributes>",
+    diagnosis: /(?:Loss|Blocked).*TAB.*clef|(?:Loss|Blocked).*clef.*TAB/i,
+  },
+])("review and Rust block $feature and leave the edited score open", async (variant) => {
   const window = await desk.open();
   try {
     const { before, first, second, client } = await openEditedScore(window);
@@ -220,12 +253,76 @@ test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff a
     expect(selection).toHaveLength(2);
     expect([prior.canUndo, prior.canRedo]).toEqual([true, true]);
 
+    const original = await readFile(join(fixtures, "guitar.musicxml"), "utf8");
+    const score = original.replace(variant.before, variant.after);
+    const [started] = await Promise.all([
+      window.page.waitForResponse((response) => calls(response.request(), "importStart")),
+      reviewFile(window, variant.name, Buffer.from(score)),
+    ]);
+    const { token } = await answerOf<{ token: string }>(started);
+    const acceptButtons = await acceptOf(window).count();
+    const details = await reviewOf(window).getByRole("listitem").allTextContents();
+    await screenshot(window, `${variant.name}-refusal.png`);
+
+    // Ask the same Rust session to accept the exact reviewed upload, even though the UI hides the button.
+    const response = await window.page.request.post(started.url(), {
+      headers: { "x-client": client },
+      data: { call: "importAccept", token, operation: "f".repeat(32) },
+    });
+    expect(response.ok()).toBe(true);
+    const received = (await response.json()) as { error?: { reason: string } };
+    expect({
+      visibleReason: details.find((detail) => variant.diagnosis.test(detail)),
+      acceptButtons,
+      refusal: received.error?.reason,
+    }).toEqual({
+      visibleReason: expect.stringMatching(/measure 1/i),
+      acceptButtons: 0,
+      refusal: "importNotEditable",
+    });
+    expect(await readOriginal(window, client, before)).toEqual(prior);
+    expect(await window.text()).toBe(position);
+    expect(await window.marks("selection")).toEqual(selection);
+    expect([await undoOf(window).isEnabled(), await redoOf(window).isEnabled()]).toEqual([true, true]);
+
+    await declineOf(window).click();
+    await reviewOf(window).waitFor({ state: "hidden" });
+    const undone = await window.change(window.shortcuts.undo);
+    expect(history(undone)).toBe("undone");
+    expect(notesOf(undone.page)).toEqual([]);
+    const restored = await window.change(window.shortcuts.redo);
+    expect(history(restored)).toBe("redone");
+    expect(notesOf(restored.page)).toEqual(notesOf(first.page));
+    const redone = await window.change(window.shortcuts.redo);
+    expect(history(redone)).toBe("redone");
+    expect(notesOf(redone.page)).toEqual(notesOf(second.page));
+    expect(redone.page.score.session).toBe(before.score.session);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff and TAB edit", async (name) => {
+  const window = await desk.open();
+  try {
+    const { before, first, second, client } = await openEditedScore(window);
+    const prior = await readOriginal(window, client, before);
+    const position = await window.text();
+    const selection = await window.marks("selection");
+    expect(selection).toHaveLength(2);
+    expect([prior.canUndo, prior.canRedo]).toEqual([true, true]);
+    const barField = window.page.locator("input[name=bar]");
+    expect(await barField.inputValue()).toBe("1");
+    await barField.fill("7");
+
     await reviewFile(window, name);
     expect(await reviewOf(window).innerText()).toMatch(/replace.*unsaved|unsaved.*replace/is);
     expect(await acceptOf(window).isEnabled()).toBe(true);
     expect(await readOriginal(window, client, before)).toEqual(prior);
     expect(await window.text()).toBe(position);
     expect(await window.marks("selection")).toEqual(selection);
+    expect(await barField.inputValue()).toBe("7");
     await screenshot(window, `${name}-review.png`);
 
     await window.page.keyboard.press("Enter"); // The default action is Decline.
@@ -246,7 +343,9 @@ test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff a
     expect(redone.page.score.session).toBe(before.score.session);
 
     await reviewFile(window, name);
+    expect(await barField.inputValue()).toBe("7");
     await acceptAndEdit(window, redone.page);
+    expect(await barField.inputValue()).toBe("1");
     await screenshot(window, `${name}-edited.png`);
   } finally {
     await window.page.close();
@@ -316,6 +415,7 @@ test("a fatal issue after the diagnostic limit still blocks acceptance and appea
     await review.getByText(name, { exact: true }).waitFor({ timeout: 15_000 });
     expect(await review.getByRole("listitem").count()).toBe(100);
     expect(await review.getByText("1 blocking issue · 101 losses", { exact: true }).count()).toBe(1);
+    expect(await review.getByText(/Blocked.*pitch alteration.*whole semitone/i).innerText()).toMatch(/measure 1/i);
     expect(
       await review.getByText("2 more diagnostics are included in the counts above.", { exact: true }).count(),
     ).toBe(1);
@@ -343,6 +443,7 @@ test.each([
     const { before, client } = await openEditedScore(window);
     const prior = await readOriginal(window, client, before);
     const selection = await window.marks("selection");
+    await keepRequestAlive(window, "importStatus");
     await window.page.route("**/session/import", async (route) => {
       if (held || !calls(route.request(), "importStatus")) return route.continue();
       const response = await route.fetch();
@@ -385,6 +486,160 @@ test.each([
   }
 });
 
+interface SelectionStart {
+  readonly call: "importStart";
+  readonly session: string;
+  readonly revision: string;
+  readonly generation: string;
+  readonly name: string;
+}
+
+test.each([
+  { phase: "before admission", admitFirst: false, refuseSecond: false },
+  { phase: "after admission", admitFirst: true, refuseSecond: false },
+  { phase: "before admission when the next file is refused", admitFirst: false, refuseSecond: true },
+])("another file can be chosen while the first start is held $phase", async ({ admitFirst, refuseSecond }) => {
+  const window = await desk.open();
+  let releaseStart = () => {};
+  const holdStart = new Promise<void>((resolve) => {
+    releaseStart = resolve;
+  });
+  let releaseCancel = () => {};
+  const holdCancel = new Promise<void>((resolve) => {
+    releaseCancel = resolve;
+  });
+  let firstStart: Request | undefined;
+  let firstToken: string | undefined;
+  let scopedCancel: Request | undefined;
+  const starts: SelectionStart[] = [];
+  const chunks: { token: string; offset: number }[] = [];
+  try {
+    const { before, client } = await openEditedScore(window);
+    const prior = await readOriginal(window, client, before);
+    const selection = await window.marks("selection");
+    await keepRequestAlive(window, "importStart", "guitar.musicxml");
+    await window.page.route("**/session/import", async (route) => {
+      const request = route.request();
+      if (calls(request, "importStart")) {
+        const start = request.postDataJSON() as SelectionStart;
+        starts.push(start);
+        if (start.name === "guitar.musicxml") {
+          const admitted = admitFirst ? await route.fetch() : null;
+          firstToken = admitted ? ((await admitted.json()) as { ok?: { token: string } }).ok?.token : undefined;
+          firstStart = request;
+          await holdStart;
+          return admitted ? route.fulfill({ response: admitted }) : route.continue();
+        }
+      }
+      if (calls(request, "importChunk")) {
+        const { token, offset } = request.postDataJSON();
+        chunks.push({ token, offset });
+      }
+      if (calls(request, "importCancel") && request.postDataJSON().generation === starts[0]?.generation) {
+        scopedCancel = request;
+        if (admitFirst || refuseSecond) await holdCancel;
+      }
+      await route.continue();
+    });
+
+    await chooseFile(window, "guitar.musicxml");
+    await expect.poll(() => !!firstStart, { timeout: 5000 }).toBe(true);
+    expect(!!firstToken).toBe(admitFirst);
+    const first = starts[0];
+    if (!first) throw new Error("the first selection did not reach the transport");
+    expect(first.generation).toMatch(/^[1-9]\d*$/);
+    const [earlyCancel] = await Promise.all([
+      admitFirst || refuseSecond
+        ? null
+        : window.page.waitForResponse((response) => calls(response.request(), "importCancel")),
+      reviewOf(window).getByRole("button", { name: "Cancel import", exact: true }).click(),
+    ]);
+    if (earlyCancel) expect(await answerOf(earlyCancel)).toBeNull();
+    await reviewOf(window).waitFor({ state: "hidden" });
+    await expect
+      .poll(() => scopedCancel?.postDataJSON())
+      .toEqual({
+        call: "importCancel",
+        session: first.session,
+        revision: first.revision,
+        generation: first.generation,
+      });
+
+    if (refuseSecond) {
+      const [refused] = await Promise.all([
+        window.page.waitForResponse((response) => calls(response.request(), "importStart")),
+        chooseFile(window, "empty.musicxml", Buffer.alloc(0)),
+      ]);
+      expect(await refused.json()).toMatchObject({ error: { reason: "importSize" } });
+      await expect
+        .poll(() => reviewOf(window).getByRole("alert").allTextContents())
+        .toEqual([expect.stringMatching(/choose a score between 1 byte and/i)]);
+    }
+
+    let active: string | undefined;
+    const reviewNext = async () => {
+      const [started] = await Promise.all([
+        window.page.waitForResponse((response) => calls(response.request(), "importStart")),
+        reviewFile(window, "guitar.mxl"),
+      ]);
+      active = (await answerOf<{ token: string }>(started)).token;
+    };
+    if (!refuseSecond) await reviewNext();
+
+    // Both the newer review and a newer refusal get this far while A is still held.
+    expect(starts.map(({ name }) => name)).toEqual(["guitar.musicxml", refuseSecond ? "empty.musicxml" : "guitar.mxl"]);
+    const returned = window.page.waitForResponse((response) => response.request() === firstStart);
+    const cleanup = firstToken
+      ? window.page.waitForRequest(
+          (request) => calls(request, "importCancel") && request.postDataJSON().token === firstToken,
+        )
+      : null;
+    releaseStart();
+    const [delayed] = await Promise.all([returned, cleanup]);
+    expect(await delayed.finished()).toBeNull();
+    expect(await delayed.json()).toMatchObject(
+      admitFirst ? { ok: { token: firstToken } } : { error: { reason: "staleImport" } },
+    );
+    if (refuseSecond) await reviewNext();
+    if (admitFirst || refuseSecond) {
+      const returnedCancel = window.page.waitForResponse((response) => response.request() === scopedCancel);
+      releaseCancel();
+      expect(await answerOf(await returnedCancel)).toBeNull();
+    }
+    await window.settle();
+    if (!active) throw new Error("the latest review has no upload token");
+
+    expect(starts.map(({ name }) => name)).toEqual(
+      refuseSecond ? ["guitar.musicxml", "empty.musicxml", "guitar.mxl"] : ["guitar.musicxml", "guitar.mxl"],
+    );
+    expect(
+      starts.every(({ session, revision }) => session === before.score.session && revision === before.score.revision),
+    ).toBe(true);
+    for (let index = 1; index < starts.length; index += 1) {
+      expect(BigInt(starts[index]?.generation ?? "0")).toBeGreaterThan(BigInt(starts[index - 1]?.generation ?? "0"));
+    }
+    expect(chunks).toEqual([{ token: active, offset: 0 }]);
+    expect(await reviewOf(window).getByText("guitar.mxl", { exact: true }).isVisible()).toBe(true);
+    expect(await acceptOf(window).isEnabled()).toBe(true);
+    const status = await window.page.request.post(delayed.url(), {
+      headers: { "x-client": client },
+      data: { call: "importStatus", token: active },
+    });
+    expect(await status.json()).toMatchObject({
+      ok: { state: "review", report: { source: { displayName: "guitar.mxl" } } },
+    });
+    await declineOf(window).click();
+    await reviewOf(window).waitFor({ state: "hidden" });
+    expect(await readOriginal(window, client, before)).toEqual(prior);
+    expect(await window.marks("selection")).toEqual(selection);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    releaseStart();
+    releaseCancel();
+    await window.page.close();
+  }
+});
+
 test("cancel during upload prevents the late chunk from finishing or changing the open score", async () => {
   const window = await desk.open();
   let release = () => {};
@@ -397,6 +652,7 @@ test("cancel during upload prevents the late chunk from finishing or changing th
     const { before, client } = await openEditedScore(window);
     const prior = await readOriginal(window, client, before);
     const selection = await window.marks("selection");
+    await keepRequestAlive(window, "importChunk");
     await window.page.route("**/session/import", async (route) => {
       if (calls(route.request(), "importFinish")) finished += 1;
       if (calls(route.request(), "importChunk")) {

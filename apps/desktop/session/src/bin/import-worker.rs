@@ -17,9 +17,14 @@ fn main() -> ExitCode {
     };
     #[cfg(target_os = "linux")]
     if name == "--supervise"
-        && let Some(source) = args.next()
+        && let Some(owner) = args.next()
     {
-        return ExitCode::from(reaper::run(&source));
+        if let Some(owner) = owner.to_str().and_then(|owner| owner.parse().ok())
+            && let Some(source) = args.next()
+        {
+            return ExitCode::from(reaper::run(owner, &source));
+        }
+        return ExitCode::from(1);
     }
     match name
         .into_string()

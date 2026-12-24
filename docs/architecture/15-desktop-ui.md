@@ -91,7 +91,7 @@ In a blank bar there is no note to hit. Rust lists the places of the insertion g
 
 ```mermaid
 flowchart TB
-    File["Selected score"] --> Upload["Upload bound to the current session and revision"]
+    File["Selected score"] --> Upload["Selection bound to session, revision and generation"]
     Upload --> Worker["Bounded import worker"]
     Worker -->|Guitar Pro| GP["GP adapter"]
     Worker -->|MusicXML or MXL| XML["XML adapter"]
@@ -105,6 +105,6 @@ flowchart TB
     Worker -->|Cancel or failure| Keep
 ```
 
-Review shows the source format, diagnostic counts and supported content. Decline keeps the current selection and history. Cancel, expiry, a new upload or a newer document revision retires the review. Before replacement, the host rechecks the issued token and revision. A repeated acceptance returns its recorded receipt, with a current page if that session is still open. The editor discards old drawing and gesture targets when it opens the imported session.
+Review shows the source format, diagnostic counts and supported content. Decline keeps the current selection and history. Cancel can send the selection generation before its upload token arrives. Newer choices advance the host's generation for the current editing session. Expiry or a newer document revision also retires the review. Before replacement, the host rechecks the issued token and revision. A repeated acceptance returns its recorded receipt, with a current page if that session is still open. The editor discards old drawing and gesture targets when it opens the imported session.
 
 MusicXML uses a Rust reader. The headless GP path uses pinned alphaTab. Display eligibility is narrower than headless validation because the linked editor cannot draw some markings or edit additional voices. See [S3 import evidence](../compatibility/s3-import.md) and [trust boundaries](16-security-boundaries.md).

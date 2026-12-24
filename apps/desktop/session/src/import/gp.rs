@@ -14,13 +14,19 @@ use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use super::{
-    CANDIDATE_LIMIT, Candidate, Issue, SOURCE_LIMIT, Source, SourceFormat, archive::Archive,
-    parse_musicxml, xml,
+    CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
+    archive::Archive, parse_musicxml, xml,
 };
 
 const MAX_GPIF: usize = 16 * 1024 * 1024;
 const MAX_PROJECTION: usize = 65_536;
 const SCORE_PATH: &str = "Content/score.gpif";
+#[derive(Default)]
+struct Review {
+    warnings: Vec<Issue>,
+    losses: Vec<Issue>,
+}
+
 const RECOGNIZED: [&str; 4] = [
     "score.gpif",
     "BinaryStylesheet",
@@ -41,11 +47,14 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let parsed = load(&mut source, bytes);
     match parsed {
-        Ok((projection, losses)) => {
+        Ok((projection, review)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             restore_source_locations(&mut candidate, &projection);
-            for message in losses {
-                candidate.loss("gpProfile", message, None);
+            for loss in review.losses {
+                candidate.loss(loss.code, loss.message, loss.location);
+            }
+            for warning in review.warnings {
+                candidate.warning(warning.code, warning.message, warning.location);
             }
             candidate
         }
@@ -99,10 +108,7 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
     }
 }
 
-fn load(
-    source: &mut Source,
-    bytes: &[u8],
-) -> Result<(projection::Projection, Vec<&'static str>), Issue> {
+fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Review), Issue> {
     if bytes.len() > SOURCE_LIMIT {
         return Err(problem(
             "sourceLimit",
@@ -116,9 +122,13 @@ fn load(
         let rendered = projection::score_xml(&score, None)?;
         return Ok((
             rendered,
-            vec![
-                "GP5 binary spelling, dynamics and effects have partial coverage. Review the headless guitar projection only.",
-            ],
+            Review {
+                losses: vec![problem(
+                    "gpProfile",
+                    "GP5 binary spelling, dynamics and effects have partial coverage. Review the headless guitar projection only.",
+                )],
+                ..Review::default()
+            },
         ));
     }
     if !bytes.starts_with(b"PK\x03\x04") {
@@ -186,11 +196,11 @@ fn load(
     drop(archive);
     let score = alpha_tab("gpif", &canonical_zip)?;
     let rendered = projection::score_xml(&score, Some(&inspected))?;
-    let mut losses: Vec<_> = inspected.losses.into_iter().collect();
+    let mut review = inspected.review;
     if extra_entries {
-        losses.push("The archive carries auxiliary layout, style or asset files outside the editable GP profile.");
+        review.losses.push(problem("gpProfile", "The archive carries auxiliary layout, style or asset files outside the editable GP profile."));
     }
-    Ok((rendered, losses))
+    Ok((rendered, review))
 }
 
 fn binary_version(bytes: &[u8]) -> Option<&'static str> {
@@ -233,6 +243,7 @@ fn canonical_zip(gpif: &[u8]) -> Result<Vec<u8>, Issue> {
 #[serde(untagged, deny_unknown_fields)]
 enum ReaderReply {
     Projected { score: projection::Score },
+    Tied { tied: Location },
     Rejected { error: String },
 }
 
@@ -296,6 +307,9 @@ fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<projection::Score, Issu
     }
     match serde_json::from_slice::<ReaderReply>(&response) {
         Ok(ReaderReply::Projected { score }) => Ok(score),
+        Ok(ReaderReply::Tied { tied }) if mode == "gp5" => Err(problem(
+            "gpTie", "This GP5 score contains a tie. The limited guitar importer cannot preserve its attack.",
+        ).at(tied)),
         Ok(ReaderReply::Rejected { error }) if error.chars().count() <= 180 => {
             Err(problem("gpReaderRefused", error))
         }

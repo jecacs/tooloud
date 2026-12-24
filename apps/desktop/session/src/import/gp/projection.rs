@@ -230,7 +230,7 @@ fn measure(
         let offset = units(position, divisions)?;
         let _ = write!(
             xml,
-            "<direction><offset>{offset}</offset><sound tempo=\"{}\"/></direction>",
+            "<direction><offset sound=\"yes\">{offset}</offset><sound tempo=\"{}\"/></direction>",
             tempo.bpm
         );
     }

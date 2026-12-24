@@ -65,12 +65,13 @@ export async function press(key) {
 export async function openApp({ binary = PROGRAM, args = [] } = {}) {
   const env = { ...process.env, TAURI_WEBVIEW_AUTOMATION: "true" };
   const driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "ignore", "inherit"] });
-  const call = async (method, path, body) => {
+  const call = async (method, path, body, signal) => {
     const headers = { "content-type": "application/json" };
     const answer = await fetch(`http://127.0.0.1:${PORT}${path}`, {
       method,
       headers,
       body: body && JSON.stringify(body),
+      signal,
     });
     const { value } = await answer.json();
     if (!answer.ok) throw new Error(`${value.error}: ${value.message}`);
@@ -85,6 +86,7 @@ export async function openApp({ binary = PROGRAM, args = [] } = {}) {
   const session = `/session/${sessionId}`;
 
   const app = {
+    driverPid: driver.pid,
     /** Runs a function in the page. Its arguments and its result travel as JSON. */
     page: (work, ...values) =>
       call("POST", `${session}/execute/sync`, { script: `return (${work})(...arguments)`, args: values }),
@@ -150,6 +152,8 @@ export async function openApp({ binary = PROGRAM, args = [] } = {}) {
     },
     /** Photographs the whole desktop as the compositor shows it. */
     photograph: (path) => run("grim", [path]),
+    /** Closes the editor window while the WebDriver session still exists. */
+    closeWindow: (signal) => call("DELETE", `${session}/window`, undefined, signal),
     end: async () => {
       await call("DELETE", session).catch(() => {});
       driver.kill();

@@ -86,6 +86,16 @@ fn only_children(node: &Node, allowed: &[&str]) -> Result<(), Issue> {
     Ok(())
 }
 
+fn empty_marker(node: &Node) -> Result<(), Issue> {
+    if node.children.is_empty() && node.text().is_empty() {
+        return Ok(());
+    }
+    Err(invalid(
+        "nonemptyMarker",
+        format!("MusicXML {} must be empty.", node.name),
+    ))
+}
+
 fn only_attributes(node: &Node, allowed: &[&str]) -> Result<(), Issue> {
     if let Some((name, _)) = node
         .attributes
@@ -202,6 +212,9 @@ fn value_length(value: Value) -> Result<Rational, Issue> {
 }
 
 fn written_value(note: &Node, length: Rational, measure_rest: bool) -> Result<Value, Issue> {
+    for dot in note.named("dot") {
+        empty_marker(dot)?;
+    }
     let count = note.named("dot").count();
     let dots = u8::try_from(count)
         .map_err(|_| invalid("unsupportedWrittenValue", "Too many augmentation dots."))?;
@@ -211,6 +224,9 @@ fn written_value(note: &Node, length: Rational, measure_rest: bool) -> Result<Va
                 node,
                 &["actual-notes", "normal-notes", "normal-type", "normal-dot"],
             )?;
+            for dot in node.named("normal-dot") {
+                empty_marker(dot)?;
+            }
             let actual = number(required(node, "actual-notes")?)?;
             let normal = number(required(node, "normal-notes")?)?;
             Ok::<_, Issue>(Tuplet { actual, normal })
@@ -290,12 +306,42 @@ struct PartState {
     divisions: Option<Rational>,
     meter: Option<TimeSignature>,
     staves: Option<u8>,
+    explicit_capo: Option<u8>,
+    used_initial_setup: bool,
+    tab_staves: HashSet<u8>,
     bars: Vec<Bar>,
     tempos: Vec<TempoData>,
     instrument_names: HashMap<String, String>,
 }
 
 impl PartState {
+    fn declare_capo(&mut self, fret: u8, bar: u16, cursor: Rational) -> Result<(), Issue> {
+        if let Some(earlier) = self.explicit_capo
+            && earlier != fret
+        {
+            return Err(invalid(
+                "capoChange",
+                format!(
+                    "The capo declarations conflict: fret {earlier} and fret {fret}. Use one fixed capo setting."
+                ),
+            ));
+        }
+        if self.explicit_capo.is_none()
+            && fret != 0
+            && (self.used_initial_setup || bar != 0 || cursor != Rational::ZERO)
+        {
+            return Err(invalid(
+                "capoChange",
+                format!(
+                    "Capo fret {fret} is declared after the initial setup. Declare the capo before the first note or rest."
+                ),
+            ));
+        }
+        self.explicit_capo = Some(fret);
+        self.part.needs_tuning = true;
+        Ok(())
+    }
+
     fn set_staves(&mut self, count: u8) -> Result<(), Issue> {
         if count == 0
             || usize::from(count) > STAFF_LIMIT
@@ -496,16 +542,40 @@ fn attributes(
         let number = marker
             .attribute("number")
             .map_or(Ok(1), |value| from_text(value, "clef staff"))?;
-        if let Some(clef) = clef(marker)? {
+        let location = Some(Location {
+            staff: number,
+            ..location
+        });
+        let clef = clef(marker)?;
+        let follows_notation = !state.staff(number)?.clefs.is_empty();
+        let switched_tab = if let Some(clef) = clef {
             state.staff(number)?.clefs.push((bar, cursor.into(), clef));
+            state.tab_staves.remove(&number)
         } else {
             state.part.needs_tuning = true;
-            candidate.warning(
-                "tabClef",
-                "The TAB clef is represented by linked tablature.",
-                Some(location),
+            if state.tab_staves.insert(number) {
+                let initial = bar == 0
+                    && cursor == Rational::ZERO
+                    && !state.used_initial_setup
+                    && !follows_notation;
+                if initial {
+                    candidate.warning(
+                        "tabClef",
+                        "The initial TAB clef is represented by linked tablature.",
+                        location,
+                    );
+                }
+                !initial
+            } else {
+                false
+            }
+        };
+        if switched_tab {
+            candidate.loss(
+                "tabClefTransition",
+                "The editor cannot show a change between TAB and a notation clef.",
+                location,
             );
-            state.staff(number)?;
         }
     }
     if let Some(details) = singleton(node, "staff-details")? {
@@ -514,11 +584,19 @@ fn attributes(
             details,
             &["staff-lines", "staff-tuning", "capo", "staff-type"],
         )?;
-        if cursor != Rational::ZERO
-            || details
-                .attribute("number")
-                .is_some_and(|staff| staff != "1")
+        if details
+            .attribute("number")
+            .is_some_and(|staff| staff != "1")
         {
+            return Err(invalid(
+                "unsupportedTuning",
+                "Only a fixed shared tuning is supported for a part.",
+            ));
+        }
+        if let Some(capo) = read(details, "capo")? {
+            state.declare_capo(capo, bar, cursor)?;
+        }
+        if cursor != Rational::ZERO && details.children.iter().any(|child| child.name != "capo") {
             return Err(invalid(
                 "unsupportedTuning",
                 "Only a fixed shared tuning is supported for a part.",
@@ -553,16 +631,6 @@ fn attributes(
                 ));
             }
             state.part.tuning = pitch_tuning;
-            state.part.needs_tuning = true;
-        }
-        if let Some(capo) = read(details, "capo")? {
-            if bar != 0 && state.part.capo != capo {
-                return Err(invalid(
-                    "capoChange",
-                    "A capo change after the start of a score is outside the import profile.",
-                ));
-            }
-            state.part.capo = capo;
             state.part.needs_tuning = true;
         }
     }
@@ -623,6 +691,7 @@ fn ties(note: &Node, notations: Option<&Node>) -> Result<(bool, bool), Issue> {
         let mut start = false;
         let mut stop = false;
         for marker in markers {
+            empty_marker(marker)?;
             only_attributes(marker, &["type", "number", "placement", "orientation"])?;
             if marker
                 .attribute("number")
@@ -716,10 +785,33 @@ fn written_note(
                 "The measure-rest flag must be yes or no.",
             ));
         }
-        if stop.is_some() || tie_start || tie_stop || !rest.children.is_empty() {
+        only_children(rest, &["display-step", "display-octave"])?;
+        if stop.is_some() || tie_start || tie_stop {
             return Err(invalid(
                 "invalidRest",
-                "A rest cannot have fingering, ties or an explicit vertical placement in this import profile.",
+                "A rest cannot have fingering or ties.",
+            ));
+        }
+        if !rest.children.is_empty() {
+            let [step, octave] = rest.children.as_slice() else {
+                return Err(invalid(
+                    "invalidRest",
+                    "A rest's staff position requires a display step and octave.",
+                ));
+            };
+            if step.name != "display-step"
+                || octave.name != "display-octave"
+                || !matches!(scalar(step)?, "A" | "B" | "C" | "D" | "E" | "F" | "G")
+                || number::<u8>(octave)? > 9
+            {
+                return Err(invalid(
+                    "invalidRest",
+                    "A rest's staff position must name a valid display step followed by octave 0–9.",
+                ));
+            }
+            return Err(invalid(
+                "unsupportedRestPlacement",
+                "An explicitly placed rest is outside the import profile.",
             ));
         }
         return Ok(None);
@@ -891,6 +983,7 @@ fn measure_note(
     let grace = singleton(node, "grace")?;
     let grace_slash = grace
         .map(|item| {
+            empty_marker(item)?;
             only_attributes(item, &["slash"])?;
             match item.attribute("slash") {
                 None | Some("no") => Ok(false),
@@ -945,7 +1038,8 @@ fn measure_note(
         ));
     }
     let events = part.staff(staff_number)?.voices.entry(voice).or_default();
-    if singleton(node, "chord")?.is_some() {
+    if let Some(marker) = singleton(node, "chord")? {
+        empty_marker(marker)?;
         let previous = measure
             .previous
             .filter(|prev| prev.staff == staff_number && prev.voice == voice)
@@ -1066,6 +1160,7 @@ fn dynamic(node: &Node) -> Result<DynamicData, Issue> {
             "Expected one named dynamic level.",
         ));
     };
+    empty_marker(mark)?;
     match mark.name.as_str() {
         "ppp" => Ok(DynamicData::Ppp),
         "pp" => Ok(DynamicData::Pp),
@@ -1098,17 +1193,30 @@ fn tempo_direction(
         node,
         &["direction-type", "offset", "voice", "staff", "sound"],
     )?;
-    let offset = singleton(node, "offset")?
-        .map(|item| part.ticks(item))
-        .transpose()?
-        .unwrap_or(Rational::ZERO);
-    let onset = sum(cursor, offset)?;
-    if onset < Rational::ZERO {
+    let (offset, affects_sound) = if let Some(item) = singleton(node, "offset")? {
+        only_attributes(item, &["sound"])?;
+        let affects_sound = match item.attribute("sound") {
+            Some("yes") => true,
+            None | Some("no") => false,
+            _ => {
+                return Err(invalid(
+                    "invalidDirectionOffset",
+                    "An offset's sound attribute must be yes or no.",
+                ));
+            }
+        };
+        (part.ticks(item)?, affects_sound)
+    } else {
+        (Rational::ZERO, false)
+    };
+    let written_onset = sum(cursor, offset)?;
+    if written_onset < Rational::ZERO {
         return Err(invalid(
             "invalidDirectionOffset",
             "A direction offset is before the start of a measure.",
         ));
     }
+    let sounding_onset = if affects_sound { written_onset } else { cursor };
     let sounded = singleton(node, "sound")?
         .map(sound_tempo)
         .transpose()?
@@ -1119,13 +1227,19 @@ fn tempo_direction(
     for kinds in node.named("direction-type") {
         only_children(kinds, &["metronome", "dynamics"])?;
         if let Some(dynamics) = singleton(kinds, "dynamics")? {
-            part.staff(staff)?
-                .dynamics
-                .push((bar, onset.into(), channel, dynamic(dynamics)?));
+            part.staff(staff)?.dynamics.push((
+                bar,
+                written_onset.into(),
+                channel,
+                dynamic(dynamics)?,
+            ));
         }
         if let Some(metronome) = singleton(kinds, "metronome")? {
             only_children(metronome, &["beat-unit", "beat-unit-dot", "per-minute"])?;
             let base = note_base(scalar(required(metronome, "beat-unit")?)?)?;
+            for dot in metronome.named("beat-unit-dot") {
+                empty_marker(dot)?;
+            }
             let dots = u8::try_from(metronome.named("beat-unit-dot").count())
                 .map_err(|_| invalid("invalidTempo", "Too many dots on a tempo mark."))?;
             let speed = decimal(scalar(required(metronome, "per-minute")?)?)?;
@@ -1149,6 +1263,14 @@ fn tempo_direction(
     }
     match (printed, sounded) {
         (Some((beat, speed)), played) => {
+            if played.is_some() && written_onset != sounding_onset {
+                return Err(invalid(
+                    "tempoPositionConflict",
+                    format!(
+                        "The written tempo is at measure offset {written_onset}, but its sound is at {sounding_onset}. This importer requires one position for both."
+                    ),
+                ));
+            }
             let beat_length = value_length(beat)?;
             if played.is_some_and(|played| speed.checked_mul(beat_length) != Some(played)) {
                 return Err(invalid(
@@ -1158,12 +1280,12 @@ fn tempo_direction(
             }
             part.tempos.push(TempoData {
                 bar,
-                onset: onset.into(),
+                onset: written_onset.into(),
                 beat,
                 per_minute: speed.into(),
             });
         }
-        (None, Some(speed)) => push_quarter_tempo(part, bar, onset, speed),
+        (None, Some(speed)) => push_quarter_tempo(part, bar, sounding_onset, speed),
         (None, None) => {}
     }
     Ok(())
@@ -1190,7 +1312,14 @@ fn repeat(
 ) -> Result<(), Issue> {
     only_children(barline, &["bar-style", "repeat"])?;
     let side = barline.attribute("location").unwrap_or("right");
+    if !matches!(side, "left" | "right" | "middle") {
+        return Err(invalid(
+            "invalidBarline",
+            "A barline location must be left, right or middle.",
+        ));
+    }
     if let Some(repeat) = singleton(barline, "repeat")? {
+        empty_marker(repeat)?;
         only_attributes(repeat, &["direction", "times"])?;
         match (side, repeat.attribute("direction")) {
             ("left", Some("forward"))
@@ -1213,7 +1342,13 @@ fn repeat(
             }
         }
     }
-    if barline.child("bar-style").is_some() {
+    if side == "middle" {
+        candidate.loss(
+            "interiorBarline",
+            "The editor cannot show an interior barline at its source position.",
+            Some(location),
+        );
+    } else if barline.child("bar-style").is_some() {
         candidate.warning(
             "barlineStyle",
             "Custom barline appearance is not retained.",
@@ -1285,6 +1420,7 @@ fn read_measure(
                     )
                     .at(location));
                 }
+                part.used_initial_setup = true;
                 measure_note(part, &mut measure, item, bar, location, candidate)
             }
             "forward" | "backup" => move_cursor(part, &mut measure, item),
@@ -1648,6 +1784,7 @@ pub(in crate::import) fn score(root: &Node, candidate: &mut Candidate) -> Result
             }
         }
         score.tempos.extend(part.tempos);
+        part.part.capo = part.explicit_capo.unwrap_or(0);
         score.parts.push(part.part);
     }
     if bodies.next().is_some() {

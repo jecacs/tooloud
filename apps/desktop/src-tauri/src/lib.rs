@@ -6,8 +6,9 @@
 use std::sync::{Mutex, MutexGuard};
 
 use librecompose_desktop_session::{
-    CallError, Host, ImportAcceptCall, ImportAccepted, ImportChunkCall, ImportStartCall,
-    ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Page, ReadCall, SubmitCall, Submitted,
+    CallError, Host, ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall,
+    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Page, ReadCall,
+    SubmitCall, Submitted,
 };
 use tauri::plugin::{self, TauriPlugin};
 use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Wry};
@@ -55,7 +56,7 @@ async fn import_status(host: Shared<'_>, call: ImportTokenCall) -> Result<Import
 }
 
 #[tauri::command]
-async fn import_cancel(host: Shared<'_>, call: ImportTokenCall) -> Result<(), CallError> {
+async fn import_cancel(host: Shared<'_>, call: ImportCancelCall) -> Result<(), CallError> {
     session(&host).import_cancel(call)
 }
 

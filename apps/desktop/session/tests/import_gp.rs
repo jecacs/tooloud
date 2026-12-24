@@ -120,6 +120,7 @@ fn synthetic_gpif_preserves_the_original_s1_guitar_note() {
     assert_eq!(parsed.report.source.format, SourceFormat::GpFamily);
     assert_eq!(parsed.report.source.version, None);
     assert!(parsed.report.editable, "{:?}", parsed.report.diagnostics);
+    assert_eq!(parsed.report.losses, 0);
     assert_opening_beat(&parsed);
     let project = parsed.project.unwrap();
     let notes: Vec<_> = project.describe_notes().collect();
@@ -166,6 +167,26 @@ fn encoded_tempo_and_dynamic_survive_but_block_installation() {
     let dynamics = project.score().unwrap().parts()[0].staves()[0].dynamics();
     assert_eq!(dynamics.len(), 1);
     assert_eq!(dynamics[0].dynamic(), Dynamic::F);
+}
+
+#[test]
+fn gpif_noninitial_tempo_keeps_its_exact_source_offset() {
+    let source = gpif(TEMPO).replace("<Position>0</Position>", "<Position>0.5</Position>");
+    let input = compressed(&[("VERSION", b"7.0"), (SCORE_PATH, source.as_bytes())]);
+    let parsed = parse("later-tempo.gp", &input);
+    assert_eq!(parsed.report.fatal, 0, "{:?}", parsed.report.diagnostics);
+    assert!(!parsed.report.editable);
+    let project = parsed.project.unwrap();
+    let tempos = project.timeline().written_tempos();
+    assert_eq!(tempos.len(), 1);
+    assert_eq!(
+        tempos[0].position().offset().value(),
+        Rational::new(2, 1).unwrap()
+    );
+    assert_eq!(
+        tempos[0].mark().quarters_per_minute(),
+        Rational::new(90, 1).unwrap()
+    );
 }
 
 #[test]
@@ -331,4 +352,235 @@ fn a_later_gp_note_and_its_refusal_use_the_source_beat_ordinal() {
             element: 3
         })
     );
+}
+
+// The authorized S1 open E quarter, split into two eighths, and the same three
+// quarter rests. Only the second note's GP5 type differs in the two variants.
+fn gp5_open_guitar(note_types: [u8; 2]) -> Vec<u8> {
+    fn integers(out: &mut Vec<u8>, values: &[i32]) {
+        out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+    }
+    fn zeros(out: &mut Vec<u8>, count: usize) {
+        out.resize(out.len() + count, 0);
+    }
+    fn field(out: &mut Vec<u8>, width: usize, text: &[u8]) {
+        out.push(text.len() as u8);
+        out.extend_from_slice(text);
+        zeros(out, width - text.len());
+    }
+    fn empty_string(out: &mut Vec<u8>) {
+        integers(out, &[1]);
+        out.push(0);
+    }
+    let mut out = Vec::new();
+    field(&mut out, 30, b"FICHIER GUITAR PRO v5.00");
+    zeros(&mut out, 9 * 5 + 4); // Nine empty text fields and no notice lines.
+    zeros(&mut out, 4 + 5 * 8); // No lyrics track and five empty lyric slots.
+    zeros(&mut out, 28 + 2); // Page setup and visibility flags.
+    for _ in 0..10 {
+        empty_string(&mut out);
+    }
+    empty_string(&mut out); // Tempo label.
+    integers(&mut out, &[120, 0]);
+    out.push(0); // Tempo, key and octave fields.
+    integers(&mut out, &[24]); // MIDI program in the first of 64 channels.
+    zeros(&mut out, 8 + 63 * 12);
+    out.extend([-1_i16; 19].into_iter().flat_map(i16::to_le_bytes)); // No navigation targets.
+    zeros(&mut out, 4);
+    integers(&mut out, &[1, 1]); // One measure and one track.
+    out.extend([0x43, 4, 4, 1, 0]); // 4/4 and G major.
+    zeros(&mut out, 4 + 3); // Beaming, endings and swing.
+    out.push(0); // Track flags.
+    field(&mut out, 40, b"Guitar");
+    integers(&mut out, &[6, 64, 59, 55, 50, 45, 40, 0]); // High-to-low open strings.
+    integers(&mut out, &[1, 1, 2, 22, 0]); // MIDI route, fret count and capo.
+    zeros(&mut out, 4); // Track color.
+    out.push(3); // Show standard notation and TAB.
+    zeros(&mut out, 4 + 12 + 10 + 2 + 16); // Track display and effect fields.
+    out.push(0); // Measure separator.
+    integers(&mut out, &[5]); // First voice beat count.
+    for note_type in note_types {
+        out.extend([0, 1, 0x40, 0x20, note_type, 0, 0, 0, 0]); // Open high E eighth.
+    }
+    zeros(&mut out, 5 * 3); // Three quarter rests.
+    integers(&mut out, &[0]); // No second voice.
+    out
+}
+
+#[test]
+fn gp5_tied_continuation_is_refused_before_it_can_become_a_second_attack() {
+    let tied = gp5_open_guitar([1, 2]);
+    let untied = gp5_open_guitar([1, 1]);
+    assert_eq!(tied.len(), untied.len());
+    assert_eq!(
+        tied.iter()
+            .zip(&untied)
+            .filter(|(left, right)| left != right)
+            .count(),
+        1
+    );
+
+    let parsed = parse("tied.gp5", &tied);
+    assert_eq!(parsed.report.source.format, SourceFormat::Gp5);
+    assert_eq!(parsed.report.fatal, 1, "{:?}", parsed.report.diagnostics);
+    assert!(!parsed.report.editable && parsed.project.is_none());
+    let tie = &parsed.report.diagnostics[0];
+    assert_eq!(tie.code, "gpTie");
+    assert_eq!(
+        tie.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 2
+        })
+    );
+
+    // The pinned reader's finalizer clears a continuation with no origin.
+    let parsed = parse("orphaned.gp5", &gp5_open_guitar([2, 1]));
+    assert!(parsed.project.is_none());
+    assert_eq!(parsed.report.diagnostics[0].code, "gpTie");
+    assert_eq!(parsed.report.diagnostics[0].location.unwrap().element, 1);
+
+    let parsed = parse("untied.gp5", &untied);
+    assert_eq!(parsed.report.source.format, SourceFormat::Gp5);
+    assert_eq!(parsed.report.fatal, 0, "{:?}", parsed.report.diagnostics);
+    assert!(!parsed.report.editable);
+    let project = parsed.project.unwrap();
+    assert_eq!(project.playback_entries(), Some(2));
+    assert_eq!(
+        project
+            .describe_notes()
+            .map(|note| note.midi())
+            .collect::<Vec<_>>(),
+        [Some(64), Some(64)]
+    );
+}
+
+#[test]
+fn gpif_nondefault_labels_and_midi_settings_are_disclosed_without_blocking() {
+    for (from, to, code) in [
+        (
+            "<Name>Guitar</Name>",
+            "<Name>Lead guitar</Name>",
+            "gpTrackLabel",
+        ),
+        (
+            "<Program>24</Program>",
+            "<Program>25</Program>",
+            "gpMidiProgram",
+        ),
+        (
+            "</GeneralMidi>",
+            "<Port>2</Port><PrimaryChannel>3</PrimaryChannel></GeneralMidi>",
+            "gpMidiRouting",
+        ),
+        (
+            "</GeneralMidi>",
+            "</GeneralMidi><Sounds><Sound><Name>Guitar</Name><MIDI><Program>24</Program><MSB>1</MSB><LSB>0</LSB></MIDI></Sound></Sounds>",
+            "gpMidiBank",
+        ),
+        (
+            "</GeneralMidi>",
+            "</GeneralMidi><MidiConnection><ForeOneChannelPerString>true</ForeOneChannelPerString></MidiConnection>",
+            "gpMidiRouting",
+        ),
+    ] {
+        let parsed = parse(
+            "metadata.gp",
+            &edited_source(|xml| xml.replacen(from, to, 1)),
+        );
+        assert_eq!(parsed.report.fatal, 0, "{:?}", parsed.report.diagnostics);
+        assert!(parsed.report.editable);
+        assert_eq!(parsed.report.losses, 1, "{:?}", parsed.report.diagnostics);
+        let diagnostic = &parsed.report.diagnostics[0];
+        assert_eq!(diagnostic.code, code);
+        assert_eq!(
+            diagnostic.location,
+            Some(Location {
+                part: 1,
+                ..Location::default()
+            })
+        );
+        assert_eq!(parsed.project.unwrap().playback_entries(), Some(1));
+    }
+}
+
+#[test]
+fn gpif_let_ring_is_review_only_with_its_source_beat() {
+    let input = edited_source(|xml| {
+        xml.replacen("</Properties></Note>", "</Properties><LetRing/></Note>", 1)
+    });
+    let parsed = parse("ring.gp", &input);
+    assert_eq!(parsed.report.fatal, 0, "{:?}", parsed.report.diagnostics);
+    assert!(!parsed.report.editable);
+    assert_eq!(parsed.report.losses, 1);
+    assert_opening_beat(&parsed);
+    let diagnostic = &parsed.report.diagnostics[0];
+    assert_eq!(diagnostic.code, "gpLetRing");
+    assert!(diagnostic.message.contains("let ring"));
+    assert_eq!(
+        diagnostic.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 1
+        })
+    );
+}
+
+#[test]
+fn gpif_only_plain_single_sound_and_known_routing_metadata_are_disclosed() {
+    let sound = "<Sound><Name>Guitar</Name><MIDI><Program>24</Program><MSB>0</MSB><LSB>0</LSB></MIDI></Sound>";
+    let midi_defaults = format!(
+        "</GeneralMidi><Sounds>{sound}</Sounds><MidiConnection><ForeOneChannelPerString>false</ForeOneChannelPerString></MidiConnection>"
+    );
+    let parsed = parse(
+        "defaults.gp",
+        &edited_source(|xml| xml.replacen("</GeneralMidi>", &midi_defaults, 1)),
+    );
+    assert!(parsed.report.editable, "{:?}", parsed.report.diagnostics);
+    assert_eq!(parsed.report.losses, 0);
+
+    for unsupported in [
+        format!("<Sounds>{sound}{sound}</Sounds>"),
+        format!(
+            "<Sounds>{}</Sounds>",
+            sound.replace("</Sound>", "<Effects/><State>On</State></Sound>")
+        ),
+        format!(
+            "<Sounds>{}</Sounds>",
+            sound.replace("</MIDI>", "<OtherControl>1</OtherControl></MIDI>")
+        ),
+        "<MidiConnection><UnknownChannelControl>true</UnknownChannelControl></MidiConnection>"
+            .into(),
+    ] {
+        let input = edited_source(|xml| {
+            xml.replacen("</GeneralMidi>", &format!("</GeneralMidi>{unsupported}"), 1)
+        });
+        let parsed = parse("unsupported.gp", &input);
+        assert!(!parsed.report.editable);
+        assert!(
+            parsed
+                .report
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == "gpProfile")
+        );
+    }
+
+    let conflict = edited_source(|xml| {
+        xml.replacen(
+            "</GeneralMidi>",
+            &format!(
+                "</GeneralMidi><Sounds>{}</Sounds>",
+                sound.replace("<Program>24</Program>", "<Program>25</Program>")
+            ),
+            1,
+        )
+    });
+    refused(&conflict, "gpInstrument");
 }

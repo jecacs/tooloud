@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 
 use import_session::Imports;
 pub use import_session::{
-    ImportAcceptCall, ImportAccepted, ImportChunkCall, ImportStartCall, ImportStarted,
-    ImportStatus, ImportTokenCall,
+    ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall, ImportSelectionCall,
+    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall,
 };
 use names::Names;
 use page::{Wish, unknown};
@@ -56,7 +56,7 @@ enum Call {
     ImportChunk(ImportChunkCall),
     ImportFinish(ImportTokenCall),
     ImportStatus(ImportTokenCall),
-    ImportCancel(ImportTokenCall),
+    ImportCancel(ImportCancelCall),
     ImportAccept(ImportAcceptCall),
 }
 
@@ -160,6 +160,8 @@ struct Session {
     /// must send the same request again, even if the music has changed since.
     accepted: HashMap<OperationId, (Intent, Request)>,
     imported: Option<import_session::ImportedSource>,
+    /// The latest file selection admitted or fenced in this session.
+    import_generation: u64,
 }
 
 /// Why an action did not become a request to the core.
@@ -184,6 +186,7 @@ impl Session {
             last_operation: None,
             accepted: HashMap::new(),
             imported: None,
+            import_generation: 0,
         })
     }
 

@@ -466,6 +466,38 @@ fn fatal_after_report_limit_still_blocks_acceptance() {
     );
     assert!(!result.report.editable);
     assert!(result.project.is_none());
+    let fatal = result
+        .report
+        .diagnostics
+        .iter()
+        .find(|issue| issue.severity == librecompose_desktop_session::import::Severity::Fatal)
+        .unwrap();
+    assert_eq!(fatal.code, "unsupportedAlteration");
+    assert!(fatal.message.contains("whole semitone"));
+    let location = fatal.location.unwrap();
+    assert_eq!(
+        (
+            location.part,
+            location.staff,
+            location.measure,
+            location.element
+        ),
+        (1, 1, 1, 103)
+    );
+
+    for count in [99, 100, 101] {
+        let source = guitar_xml().replacen(
+            "<attributes>",
+            &format!("{}<attributes>", "<print/>".repeat(count)),
+            1,
+        );
+        let result = xml(&source);
+        assert!(result.report.editable, "{:?}", result.report);
+        assert_eq!(result.report.fatal, 0);
+        assert_eq!(result.report.losses, count as u32);
+        assert_eq!(result.report.diagnostics.len(), count.min(100));
+        assert_eq!(result.report.omitted, count.saturating_sub(100) as u32);
+    }
 }
 
 #[test]
@@ -615,4 +647,383 @@ fn invalid_group_rest_cursor_transposition_and_namespace_refuse_installation() {
     assert_eq!(rests.len(), 1);
     assert!(rests[0].is_rest());
     assert_eq!(rests[0].length().to_string(), "4");
+}
+
+fn capo_setup(fret: u8) -> String {
+    format!("<attributes><staff-details><capo>{fret}</capo></staff-details></attributes>")
+}
+
+fn capo_after_first_note(source: &str, fret: u8) -> String {
+    source.replacen(
+        "</note>",
+        &format!("</note><backup><duration>1</duration></backup>{}<forward><duration>1</duration></forward>", capo_setup(fret)),
+        1,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn conflicting_capo_keeps_the_edited_host_and_both_history_stacks() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use librecompose_desktop_session::Host;
+    use serde_json::{Value as Json, json};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn call(host: &mut Host, request: Json) -> Json {
+        serde_json::from_str(&host.answer(&request.to_string())).unwrap()
+    }
+
+    fn ok(response: Json) -> Json {
+        response
+            .get("ok")
+            .unwrap_or_else(|| panic!("expected a successful reply: {response}"))
+            .clone()
+    }
+
+    let source = guitar_xml();
+    let early = source.replacen("<attributes>", &format!("{}<attributes>", capo_setup(2)), 1);
+    let late = capo_after_first_note(&source.replace("<capo>0</capo>", "<capo>2</capo>"), 0);
+    for input in [early, late] {
+        let mut host = Host::default();
+        let value = json!({"base":"quarter","dots":0,"tuplet":null});
+        let mut view =
+            json!({"first":1,"count":1,"step":value,"staff":null,"voice":1,"caret":null});
+        let blank = ok(call(
+            &mut host,
+            json!({"call":"open", "score":"guitar", "page":view}),
+        ));
+        let session = blank["score"]["session"].clone();
+        let measure = blank["score"]["measures"][0]["measure"].clone();
+        view["caret"] = json!({"measure":measure,"onset":"0"});
+        let insert = |onset, fret| {
+            json!({"do":"edit","edits":[{
+                "do":"insertFret", "at":{"staff":blank["staff"],"measure":measure,"voice":1,"onset":onset},
+                "value":value,"stop":{"string":1,"fret":fret}
+            }]})
+        };
+        let submit = |host: &mut Host, page: &Json, operation: u128, action: Json| {
+            let response = ok(call(
+                host,
+                json!({"call":"submit","page":view,"intent":{
+                    "session":session,"expected":page["score"]["revision"],"operation":format!("{operation:032x}"),"action":action
+                }}),
+            ));
+            assert_eq!(response["reply"]["result"], "done", "{response}");
+            response["page"].clone()
+        };
+        let first = submit(&mut host, &blank, 1, insert("0", 2));
+        let second = submit(&mut host, &first, 2, insert("1", 3));
+        submit(&mut host, &second, 3, json!({"do":"undo"}));
+        let read = |host: &mut Host| {
+            ok(call(
+                host,
+                json!({"call":"read","session":session,"page":view}),
+            ))
+        };
+        let before = read(&mut host);
+        assert_eq!(before["canUndo"], true);
+        assert_eq!(before["canRedo"], true);
+        let selected = before["caret"].as_u64().unwrap() as usize;
+        assert!(before["stops"][selected]["event"].is_string());
+
+        let token = ok(call(&mut host, json!({"call":"importStart","session":session,"generation":"1",
+            "revision":before["score"]["revision"], "name":"conflicting-capo.musicxml","size":input.len() })))["token"].clone();
+        ok(call(
+            &mut host,
+            json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(input)}),
+        ));
+        ok(call(
+            &mut host,
+            json!({"call":"importFinish","token":token}),
+        ));
+        let end = Instant::now() + Duration::from_secs(12);
+        let report = loop {
+            let result = ok(call(
+                &mut host,
+                json!({"call":"importStatus","token":token}),
+            ));
+            match result["state"].as_str() {
+                Some("review") => break result["report"].clone(),
+                Some("parsing") if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+                _ => panic!("expected a reviewed candidate: {result}"),
+            }
+        };
+        assert_eq!(read(&mut host), before);
+        let accepted = call(
+            &mut host,
+            json!({"call":"importAccept","token":token,"operation":format!("{:032x}",4)}),
+        );
+        assert_eq!(
+            accepted["error"]["reason"], "importNotEditable",
+            "unexpected acceptance: {accepted}; {report}"
+        );
+        assert_eq!(report["editable"], false);
+        assert_eq!(report["diagnostics"][0]["code"], "capoChange");
+        assert_eq!(report["diagnostics"][0]["location"]["measure"], 1);
+        assert_eq!(read(&mut host), before);
+
+        let redone = submit(&mut host, &before, 5, json!({"do":"redo"}));
+        assert_eq!(redone["score"]["parts"], second["score"]["parts"]);
+        let undone = submit(&mut host, &redone, 6, json!({"do":"undo"}));
+        assert_eq!(undone["score"]["parts"], before["score"]["parts"]);
+        let empty = submit(&mut host, &undone, 7, json!({"do":"undo"}));
+        assert_eq!(empty["score"]["parts"], blank["score"]["parts"]);
+    }
+}
+
+#[test]
+fn capo_setup_is_fixed_once_notes_use_it() {
+    let source = guitar_xml();
+    let absent = source.replace("<capo>0</capo>", "");
+    let repeated_early =
+        source.replacen("<attributes>", &format!("{}<attributes>", capo_setup(0)), 1);
+    for input in [
+        absent.clone(),
+        repeated_early,
+        capo_after_first_note(source, 0),
+        capo_after_first_note(&absent, 0),
+    ] {
+        let result = xml(&input);
+        assert!(result.report.editable, "{:?}", result.report);
+        let project = result.project.unwrap();
+        let note = project.describe_notes().next().unwrap();
+        assert_eq!(note.midi(), Some(64));
+        assert_eq!(note.capo().unwrap().fret(), 0);
+    }
+    let fretted = absent.replace(
+        "<pitch><step>E</step><octave>5</octave></pitch>",
+        "<pitch><step>F</step><alter>1</alter><octave>5</octave></pitch>",
+    );
+    let fits_later_but_not_initial = capo_after_first_note(&fretted, 2);
+    let late_no_rewind = source.replacen("</note>", &format!("</note>{}", capo_setup(2)), 1);
+    for (input, message) in [
+        (
+            fits_later_but_not_initial,
+            "Capo fret 2 is declared after the initial setup",
+        ),
+        (
+            late_no_rewind,
+            "The capo declarations conflict: fret 0 and fret 2",
+        ),
+    ] {
+        let result = xml(&input);
+        assert!(result.project.is_none());
+        assert!(!result.report.editable);
+        assert_eq!(result.report.fatal, 1);
+        let issue = &result.report.diagnostics[0];
+        assert_eq!(issue.code, "capoChange");
+        assert!(issue.message.starts_with(message), "{}", issue.message);
+        assert_eq!(issue.location.unwrap().measure, 1);
+    }
+    let raised = fretted.replace("</staff-details>", "<capo>2</capo></staff-details>");
+    let repeated_raised = capo_after_first_note(&raised, 2);
+    let project = headless(&repeated_raised);
+    let note = project.describe_notes().next().unwrap();
+    assert_eq!(note.midi(), Some(66));
+    assert_eq!(note.fingering().unwrap().fret().get(), 0);
+}
+
+#[test]
+fn tab_transitions_and_interior_barlines_stay_review_only_in_xml_and_mxl() {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+
+    const TAB: &str = "<clef><sign>TAB</sign><line>5</line></clef>";
+    const TREBLE: &str =
+        "<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>";
+    let source = guitar_xml();
+    assert!(source.contains(TREBLE));
+    let initial_tab = source.replace(TREBLE, TAB);
+    let after_note =
+        |source: &str, markup: &str| source.replacen("</note>", &format!("</note>{markup}"), 1);
+    let to_tab = after_note(source, &format!("<attributes>{TAB}</attributes>"));
+    let to_staff = after_note(&initial_tab, &format!("<attributes>{TREBLE}</attributes>"));
+    let middle_barline = after_note(
+        source,
+        "<barline location=\"middle\"><bar-style>light-light</bar-style></barline>",
+    );
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in [
+        ("META-INF/container.xml", br#"<container><rootfiles><rootfile full-path="guitar.musicxml"/></rootfiles></container>"#.as_slice()),
+        ("guitar.musicxml", to_tab.as_bytes()),
+    ] {
+        archive.start_file(name, SimpleFileOptions::default()).unwrap();
+        archive.write_all(data).unwrap();
+    }
+    let mxl = archive.finish().unwrap().into_inner();
+    for (name, data, code, staff) in [
+        ("tab.musicxml", to_tab.as_bytes(), "tabClefTransition", 1),
+        ("tab.mxl", mxl.as_slice(), "tabClefTransition", 1),
+        (
+            "staff.musicxml",
+            to_staff.as_bytes(),
+            "tabClefTransition",
+            1,
+        ),
+        (
+            "barline.musicxml",
+            middle_barline.as_bytes(),
+            "interiorBarline",
+            0,
+        ),
+    ] {
+        let result = parse_xml_or_mxl(name, data).prepare();
+        assert!(!result.report.editable);
+        assert_eq!(result.report.fatal, 0, "{name}: {:?}", result.report);
+        assert_eq!(
+            result
+                .project
+                .unwrap()
+                .describe_notes()
+                .next()
+                .unwrap()
+                .midi(),
+            Some(64)
+        );
+        let location = result
+            .report
+            .diagnostics
+            .iter()
+            .find(|issue| issue.code == code)
+            .unwrap()
+            .location
+            .unwrap();
+        assert_eq!(
+            (
+                location.part,
+                location.staff,
+                location.measure,
+                location.element
+            ),
+            (1, staff, 1, 3)
+        );
+    }
+    let boundary_style = source.replace(
+        "</measure>",
+        "<barline location=\"right\"><bar-style>light-light</bar-style></barline></measure>",
+    );
+    for (source, code) in [
+        (initial_tab, "tabClef"),
+        (boundary_style, "barlineStyle"),
+        (
+            source.replacen("</attributes>", "</attributes><print/>", 1),
+            "pageLayout",
+        ),
+    ] {
+        let result = xml(&source);
+        assert!(result.report.editable, "{:?}", result.report);
+        assert!(
+            result
+                .report
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == code)
+        );
+    }
+}
+
+#[test]
+fn empty_musicxml_markers_require_empty_content() {
+    let source = guitar_xml();
+    let rest = |element| source.replacen("<rest/>", element, 1);
+    let note = |marker| source.replacen("<note>", &format!("<note>{marker}"), 1);
+    for (input, code) in [
+        (rest("<rest>pause</rest>"), "mixedXmlContent"),
+        (rest("<rest><display-step>C</display-step></rest>"), "invalidRest"),
+        (rest("<rest><display-step>C</display-step><display-octave>4</display-octave></rest>"), "unsupportedRestPlacement"),
+        (note("<dot>point</dot>"), "nonemptyMarker"),
+        (note("<chord>together</chord>"), "nonemptyMarker"),
+        (note("<grace><unexpected/></grace>"), "nonemptyMarker"),
+        (note("<tie type=\"start\">hold</tie>"), "nonemptyMarker"),
+        (source.replacen("<attributes>", "<barline location=\"left\"><repeat direction=\"forward\">again</repeat></barline><attributes>", 1), "nonemptyMarker"),
+    ] {
+        let result = xml(&input);
+        assert!(!result.report.editable);
+        assert_eq!(result.report.fatal, 1);
+        assert_eq!(result.report.diagnostics[0].code, code, "{:?}", result.report);
+        assert!(result.project.is_none());
+    }
+    let result = xml(&rest("<rest>\n\t </rest>"));
+    assert!(result.report.editable, "{:?}", result.report);
+    assert_eq!(result.report.losses, 0);
+}
+
+#[test]
+fn tempo_offsets_keep_written_and_sounding_positions_distinct() {
+    const PRINTED: &str = "<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type>";
+    const SOUND: &str = "<sound tempo=\"90\"/>";
+    let source = guitar_xml();
+    let direction = |printed, offset, sound| {
+        source.replacen(
+            "<note>",
+            &format!("<direction>{printed}{offset}{sound}</direction><note>"),
+            1,
+        )
+    };
+    for (offset, code) in [
+        ("<offset sound=\"no\">1</offset>", "tempoPositionConflict"),
+        ("<offset>1</offset>", "tempoPositionConflict"),
+        (
+            "<offset sound=\"true\">1</offset>",
+            "invalidDirectionOffset",
+        ),
+    ] {
+        let result = xml(&direction(PRINTED, offset, SOUND));
+        assert!(!result.report.editable);
+        assert!(result.project.is_none());
+        let issue = &result.report.diagnostics[0];
+        assert_eq!(issue.code, code);
+        let location = issue.location.unwrap();
+        assert_eq!(
+            (location.part, location.measure, location.element),
+            (1, 1, 2)
+        );
+    }
+    for (input, onset) in [
+        (
+            direction(PRINTED, "<offset sound=\"yes\">1</offset>", SOUND),
+            "1",
+        ),
+        (direction(PRINTED, "<offset>0</offset>", SOUND), "0"),
+        (direction(PRINTED, "<offset>1</offset>", ""), "1"),
+        (direction("", "<offset>1</offset>", SOUND), "0"),
+        (
+            direction("", "<offset sound=\"yes\">1</offset>", SOUND),
+            "1",
+        ),
+        (
+            source.replacen("</note>", &format!("</note>{SOUND}"), 1),
+            "1",
+        ),
+        (
+            source.replacen(
+                "</note>",
+                &format!(
+                    "</note><direction>{PRINTED}<offset sound=\"no\">0</offset>{SOUND}</direction>"
+                ),
+                1,
+            ),
+            "1",
+        ),
+    ] {
+        let result = xml(&input);
+        assert!(!result.report.editable);
+        assert_eq!(result.report.fatal, 0, "{:?}", result.report);
+        assert!(
+            result
+                .report
+                .diagnostics
+                .iter()
+                .any(|issue| issue.code == "tempoDisplay")
+        );
+        let project = result.project.unwrap();
+        let [tempo] = project.timeline().written_tempos() else {
+            panic!("expected one retained tempo");
+        };
+        assert_eq!(tempo.position().offset().to_string(), onset);
+        assert_eq!(tempo.mark().per_minute().to_string(), "90");
+    }
 }

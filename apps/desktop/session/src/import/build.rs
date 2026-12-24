@@ -173,16 +173,25 @@ fn core<T>(result: Result<T, impl std::fmt::Display>) -> Result<T, Issue> {
     result.map_err(|error| Issue::new("coreValidation", error.to_string()))
 }
 
-fn measure_id(bar: u16) -> Result<MeasureId, Issue> {
-    if usize::from(bar) >= BAR_LIMIT {
-        return Err(Issue::new("measureLimit", "Too many measures for import."));
+fn measure_number(bar: u16, count: usize) -> Result<u16, Issue> {
+    if usize::from(bar) < count
+        && let Some(number) = bar.checked_add(1)
+    {
+        return Ok(number);
     }
-    core(MeasureId::new(u128::from(bar) + 1))
+    Err(Issue::new(
+        "invalidMeasure",
+        "An import event or marking points outside the measures supplied by the worker.",
+    ))
 }
 
-fn position(bar: u16, onset: Fraction) -> Result<MeasurePosition, Issue> {
+fn measure_id(number: u16) -> Result<MeasureId, Issue> {
+    core(MeasureId::new(u128::from(number)))
+}
+
+fn position(number: u16, onset: Fraction) -> Result<MeasurePosition, Issue> {
     Ok(MeasurePosition::new(
-        measure_id(bar)?,
+        measure_id(number)?,
         core(LocalOffset::new(onset.checked()?))?,
     ))
 }
@@ -197,7 +206,8 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
     let mut measures = Vec::with_capacity(data.bars.len());
     let mut repeat_marks = Vec::new();
     for (index, bar) in data.bars.iter().enumerate() {
-        let measure = measure_id(index as u16)?;
+        let number = index as u16 + 1;
+        let measure = measure_id(number)?;
         let meter = core(TimeSignature::new(bar.beats, bar.beat_type))?;
         let length = core(OrdinaryLength::new(bar.length.checked()?))?;
         if length.value() > Rational::new(32, 1).expect("valid rational") {
@@ -205,7 +215,7 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
                 "meterDisplay",
                 "The measure is too long for the bounded editor projection.",
                 Some(Location {
-                    measure: index as u16 + 1,
+                    measure: number,
                     ..Location::default()
                 }),
             );
@@ -215,7 +225,7 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
                 "pickupDisplay",
                 "The short pickup is preserved. The editor cannot show its pickup marking.",
                 Some(Location {
-                    measure: index as u16 + 1,
+                    measure: number,
                     ..Location::default()
                 }),
             );
@@ -246,7 +256,7 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
                 "repeatDisplay",
                 "The editor does not draw this repeat marker.",
                 Some(Location {
-                    measure: index as u16 + 1,
+                    measure: number,
                     ..Location::default()
                 }),
             );
@@ -258,16 +268,17 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
     }
     let mut tempos = Vec::new();
     for tempo in &data.tempos {
+        let measure = measure_number(tempo.bar, data.bars.len())?;
         let mark = core(TempoMark::new(
             core(WrittenValue::try_from(tempo.beat))?,
             tempo.per_minute.checked()?,
         ))?;
-        tempos.push(WrittenTempo::new(position(tempo.bar, tempo.onset)?, mark));
+        tempos.push(WrittenTempo::new(position(measure, tempo.onset)?, mark));
         candidate.loss(
             "tempoDisplay",
             "Written tempo is preserved. The editor cannot show it.",
             Some(Location {
-                measure: tempo.bar + 1,
+                measure,
                 ..Location::default()
             }),
         );
@@ -392,6 +403,7 @@ impl Allocation {
 fn voices(
     data: &mut StaffData,
     assignment: &InstrumentAssignment,
+    measures: usize,
     alloc: &mut Allocation,
     candidate: &mut Candidate,
 ) -> Result<Vec<Voice>, Issue> {
@@ -405,9 +417,10 @@ fn voices(
         }
         let mut ordered = Vec::with_capacity(events.len());
         for event in events.drain(..) {
+            let measure = measure_number(event.bar, measures)?;
             ordered.push((
                 (
-                    event.bar,
+                    measure,
                     event.onset.checked()?,
                     event.grace.map(|grace| grace.sequence),
                 ),
@@ -420,7 +433,7 @@ fn voices(
         let mut open_ties: HashMap<(SpelledPitch, Option<Fingering>), NoteId> = HashMap::new();
         let mut current_bar = None;
         let mut events_in_bar = 0;
-        for (_, event) in ordered {
+        for ((measure, _, _), event) in ordered {
             alloc.events += 1;
             if alloc.events > NOTE_LIMIT
                 || alloc.associations.len() + event.notes.len() > NOTE_LIMIT
@@ -442,7 +455,7 @@ fn voices(
                     "displayDensity",
                     "This measure has too many events or simultaneous notes for the editor.",
                     Some(Location {
-                        measure: event.bar + 1,
+                        measure,
                         voice: number,
                         ..Location::default()
                     }),
@@ -454,9 +467,13 @@ fn voices(
             ) || event.value.dots > 1
                 || event.value.tuplet.is_some()
             {
-                candidate.loss("rhythmEdit", "The written value is preserved. Its duration is outside the editor keyboard profile.", Some(Location { measure: event.bar + 1, voice: number, ..Location::default() }));
+                candidate.loss(
+                    "rhythmEdit",
+                    "The written value is preserved. Its duration is outside the editor keyboard profile.",
+                    Some(Location { measure, voice: number, ..Location::default() }),
+                );
             }
-            let at = position(event.bar, event.onset)?;
+            let at = position(measure, event.onset)?;
             let value = core(WrittenValue::try_from(event.value))?;
             let event_id = if event.grace.is_none() {
                 Some(core(EventId::new(alloc.id()))?)
@@ -528,7 +545,7 @@ fn voices(
                     "graceDisplay",
                     "The editor cannot draw this preserved grace note.",
                     Some(Location {
-                        measure: event.bar + 1,
+                        measure,
                         voice: number,
                         ..Location::default()
                     }),
@@ -564,26 +581,28 @@ fn voices(
 fn staff(
     mut data: StaffData,
     assignment: &InstrumentAssignment,
+    measures: usize,
     alloc: &mut Allocation,
     candidate: &mut Candidate,
 ) -> Result<Staff, Issue> {
     let id = core(StaffId::new(alloc.id()))?;
-    let voices = voices(&mut data, assignment, alloc, candidate)?;
+    let voices = voices(&mut data, assignment, measures, alloc, candidate)?;
     let clefs = data
         .clefs
         .into_iter()
         .map(|(bar, onset, clef)| {
+            let measure = measure_number(bar, measures)?;
             if onset != Fraction::ZERO {
                 candidate.loss(
                     "clefDisplay",
                     "The editor cannot draw a mid-measure clef change.",
                     Some(Location {
-                        measure: bar + 1,
+                        measure,
                         ..Location::default()
                     }),
                 );
             }
-            Ok(ClefChange::new(position(bar, onset)?, clef.into()))
+            Ok(ClefChange::new(position(measure, onset)?, clef.into()))
         })
         .collect::<Result<Vec<_>, Issue>>()?;
     let keys = data
@@ -591,7 +610,7 @@ fn staff(
         .into_iter()
         .map(|(bar, fifths)| {
             Ok(KeyChange::new(
-                measure_id(bar)?,
+                measure_id(measure_number(bar, measures)?)?,
                 core(KeySignature::new(fifths))?,
             ))
         })
@@ -600,18 +619,19 @@ fn staff(
         .dynamics
         .into_iter()
         .map(|(bar, onset, voice, dynamic)| {
+            let measure = measure_number(bar, measures)?;
             candidate.loss(
                 "dynamicDisplay",
                 "The editor cannot draw this preserved dynamic marking.",
                 Some(Location {
-                    measure: bar + 1,
+                    measure,
                     voice: voice.unwrap_or(0),
                     ..Location::default()
                 }),
             );
             let voice = core(voice.map(VoiceNumber::new).transpose())?;
             Ok(DynamicMark::new(
-                position(bar, onset)?,
+                position(measure, onset)?,
                 voice,
                 dynamic.into(),
             ))
@@ -704,7 +724,13 @@ pub(in crate::import) fn project(
         }
         let mut staves = Vec::new();
         for staff_data in part.staves {
-            staves.push(staff(staff_data, &instrument, &mut alloc, candidate)?);
+            staves.push(staff(
+                staff_data,
+                &instrument,
+                data.bars.len(),
+                &mut alloc,
+                candidate,
+            )?);
         }
         parts.push(core(Part::new(
             core(PartId::new(alloc.id()))?,

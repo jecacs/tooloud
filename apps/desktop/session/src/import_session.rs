@@ -2,6 +2,7 @@
 //! of the candidate run separately, so a failed import never owns the session.
 
 use std::collections::{HashMap, HashSet};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
 pub struct ImportStartCall {
     pub session: String,
     pub revision: String,
+    pub generation: String,
     pub name: String,
     pub size: usize,
 }
@@ -37,11 +39,27 @@ pub struct ImportChunkCall {
     pub data: String,
 }
 
-/// Finishes, polls or cancels one import.
+/// Finishes, polls or cancels an admitted import.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportTokenCall {
     pub token: String,
+}
+
+/// Retires a file choice even if its start has yet to reach the host.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportSelectionCall {
+    pub session: String,
+    pub revision: String,
+    pub generation: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum ImportCancelCall {
+    Token(ImportTokenCall),
+    Selection(ImportSelectionCall),
 }
 
 /// Explicitly approves the current reviewed score, once for this operation.
@@ -92,6 +110,7 @@ struct Active {
     token: String,
     session: String,
     revision: Revision,
+    generation: u64,
     touched: Instant,
     state: State,
 }
@@ -204,10 +223,14 @@ impl Imports {
 impl Host {
     /// Admits a new upload and invalidates the previous review or parser job.
     pub fn import_start(&mut self, call: ImportStartCall) -> Result<ImportStarted, CallError> {
-        let expected = revision(&call.revision)?;
-        if self.session(&call.session)?.service.revision() != expected {
+        let (session, expected, generation) =
+            self.import_scope(&call.session, &call.revision, &call.generation)?;
+        if generation <= session.import_generation {
             return Err(stale_import());
         }
+        // A newer choice supersedes older ones even if the new file is refused.
+        session.import_generation = generation;
+        self.imports.invalidate();
         if !(1..=MAX_SOURCE_BYTES).contains(&call.size) {
             return Err(CallError::new(
                 "importSize",
@@ -225,6 +248,7 @@ impl Host {
             token: token.clone(),
             session: call.session,
             revision: expected,
+            generation,
             touched: Instant::now(),
             state: State::Uploading(Upload {
                 size: call.size,
@@ -235,6 +259,30 @@ impl Host {
             }),
         });
         Ok(ImportStarted { token })
+    }
+
+    fn import_scope(
+        &mut self,
+        session: &str,
+        expected: &str,
+        generation: &str,
+    ) -> Result<(&mut crate::Session, Revision, u64), CallError> {
+        let expected = revision(expected)?;
+        let generation = generation
+            .parse::<NonZeroU64>()
+            .ok()
+            .filter(|value| value.to_string() == generation)
+            .ok_or_else(|| {
+                CallError::new(
+                    "badImportGeneration",
+                    "The file selection needs a new generation.",
+                )
+            })?;
+        let session = self.session(session)?;
+        if session.service.revision() != expected {
+            return Err(stale_import());
+        }
+        Ok((session, expected, generation.get()))
     }
 
     /// Adds one checked chunk to the in-memory upload. A bad chunk ends it.
@@ -316,8 +364,26 @@ impl Host {
         })
     }
 
-    /// Ends the specified upload, parser or review without altering the music.
-    pub fn import_cancel(&mut self, call: ImportTokenCall) -> Result<(), CallError> {
+    /// Ends the specified import without altering the music. A selection fence
+    /// can also prevent a delayed start from being admitted.
+    pub fn import_cancel(&mut self, call: ImportCancelCall) -> Result<(), CallError> {
+        let call = match call {
+            ImportCancelCall::Token(call) => call,
+            ImportCancelCall::Selection(call) => {
+                let (session, _, generation) =
+                    self.import_scope(&call.session, &call.revision, &call.generation)?;
+                session.import_generation = session.import_generation.max(generation);
+                if self
+                    .imports
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| active.generation <= generation)
+                {
+                    self.imports.invalidate();
+                }
+                return Ok(());
+            }
+        };
         if self.imports.accepted_tokens.contains(&call.token) {
             return Err(CallError::new(
                 "importAccepted",
@@ -396,6 +462,11 @@ impl Host {
             .as_ref()
             .map(|source| (&source.report, source.associations.as_slice()))
     }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn replace_import_worker(&mut self, worker: Worker) {
+        self.imports.worker = worker;
+    }
 }
 
 fn display_name(name: &str) -> Result<String, CallError> {
@@ -456,13 +527,31 @@ mod tests {
     }
 
     fn begin(host: &mut Host, page: &Page, size: usize) -> ImportStarted {
-        host.import_start(ImportStartCall {
+        let next = host.session(&page.score.session).unwrap().import_generation + 1;
+        host.import_start(start(page, &next.to_string(), "guitar.musicxml", size))
+            .unwrap()
+    }
+
+    fn start(page: &Page, generation: &str, name: &str, size: usize) -> ImportStartCall {
+        ImportStartCall {
             session: page.score.session.clone(),
             revision: page.score.revision.clone(),
-            name: "guitar.musicxml".into(),
+            generation: generation.into(),
+            name: name.into(),
             size,
+        }
+    }
+
+    fn fence(page: &Page, generation: &str) -> ImportCancelCall {
+        ImportCancelCall::Selection(ImportSelectionCall {
+            session: page.score.session.clone(),
+            revision: page.score.revision.clone(),
+            generation: generation.into(),
         })
-        .unwrap()
+    }
+
+    fn cancel(started: &ImportStarted) -> ImportCancelCall {
+        ImportCancelCall::Token(token(started))
     }
 
     fn token(started: &ImportStarted) -> ImportTokenCall {
@@ -602,7 +691,7 @@ mod tests {
         let b = begin(&mut host, &page, 1);
         let foreign = begin(&mut other, &other_page, 1);
         assert_eq!(
-            other.import_cancel(token(&b)).unwrap_err().reason,
+            other.import_cancel(cancel(&b)).unwrap_err().reason,
             "staleImport"
         );
         assert!(matches!(
@@ -628,7 +717,7 @@ mod tests {
         let first = begin(&mut host, &undone, 1);
         review(&mut host, &first);
         assert_eq!(current(&mut host, &undone), undone);
-        host.import_cancel(token(&first)).unwrap();
+        host.import_cancel(cancel(&first)).unwrap();
         assert_eq!(
             host.import_accept(decision(&first, FIRST))
                 .unwrap_err()
@@ -675,7 +764,7 @@ mod tests {
         assert!(!opened.can_redo && !opened.can_undo);
         assert_eq!(host.imported_source().unwrap().1.len(), 1);
         assert_eq!(
-            host.import_cancel(token(&c)).unwrap_err().reason,
+            host.import_cancel(cancel(&c)).unwrap_err().reason,
             "importAccepted"
         );
         assert_eq!(
@@ -732,5 +821,153 @@ mod tests {
         assert_eq!(retry.receipt.session, installed.receipt.session);
         assert!(retry.page.is_none());
         assert_eq!(current(&mut host, &page), page);
+    }
+
+    #[test]
+    fn cancellation_can_overtake_start_without_cancelling_a_newer_file() {
+        let mut host = Host::default();
+        let page = open(&mut host);
+        let a = start(&page, "1", "a.musicxml", 1);
+        let wire = json!({
+            "call": "importCancel", "session": page.score.session,
+            "revision": page.score.revision, "generation": "1"
+        });
+        assert_eq!(host.answer(&wire.to_string()), r#"{"ok":null}"#);
+        assert_eq!(host.import_start(a).unwrap_err().reason, "staleImport");
+
+        let b = host
+            .import_start(start(&page, "2", "b.musicxml", 1))
+            .unwrap();
+        review(&mut host, &b);
+        host.import_cancel(fence(&page, "1")).unwrap();
+        assert_eq!(
+            host.import_start(start(&page, "2", "duplicate.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "staleImport"
+        );
+        assert!(matches!(
+            host.import_status(token(&b)).unwrap(),
+            ImportStatus::Review { .. }
+        ));
+        assert_eq!(current(&mut host, &page), page);
+        host.import_cancel(fence(&page, "2")).unwrap();
+        host.import_cancel(fence(&page, "2")).unwrap();
+        assert_eq!(
+            host.import_accept(decision(&b, FIRST)).unwrap_err().reason,
+            "staleImport"
+        );
+        assert_eq!(current(&mut host, &page), page);
+    }
+
+    #[test]
+    fn refused_newer_files_retire_older_choices_before_validation() {
+        let mut host = Host::default();
+        let page = open(&mut host);
+        let a = host
+            .import_start(start(&page, "1", "a.musicxml", 1))
+            .unwrap();
+        review(&mut host, &a);
+        assert_eq!(
+            host.import_start(start(&page, "3", "b.musicxml", 0))
+                .unwrap_err()
+                .reason,
+            "importSize"
+        );
+        assert_eq!(
+            host.import_accept(decision(&a, FIRST)).unwrap_err().reason,
+            "staleImport"
+        );
+        assert_eq!(
+            host.import_start(start(&page, "2", "late.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "staleImport"
+        );
+        assert_eq!(
+            host.import_start(start(&page, "5", "path/b.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "badImportName"
+        );
+        assert_eq!(
+            host.import_start(start(&page, "4", "also-late.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "staleImport"
+        );
+        let c = host
+            .import_start(start(&page, "6", "c.musicxml", 1))
+            .unwrap();
+        review(&mut host, &c);
+        assert_eq!(current(&mut host, &page), page);
+        let opened = host
+            .import_accept(decision(&c, FIRST))
+            .unwrap()
+            .page
+            .unwrap();
+        assert_ne!(opened.score.session, page.score.session);
+        assert_eq!(
+            host.import_start(start(&page, "7", "old-session.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "closedSession"
+        );
+        assert!(
+            host.import_start(start(&opened, "1", "new-session.musicxml", 1))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn generation_checks_leave_current_work_and_survive_an_edit() {
+        let mut host = Host::default();
+        let page = open(&mut host);
+        let generation = "9007199254740993";
+        let active = host
+            .import_start(start(&page, generation, "guitar.musicxml", 1))
+            .unwrap();
+        for invalid in ["0", "01", "+1", "1.0", "18446744073709551616"] {
+            assert_eq!(
+                host.import_start(start(&page, invalid, "invalid.musicxml", 1))
+                    .unwrap_err()
+                    .reason,
+                "badImportGeneration"
+            );
+            assert_eq!(
+                host.import_cancel(fence(&page, invalid))
+                    .unwrap_err()
+                    .reason,
+                "badImportGeneration"
+            );
+        }
+        let mut stale = start(&page, "18446744073709551615", "stale.musicxml", 1);
+        stale.revision = "1".into();
+        assert_eq!(host.import_start(stale).unwrap_err().reason, "staleImport");
+        assert!(matches!(
+            host.import_status(token(&active)).unwrap(),
+            ImportStatus::Uploading
+        ));
+        let edited = put_open_e(&mut host, &page, 1);
+        assert_eq!(
+            host.import_start(start(&edited, generation, "duplicate.musicxml", 1))
+                .unwrap_err()
+                .reason,
+            "staleImport"
+        );
+        let later = host
+            .import_start(start(&edited, "9007199254740994", "new.musicxml", 1))
+            .unwrap();
+        assert_eq!(
+            host.import_cancel(fence(&page, "9007199254740995"))
+                .unwrap_err()
+                .reason,
+            "staleImport"
+        );
+        assert!(matches!(
+            host.import_status(token(&later)).unwrap(),
+            ImportStatus::Uploading
+        ));
+        assert_eq!(current(&mut host, &edited), edited);
     }
 }

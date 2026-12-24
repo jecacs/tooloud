@@ -6,36 +6,55 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::sys::prctl::set_child_subreaper;
+use nix::sys::prctl::{set_child_subreaper, set_pdeathsig};
 use nix::sys::signal::{SigSet, Signal, kill};
 use nix::sys::signalfd::{SfdFlags, SignalFd};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, getppid};
 
-pub(super) fn run(name: &OsStr) -> u8 {
-    let start = || {
+// Allow the live parent to deliver its ten-second timeout first.
+const BACKSTOP: Duration = Duration::from_secs(11);
+const REAP_BUDGET: Duration = Duration::from_millis(450);
+
+pub(super) fn run(expected_owner: i32, name: &OsStr) -> u8 {
+    let owner = Pid::from_raw(expected_owner);
+    let deadline = Instant::now() + BACKSTOP;
+    let setup = || {
         let mut mask = SigSet::empty();
         mask.add(Signal::SIGUSR1);
         mask.thread_block()?;
+        // The parent can die before prctl runs. Verify its supplied identity
+        // after arming, with the signal blocked until signalfd consumes it.
+        set_pdeathsig(Signal::SIGUSR1)?;
         let control = SignalFd::with_flags(&mask, SfdFlags::SFD_CLOEXEC | SfdFlags::SFD_NONBLOCK)?;
         let children = adopt()?;
-        let child = Command::new("/usr/bin/prlimit")
+        Ok::<_, io::Error>((control, children))
+    };
+    let Ok((control, children)) = setup() else {
+        return 1;
+    };
+    let stop =
+        || Ok(getppid() != owner || Instant::now() >= deadline || control.read_signal()?.is_some());
+    if !matches!(stop(), Ok(false)) {
+        return 1;
+    }
+    let spawn = || {
+        Command::new("/usr/bin/prlimit")
             .args(["--as=1073741824", "--cpu=8", "--core=0", "--"])
             .arg(std::env::current_exe()?)
             .arg(name)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::null())
-            .spawn()?;
-        Ok::<_, io::Error>((control, children, child))
+            .spawn()
     };
-    let Ok((control, children, child)) = start() else {
+    let Ok(child) = spawn() else {
         return 1;
     };
-    match watch(child, &children, || Ok(control.read_signal()?.is_some())) {
+    match watch(child, &children, stop) {
         Ok(Some(status)) => status
             .code()
             .and_then(|code| u8::try_from(code).ok())
@@ -59,13 +78,18 @@ fn watch(
     mut stop: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<ExitStatus>> {
     let result = wait_for_exit(&mut child, &mut stop);
+    let deadline = Instant::now() + REAP_BUDGET;
     let stopped = if matches!(result, Ok(Some(_))) {
         Ok(())
     } else {
         let _ = child.kill();
-        child.wait().map(|_| ())
+        wait_for_exit(&mut child, || Ok(Instant::now() >= deadline)).and_then(|status| {
+            status
+                .map(|_| ())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))
+        })
     };
-    let reaped = reap_adopted(children);
+    let reaped = reap_adopted(children, deadline);
     stopped?;
     reaped?;
     result
@@ -86,7 +110,7 @@ fn wait_for_exit(
     }
 }
 
-fn reap_adopted(children: &Path) -> io::Result<()> {
+fn reap_adopted(children: &Path, deadline: Instant) -> io::Result<()> {
     loop {
         match waitpid(None, Some(WaitPidFlag::WNOHANG)) {
             Ok(WaitStatus::StillAlive) => {
@@ -98,6 +122,9 @@ fn reap_adopted(children: &Path) -> io::Result<()> {
                     {
                         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
                     }
+                }
+                if Instant::now() >= deadline {
+                    return Err(io::Error::from(io::ErrorKind::TimedOut));
                 }
                 thread::sleep(Duration::from_millis(1));
             }
@@ -112,7 +139,6 @@ fn reap_adopted(children: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
-    use std::time::Instant;
 
     const CHILD: &str = "TOO_LOUD_GUARDIAN_TEST_CHILD";
     const TEST: &str = "reaper::tests::cancellation_adopts_and_reaps_the_parser_descendant";

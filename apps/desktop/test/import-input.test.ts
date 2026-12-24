@@ -24,7 +24,8 @@ test("the file reader sends at most 64 KiB with only one chunk awaiting acknowle
       await acknowledged.promise;
     }
   });
-  const reading = uploadScore(file, "original", { chunk }, new AbortController().signal);
+  const { signal } = new AbortController();
+  const reading = uploadScore(file, "original", { chunk }, signal);
   await first.promise;
   try {
     expect(slice.mock.calls).toEqual([[0, 65536]]);
@@ -38,8 +39,8 @@ test("the file reader sends at most 64 KiB with only one chunk awaiting acknowle
     [65536, 65537],
   ]);
   expect(chunk.mock.calls).toEqual([
-    ["original", 0, Buffer.from(bytes.subarray(0, 65536)).toString("base64")],
-    ["original", 65536, Buffer.from(bytes.subarray(65536)).toString("base64")],
+    ["original", 0, Buffer.from(bytes.subarray(0, 65536)).toString("base64"), signal],
+    ["original", 65536, Buffer.from(bytes.subarray(65536)).toString("base64"), signal],
   ]);
 });
 
@@ -53,8 +54,9 @@ test("cancelling while a file slice is read prevents that slice from reaching Ru
   const chunk = vi.fn();
   const reading = uploadScore(file, "cancelled", { chunk }, controller.signal);
   controller.abort();
-  bytes.resolve(new ArrayBuffer(file.size));
   await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+  bytes.resolve(new ArrayBuffer(file.size));
+  await Promise.resolve();
   expect(chunk).not.toHaveBeenCalled();
 });
 
@@ -84,6 +86,91 @@ function importPort(accept: ImportPort["accept"] = vi.fn()): ImportPort {
   };
 }
 
+test("a missing start reply gives the musician a retry at exactly ten seconds", async () => {
+  const late = defer<{ token: string }>();
+  const start = vi.fn<ImportPort["start"]>().mockReturnValueOnce(late.promise).mockResolvedValue({ token: "next" });
+  const cancel = vi.fn<ImportPort["cancel"]>().mockResolvedValue(undefined);
+  const editor = new Editor({ ...rust, imports: { ...importPort(), start, cancel } });
+  await editor.open("guitar");
+  const previous = editor.state();
+  const controller = new AbortController();
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = editor.startImport("first.musicxml", 42, controller);
+    expect(vi.getTimerCount()).toBe(1);
+    let finished = false;
+    const outcome = first.reply
+      .catch((error: unknown) => error)
+      .finally(() => {
+        finished = true;
+      });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(finished).toBe(false);
+    expect(controller.signal.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(finished).toBe(true);
+    expect(await outcome).toMatchObject({ message: /10 seconds.*try again/ });
+    expect(controller.signal.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(editor.state()).toBe(previous);
+
+    const next = new AbortController();
+    const second = editor.startImport("next.mxl", 42, next);
+    await expect(second.reply).resolves.toEqual({ token: "next" });
+    expect(vi.getTimerCount()).toBe(0);
+    const { session, revision } = previous?.page.score ?? {};
+    expect(start.mock.calls).toEqual([
+      [{ session, revision, generation: "1", name: "first.musicxml", size: 42 }, controller.signal],
+      [{ session, revision, generation: "2", name: "next.mxl", size: 42 }, next.signal],
+    ]);
+
+    late.resolve({ token: "retired" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancel.mock.calls).toEqual([[{ token: "retired" }]]);
+    expect(editor.state()).toBe(previous);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("cancelled and failed selections keep their generation spent until a new session opens", async () => {
+  const held = defer<{ token: string }>();
+  const start = vi
+    .fn<ImportPort["start"]>()
+    .mockReturnValueOnce(held.promise)
+    .mockRejectedValueOnce(new Error("bad upload size"))
+    .mockResolvedValue({ token: "new" });
+  const cancel = vi.fn<ImportPort["cancel"]>().mockResolvedValue(undefined);
+  const editor = new Editor({ ...rust, imports: { ...importPort(), start, cancel } });
+  await editor.open("guitar");
+  const firstController = new AbortController();
+  const first = editor.startImport("held.musicxml", 42, firstController);
+  firstController.abort();
+  await expect(first.reply).rejects.toMatchObject({ name: "AbortError" });
+  const second = editor.startImport("invalid.musicxml", 0, new AbortController());
+  await expect(second.reply).rejects.toThrow("bad upload size");
+  await editor.perform({ do: "digit", digit: 0 });
+  const third = editor.startImport("third.musicxml", 42, new AbortController());
+  await expect(third.reply).resolves.toEqual({ token: "new" });
+
+  await editor.open("guitar");
+  const fresh = editor.startImport("fresh.musicxml", 42, new AbortController());
+  await expect(fresh.reply).resolves.toEqual({ token: "new" });
+  expect([first.selection, second.selection, third.selection]).toEqual([
+    { session: first.selection.session, revision: "0", generation: "1" },
+    { session: first.selection.session, revision: "0", generation: "2" },
+    { session: first.selection.session, revision: "1", generation: "3" },
+  ]);
+  expect(fresh.selection).toMatchObject({ revision: "0", generation: "1" });
+  expect(fresh.selection.session).not.toBe(first.selection.session);
+
+  held.resolve({ token: "retired" });
+  await Promise.resolve();
+  expect(cancel.mock.calls).toEqual([[{ token: "retired" }]]);
+});
+
 test("start and accept refuse a waiting fret digit or a pending fingering choice", async () => {
   const imports = importPort();
   const editor = new Editor({ ...rust, imports });
@@ -91,7 +178,7 @@ test("start and accept refuse a waiting fret digit or a pending fingering choice
   await editor.perform({ do: "digit", digit: 2 });
   const digit = editor.state();
   expect(digit?.typed).toBe("2");
-  expect(() => editor.startImport("source.musicxml", 42)).toThrow(/current input/);
+  expect(() => editor.startImport("source.musicxml", 42, new AbortController())).toThrow(/current input/);
   await expect(editor.acceptImport("upload")).rejects.toThrow(/current input/);
   expect(editor.state()).toBe(digit);
 
@@ -101,7 +188,7 @@ test("start and accept refuse a waiting fret digit or a pending fingering choice
   await editor.perform({ do: "letter", letter: "D" });
   const question = editor.state();
   expect(question?.problem?.kind).toBe("choose");
-  expect(() => editor.startImport("source.musicxml", 42)).toThrow(/current input/);
+  expect(() => editor.startImport("source.musicxml", 42, new AbortController())).toThrow(/current input/);
   await expect(editor.acceptImport("upload")).rejects.toThrow(/current input/);
   expect(editor.state()).toBe(question);
   expect(imports.start).not.toHaveBeenCalled();
@@ -126,7 +213,7 @@ test("an edit that already left the queue still blocks an import decision", asyn
   const change = editor.perform({ do: "digit", digit: 0 });
   await sent.promise;
   try {
-    expect(() => editor.startImport("source.musicxml", 42)).toThrow(/current input/);
+    expect(() => editor.startImport("source.musicxml", 42, new AbortController())).toThrow(/current input/);
     await expect(editor.acceptImport("upload")).rejects.toThrow(/current input/);
     expect(imports.start).not.toHaveBeenCalled();
     expect(imports.accept).not.toHaveBeenCalled();

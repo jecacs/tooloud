@@ -199,7 +199,15 @@ function Position({ editor, state }: { editor: Editor; state: EditorState }) {
       }}
     >
       <label>
-        Bar <input key={number} name="bar" defaultValue={number} inputMode="numeric" size={3} autoComplete="off" />
+        Bar{" "}
+        <input
+          key={`${state.page.score.session}:${number}`}
+          name="bar"
+          defaultValue={number}
+          inputMode="numeric"
+          size={3}
+          autoComplete="off"
+        />
       </label>{" "}
       of {state.page.score.measureCount}, {describe(state)}
     </form>

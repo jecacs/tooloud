@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use librecompose_project_core::Rational;
 
-use super::super::{Issue, Source, SourceFormat, xml::Node};
-use super::{MAX_PROJECTION, Pitch, problem};
+use super::super::{Issue, Location, Source, SourceFormat, xml::Node};
+use super::{MAX_PROJECTION, Pitch, Review, problem};
 
 pub(super) struct Gpif {
     pub tuning: Vec<u8>,
@@ -13,7 +13,7 @@ pub(super) struct Gpif {
     pub program: u8,
     pub pickup: bool,
     pub bars: Vec<Bar>,
-    pub losses: BTreeSet<&'static str>,
+    pub review: Review,
 }
 
 pub(super) struct Bar {
@@ -106,6 +106,8 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
 
 pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
     let mut losses = BTreeSet::new();
+    let mut review = Review::default();
+    let mut let_ring = None;
     extras(
         root,
         &[
@@ -147,15 +149,36 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
         track,
         &[
             "Name",
+            "ShortName",
             "Transpose",
             "GeneralMidi",
             "MidiConnection",
+            "MIDISettings",
+            "Sounds",
             "Staves",
         ],
         &mut losses,
         "GP track settings, effects, lyrics or playback state are outside the notation profile.",
     );
-    let program = program(track, &mut losses)?;
+    let track_location = Location {
+        part: 1,
+        ..Location::default()
+    };
+    let mut renamed = false;
+    for field in ["Name", "ShortName"] {
+        renamed |=
+            optional(track, field)?.is_some_and(|label| !matches!(label.text(), "" | "Guitar"));
+    }
+    if renamed {
+        review.warnings.push(
+            problem(
+                "gpTrackLabel",
+                "The editor uses its Guitar label in place of the source track label.",
+            )
+            .at(track_location),
+        );
+    }
+    let program = program(track, &mut losses, &mut review, track_location)?;
     let transpose = required(track, "Transpose")?;
     if integer::<i8>(transpose, "Octave")? != -1 || integer::<i8>(transpose, "Chromatic")? != 0 {
         return Err(problem(
@@ -298,7 +321,14 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
             "GP voice markings are outside the editable profile.",
         );
         let mut beats = Vec::new();
-        for beat_id in refs(voice, "Beats")? {
+        for (beat_index, beat_id) in refs(voice, "Beats")?.enumerate() {
+            let location = Location {
+                part: 1,
+                staff: 1,
+                voice: 1,
+                measure: index as u16 + 1,
+                element: beat_index as u32 + 1,
+            };
             count += 1;
             if count > MAX_PROJECTION {
                 return Err(problem(
@@ -340,7 +370,11 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
                         ));
                     }
                     referenced_notes.insert(note_id);
-                    notes.push(read_note(lookup(&note_nodes, note_id)?, &mut losses)?);
+                    let note = lookup(&note_nodes, note_id)?;
+                    if optional(note, "LetRing")?.is_some() {
+                        let_ring.get_or_insert(location);
+                    }
+                    notes.push(read_note(note, &mut losses).map_err(|issue| issue.at(location))?);
                 }
             }
             beats.push(Beat {
@@ -369,18 +403,38 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
             "The GPIF contains unreferenced score definitions outside the projected score.",
         );
     }
+    if let Some(location) = let_ring {
+        review.losses.push(
+            problem(
+                "gpLetRing",
+                "The source uses the let ring technique, which the editor cannot represent.",
+            )
+            .at(location),
+        );
+    }
+    review.losses.extend(
+        losses
+            .into_iter()
+            .map(|message| problem("gpProfile", message)),
+    );
     Ok(Gpif {
         tuning,
         capo,
         program,
         bars,
         pickup: optional(master, "Anacrusis")?.is_some(),
-        losses,
+        review,
     })
 }
 
-fn program(track: &Node, losses: &mut BTreeSet<&'static str>) -> Result<u8, Issue> {
+fn program(
+    track: &Node,
+    losses: &mut BTreeSet<&'static str>,
+    review: &mut Review,
+    location: Location,
+) -> Result<u8, Issue> {
     let mut declared = BTreeSet::new();
+    let mut nondefault_route = false;
     for name in ["GeneralMidi", "MidiConnection", "MIDISettings"] {
         if let Some(node) = optional(track, name)? {
             if node.attribute("table") == Some("Percussion") {
@@ -392,9 +446,36 @@ fn program(track: &Node, losses: &mut BTreeSet<&'static str>) -> Result<u8, Issu
             if optional(node, "Program")?.is_some() {
                 declared.insert(integer::<u8>(node, "Program")?);
             }
+            // alphaTab's PlaybackInformation defaults are port 1, channels 0.
+            for (field, default) in [("Port", 1), ("PrimaryChannel", 0), ("SecondaryChannel", 0)] {
+                nondefault_route |= optional(node, field)?
+                    .is_some_and(|setting| setting.text().parse::<i64>() != Ok(default));
+            }
+            let basic_fields = [
+                "Program",
+                "Port",
+                "PrimaryChannel",
+                "SecondaryChannel",
+                "ForeOneChannelPerString",
+            ];
+            let fields = if name == "MidiConnection" {
+                if let Some(flag) = optional(node, "ForeOneChannelPerString")? {
+                    if !plain_field(flag) || !matches!(flag.text(), "true" | "false") {
+                        return Err(problem(
+                            "gpMidiRouting",
+                            "The GP per-string channel setting must be true or false.",
+                        )
+                        .at(location));
+                    }
+                    nondefault_route |= flag.text() == "true";
+                }
+                &basic_fields[..]
+            } else {
+                &basic_fields[..4]
+            };
             extras(
                 node,
-                &["Program", "Port", "PrimaryChannel", "SecondaryChannel"],
+                fields,
                 losses,
                 "GP MIDI settings beyond the declared instrument program are outside the notation profile.",
             );
@@ -407,6 +488,9 @@ fn program(track: &Node, losses: &mut BTreeSet<&'static str>) -> Result<u8, Issu
             {
                 declared.insert(integer::<u8>(midi, "Program")?);
             }
+        }
+        if !plain_sound_metadata(sounds, review, location)? {
+            losses.insert("GP sound definitions beyond one plain MIDI preset are outside the notation profile.");
         }
     }
     let Some(program) = declared.first().copied() else {
@@ -421,7 +505,95 @@ fn program(track: &Node, losses: &mut BTreeSet<&'static str>) -> Result<u8, Issu
             "The GP file has conflicting or unsupported instrument programs.",
         ));
     }
+    if program != 24 {
+        review.warnings.push(problem("gpMidiProgram", format!("The editor keeps the guitar notation and leaves source MIDI program {program} behind.")).at(location));
+    }
+    if nondefault_route {
+        review.warnings.push(
+            problem(
+                "gpMidiRouting",
+                "The editor leaves the source MIDI port, channel and per-string routing settings behind.",
+            )
+            .at(location),
+        );
+    }
     Ok(program)
+}
+
+fn plain_sound_metadata(
+    sounds: &Node,
+    review: &mut Review,
+    location: Location,
+) -> Result<bool, Issue> {
+    let [sound] = sounds.children.as_slice() else {
+        return Ok(false);
+    };
+    if sound.name != "Sound"
+        || sounds.has_attributes()
+        || !sounds.text().is_empty()
+        || sound.has_attributes()
+        || !sound.text().is_empty()
+        || sound
+            .children
+            .iter()
+            .any(|field| !matches!(field.name.as_str(), "Name" | "MIDI"))
+    {
+        return Ok(false);
+    }
+    let Some(midi) = optional(sound, "MIDI")? else {
+        return Ok(false);
+    };
+    let label = optional(sound, "Name")?;
+    if label.is_some_and(|field| !plain_field(field))
+        || midi.has_attributes()
+        || !midi.text().is_empty()
+        || midi.children.iter().any(|field| {
+            !matches!(field.name.as_str(), "Program" | "MSB" | "LSB") || !plain_field(field)
+        })
+    {
+        return Ok(false);
+    }
+    let mut nondefault_bank = false;
+    for key in ["MSB", "LSB"] {
+        if let Some(field) = optional(midi, key)? {
+            let value = field
+                .text()
+                .parse::<u8>()
+                .ok()
+                .filter(|value| *value <= 127)
+                .ok_or_else(|| {
+                    problem(
+                        "gpMidiBank",
+                        "A GP MIDI bank value must be between 0 and 127.",
+                    )
+                    .at(location)
+                })?;
+            nondefault_bank |= value != 0;
+        }
+    }
+    if nondefault_bank {
+        review.warnings.push(
+            problem(
+                "gpMidiBank",
+                "The editor leaves the source MIDI bank setting behind.",
+            )
+            .at(location),
+        );
+    }
+    if label.is_some_and(|name| !matches!(name.text(), "" | "Guitar")) {
+        review.warnings.push(
+            problem(
+                "gpSoundLabel",
+                "The editor leaves the source MIDI sound label behind.",
+            )
+            .at(location),
+        );
+    }
+    Ok(true)
+}
+
+fn plain_field(node: &Node) -> bool {
+    node.children.is_empty() && !node.has_attributes()
 }
 
 fn repeat(bar: &Node) -> Result<(bool, u8), Issue> {
@@ -585,7 +757,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
     }
     extras(
         node,
-        &["Properties", "InstrumentArticulation"],
+        &["Properties", "InstrumentArticulation", "LetRing"],
         losses,
         "GP note markings or techniques outside pitches and positions are excluded.",
     );

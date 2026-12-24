@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { type Editor, ImportReplyLost } from "./editor/editor.ts";
 import { reviewScore, uploadScore } from "./session/import.ts";
-import type { ImportLocation, ImportReport, ImportUpload } from "./session/protocol.ts";
+import type { ImportLocation, ImportReport, ImportSelection, ImportUpload } from "./session/protocol.ts";
 
 interface Job {
-  readonly session: string;
-  readonly revision: string;
+  readonly selection: ImportSelection;
   readonly controller: AbortController;
   token?: string;
   deciding?: boolean;
@@ -27,7 +26,7 @@ interface Props {
 
 function retire(job: Job, port: ImportUpload): void {
   job.controller.abort();
-  if (job.token) void port.cancel(job.token).catch(() => {});
+  void port.cancel(job.token ? { token: job.token } : job.selection).catch(() => {});
 }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -38,14 +37,13 @@ export function ImportScore({ editor, port, ready, session, revision, focusScore
   const input = useRef<HTMLInputElement>(null);
   const decline = useRef<HTMLButtonElement>(null);
   const active = useRef<Job | null>(null);
-  const admission = useRef(Promise.resolve());
   const phase = view?.state;
   const deciding = phase === "accepting" || phase === "uncertain";
   const review = view && "report" in view ? view.report : null;
 
   useEffect(() => {
     const job = active.current;
-    if (!job || job.deciding || (job.session === session && job.revision === revision)) return;
+    if (!job || job.deciding || (job.selection.session === session && job.selection.revision === revision)) return;
     active.current = null;
     retire(job, port);
     setNotice(null);
@@ -78,34 +76,27 @@ export function ImportScore({ editor, port, ready, session, revision, focusScore
 
   function choose(file: File): void {
     if (!canStart()) return;
-    const scope = editor.state()?.page.score;
-    if (!scope) return;
-    if (active.current) retire(active.current, port);
-    const job: Job = { session: scope.session, revision: scope.revision, controller: new AbortController() };
-    const { signal } = job.controller;
+    const controller = new AbortController();
+    let start: ReturnType<Editor["startImport"]>;
+    try {
+      start = editor.startImport(file.name, file.size, controller);
+    } catch (error) {
+      setNotice(messageOf(error));
+      return;
+    }
+
+    const previous = active.current;
+    const job: Job = { selection: start.selection, controller };
+    const { signal } = controller;
     active.current = job;
+    if (previous) retire(previous, port);
     setView({ state: "reading" });
 
-    // Keep admissions in selection order even if a previous start reply has not arrived.
-    const start = admission.current.then(async () => {
-      signal.throwIfAborted();
-      const open = editor.state()?.page.score;
-      if (job.session !== open?.session || job.revision !== open.revision)
-        throw new Error("The open score changed. Choose the file again to review it.");
-      const { token } = await editor.startImport(file.name, file.size);
-      job.token = token;
-      if (signal.aborted) retire(job, port);
-      signal.throwIfAborted();
-      return token;
-    });
-    admission.current = start.then(
-      () => {},
-      () => {},
-    );
-    void start
-      .then(async (token) => {
+    void start.reply
+      .then(async ({ token }) => {
+        if (active.current !== job) return;
+        job.token = token;
         await uploadScore(file, token, port, signal);
-        await port.finish(token);
         if (active.current !== job) return;
         setView({ state: "parsing" });
         const report = await reviewScore(token, port, signal);

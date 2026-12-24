@@ -5,21 +5,23 @@
 // src-tauri/linux/headless.sh --software node src-tauri/linux/import-check.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { look, openApp } from "./webview.mjs";
+import { look, openApp, PROGRAM } from "./webview.mjs";
 
 assert.equal(process.env.TOO_LOUD_WEBVIEW_KEYS, "webdriver", "Run through headless.sh --software");
+assert.equal(process.env.XDG_RUNTIME_DIR, "/run/too-loud");
 assert.equal(process.env.WAYLAND_DISPLAY, "outer");
 for (const path of ["/dev/dri", "/dev/snd", "/dev/input"]) assert.equal(existsSync(path), false, path);
 
 const INPUT = "input[aria-label='Score file']";
 const REVIEW = "[aria-labelledby='import-heading']";
 const FIXTURES = new URL("../../../../tests/fixtures/import/", import.meta.url);
+const GP_FIXTURE = "s1-guitar-synthetic.gp";
 const PAGE = {
   first: 1,
   count: 8,
@@ -128,37 +130,48 @@ async function review(app, file, format) {
 
 async function controls(app, previous) {
   const { session, revision } = previous.score;
+  const scope = { session, revision };
   const size = 64 * 1024 + 1;
-  const start = () => invoke(app, "import_start", { session, revision, name: "guitar.musicxml", size });
-  const { ok: first } = await start();
+  const start = (generation) => invoke(app, "import_start", { ...scope, generation, name: "guitar.musicxml", size });
+  const { ok: first } = await start("1");
   assert.ok(first?.token);
   const large = Buffer.alloc(size).toString("base64");
   const { error } = await invoke(app, "import_chunk", { token: first.token, offset: 0, data: large });
   assert.equal(error.reason, "badImportChunk");
-  const second = (await start()).ok;
+  const second = (await start("2")).ok;
   assert.notEqual(first.token, second.token);
   assert.equal((await invoke(app, "import_status", { token: first.token })).error.reason, "staleImport");
   const ended = await invoke(app, "import_cancel", { token: second.token });
   assert.ok(Object.hasOwn(ended, "ok"));
   assert.equal((await invoke(app, "import_status", { token: second.token })).error.reason, "staleImport");
+  assert.ok(Object.hasOwn(await invoke(app, "import_cancel", { ...scope, generation: "3" }), "ok"));
+  assert.equal((await start("3")).error.reason, "staleImport");
+  const next = (await start("4")).ok;
+  assert.ok(next?.token);
+  assert.ok(Object.hasOwn(await invoke(app, "import_cancel", { ...scope, generation: "3" }), "ok"));
+  assert.equal((await invoke(app, "import_status", { token: next.token })).ok.state, "uploading");
   const { error: noPath } = await invoke(app, "import_start", {
-    session,
-    revision,
+    ...scope,
+    generation: "5",
     name: "guitar.musicxml",
     size,
     path: "not-an-import-argument",
   });
   assert.match(String(noPath), /unknown field|invalid args/);
+  assert.ok(Object.hasOwn(await invoke(app, "import_cancel", { token: next.token }), "ok"));
   for (const command of ["import_path", "plugin:fs|read_file", "plugin:shell|execute"]) {
     assert.match(String((await invoke(app, command, {})).error), /not allowed/);
   }
   const now = (await invoke(app, "read", { session, page: PAGE })).ok;
   assert.deepEqual(oneNote(now), oneNote(previous));
   assert.deepEqual([now.score.revision, now.canUndo, now.canRedo], [revision, true, true]);
-  say("native oversized chunk, stale token, cancellation, path and permission refusals kept the score", {
-    session,
-    revision,
-  });
+  say(
+    "native oversized chunk, stale token, token and generation cancellation, and permission refusals kept the score",
+    {
+      session,
+      revision,
+    },
+  );
 }
 
 async function cleaned() {
@@ -173,20 +186,127 @@ async function cleaned() {
   }
 }
 
+function processInfo(pid) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  return { pid, state: fields[0], parent: Number(fields[1]), started: fields[19] };
+}
+
+/** Match only this WebDriver's editor and its guardian, parser and GP reader. */
+function gpProcesses(driverPid, worker, adapter, editor) {
+  const executable = (pid) => readlinkSync(`/proc/${pid}/exe`);
+  for (const id of readdirSync("/proc").filter((entry) => /^\d+$/.test(entry))) {
+    try {
+      const reader = processInfo(Number(id));
+      if (executable(reader.pid) !== "/usr/bin/node") continue;
+      const args = readFileSync(`/proc/${reader.pid}/cmdline`, "utf8").split("\0");
+      if (!args.some((arg) => arg.endsWith("/read-gp.mjs") && realpathSync(arg) === adapter)) continue;
+      const parser = processInfo(reader.parent);
+      const guardian = processInfo(parser.parent);
+      const window = processInfo(guardian.parent);
+      if (window.parent !== driverPid || executable(window.pid) !== editor) continue;
+      if (executable(parser.pid) === worker && executable(guardian.pid) === worker) {
+        return { reader, parser, guardian, window };
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ESRCH" && error.code !== "EACCES") throw error;
+    }
+  }
+  return null;
+}
+
+function signalReader(reader, signal) {
+  try {
+    if (processInfo(reader.pid).started !== reader.started) return false;
+    process.kill(reader.pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH" || error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function closeDuringGpImport() {
+  const worker = realpathSync(new URL("../../session/target/release/import-worker", import.meta.url));
+  const adapter = realpathSync(new URL("../../import/read-gp.mjs", import.meta.url));
+  const editor = realpathSync(PROGRAM);
+  const app = await openApp();
+  const controller = new AbortController();
+  let owned;
+  try {
+    async function holdReader() {
+      const deadline = performance.now() + 2000;
+      for (; performance.now() < deadline; ) {
+        controller.signal.throwIfAborted();
+        const found = gpProcesses(app.driverPid, worker, adapter, editor);
+        if (found && signalReader(found.reader, "SIGSTOP")) {
+          owned = found;
+          return;
+        }
+        await wait(2);
+      }
+      assert.fail("No GP reader started under the editor");
+    }
+    // Arm the observer before triggering the upload so a fast parse is seen.
+    await Promise.all([holdReader(), app.selectFile(INPUT, fileURLToPath(new URL(GP_FIXTURE, FIXTURES)))]);
+    await wait(40);
+    assert.equal(processInfo(owned.reader.pid).state, "T");
+    const active = gpProcesses(app.driverPid, worker, adapter, editor);
+    const pids = Object.fromEntries(Object.entries(owned).map(([role, { pid }]) => [role, pid]));
+    assert.deepEqual(Object.fromEntries(Object.entries(active ?? {}).map(([role, { pid }]) => [role, pid])), pids);
+
+    const start = performance.now();
+    await app.closeWindow(AbortSignal.timeout(2000));
+    const remaining = () => Object.values(pids).filter((pid) => existsSync(`/proc/${pid}`));
+    while (remaining().length > 0 && performance.now() - start < 2000) await wait(5);
+    assert.deepEqual(remaining(), [], "The editor or an owned import process stayed after native close");
+    const elapsedMs = Math.round(performance.now() - start);
+    assert.ok(elapsedMs <= 2000, "The native close waited too long for the held import");
+    say("WebDriver window close reaped a held GP reader, parser and guardian before namespace exit", {
+      pids,
+      elapsedMs,
+    });
+  } finally {
+    controller.abort();
+    try {
+      if (owned) signalReader(owned.reader, "SIGCONT");
+    } finally {
+      await app.end();
+      await cleaned();
+    }
+  }
+}
+
+async function editedScore(app) {
+  await observe(app);
+  await app.type("7", "5", "3", "Ctrl+Z");
+  const prior = await page(app);
+  const selected = await caret(app);
+  assert.equal(oneNote(prior).stop.fret, 5);
+  assert.deepEqual([prior.canUndo, prior.canRedo, await links(app)], [true, true, 2]);
+  return { prior, selected };
+}
+
+// Keep hand-issued generations away from the editor's first file choice.
+const commandCheck = await openApp();
+try {
+  const { prior, selected } = await editedScore(commandCheck);
+  await controls(commandCheck, prior);
+  assert.equal(await caret(commandCheck), selected);
+  assert.equal(await links(commandCheck), 2);
+} finally {
+  await commandCheck.end();
+  await cleaned();
+}
+
 for (const [file, format] of [
   ["guitar.musicxml", "musicXml"],
   ["guitar.mxl", "mxl"],
-  ["s1-guitar-synthetic.gp", "gpFamily"],
+  [GP_FIXTURE, "gpFamily"],
 ]) {
   const app = await openApp();
   try {
-    await observe(app);
-    await app.type("7", "5", "3", "Ctrl+Z");
-    const prior = await page(app);
-    const selected = await caret(app);
-    assert.equal(oneNote(prior).stop.fret, 5);
-    assert.deepEqual([prior.canUndo, prior.canRedo, await links(app)], [true, true, 2]);
-    if (format === "musicXml") await controls(app, prior);
+    const { prior, selected } = await editedScore(app);
 
     await review(app, file, format);
     assert.equal(await caret(app), selected);
@@ -312,4 +432,5 @@ try {
 } finally {
   await rm(temporary, { recursive: true, force: true });
 }
+await closeDuringGpImport();
 say("no editor, WebKit driver, WebKit helper or parser process remained", {});

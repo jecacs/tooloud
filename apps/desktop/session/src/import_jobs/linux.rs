@@ -31,6 +31,7 @@ pub(super) fn parse(
     let mut command = Command::new(executable);
     command
         .arg("--supervise")
+        .arg(std::process::id().to_string())
         .arg(&source.name)
         .current_dir("/")
         .env_clear();
@@ -133,7 +134,7 @@ fn exchange(
             }
         }
         if input.is_none() && output.is_none() {
-            match child.status()? {
+            match child.status().map_err(|_| pipe_error())? {
                 WaitStatus::Exited(_, 0) if sent == source.len() => return Ok(response),
                 WaitStatus::Exited(_, 1 | 126 | 127) => return Err(unavailable()),
                 WaitStatus::StillAlive => (),
@@ -195,7 +196,7 @@ impl OwnedChild {
         Pid::from_raw(i32::try_from(self.child.id()).expect("valid Linux process ID"))
     }
 
-    fn status(&self) -> Result<WaitStatus, CallError> {
+    fn status(&self) -> nix::Result<WaitStatus> {
         // Observe an exit without reaping the leader. This preserves ownership
         // of the process group ID until Drop has signalled it.
         match waitid(
@@ -204,7 +205,7 @@ impl OwnedChild {
         ) {
             Ok(status) => Ok(status),
             Err(nix::errno::Errno::EINTR) => Ok(WaitStatus::StillAlive),
-            Err(_) => Err(pipe_error()),
+            Err(error) => Err(error),
         }
     }
 }
@@ -227,7 +228,10 @@ impl Drop for OwnedChild {
                 thread::sleep(Duration::from_millis(5));
             }
         }
-        let _ = killpg(self.pid(), Signal::SIGKILL);
+        // ECHILD means we no longer own the group leader's process ID.
+        if self.status() != Err(nix::errno::Errno::ECHILD) {
+            let _ = killpg(self.pid(), Signal::SIGKILL);
+        }
         let _ = self.child.wait();
     }
 }

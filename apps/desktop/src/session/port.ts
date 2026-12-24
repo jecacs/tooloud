@@ -22,7 +22,7 @@ const IMPORT_CALLS = {
 
 type ImportCall = keyof typeof IMPORT_CALLS;
 type Call = "open" | "read" | "submit" | ImportCall;
-type Send = <T>(call: Call, body: object) => Promise<T>;
+type Send = <T>(call: Call, body: object, signal?: AbortSignal) => Promise<T>;
 const isImport = (call: Call): call is ImportCall => call in IMPORT_CALLS;
 
 /** The native window asks Rust directly. */
@@ -41,11 +41,12 @@ const native: Send = async <T>(call: Call, body: object) => {
  * session, through the development server. See vite.config.ts.
  */
 function preview(client: string): Send {
-  return async <T>(call: Call, body: object) => {
+  return async <T>(call: Call, body: object, signal?: AbortSignal) => {
     const response = await fetch(isImport(call) ? "/session/import" : "/session", {
       method: "POST",
       headers: { "x-client": client },
       body: JSON.stringify({ call, ...body }),
+      signal: signal ?? null,
     });
     if (!response.ok) throw new Error(await response.text());
     const answer = (await response.json()) as { ok: T } | { error: { reason: string; message: string } };
@@ -62,12 +63,11 @@ export function connect(): SessionPort {
     read: (session, page) => send<Page>("read", { session, page }),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
     imports: {
-      start: (session, revision, name, size) =>
-        send<{ token: string }>("importStart", { session, revision, name, size }),
-      chunk: (token, offset, data) => send<void>("importChunk", { token, offset, data }),
-      finish: (token) => send<void>("importFinish", { token }),
-      status: (token) => send<ImportStatus>("importStatus", { token }),
-      cancel: (token) => send<void>("importCancel", { token }),
+      start: (call, signal) => send<{ token: string }>("importStart", call, signal),
+      chunk: (token, offset, data, signal) => send<void>("importChunk", { token, offset, data }, signal),
+      finish: (token, signal) => send<void>("importFinish", { token }, signal),
+      status: (token, signal) => send<ImportStatus>("importStatus", { token }, signal),
+      cancel: (call) => send<void>("importCancel", call),
       accept: (token, operation) => send<ImportAccepted>("importAccept", { token, operation }),
     },
   };

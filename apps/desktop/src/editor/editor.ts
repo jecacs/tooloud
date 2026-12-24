@@ -11,12 +11,14 @@ import type {
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
+import { startScore } from "../session/import.ts";
 import type {
   Action,
   CaretRequest,
   CaretStop,
   Edit,
   ImportAccepted,
+  ImportSelection,
   ImportUpload,
   Intent,
   Page,
@@ -106,6 +108,7 @@ export type Gesture =
 
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
 const IMPORT_REPLY_MS = 2000;
+const LAST_IMPORT_GENERATION = (1n << 64n) - 1n;
 
 /** A decision may already have reached Rust. Only the same intent can reconcile it. */
 export class ImportReplyLost extends Error {
@@ -141,6 +144,7 @@ export class Editor {
   #queued = 0;
   /** Includes work already removed from the gesture queue but still awaiting its answer. */
   #pending = 0;
+  #importGeneration = 0n;
   #importDecision: { readonly token: string; readonly operation: string } | null = null;
   #accepting = false;
   #lastGesture = 0;
@@ -170,12 +174,21 @@ export class Editor {
       throw new Error("Finish or cancel the current input before importing a score.");
   }
 
-  startImport(name: string, size: number): Promise<{ readonly token: string }> {
+  /** Issues the selection before waiting for its upload token. */
+  startImport(
+    name: string,
+    size: number,
+    controller: AbortController,
+  ): { readonly selection: ImportSelection; readonly reply: ReturnType<typeof startScore> } {
     this.requireIdleForImport();
     const port = this.#port.imports;
     if (!port) throw new Error("Import is unavailable in this window.");
+    if (this.#importGeneration === LAST_IMPORT_GENERATION)
+      throw new Error("Open a new score before choosing another file.");
     const { session, revision } = this.#now().page.score;
-    return port.start(session, revision, name, size);
+    this.#importGeneration += 1n;
+    const selection = { session, revision, generation: this.#importGeneration.toString() };
+    return { selection, reply: startScore({ ...selection, name, size }, port, controller) };
   }
 
   async acceptImport(token: string): Promise<ImportAccepted> {
@@ -240,6 +253,7 @@ export class Editor {
   }
 
   #showOpened(score: EditorState["score"], page: Page): void {
+    if (page.score.session !== this.#state?.page.score.session) this.#importGeneration = 0n;
     this.#lostTargetThrough = 0;
     this.#waitingUndo = null;
     const fretted = page.score.parts[0]?.instrument.kind === "fretted";
