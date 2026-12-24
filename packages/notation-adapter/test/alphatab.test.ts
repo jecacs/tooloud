@@ -264,6 +264,29 @@ describe("notes on one string at one time, which nobody can play", () => {
     expect(await rowOf(7, "F#5")).toEqual(await rowOf(0, "B4"));
   });
 
+  test("stand closer to each other than to the next beat in a dense bar", async () => {
+    const length = value("thirtySecond");
+    const names = Array.from({ length: 16 }, (_, index) => [`high${index}`, `low${index}`] as const);
+    for (const [high, low] of [
+      [17, 12],
+      [12, 7],
+      [7, 0],
+    ] as const) {
+      const bar = names.map(([one, other], index) =>
+        notes(`e${index}`, `${index}/8`, length, tone(one, "E6", 2, high), tone(other, "B5", 2, low)),
+      );
+      const layout = await layOut(guitar([...bar, space("2", value("half"))]), 2.5, 641);
+      const gaps = names.flat().map((name, index, all) => {
+        const [here, next] = [boxOf(layout, name), all[index + 1]];
+        return next === undefined ? Number.NaN : boxOf(layout, next).x - here.x - here.width;
+      });
+      const inRow = gaps.filter((_, index) => index % 2 === 0);
+      const between = gaps.filter((gap, index) => index % 2 === 1 && !Number.isNaN(gap));
+      expect([inRow.length, between.length]).toEqual([16, 15]);
+      expect(Math.min(...between) / Math.max(...inRow), `${high} and ${low}`).toBeGreaterThan(1.4);
+    }
+  });
+
   test("have no line behind them", async () => {
     const chord = [tone("moved", "E5", 2, 5), tone("there", "B4", 2, 0)];
     const layout = await layOut(guitar([notes("e1", "0", quarter, ...chord), ...restOfBar]));

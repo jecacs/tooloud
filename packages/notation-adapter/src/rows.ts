@@ -48,9 +48,10 @@ export class FretRows {
       if (!member) return measure(text);
       const { row, index } = member;
       const widths = row.map((number) => measure(number).width);
-      member.left = sum(widths.slice(0, index)) + index * AIR;
+      // Half of the air stands at each end of the row, so the row of the next beat is farther away than its own numbers.
+      member.left = sum(widths.slice(0, index)) + (index + 0.5) * AIR;
       member.width = widths[index] ?? 0;
-      return { width: sum(widths) + (row.length - 1) * AIR, height: measure(row[index] ?? "").height };
+      return { width: sum(widths) + row.length * AIR, height: measure(row[index] ?? "").height };
     };
     canvas.fillText = (text, x, y) => {
       const member = this.#standIns.get(text);
