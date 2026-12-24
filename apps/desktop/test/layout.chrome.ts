@@ -163,6 +163,30 @@ test.concurrent("a question inside of a dense bar stays in sight while the score
   expect(await window.caretInSight()).toBe(true);
 });
 
+test.concurrent("a finding inside of a dense bar stays in sight when the score cannot be drawn again", async () => {
+  const { window, asked, finish } = await openSlow(720);
+  const { zoomIn } = window.shortcuts;
+  const dense = Array(16).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat();
+  const conflict = ["1", "2", "ArrowDown", "1", "2", "ArrowUp", "Alt+ArrowDown"];
+  await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn, ...dense, ...Array(15).fill("ArrowLeft"), ...conflict);
+  await finish((await asked()) - 1);
+  expect(await window.drawingWidth()).toBeGreaterThan(1500);
+  expect(await window.message()).toBe("One string cannot sound two notes at once.");
+  expect(await window.isInSight("message")).toBe(true);
+  expect(await window.caretInSight()).toBe(true);
+  await window.page.setViewportSize({ width: 760, height: 820 });
+  await window.settle();
+  await finish((await asked()) - 1, "no room");
+  expect(await window.message()).toMatch(/^Bar 1, beat 3 1\/8\s+One string cannot sound two notes at once\.$/);
+  expect(await window.isInSight("message")).toBe(true);
+  await window.page.getByRole("button", { name: "Try again" }).click();
+  await window.settle();
+  await finish((await asked()) - 1);
+  expect(await window.message()).toBe("One string cannot sound two notes at once.");
+  expect(await window.isInSight("message")).toBe(true);
+  expect(await window.caretInSight()).toBe(true);
+});
+
 test.concurrent("a pending fingering stays actionable after a failure and attaches to the retried drawing", async () => {
   const { window, finish } = await openSlow();
   const sheet = window.page.getByRole("application", { name: "Score" });

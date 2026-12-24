@@ -299,8 +299,12 @@ test.concurrent("a finding comes in sight as a whole, also after one with the sa
     expect(await window.message()).toBe("One string cannot sound two notes at once.");
     expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
   }
-  // A low window has no room for the finding and the staff. A finding asks nothing, so the caret goes first.
+  // A low window shows the caret in the TAB with the finding, but not the whole bar.
   await window.page.setViewportSize({ width: 1360, height: 480 });
+  await window.settle();
+  expect(await window.isInSight("message")).toBe(true);
+  expect(await window.caretInSight()).toBe(true);
+  // It has no room for the finding and the staff. A finding asks nothing, so the caret goes first.
   await window.press(window.shortcuts.staff);
   expect(await window.text()).toContain("Bar 3, beat 1, at E5: E5,");
   expect(await window.isInSight("message")).toBe(false);
