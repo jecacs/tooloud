@@ -318,7 +318,7 @@ The native [timing check](../../apps/desktop/src-tauri/linux/cost.mjs) on the co
 
 ## Crowded signs and far ledger lines
 
-**24 December 2026 · Local corrections after `3670e8e`.** The architecture review of `3670e8e` found three places where the drawing and the pointer disagreed. Its review of the first correction found a fourth. All four are corrected on this branch, and so are the faults that an [independent review](#what-the-independent-review-found) found beside them. Rust, the commands, the history, the dependencies and the musical rules are the same as at `3670e8e`.
+**24 December 2026 · Local corrections after `3670e8e`.** The architecture review of `3670e8e` found three places where the drawing and the pointer disagreed. Its review of the first correction found a fourth. All four are corrected on this branch. An [independent review](#what-the-independent-review-found) found more. The seven faults in its table are corrected too, and the smaller ones that stay are among the [limits](#limits-of-these-corrections). Rust, the commands, the history, the dependencies and the musical rules are the same as at `3670e8e`.
 
 The pictures show Chrome on Linux after the same keys and clicks.
 
@@ -362,23 +362,24 @@ Two reviewers who had not written the corrections checked them at `323766e`, one
 | Fault | Since | Correction | Commit |
 |---|---|---|---|
 | alphaTab's credit went out of sight above a dense bar 1 of a long score. alphaTab ends it at the last bar line of the first line, and that line now reached out of the window. | `eb4d8c9` | alphaTab still finds the place, but inside of the window. The credit stands where it stands without a dense bar. | `60411db` |
-| A jump from the far end of a dense bar into the second bar of another line left the clef and the first bar of that line outside. | `eb4d8c9` | A line that fits shows from its clef. | `d4f5c17` |
-| In a bar wider than the window the finding stayed behind the edge when the caret went from one conflict to the next. The browser scrolled to a message only when its words changed. | `eb4d8c9` | The line, the caret and the message come into sight whenever one of them changes. | `ccfb9e5`, `af772a3` |
+| A jump from the far end of a dense bar into a later bar of another line left the clef and the beginning of that line outside. | `eb4d8c9` | A line that fits shows from its clef. | `d4f5c17` |
+| In a bar wider than the window the finding stayed behind the edge when the caret went from one conflict to the next. The editor scrolled to a message only when its words changed. | `eb4d8c9` | The line, the caret and the message come into sight whenever one of them changes. | `ccfb9e5`, `af772a3` |
 | The list of ways to play a pitch reached below the window. It begins with the same words as the refusal before it. | Before `3670e8e` | The same rule. In a window too low for all of them a question goes first, and the caret comes back after the answer. | `ccfb9e5`, `af772a3` |
 | With a step of a 32nd, the last place of an empty beat lay under the next fret number of two digits. A click on the caret there chose the next note. | Before `3670e8e` | The places of an empty beat share the room before the next note. | `d589054` |
-| In Chrome a wheel that went past the clef, and then a click, led back in the history of the browser. The score was lost, because it is only in memory. The native window has no such gesture. | More likely since `eb4d8c9` | The page keeps the wheel to itself. | `fa29402` |
+| In Chrome a wheel that went past the clef, and then a click, led back in the history of the browser. The score was lost, because it is only in memory. The native window has no such gesture. | Before `3670e8e`, more likely since `eb4d8c9` | The page keeps the wheel to itself. | `fa29402` |
 | Where two notes shared a string at every beat of a dense bar, the last number of a row stood nearer to the next beat than to its own neighbor. The TAB seemed to pair the wrong notes. | `ad5729a` | Half of the air inside of a row stands at its ends too, so the next beat is always farther away. | `374bd14` |
 
-The first forms of the scrolling rule had flaws of their own, which the reviewers found as well. After a question in a low window the caret stayed out of sight, and so did a finding beside a drawing that had failed. A refusal that ended before the answer of Rust moved the sheet back for a moment. `af772a3`, `b1fa4d8` and `a9e0244` correct them, and `02772e8` lets a screen reader hear a second refusal in the same words. The rule is now: the bar, then the message, then the caret, and the last one wins where there is no room for all. A question or a refusal goes after the caret until it ends, and so does a message without a drawing.
+The first forms of the scrolling rule had flaws of their own, which the reviewers found as well. After a question in a low window the caret stayed out of sight, and so did a finding beside a drawing that had failed. After a click on the other hand of a piano a refusal ended before the answer of Rust. The sheet went back to the old caret first and ended up to 75 points away from where it had been. `af772a3`, `b1fa4d8` and `a9e0244` correct them. `02772e8` gives a second refusal in the same words a new paragraph, so that a screen reader can hear it. The rule is now: the line from its clef to the end of the bar, then the message, then the caret, and the last one wins where there is no room for all. A question or a refusal goes after the caret until it ends, and so does a message without a drawing.
 
-For the places of an empty beat a reviewer clicked the caret at each of 1,210 places in 24 random bars. 29 clicks led elsewhere at `3670e8e` and 16 at `323766e`. The same run on the corrected code found none. Neither did 114,905 simulated clicks on whole pages, where 2,672 went wrong at `323766e`.
+For the places of an empty beat a reviewer clicked the caret at each of 1,210 places in 24 random bars. 29 clicks led elsewhere at `3670e8e` and 16 at `323766e`. The same run on the corrected code found none. Neither did 114,905 simulated clicks on whole pages, where 2,949 went wrong at `323766e`.
 
 In the native window at 200% a walk over 32 conflicts in one bar cut 24 findings at `323766e`, and the list of ways to play a pitch was cut in bars 3 to 8. With the corrected program all 32 findings and all eight lists are whole.
+
 ### What the adapter takes from inside alphaTab
 
 No public display setting of alphaTab 1.9.0 lets one line of a page be wider than the page. For the dense bar the [adapter](../../packages/notation-adapter/src/alphatab.ts) therefore replaces a **private method, `_scaleToWidth(system, width)`,** in the layout of each drawing. alphaTab calls it once for every line, after it has chosen the line breaks. The replacement passes on a larger width where the signs need one, and the original does the rest.
 
-In such a line it also replaces the private method `_placeAttribution(skyline)` of each staff, with which alphaTab finds the place of its credit. During that call the last bar ends where the page does. The original does the rest here too, so the credit stays above everything that is drawn there.
+In such a line it also replaces the private method `_placeAttribution(skyline)` of each staff, with which alphaTab finds the place of its credit. During that call the last bar ends where the page does. The original does the rest here too, so the credit gets the height that alphaTab gives it above any other line.
 
 | Name in alphaTab | What it gives | Public |
 |---|---|---|
@@ -388,7 +389,7 @@ In such a line it also replaces the private method `_placeAttribution(skyline)` 
 | `allStaves` of a system, `barRenderers` and `_placeAttribution` of a staff | Where the credit stands above such a line | No |
 | `ScoreRenderer.canvas`, `measureText`, `fillText` | Used for the [numbers that share a string](../../packages/notation-adapter/src/rows.ts) | Yes |
 
-**The version stays pinned to 1.9.0** in the package and in the lockfile. An update could end this without any error: if only the first method gets another name, alphaTab squeezes dense bars again and says so in the console at most. That is why these tests come before every update.
+**The version stays pinned to 1.9.0** in the package and in the lockfile. An update could end this without any error. If the first method gets another name, alphaTab squeezes dense bars again and says so in the console at most. If the second one does, the credit leaves the window. That is why these tests come before every update.
 
 ```sh
 npm test -- packages/notation-adapter
@@ -402,11 +403,11 @@ Each of these names was taken away once, as an update might do. The tests of the
 
 | Where | What it checks |
 |---|---|
-| [`dense.chrome.ts`](../../apps/desktop/test/dense.chrome.ts) | The 7 between two notes with its onset, pitch and identities, through Undo and Redo. A click into all 16 gaps at fret 0 and at fret 12, also after scrolling and resizing. The end of the bar by keyboard and by wheel. The refused fret below an empty and a dense bar, with the refusal of Rust and the history behind it. The finding of every conflict in a wide bar, the way back to the other lines, a wheel past the clef, the credit above such a bar, and a click on every place of an empty beat. |
+| [`dense.chrome.ts`](../../apps/desktop/test/dense.chrome.ts) | The 7 between two notes with its onset, pitch and identities, through Undo and Redo. A click into all 16 gaps at fret 0 and at fret 12, also after scrolling and resizing. The end of the bar by keyboard and by wheel. The refused fret below an empty and a dense bar, with the refusal of Rust and the history behind it. The findings along a wide bar, all but the last, the way back to the other lines, a wheel past the clef, the credit above such a bar, and a click on every place of an empty beat. |
 | [`conflict.chrome.ts`](../../apps/desktop/test/conflict.chrome.ts) | Both heads and both numbers picked at 60, 100 and 200%, without an edit. A new fret for each changes only that note. The finding goes with Undo and comes back with Redo. |
 | [`ledger.chrome.ts`](../../apps/desktop/test/ledger.chrome.ts) | The head of a D7, the same height on the next beat, one place lower, and the string above it, at 60, 100 and 200%. What is written there is one step of the history. The same for a low note of a piano. |
 | [`window.chrome.ts`](../../apps/desktop/test/window.chrome.ts) | The whole list of ways to play a pitch, and a finding after another one with the same words. The caret in a window that gets lower, and in one with no room for it beside a question. A click on the other hand of a piano while a refusal is open. What is new in the page after a second refusal in the same words. |
-| [`layout.chrome.ts`](../../apps/desktop/test/layout.chrome.ts) | A question and a finding inside of a dense bar while the score is drawn again, and when that fails |
+| [`layout.chrome.ts`](../../apps/desktop/test/layout.chrome.ts) | A question inside of a dense bar while the score is drawn again, and a finding there when that fails |
 | [`alphatab.test.ts`](../../packages/notation-adapter/test/alphatab.test.ts), [`drawing.chrome.ts`](../../packages/notation-adapter/test/drawing.chrome.ts) | Rows of two and three numbers, also from two voices, against the painted signs, and their distance from the next beat. No number covers another one in any score. Only a bar that cannot fit is wider than the page, and the credit stays in the width of the page. |
 | [`hit.test.ts`](../../packages/notation-adapter/test/hit.test.ts), [`typing.test.ts`](../../apps/desktop/test/typing.test.ts) | Which staff, string and gap a point belongs to, at six scales. The room of an empty beat before the next number or head. A click beyond the last playable place. What the window hears when a refusal ends. |
 | [`click-check.mjs`](../../apps/desktop/src-tauri/linux/click-check.mjs) | The four cases of the architecture review in the native window on Linux |
@@ -427,7 +428,7 @@ Chrome 159 and the native window on the same Linux computer as [before](#revisio
 | `click-check`, `shell-check`, `focus-check` and `lifecycle-check` in the native window | Pass. The focus check uses a stand-in for a plug-in window. |
 | `./scripts/check.sh`, release tests and documentation of the core | 918 tests pass in each profile. No Rust file changed since `3670e8e`. |
 
-**Cost.** One digit changes the fret of a note. The version of `3670e8e` and the one of `02772e8` took turns, five times each in Chrome and three times in the native window. The table shows milliseconds from the key to the new drawing, median and 95th percentile, each the middle value of its runs. The differences are smaller than those between two runs of the same version.
+**Cost.** One digit changes the fret of a note. The version of `3670e8e` and the one of `02772e8` took turns, five times each in Chrome and three times in the native window. The table shows milliseconds from the key to the new drawing, median and 95th percentile, each the middle value of its runs. No difference is larger than the one between two runs of the corrected version.
 
 | | Chrome: before | after | Native: before | after |
 |---|---:|---:|---:|---:|
@@ -436,7 +437,7 @@ Chrome 159 and the native window on the same Linux computer as [before](#revisio
 | Bars 241–256 of 256 | 9.9 / 15.4 | 9.8 / 17.3 | 10 / 14 | 10 / 15 |
 | 8 bars beside simulated meters | 19.1 / 21.9 | 19.4 / 21.9 | 4 / 9 | 4 / 7 |
 
-The layout of 16 bars alone takes 3.2 ms before and after, in 160 turns. To find the staff under a click takes 0.04 ms instead of 0.001 ms, because it now looks at the notes too. The nearest of eight places in an empty beat takes up to 0.7 ms more.
+The layout of 16 bars alone takes 2.4 ms before and 2.5 ms after, medians of 160 turns. To find the staff under a click takes 0.03 ms instead of 0.001 ms, because it now looks at the notes too. This grows with the square of the number of bars. All 256 bars in one drawing would take 5 ms, but the editor never draws more than 16. The nearest of eight places in an empty beat takes up to 0.7 ms more.
 
 | Platform | State |
 |---|---|
@@ -450,10 +451,13 @@ The layout of 16 bars alone takes 3.2 ms before and after, in 160 turns. To find
 - A row of numbers is as wide as all its numbers and the air around them. Three frets of two digits take 88 points at 100%. Other numbers of that chord get an equally wide hole in their string.
 - In the TAB the arrow keys reach only the first number of a row. A click, or the staff, reaches the others.
 - Below 100% the warning frames of two neighbors in a row overlap a little. The numbers do not.
-- A chord with three neighboring tones, two of them on one line of the staff, such as F5, F♯5 and G5, has two heads at one place. alphaTab draws it so on any strings. The TAB shows and finds all three.
+- A chord of three neighboring tones, the lower two of them on one line or in one space of the staff, such as F5, F♯5 and G5, has two heads at one place. alphaTab draws it so on any strings. The TAB shows and finds all three.
 - While no note in a line of the page is that high, a click at the height of a D7 means the line above. On the staff the arrow keys reach every place in any case. On the first line of the page the highest places lie above the edge of the sheet, and there the caret can be out of sight. The line below the score still names its place.
-- When a drawing fails, the notice with "Try again" stands at the end of the sheet and can be out of sight in a long score. This is older than the corrections.
+- In a dense bar of a piano two empty beats can stand so close together that a place between them has no pixel of its own. This holds for 228 of 104,228 places in random scores, against 1,624 at `323766e`. The arrow keys reach them.
+- When a drawing fails, the notice with "Try again" stands at the end of the sheet. It is out of sight below a long score, and in a low window below any score. This is older than the corrections.
 - A click on the text of a message means the music under it. This is older too.
 - While the drawing of a dense bar is pending or has failed, a question stands at the left edge of the sheet, and the sheet goes there. It comes back with the drawing.
 - Only the alphaTab adapter prints rows. Verovio, which stays in the comparison, still prints such numbers over each other.
-- The room for a dense bar depends on [private names of alphaTab](#what-the-adapter-takes-from-inside-alphatab).
+- alphaTab's credit above a dense first bar goes out of sight when the sheet scrolls sideways, as it does everywhere when the sheet scrolls down. If the bar has several voices, alphaTab can print the credit over a rest, as before.
+- The room for a dense bar and the place of the credit above it depend on [private names of alphaTab](#what-the-adapter-takes-from-inside-alphatab).
+- No real screen reader was tried. The tests see what changes in the page.
