@@ -92,8 +92,11 @@ export async function openWindow(
     // The end of a wait alone does not say why, so everything else that went wrong is told after it.
     const [first = [], second] = pages;
     const text = textOf([error as Error, ...(second ?? first)]);
-    // A new error knows its place in the check. Vitest prints failures with the same stack only once.
-    throw new Error(second ? `${text}\nOn the first page:\n${textOf(first)}` : text, { cause: error });
+    const failure = new Error(second ? `${text}\nOn the first page:\n${textOf(first)}` : text, { cause: error });
+    // Vitest prints failures with the same stack only once. So this one has its place in the check, all
+    // that went wrong, and the stack of the error that ended the start.
+    failure.stack += `\n${asWords(`${(error as Error).stack}`)}`;
+    throw failure;
   } finally {
     late.stop();
   }
@@ -101,8 +104,11 @@ export async function openWindow(
 
 /** The messages of these errors, each of them once and without the log that Playwright adds. */
 function textOf(errors: readonly Error[]): string {
-  return [...new Set(errors.map(({ message }) => message.replace(/\nCall log:.*/s, "")))].join("\n");
+  return [...new Set(errors.map(({ message }) => asWords(message.replace(/\nCall log:.*/s, ""))))].join("\n");
 }
+
+/** Vitest takes a line that begins with "at" for a place in a file, and can fail on those of a page. */
+const asWords = (text: string) => text.replace(/^( *)at /gm, "$1in ");
 
 interface Opening {
   readonly coming: Promise<Page>;
@@ -171,15 +177,13 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
   try {
     return await Promise.race([loading, failed, late]);
   } catch (error) {
-    if (error instanceof Dropped) {
-      // Another fault can still show up until the page is closed.
-      await Promise.race([giveUp(), late]);
-      throw troubles.find((trouble) => !(trouble instanceof Dropped)) ?? error;
-    }
+    const mayRepeat = error instanceof Dropped;
     const patience = timeLimit(CLOSING, "the page does not close");
-    await Promise.race([giveUp(), patience.passed]).catch((reason: Error) => troubles.push(reason));
+    const end = Promise.race([giveUp(), patience.passed, ...(mayRepeat ? [late] : [])]);
+    await end.catch((reason: Error) => troubles.push(reason));
     patience.stop();
-    throw error;
+    // Another fault can show up until the page is closed. Then a second page would hide it.
+    throw (mayRepeat && troubles.find((trouble) => !(trouble instanceof Dropped))) || error;
   } finally {
     page.off("requestfailed", onRequestFailed);
     page.off("pageerror", onPageError);

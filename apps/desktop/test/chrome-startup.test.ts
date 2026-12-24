@@ -226,7 +226,9 @@ const dropped = (page: FakePage) => page.loses("App.tsx");
 const refused = (page: FakePage) => page.loses("main.tsx", REFUSED);
 const threw = (page: FakePage) => page.throws("Error", "the other fault");
 const said = (page: FakePage) => page.says("the other fault");
-const saidLater = (page: FakePage) => page.says("a later fault");
+/** React writes like this. */
+const LATER = ["a later fault", "", "in several lines"];
+const saidLater = (page: FakePage) => page.says(LATER.join("\n"));
 
 /** The fault that ended the start, and then everything else that went wrong. */
 const told = () => error?.message.split("\n") ?? [];
@@ -400,8 +402,10 @@ describe("a window with another fault", () => {
   test.each(["page", "platform", "goto", "#caret-text", ".caret", "frame"] as const)(
     "tells at once what went wrong at %s",
     async (step) => {
-      await open([{ [step]: () => Promise.reject(new Error("Chrome has crashed")) }]);
+      const reason = new Error("Chrome has crashed");
+      await open([{ [step]: () => Promise.reject(reason) }]);
       expect(told()).toEqual(["Chrome has crashed"]);
+      expect(error?.cause).toBe(reason);
       expect(chrome.journal).toEqual([...upTo(1, step), ...(step === "page" ? [] : ["1 close"])]);
     },
   );
@@ -458,10 +462,11 @@ describe("a window with another fault", () => {
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close", ...upTo(2, "#caret-text"), "2 close"]);
   });
 
-  test("tells the other fault of the second page and not that it lost a file too", async () => {
+  test("tells the other fault of the second page before the file that it lost too", async () => {
     await open([{ goto: stuckAfter(dropped) }, { goto: stuckAfter(dropped, refused) }]);
-    expect(told()[0]).toBe(`${ADDRESS}main.tsx: ${REFUSED}`);
-    expect(chrome.pages).toHaveLength(2);
+    const lost = `${ADDRESS}App.tsx: ${DROPPED}`;
+    const inConsole = `Failed to load resource: ${REFUSED}`;
+    expect(told()).toEqual([`${ADDRESS}main.tsx: ${REFUSED}`, lost, inConsole, ON_THE_FIRST_PAGE, lost]);
   });
 
   test("gets ready and hands over the complaint if only the console tells a fault", async () => {
@@ -481,11 +486,33 @@ describe("a window with another fault", () => {
     expect(error?.message).toContain(words);
   });
 
+  test("has a stack with its place in the check and with everything that the page told", async () => {
+    const fault = new TypeError("bars is not iterable");
+    fault.stack = `${fault}\n    at draw (${ADDRESS}Score.tsx:200:11)\n    at App (${ADDRESS}App.tsx:9:3)`;
+    const fails = (page: FakePage) => {
+      page.says(`the other fault\n    at Meters (${ADDRESS}Meters.tsx:20:5)`);
+      page.emit("pageerror", fault);
+      page.says("a later fault");
+    };
+    await open([{ "#caret-text": stuckAfter(fails) }]);
+    expect(error?.cause).toBe(fault);
+    // Vitest prints failures with the same stack only once, even if their causes differ.
+    expect(error?.stack).toMatch(/^ +at .*chrome-startup\.test\.ts/m);
+    expect(error?.stack).toContain("the other fault");
+    expect(error?.stack).toContain(`draw (${ADDRESS}Score.tsx:200:11)`);
+    // Vitest looks for a file for each line that begins with "at", and can fail on those of a page.
+    expect(error?.stack).toContain(`Meters (${ADDRESS}Meters.tsx:20:5)`);
+    expect(error?.stack).not.toMatch(/^ +at .*\.tsx/m);
+  });
+
   test("tells its fault and that the page does not close", async () => {
     const close = () => Promise.reject(new Error("it does not close"));
     await open([{ goto: lostDocument(REFUSED), close }]);
     expect(told()[0]).toContain(REFUSED);
     expect(told().at(-1)).toBe("it does not close");
+
+    await open([{ goto: lostDocument(DROPPED) }, { goto: lostDocument(REFUSED), close }]);
+    expect(told()[told().indexOf(ON_THE_FIRST_PAGE) - 1]).toBe("it does not close");
 
     // Without its end there is no second page.
     await open([{ goto: lostDocument(DROPPED), close }]);
@@ -525,26 +552,15 @@ describe("a window that does not get ready", () => {
   test("tells with a missing caret what the page has said, but nothing twice", async () => {
     void open([{ ".caret": stuckAfter(said, said, saidLater, said) }]);
     await pass(5000);
-    expect(told()).toEqual(["page.waitForSelector: Timeout 5000ms exceeded.", "the other fault", "a later fault"]);
+    expect(told()).toEqual(["page.waitForSelector: Timeout 5000ms exceeded.", "the other fault", ...LATER]);
   });
 
   test("tells after 30 seconds what went wrong on both pages", async () => {
     void open([{ "#caret-text": stuckAfter(dropped) }, { "#caret-text": stuckAfter(said, saidLater) }]);
     await pass(30_000);
     expect(told()[0]).toContain("30 seconds");
-    const second = ["the other fault", "a later fault"];
-    expect(told().slice(1)).toEqual([...second, ON_THE_FIRST_PAGE, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(told().slice(1)).toEqual(["the other fault", ...LATER, ON_THE_FIRST_PAGE, `${ADDRESS}App.tsx: ${DROPPED}`]);
     expect(chrome.options).toHaveLength(2);
-  });
-
-  test("fails at its own place in a check", async () => {
-    void open([{ "#caret-text": stuckAfter(said) }]);
-    await pass(30_000);
-    // Vitest prints failures with the same stack only once, so the stack needs the place and the faults.
-    expect(error?.stack).toContain("the other fault");
-    expect(error?.stack).toContain("chrome-startup.test.ts");
-    // What ended the start keeps its own stack.
-    expect(String(error?.cause)).toBe("Error: the window was not ready after 30 seconds");
   });
 
   test("closes a page that comes too late", async () => {
@@ -591,18 +607,6 @@ describe("a window that does not get ready", () => {
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close", ...upTo(2, ".caret"), "2 close"]);
   });
 
-  test("fails after 30 seconds if the first page never closes", async () => {
-    const { step, release } = held();
-    void open([{ goto: lostDocument(DROPPED), close: step }]);
-    await pass(29_999);
-    expect(error).toBeUndefined();
-    await pass(1);
-    expect(error?.message).toContain("30 seconds");
-    expect(chrome.options).toHaveLength(1);
-    release();
-    await idle();
-  });
-
   test("waits 5 seconds for the end of a page and not longer", async () => {
     const { step, release } = held();
     void open([{ goto: lostDocument(REFUSED), close: step }]);
@@ -611,6 +615,37 @@ describe("a window that does not get ready", () => {
     await pass(1);
     expect(told()[0]).toContain(REFUSED);
     expect(told().at(-1)).toBe("the page does not close");
+    release();
+    await idle();
+  });
+
+  test("gets no second page if the first one does not close within 5 seconds", async () => {
+    const { step, release } = held();
+    void open([{ goto: lostDocument(DROPPED), close: step }]);
+    await pass(4999);
+    expect(error).toBeUndefined();
+    await pass(1);
+    expect(told().slice(0, 2)).toEqual(["the page does not close", `${ADDRESS}: ${DROPPED}`]);
+    expect(chrome.options).toHaveLength(1);
+    release();
+    await idle();
+  });
+
+  test("fails after 30 seconds even if the first page is still closing", async () => {
+    const { step, release } = held();
+    const goto = async (page: FakePage) => {
+      await new Promise((resolve) => setTimeout(resolve, 28_000));
+      lostDocument(DROPPED)(page);
+    };
+    void open([{ goto, close: step }]);
+    await pass(29_999);
+    expect(chrome.journal).toContain("1 close");
+    expect(error).toBeUndefined();
+    await pass(1);
+    expect(told()[0]).toContain("30 seconds");
+    expect(told()).toContain(`${ADDRESS}: ${DROPPED}`);
+    expect(chrome.options).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
     release();
     await idle();
   });
