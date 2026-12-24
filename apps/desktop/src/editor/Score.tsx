@@ -20,6 +20,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -194,6 +195,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const around = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLDivElement>(null);
+  const message = useRef<HTMLDivElement>(null);
   const [stage, setStage] = useState<Stage | null>(null);
   const [installed, setInstalled] = useState<Installed | null>(null);
   const [width, setWidth] = useState(0);
@@ -260,11 +262,13 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const showSeparateMessage = !music && (question || failure !== null);
 
   const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a moved caret has to stay in sight
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what moves or changes has to stay in sight
   useEffect(() => {
-    // Both views of the bar if they fit, and the caret in any case.
-    for (const mark of [around, caret]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [caretX, caretY, shown, height]);
+    // The last one wins where the window has no room for all: the caret, or a question until it is answered.
+    const place = [around, caret];
+    for (const mark of state.problem ? [...place, message] : [message, ...place])
+      mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [caretX, caretY, shown, height, state.problem, showSeparateMessage]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
@@ -301,7 +305,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
       onPointerDown={onPointerDown}
     >
       {first > 1 && <MoreBars label="Earlier bars" onUse={() => void editor.perform({ do: "goto", bar: first - 1 })} />}
-      {showSeparateMessage && <Message editor={editor} state={state} guide={null} width={width} />}
+      {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
       <div className="page">
         <div ref={host} className="drawing" aria-hidden="true" />
         {marks && (
@@ -324,7 +328,9 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
             </div>
           </div>
         )}
-        {music && <Message editor={editor} state={state} guide={music.guide} width={music.messageWidth} />}
+        {music && (
+          <Message box={message} editor={editor} state={state} guide={music.guide} width={music.messageWidth} />
+        )}
       </div>
       {last < score.measureCount && (
         <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />
@@ -368,6 +374,7 @@ function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
 }
 
 interface MessageProps {
+  readonly box: RefObject<HTMLDivElement | null>;
   readonly editor: Editor;
   readonly state: EditorState;
   readonly guide: Box | null;
@@ -378,15 +385,10 @@ interface MessageProps {
 /**
  * Shows the question or finding beside its music, or with a bar and beat while the drawing is unavailable.
  */
-function Message({ editor, state, guide, width }: MessageProps) {
-  const box = useRef<HTMLDivElement>(null);
+function Message({ box, editor, state, guide, width }: MessageProps) {
   const { problem } = state;
   const finding = selectedNote(state)?.diagnostics[0];
   const text = problem?.message ?? finding;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the same words can move to another note or get a list
-  useEffect(() => {
-    if (text) box.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [text, problem?.kind, guide?.x, guide?.y]);
   if (!text) return null;
   const stop = guide ? null : currentStop(state);
   const style: CSSProperties = guide

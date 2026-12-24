@@ -7,8 +7,8 @@ beforeAll(async () => {
 });
 afterAll(() => desk.end());
 
-async function openSlow() {
-  const window = await desk.open({ path: "test/chrome/slow.html" });
+async function openSlow(width?: number) {
+  const window = await desk.open({ path: "test/chrome/slow.html", width });
   const asked = () => window.page.evaluate(() => globalThis.window.layouts.length);
   const finish = async (index: number, error?: string) => {
     await window.page.evaluate(
@@ -140,6 +140,27 @@ test.concurrent("a fingering can be picked before its drawing arrives", async ()
   expect(await window.marks("selection")).toEqual(selection);
   expect(await window.text()).toContain("beat 2, at D5: D5, sounds D4, string 3 fret 7");
   expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("a question inside of a dense bar stays in sight while the score is drawn again", async () => {
+  const { window, asked, finish } = await openSlow(720);
+  const { zoomIn, staff } = window.shortcuts;
+  const finishLast = async () => finish((await asked()) - 1);
+  const dense = Array(16).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat();
+  await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn, ...dense, ...Array(15).fill("ArrowLeft"), staff, "d");
+  await finishLast();
+  expect(await window.drawingWidth()).toBeGreaterThan(1500);
+  expect(await window.message()).toMatch(/^This pitch needs another string\./);
+  expect(await window.isInSight("message")).toBe(true);
+  // A new width asks for another drawing. Until it is there, the question stands apart and names its place.
+  await window.page.setViewportSize({ width: 760, height: 820 });
+  await window.settle();
+  expect(await window.message()).toMatch(/^Bar 1, beat 3 1\/8\s+This pitch needs another string\./);
+  expect(await window.isInSight("message")).toBe(true);
+  await finishLast();
+  expect(await window.message()).toMatch(/^This pitch needs another string\./);
+  expect(await window.isInSight("message")).toBe(true);
+  expect(await window.caretInSight()).toBe(true);
 });
 
 test.concurrent("a pending fingering stays actionable after a failure and attaches to the retried drawing", async () => {

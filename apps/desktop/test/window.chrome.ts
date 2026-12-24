@@ -266,6 +266,18 @@ test.concurrent("the whole list of ways to play a pitch comes in sight", async (
     expect(await window.caretInSight(), `bar ${bar}`).toBe(true);
     await window.press("Escape");
   }
+  // A low window has no room for both. The question goes first, and the caret comes back after it.
+  await window.page.setViewportSize({ width: 1360, height: 480 });
+  for (const answer of ["Escape", "Enter"]) {
+    await window.press(nextBar, "d");
+    expect(await window.isInSight("message"), answer).toBe(true);
+    expect(await window.caretInSight(), answer).toBe(false);
+    await window.press("ArrowDown");
+    expect(await window.isInSight("message"), answer).toBe(true);
+    await window.press(answer);
+    expect(await window.boxes("message"), answer).toEqual([]);
+    expect(await window.caretInSight(), answer).toBe(true);
+  }
   expect(window.complaints).toEqual([]);
 });
 
@@ -287,6 +299,12 @@ test.concurrent("a finding comes in sight as a whole, also after one with the sa
     expect(await window.message()).toBe("One string cannot sound two notes at once.");
     expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
   }
+  // A low window has no room for the finding and the staff. A finding asks nothing, so the caret goes first.
+  await window.page.setViewportSize({ width: 1360, height: 480 });
+  await window.press(window.shortcuts.staff);
+  expect(await window.text()).toContain("Bar 3, beat 1, at E5: E5,");
+  expect(await window.isInSight("message")).toBe(false);
+  expect(await window.caretInSight()).toBe(true);
   expect(window.complaints).toEqual([]);
 });
 
