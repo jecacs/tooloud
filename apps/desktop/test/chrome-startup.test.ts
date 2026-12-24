@@ -15,6 +15,7 @@ type Step = (typeof STEPS)[number];
 type Plan = Partial<Record<Step, (page: FakePage) => unknown>> & {
   /** What is said about a document that still loads when the page closes. */
   readonly end?: string;
+  readonly onCaretTimeout?: (page: FakePage) => void;
 };
 
 const turn = () => new Promise((resolve) => setImmediate(resolve));
@@ -43,6 +44,7 @@ function held() {
 /** Answers like a page of Playwright: when it closes, every question that is still open ends with an error. */
 class FakePage extends EventEmitter {
   isClosed = false;
+  refusedClose = false;
   openQuestions = 0;
   private hasAddress = false;
   private timeout = 30_000;
@@ -87,9 +89,21 @@ class FakePage extends EventEmitter {
 
   async close() {
     this.chrome.write(this, "close");
+    if (this.isClosed) return;
     await turn();
-    await this.plan.close?.(this);
+    try {
+      await this.plan.close?.(this);
+    } catch (error) {
+      this.refusedClose = true;
+      throw error;
+    }
+    this.didClose();
+  }
+
+  didClose() {
+    if (this.isClosed) return;
     this.isClosed = true;
+    this.emit("close");
     this.closing.release();
   }
 
@@ -105,8 +119,8 @@ class FakePage extends EventEmitter {
     if (reason !== GIVEN_UP) this.says(`Failed to load resource: ${reason}`);
   }
 
-  says(text: string, type = "error") {
-    this.emit("console", { type: () => type, text: () => text });
+  says(text: string, type = "error", args: readonly unknown[] = []) {
+    this.emit("console", { type: () => type, text: () => text, args: () => args });
   }
 
   throws(name: string, message: string) {
@@ -120,7 +134,12 @@ class FakePage extends EventEmitter {
     this.openQuestions += 1;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<string>((resolve) => {
-      if (timeout > 0) timer = setTimeout(() => resolve(`Timeout ${timeout}ms exceeded.`), timeout);
+      if (timeout > 0) {
+        timer = setTimeout(() => {
+          if (step === ".caret") this.plan.onCaretTimeout?.(this);
+          resolve(`Timeout ${timeout}ms exceeded.`);
+        }, timeout);
+      }
     });
     const work = async () => {
       await turn();
@@ -197,7 +216,7 @@ async function open(plans: Plan[] = [], options?: Parameters<typeof openWindow>[
   } catch (reason) {
     error = reason as Error;
   }
-  chrome.countOpen();
+  if (window) chrome.countOpen();
 }
 
 function page(number: number): FakePage {
@@ -233,6 +252,12 @@ const saidLater = (page: FakePage) => page.says(LATER.join("\n"));
 /** The fault that ended the start, and then everything else that went wrong. */
 const told = () => error?.message.split("\n") ?? [];
 const ON_THE_FIRST_PAGE = "On the first page:";
+const callerListener = () => {};
+
+function expectOnlyCallerListener(page: FakePage) {
+  expect(page.eventNames()).toEqual(["requestfailed"]);
+  expect(page.listeners("requestfailed")).toEqual([callerListener]);
+}
 
 /** Two pages never load at once, and nothing is left but the window that was handed over. */
 function expectNothingLeft() {
@@ -241,10 +266,13 @@ function expectNothingLeft() {
   expect(vi.getTimerCount()).toBe(0);
   for (const page of chrome.pages) {
     const isOpen = window?.page === (page as unknown as Page);
-    expect(page.isClosed).toBe(!isOpen);
+    expect(page.isClosed).toBe(!isOpen && !page.refusedClose);
     expect(page.openQuestions).toBe(0);
     // An open window listens to its page once for each event.
-    const listeners = page.eventNames().map((event) => page.listenerCount(event));
+    const listeners = page
+      .eventNames()
+      .map((event) => page.listeners(event).filter((listener) => listener !== callerListener).length)
+      .filter((count) => count > 0);
     expect(listeners).toEqual(isOpen ? [1, 1, 1, 1, 1] : []);
   }
 }
@@ -358,7 +386,7 @@ describe("a window whose files Chrome drops because the network has changed", ()
 
   test("hears nothing more of the first page", async () => {
     const late = () => dropped(page(1));
-    await open([{ "#caret-text": lostDocument(DROPPED) }, { goto: late, frame: late }]);
+    await open([{ "#caret-text": stuckAfter(dropped) }, { goto: late, frame: late }]);
     late();
     await idle();
     expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close", ...whole(2)]);
@@ -410,6 +438,105 @@ describe("a window with another fault", () => {
     },
   );
 
+  test.each(["goto", "#caret-text", ".caret", "frame"] as const)(
+    "keeps the independent rejection when a request drops during %s",
+    async (step) => {
+      const fault = new Error(`The ${step} call failed`);
+      await open([
+        {
+          [step]: (page: FakePage) => {
+            dropped(page);
+            throw fault;
+          },
+        },
+      ]);
+      expect(error?.cause).toBe(fault);
+      expect(told()).toEqual([fault.message, `${ADDRESS}App.tsx: ${DROPPED}`]);
+      expect(chrome.journal).toEqual([...upTo(1, step), "1 close"]);
+    },
+  );
+
+  test("keeps a call rejection that arrives during close", async () => {
+    const pending = held();
+    const close = held();
+    const fault = new Error("Chrome frame evaluation failed during close");
+    const opening = open([
+      {
+        frame: async (page) => {
+          dropped(page);
+          await pending.step();
+          throw fault;
+        },
+        close: close.step,
+      },
+    ]);
+    await idle();
+    expect(chrome.journal).toEqual([...upTo(1, "frame"), "1 close"]);
+    pending.release();
+    await idle();
+    close.release();
+    await opening;
+    expect(error?.cause).toBe(fault);
+    expect(told()).toEqual([fault.message, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.options).toHaveLength(1);
+  });
+
+  test("keeps a page crash during close even when the pending selector is cancelled", async () => {
+    await open([{ "#caret-text": stuckAfter(dropped), close: (page) => page.emit("crash") }]);
+    expect(told()[0]).toMatch(/crash/i);
+    expect(told()).toContain(`${ADDRESS}App.tsx: ${DROPPED}`);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
+  });
+
+  test("keeps an independent page closure after a dropped request", async () => {
+    await open([
+      {
+        "#caret-text": (page) => {
+          page.on("requestfailed", callerListener);
+          dropped(page);
+          chrome.write(page, "external close");
+          page.didClose();
+          throw new Error("page.waitForSelector: Target page, context or browser has been closed");
+        },
+      },
+    ]);
+    expect(error?.cause).toMatchObject({ message: expect.stringMatching(/closed/i) });
+    expect(told()[0]).toMatch(/closed/i);
+    expect(told()).toContain(`${ADDRESS}App.tsx: ${DROPPED}`);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 external close", "1 close"]);
+    expect(page(1).isClosed).toBe(true);
+    expectOnlyCallerListener(page(1));
+  });
+
+  test("keeps the call rejection when a dropped request is reported after it", async () => {
+    const fault = new Error("Screen reader lookup crashed");
+    await open([{ "#caret-text": () => Promise.reject(fault), close: dropped }]);
+    expect(error?.cause).toBe(fault);
+    expect(told()).toEqual([fault.message, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
+  });
+
+  test("keeps the mixed failure on page two and the dropped request on page one", async () => {
+    const fault = new Error("The second caret lookup failed");
+    await open([
+      { "#caret-text": stuckAfter(dropped) },
+      {
+        ".caret": (page) => {
+          page.loses("Bravura.woff2");
+          throw fault;
+        },
+      },
+    ]);
+    expect(error?.cause).toBe(fault);
+    expect(told()).toEqual([
+      fault.message,
+      `${ADDRESS}Bravura.woff2: ${DROPPED}`,
+      ON_THE_FIRST_PAGE,
+      `${ADDRESS}App.tsx: ${DROPPED}`,
+    ]);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close", ...upTo(2, ".caret"), "2 close"]);
+  });
+
   const threwAlike = (page: FakePage) => page.throws("Error", "Failed to fetch the score");
   const warned = (page: FakePage) => page.says("the other fault", "warning");
   test.each([
@@ -436,6 +563,34 @@ describe("a window with another fault", () => {
     await open([{ goto }]);
     expect(error?.message).toContain(REFUSED);
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close"]);
+  });
+
+  test("keeps a TypeError that only sounds like a failed fetch", async () => {
+    const fault = new TypeError("Failed to fetch the score");
+    await open([{ ".caret": stuckAfter(dropped, (page) => page.emit("pageerror", fault)) }]);
+    expect(error?.cause).toBe(fault);
+    expect(told()).toEqual([fault.message, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.journal).toEqual([...upTo(1, ".caret"), "1 close"]);
+  });
+
+  test.each([
+    { source: "the URL", message: `page.goto: ${REFUSED} at ${ADDRESS}?note=${DROPPED}` },
+    {
+      source: "the call log",
+      message: `page.goto: ${REFUSED} at ${ADDRESS}\nCall log:\n  - navigating to "${ADDRESS}?note=${DROPPED}"`,
+    },
+  ])("gets no second page when only $source quotes the dropped request code", async ({ message }) => {
+    const fault = new Error(message);
+    await open([{ goto: () => Promise.reject(fault) }]);
+    expect(error?.message).toContain(REFUSED);
+    expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close"]);
+  });
+
+  test("gets no second page when the request error text only quotes the reason", async () => {
+    const reason = `${REFUSED} (earlier diagnostic: ${DROPPED})`;
+    await open([{ "#caret-text": stuckAfter((page) => page.loses("main.tsx", reason)) }]);
+    expect(told()[0]).toBe(`${ADDRESS}main.tsx: ${reason}`);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
   });
 
   const faults = [
@@ -486,6 +641,27 @@ describe("a window with another fault", () => {
     expect(error?.message).toContain(words);
   });
 
+  test("keeps a browser resource diagnostic when no request was reported dropped", async () => {
+    const diagnostic = `Failed to load resource: ${DROPPED}`;
+    await open([{ goto: (page) => page.says(diagnostic) }]);
+    expect(chrome.journal).toEqual(whole(1));
+    expect(window?.complaints).toEqual([diagnostic]);
+  });
+
+  test("keeps an application console error that quotes the code of a dropped request", async () => {
+    const complaint = `Cannot draw the score after seeing ${DROPPED}`;
+    await open([{ "#caret-text": stuckAfter(dropped, (page) => page.says(complaint)) }]);
+    expect(told()).toEqual([complaint, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
+  });
+
+  test("keeps an application console error that copies the browser diagnostic", async () => {
+    const complaint = `Failed to load resource: ${DROPPED}`;
+    await open([{ "#caret-text": stuckAfter(dropped, (page) => page.says(complaint, "error", [complaint])) }]);
+    expect(told()).toEqual([complaint, `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
+  });
+
   test("has a stack with its place in the check and with everything that the page told", async () => {
     const fault = new TypeError("bars is not iterable");
     fault.stack = `${fault}\n    at draw (${ADDRESS}Score.tsx:200:11)\n    at App (${ADDRESS}App.tsx:9:3)`;
@@ -506,20 +682,55 @@ describe("a window with another fault", () => {
   });
 
   test("tells its fault and that the page does not close", async () => {
-    const close = () => Promise.reject(new Error("it does not close"));
+    const close = (page: FakePage) => {
+      page.on("requestfailed", callerListener);
+      return Promise.reject(new Error("it does not close"));
+    };
     await open([{ goto: lostDocument(REFUSED), close }]);
     expect(told()[0]).toContain(REFUSED);
     expect(told().at(-1)).toBe("it does not close");
+    expect(page(1).isClosed).toBe(false);
+    expectOnlyCallerListener(page(1));
 
     await open([{ goto: lostDocument(DROPPED) }, { goto: lostDocument(REFUSED), close }]);
     expect(told()[told().indexOf(ON_THE_FIRST_PAGE) - 1]).toBe("it does not close");
+    expect(page(1).isClosed).toBe(true);
+    expect(page(2).isClosed).toBe(false);
+    expectOnlyCallerListener(page(2));
 
     // Without its end there is no second page.
     await open([{ goto: lostDocument(DROPPED), close }]);
     expect(error?.message).toContain("it does not close");
     expect(chrome.options).toHaveLength(1);
-    // Nobody can close this page, so it is not checked at the end.
-    chrome.pages.length = 0;
+    expect(page(1).isClosed).toBe(false);
+    expectOnlyCallerListener(page(1));
+  });
+
+  test("detaches its listeners when the browser refuses close with a selector pending", async () => {
+    const pending = held();
+    const opening = open([
+      {
+        "#caret-text": (page) => {
+          page.on("requestfailed", callerListener);
+          dropped(page);
+          return pending.step();
+        },
+        close: () => Promise.reject(new Error("Browser refused close")),
+      },
+    ]);
+    try {
+      await idle();
+      expect(error?.message).toContain("Browser refused close");
+      expect(told()).toContain(`${ADDRESS}App.tsx: ${DROPPED}`);
+      expect(page(1).openQuestions).toBe(1);
+      expect(page(1).isClosed).toBe(false);
+      expectOnlyCallerListener(page(1));
+    } finally {
+      pending.release();
+      await opening;
+      await idle();
+    }
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
   });
 });
 
@@ -549,6 +760,16 @@ describe("a window that does not get ready", () => {
     expect(chrome.journal).toEqual([...upTo(1, ".caret"), "1 close"]);
   });
 
+  test("preserves the five-second caret timeout when a request drops in the same turn", async () => {
+    void open([{ ".caret": forever, onCaretTimeout: dropped }]);
+    await pass(4999);
+    expect(error).toBeUndefined();
+    await pass(1);
+    expect(error?.cause).toMatchObject({ message: "page.waitForSelector: Timeout 5000ms exceeded." });
+    expect(told()).toEqual(["page.waitForSelector: Timeout 5000ms exceeded.", `${ADDRESS}App.tsx: ${DROPPED}`]);
+    expect(chrome.journal).toEqual([...upTo(1, ".caret"), "1 close"]);
+  });
+
   test("tells with a missing caret what the page has said, but nothing twice", async () => {
     void open([{ ".caret": stuckAfter(said, said, saidLater, said) }]);
     await pass(5000);
@@ -572,6 +793,31 @@ describe("a window that does not get ready", () => {
     release();
     await idle();
     expect(chrome.journal).toEqual(["1 page", "1 close"]);
+  });
+
+  test("observes a refused close on a late page without retrying", async () => {
+    const creation = held();
+    const lateClose = held();
+    void open([
+      {
+        page: creation.step,
+        close: async () => {
+          await lateClose.step();
+          throw new Error("Browser refused to close the late page");
+        },
+      },
+    ]);
+    await pass(30_000);
+    expect(error?.message).toContain("30 seconds");
+    creation.release();
+    await idle();
+    expect(chrome.journal).toEqual(["1 page", "1 close"]);
+    lateClose.release();
+    await idle();
+    expect(chrome.journal).toEqual(["1 page", "1 close"]);
+    expect(page(1).refusedClose).toBe(true);
+    expect(page(1).isClosed).toBe(false);
+    expect(page(1).eventNames()).toEqual([]);
   });
 
   test("does not mind a page that fails too late", async () => {
@@ -648,6 +894,82 @@ describe("a window that does not get ready", () => {
     expect(vi.getTimerCount()).toBe(0);
     release();
     await idle();
+  });
+
+  test.each(["platform", "goto", "#caret-text", "frame"] as const)(
+    "fails at 30 seconds with %s and close pending, and ignores their late success",
+    async (step) => {
+      const pending = held();
+      const close = held();
+      const opening = open([
+        {
+          [step]: (page: FakePage) => {
+            page.on("requestfailed", callerListener);
+            return pending.step();
+          },
+          close: close.step,
+        },
+      ]);
+      const retired = [...upTo(1, step), "1 close"];
+      try {
+        await pass(29_999);
+        expect(error).toBeUndefined();
+        await pass(1);
+        expect(error?.message).toContain("30 seconds");
+        expect(page(1).isClosed).toBe(false);
+        expectOnlyCallerListener(page(1));
+        expect(chrome.journal).toEqual(retired);
+        expect(vi.getTimerCount()).toBe(0);
+        pending.release();
+        await pass(3000);
+        expect(chrome.journal).toEqual(retired);
+        expect(page(1).openQuestions).toBe(0);
+      } finally {
+        pending.release();
+        close.release();
+        await opening;
+        await idle();
+      }
+      expect(chrome.journal).toEqual(retired);
+      expect(page(1).isClosed).toBe(true);
+      expectOnlyCallerListener(page(1));
+    },
+  );
+
+  test("fails at 30 seconds and preserves the fault that began retirement just before it", async () => {
+    const pending = held();
+    const close = held();
+    const fault = new Error("Chrome failed to evaluate a frame");
+    const opening = open([
+      {
+        frame: async (page) => {
+          page.on("requestfailed", callerListener);
+          await pending.step();
+          throw fault;
+        },
+        close: close.step,
+      },
+    ]);
+    const retired = [...upTo(1, "frame"), "1 close"];
+    try {
+      await pass(29_999);
+      pending.release();
+      await idle();
+      expect(chrome.journal).toEqual(retired);
+      expect(error).toBeUndefined();
+      await pass(1);
+      expect(told()).toContain(fault.message);
+      expect(error?.message).toContain("30 seconds");
+      expectOnlyCallerListener(page(1));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      pending.release();
+      close.release();
+      await opening;
+      await idle();
+    }
+    expect(chrome.journal).toEqual(retired);
+    expect(page(1).isClosed).toBe(true);
   });
 });
 

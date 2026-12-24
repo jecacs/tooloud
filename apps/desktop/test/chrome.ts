@@ -55,12 +55,29 @@ const CLOSING = 5000;
  * container. No page can help that.
  */
 class Dropped extends Error {}
-const isDropped = (reason: string) => reason.includes("net::ERR_NETWORK_CHANGED");
+const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 
 /** What Chrome lets a page throw when something did not load. The failed request tells why. */
-const isAboutLoading = (error: Error) => /^(NetworkError|TypeError: Failed to fetch)/.test(String(error));
+const isAboutLoading = ({ name, message }: Error) =>
+  (name === "NetworkError" && message === "A network error occurred.") ||
+  (name === "TypeError" &&
+    (message === "Failed to fetch" || /^Failed to fetch dynamically imported module: https?:\/\/\S+$/.test(message)));
 
 const isComplaint = (message: ConsoleMessage) => ["error", "warning"].includes(message.type());
+
+const isDroppedResource = (message: ConsoleMessage) =>
+  message.type() === "error" &&
+  message.text() === `Failed to load resource: ${NETWORK_CHANGED}` &&
+  !message.args?.().length;
+
+/** Match the navigation result, before Playwright's URL or call log. */
+const navigationCode = (message: string) => /^page\.goto: (net::ERR_[A-Z_]+)(?= at |;|\r?\n|$)/.exec(message)?.[1];
+
+/** These rejections are expected from operations interrupted by our own close. */
+const isClosedTarget = ({ message }: Error) =>
+  /^(?:page\.(?:evaluate|goto|waitForSelector): )?Target page, context or browser has been closed(?:\r?\n|$)/.test(
+    message,
+  );
 
 /**
  * Opens the window in a new page and waits until it is ready.
@@ -133,61 +150,102 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
   const failed = new Promise<never>((_, reject) => {
     stop = reject;
   });
-  const fail = (error: Error) => {
-    troubles.push(error);
-    stop(error);
+  const retiring = new AbortController();
+  const { signal } = retiring;
+  const remember = (error: Error) => {
+    if (!troubles.includes(error)) troubles.push(error);
   };
-  const lose = (reason: string, message: string) => {
-    // A closing page gives up its requests. That is no trouble.
-    if (!reason.includes("net::ERR_ABORTED")) fail(isDropped(reason) ? new Dropped(message) : new Error(message));
+  const fail = (error: Error) => {
+    remember(error);
+    // A browser call may finish in the same turn as a startup event fails.
+    retiring.abort();
+    stop(error);
   };
   const onRequestFailed = (request: Request) => {
     const reason = request.failure()?.errorText ?? "";
-    lose(reason, `${request.url()}: ${reason}`);
+    // A closing page gives up its requests. That is no trouble.
+    if (reason === "net::ERR_ABORTED") return;
+    const message = `${request.url()}: ${reason}`;
+    fail(reason === NETWORK_CHANGED ? new Dropped(message) : new Error(message));
   };
   const onPageError = (error: Error) => {
     if (!isAboutLoading(error)) fail(error);
   };
   const onConsole = (message: ConsoleMessage) => {
-    if (isComplaint(message) && !isDropped(message.text())) troubles.push(new Error(message.text()));
+    if (isComplaint(message) && !isDroppedResource(message)) remember(new Error(message.text()));
+  };
+  const onCrash = () => fail(new Error("Page crashed"));
+  let closing = false;
+  const onClose = () => {
+    if (!closing) fail(new Error("Page closed during startup"));
   };
   page.on("requestfailed", onRequestFailed);
   page.on("pageerror", onPageError);
   page.on("console", onConsole);
+  page.on("crash", onCrash);
+  page.on("close", onClose);
 
+  let window: Window | undefined;
   const load = async () => {
-    const window = new Window(page, await shortcutsIn(page));
+    const shortcuts = await shortcutsIn(page);
+    signal.throwIfAborted();
+    window = new Window(page, shortcuts);
+    signal.throwIfAborted();
     await page.goto(url, { timeout: 0, waitUntil: "commit" }).catch((error: Error) => {
-      if (error.message.includes("net::")) lose(error.message, error.message);
+      const code = navigationCode(error.message);
+      if (code === NETWORK_CHANGED) throw new Dropped(error.message, { cause: error });
+      if (
+        closing &&
+        (code === "net::ERR_ABORTED" ||
+          /^page\.goto: Navigation failed because page was closed!(?:\r?\n|$)/.test(error.message))
+      ) {
+        throw signal.reason;
+      }
       throw error;
     });
+    signal.throwIfAborted();
     await page.waitForSelector("#caret-text", { state: "attached", timeout: 0 });
+    signal.throwIfAborted();
     if (hasCaret) await page.waitForSelector(".caret");
-    await window.settle();
+    await window.settle(signal);
+    signal.throwIfAborted();
     return window;
   };
-  const loading = load();
-  const giveUp = async () => {
-    await page.close();
-    // Now everything that still waits for the page ends too.
-    await loading.catch(() => {});
-    page.removeAllListeners();
-  };
-
+  const loading = load().catch((error: Error) => {
+    // An event can win the race before the browser call reports its own failure.
+    if (error !== signal.reason && !(closing && isClosedTarget(error))) remember(error);
+    throw error;
+  });
   try {
-    return await Promise.race([loading, failed, late]);
+    const ready = await Promise.race([loading, failed, late]);
+    // An event can still fail startup before the window is handed over.
+    if (signal.aborted) await failed;
+    return ready;
   } catch (error) {
-    const mayRepeat = error instanceof Dropped;
+    retiring.abort();
     const patience = timeLimit(CLOSING, "the page does not close");
-    const end = Promise.race([giveUp(), patience.passed, ...(mayRepeat ? [late] : [])]);
-    await end.catch((reason: Error) => troubles.push(reason));
-    patience.stop();
-    // Another fault can show up until the page is closed. Then a second page would hide it.
-    throw (mayRepeat && troubles.find((trouble) => !(trouble instanceof Dropped))) || error;
+    const closeAndDrain = async () => {
+      closing = true;
+      await page.close();
+      // Loading records its own rejection. Wait for it before deciding on a retry.
+      await loading.catch(() => {});
+    };
+    try {
+      await Promise.race([closeAndDrain(), patience.passed, late]);
+    } catch (reason) {
+      remember(reason as Error);
+    } finally {
+      patience.stop();
+      window?.unlisten();
+    }
+    // A different fault can show up until retirement ends. A second page would hide it.
+    throw (error instanceof Dropped && troubles.find((trouble) => !(trouble instanceof Dropped))) || error;
   } finally {
     page.off("requestfailed", onRequestFailed);
     page.off("pageerror", onPageError);
     page.off("console", onConsole);
+    page.off("crash", onCrash);
+    page.off("close", onClose);
   }
 }
 
@@ -206,6 +264,8 @@ export class Window {
   readonly shortcuts: ReturnType<typeof editorShortcuts>;
   /** Everything that the page complained about. */
   readonly complaints: string[] = [];
+  /** Detaches the window's listeners if startup fails. */
+  readonly unlisten: () => void;
   /** Calls to Rust that have no answer yet. */
   private waiting = 0;
 
@@ -214,13 +274,24 @@ export class Window {
     this.shortcuts = shortcuts;
     // A missing element should fail the test soon.
     page.setDefaultTimeout(5000);
-    page.on("request", () => (this.waiting += 1));
-    page.on("requestfinished", () => (this.waiting -= 1));
-    page.on("requestfailed", () => (this.waiting -= 1));
-    page.on("pageerror", (error) => this.complaints.push(String(error)));
-    page.on("console", (message) => {
+    const onRequest = () => (this.waiting += 1);
+    const onRequestEnd = () => (this.waiting -= 1);
+    const onPageError = (error: Error) => this.complaints.push(String(error));
+    const onConsole = (message: ConsoleMessage) => {
       if (isComplaint(message)) this.complaints.push(message.text());
-    });
+    };
+    page.on("request", onRequest);
+    page.on("requestfinished", onRequestEnd);
+    page.on("requestfailed", onRequestEnd);
+    page.on("pageerror", onPageError);
+    page.on("console", onConsole);
+    this.unlisten = () => {
+      page.off("request", onRequest);
+      page.off("requestfinished", onRequestEnd);
+      page.off("requestfailed", onRequestEnd);
+      page.off("pageerror", onPageError);
+      page.off("console", onConsole);
+    };
   }
 
   async press(...keys: string[]): Promise<void> {
@@ -265,9 +336,10 @@ export class Window {
   }
 
   /** Waits until every answer has arrived and its drawing is on the screen. */
-  async settle(): Promise<void> {
+  async settle(signal?: AbortSignal): Promise<void> {
     let quiet = 0;
     while (quiet < 2) {
+      signal?.throwIfAborted();
       await this.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
       quiet = this.waiting === 0 ? quiet + 1 : 0;
     }

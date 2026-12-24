@@ -507,21 +507,21 @@ When a network interface comes or goes, for example that of a container, Chrome 
 |---|---|
 | When the document was lost, the check failed although the second load worked. | The page is closed. A second one opens the same address in the same size. |
 | Every lost file started one more load. They could run at the same time, and nobody waited for them. | All lost files of a page count once. A page is closed before the next one opens. |
-| A failed start left its page open and its listener in place. | It closes the page and leaves no listener, no timer and no waiting call behind. |
+| A failed start left its page open and its listener in place. | The driver asks Chrome to close the page, stops startup and removes the listeners it owns, even if Chrome refuses to close. |
 | A message with this reason in the console was hidden for the rest of the check. | It is a complaint of the window like any other. 43 of the 65 tests that open a window expect none. |
 
 **The limits of the second page:**
 
 - There is one second page and no third. It opens only after the first one is closed.
 - Only the tests that open the window through [`chrome.ts`](../../apps/desktop/test/chrome.ts) have it. `edit.ts`, `compare.ts`, `cost.ts` and the drawing tests load their page once.
-- It needs `net::ERR_NETWORK_CHANGED` for the document or for another file, from the page that is just loading. Words in the console are not enough.
-- Nothing else may have gone wrong until the first page is closed. A file that failed for another reason, an exception, or an error or a warning in the console ends the start with that fault.
-- The start has 30 seconds. This includes both pages, the text for the screen reader, the caret and the last answer. The caret has at most 5 of them, as before. The test page with a slow renderer shows no caret before its first drawing, so nobody waits for one there.
-- When the time is over, the page is closed, even one that Chrome opens only later.
-- A failed start names its fault and then everything else that went wrong, also that the page did not close within 5 seconds. If there was a second page, the faults of the first one stand below its own.
-- Once the check has its window, nothing is loaded or tried again.
+- A navigation or request on the active page must fail with the actual code `net::ERR_NETWORK_CHANGED`. The browser's matching resource diagnostic can accompany that failure. Console text, URLs and Playwright's call log cannot authorize a replay.
+- An independent failure vetoes recovery. This includes a rejected navigation, selector wait or frame poll that finishes after the dropped request is reported, and a page that closes before the driver asks it to. The report keeps both failures. The known browser load exceptions and the cancellation of a pending call caused by the driver's own close allow recovery when the drop is the only fault. An application error such as `TypeError: Failed to fetch the score` still counts as a fault.
+- The start has one 30-second budget for both pages, the screen-reader text, the caret, frame settlement and cleanup. The caret wait keeps its five-second cap. The test page with a slow renderer omits that wait because it shows no caret before its first drawing.
+- On failure the driver stops further startup actions and initiates closure once. Cleanup has up to five seconds within the shared budget. If cleanup fails or runs out of time, the caller gets an error and the driver detaches its listeners. A late page is also asked to close once. Pending calls are observed, and browser shutdown belongs to the `Desk` that owns it.
+- A failed start reports the known faults, including a failed or incomplete cleanup. If there was a second page, the faults of the first one follow the second page's report.
+- At handoff the startup listeners are removed. The window keeps counting requests and recording its normal complaints.
 
-The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) need no Chrome. Their page answers like one of Playwright and fails where the test says so: at every step, on both pages, for two reasons at once, too late, or just before the window is ready. They count the pages, the loads at one time and what a closed page leaves behind, and they read what a failed start tells. 61 of the 64 fail with the start of `592cd57`. The other three are two starts without a fault and one with a complaint alone.
+The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) use fake pages and timers. They check the order of browser calls, page counts, error causes and messages, and which listeners remain after cleanup. Of the original 64 tests, 61 failed against `592cd57`. The other three covered two successful starts and one start with a console complaint.
 
 An independent review found five more faults in the start:
 
@@ -545,6 +545,14 @@ An independent review found five more faults in the start:
 Each of the 162 windows opened on its second page and without a complaint.
 
 One second page is not enough while interfaces change without a pause. Then 42 of 60 starts lost files on both pages. They named the files, the slowest after 4.6 seconds. The [layout tests](../../apps/desktop/test/layout.chrome.ts) open five windows together. With a change every second, 5 of 172 runs failed, and with one every 0.2 seconds 54 of 79. They used the versions since `9bd9017`, and the reviewer made 92 and 55 of them. Each failure named lost files.
+
+#### Independent failures during startup
+
+On `7cfd689`, a fresh headless Chrome reproduced two false successes with the same route served locally through Playwright. A real five-second caret timeout and a browser `TypeError` from application code were each followed by a simulated dropped-request signal on page one. In both cases the driver returned a clean second page and hid the first page's failure. Fake-page witnesses showed the same loss of a rejected call at navigation, both selector waits and frame settlement. They also showed a swallowed application console error, five listeners left behind when close was refused, and a caller still waiting for cleanup at the 31-second observation.
+
+The regression tests cover mixed faults in both orders, failure on page two, the exact deadline with close still pending, and late completion of an operation after startup has stopped. They check that cleanup preserves a listener owned by the caller and that a genuine dropped request alone can still recover after closing the first page.
+
+With the corrected driver, both mixed Chrome failures end startup on page one. The error includes the timeout or exception and the dropped request. With the drop alone, page two opens cleanly after page one closes and interrupts its pending selector wait. The fake-page witnesses retain all four independent call failures and the application console error. The refused-close case leaves no driver listeners. At the 31-second observation, the caller has already failed and all driver listeners are gone, even though close is still pending.
 
 ### Verification of both corrections
 
