@@ -253,6 +253,43 @@ test.concurrent("a window without an answer from Rust says so", async () => {
   expect(await window.page.locator(".failure").count()).toBe(0);
 });
 
+test.concurrent("the whole list of ways to play a pitch comes in sight", async () => {
+  const window = await desk.open();
+  const { zoomIn, staff, nextBar } = window.shortcuts;
+  await window.press(zoomIn, zoomIn, zoomIn, staff);
+  for (const bar of [2, 3, 4]) {
+    await window.press(nextBar, "d");
+    expect(await window.text()).toMatch(`Bar ${bar}, beat 1, at D5: empty`);
+    // Frets 3, 7, 12, 17 and 22 of the strings 2 to 6.
+    expect(await window.page.locator(".choices > div").count()).toBe(5);
+    expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
+    expect(await window.caretInSight(), `bar ${bar}`).toBe(true);
+    await window.press("Escape");
+  }
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("a finding comes in sight as a whole, also after one with the same words", async () => {
+  const window = await desk.open();
+  const { zoomIn } = window.shortcuts;
+  await window.press(zoomIn, zoomIn, zoomIn);
+  // Bars 3 and 5 begin a line each. On their first beats two notes share string 2, one place below the other.
+  for (const bar of [3, 5]) {
+    await window.goTo(bar);
+    await window.press("0", "ArrowDown", "0", "ArrowUp", "Alt+ArrowDown", "ArrowUp");
+  }
+  await window.press("ArrowDown");
+  const [first] = await window.marks("caret");
+  for (const bar of [3, 5, 3]) {
+    await window.goTo(bar);
+    expect(await window.text()).toContain(`Bar ${bar}, beat 1, string 2: E5,`);
+    expect((await window.marks("caret"))[0]?.x).toBe(first?.x);
+    expect(await window.message()).toBe("One string cannot sound two notes at once.");
+    expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
+  }
+  expect(window.complaints).toEqual([]);
+});
+
 test.concurrent("the tools and the bar field do what they say", async () => {
   const window = await desk.open();
   const use = async (name: string) => {

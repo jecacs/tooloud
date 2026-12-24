@@ -304,6 +304,25 @@ test.concurrent.each([
   expect(window.complaints).toEqual([]);
 });
 
+test.concurrent("the finding of every conflict is in sight in a bar that is wider than the window", async () => {
+  const window = await openNarrow(641);
+  // Eight 32nds, each with two notes on string 2.
+  const conflict = ["1", "2", "ArrowDown", "1", "2", "ArrowUp", "Alt+ArrowDown", "ArrowRight", "ArrowUp"];
+  await window.press(...Array(8).fill(conflict).flat(), "Home", "ArrowDown");
+  // The walk ends one conflict early. This Chrome hides its scroll bars and cannot scroll to the very end.
+  for (const key of ["ArrowRight", "ArrowLeft"]) {
+    for (let index = 0; index < 7; index += 1) {
+      if (index > 0) await window.press(key);
+      const place = `${key} to ${await window.text()}`;
+      expect(place).toMatch(/ to Bar 1, beat \d.*, string 2: E6/);
+      expect(await window.message(), place).toBe("One string cannot sound two notes at once.");
+      expect(await window.isInSight("message"), place).toBe(true);
+      expect(await window.caretInSight(), place).toBe(true);
+    }
+  }
+  expect(window.complaints).toEqual([]);
+});
+
 test.concurrent("a line that fits comes back as a whole after the far end of a dense bar", async () => {
   const window = await desk.open();
   const { zoomIn, firstBar } = window.shortcuts;

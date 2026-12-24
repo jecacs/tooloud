@@ -383,9 +383,10 @@ function Message({ editor, state, guide, width }: MessageProps) {
   const { problem } = state;
   const finding = selectedNote(state)?.diagnostics[0];
   const text = problem?.message ?? finding;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the same words can move to another note or get a list
   useEffect(() => {
     if (text) box.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [text]);
+  }, [text, problem?.kind, guide?.x, guide?.y]);
   if (!text) return null;
   const stop = guide ? null : currentStop(state);
   const style: CSSProperties = guide
