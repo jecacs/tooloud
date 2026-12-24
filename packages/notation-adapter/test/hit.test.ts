@@ -306,7 +306,7 @@ describe("noteAt", () => {
 /** Written pitches of a guitar by string and fret. */
 const WRITTEN = {
   ...{ "1/12": "E6", "1/7": "B5", "2/12": "B5", "2/7": "F#5", "2/0": "B4" },
-  ...{ "3/12": "G5", "3/7": "D5", "3/0": "G4", "6/12": "E4", "6/7": "B3" },
+  ...{ "3/12": "G5", "3/7": "D5", "3/0": "G4", "4/12": "D5", "4/7": "A4", "6/12": "E4", "6/7": "B3" },
 } as const;
 type Fret = keyof typeof WRITTEN;
 
@@ -384,25 +384,31 @@ describe.each([0.75, 1, 1.25, 1.5625, 2, 2.5])("the gap between two numbers on o
 
   // Beyond the outer strings there is no other string, and a number reaches a little farther than half of the way.
   test.each([
-    { row: ["1/12", "1/7"], heights: [-0.53, -0.48, 0, 0.48], next: 0.52, string: 2 },
-    { row: ["6/12", "6/7"], heights: [0.53, 0.48, 0, -0.48], next: -0.52, string: 5 },
-  ] as const)("reaches as far as $row.0 and $row.1 themselves", async ({ row, heights, next, string }) => {
-    const bar = [chord("e", "0", ...row), ...blank().slice(1)];
-    const layout = await renderer.layout({ score: guitar(bar), width: 900, scale });
-    const { geometry } = layout;
-    const tab = linesOf(layout, "m1", "tab");
-    const [first, last] = [numberOf(layout, `e ${row[0]}`), numberOf(layout, `e ${row[1]}`)];
-    const namesAt = (height: number) =>
-      [0.25, 0.75].map((share) => {
-        const x = first.right + share * (last.left - first.right);
-        return noteAt(geometry, x, first.y + height * tab.gap)?.note;
-      });
-    for (const height of heights) expect(namesAt(height), `${height}`).toEqual(row.map((name) => `e ${name}`));
-    expect(stringAt(tab, first.y + heights[0] * tab.gap)).toBeNull();
-    // The other side ends at the room of the next string, and nothing reaches beyond the numbers.
-    expect(stringAt(tab, first.y + next * tab.gap)).toBe(string);
-    expect([next, heights[0] + Math.sign(heights[0]) * 0.02].flatMap(namesAt)).toEqual(Array(4).fill(undefined));
-  });
+    { count: 6, row: ["1/12", "1/7"], heights: [-0.53, -0.48, 0, 0.48], next: 0.52, string: 2 },
+    { count: 6, row: ["6/12", "6/7"], heights: [0.53, 0.48, 0, -0.48], next: -0.52, string: 5 },
+    { count: 4, row: ["4/12", "4/7"], heights: [0.53, 0.48, 0, -0.48], next: -0.52, string: 3 },
+  ] as const)(
+    "reaches as far as $row.0 and $row.1 of $count strings",
+    async ({ count, row, heights, next, string }) => {
+      const instrument = { ...GUITAR, strings: GUITAR.strings.slice(0, count) };
+      const bar = [chord("e", "0", ...row), ...blank().slice(1)];
+      const score = scoreWindow(instrument, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars: [[bar]] }]);
+      const layout = await renderer.layout({ score, width: 900, scale });
+      const { geometry } = layout;
+      const tab = linesOf(layout, "m1", "tab");
+      const [first, last] = [numberOf(layout, `e ${row[0]}`), numberOf(layout, `e ${row[1]}`)];
+      const namesAt = (height: number) =>
+        [0.25, 0.75].map((share) => {
+          const x = first.right + share * (last.left - first.right);
+          return noteAt(geometry, x, first.y + height * tab.gap)?.note;
+        });
+      for (const height of heights) expect(namesAt(height), `${height}`).toEqual(row.map((name) => `e ${name}`));
+      expect(stringAt(tab, first.y + heights[0] * tab.gap)).toBeNull();
+      // The other side ends at the room of the next string, and nothing reaches beyond the numbers.
+      expect(stringAt(tab, first.y + next * tab.gap)).toBe(string);
+      expect([next, heights[0] + Math.sign(heights[0]) * 0.02].flatMap(namesAt)).toEqual(Array(4).fill(undefined));
+    },
+  );
 
   test("ends with its beat", async () => {
     const bar = [chord("one", "0", "2/12", "2/7"), chord("two", "1", "2/12", "2/7"), ...blank().slice(2)];

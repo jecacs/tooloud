@@ -71,7 +71,7 @@ export function alternating({ fret, written }: { readonly fret: number; readonly
   });
 }
 
-export const GUITAR: Instrument = {
+export const GUITAR = {
   kind: "fretted",
   strings: [
     { string: 1, open: pitch("E4"), midi: 64 },
@@ -83,7 +83,7 @@ export const GUITAR: Instrument = {
   ],
   capo: 0,
   highestFret: 22,
-};
+} satisfies Instrument;
 
 export interface StaffSketch {
   readonly name: string;
