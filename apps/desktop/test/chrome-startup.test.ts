@@ -224,6 +224,11 @@ const stuckAfter =
   };
 const dropped = (page: FakePage) => page.loses("App.tsx");
 const refused = (page: FakePage) => page.loses("main.tsx", REFUSED);
+const said = (page: FakePage) => page.says("the other fault");
+const saidLater = (page: FakePage) => page.says("a later fault");
+
+/** What a failure tells besides its own message. */
+const alsoTold = () => (error?.cause as Error | undefined)?.message.split("\n");
 
 /** Two pages never load at once, and nothing is left but the window that was handed over. */
 function expectNothingLeft() {
@@ -327,6 +332,16 @@ describe("a window whose files Chrome drops because the network has changed", ()
     expect(window?.complaints).toEqual([]);
   });
 
+  test("gets a second page although the first one has written something harmless", async () => {
+    const plan = stuckAfter(
+      (page) => page.says("[vite] connecting...", "debug"),
+      (page) => page.says("Download the React DevTools", "info"),
+      dropped,
+    );
+    await open([{ "#caret-text": plan }]);
+    expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close", ...whole(2)]);
+  });
+
   test("gets the second page only after the first one is closed", async () => {
     const { step, release } = held();
     const opening = open([{ goto: lostDocument(DROPPED), close: step }]);
@@ -348,8 +363,9 @@ describe("a window whose files Chrome drops because the network has changed", ()
 
   test("gets no third page", async () => {
     await open([{ goto: lostDocument(DROPPED) }, { "#caret-text": stuckAfter(dropped) }]);
-    expect(error?.message).toContain(`${ADDRESS}App.tsx`);
-    expect(error?.message).toContain(DROPPED);
+    expect(error?.message).toBe(`${ADDRESS}App.tsx: ${DROPPED}`);
+    // This tells that it happened on both pages.
+    expect(alsoTold()).toEqual([`${ADDRESS}: ${DROPPED}`, `page.goto: ${DROPPED} at ${ADDRESS}`]);
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close", ...upTo(2, "#caret-text"), "2 close"]);
   });
 });
@@ -379,13 +395,13 @@ describe("a window with another fault", () => {
     async (step) => {
       await open([{ [step]: () => Promise.reject(new Error("Chrome has crashed")) }]);
       expect(error?.message).toBe("Chrome has crashed");
+      expect(error?.cause).toBeUndefined();
       expect(chrome.journal).toEqual([...upTo(1, step), ...(step === "page" ? [] : ["1 close"])]);
     },
   );
 
   const threw = (page: FakePage) => page.throws("Error", "the other fault");
   const threwAlike = (page: FakePage) => page.throws("Error", "Failed to fetch the score");
-  const said = (page: FakePage) => page.says("the other fault");
   const warned = (page: FakePage) => page.says("the other fault", "warning");
   test.each([
     { name: "a refused file after them", happens: [dropped, refused], reason: REFUSED },
@@ -398,6 +414,8 @@ describe("a window with another fault", () => {
   ])("gets no second page for dropped files with $name", async ({ happens, reason }) => {
     await open([{ "#caret-text": stuckAfter(...happens) }]);
     expect(error?.message).toContain(reason);
+    // The dropped file is told too. A message alone would not have ended the start.
+    expect(alsoTold()).toContain(`${ADDRESS}App.tsx: ${DROPPED}`);
     expect(chrome.journal).toEqual([...upTo(1, "#caret-text"), "1 close"]);
   });
 
@@ -412,7 +430,11 @@ describe("a window with another fault", () => {
   });
 
   test("gets no second page if the other fault comes while the first one closes", async () => {
-    await open([{ goto: lostDocument(DROPPED), close: refused }]);
+    const close = (page: FakePage) => {
+      refused(page);
+      saidLater(page);
+    };
+    await open([{ goto: lostDocument(DROPPED), close }]);
     expect(error?.message).toContain(REFUSED);
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close"]);
   });
@@ -422,6 +444,12 @@ describe("a window with another fault", () => {
     expect(error?.message).toContain(REFUSED);
     expect(error?.message).not.toContain(DROPPED);
     expect(chrome.pages).toHaveLength(2);
+  });
+
+  test("gets ready and hands over the complaint if only the console tells a fault", async () => {
+    await open([{ goto: said }]);
+    expect(chrome.journal).toEqual(whole(1));
+    expect(window?.complaints).toEqual(["the other fault"]);
   });
 
   test("gets no second page for the words of the reason alone", async () => {
@@ -475,6 +503,21 @@ describe("a window that does not get ready", () => {
     expect(chrome.journal).toEqual([...upTo(1, ".caret"), "1 close"]);
   });
 
+  test("tells with a missing caret what the page has said", async () => {
+    void open([{ ".caret": stuckAfter(said, saidLater) }]);
+    await pass(5000);
+    expect(error?.message).toContain("Timeout 5000ms exceeded");
+    expect(alsoTold()).toEqual(["the other fault", "a later fault"]);
+  });
+
+  test("tells after 30 seconds what went wrong on both pages", async () => {
+    void open([{ "#caret-text": stuckAfter(dropped) }, { "#caret-text": stuckAfter(said, saidLater) }]);
+    await pass(30_000);
+    expect(error?.message).toContain("30 seconds");
+    expect(alsoTold()).toEqual([`${ADDRESS}App.tsx: ${DROPPED}`, "the other fault", "a later fault"]);
+    expect(chrome.options).toHaveLength(2);
+  });
+
   test("closes a page that comes too late", async () => {
     const { step, release } = held();
     void open([{ page: step }]);
@@ -506,8 +549,8 @@ describe("a window that does not get ready", () => {
       expect(error).toBeUndefined();
       await pass(1);
       expect(error?.message).toContain("30 seconds");
-      // The first page tells why the time was too short.
-      expect(String(error?.cause)).toContain(DROPPED);
+      // This tells why the time was too short.
+      expect(alsoTold()).toEqual([`${ADDRESS}App.tsx: ${DROPPED}`]);
       expect(chrome.options).toHaveLength(2);
     },
   );

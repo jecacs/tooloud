@@ -50,8 +50,9 @@ const OPENING = 30_000;
 const CLOSING = 5000;
 
 /**
- * Chrome drops what it is loading, even from this computer, when a network
- * interface comes or goes, such as that of a container. No page can help that.
+ * Chrome drops every request that still waits for a connection, even to this
+ * computer, when a network interface comes or goes, such as that of a
+ * container. No page can help that.
  */
 class Dropped extends Error {}
 const isDropped = (reason: string) => reason.includes("net::ERR_NETWORK_CHANGED");
@@ -73,10 +74,7 @@ export async function openWindow(
   { scale = 1, width = 1360, height = 820, path = "" } = {},
 ): Promise<Window> {
   const troubles: Error[] = [];
-  const late = timeLimit(OPENING, () => {
-    const cause = troubles[0];
-    return new Error(`the window was not ready after ${OPENING / 1000} seconds`, cause && { cause });
-  });
+  const late = timeLimit(OPENING, `the window was not ready after ${OPENING / 1000} seconds`);
   const open = () => {
     const coming = browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     // A slow renderer shows no caret before its first layout.
@@ -87,6 +85,11 @@ export async function openWindow(
       if (error instanceof Dropped) return open();
       throw error;
     });
+  } catch (error) {
+    // Everything else that went wrong is told too, because the end of a wait alone does not say why.
+    const others = troubles.filter((trouble) => trouble !== error).map(({ message }) => message);
+    if (error instanceof Error && others.length > 0) error.cause = new Error(others.join("\n"));
+    throw error;
   } finally {
     late.stop();
   }
@@ -96,7 +99,7 @@ interface Opening {
   readonly coming: Promise<Page>;
   readonly url: string;
   readonly hasCaret: boolean;
-  /** Everything that went wrong so far. */
+  /** Everything that went wrong so far, on both pages. */
   readonly troubles: Error[];
   /** Fails when the time is over. */
   readonly late: Promise<never>;
@@ -164,7 +167,7 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
       await Promise.race([giveUp(), late]);
       throw troubles.find((trouble) => !(trouble instanceof Dropped)) ?? error;
     }
-    const patience = timeLimit(CLOSING, () => new Error("the page does not close"));
+    const patience = timeLimit(CLOSING, "the page does not close");
     await Promise.race([giveUp(), patience.passed]).catch(() => {});
     patience.stop();
     throw error;
@@ -176,10 +179,10 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
 }
 
 /** Fails after some time, unless it is stopped. */
-function timeLimit(time: number, error: () => Error) {
+function timeLimit(time: number, message: string) {
   let stop = () => {};
   const passed = new Promise<never>((_, reject) => {
-    const timer = setTimeout(() => reject(error()), time);
+    const timer = setTimeout(() => reject(new Error(message)), time);
     stop = () => clearTimeout(timer);
   });
   return { passed, stop };
