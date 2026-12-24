@@ -268,7 +268,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
     // or stands apart from the music.
     const last = state.problem || showSeparateMessage ? [caret, message] : [message, caret];
     for (const mark of [around, ...last]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [caretX, caretY, shown, height, state.problem, showSeparateMessage]);
+  }, [caretX, caretY, shown, height, state.problem, state.waiting, showSeparateMessage]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return;

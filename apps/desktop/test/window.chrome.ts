@@ -196,6 +196,29 @@ test.concurrent.each([
   expect(await window.text()).toContain(`Bar 3, beat ${place}, at C♯3: C♯3,`);
 });
 
+test.concurrent("a click on the other hand of a piano ends a refusal without moving the sheet", async () => {
+  const window = await desk.open({ width: 1000, height: 600 });
+  const { zoomIn, firstBar } = window.shortcuts;
+  await window.choose("piano");
+  await window.press(zoomIn, zoomIn, zoomIn, firstBar, "+");
+  expect((await window.boxes("message")).length).toBe(1);
+  const sheet = window.page.locator(".sheet");
+  await sheet.evaluate((sheet) => sheet.scrollTo(0, sheet.scrollHeight));
+  await window.settle();
+  expect(await window.caretInSight()).toBe(false);
+  const moves = await sheet.evaluateHandle((sheet) => {
+    const moves: number[] = [];
+    sheet.addEventListener("scroll", () => moves.push(sheet.scrollTop));
+    return moves;
+  });
+  // Rust lists the places of the other hand first. Until then the caret is where it was.
+  const clef = (await window.bassClefs()).at(-1);
+  await window.click(clef && { x: clef.x + 260, y: clef.y });
+  expect(await window.boxes("message")).toEqual([]);
+  expect(await window.caretInSight()).toBe(true);
+  expect(await moves.jsonValue()).toEqual([]);
+});
+
 test.concurrent("the window shows waiting digits, findings, warnings and the string that a choice would take", async () => {
   const window = await desk.open();
   await window.press("2");
@@ -264,6 +287,10 @@ test.concurrent("the whole list of ways to play a pitch comes in sight", async (
     expect(await window.page.locator(".choices > div").count()).toBe(5);
     expect(await window.isInSight("message"), `bar ${bar}`).toBe(true);
     expect(await window.caretInSight(), `bar ${bar}`).toBe(true);
+    // The line about a key that waits makes the message longer.
+    await window.press("ArrowRight");
+    expect(await window.message()).toContain("1 more key waits for your decision.");
+    expect(await window.isInSight("message"), `bar ${bar}, longer`).toBe(true);
     await window.press("Escape");
   }
   // A low window has no room for both. The question goes first, and the caret comes back after it.

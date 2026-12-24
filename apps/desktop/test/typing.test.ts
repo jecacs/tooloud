@@ -331,6 +331,28 @@ test("a refusal stays until a key is pressed that could have seen it", async () 
   expect(currentStop(now()).onset).toBe("1");
 });
 
+test("a refusal leaves the window together with what the next gesture does", async () => {
+  await open("piano");
+  const { score, staff } = now().page;
+  const left = score.parts[0]?.staves[1]?.staff ?? "";
+  // What the window is told, change by change.
+  const seen: string[] = [];
+  editor.subscribe(() => seen.push(`${now().problem?.kind ?? "nothing"}, ${now().page.staff}`));
+  await press("+");
+  expect(seen.at(-1)).toBe(`refused, ${staff}`);
+  // There is no beat before the first one, but the message has been read.
+  await press("ArrowLeft");
+  expect(seen.at(-1)).toBe(`nothing, ${staff}`);
+  await press("+");
+  expect(seen.at(-1)).toBe(`refused, ${staff}`);
+  seen.length = 0;
+  // Rust lists the places of the other hand first. The window does not hear of anything before that.
+  const [measure, place] = [score.measures[2]?.measure ?? "", { string: null, place: 1, note: null }];
+  const click = { score, view: "staff", staff: left, measure, onset: "0", inside: null, ...place } as const;
+  await editor.perform({ do: "click", click });
+  expect(new Set(seen)).toEqual(new Set([`nothing, ${left}`]));
+});
+
 /** A click on string 4 of the TAB, in the empty beat 1½ of bar 3 of the page of now. */
 function clickInBar3(): Click {
   const { score, staff, stops } = now().page;

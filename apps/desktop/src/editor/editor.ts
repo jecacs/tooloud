@@ -281,12 +281,17 @@ export class Editor {
   /** `seen` is what the window said when the key was pressed. Anything newer stays, because nobody has read it. */
   async #perform(gesture: Gesture, seen: Problem | null, number: number) {
     if (!this.#state) return;
-    const { typed, problem, page } = this.#state;
-    if (gesture.do === "click") {
-      // The names of another session mean nothing here.
-      if (gesture.click.score.session !== page.score.session) return;
-    }
-    if (problem && problem === seen) this.#update({ problem: null });
+    // The names of another session mean nothing here.
+    if (gesture.do === "click" && gesture.click.score.session !== this.#state.page.score.session) return;
+    const { problem } = this.#state;
+    if (!problem || problem !== seen) return this.#act(gesture, number);
+    // The message goes together with what the gesture does. The window would show the old caret in between.
+    this.#state = { ...this.#state, problem: null };
+    return this.#act(gesture, number).finally(() => this.#update({}));
+  }
+
+  async #act(gesture: Gesture, number: number) {
+    const { typed, page } = this.#now();
     if (gesture.do === "digit") return this.#digit(gesture.digit);
     if (gesture.do === "cancel") return this.#update({ typed: "" });
     if (typed !== "") {
