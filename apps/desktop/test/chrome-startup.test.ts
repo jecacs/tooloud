@@ -12,6 +12,7 @@ const GIVEN_UP = "net::ERR_ABORTED";
 /** What is asked of a page, in this order. A plan says how a step goes, and without one it goes well. */
 const STEPS = ["page", "platform", "goto", "#caret-text", ".caret", "frame", "close"] as const;
 type Step = (typeof STEPS)[number];
+type RequestSource = "subresource" | "document" | "subframe" | "unknown frame";
 type Plan = Partial<Record<Step, (page: FakePage) => unknown>> & {
   /** What is said about a document that still loads when the page closes. */
   readonly end?: string;
@@ -49,6 +50,7 @@ class FakePage extends EventEmitter {
   private hasAddress = false;
   private timeout = 30_000;
   private readonly closing = held();
+  private readonly topFrame = {};
   private readonly chrome: FakeChrome;
   private readonly plan: Plan;
 
@@ -107,15 +109,27 @@ class FakePage extends EventEmitter {
     this.closing.release();
   }
 
-  asks(file: string, reason = "") {
-    const request = { url: () => ADDRESS + file, failure: () => ({ errorText: reason }) };
+  mainFrame() {
+    return this.topFrame;
+  }
+
+  asks(file: string, reason = "", source: RequestSource = "subresource") {
+    const request = {
+      url: () => ADDRESS + file,
+      failure: () => ({ errorText: reason }),
+      isNavigationRequest: () => source !== "subresource",
+      frame: () => {
+        if (source === "unknown frame") throw new Error("The request does not have a frame");
+        return source === "subframe" ? {} : this.mainFrame();
+      },
+    };
     this.emit("request", request);
     return request;
   }
 
   /** Chrome tells the reason twice, for the request and in the console. */
-  loses(file: string, reason = DROPPED) {
-    this.emit("requestfailed", this.asks(file, reason));
+  loses(file: string, reason = DROPPED, source: RequestSource = "subresource") {
+    this.emit("requestfailed", this.asks(file, reason, source));
     if (reason !== GIVEN_UP) this.says(`Failed to load resource: ${reason}`);
   }
 
@@ -230,9 +244,11 @@ const upTo = (number: number, step: Step) => STEPS.slice(0, STEPS.indexOf(step) 
 /** All steps of a page that opens well. It has to be quiet for two frames. */
 const whole = (number: number) => [...upTo(number, "frame"), `${number} frame`];
 
+const navigationFailure = (reason: string) =>
+  new Error(`page.goto: ${reason} at ${ADDRESS}\nCall log:\n  - navigating to "${ADDRESS}"\n`);
 const lostDocument = (reason: string) => (page: FakePage) => {
-  page.loses("", reason);
-  throw new Error(`page.goto: ${reason} at ${ADDRESS}\nCall log:\n  - navigating to "${ADDRESS}"\n`);
+  page.loses("", reason, "document");
+  throw navigationFailure(reason);
 };
 /** Something happens to the page, and the step never ends. */
 const stuckAfter =
@@ -242,6 +258,7 @@ const stuckAfter =
     return forever();
   };
 const dropped = (page: FakePage) => page.loses("App.tsx");
+const abortedDocument = (page: FakePage) => page.loses("", GIVEN_UP, "document");
 const refused = (page: FakePage) => page.loses("main.tsx", REFUSED);
 const threw = (page: FakePage) => page.throws("Error", "the other fault");
 const said = (page: FakePage) => page.says("the other fault");
@@ -341,6 +358,22 @@ describe("a window whose files Chrome drops because the network has changed", ()
     },
   );
 
+  test("gets a second page when the driver's close aborts the pending document", async () => {
+    await open([{ goto: stuckAfter(dropped), close: abortedDocument, end: GIVEN_UP }]);
+    expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close", ...whole(2)]);
+    expect(window?.complaints).toEqual([]);
+  });
+
+  test.each(["subresource", "subframe", "unknown frame"] as const)(
+    "gets a second page when a %s request to the document URL aborts before close",
+    async (source) => {
+      const aborted = (page: FakePage) => page.loses("", GIVEN_UP, source);
+      await open([{ goto: stuckAfter(aborted, dropped), end: GIVEN_UP }]);
+      expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close", ...whole(2)]);
+      expect(window?.complaints).toEqual([]);
+    },
+  );
+
   test("gets a second page although the first one looks ready", async () => {
     let frames = 0;
     const frame = (page: FakePage) => {
@@ -412,6 +445,52 @@ describe("a window with another fault", () => {
     await open([{ goto: lostDocument(REFUSED) }]);
     expect(error?.message).toContain(REFUSED);
     expect(chrome.journal).toEqual([...upTo(1, "goto"), "1 close"]);
+  });
+
+  test.each([
+    { schedule: "abort then drop on page one", order: [abortedDocument, dropped], attempt: 1 },
+    { schedule: "drop then abort on page one", order: [dropped, abortedDocument], attempt: 1 },
+    { schedule: "abort then drop on page two", order: [abortedDocument, dropped], attempt: 2 },
+  ])("keeps a document abort that precedes the driver's close with $schedule", async ({ order, attempt }) => {
+    const navigation = held();
+    const close = held();
+    const goto = async (page: FakePage) => {
+      page.on("requestfailed", callerListener);
+      for (const report of order) report(page);
+      await navigation.step();
+      throw navigationFailure(GIVEN_UP);
+    };
+    const mixed = { goto, close: close.step };
+    const first = attempt === 2 ? [...upTo(1, "goto"), "1 close"] : [];
+    const opening = open(attempt === 2 ? [{ goto: stuckAfter((page) => page.loses("first.css")) }, mixed] : [mixed]);
+    const journal = [...first, ...upTo(attempt, "goto"), `${attempt} close`];
+    try {
+      await idle();
+      expect(chrome.journal).toEqual(journal);
+      expect(page(attempt).openQuestions).toBe(1);
+      expect(page(attempt).isClosed).toBe(false);
+      navigation.release();
+      await idle();
+      expect(page(attempt).openQuestions).toBe(0);
+      expect(chrome.journal).toEqual(journal);
+      expect(error).toBeUndefined();
+    } finally {
+      navigation.release();
+      close.release();
+      await opening;
+    }
+
+    expect(error?.cause).toMatchObject({ message: expect.stringContaining(GIVEN_UP) });
+    expect(told().filter((line) => line.includes(GIVEN_UP))).toHaveLength(1);
+    expect(told()).toContain(`${ADDRESS}App.tsx: ${DROPPED}`);
+    if (attempt === 2) {
+      expect(told().slice(-2)).toEqual([ON_THE_FIRST_PAGE, `${ADDRESS}first.css: ${DROPPED}`]);
+      expect(told().indexOf(ON_THE_FIRST_PAGE)).toBeGreaterThan(told().indexOf(`${ADDRESS}App.tsx: ${DROPPED}`));
+    }
+    expect(window).toBeUndefined();
+    expect(chrome.journal).toEqual(journal);
+    expect(page(attempt).isClosed).toBe(true);
+    expectOnlyCallerListener(page(attempt));
   });
 
   test("tells at once which file is missing", async () => {

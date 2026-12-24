@@ -56,6 +56,7 @@ const CLOSING = 5000;
  */
 class Dropped extends Error {}
 const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
+const REQUEST_ABORTED = "net::ERR_ABORTED";
 
 /** What Chrome lets a page throw when something did not load. The failed request tells why. */
 const isAboutLoading = ({ name, message }: Error) =>
@@ -72,6 +73,17 @@ const isDroppedResource = (message: ConsoleMessage) =>
 
 /** Match the navigation result, before Playwright's URL or call log. */
 const navigationCode = (message: string) => /^page\.goto: (net::ERR_[A-Z_]+)(?= at |;|\r?\n|$)/.exec(message)?.[1];
+
+function isMainNavigation(request: Request, page: Page): boolean {
+  try {
+    if (!request.isNavigationRequest()) return false;
+    const frame = request.frame();
+    return !!frame && frame === page.mainFrame();
+  } catch {
+    // Playwright may report a navigation before its frame is available.
+    return false;
+  }
+}
 
 /** These rejections are expected from operations interrupted by our own close. */
 const isClosedTarget = ({ message }: Error) =>
@@ -161,10 +173,17 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
     retiring.abort();
     stop(error);
   };
+  let closing = false;
+  let documentAbort: Error | undefined;
   const onRequestFailed = (request: Request) => {
     const reason = request.failure()?.errorText ?? "";
-    // A closing page gives up its requests. That is no trouble.
-    if (reason === "net::ERR_ABORTED") return;
+    if (reason === REQUEST_ABORTED) {
+      if (!closing && isMainNavigation(request, page)) {
+        documentAbort ??= new Error(`${request.url()}: ${reason}`);
+        fail(documentAbort);
+      }
+      return;
+    }
     const message = `${request.url()}: ${reason}`;
     fail(reason === NETWORK_CHANGED ? new Dropped(message) : new Error(message));
   };
@@ -175,7 +194,6 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
     if (isComplaint(message) && !isDroppedResource(message)) remember(new Error(message.text()));
   };
   const onCrash = () => fail(new Error("Page crashed"));
-  let closing = false;
   const onClose = () => {
     if (!closing) fail(new Error("Page closed during startup"));
   };
@@ -194,11 +212,13 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
     await page.goto(url, { timeout: 0, waitUntil: "commit" }).catch((error: Error) => {
       const code = navigationCode(error.message);
       if (code === NETWORK_CHANGED) throw new Dropped(error.message, { cause: error });
-      if (
-        closing &&
-        (code === "net::ERR_ABORTED" ||
-          /^page\.goto: Navigation failed because page was closed!(?:\r?\n|$)/.test(error.message))
-      ) {
+      if (code === REQUEST_ABORTED) {
+        // The request may have reported this abort before we started closing.
+        if (documentAbort) throw documentAbort;
+        if (closing) throw signal.reason;
+        documentAbort = error;
+      }
+      if (closing && /^page\.goto: Navigation failed because page was closed!(?:\r?\n|$)/.test(error.message)) {
         throw signal.reason;
       }
       throw error;

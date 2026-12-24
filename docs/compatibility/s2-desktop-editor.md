@@ -554,6 +554,14 @@ The regression tests cover mixed faults in both orders, failure on page two, the
 
 With the corrected driver, both mixed Chrome failures end startup on page one. The error includes the timeout or exception and the dropped request. With the drop alone, page two opens cleanly after page one closes and interrupts its pending selector wait. The fake-page witnesses retain all four independent call failures and the application console error. The refused-close case leaves no driver listeners. At the 31-second observation, the caller has already failed and all driver listeners are gone, even though close is still pending.
 
+#### A document abort before cleanup
+
+On `dd1fb40`, Playwright reported a failed main-document request with `net::ERR_ABORTED` before a simulated stylesheet drop and before the driver called close. The navigation rejection reached the driver during cleanup. In all three Chrome rounds the driver treated that rejection as part of its own close and returned a clean second page.
+
+The driver now records a document abort when the request fails. Playwright must identify the request as a navigation in the page's main frame. If that event arrives before the driver calls close, the abort vetoes recovery and is reported once, alongside the drop. When only a drop occurs and driver-initiated close aborts the pending navigation, recovery can still open one replacement after the first page closes. A subresource abort or an abort without frame identity supplies no evidence of a main-document failure. The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) exercise both event orders, a delayed navigation rejection, and the same mixed failure on the second attempt.
+
+In three headless Chrome rounds with local Playwright routes, the corrected driver stopped on page one in every mixed-abort case and reported both codes. In every drop-only case, close came first, the pending document aborted, and page two opened without complaints. Normal startup, a lone document abort, and connection refusal with a drop also behaved as expected in each round.
+
 ### Verification of both corrections
 
 Chrome 159 and the native window on the same Linux computer as [before](#revision-and-environment), with the code of `95fea40`. The native program is the one of `df9e749`, because only tests and documents changed after it.
