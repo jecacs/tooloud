@@ -497,7 +497,7 @@ One Undo brings the three notes back, and one Redo repeats the change. The names
 
 28 faults were planted in the rule. A reviewer planted 34, 6 of them new. All are caught, the last one only since a test has four strings.
 
-Both rules were also asked for 7,560,752 points around random chords, in the middle of the strings and at the borders between them. The old rule named a number or a place of another string 28,172 times, the new one never. On the right string 894 answers changed, because numbers of other strings no longer count. Clicks on a number and in the middle of a string mean the same as before. A reviewer wrote the rule once more. It reads the strings from the score and not from the drawing. At 20,436,300 points in random scores with up to three fretted parts, with 4, 6, 7 or 8 strings and with two voices, no answer was wrong. Half of these points lie on a number, where the answer has to stay the same.
+Both rules were also asked for 7,560,752 points around random chords, in the middle of the strings and at the borders between them. The old rule named a number or a place of another string 28,172 times, the new one never. On the right string 894 answers changed, because numbers of other strings no longer count. Clicks on a number and in the middle of a string mean the same as before. A reviewer wrote the rule once more. It reads the strings from the score and not from the drawing. At 20,436,300 points in random scores with up to three fretted parts, with 4, 6, 7 or 8 strings and with one or two voices, no answer was wrong. Half of these points lie on a number, where the answer has to stay the same.
 
 ### How a Chrome check opens its window
 
@@ -512,7 +512,8 @@ When a network interface comes or goes, for example that of a container, Chrome 
 
 **The limits of the second page:**
 
-- There is one second page and no third.
+- There is one second page and no third. It opens only after the first one is closed.
+- Only the tests that open the window through [`chrome.ts`](../../apps/desktop/test/chrome.ts) have it. `edit.ts`, `compare.ts`, `cost.ts` and the drawing tests load their page once.
 - It needs `net::ERR_NETWORK_CHANGED` for the document or for another file, from the page that is just loading. Words in the console are not enough.
 - Nothing else may have gone wrong until the first page is closed. A file that failed for another reason, an exception, or an error or a warning in the console ends the start with that fault.
 - The start has 30 seconds. This includes both pages, the text for the screen reader, the caret and the last answer. The caret has at most 5 of them, as before. The test page with a slow renderer shows no caret before its first drawing, so nobody waits for one there.
@@ -520,40 +521,42 @@ When a network interface comes or goes, for example that of a container, Chrome 
 - A failed start names its fault and then everything else that went wrong, also that the page did not close within 5 seconds. If there was a second page, the faults of the first one stand below its own.
 - Once the check has its window, nothing is loaded or tried again.
 
-The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) need no Chrome. Their page answers like one of Playwright and fails where the test says so: at every step, on both pages, for two reasons at once, too late, or just before the window is ready. They count the pages, the loads at one time and what a closed page leaves behind, and they read what a failed start tells. 59 of the 63 fail with the start of `592cd57`. The other four are two starts without a fault, one with a complaint alone, and one in which Chrome makes no page at all.
+The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) need no Chrome. Their page answers like one of Playwright and fails where the test says so: at every step, on both pages, for two reasons at once, too late, or just before the window is ready. They count the pages, the loads at one time and what a closed page leaves behind, and they read what a failed start tells. 61 of the 64 fail with the start of `592cd57`. The other three are two starts without a fault and one with a complaint alone.
 
-An independent review found three more faults in the start:
+An independent review found five more faults in the start:
 
 - The test page with a slow renderer had no icon. Chrome asked for one, and the 404 in the console counted as another fault. Together with a dropped file it ended the start. Since `4522f50` the page has an icon, and the layout tests expect no complaint after the start.
 - At the end of the 30 seconds only the first trouble was named. That could be the dropped file of the first page, although the second one had another fault. A missing caret named none at all. Since `9bd9017` a failure tells all of them.
 - When two windows failed alike, the report of Vitest gave the faults of the first one to both. It prints failures with the same stack only once, and the stack came from a timer or from the page, not from the test. Since `6fc4d73` the stack has the line of the test and all the faults.
+- Two windows that the same line opens could still look alike, for example one without a caret and one with a hidden caret. Since `95fea40` the stack also has that of the fault that ended the start.
+- A page that lost a file could need the rest of the 30 seconds to close, and nothing told so. Since `95fea40` it has 5 seconds, like every other page.
 
-116 different faults were planted in the start of `6fc4d73`, 77 by the author and 39 more from the list of the reviewer. 113 are caught. The other three change no result. One gives the document 30 seconds of its own, which never end before the shared ones. One waits for the last file before it looks for the text, and one changes the order in which three waits are named.
+160 different faults were planted in the start of `95fea40`, 89 by the author and 71 more by the reviewer. 156 are caught. Three of the other four change no result. One gives the document 30 seconds of its own, which never end before the shared ones. One waits for the last file before it looks for the text, and one changes the order in which three waits are named. The fourth takes two messages that differ only in capital letters for one, and no test has such messages.
 
-**With a real interface.** In a network of its own, apart from the one of the computer, an interface came and went once while a window opened in a fresh Chrome. The starts of `592cd57` and `6fc4d73` had 200 turns each. Half of them opened the slow test page, and half had a delay of 30 ms on the connection.
+**With a real interface.** In a network of its own, apart from the one of the computer, an interface came and went once while a window opened in a fresh Chrome. The starts of `592cd57` and `95fea40` had 200 turns each. Half of them opened the slow test page, and half had a delay of 30 ms on the connection.
 
-| | `592cd57` | `6fc4d73` |
+| | `592cd57` | `95fea40` |
 |---|---:|---:|
-| Starts that lost files | 162 | 164 |
-| Starts that loaded the page several times at once | 156, up to 8 times | None |
+| Starts that lost files | 160 | 162 |
+| Starts that loaded the page several times at once | 156, up to 9 times | None |
 | Starts that lost the document | 4, all failed | 4, all got ready |
 | Windows that got ready | 196 | 200 |
 
-Each of the 164 windows opened on its second page and without a complaint.
+Each of the 162 windows opened on its second page and without a complaint.
 
-One second page is not enough while interfaces change without a pause. Then 42 of 60 starts lost files on both pages. They named the files, the slowest after 1.7 seconds. The [layout tests](../../apps/desktop/test/layout.chrome.ts) open five windows together. With a change every second, 3 of 92 runs failed, and with one every 0.2 seconds 39 of 57. The reviewer made 52 and 45 of these runs. Each failure named lost files.
+One second page is not enough while interfaces change without a pause. Then 42 of 60 starts lost files on both pages. They named the files, the slowest after 4.6 seconds. The [layout tests](../../apps/desktop/test/layout.chrome.ts) open five windows together. With a change every second, 5 of 172 runs failed, and with one every 0.2 seconds 54 of 79. They used the versions since `9bd9017`, and the reviewer made 92 and 55 of them. Each failure named lost files.
 
 ### Verification of both corrections
 
-Chrome 159 and the native window on the same Linux computer as [before](#revision-and-environment), with the code of `6fc4d73`. The native program is the one of `df9e749`, because only tests and documents changed after it.
+Chrome 159 and the native window on the same Linux computer as [before](#revision-and-environment), with the code of `95fea40`. The native program is the one of `df9e749`, because only tests and documents changed after it.
 
 | Check | Result |
 |---|---|
-| `./scripts/check-desktop.sh` | 52 session tests, 375 frontend tests, types, lints and the build pass |
+| `./scripts/check-desktop.sh` | 52 session tests, 376 frontend tests, types, lints and the build pass |
 | The session tests in a release build | 52 pass |
 | `npm run test:chrome` | 84 pass |
-| `compare.ts` | 12,048 clicks for each renderer, none wrong. This includes 4 of 4 notes on one string and 26 of 26 places in the riff. No note is missing. In the picture Verovio still prints the two numbers over each other. |
-| `edit.ts` | Both renderers keep the note and its event through revisions 1 to 5 |
+| `compare.ts` | 12,048 targets for each renderer, none wrong. This includes 4 of 4 notes on one string and 26 of 26 places in the riff. No note is missing. In the picture Verovio still prints the two numbers over each other. |
+| `edit.ts` | Both renderers keep the note and its event through revisions 1 to 5. One run before it failed, because containers of another program came and went while its page loaded. It named that reason. |
 | `click-check`, `shell-check`, `focus-check` and `lifecycle-check` in the native window | Pass. The focus check uses a stand-in for a plug-in window. |
 | The core | Not run again, because no Rust file changed. An independent run at `592cd57` passed 918 tests in each profile. |
 
@@ -566,6 +569,6 @@ Chrome 159 and the native window on the same Linux computer as [before](#revisio
 | Bars 241–256 of 256 | 9.4 / 14.9 | 9.5 / 17.3 | 13 / 19 | 12 / 17 |
 | 8 bars beside simulated meters | 19.2 / 21.7 | 19.2 / 22.1 | 5 / 9 | 5 / 8 |
 
-A click takes longer, because the staff, the bar and the string are now looked up first. To find its note in a window of 16 bars takes 0.04 ms instead of 0.002 ms, and 0.15 ms instead of 0.007 ms with four notes on every eighth.
+A click on a number takes as long as before. One beside the numbers takes longer, because the staff, the bar and the string are then looked up. To find its note in a window of 16 bars takes 0.04 ms instead of 0.002 ms, and 0.18 ms instead of 0.007 ms with four notes on every eighth.
 
 **Limits.** All [limits above](#limits-of-these-corrections) stay. The review of `592cd57` saw one more, which is older than the corrections: at 200% a line of notation and TAB can be taller than a low window, for example one of 480 points. The caret stays in sight, but the lowest strings and a part of the TAB clef can be below the edge until the sheet moves. macOS on Apple Silicon was **not run**.
