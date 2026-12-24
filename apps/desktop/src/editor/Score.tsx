@@ -264,8 +264,8 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
   // biome-ignore lint/correctness/useExhaustiveDependencies: what moves or changes has to stay in sight
   useEffect(() => {
-    // The last one wins where the window has no room for all. That is the caret, unless the message waits for an answer
-    // or stands apart from the music.
+    // The last one wins where the window has no room for all. That is the caret, unless there is a question or a
+    // refusal, or the message stands apart from the music.
     const last = state.problem || showSeparateMessage ? [caret, message] : [message, caret];
     for (const mark of [around, ...last]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [caretX, caretY, shown, height, state.problem, state.waiting, showSeparateMessage]);

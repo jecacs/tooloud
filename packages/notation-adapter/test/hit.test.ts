@@ -384,15 +384,20 @@ describe("roomOf", () => {
   test("ends at the bar line, or where the next cell begins", () => {
     expect(roomIn([cell(1, 150, 250)])).toBe(100);
     expect(roomIn([cell(1, 150, 200), cell(2, 200, 250)])).toBe(44);
-    // Another voice or bar does not count.
-    expect(roomIn([cell(1, 150, 250), cell(2, 200, 250, { voice: 2 }), cell(2, 200, 250, { measure: "m2" })])).toBe(
-      100,
-    );
+    // Another voice, bar or staff does not count.
+    const others = [{ voice: 2 }, { measure: "m2" }, { staff: "other" }].map((other) => cell(2, 200, 250, other));
+    expect(roomIn([cell(1, 150, 250), ...others])).toBe(100);
   });
 
   test("ends before a number that is wider than a head", () => {
     expect(roomIn([cell(1, 150, 200), cell(2, 200, 250, { event: "e2" })], [wide])).toBe(35);
     expect(roomIn([cell(1, 150, 200), cell(2, 200, 250, { event: "e3" })], [wide])).toBe(44);
+  });
+
+  test("ends before a head that stands to the left of its beat", () => {
+    // Two neighboring tones have no room on the same side of their stem.
+    const left: NoteBox = { note: "F5", event: "e2", view: "staff", box: { x: 183, y: 100, width: 12, height: 10 } };
+    expect(roomIn([cell(1, 150, 200), cell(2, 200, 250, { event: "e2" })], [left])).toBe(33);
   });
 
   test("is half of the way in a crowded bar, and never less than nothing", () => {
