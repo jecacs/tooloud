@@ -655,6 +655,11 @@ test("a click enters the waiting digit first and then moves", async () => {
   await editor.perform({ do: "click", click: { ...click, string: 6 } });
   expect(currentStop(now())).toMatchObject({ number: 3, onset: "2" });
   expect(now().string).toBe(6);
+  // The names of another session mean nothing here, even if they sound the same.
+  await press("Ctrl+Home");
+  await editor.perform({ do: "click", click: { ...click, score: { ...score, session: "another" } } });
+  expect(currentStop(now())).toMatchObject({ number: 1, onset: "0" });
+  expect(now().string).toBe(6);
 });
 
 describe("the other instruments", () => {
