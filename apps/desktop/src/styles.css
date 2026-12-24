@@ -18,6 +18,11 @@
   color: var(--ink);
 }
 
+/* A swipe past the end of the score must not lead back in the history of a browser. The music is only in memory. */
+html {
+  overscroll-behavior-x: none;
+}
+
 * {
   box-sizing: border-box;
 }

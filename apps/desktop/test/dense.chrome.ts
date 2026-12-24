@@ -240,6 +240,23 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   expect(window.complaints).toEqual([]);
 });
 
+test.concurrent("a wheel that goes past the clef does not leave the page", async () => {
+  const window = await desk.open();
+  await window.press("7");
+  const note = await window.text();
+  expect(note).toContain("Bar 1, beat 1, string 1: B5,");
+  await window.page.mouse.move(300, 300);
+  // Chrome takes this for the gesture that goes back in its history, and goes there with the next click.
+  await window.page.mouse.wheel(-450, 0);
+  await window.page.waitForTimeout(500);
+  await window.page.mouse.click(300, 300);
+  await window.page.waitForTimeout(500);
+  expect(window.page.url()).toContain("localhost");
+  await window.press(window.shortcuts.firstBar);
+  expect(await window.text()).toBe(note);
+  expect(window.complaints).toEqual([]);
+});
+
 test.concurrent("the credit of alphaTab stays in sight above a bar that is wider than the window", async () => {
   // Only a score of more than ten bars has the credit.
   const window = await openNarrow(641, "longGuitar");
