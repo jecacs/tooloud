@@ -2,7 +2,7 @@
 
 23 December 2026, corrected on 24 December · [Specification](../plan/editor.md#s2) · [Checkpoint](../development.md#current-checkpoint) · [How to start it](../../apps/desktop/README.md) · [Desktop diagrams](../architecture/15-desktop-ui.md) · [Notices](../../THIRD-PARTY-NOTICES.md#desktop)
 
-**S2 is open.** On Linux a musician opens a window with an empty guitar bar, types a riff, corrects a pitch on the staff, picks another string for it and takes the last step back. Notation and TAB follow the same note of one Rust session. The evidence recommends alphaTab 1.9.0 as the renderer. [No Mac has run this yet](#results-by-platform), and [five questions](#decisions-for-the-owner) remain with the owner. See the [architecture recheck](#architecture-recheck) for the corrections after `080a286` and [crowded signs](#crowded-signs-and-far-ledger-lines) for those after `3670e8e`.
+**S2 is open.** On Linux a musician opens a window with an empty guitar bar, types a riff, corrects a pitch on the staff, picks another string for it and takes the last step back. Notation and TAB follow the same note of one Rust session. The evidence recommends alphaTab 1.9.0 as the renderer. [No Mac has run this yet](#results-by-platform), and [five questions](#decisions-for-the-owner) remain with the owner. See the [architecture recheck](#architecture-recheck) for the corrections after `080a286`, [crowded signs](#crowded-signs-and-far-ledger-lines) for those after `3670e8e` and [a click between two strings](#a-click-between-two-strings) for those after `592cd57`.
 
 All four pictures show the native window on Linux.
 
@@ -404,17 +404,17 @@ Each of these names was taken away once, as an update might do. The tests of the
 | Where | What it checks |
 |---|---|
 | [`dense.chrome.ts`](../../apps/desktop/test/dense.chrome.ts) | The 7 between two notes with its onset, pitch and identities, through Undo and Redo. A click into all 16 gaps at fret 0 and at fret 12, also after scrolling and resizing. The end of the bar by keyboard and by wheel. The refused fret below an empty and a dense bar, with the refusal of Rust and the history behind it. The findings along a wide bar, all but the last, the way back to the other lines, a wheel past the clef, the credit above such a bar, and a click on every place of an empty beat. |
-| [`conflict.chrome.ts`](../../apps/desktop/test/conflict.chrome.ts) | Both heads and both numbers picked at 60, 100 and 200%, without an edit. A new fret for each changes only that note. The finding goes with Undo and comes back with Redo. |
+| [`conflict.chrome.ts`](../../apps/desktop/test/conflict.chrome.ts) | Both heads and both numbers picked at 60, 100 and 200%, without an edit. A new fret for each changes only that note. The finding goes with Undo and comes back with Redo. Since `cfba2d3` also a [click between two numbers](#the-wrong-string) beside a number of the next string, at all six sizes. |
 | [`ledger.chrome.ts`](../../apps/desktop/test/ledger.chrome.ts) | The head of a D7, the same height on the next beat, one place lower, and the string above it, at 60, 100 and 200%. What is written there is one step of the history. The same for a low note of a piano. |
 | [`window.chrome.ts`](../../apps/desktop/test/window.chrome.ts) | The whole list of ways to play a pitch, and a finding after another one with the same words. The caret in a window that gets lower, and in one with no room for it beside a question. A click on the other hand of a piano while a refusal is open. What is new in the page after a second refusal in the same words. |
 | [`layout.chrome.ts`](../../apps/desktop/test/layout.chrome.ts) | A question inside of a dense bar while the score is drawn again, and a finding there when that fails |
 | [`alphatab.test.ts`](../../packages/notation-adapter/test/alphatab.test.ts), [`drawing.chrome.ts`](../../packages/notation-adapter/test/drawing.chrome.ts) | Rows of two and three numbers, also from two voices, against the painted signs, and their distance from the next beat. No number covers another one in any score. Only a bar that cannot fit is wider than the page, and the credit stays in the width of the page. |
 | [`hit.test.ts`](../../packages/notation-adapter/test/hit.test.ts), [`typing.test.ts`](../../apps/desktop/test/typing.test.ts) | Which staff, string and gap a point belongs to, at six scales. The room of an empty beat before the next number or head. A click beyond the last playable place. What the window hears when a refusal ends. |
-| [`click-check.mjs`](../../apps/desktop/src-tauri/linux/click-check.mjs) | The four cases of the architecture review in the native window on Linux |
+| [`click-check.mjs`](../../apps/desktop/src-tauri/linux/click-check.mjs) | The four cases of the architecture review in the native window on Linux. Since `cfba2d3` also the click between two numbers. |
 
 Before each correction a test failed for its fault. The cases of the native check also ran one by one with the old programs. The one of `3670e8e` fails the first three, and none of its bars is wide enough for the fourth. The one of `eb4d8c9`, where the first is corrected, fails the other three. More than 90 faults were planted in the corrected code, one at a time. All that a musician could notice are caught, some of them only after another test was added.
 
-**A flaw in the tests themselves.** In three of eight repeated runs of the browser tests a page stayed empty for 30 seconds. A later run with a log of all requests showed the reason: Chrome cancels everything that it is loading when a network interface comes or goes, and containers on this computer did that again and again. A test page now loads again in that case. Ten more runs passed while containers came and went. The native window loads its page from the program and not over a network. Two earlier runs had failed for another reason: the computer was busy, and a page had only five seconds to answer. It has thirty now.
+**A flaw in the tests themselves.** In three of eight repeated runs of the browser tests a page stayed empty for 30 seconds. A later run with a log of all requests showed the reason: Chrome cancels everything that it is loading when a network interface comes or goes, and containers on this computer did that again and again. Since `aa6cd29` a test page loads again in that case, and ten more runs passed while containers came and went. That had no limit yet, which the [next review](#how-a-chrome-check-opens-its-window) found. The native window loads its page from the program and not over a network. Two earlier runs had failed for another reason: the computer was busy, and a page had only five seconds to answer. It has thirty now.
 
 ### Verification
 
@@ -461,3 +461,85 @@ The layout of 16 bars alone takes 2.4 ms before and 2.5 ms after in Node, median
 - alphaTab's credit above a dense first bar can go out of sight when the sheet scrolls sideways, as it does everywhere when the sheet scrolls down. If the bar has several voices, alphaTab can print the credit over a rest, as before.
 - The room for a dense bar and the place of the credit above it depend on [private names of alphaTab](#what-the-adapter-takes-from-inside-alphatab).
 - No real screen reader was tried. The tests see what changes in the page.
+
+## A click between two strings
+
+**24 December 2026 · Local corrections after `592cd57`.** The architecture review of `592cd57` confirmed the four corrections above. It found one more click that changed the wrong note, and that the Chrome checks could spoil their own start. Both are corrected. Rust, the commands, the history, the dependencies, the drawing and the musical rules are the same as at `592cd57`.
+
+### The wrong string
+
+In the empty guitar score type `7 ↓ 7 ↓ 0 ↑ ↑ Alt+↓`. One beat then holds the frets 12 and 7 on string 2, and the open string 3 below the gap between them.
+
+```text
+string 2   12   7
+string 3      0
+```
+
+Click into the gap before the 7, a little above the middle between the two strings. Then type `9`.
+
+| Note | Before | After the `9` at `592cd57` | After the `9` at `cfba2d3` |
+|---|---|---|---|
+| `s1n1` | 2/12, MIDI 71 | The same | The same |
+| `s1n2` | 2/7, MIDI 66 | The same | **2/9, MIDI 68** |
+| `s1n3` | 3/0, MIDI 55 | **3/9, MIDI 64** | The same |
+
+One Undo brings the three notes back, and one Redo repeats the change. The names, the beat, its length and the warning stay.
+
+**Cause.** The box of a fret number is 14 units high, but two strings are only 13 units apart. So the numbers of two strings have a little height in common. A click beside a number means the nearer number of its row, and the row was everything at that height. There the 0 stood between the 12 and the 7.
+
+**Rule.** The point first belongs to a staff, a bar and a string. Only the numbers of one beat on that string form the row. Above string 1 and below string 6 the outer string counts as far as its numbers reach. A click on a number takes that number, as before. Where there is no row, the click finds the place under it, also as before.
+
+The [adapter tests](../../packages/notation-adapter/test/hit.test.ts) check this at six scales, with the row above and below the single number, on the outer strings, with the next beat, another staff and another line of the page beside it, and exactly between two numbers. The [Chrome test](../../apps/desktop/test/conflict.chrome.ts) types and clicks at all six sizes and reads the names, frets and MIDI numbers from the answers of Rust. The [native check](../../apps/desktop/src-tauri/linux/click-check.mjs) does the same at 100, 125, 160 and 200%. Before the correction 25 of the adapter tests, all six in Chrome and the native check failed. 28 faults were planted in the rule, and each one is caught.
+
+Both rules also answered the same 7,560,752 clicks around random chords, in the middle of the strings and at the borders between them. The old one named a number or a place of another string 28,172 times, the new one never. Clicks on a number and in the middle of a string have the same answer as before.
+
+### How a Chrome check opens its window
+
+Chrome drops everything that it is loading, even from the same computer, when a network interface comes or goes. Containers do that. The answer of `aa6cd29` had four flaws. `df9e749` corrects them.
+
+| At `592cd57` | Now |
+|---|---|
+| When the document was lost, the check failed although the second load worked. | The page is closed. A second one opens the same address in the same size. |
+| Every lost file started one more load. They could run at the same time, and nobody waited for them. | All lost files of a page count once. A page is closed before the next one opens. |
+| A failed start left its page open and its listener in place. | It closes the page and leaves no listener, timer or open question behind. |
+| A message with this reason in the console was hidden for the rest of the check. | It is a complaint of the window like any other, and the checks expect none. |
+
+**The limits of the second page:**
+
+- There is one second page and no third.
+- It needs `net::ERR_NETWORK_CHANGED` for the document or for another file, from the page that is just loading. Words in the console are not enough.
+- Nothing else may have gone wrong until the first page is closed. Another lost file, an exception or a message in the console ends the start with that fault.
+- The start has 30 seconds. This includes both pages, the text for the screen reader, the caret and the last answer. The caret has at most 5 of them, as before. The test page with a slow renderer shows no caret before its first drawing, so nobody waits for one there.
+- When the time is over, the page is closed, even one that Chrome opens only later.
+- Once the check has its window, nothing is loaded or tried again.
+
+The [startup tests](../../apps/desktop/test/chrome-startup.test.ts) need no Chrome. Their page answers like one of Playwright and fails where the test says so: at every step, on both pages, for two reasons at once, too late, or just before the window is ready. They count the pages, the loads at one time, and what a closed page leaves behind. 50 of the 53 fail with the start of `592cd57`. The other three are two starts without a fault and one in which Chrome makes no page at all. Of 52 faults that were planted in the new start, 51 are caught. The last one gives the document 30 seconds of its own, and these never end before the shared ones.
+
+**With a real interface.** In a network of its own, apart from the one of the computer, an interface came and went while windows opened. In 158 of 250 starts Chrome dropped files. Each of these windows opened with its second page, the slowest after 0.8 seconds. While an interface kept changing, 2 of 60 starts lost both pages. Those failed at once and named the file and the reason. The start of `592cd57` survives a single change too. Its flaws need events in another order, which only the startup tests produce.
+
+### Verification of both corrections
+
+Chrome 159 and the native window on the same Linux computer as [before](#revision-and-environment), with the code of `df9e749` and the program built from it. Later commits change only documents.
+
+| Check | Result |
+|---|---|
+| `./scripts/check-desktop.sh` | 52 session tests, 359 frontend tests, types, lints and the build pass |
+| The session tests in a release build | 52 pass |
+| `npm run test:chrome` | 84 pass |
+| `compare.ts` | 12,048 clicks for each renderer, none wrong. This includes 4 of 4 notes on one string and 26 of 26 places in the riff. No note is missing. In the picture Verovio still prints the two numbers over each other. |
+| `edit.ts` | Both renderers keep the note and its event through revisions 1 to 5 |
+| `click-check`, `shell-check`, `focus-check` and `lifecycle-check` in the native window | Pass. The focus check uses a stand-in for a plug-in window. |
+| The core | Not run again, because no Rust file changed. An independent run at `592cd57` passed 918 tests in each profile. |
+
+**Cost.** One digit changes the fret of a note. This does not use the changed rule. The version of `592cd57` and this one took turns, eight times each in Chrome and three times in the native window. The table shows milliseconds from the key to the new drawing, median and 95th percentile, each the middle value of its runs. No difference is larger than the one between two runs of the same version.
+
+| | Chrome: before | after | Native: before | after |
+|---|---:|---:|---:|---:|
+| 8 bars | 4.7 / 7.7 | 4.9 / 8.6 | 5 / 10 | 5 / 8 |
+| Bars 1–16 of 256 | 9.6 / 16.7 | 9.7 / 16.5 | 13 / 19 | 12 / 17 |
+| Bars 241–256 of 256 | 9.4 / 14.9 | 9.5 / 17.3 | 13 / 19 | 12 / 17 |
+| 8 bars beside simulated meters | 19.2 / 21.7 | 19.2 / 22.1 | 5 / 9 | 5 / 8 |
+
+A click takes longer, because the staff, the bar and the string are now looked up first. To find its note in a window of 16 bars takes 0.04 ms instead of 0.002 ms, and 0.15 ms instead of 0.007 ms with four notes on every eighth.
+
+**Limits.** All [limits above](#limits-of-these-corrections) stay. The review of `592cd57` saw one more, which is older than the corrections: at 200% a line of notation and TAB can be taller than a low window, for example one of 480 points. The caret stays in sight, but the lowest strings and a part of the TAB clef can be below the edge until the sheet moves. macOS on Apple Silicon was **not run**.

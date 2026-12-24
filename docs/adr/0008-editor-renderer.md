@@ -16,7 +16,9 @@ The [fixture comparison](../../tests/renderer-comparison/compare.ts) on the same
 
 The Verovio adapter supplies more engraving decisions, including visible accidentals and percussion positions. The alphaTab adapter depends on renderer internals and corrects bounds from the drawing. Since 24 December it also replaces two private methods. `_scaleToWidth` gives a dense bar the width that its signs need, because no public setting does. `_placeAttribution` keeps the credit above such a bar inside of the width of the window. [The names that it takes from inside alphaTab](../compatibility/s2-desktop-editor.md#what-the-adapter-takes-from-inside-alphatab) are recorded with the tests that notice their loss. Keep the version pinned and retain the drawing and interaction tests on every upgrade.
 
-Neither renderer separates simultaneous notes on one physical string. At `3670e8e` both overprinted them, and the comparison missed one of four direct targets in the alphaTab fixture. The alphaTab adapter now prints the numbers side by side, and all four targets are found. Verovio still overprints them in the comparison. Keep the diagnostic in either case, because nobody can play such notes.
+**Two notes on one physical string.** Neither renderer separates them by itself. In our fixture alphaTab 1.9.0 and Verovio 6.5.0 print the two numbers over each other. At `3670e8e` both adapters passed this on, and the comparison missed one of four direct targets with alphaTab.
+
+Today's alphaTab adapter separates them. Since `ad5729a` it measures and prints such numbers itself, side by side on their string, and all four targets are found. The shared hit test takes the nearer number for a click beside or between them, since `cfba2d3` only on [the string under the click](../compatibility/s2-desktop-editor.md#the-wrong-string). None of this comes from alphaTab, so an update must pass the drawing and interaction tests again. The Verovio adapter of the comparison has no such step. It still overprints the numbers, although its geometry finds all four targets. Keep the diagnostic in either case, because nobody can play such notes.
 
 ## Conditions for reconsideration
 
