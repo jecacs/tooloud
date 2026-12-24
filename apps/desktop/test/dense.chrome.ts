@@ -19,15 +19,34 @@ async function giveRoom(window: Window, room: number): Promise<void> {
   expect(await roomOf(window)).toBe(room);
 }
 
-/** Fills bar 1 at 200% with sixteen 32nds on string 1, each followed by an empty 32nd. */
-async function openAlternating(fret: string, room: number) {
+/** Opens a blank guitar at 200% with a step of a 32nd. */
+async function openNarrow(room: number) {
   const window = await desk.open({ width: 720 });
   await giveRoom(window, room);
   const { zoomIn } = window.shortcuts;
   await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
+  return window;
+}
+
+/** Fills bar 1 with sixteen 32nds on string 1, each followed by an empty 32nd. */
+async function openAlternating(fret: string, room: number) {
+  const window = await openNarrow(room);
   const step = [...fret, "ArrowRight", "ArrowRight"];
   await window.press(...Array.from({ length: 15 }, () => step).flat());
   return { window, filled: await window.change(...fret) };
+}
+
+const sheetOf = (window: Window) =>
+  window.page.locator(".sheet").evaluate((sheet) => {
+    const { left, right } = sheet.getBoundingClientRect();
+    return { left, right, scrolled: sheet.scrollLeft };
+  });
+
+/** Tells whether the TAB clef of a bar is in sight. At 200% every bar begins a line of its own here. */
+async function clefInSight(window: Window, bar: number): Promise<boolean> {
+  const { left, right } = await sheetOf(window);
+  const clef = (await window.tabClefs())[bar - 1];
+  return clef !== undefined && clef.x - clef.width / 2 >= left && clef.x + clef.width / 2 <= right;
 }
 
 /** The notes of bar 1 as Rust has them. */
@@ -136,25 +155,18 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   expect,
 }) => {
   const { window } = await openAlternating("12", 641);
-  const sheet = window.page.locator(".sheet");
-  const scrolled = () => sheet.evaluate(({ scrollLeft }) => scrollLeft);
   const last = "Bar 1, beat 4 3/4, string 1: E6, sounds E5, string 1 fret 12, thirty-second";
   expect(await window.text()).toBe(last);
   expect(await window.caretInSight()).toBe(true);
-  expect(await scrolled()).toBeGreaterThan(300);
+  expect((await sheetOf(window)).scrolled).toBeGreaterThan(300);
   expect(await window.drawingWidth()).toBeGreaterThan(641);
 
   // The first beat comes back with the clef before it.
-  const inSight = async (bar: number) => {
-    const { left, right } = await sheet.evaluate((sheet) => sheet.getBoundingClientRect().toJSON());
-    const clef = (await window.tabClefs())[bar - 1];
-    return clef !== undefined && clef.x > left + 10 && clef.x < right - 10;
-  };
-  expect(await inSight(1)).toBe(false);
+  expect(await clefInSight(window, 1)).toBe(false);
   await window.press("Home");
   expect(await window.text()).toMatch(/^Bar 1, beat 1, string 1: E6/);
   expect(await window.caretInSight()).toBe(true);
-  expect(await inSight(1)).toBe(true);
+  expect(await clefInSight(window, 1)).toBe(true);
   await window.press("End");
   expect(await window.text()).toBe("Bar 1, beat 4 7/8, string 1: empty");
   expect(await window.caretInSight()).toBe(true);
@@ -185,6 +197,34 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   // The next bar fits, so the whole of it returns.
   await window.press(window.shortcuts.nextBar);
   expect(await window.text()).toBe("Bar 2, beat 1, string 1: empty");
-  expect(await inSight(2)).toBe(true);
+  expect(await clefInSight(window, 2)).toBe(true);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent.each([
+  { before: "an ordinary", open: () => openNarrow(641) },
+  { before: "a dense", open: async () => (await openAlternating("12", 641)).window },
+])("a message in a bar that fits moves nothing sideways after $before bar", async ({ open }) => {
+  const window = await open();
+  await window.press(window.shortcuts.nextBar, "End");
+  expect(await roomOf(window)).toBe(641);
+  const { scrolled } = await sheetOf(window);
+  const expectInSight = async (step: string) => {
+    expect(await window.text(), step).toBe("Bar 2, beat 4 7/8, string 1: empty");
+    expect((await sheetOf(window)).scrolled, step).toBe(scrolled);
+    expect(await clefInSight(window, 2), step).toBe(true);
+    expect(await window.caretInSight(), step).toBe(true);
+  };
+  await expectInSight("before the message");
+  await window.press("2", "3");
+  expect(await window.message()).toBe("There is no fret 23. The highest fret is 22.");
+  await expectInSight("beside the message");
+  const [message] = await window.boxes("message");
+  const { left, right } = await sheetOf(window);
+  expect(message?.x).toBeGreaterThanOrEqual(left);
+  expect((message?.x ?? 0) + (message?.width ?? Number.NaN)).toBeLessThanOrEqual(right);
+  await window.press("Escape");
+  expect(await window.boxes("message")).toEqual([]);
+  await expectInSight("after the message");
   expect(window.complaints).toEqual([]);
 });

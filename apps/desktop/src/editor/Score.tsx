@@ -66,6 +66,8 @@ interface Marks {
   readonly guide: Box;
   /** The music that should be in sight together with the caret. */
   readonly around: Box;
+  /** The room for a message from the left edge of the drawing. A bar wider than the window has its message inside. */
+  readonly messageWidth: number;
   readonly selection: readonly NoteBox[];
   /** Notes that cannot be played as written. */
   readonly warnings: readonly NoteBox[];
@@ -118,6 +120,7 @@ function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | 
     caret,
     guide,
     around: { ...guide, x: start, width: (fits ? right : x) - start },
+    messageWidth: Math.max(room, right),
     selection,
     warnings: geometry.notes.filter(({ note }) => bad.has(note)),
     offer: tab && picked ? { box: onString(tab, picked.string, x), fret: picked.fret } : null,
@@ -251,9 +254,9 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const marked = current ? state : settled;
   const marks = shown && marksOf(shown.layout.geometry, marked, width);
   const typed = current ? state.typed : "";
-  const messageGuide = current ? (marks?.guide ?? null) : null;
+  const music = current && marks;
   const question = state.problem !== null && state.problem.kind !== "refused";
-  const showSeparateMessage = !messageGuide && (question || failure !== null);
+  const showSeparateMessage = !music && (question || failure !== null);
 
   const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
   // biome-ignore lint/correctness/useExhaustiveDependencies: a moved caret has to stay in sight
@@ -320,9 +323,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
             </div>
           </div>
         )}
-        {current && messageGuide && (
-          <Message editor={editor} state={state} guide={messageGuide} width={current.layout.width} />
-        )}
+        {music && <Message editor={editor} state={state} guide={music.guide} width={music.messageWidth} />}
       </div>
       {last < score.measureCount && (
         <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />

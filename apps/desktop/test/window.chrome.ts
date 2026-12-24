@@ -35,6 +35,9 @@ test.concurrent("the first walkthrough needs no click, and both views mark the s
 
   await window.press("2", "3");
   expect(await window.message()).toBe("There is no fret 23. The highest fret is 22.");
+  // It begins beside the note, although the bar is too short for it.
+  const [[message], [guide]] = [await window.boxes("message"), await window.boxes("guide")];
+  expect(message?.x).toBeCloseTo((guide?.x ?? Number.NaN) - 20, 0);
   expect(await window.text()).toBe(walk[4]?.[1]);
   expect(await window.hasFocus()).toBe(true);
   expect(window.complaints).toEqual([]);
