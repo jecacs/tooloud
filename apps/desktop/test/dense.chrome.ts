@@ -21,9 +21,10 @@ async function giveRoom(window: Window, room: number): Promise<void> {
   expect(await roomOf(window)).toBe(room);
 }
 
-/** Opens a blank guitar at 200% with a step of a 32nd. */
-async function openNarrow(room: number) {
+/** Opens a blank guitar, or another score, at 200% with a step of a 32nd. */
+async function openNarrow(room: number, score = "guitar") {
   const window = await desk.open({ width: 720 });
+  await window.choose(score);
   await giveRoom(window, room);
   const { zoomIn } = window.shortcuts;
   await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
@@ -205,6 +206,29 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   await window.press(window.shortcuts.nextBar);
   expect(await window.text()).toBe("Bar 2, beat 1, string 1: empty");
   expect(await clefInSight(window)).toBe(true);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("the credit of alphaTab stays in sight above a bar that is wider than the window", async () => {
+  // Only a score of more than ten bars has the credit.
+  const window = await openNarrow(641, "longGuitar");
+  const { firstBar, nextBar } = window.shortcuts;
+  await window.press(firstBar);
+  const usual = await window.credit();
+  expect(await window.drawingWidth()).toBeLessThanOrEqual(641);
+  // Four 32nds with gaps between them take the place of the rest on beat 4.
+  await window.press(nextBar, "ArrowLeft");
+  expect(await window.text()).toBe("Bar 1, beat 4, string 1: quarter rest");
+  await window.press("Delete", ...Array(4).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat(), firstBar);
+  expect(await window.drawingWidth()).toBeGreaterThan(641);
+
+  const sheet = window.page.locator(".sheet");
+  await sheet.evaluate((sheet) => sheet.scrollTo(0, 0));
+  const credit = await window.credit();
+  if (!usual || !credit) throw new Error("the credit is missing");
+  expect(credit.width).toBeGreaterThan(100);
+  expect(credit.x).toBeCloseTo(usual.x, 0);
+  expect(credit.x + credit.width).toBeLessThan(await sheet.evaluate((sheet) => sheet.clientWidth));
   expect(window.complaints).toEqual([]);
 });
 

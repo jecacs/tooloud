@@ -3,6 +3,7 @@ import type { Cell, Clef, Instrument, Layout, NoteView, ScoreWindow } from "../s
 import { createAlphaTabRenderer, noteAt } from "../src/index.ts";
 import {
   accidentalsOf,
+  creditsOf,
   finalLinesOf,
   headsOf,
   linePiecesOf,
@@ -678,16 +679,39 @@ describe("the window", () => {
   });
 
   test("keeps the credit of alphaTab as alphaTab shows it", async () => {
-    // The credit is one long outline in the color of the staff lines.
-    const credits = async (count: number, measureCount: number) => {
-      const { pieces } = await layOut(scoreWindow(GUITAR, part(count), { measureCount }));
-      return pieces.flatMap(({ svg }) => svg.match(/<path d="[^"]{5000,}" fill="#A5A5A5"/g) ?? []).length;
-    };
+    const credits = async (count: number, measureCount: number) =>
+      creditsOf(await layOut(scoreWindow(GUITAR, part(count), { measureCount }))).length;
     // The rule is about the score, not about the window of it.
     expect(await credits(16, 256)).toBe(1);
     expect(await credits(8, 256)).toBe(1);
     expect(await credits(1, 11)).toBe(1);
     expect(await credits(8, 8)).toBe(0);
+  });
+
+  test("keeps the credit in the width of the page when a bar reaches over the edge", async () => {
+    const dense = alternating({ fret: 12, written: "E6" });
+    const placeOf = async (...first: Cell[][]) => {
+      const bars = [...first, blank(), blank()].map((cells) => [cells]);
+      const staff = { name: "guitar", clef: "trebleOctaveDown", key: 1, bars } as const;
+      const layout = await layOut(scoreWindow(GUITAR, [staff], { measureCount: 256 }), 2.5, 640);
+      const [credit, ...more] = creditsOf(layout);
+      if (!credit) throw new Error("There is no credit.");
+      expect(more).toEqual([]);
+      const { x, y, width, height } = credit;
+      const covered = headsOf(layout).filter(
+        (head) => Math.abs(head.x - x - width / 2) < width / 2 && Math.abs(head.y - y - height / 2) < height / 2,
+      );
+      expect(covered).toEqual([]);
+      return { left: x, right: x + width };
+    };
+    // It ends at the last bar line of the first line, and the page keeps twelve pixels free there.
+    const usual = await placeOf(blank());
+    expect(usual.right).toBeCloseTo(640 - 12);
+    for (const first of [[dense], [dense, dense], [blank(), dense]]) {
+      const { left, right } = await placeOf(...first);
+      expect(left).toBeCloseTo(usual.left);
+      expect(right).toBeCloseTo(usual.right);
+    }
   });
 
   test("may end between bars of two voices", async () => {

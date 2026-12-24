@@ -178,6 +178,23 @@ export class Window {
     return this.ink("\uE062");
   }
 
+  /** Where alphaTab's credit stands. Its letters are the only curves in the outline of the staff lines. */
+  credit(): Promise<Box | null> {
+    return this.page.evaluate(() => {
+      for (const outline of document.querySelectorAll('.drawing path[fill="#A5A5A5"]')) {
+        const letters = outline.getAttribute("d")?.match(/M[^MC]*C[^M]*/g);
+        if (!letters) continue;
+        const alone = outline.cloneNode() as Element;
+        alone.setAttribute("d", letters.join(""));
+        outline.after(alone);
+        const { x, y, width, height } = alone.getBoundingClientRect();
+        alone.remove();
+        return { x, y, width, height };
+      }
+      return null;
+    });
+  }
+
   /** Finds drawn texts from left to right and from top to bottom. */
   private async ink(pattern: string, baseline = ""): Promise<Ink[]> {
     return this.page.evaluate(

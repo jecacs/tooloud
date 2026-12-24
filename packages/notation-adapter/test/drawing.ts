@@ -73,6 +73,21 @@ export function linePiecesOf(layout: Layout): Pick<Box, "x" | "y" | "width">[] {
   );
 }
 
+/** Where alphaTab's credit stands. Its letters are the only curves in the outline of the staff lines. */
+export function creditsOf(layout: Layout): Box[] {
+  return layout.pieces.flatMap(({ box, svg }) =>
+    [...svg.matchAll(/<path d="([^"]{5000,})" fill="#A5A5A5"/g)].map(([, outline = ""]) => {
+      const numbers = [...outline.matchAll(/C([^A-Za-z]+)/g)].flatMap(([, points = ""]) =>
+        points.trim().split(/[ ,]+/),
+      );
+      const along = (axis: number) => numbers.filter((_, index) => index % 2 === axis).map(Number);
+      const [xs, ys] = [along(0), along(1)];
+      const [x, y] = [Math.min(...xs), Math.min(...ys)];
+      return { x: box.x + x, y: box.y + y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+    }),
+  );
+}
+
 /** The bar lines that end a score are thicker than all others. Returns where they end. */
 export function finalLinesOf(layout: Layout): number[] {
   const pattern = /<rect x="(\S+)" y="\S+" width="(\S+)" height="\S+" fill="#222211"/g;

@@ -66,12 +66,20 @@ interface BarSpacing {
   readonly postBeatSize: number;
 }
 
+/** A staff or a tab in one line of the page. */
+interface StaffLine {
+  readonly barRenderers: readonly { width: number }[];
+  /** Puts alphaTab's credit above the end of the last bar, higher than all that is drawn there. */
+  _placeAttribution(skyline: unknown): void;
+}
+
 /** One line of the page. */
 interface System {
   readonly x: number;
   /** The brace before the first bar. */
   readonly accoladeWidth: number;
   readonly masterBarsRenderers: readonly { readonly layoutingInfo: BarSpacing }[];
+  readonly allStaves: readonly StaffLine[];
 }
 
 interface PageLayout {
@@ -102,9 +110,31 @@ function keepSignsApart(renderer: rendering.ScoreRenderer, scale: number): () =>
     // alphaTab forgives one unit, which nobody can see.
     if (least <= width + 1) return fit.call(layout, system, width);
     edge = Math.max(edge, (system.x + least) * scale + PADDING);
+    keepCreditOnPage(system, least - width);
     return fit.call(layout, system, least);
   };
   return () => edge;
+}
+
+/**
+ * Leaves alphaTab's credit in sight above a system that reaches over the edge of the page.
+ *
+ * The credit must stay visible. alphaTab puts it at the end of the first
+ * system, where nobody would see it without scrolling. So while alphaTab looks
+ * for its place, the last bar ends where the page does.
+ */
+function keepCreditOnPage({ allStaves }: System, overhang: number): void {
+  for (const staff of allStaves) {
+    const place = staff._placeAttribution;
+    staff._placeAttribution = (skyline) => {
+      const last = staff.barRenderers.at(-1);
+      if (!last) return;
+      const { width } = last;
+      last.width = width - overhang;
+      place.call(staff, skyline);
+      last.width = width;
+    };
+  }
 }
 
 /**
