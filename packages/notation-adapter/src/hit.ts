@@ -90,24 +90,43 @@ export function placeAt(lines: LinesBox, y: number): number | null {
   return Math.round(((bottom - y) / lines.gap) * 2) + 0;
 }
 
+/** The lines and the cells of one voice in one bar. */
+function voiceOf({ lines, cells }: Geometry, { staff, voice, measure }: Pick<CellBox, "staff" | "voice" | "measure">) {
+  return {
+    lines: lines.find((lines) => lines.staff === staff && lines.measure === measure),
+    cells: cells.filter((cell) => cell.staff === staff && cell.voice === voice && cell.measure === measure),
+  };
+}
+
+/** A cell starts half a notehead before its center, or halfway from the cell before it when a bar is crowded. */
+const startOf = (cell: CellBox, previous: CellBox, lines: LinesBox) =>
+  cell.x - Math.min(lines.gap * 0.6, (cell.x - previous.x) / 2);
+
 /**
- * Finds the cell of a voice at a horizontal position.
- *
- * A cell starts up to half a notehead before its center, with the midpoint
- * between centers as the limit when a bar is crowded. The clef and other space
+ * Finds the cell of a voice at a horizontal position. The clef and other space
  * before the first cell belong to that cell.
  */
 export function cellAt(geometry: Geometry, staff: Name, voice: number, measure: Name, x: number): CellBox | null {
-  const lines = geometry.lines.find((lines) => lines.staff === staff && lines.measure === measure);
+  const { lines, cells } = voiceOf(geometry, { staff, voice, measure });
   if (!lines || x < lines.left || x >= lines.right) return null;
-  const cells = geometry.cells.filter(
-    (cell) => cell.staff === staff && cell.voice === voice && cell.measure === measure,
-  );
-  const half = lines.gap * 0.6;
   return (
     cells.findLast((cell, index) => {
       const previous = cells[index - 1];
-      return !previous || x >= cell.x - Math.min(half, (cell.x - previous.x) / 2);
+      return !previous || x >= startOf(cell, previous, lines);
     }) ?? null
   );
+}
+
+/**
+ * How much room a cell has for places of its own, to the right of its center.
+ *
+ * The room ends where the next cell starts and before all signs of its notes,
+ * because a click there means the next cell.
+ */
+export function roomOf(geometry: Geometry, cell: CellBox): number {
+  const { lines, cells } = voiceOf(geometry, cell);
+  const next = cells.find(({ index }) => index === cell.index + 1);
+  if (!lines || !next) return cell.end - cell.x;
+  const signs = geometry.notes.filter(({ event }) => event === next.event).map(({ box }) => box.x);
+  return Math.max(0, Math.min(startOf(next, cell, lines), ...signs) - cell.x);
 }

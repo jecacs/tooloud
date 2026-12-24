@@ -163,6 +163,37 @@ test.concurrent.each([
   expect(window.complaints).toEqual([]);
 });
 
+test.concurrent.each([
+  { size: "100 %", width: 1360, steps: 0 },
+  { size: "200 %", width: 720, steps: 3 },
+])("every place of an empty beat takes a click up to the number after it at $size", async ({ size, width, steps }) => {
+  const window = await desk.open({ width });
+  const { zoomIn, firstBar, undo, redo } = window.shortcuts;
+  await window.press(...Array(steps).fill(zoomIn), "ArrowRight");
+  expect(await window.size()).toBe(size);
+  const twelve = notesOf(await window.change("1", "2"));
+  expect(twelve).toMatchObject([{ onset: "1", value: { base: "quarter" }, notes: [{ midi: 76 }] }]);
+  await window.press(firstBar, "-", "-", "-");
+  for (const eighth of ["1/8", "1/4", "3/8", "1/2", "5/8", "3/4", "7/8"]) {
+    await window.press("ArrowRight");
+    const place = `Bar 1, beat 1 ${eighth}, string 1: empty`;
+    expect(await window.text()).toBe(place);
+    const [caret] = await window.marks("caret");
+    await window.press("ArrowLeft");
+    await window.click(caret);
+    expect(await window.text()).toBe(place);
+  }
+  // What is typed in the last place is a note of its own.
+  const inserted = await window.change("7");
+  expect(inserted.reply).toMatchObject({ result: "done", revision: "2" });
+  const [seven, ...others] = notesOf(inserted);
+  expect(seven).toMatchObject({ onset: "7/8", value: { base: "thirtySecond" }, notes: [{ midi: 71 }] });
+  expect(others).toEqual(twelve);
+  expect(notesOf(await window.change(undo))).toEqual(twelve);
+  expect(notesOf(await window.change(redo))).toEqual([seven, ...twelve]);
+  expect(window.complaints).toEqual([]);
+});
+
 test.concurrent("a bar wider than the window scrolls inside of the score, and the other bars stay in it", async ({
   expect,
 }) => {

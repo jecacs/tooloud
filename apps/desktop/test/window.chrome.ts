@@ -177,19 +177,23 @@ test.concurrent("the buttons at the ends of a window lead on and keep the keyboa
   expect(await window.page.getByRole("button", { name: "Earlier bars" }).count()).toBe(0);
 });
 
-test.concurrent("a click on the other staff of a piano lands on the place under the pointer", async () => {
+test.concurrent.each([
+  { length: "Eighth", steps: 1, place: "1 1/2" },
+  { length: "Thirty-second", steps: 7, place: "1 7/8" },
+])("a click on the other staff of a piano lands on beat $place under the pointer", async ({ length, steps, place }) => {
   const window = await desk.open();
   await window.choose("piano");
-  // Bar 3 is empty in both hands. The places are half a beat apart.
-  await window.page.getByRole("button", { name: "Eighth" }).click();
-  await window.press(window.shortcuts.firstBar, window.shortcuts.nextBar, window.shortcuts.nextBar, "ArrowRight");
-  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2,/);
+  // Bar 3 is empty in both hands.
+  await window.page.getByRole("button", { name: length, exact: true }).click();
+  const { firstBar, nextBar } = window.shortcuts;
+  await window.press(firstBar, nextBar, nextBar, ...Array(steps).fill("ArrowRight"));
+  expect(await window.text()).toContain(`Bar 3, beat ${place},`);
   const [guide] = await window.marks("guide");
   const clefs = await window.bassClefs();
   await window.click(guide && { x: guide.x, y: clefs.find(({ y }) => y > guide.y)?.y ?? 0 });
-  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2,/);
+  expect(await window.text()).toContain(`Bar 3, beat ${place},`);
   await window.press("c");
-  expect(await window.text()).toMatch(/^Bar 3, beat 1 1\/2, at C♯3: C♯3,/);
+  expect(await window.text()).toContain(`Bar 3, beat ${place}, at C♯3: C♯3,`);
 });
 
 test.concurrent("the window shows waiting digits, findings, warnings and the string that a choice would take", async () => {

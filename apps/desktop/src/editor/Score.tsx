@@ -10,6 +10,7 @@ import {
   noteAt,
   placeAt,
   type Renderer,
+  roomOf,
   type ScoreWindow,
   type Shown,
   Stage,
@@ -35,7 +36,7 @@ const drawingOf = ({ session, revision, measures }: ScoreWindow): string =>
   [session, revision, measures[0]?.measure, measures.length].join(" ");
 
 /** The horizontal place of a caret stop inside of its cell. */
-const xOf = (cell: CellBox, within: number): number => cell.x + within * (cell.end - cell.x);
+const xOf = (geometry: Geometry, cell: CellBox, within: number): number => cell.x + within * roomOf(geometry, cell);
 
 /** The box around one string of the TAB. */
 const onString = (lines: LinesBox, string: number, x: number, width = lines.gap * 1.7): Box => {
@@ -90,7 +91,7 @@ function marksOf(geometry: Geometry, state: EditorState, room: number): Marks | 
   const lines = inBar.find((lines) => lines.view === view);
   if (!cell || !lines) return null;
 
-  const x = xOf(cell, stop.within);
+  const x = xOf(geometry, cell, stop.within);
   const { left, right, top, gap, count } = lines;
   const bottom = top + (count - 1) * gap;
   const width = gap * 2.2;
@@ -158,11 +159,11 @@ function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: 
   const note = nearer?.note ?? null;
   const click = { score, view, staff, measure, string, place, note };
   if (staff !== page.staff) {
-    const inside = { cell: cell.index, within: (x - cell.x) / (cell.end - cell.x) };
+    const inside = { cell: cell.index, within: (x - cell.x) / roomOf(geometry, cell) };
     return { ...click, onset: cell.onset, inside };
   }
   // Empty time has more places than cells, so take the nearest one.
-  const distance = (stop: { within: number }) => Math.abs(xOf(cell, stop.within) - x);
+  const distance = (stop: { within: number }) => Math.abs(xOf(geometry, cell, stop.within) - x);
   const nearest = page.stops
     .filter((stop) => stop.measure === measure && stop.cell === cell.index)
     .sort((a, b) => distance(a) - distance(b))[0];

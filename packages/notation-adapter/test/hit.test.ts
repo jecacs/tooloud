@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "vitest";
 import type { CellBox, Geometry, Layout, LinesBox, NoteBox } from "../src/contract.ts";
-import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, stringAt } from "../src/index.ts";
+import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, roomOf, stringAt } from "../src/index.ts";
 import { linesOf, middleOf } from "./drawing.ts";
 import { alternating, blank, guitar, note as named, notes, scoreWindow, space, value } from "./scores.ts";
 
@@ -370,5 +370,69 @@ describe("cellAt", () => {
     ["on a staff that is not there", "other", 1, "m1", 100],
   ])("finds nothing %s", (_, name, voice, measure, x) => {
     expect(cellAt(geometry, name, voice, measure, x)).toBeNull();
+  });
+});
+
+describe("roomOf", () => {
+  const roomIn = (cells: readonly CellBox[], notes: readonly NoteBox[] = []) => {
+    const [first] = cells;
+    if (!first) throw new Error("There is no cell.");
+    return roomOf({ ...geometry, cells, notes }, first);
+  };
+  const wide: NoteBox = { note: "E6", event: "e2", view: "tab", box: { x: 185, y: 194, width: 30, height: 12 } };
+
+  test("ends at the bar line, or where the next cell begins", () => {
+    expect(roomIn([cell(1, 150, 250)])).toBe(100);
+    expect(roomIn([cell(1, 150, 200), cell(2, 200, 250)])).toBe(44);
+    // Another voice or bar does not count.
+    expect(roomIn([cell(1, 150, 250), cell(2, 200, 250, { voice: 2 }), cell(2, 200, 250, { measure: "m2" })])).toBe(
+      100,
+    );
+  });
+
+  test("ends before a number that is wider than a head", () => {
+    expect(roomIn([cell(1, 150, 200), cell(2, 200, 250, { event: "e2" })], [wide])).toBe(35);
+    expect(roomIn([cell(1, 150, 200), cell(2, 200, 250, { event: "e3" })], [wide])).toBe(44);
+  });
+
+  test("is half of the way in a crowded bar, and never less than nothing", () => {
+    expect(roomIn([cell(1, 150, 158), cell(2, 158, 250)])).toBe(4);
+    expect(roomIn([cell(1, 190, 200), cell(2, 200, 250, { event: "e2" })], [wide])).toBe(0);
+  });
+
+  test.each([0.75, 1.25, 2.5])("keeps every place before fret 12 clickable at scale %s", async (scale) => {
+    const renderer = createAlphaTabRenderer();
+    const quarter = value("quarter");
+    const high = (name: string, onset: string) =>
+      notes(name, onset, quarter, named(name, "E6", { string: 1, fret: 12 }));
+    const barOf = (index: number) => [
+      space("0", quarter),
+      high(`a${index}`, "1"),
+      space("2", quarter),
+      high(`b${index}`, "3"),
+    ];
+    try {
+      for (const width of [300 * scale, 1000 * scale]) {
+        const { geometry } = await renderer.layout({ score: guitar(barOf(1), barOf(2), barOf(3)), width, scale });
+        const empty = geometry.cells.filter(({ event }) => event === null);
+        expect(empty).toHaveLength(6);
+        for (const cell of empty) {
+          const next = geometry.cells.find(
+            ({ measure, index }) => measure === cell.measure && index === cell.index + 1,
+          );
+          const signs = geometry.notes.filter(({ event }) => event === next?.event);
+          expect(signs.map(({ view }) => view)).toEqual(["staff", "tab"]);
+          // With a step of a 32nd an empty beat has eight places.
+          for (const within of [0, 1, 2, 3, 4, 5, 6, 7].map((place) => place / 8)) {
+            const x = cell.x + within * roomOf(geometry, cell);
+            const where = `${within} of ${cell.onset} in ${cell.measure}`;
+            for (const { box } of signs) expect(noteAt(geometry, x, box.y + box.height / 2), where).toBeNull();
+            expect(cellAt(geometry, cell.staff, cell.voice, cell.measure, x), where).toBe(cell);
+          }
+        }
+      }
+    } finally {
+      renderer.dispose();
+    }
   });
 });
