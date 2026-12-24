@@ -1,8 +1,8 @@
-import { describe, expect, test } from "vitest";
-import type { CellBox, Geometry, LinesBox, NoteBox } from "../src/contract.ts";
+import { afterAll, describe, expect, test } from "vitest";
+import type { CellBox, Geometry, Layout, LinesBox, NoteBox } from "../src/contract.ts";
 import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, stringAt } from "../src/index.ts";
-import { linesOf } from "./drawing.ts";
-import { alternating, blank, guitar } from "./scores.ts";
+import { linesOf, middleOf } from "./drawing.ts";
+import { alternating, blank, guitar, note as named, notes, scoreWindow, space, value } from "./scores.ts";
 
 // Two bars of a guitar: the staff lies from 100 to 140, the tab from 200 to 265.
 const staff: LinesBox = { staff: "g", measure: "m1", view: "staff", left: 50, right: 250, top: 100, gap: 10, count: 5 };
@@ -31,7 +31,7 @@ const note = (name: string, view: "staff" | "tab", x: number, y: number): NoteBo
 const geometry: Geometry = {
   lines: [staff, tab, nextStaff, nextTab],
   cells: [
-    cell(0, 100, 150),
+    cell(0, 100, 150, { event: "e1" }),
     cell(1, 150, 200),
     cell(2, 200, 250),
     cell(0, 120, 250, { voice: 2, onset: "1/2" }),
@@ -110,6 +110,27 @@ describe("linesAt", () => {
     expect(found).toEqual([tab, tab, below, below]);
   });
 
+  test("counts the ledger lines of a system to its staff, in every bar", () => {
+    // The tab ends at 265 and the staff of the next system begins at 420. The
+    // head of a note in its first bar reaches up to 330.
+    const below: LinesBox = { ...staff, measure: "m3", top: 420 };
+    const beside: LinesBox = { ...below, measure: "m4", left: 250, right: 400 };
+    const high: Geometry = {
+      lines: [staff, tab, nextStaff, nextTab, below, beside],
+      cells: [...geometry.cells, cell(0, 100, 250, { measure: "m3", event: "e3" })],
+      notes: [...geometry.notes, { ...note("E7", "staff", 94, 330), event: "e3" }],
+    };
+    // The room between the tab and the head is divided in the middle.
+    const found = [265, 297, 298, 335].flatMap((y) => [120, 300].map((x) => linesAt(high, x, y)));
+    expect(found).toEqual([tab, nextTab, tab, nextTab, below, beside, below, beside]);
+  });
+
+  test("gives a low note the ledger room, but leaves string 1 to the tab", () => {
+    // The head ends at 192, just above string 1 at 200. The room of the string begins at 193.5.
+    const low = { ...geometry, cells: [cell(0, 100, 250, { event: "e1" })], notes: [note("C3", "staff", 94, 182)] };
+    expect([191, 193, 194, 200].map((y) => linesAt(low, 200, y)?.view)).toEqual(["staff", "staff", "tab", "tab"]);
+  });
+
   test.each([
     ["left of the first bar", 49, 120],
     ["right of the last bar", 400, 120],
@@ -117,6 +138,105 @@ describe("linesAt", () => {
     ["far below", 120, 331],
   ])("finds nothing %s", (_, x, y) => {
     expect(linesAt(geometry, x, y)).toBeNull();
+  });
+});
+
+/** The staff and the bar of a click, and its place or its string. */
+function meaningOf({ geometry }: Layout, x: number, y: number) {
+  const lines = linesAt(geometry, x, y);
+  return lines && [lines.staff, lines.measure, placeAt(lines, y) ?? `string ${stringAt(lines, y)}`];
+}
+
+/** All cells of a staff in the system where a bar stands. */
+function cellsBeside({ geometry }: Layout, { staff, view, top }: LinesBox): CellBox[] {
+  const bars = geometry.lines.filter((lines) => lines.staff === staff && lines.view === view && lines.top === top);
+  return geometry.cells.filter((cell) => cell.staff === staff && bars.some(({ measure }) => measure === cell.measure));
+}
+
+describe.each([0.75, 1, 1.25, 1.5625, 2, 2.5])("the height of a note far from its staff at scale %s", (scale) => {
+  const renderer = createAlphaTabRenderer();
+  afterAll(() => renderer.dispose());
+  const quarter = value("quarter");
+
+  /** Fret 22 of string 1 is a D7. Place 20 lies six spaces above the top line, which is place 8. */
+  const withHighD = (bar: number) => {
+    const tone = named("D7", "D7", { string: 1, fret: 22 });
+    const high = [space("0", quarter), notes("high", "1", quarter, tone), space("2", quarter), space("3", quarter)];
+    const bars = Array.from({ length: 12 }, (_, index) => (index === bar - 1 ? high : blank()));
+    return renderer.layout({ score: guitar(...bars), width: 900, scale });
+  };
+
+  test.each([1, 12])("belongs to that staff in the whole system of bar %i", async (bar) => {
+    const layout = await withHighD(bar);
+    const lines = linesOf(layout, `m${bar}`, "staff");
+    const { y } = middleOf(layout, "D7", "staff");
+    for (const { x, measure } of cellsBeside(layout, lines)) {
+      expect(meaningOf(layout, x, y)).toEqual(["guitar", measure, 20]);
+      expect(meaningOf(layout, x, y + lines.gap / 2)).toEqual(["guitar", measure, 19]);
+    }
+  });
+
+  test("leaves the last string above it to the system before", async () => {
+    const layout = await withHighD(12);
+    const { top, left, right } = linesOf(layout, "m12", "staff");
+    const x = (left + right) / 2;
+    const above = layout.geometry.lines.findLast(
+      (lines) => lines.view === "tab" && lines.left <= x && x < lines.right && lines.top < top,
+    );
+    if (!above) throw new Error("there is no system before");
+    for (const offset of [-0.49, 0, 0.49]) {
+      const y = above.top + (above.count - 1 + offset) * above.gap;
+      expect(meaningOf(layout, x, y)).toEqual(["guitar", above.measure, "string 6"]);
+    }
+  });
+
+  test("belongs to its own hand of a piano", async () => {
+    // Every note stands in a bar of its own. E4 lies on the bottom line of one staff, and G2 on that of the other.
+    const tones = [
+      ...[
+        ["right", "B2", -10],
+        ["right", "C3", -9],
+        ["right", "F3", -6],
+        ["right", "A3", -4],
+      ],
+      ...[
+        ["left", "F4", 13],
+        ["left", "A4", 15],
+        ["left", "D5", 18],
+      ],
+      ...[
+        ["right", "E6", 14],
+        ["right", "G6", 16],
+        ["right", "B6", 18],
+      ],
+      ...[
+        ["left", "D1", -10],
+        ["left", "F1", -8],
+      ],
+    ] as const;
+    const barsOf = (hand: "right" | "left") =>
+      tones.map(([own, written]) =>
+        own === hand
+          ? [
+              [
+                notes(`e${written}`, "0", quarter, named(written, written)),
+                space("1", quarter),
+                space("2", value("half")),
+              ],
+            ]
+          : [blank()],
+      );
+    const score = scoreWindow({ kind: "pitched" }, [
+      { name: "right", clef: "treble", key: 0, bars: barsOf("right") },
+      { name: "left", clef: "bass", key: 0, bars: barsOf("left") },
+    ]);
+    const layout = await renderer.layout({ score, width: 900, scale });
+    for (const [index, [hand, written, place]] of tones.entries()) {
+      const { y } = middleOf(layout, written, "staff");
+      for (const { x, measure } of cellsBeside(layout, linesOf(layout, `m${index + 1}`, "staff", hand))) {
+        expect(meaningOf(layout, x, y), written).toEqual([hand, measure, place]);
+      }
+    }
   });
 });
 

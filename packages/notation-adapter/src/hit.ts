@@ -1,29 +1,50 @@
 import type { CellBox, Geometry, LinesBox, Name, NoteBox } from "./contract.ts";
 
-/** How far a click may lie above or below the lines, in distances between two lines. */
+/** How far a click may lie above or below the lines and their ledger lines, in distances between two lines. */
 const REACH = 5;
-
-/** How far a height lies above or below the lines. */
-const distanceTo = ({ top, gap, count }: LinesBox, y: number): number =>
-  Math.max(top - y, y - top - (count - 1) * gap, 0);
 
 /**
  * Finds the staff or the tab under a point, or the nearest one within reach.
  *
- * A tab has nothing above string 1, but the ledger lines of its staff come down
- * there. So that room belongs to the staff, as far as the staff reaches.
+ * A string owns half of the distance to the next one on both of its sides. A tab
+ * has nothing above string 1, but the ledger lines of its staff come down there.
+ * So that room belongs to the staff, as far as the staff reaches.
  */
 export function linesAt(geometry: Geometry, x: number, y: number): LinesBox | null {
-  const inReach = geometry.lines.filter(
-    (lines) => x >= lines.left && x < lines.right && distanceTo(lines, y) <= REACH * lines.gap,
-  );
-  const [nearest] = inReach.sort((one, other) => distanceTo(one, y) - distanceTo(other, y));
+  const inReach = geometry.lines
+    .filter(({ left, right }) => x >= left && x < right)
+    .map((lines) => ({ lines, distance: distanceTo(geometry, lines, y) }))
+    .filter(({ lines, distance }) => distance <= REACH * lines.gap)
+    .sort((one, other) => one.distance - other.distance)
+    .map(({ lines }) => lines);
+  const string = inReach.find((lines) => stringAt(lines, y) !== null);
+  if (string) return string;
+  const [nearest] = inReach;
   if (!nearest) return null;
   const { view, staff, measure, top } = nearest;
-  if (view === "staff" || y >= top || stringAt(nearest, y) !== null) return nearest;
+  if (view === "staff" || y >= top) return nearest;
   return (
     inReach.find((lines) => lines.view === "staff" && lines.staff === staff && lines.measure === measure) ?? nearest
   );
+}
+
+/**
+ * How far a height lies above or below the lines of a system.
+ *
+ * Ledger lines can carry a note closer to other lines than to its own. The
+ * renderer makes room for it in all bars of the system, so the staff reaches
+ * as far as its highest and its lowest note there.
+ */
+function distanceTo({ lines, cells, notes }: Geometry, { staff, view, top, gap, count }: LinesBox, y: number): number {
+  const isInSystem = (other: LinesBox) => other.staff === staff && other.view === view && other.top === top;
+  const measures = new Set(lines.filter(isInSystem).map(({ measure }) => measure));
+  const events = new Set(
+    cells.filter((cell) => cell.staff === staff && measures.has(cell.measure)).map(({ event }) => event),
+  );
+  const boxes = notes.filter((note) => note.view === view && events.has(note.event)).map(({ box }) => box);
+  const above = Math.min(top, ...boxes.map((box) => box.y));
+  const below = Math.max(top + (count - 1) * gap, ...boxes.map((box) => box.y + box.height));
+  return Math.max(above - y, y - below, 0);
 }
 
 /** Finds the note whose head or fret number is under a point. */

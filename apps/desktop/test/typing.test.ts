@@ -509,6 +509,28 @@ test("a click on the staff takes the height, and on the other hand of a piano th
   expect(selectedNote(now())).toMatchObject({ written: { step: "A", octave: 2 } });
 });
 
+test("a click beyond the last place that a guitar can play takes that place", async () => {
+  await open();
+  const { score, staff } = now().page;
+  const measure = score.measures[0]?.measure ?? "";
+  const click = { score, view: "staff", staff, measure, onset: "0", inside: null, string: null, note: null } as const;
+  // The open string 6 is a written E3 on place -7, and fret 22 of string 1 is a D7 on place 20.
+  for (const [clicked, place, pitch] of [
+    [-7, -7, "E3"],
+    [-8, -7, "E3"],
+    [19, 19, "C7"],
+    [20, 20, "D7"],
+    [21, 20, "D7"],
+    [24, 20, "D7"],
+  ] as const) {
+    await editor.perform({ do: "click", click: { ...click, place: clicked } });
+    expect(now().place).toBe(place);
+    expect(describePosition(now())).toBe(`beat 1, at ${pitch}: empty`);
+  }
+  await press("Enter");
+  expect(music()).toMatchObject([{ onset: "0", notes: [{ written: "D7", midi: 86, at: "1/22" }] }]);
+});
+
 describe("what does not fit is refused, and the caret stays where it was", () => {
   test("a quarter on the last eighth of the bar", async () => {
     await open();

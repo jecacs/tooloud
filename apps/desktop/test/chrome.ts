@@ -37,8 +37,8 @@ export class Desk {
   async open({ scale = 1, width = 1360, height = 820, path = "" } = {}): Promise<Window> {
     const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     const window = new Window(page, await shortcutsIn(page));
-    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`);
-    // A slow renderer shows no caret before its first layout.
+    // A busy computer loads the page slowly, and a slow renderer shows no caret before its first layout.
+    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`, { timeout: 30_000 });
     await page.waitForSelector("#caret-text", { state: "attached", timeout: 30_000 });
     if (!path) await page.waitForSelector(".caret");
     await window.settle();

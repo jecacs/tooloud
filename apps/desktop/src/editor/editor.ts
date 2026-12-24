@@ -570,11 +570,12 @@ export class Editor {
       const cell = currentCell({ ...now, caret });
       if (cell.kind !== "notes" || !cell.notes.some(({ note }) => note === click.note)) return false;
     }
+    const { ladder } = currentBar({ ...now, caret });
     this.#update({
       caret,
       view: click.view,
       string: click.string ?? now.string,
-      place: click.place ?? now.place,
+      place: click.place === null ? now.place : nearestPlace(ladder, click.place),
     });
     this.#select(click.note ?? undefined);
     return true;
@@ -807,6 +808,12 @@ export function currentValue(state: EditorState): WrittenValue {
 /** Where a note stands on the staff. An accidental does not move it. */
 function placeOf(ladder: BarView["ladder"], { written }: NoteView): number | undefined {
   return ladder.find(({ pitch }) => pitch.step === written?.step && pitch.octave === written.octave)?.place;
+}
+
+/** The place itself, or the last one with a pitch on that side. Drums have no pitches. */
+function nearestPlace(ladder: BarView["ladder"], place: number): number {
+  const [low = place, high = place] = [ladder[0]?.place, ladder.at(-1)?.place];
+  return Math.min(high, Math.max(low, place));
 }
 
 function currentPlace(state: EditorState): Place {
