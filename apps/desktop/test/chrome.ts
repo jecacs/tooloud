@@ -217,15 +217,20 @@ export class Window {
     return (await this.boxes(name)).map(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }));
   }
 
-  /** Tells whether the caret lies inside of the visible part of the sheet. */
+  /** Tells whether all of something shows, such as "caret". The scroll bars of the sheet hide what is below them. */
+  isInSight(name: string): Promise<boolean> {
+    return this.page.evaluate((name) => {
+      const box = document.querySelector(`.${name}`)?.getBoundingClientRect();
+      const sheet = document.querySelector(".sheet");
+      if (!box || !sheet) return false;
+      const { left, top } = sheet.getBoundingClientRect();
+      const [right, bottom] = [left + sheet.clientWidth, top + sheet.clientHeight];
+      // The browser scrolls by whole points, so an edge can miss by less than one.
+      return left - box.left < 1 && box.right - right < 1 && top - box.top < 1 && box.bottom - bottom < 1;
+    }, name);
+  }
+
   caretInSight(): Promise<boolean> {
-    return this.page.evaluate(() => {
-      const caret = document.querySelector(".caret")?.getBoundingClientRect();
-      const sheet = document.querySelector(".sheet")?.getBoundingClientRect();
-      if (!caret || !sheet) return false;
-      return (
-        caret.top >= sheet.top && caret.bottom <= sheet.bottom && caret.left >= sheet.left && caret.right <= sheet.right
-      );
-    });
+    return this.isInSight("caret");
   }
 }

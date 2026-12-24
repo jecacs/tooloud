@@ -1,12 +1,14 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Submitted } from "../src/session/protocol.ts";
-import { Desk, type Window } from "./chrome.ts";
+import { Desk, type Point, type Window } from "./chrome.ts";
 
 let desk: Desk;
 beforeAll(async () => {
   desk = await Desk.start();
 });
 afterAll(() => desk.end());
+
+const NO_FRET_23 = "There is no fret 23. The highest fret is 22.";
 
 const roomOf = (window: Window) => window.page.locator(".drawing").evaluate((drawing) => drawing.clientWidth);
 
@@ -36,17 +38,25 @@ async function openAlternating(fret: string, room: number) {
   return { window, filled: await window.change(...fret) };
 }
 
-const sheetOf = (window: Window) =>
-  window.page.locator(".sheet").evaluate((sheet) => {
-    const { left, right } = sheet.getBoundingClientRect();
-    return { left, right, scrolled: sheet.scrollLeft };
-  });
+const scrolled = (window: Window) => window.page.locator(".sheet").evaluate((sheet) => sheet.scrollLeft);
 
-/** Tells whether the TAB clef of a bar is in sight. At 200% every bar begins a line of its own here. */
-async function clefInSight(window: Window, bar: number): Promise<boolean> {
-  const { left, right } = await sheetOf(window);
-  const clef = (await window.tabClefs())[bar - 1];
-  return clef !== undefined && clef.x - clef.width / 2 >= left && clef.x + clef.width / 2 <= right;
+/** Tells whether the TAB clef on the line of the caret is in sight. */
+async function clefInSight(window: Window): Promise<boolean> {
+  const [caret] = await window.marks("caret");
+  if (!caret) throw new Error("there is no caret");
+  const away = (clef: Point) => Math.abs(clef.y - caret.y);
+  const [clef] = (await window.tabClefs()).sort((one, other) => away(one) - away(other));
+  const width = await window.page.locator(".sheet").evaluate((sheet) => sheet.clientWidth);
+  return clef !== undefined && clef.x - clef.width / 2 >= 0 && clef.x + clef.width / 2 <= width;
+}
+
+/** Tells whether all of a message is in sight, right below the caret. */
+async function messageInSight(window: Window): Promise<boolean> {
+  const [caret] = await window.marks("caret");
+  const [message] = await window.boxes("message");
+  if (!caret || !message) return false;
+  const isBelow = message.y > caret.y && message.x < caret.x && message.x + message.width > caret.x;
+  return isBelow && (await window.isInSight("message"));
 }
 
 /** The notes of bar 1 as Rust has them. */
@@ -158,15 +168,15 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
   const last = "Bar 1, beat 4 3/4, string 1: E6, sounds E5, string 1 fret 12, thirty-second";
   expect(await window.text()).toBe(last);
   expect(await window.caretInSight()).toBe(true);
-  expect((await sheetOf(window)).scrolled).toBeGreaterThan(300);
+  expect(await scrolled(window)).toBeGreaterThan(300);
   expect(await window.drawingWidth()).toBeGreaterThan(641);
 
   // The first beat comes back with the clef before it.
-  expect(await clefInSight(window, 1)).toBe(false);
+  expect(await clefInSight(window)).toBe(false);
   await window.press("Home");
   expect(await window.text()).toMatch(/^Bar 1, beat 1, string 1: E6/);
   expect(await window.caretInSight()).toBe(true);
-  expect(await clefInSight(window, 1)).toBe(true);
+  expect(await clefInSight(window)).toBe(true);
   await window.press("End");
   expect(await window.text()).toBe("Bar 1, beat 4 7/8, string 1: empty");
   expect(await window.caretInSight()).toBe(true);
@@ -185,46 +195,55 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
 
   // A message stands beside the note it speaks of, and both are in sight.
   await window.press("2", "3");
-  expect(await window.message()).toBe("There is no fret 23. The highest fret is 22.");
+  expect(await window.message()).toBe(NO_FRET_23);
   expect(await window.caretInSight()).toBe(true);
-  const [caret] = await window.marks("caret");
-  const box = await window.page.locator(".message").boundingBox();
-  if (!caret || !box) throw new Error("the caret or its message is missing");
-  expect(box.x).toBeLessThan(caret.x);
-  expect(box.x + box.width).toBeGreaterThan(caret.x);
+  expect(await messageInSight(window)).toBe(true);
   await window.press("Escape");
 
   // The next bar fits, so the whole of it returns.
   await window.press(window.shortcuts.nextBar);
   expect(await window.text()).toBe("Bar 2, beat 1, string 1: empty");
-  expect(await clefInSight(window, 2)).toBe(true);
+  expect(await clefInSight(window)).toBe(true);
   expect(window.complaints).toEqual([]);
 });
 
 test.concurrent.each([
-  { before: "an ordinary", open: () => openNarrow(641) },
-  { before: "a dense", open: async () => (await openAlternating("12", 641)).window },
+  { before: "an ordinary", open: async () => ({ window: await openNarrow(641), filled: null }) },
+  { before: "a dense", open: () => openAlternating("12", 641) },
 ])("a message in a bar that fits moves nothing sideways after $before bar", async ({ open }) => {
-  const window = await open();
+  const { window, filled } = await open();
+  // Only a dense bar reaches over the edge.
+  expect((await window.drawingWidth()) > 641).toBe(filled !== null);
   await window.press(window.shortcuts.nextBar, "End");
   expect(await roomOf(window)).toBe(641);
-  const { scrolled } = await sheetOf(window);
+  const start = await scrolled(window);
   const expectInSight = async (step: string) => {
     expect(await window.text(), step).toBe("Bar 2, beat 4 7/8, string 1: empty");
-    expect((await sheetOf(window)).scrolled, step).toBe(scrolled);
-    expect(await clefInSight(window, 2), step).toBe(true);
+    expect(Math.abs((await scrolled(window)) - start), step).toBeLessThanOrEqual(1);
+    expect(await clefInSight(window), step).toBe(true);
     expect(await window.caretInSight(), step).toBe(true);
   };
   await expectInSight("before the message");
-  await window.press("2", "3");
-  expect(await window.message()).toBe("There is no fret 23. The highest fret is 22.");
+
+  const refused = await window.change("2", "3");
+  expect(refused.reply).toMatchObject({ result: "refused", refusal: { message: NO_FRET_23 } });
+  expect(refused.page.score.revision).toBe(filled?.page.score.revision ?? "0");
+  expect(await window.message()).toBe(NO_FRET_23);
   await expectInSight("beside the message");
-  const [message] = await window.boxes("message");
-  const { left, right } = await sheetOf(window);
-  expect(message?.x).toBeGreaterThanOrEqual(left);
-  expect((message?.x ?? 0) + (message?.width ?? Number.NaN)).toBeLessThanOrEqual(right);
+  expect(await messageInSight(window)).toBe(true);
+
   await window.press("Escape");
   expect(await window.boxes("message")).toEqual([]);
   await expectInSight("after the message");
+
+  // The refusal is no step of the history: Undo takes back the last note of the dense bar.
+  if (filled) {
+    const undone = await window.change(window.shortcuts.undo);
+    expect(undone.reply).toMatchObject({ result: "done", revision: "17", change: { kind: "undone" } });
+    expect(notesOf(undone)).toEqual(notesOf(filled).slice(0, -1));
+    const redone = await window.change(window.shortcuts.redo);
+    expect(redone.reply).toMatchObject({ result: "done", revision: "18", change: { kind: "redone" } });
+    expect(notesOf(redone)).toEqual(notesOf(filled));
+  }
   expect(window.complaints).toEqual([]);
 });
