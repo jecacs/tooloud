@@ -93,6 +93,7 @@ The native window has its own checks. Run them in `apps/desktop` after `npm run 
 | Command | What it covers |
 |---|---|
 | `src-tauri/linux/headless.sh node src-tauri/linux/webview.mjs 0 2 Enter Alt+Down Ctrl+Z Ctrl+Y` | Types real keys and prints what the window says after each |
+| `src-tauri/linux/headless.sh node src-tauri/linux/click-check.mjs` | Clicks where signs stand close together: a dense bar, two numbers on one string, a far ledger line, and a refused fret below a dense bar |
 | `src-tauri/linux/headless.sh node src-tauri/linux/shell-check.mjs` | What the page may not do, and a clean start and end |
 | `src-tauri/linux/headless.sh node src-tauri/linux/lifecycle-check.mjs` | Close with a simulated meter and delayed drawing pending, then verify the reopened score, history and focus |
 | `src-tauri/linux/headless.sh node src-tauri/linux/focus-check.mjs` | The keyboard after another native window had it. The script names the extra build. |
