@@ -23,6 +23,7 @@ async function openSlow(width?: number) {
   };
   expect(await asked()).toBe(1);
   await finish(0);
+  expect(window.complaints).toEqual([]);
   return { window, asked, finish };
 }
 
