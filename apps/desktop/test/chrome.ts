@@ -73,9 +73,12 @@ export async function openWindow(
   address: string,
   { scale = 1, width = 1360, height = 820, path = "" } = {},
 ): Promise<Window> {
-  const troubles: Error[] = [];
+  /** What went wrong on each page. */
+  const pages: Error[][] = [];
   const late = timeLimit(OPENING, `the window was not ready after ${OPENING / 1000} seconds`);
   const open = () => {
+    const troubles: Error[] = [];
+    pages.push(troubles);
     const coming = browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     // A slow renderer shows no caret before its first layout.
     return openPage({ coming, url: address + path, hasCaret: !path, troubles, late: late.passed });
@@ -86,20 +89,26 @@ export async function openWindow(
       throw error;
     });
   } catch (error) {
-    // Everything else that went wrong is told too, because the end of a wait alone does not say why.
-    const others = troubles.filter((trouble) => trouble !== error).map(({ message }) => message);
-    if (error instanceof Error && others.length > 0) error.cause = new Error(others.join("\n"));
-    throw error;
+    // The end of a wait alone does not say why, so everything else that went wrong is told after it.
+    const [first = [], second] = pages;
+    const text = textOf([error as Error, ...(second ?? first)]);
+    // A new error knows its place in the check. Vitest prints failures with the same stack only once.
+    throw new Error(second ? `${text}\nOn the first page:\n${textOf(first)}` : text, { cause: error });
   } finally {
     late.stop();
   }
+}
+
+/** The messages of these errors, each of them once and without the log that Playwright adds. */
+function textOf(errors: readonly Error[]): string {
+  return [...new Set(errors.map(({ message }) => message.replace(/\nCall log:.*/s, "")))].join("\n");
 }
 
 interface Opening {
   readonly coming: Promise<Page>;
   readonly url: string;
   readonly hasCaret: boolean;
-  /** Everything that went wrong so far, on both pages. */
+  /** Everything that has gone wrong on this page so far. */
   readonly troubles: Error[];
   /** Fails when the time is over. */
   readonly late: Promise<never>;
@@ -168,7 +177,7 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
       throw troubles.find((trouble) => !(trouble instanceof Dropped)) ?? error;
     }
     const patience = timeLimit(CLOSING, "the page does not close");
-    await Promise.race([giveUp(), patience.passed]).catch(() => {});
+    await Promise.race([giveUp(), patience.passed]).catch((reason: Error) => troubles.push(reason));
     patience.stop();
     throw error;
   } finally {
