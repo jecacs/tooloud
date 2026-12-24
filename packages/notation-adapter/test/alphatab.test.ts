@@ -278,22 +278,30 @@ describe("notes on one string at one time, which nobody can play", () => {
   });
 
   test("of two voices stand side by side as well", async () => {
+    // They meet on string 2 at beats 1 and 3, where each voice has come to another of its cells.
     const [up, down] = [tone("up", "E5", 2, 5), tone("down", "B4", 2, 0)];
+    const [high, low] = [tone("high", "F#5", 2, 7), tone("low", "C5", 2, 1)];
+    const alone = tone("alone", "D5", 2, 3);
     const voices = [
-      [notes("a", "0", quarter, up), ...restOfBar],
-      [notes("b", "0", half, down), notes("c", "2", half, tone("later", "C5", 2, 1))],
+      [
+        notes("a", "0", quarter, up),
+        notes("b", "1", quarter, alone),
+        notes("c", "2", quarter, high),
+        space("3", quarter),
+      ],
+      [notes("d", "0", half, down), notes("e", "2", half, low)],
     ];
     const layout = await layOut(
       scoreWindow(GUITAR, [{ name: "guitar", clef: "trebleOctaveDown", key: 1, bars: [voices] }]),
     );
-    expectRow(layout, [up, down], layout.geometry.cells[0]?.x ?? 0);
-    for (const [name, event] of Object.entries({ up: "a", down: "b" })) {
+    const columnOf = (event: string) => layout.geometry.cells.find((cell) => cell.event === event)?.x ?? 0;
+    expectRow(layout, [up, down], columnOf("a"));
+    expectRow(layout, [high, low], columnOf("c"));
+    expect(middleOf(layout, "alone", "tab").x).toBeCloseTo(columnOf("b"));
+    for (const [name, event] of Object.entries({ up: "a", down: "d", high: "c", low: "e" })) {
       const { x, y } = middleOf(layout, name, "tab");
       expect(noteAt(layout.geometry, x, y)?.event).toBe(event);
     }
-    // One note at a later time is alone on the string.
-    const later = layout.geometry.cells.find(({ event }) => event === "c");
-    expect(middleOf(layout, "later", "tab").x).toBeCloseTo(later?.x ?? 0);
   });
 
   test.each([641, 980])("cover nothing beside them in a dense bar of width %s", async (width) => {
@@ -646,16 +654,18 @@ describe("the window", () => {
   test("lets only a bar that cannot fit reach over the edge of the page", async () => {
     const warn = vi.spyOn(console, "warn");
     const dense = alternating({ fret: 12, written: "E6" });
-    const layout = await layOut(guitar(blank(), dense, blank(), blank()), 2.5, 641);
+    const layout = await layOut(guitar(blank(), dense, blank(), alternating({ fret: 0, written: "E5" })), 2.5, 641);
     const rightOf = (measure: string) => linesOf(layout, measure, "tab").right;
     // The page keeps twelve pixels free at each side.
-    for (const measure of ["m1", "m3", "m4"]) expect(rightOf(measure)).toBeLessThan(641 - 11);
-    expect(rightOf("m2")).toBeGreaterThan(641);
+    for (const measure of ["m1", "m3"]) expect(rightOf(measure)).toBeLessThan(641 - 11);
+    // The narrower one of two wide bars comes last, and the drawing still holds the other.
+    expect(rightOf("m4")).toBeGreaterThan(641);
+    expect(rightOf("m2")).toBeGreaterThan(rightOf("m4") + 100);
     expect(layout.width).toBeCloseTo(rightOf("m2") + 12);
     // No number covers the next one, and the empty 32nd between them takes no more than it needs.
     const numbers = layout.geometry.notes.filter(({ view }) => view === "tab").map(({ box }) => box);
-    expect(numbers).toHaveLength(16);
-    for (const [index, { x, width }] of numbers.slice(1).entries()) {
+    expect(numbers).toHaveLength(32);
+    for (const [index, { x, width }] of numbers.slice(1, 16).entries()) {
       const before = numbers[index];
       const space = x - (before ? before.x + before.width : x);
       expect(space).toBeGreaterThan(0);
@@ -663,6 +673,21 @@ describe("the window", () => {
     }
     // alphaTab warns about every bar in which signs overlap.
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  test("lets a bar fill the page as soon as it fits", async () => {
+    const dense = guitar(alternating({ fret: 12, written: "E6" }));
+    const { width: needed } = await layOut(dense, 2, 640);
+    expect(needed).toBeGreaterThan(1000);
+    for (const [page, width] of [
+      [needed - 10, needed],
+      [needed + 10, needed + 10],
+    ] as const) {
+      const layout = await layOut(dense, 2, page);
+      expect(layout.width).toBeCloseTo(width, 0);
+      // alphaTab rounds the page to whole units of its own, here two pixels.
+      expect(Math.abs(width - 12 - linesOf(layout, "m1", "tab").right)).toBeLessThan(2);
+    }
   });
 
   test("starts at bar 241 of 256 with its own numbers and names", async () => {
