@@ -255,16 +255,15 @@ test.concurrent("the tools and the bar field do what they say", async () => {
     await window.page.getByRole("button", { name, exact: true }).click();
     await window.settle();
   };
-  const size = () => window.page.getByLabel("Size of the score").innerText();
   await window.press("0");
   await use("Dotted");
   expect(await window.text()).toContain("dotted quarter");
   await use("Larger");
-  expect(await size()).toBe("125 %");
+  expect(await window.size()).toBe("125 %");
   await window.press(window.shortcuts.zoomOut, window.shortcuts.zoomOut);
-  expect(await size()).toBe("80 %");
+  expect(await window.size()).toBe("80 %");
   await window.press(window.shortcuts.resetZoom);
-  expect(await size()).toBe("100 %");
+  expect(await window.size()).toBe("100 %");
   const field = window.page.getByLabel("Bar", { exact: true });
   for (const [typed, bar] of [
     ["6", 6],

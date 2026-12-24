@@ -51,9 +51,10 @@ test.concurrent("two notes on one string can be read, and each one is picked by 
     if (request.postDataJSON()?.call === "submit") submitted.push(request.postDataJSON());
   });
   const { zoomIn, zoomOut } = window.shortcuts;
-  // From 50% to 200%.
-  for (const zoom of [[], [zoomOut, zoomOut, zoomOut], [zoomIn, zoomIn, zoomIn, zoomIn, zoomIn, zoomIn]]) {
+  // As it opens, then as small and as large as it gets.
+  for (const [size, ...zoom] of [["100 %"], ["60 %", zoomOut, zoomOut], ["200 %", ...Array(5).fill(zoomIn)]]) {
     await window.press(...zoom);
+    expect(await window.size()).toBe(size);
     const { heads, numbers } = await signsOf(window);
     expect([heads.length, numbers.size]).toEqual([2, 2]);
     const [five, zero] = [numbers.get("5"), numbers.get("0")];

@@ -133,6 +133,11 @@ export class Window {
     return this.page.locator("#caret-text").innerText();
   }
 
+  /** The zoom as the window shows it, such as "100 %". */
+  size(): Promise<string> {
+    return this.page.getByLabel("Size of the score").innerText();
+  }
+
   /** How wide the drawing is, in points of the page. */
   drawingWidth(): Promise<number> {
     return this.page.locator(".drawing > div").evaluate((drawing) => drawing.getBoundingClientRect().width);

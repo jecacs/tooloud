@@ -27,6 +27,7 @@ async function openNarrow(room: number) {
   await giveRoom(window, room);
   const { zoomIn } = window.shortcuts;
   await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
+  expect(await window.size()).toBe("200 %");
   return window;
 }
 

@@ -25,15 +25,16 @@ const lastStringAbove = (window: Window, y: number) =>
   }, y);
 
 test.concurrent.each([
-  { zoom: "50%", steps: -3 },
-  { zoom: "100%", steps: 0 },
-  { zoom: "200%", steps: 3 },
+  { zoom: "60 %", steps: -2 },
+  { zoom: "100 %", steps: 0 },
+  { zoom: "200 %", steps: 3 },
 ])(
   "the height of a D7 belongs to its staff at $zoom, and the string above it to the other system",
-  async ({ steps }) => {
+  async ({ zoom, steps }) => {
     const window = await desk.open({ width: 760, height: 1000 });
     const { zoomIn, zoomOut, lastBar, undo, redo } = window.shortcuts;
     await window.press(...Array(Math.abs(steps)).fill(steps > 0 ? zoomIn : zoomOut));
+    expect(await window.size()).toBe(zoom);
     // Fret 22 of string 1 in the last bar, below another system.
     await window.press(lastBar, "2");
     expect(notesOf(await window.change("2"), 8)).toEqual([{ onset: "0", midi: 86, stop: { string: 1, fret: 22 } }]);
