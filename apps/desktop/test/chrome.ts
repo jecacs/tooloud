@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { Box } from "@too-loud/notation-adapter";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { type Browser, chromium, type Page, type Request } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import type { Submitted } from "../src/session/protocol.ts";
 import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
@@ -16,6 +16,12 @@ export interface Ink extends Point {
   readonly text: string;
   readonly width: number;
 }
+
+/**
+ * Chrome drops all that it is loading, even from this computer, when a network
+ * interface comes or goes, such as that of a container. No page can help that.
+ */
+const isDropped = (reason = "") => reason.includes("net::ERR_NETWORK_CHANGED");
 
 /** Serves the window with the real Rust session and opens it in Google Chrome. */
 export class Desk {
@@ -37,9 +43,14 @@ export class Desk {
   async open({ scale = 1, width = 1360, height = 820, path = "" } = {}): Promise<Window> {
     const page = await this.browser.newPage({ viewport: { width, height }, deviceScaleFactor: scale });
     const window = new Window(page, await shortcutsIn(page));
+    const loadAgain = (request: Request) => {
+      if (isDropped(request.failure()?.errorText)) void page.reload().catch(() => {});
+    };
+    page.on("requestfailed", loadAgain);
     // A busy computer loads the page slowly, and a slow renderer shows no caret before its first layout.
-    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`, { timeout: 30_000 });
+    await page.goto(`${this.server.resolvedUrls?.local[0]}${path}`, { timeout: 30_000, waitUntil: "commit" });
     await page.waitForSelector("#caret-text", { state: "attached", timeout: 30_000 });
+    page.off("requestfailed", loadAgain);
     if (!path) await page.waitForSelector(".caret");
     await window.settle();
     return window;
@@ -69,7 +80,9 @@ export class Window {
     page.on("requestfailed", () => (this.waiting -= 1));
     page.on("pageerror", (error) => this.complaints.push(String(error)));
     page.on("console", (message) => {
-      if (["error", "warning"].includes(message.type())) this.complaints.push(message.text());
+      if (["error", "warning"].includes(message.type()) && !isDropped(message.text())) {
+        this.complaints.push(message.text());
+      }
     });
   }
 
