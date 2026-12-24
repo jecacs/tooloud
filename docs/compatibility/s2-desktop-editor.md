@@ -369,7 +369,7 @@ Two reviewers who had not written the corrections checked them at `323766e`, one
 | In Chrome a wheel that went past the clef, and then a click, led back in the history of the browser. The score was lost, because it is only in memory. The native window has no such gesture. | Before `3670e8e`, more likely since `eb4d8c9` | The page keeps the wheel to itself. | `fa29402` |
 | Where two notes shared a string at every beat of a dense bar, the last number of a row stood nearer to the next beat than to its own neighbor. The TAB seemed to pair the wrong notes. | `ad5729a` | Half of the air inside of a row stands at its ends too, so the next beat is always farther away. | `374bd14` |
 
-The first forms of the scrolling rule had flaws of their own, which the reviewers found as well. After a question in a low window the caret stayed out of sight, and so did a finding beside a drawing that had failed. After a click on the other hand of a piano a refusal ended before the answer of Rust. The sheet went back to the old caret first and ended up to 75 points away from where it had been. `af772a3`, `b1fa4d8` and `a9e0244` correct them. `02772e8` gives a second refusal in the same words a new paragraph, so that a screen reader can hear it. The rule is now: the line from its clef to the end of the bar, then the message, then the caret, and the last one wins where there is no room for all. A question or a refusal goes after the caret until it ends, and so does a message without a drawing.
+The first forms of the scrolling rule had flaws of their own, which the reviewers found as well. After a question in a low window the caret stayed out of sight, and so did a finding beside a drawing that had failed. After a click on the other hand of a piano a refusal ended before the answer of Rust. The sheet went back to the old caret first and ended up to 75 points away from where it had been. `af772a3`, `b1fa4d8` and `a9e0244` correct them. `02772e8` gives a second refusal in the same words a new paragraph, so that a screen reader can hear it. The rule is now: the music around the caret, then the message, then the caret, and the last one wins where there is no room for all. The music around the caret is the line from its clef to the end of the bar if that fits, and only the beat in a wider bar. A question or a refusal goes after the caret until it ends, and so does a message without a drawing.
 
 For the places of an empty beat a reviewer clicked the caret at each of 1,210 places in 24 random bars. 29 clicks led elsewhere at `3670e8e` and 16 at `323766e`. The same run on the corrected code found none. Neither did 114,905 simulated clicks on whole pages, where 2,949 went wrong at `323766e`.
 
@@ -437,7 +437,7 @@ Chrome 159 and the native window on the same Linux computer as [before](#revisio
 | Bars 241–256 of 256 | 9.9 / 15.4 | 9.8 / 17.3 | 10 / 14 | 10 / 15 |
 | 8 bars beside simulated meters | 19.1 / 21.9 | 19.4 / 21.9 | 4 / 9 | 4 / 7 |
 
-The layout of 16 bars alone takes 2.4 ms before and 2.5 ms after, medians of 160 turns. To find the staff under a click takes 0.03 ms instead of 0.001 ms, because it now looks at the notes too. This grows with the square of the number of bars. All 256 bars in one drawing would take 5 ms, but the editor never draws more than 16. The nearest of eight places in an empty beat takes up to 0.7 ms more.
+The layout of 16 bars alone takes 2.4 ms before and 2.5 ms after in Node, medians of 160 turns. To find the staff under a click takes 0.03 ms instead of 0.001 ms, because it now looks at the notes too. This grows with the square of the number of bars. All 256 bars in one drawing would take 5 ms, but the editor never draws more than 16. The nearest of eight places in an empty beat takes up to 0.7 ms more.
 
 | Platform | State |
 |---|---|
@@ -451,13 +451,13 @@ The layout of 16 bars alone takes 2.4 ms before and 2.5 ms after, medians of 160
 - A row of numbers is as wide as all its numbers and the air around them. Three frets of two digits take 88 points at 100%. Other numbers of that chord get an equally wide hole in their string.
 - In the TAB the arrow keys reach only the first number of a row. A click, or the staff, reaches the others.
 - Below 100% the warning frames of two neighbors in a row overlap a little. The numbers do not.
-- A chord of three neighboring tones, the lower two of them on one line or in one space of the staff, such as F5, F♯5 and G5, has two heads at one place. alphaTab draws it so on any strings. The TAB shows and finds all three.
+- A chord of three neighboring tones has two heads at one place if two of them share a line or a space and the stem points away from the third. Examples are F5, F♯5 and G5 with the stem down, and E4, F4 and F♯4 with the stem up. alphaTab draws it so on any strings. The TAB shows and finds all three.
 - While no note in a line of the page is that high, a click at the height of a D7 means the line above. On the staff the arrow keys reach every place in any case. On the first line of the page the highest places lie above the edge of the sheet, and there the caret can be out of sight. The line below the score still names its place.
 - In a dense bar of a piano two empty beats can stand so close together that a place between them has no pixel of its own. This holds for 228 of 104,228 places in random scores, against 1,624 at `323766e`. The arrow keys reach them.
-- When a drawing fails, the notice with "Try again" stands at the end of the sheet. It is out of sight below a long score, and in a low window below any score. This is older than the corrections.
+- When a drawing fails, the notice with "Try again" stands at the end of the sheet. It is out of sight below a long score, and in a low window below the short guitar and the piano too. This is older than the corrections.
 - A click on the text of a message means the music under it. This is older too.
 - While the drawing of a dense bar is pending or has failed, a question stands at the left edge of the sheet, and the sheet goes there. It comes back with the drawing.
 - Only the alphaTab adapter prints rows. Verovio, which stays in the comparison, still prints such numbers over each other.
-- alphaTab's credit above a dense first bar goes out of sight when the sheet scrolls sideways, as it does everywhere when the sheet scrolls down. If the bar has several voices, alphaTab can print the credit over a rest, as before.
+- alphaTab's credit above a dense first bar can go out of sight when the sheet scrolls sideways, as it does everywhere when the sheet scrolls down. If the bar has several voices, alphaTab can print the credit over a rest, as before.
 - The room for a dense bar and the place of the credit above it depend on [private names of alphaTab](#what-the-adapter-takes-from-inside-alphatab).
 - No real screen reader was tried. The tests see what changes in the page.
