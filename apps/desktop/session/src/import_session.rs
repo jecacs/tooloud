@@ -243,7 +243,10 @@ impl Host {
                 value.checked_add(1)
             })
             .map_err(|_| CallError::new("badImport", "No more import identities remain."))?;
-        let token = format!("i{}-{serial}", std::process::id());
+        let token = match &self.preview_namespace {
+            Some(namespace) => format!("{namespace}-i{serial}"),
+            None => format!("i{}-{serial}", std::process::id()),
+        };
         self.imports.active = Some(Active {
             token: token.clone(),
             session: call.session,

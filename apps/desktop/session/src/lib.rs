@@ -41,6 +41,7 @@ use refusal::{refusal, refuse, rejection};
 #[derive(Debug, Default)]
 pub struct Host {
     opened: u64,
+    preview_namespace: Option<String>,
     session: Option<Session>,
     imports: Imports,
 }
@@ -68,6 +69,30 @@ enum Answer<T> {
 }
 
 impl Host {
+    /// Gives a browser preview process its server-generated UUID namespace.
+    pub fn preview(namespace: String) -> Result<Self, CallError> {
+        let valid = namespace.len() == 36
+            && namespace
+                .bytes()
+                .enumerate()
+                .all(|(index, byte)| match index {
+                    8 | 13 | 18 | 23 => byte == b'-',
+                    14 => byte == b'4',
+                    19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+                    _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+                });
+        if !valid {
+            return Err(CallError::new(
+                "badPreviewNamespace",
+                "The preview namespace must be a canonical UUID v4.",
+            ));
+        }
+        Ok(Self {
+            preview_namespace: Some(namespace),
+            ..Self::default()
+        })
+    }
+
     /// Opens a score in a new session.
     pub fn open(&mut self, call: OpenCall) -> Result<Page, CallError> {
         self.open_project(scores::project(call.score)?, &call.page)
@@ -78,7 +103,11 @@ impl Host {
             .opened
             .checked_add(1)
             .ok_or_else(|| CallError::new("badSession", "No more session identities remain."))?;
-        let mut session = Session::open(project, number)?;
+        let name = match &self.preview_namespace {
+            Some(namespace) => format!("{namespace}-s{number}"),
+            None => format!("s{number}"),
+        };
+        let mut session = Session::open(project, number, name)?;
         let wish = session.wish(page)?;
         let page = session.page(&wish);
         self.opened = number;
@@ -177,12 +206,12 @@ impl From<CallError> for Refused {
 }
 
 impl Session {
-    fn open(project: Project, number: u64) -> Result<Self, CallError> {
+    fn open(project: Project, number: u64, name: String) -> Result<Self, CallError> {
         let session = SessionId::new(number.into())
             .map_err(|error| CallError::new("badSession", error.to_string()))?;
         Ok(Self {
             service: CommandService::open(project, session),
-            names: Names::new(format!("s{number}")),
+            names: Names::new(name),
             last_operation: None,
             accepted: HashMap::new(),
             imported: None,

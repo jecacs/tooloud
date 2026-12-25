@@ -240,6 +240,7 @@ function locationOf(location: ImportLocation | null): string {
 
 function Report({ report }: { readonly report: ImportReport }) {
   const { source, fatal, losses, omitted, diagnostics } = report;
+  const reviewOnly = fatal === 0 && !report.editable;
   return (
     <>
       <p className="import-source">
@@ -249,17 +250,20 @@ function Report({ report }: { readonly report: ImportReport }) {
         </span>
       </p>
       <p>
-        {fatal} blocking {fatal === 1 ? "issue" : "issues"} · {losses} {losses === 1 ? "loss" : "losses"}
+        {reviewOnly ? <strong>Review only</strong> : `${fatal} blocking ${fatal === 1 ? "issue" : "issues"}`} · {losses}{" "}
+        {losses === 1 ? "loss" : "losses"}
       </p>
       {diagnostics.length > 0 && (
         <ul className="import-diagnostics">
-          {diagnostics.map(({ severity, code, message, location }, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: an immutable report can contain identical diagnostics
-            <li key={`${source.contentId}-${code}-${index}`}>
-              {severity === "fatal" ? "Blocked" : "Loss"} · {message}
-              {locationOf(location)}
-            </li>
-          ))}
+          {diagnostics.map(({ severity, code, message, location, reviewOnlyCause }, index) => {
+            const detail = `${severity === "fatal" ? "Blocked" : "Loss"} · ${message}${locationOf(location)}`;
+            return (
+              // biome-ignore lint/suspicious/noArrayIndexKey: an immutable report can contain identical diagnostics
+              <li key={`${source.contentId}-${code}-${index}`}>
+                {reviewOnlyCause ? <strong>{detail}</strong> : detail}
+              </li>
+            );
+          })}
         </ul>
       )}
       {omitted > 0 && <p>{omitted} more diagnostics are included in the counts above.</p>}

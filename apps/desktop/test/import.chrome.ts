@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ async function keepRequestAlive(window: Window, command: string, filename?: stri
   );
 }
 
-async function answerOf<T>(response: Response): Promise<T> {
+async function answerOf<T>(response: Pick<Response, "json">): Promise<T> {
   const answer = (await response.json()) as { ok: T } | { error: { message: string } };
   if ("error" in answer) throw new Error(answer.error.message);
   return answer.ok;
@@ -429,6 +430,64 @@ test("a fatal issue after the diagnostic limit still blocks acceptance and appea
   }
 });
 
+test("review-only reasons stay visible at the diagnostic cap and alongside a later fatal error", async () => {
+  const window = await desk.open();
+  try {
+    const { before, client } = await openEditedScore(window);
+    const prior = await readOriginal(window, client, before);
+    expect([prior.canUndo, prior.canRedo]).toEqual([true, true]);
+    const selection = await window.marks("selection");
+    const plain = await readFile(join(fixtures, "guitar.musicxml"), "utf8");
+    const cap = (source: string, count: number) =>
+      source.replace("<attributes>", `${"<print/>".repeat(count)}<attributes>`);
+    const tab = plain.replace("</note>", "</note><attributes><clef><sign>TAB</sign><line>5</line></clef></attributes>");
+    const interior = plain.replace(
+      "</note>",
+      '</note><barline location="middle"><bar-style>light-light</bar-style></barline>',
+    );
+    const review = reviewOf(window);
+    const details = review.getByRole("listitem");
+    for (const [source, reason] of [
+      [tab, /change between TAB and a notation clef/i],
+      [interior, /interior barline/i],
+    ] as const) {
+      for (const count of [99, 100, 101]) {
+        await reviewFile(window, `review-${count}.musicxml`, Buffer.from(cap(source, count)));
+        expect(await details.count()).toBe(100);
+        expect(await details.first().innerText()).toMatch(reason);
+        expect(await details.first().innerText()).toMatch(/measure 1/i);
+        expect(await review.getByText(`Review only · ${count + 1} losses`, { exact: true }).count()).toBe(1);
+        expect(await review.getByText(/0 blocking issues/).count()).toBe(0);
+        expect(await acceptOf(window).count()).toBe(0);
+        await declineOf(window).click();
+        await review.waitFor({ state: "hidden" });
+        expect(await readOriginal(window, client, before)).toEqual(prior);
+        expect(await window.marks("selection")).toEqual(selection);
+      }
+    }
+    await reviewFile(window, "layout-only.musicxml", Buffer.from(cap(plain, 101)));
+    expect(await review.getByText("0 blocking issues · 101 losses", { exact: true }).count()).toBe(1);
+    expect(await acceptOf(window).isEnabled()).toBe(true);
+    await declineOf(window).click();
+    await review.waitFor({ state: "hidden" });
+
+    const both = cap(tab, 100).replace("<rest/>", "<rest>pause</rest>");
+    await reviewFile(window, "loss-and-fatal.musicxml", Buffer.from(both));
+    expect(await details.count()).toBe(100);
+    expect(await details.first().innerText()).toMatch(/change between TAB and a notation clef.*measure 1/i);
+    expect(await review.getByText(/Blocked.*mixed content in rest.*measure 1/i).count()).toBe(1);
+    expect(await review.getByText("1 blocking issue · 101 losses", { exact: true }).count()).toBe(1);
+    expect(await acceptOf(window).count()).toBe(0);
+    await declineOf(window).click();
+    await review.waitFor({ state: "hidden" });
+    expect(await readOriginal(window, client, before)).toEqual(prior);
+    expect(await window.marks("selection")).toEqual(selection);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
 test.each([
   { name: "guitar.mxl", malformed: false },
   { name: "truncated-guitar.musicxml", malformed: true },
@@ -493,6 +552,112 @@ interface SelectionStart {
   readonly generation: string;
   readonly name: string;
 }
+
+test("a delayed import cannot follow a preview host replacement to an equally revised score", async () => {
+  const window = await desk.open();
+  let release = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held: { request: Request; at: number } | undefined;
+  const traffic: string[] = [];
+  try {
+    const { page: guitar } = await window.change("5");
+    expect(guitar.score.revision).toBe("1");
+    const startFor = (name: string) =>
+      window.page.waitForResponse(
+        (response) => calls(response.request(), "importStart") && response.request().postDataJSON().name === name,
+      );
+    const [oldStart] = await Promise.all([startFor("guitar.mxl"), reviewFile(window, "guitar.mxl")]);
+    const { token: oldToken } = await answerOf<{ token: string }>(oldStart);
+    await declineOf(window).click();
+    await reviewOf(window).waitFor({ state: "hidden" });
+
+    await keepRequestAlive(window, "importStart", "guitar.musicxml");
+    await window.page.route("**/session/import", async (route) => {
+      const request = route.request();
+      const { call, name } = request.postDataJSON();
+      traffic.push(call);
+      if (call === "importStart" && name === "guitar.musicxml") {
+        held = { at: performance.now(), request };
+        await delayed;
+      }
+      await route.continue();
+    });
+    await chooseFile(window, "guitar.musicxml");
+    await expect.poll(() => !!held, { timeout: 5000 }).toBe(true);
+    if (!held) throw new Error("the import did not reach the preview transport");
+    const { request, at } = held;
+    const { session, revision, generation } = request.postDataJSON() as SelectionStart;
+    expect([session, revision, generation]).toEqual([guitar.score.session, "1", "2"]);
+    const client = (await request.allHeaders())["x-client"];
+    if (!client) throw new Error("the import did not name its preview client");
+
+    // Exercise the real retention policy through Vite. These clients only need
+    // the Rust open call, which avoids loading 16 renderer windows in this test.
+    const run = (path: string, client: string, data: object) =>
+      window.page.request.post(new URL(path, request.url()).href, {
+        headers: { "x-client": client },
+        data,
+      });
+    const prefix = randomUUID();
+    const page: PageRequest = {
+      first: 1,
+      count: 8,
+      step: { base: "quarter", dots: 0, tuplet: null },
+      staff: null,
+      voice: 1,
+      caret: null,
+    };
+    for (let index = 0; index < 16; index++) {
+      await answerOf<Page>(await run("/session", `${prefix}-${index}`, { call: "open", score: "guitar", page }));
+    }
+    const selector = window.page.getByLabel("Open a score");
+    const [opened] = await Promise.all([
+      window.page.waitForResponse((response) => calls(response.request(), "open", "/session")),
+      selector.selectOption("piano"),
+    ]);
+    const piano = await answerOf<Page>(opened);
+    expect(piano.score.revision).toBe("1");
+    expect(await selector.inputValue()).toBe("piano");
+    expect(performance.now() - at).toBeLessThan(8000);
+    const delivery = window.page.waitForResponse((response) => response.request() === request, { timeout: 5000 });
+    release();
+    expect(await (await delivery).json()).toMatchObject({ error: { reason: "closedSession" } });
+    expect(piano.score.session).not.toBe(session);
+    await window.settle();
+    expect(traffic).toContain("importStart");
+    expect(traffic.filter((call) => ["importChunk", "importFinish", "importStatus"].includes(call))).toEqual([]);
+    expect(await acceptOf(window).count()).toBe(0);
+    expect(await reviewOf(window).getByText("guitar.musicxml", { exact: true }).count()).toBe(0);
+
+    const [fresh] = await Promise.all([startFor("guitar.mxl"), reviewFile(window, "guitar.mxl")]);
+    expect(fresh.request().postDataJSON()).toMatchObject({
+      session: piano.score.session,
+      revision: "1",
+      generation: "1",
+    });
+    const { token } = await answerOf<{ token: string }>(fresh);
+    expect(token).not.toBe(oldToken);
+    const send = async (data: object) => (await run("/session/import", client, data)).json();
+    expect(await send({ call: "importCancel", session, revision, generation })).toMatchObject({
+      error: { reason: "closedSession" },
+    });
+    for (const call of ["importStatus", "importCancel"]) {
+      expect(await send({ call, token: oldToken })).toMatchObject({ error: { reason: "staleImport" } });
+    }
+    expect(await send({ call: "importStatus", token })).toMatchObject({
+      ok: { state: "review", report: { editable: true } },
+    });
+    expect(await acceptOf(window).isEnabled()).toBe(true);
+    await declineOf(window).click();
+    expect(await selector.inputValue()).toBe("piano");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    release();
+    await window.page.close();
+  }
+});
 
 test.each([
   { phase: "before admission", admitFirst: false, refuseSecond: false },

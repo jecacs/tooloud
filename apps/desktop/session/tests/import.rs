@@ -501,6 +501,72 @@ fn fatal_after_report_limit_still_blocks_acceptance() {
 }
 
 #[test]
+fn the_diagnostic_cap_keeps_the_first_editing_refusal_from_either_phase() {
+    use librecompose_desktop_session::import::{Candidate, Severity};
+
+    let plain = guitar_xml();
+    let capped = |source: &str, count| {
+        source.replacen(
+            "<attributes>",
+            &format!("{}<attributes>", "<print/>".repeat(count)),
+            1,
+        )
+    };
+    let decode = |source: &str| {
+        let candidate = parse_xml_or_mxl("cap.musicxml", source.as_bytes());
+        serde_json::from_slice::<Candidate>(&serde_json::to_vec(&candidate).unwrap()).unwrap()
+    };
+    let tab = plain.replacen(
+        "</note>",
+        "</note><attributes><clef><sign>TAB</sign><line>5</line></clef></attributes>",
+        1,
+    );
+    let bar = plain.replacen(
+        "</note>",
+        "</note><barline location=\"middle\"><bar-style>light-light</bar-style></barline>",
+        1,
+    );
+    let sound = plain.replacen("<note>", "<sound tempo=\"90\"/><note>", 1);
+    for (source, code) in [
+        (&tab, "tabClefTransition"),
+        (&bar, "interiorBarline"),
+        (&sound, "tempoDisplay"),
+    ] {
+        for count in [99, 100, 101] {
+            let result = decode(&capped(source, count)).prepare();
+            let report = result.report;
+            assert!(result.project.is_some());
+            assert!(!report.editable);
+            assert_eq!(
+                (report.losses, report.fatal, report.omitted),
+                (count as u32 + 1, 0, count as u32 - 99)
+            );
+            assert_eq!(report.diagnostics.len(), 100);
+            let cause = &report.diagnostics[0];
+            assert!(cause.review_only_cause);
+            assert_eq!(cause.code, code);
+            assert_eq!(cause.location.unwrap().measure, 1);
+        }
+    }
+
+    let both = capped(&tab, 100).replacen("<rest/>", "<rest>pause</rest>", 1);
+    let result = decode(&both).prepare();
+    let report = result.report;
+    assert!(result.project.is_none());
+    assert_eq!((report.losses, report.fatal, report.omitted), (101, 1, 2));
+    assert_eq!(report.diagnostics.len(), 100);
+    assert!(report.diagnostics[0].review_only_cause);
+    assert_eq!(report.diagnostics[0].code, "tabClefTransition");
+    let fatal = report
+        .diagnostics
+        .iter()
+        .find(|issue| issue.severity == Severity::Fatal)
+        .unwrap();
+    assert_eq!(fatal.code, "mixedXmlContent");
+    assert_eq!(fatal.location.unwrap().measure, 1);
+}
+
+#[test]
 fn source_and_xml_structure_limits_have_adjacent_controls() {
     use librecompose_desktop_session::import::{SOURCE_LIMIT, xml::read_tree};
     let source = guitar_xml();
@@ -932,6 +998,7 @@ fn empty_musicxml_markers_require_empty_content() {
     let note = |marker| source.replacen("<note>", &format!("<note>{marker}"), 1);
     for (input, code) in [
         (rest("<rest>pause</rest>"), "mixedXmlContent"),
+        (rest("<rest>&#xA0;</rest>"), "mixedXmlContent"),
         (rest("<rest><display-step>C</display-step></rest>"), "invalidRest"),
         (rest("<rest><display-step>C</display-step><display-octave>4</display-octave></rest>"), "unsupportedRestPlacement"),
         (note("<dot>point</dot>"), "nonemptyMarker"),
@@ -946,14 +1013,20 @@ fn empty_musicxml_markers_require_empty_content() {
         assert_eq!(result.report.diagnostics[0].code, code, "{:?}", result.report);
         assert!(result.project.is_none());
     }
-    let result = xml(&rest("<rest>\n\t </rest>"));
+    let result = xml(&rest("<rest>\n\t \r</rest>"));
     assert!(result.report.editable, "{:?}", result.report);
     assert_eq!(result.report.losses, 0);
+    let label = librecompose_desktop_session::import::xml::read_tree(
+        "<label> \t&#xA0;Élan&#xA0;\n</label>".as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(label.text(), "\u{a0}Élan\u{a0}");
 }
 
 #[test]
 fn tempo_offsets_keep_written_and_sounding_positions_distinct() {
     const PRINTED: &str = "<direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type>";
+    const DYNAMIC: &str = "<direction-type><dynamics><mf/></dynamics></direction-type>";
     const SOUND: &str = "<sound tempo=\"90\"/>";
     let source = guitar_xml();
     let direction = |printed, offset, sound| {
@@ -989,9 +1062,13 @@ fn tempo_offsets_keep_written_and_sounding_positions_distinct() {
         ),
         (direction(PRINTED, "<offset>0</offset>", SOUND), "0"),
         (direction(PRINTED, "<offset>1</offset>", ""), "1"),
-        (direction("", "<offset>1</offset>", SOUND), "0"),
+        (direction(DYNAMIC, "<offset>1</offset>", SOUND), "0"),
         (
-            direction("", "<offset sound=\"yes\">1</offset>", SOUND),
+            direction(DYNAMIC, "<offset sound=\"no\">1</offset>", SOUND),
+            "0",
+        ),
+        (
+            direction(DYNAMIC, "<offset sound=\"yes\">1</offset>", SOUND),
             "1",
         ),
         (
@@ -1025,5 +1102,33 @@ fn tempo_offsets_keep_written_and_sounding_positions_distinct() {
         };
         assert_eq!(tempo.position().offset().to_string(), onset);
         assert_eq!(tempo.mark().per_minute().to_string(), "90");
+        if input.contains(DYNAMIC) {
+            let [dynamic] = project.score().unwrap().parts()[0].staves()[0].dynamics() else {
+                panic!("expected one retained dynamic");
+            };
+            assert_eq!(dynamic.dynamic(), librecompose_project_core::Dynamic::Mf);
+            assert_eq!(dynamic.position().offset().to_string(), "1");
+        }
+    }
+
+    for (input, code) in [
+        (direction("", "", ""), "missingXmlField"),
+        (
+            direction("<direction-type/>", "", ""),
+            "invalidDirectionType",
+        ),
+        (
+            direction("", "<offset>1</offset>", SOUND),
+            "missingXmlField",
+        ),
+    ] {
+        let result = xml(&input);
+        assert!(result.project.is_none());
+        assert!(!result.report.editable);
+        assert_eq!(result.report.fatal, 1);
+        let issue = &result.report.diagnostics[0];
+        assert_eq!(issue.code, code);
+        assert!(issue.message.contains("direction-type"));
+        assert_eq!(issue.location.unwrap().measure, 1);
     }
 }

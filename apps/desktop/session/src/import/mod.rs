@@ -79,6 +79,13 @@ pub struct Diagnostic {
     pub code: String,
     pub message: String,
     pub location: Option<Location>,
+    /// Marks the first loss that revoked editing eligibility.
+    #[serde(
+        rename = "reviewOnlyCause",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub review_only_cause: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -102,17 +109,25 @@ impl Report {
             .count() as u32;
         let detailed_losses = self.diagnostics.len() as u32 - detailed_fatal;
         let totals = self.fatal.checked_add(self.losses);
+        let has_review_only_cause = self
+            .diagnostics
+            .first()
+            .is_some_and(|item| item.review_only_cause);
         self.diagnostics.len() <= DETAIL_LIMIT
             && detailed_fatal <= self.fatal
             && (self.fatal == 0 || detailed_fatal > 0)
+            && (!self.editable || self.fatal == 0)
+            && (self.editable || self.fatal > 0 || has_review_only_cause)
             && detailed_losses <= self.losses
             && totals == self.omitted.checked_add(self.diagnostics.len() as u32)
             && totals.is_some_and(|count| count <= ELEMENT_LIMIT as u32 * 4)
             && (self.omitted == 0 || self.diagnostics.len() == DETAIL_LIMIT)
-            && self
-                .diagnostics
-                .iter()
-                .all(|item| item.code.len() <= 256 && item.message.len() <= 1280)
+            && self.diagnostics.iter().enumerate().all(|(index, item)| {
+                item.code.len() <= 256
+                    && item.message.len() <= 1280
+                    && (!item.review_only_cause
+                        || (index == 0 && !self.editable && item.severity == Severity::Loss))
+            })
             && self.capabilities.len() <= 32
             && self.capabilities.iter().all(|item| item.len() <= 64)
     }
@@ -123,6 +138,7 @@ impl Report {
         code: &str,
         message: impl Into<String>,
         location: Option<Location>,
+        review_only_cause: bool,
     ) {
         match severity {
             Severity::Fatal => self.fatal += 1,
@@ -130,18 +146,26 @@ impl Report {
         }
         if self.diagnostics.len() == DETAIL_LIMIT {
             self.omitted += 1;
-            if severity != Severity::Fatal || self.fatal != 1 {
+            let first_fatal = severity == Severity::Fatal && self.fatal == 1;
+            if !review_only_cause && !first_fatal {
                 return;
             }
-            // Every retained detail so far is a loss. Keep the first cause that prevents opening.
+            // A retained review-only cause is at the front. Either first
+            // cause can displace an ordinary loss from the end.
             self.diagnostics.pop();
         }
-        self.diagnostics.push(Diagnostic {
+        let diagnostic = Diagnostic {
             severity,
             code: code.chars().take(64).collect(),
             message: message.into().chars().take(320).collect(),
             location,
-        });
+            review_only_cause,
+        };
+        if review_only_cause {
+            self.diagnostics.insert(0, diagnostic);
+        } else {
+            self.diagnostics.push(diagnostic);
+        }
     }
 }
 
@@ -200,17 +224,20 @@ impl Candidate {
     }
 
     pub fn loss(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
-        self.report.editable = false;
-        self.warning(code, message, location);
+        let review_only_cause = std::mem::replace(&mut self.report.editable, false);
+        self.report
+            .add(Severity::Loss, code, message, location, review_only_cause);
     }
 
     fn warning(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
-        self.report.add(Severity::Loss, code, message, location);
+        self.report
+            .add(Severity::Loss, code, message, location, false);
     }
 
     fn fatal(&mut self, code: &str, message: impl Into<String>, location: Option<Location>) {
         self.report.editable = false;
-        self.report.add(Severity::Fatal, code, message, location);
+        self.report
+            .add(Severity::Fatal, code, message, location, false);
     }
 
     fn issue(&mut self, issue: Issue) {

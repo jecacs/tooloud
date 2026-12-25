@@ -152,6 +152,7 @@ export interface ImportReport {
     readonly code: string;
     readonly message: string;
     readonly location: ImportLocation | null;
+    readonly reviewOnlyCause?: boolean;
   }[];
   readonly fatal: number;
   readonly losses: number;

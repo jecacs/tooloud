@@ -12,7 +12,7 @@ const IMPORTER = { gp5: "Guitar Pro 3-5", gpif: "Guitar Pro 7-8" };
 class Refusal extends Error {}
 
 class TiedNote extends Error {
-  constructor(track, bar, voice, beat) {
+  constructor(track, bar, voice, beat, sourceVoice) {
     super();
     let sourceBeat = 0;
     for (const previous of voice.beats) {
@@ -22,7 +22,7 @@ class TiedNote extends Error {
     this.location = {
       part: track.index + 1,
       staff: bar.staff.index + 1,
-      voice: voice.index + 1,
+      voice: sourceVoice,
       measure: bar.index + 1,
       element: sourceBeat,
     };
@@ -34,24 +34,39 @@ function isTied(note) {
 }
 
 function guardGp5Notes(reader) {
-  const readNote = reader.readNote;
-  insist(typeof readNote === "function", "The pinned GP5 reader cannot check tie markings.");
+  const { readNote, readVoice } = reader;
+  insist(
+    typeof readNote === "function" && typeof readVoice === "function",
+    "The pinned GP5 reader cannot check tie markings and binary voice slots.",
+  );
+  const voiceSlots = new WeakMap();
+  let currentBar;
+  let sourceVoice = 0;
+  // The reader calls this for both binary voice slots, including an empty one.
+  reader.readVoice = function (track, bar) {
+    sourceVoice = bar === currentBar ? sourceVoice + 1 : 1;
+    currentBar = bar;
+    return readVoice.call(this, track, bar);
+  };
   // GP5 stores the tie on the continuation. alphaTab can clear an orphaned
   // continuation during chaining, so check the parsed note before that step.
   reader.readNote = function (track, bar, voice, beat, stringIndex) {
+    insist(bar === currentBar && sourceVoice <= 2, "The pinned GP5 reader did not identify a binary voice slot.");
+    voiceSlots.set(voice, sourceVoice);
     const note = readNote.call(this, track, bar, voice, beat, stringIndex);
-    if (note && isTied(note)) throw new TiedNote(track, bar, voice, beat);
+    if (note && isTied(note)) throw new TiedNote(track, bar, voice, beat, sourceVoice);
     return note;
   };
+  return voiceSlots;
 }
 
-function checkGp5Links(score) {
+function checkGp5Links(score, voiceSlots) {
   for (const track of score.tracks) {
     for (const staff of track.staves) {
       for (const bar of staff.bars) {
         for (const voice of bar.voices) {
           const tied = voice.beats.find((beat) => beat.notes.some(isTied));
-          if (tied) throw new TiedNote(track, bar, voice, tied);
+          if (tied) throw new TiedNote(track, bar, voice, tied, voiceSlots.get(voice) ?? 0);
         }
       }
     }
@@ -86,11 +101,11 @@ function readScore(bytes, format) {
   const bytesIn = io.ByteBuffer.fromBuffer(bytes);
   const reader = readers[0];
   reader.init(bytesIn, settings);
-  if (format === "gp5") guardGp5Notes(reader);
+  const voiceSlots = format === "gp5" ? guardGp5Notes(reader) : null;
   const score = reader.readScore();
-  if (format === "gp5") {
+  if (voiceSlots) {
     insist(bytesIn.position === bytesIn.length, "The GP5 reader did not consume the complete file.");
-    checkGp5Links(score);
+    checkGp5Links(score, voiceSlots);
   }
   return score;
 }

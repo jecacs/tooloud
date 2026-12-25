@@ -1193,6 +1193,10 @@ fn tempo_direction(
         node,
         &["direction-type", "offset", "voice", "staff", "sound"],
     )?;
+    let mut types = node.named("direction-type").peekable();
+    if types.peek().is_none() {
+        return Err(missing("direction-type"));
+    }
     let (offset, affects_sound) = if let Some(item) = singleton(node, "offset")? {
         only_attributes(item, &["sound"])?;
         let affects_sound = match item.attribute("sound") {
@@ -1224,8 +1228,14 @@ fn tempo_direction(
     let mut printed = None;
     let channel = read(node, "voice")?;
     let staff = read(node, "staff")?.unwrap_or(1);
-    for kinds in node.named("direction-type") {
+    for kinds in types {
         only_children(kinds, &["metronome", "dynamics"])?;
+        if kinds.children.is_empty() {
+            return Err(invalid(
+                "invalidDirectionType",
+                "A MusicXML direction-type must contain a supported mark.",
+            ));
+        }
         if let Some(dynamics) = singleton(kinds, "dynamics")? {
             part.staff(staff)?.dynamics.push((
                 bar,

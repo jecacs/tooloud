@@ -3,8 +3,12 @@
 //! The browser preview and the tests in JavaScript start this program to talk
 //! to the same Rust session that the native window uses.
 
-use std::io::{self, BufRead, Read, Write};
+use std::{
+    ffi::OsString,
+    io::{self, BufRead, Read, Write},
+};
 
+use librecompose_desktop_session::Host;
 use serde::Deserialize;
 
 const IMPORT_PREFIX: &[u8] = b"import ";
@@ -16,7 +20,7 @@ const BAD_FRAME: &str =
 const LARGE_FRAME: &str = r#"{"error":{"reason":"badCall","message":"The session request exceeds the transport limit."}}"#;
 
 fn main() -> io::Result<()> {
-    let mut host = librecompose_desktop_session::Host::default();
+    let mut host = startup(std::env::args_os().skip(1))?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut frame = Vec::new();
@@ -29,6 +33,23 @@ fn main() -> io::Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+fn startup(mut args: impl Iterator<Item = OsString>) -> io::Result<Host> {
+    let Some(flag) = args.next() else {
+        return Ok(Host::default());
+    };
+    if flag == "--preview-namespace"
+        && let Some(namespace) = args.next().and_then(|value| value.into_string().ok())
+        && args.next().is_none()
+    {
+        return Host::preview(namespace)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.message));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Expected --preview-namespace followed by one UUID v4.",
+    ))
 }
 
 #[derive(Deserialize)]
@@ -94,6 +115,30 @@ fn read_call<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_startup_requires_exactly_one_canonical_version_four_uuid() {
+        const FLAG: &str = "--preview-namespace";
+        const VALID: &str = "01234567-89ab-4def-8123-456789abcdef";
+        assert!(startup([].into_iter()).is_ok());
+        assert!(startup([FLAG, VALID].map(OsString::from).into_iter()).is_ok());
+        for invalid in [
+            vec![VALID],
+            vec![FLAG],
+            vec![FLAG, VALID, "extra"],
+            vec![FLAG, "s1"],
+            vec![FLAG, "01234567-89ab-4Def-8123-456789abcdef"],
+            vec![FLAG, "01234567-89ab-1def-8123-456789abcdef"],
+            vec![FLAG, "01234567-89ab-4def-7123-456789abcdef"],
+        ] {
+            assert_eq!(
+                startup(invalid.into_iter().map(OsString::from))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+    }
 
     #[test]
     fn the_routes_have_separate_bounds_and_an_oversize_line_is_drained() {

@@ -11,6 +11,7 @@ mod score;
 pub(super) use score::score;
 
 const FIELD_LIMIT: usize = 4096;
+const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 #[derive(Debug)]
 pub struct Node {
@@ -33,7 +34,7 @@ impl Node {
     }
 
     pub fn text(&self) -> &str {
-        self.text.trim()
+        self.text.trim_matches(XML_SPACE)
     }
 
     pub fn child(&self, name: &str) -> Option<&Node> {
@@ -124,7 +125,7 @@ fn append_text(stack: &mut [Node], text: &str) -> Result<(), Issue> {
         return Err(malformed("XML contains a forbidden character."));
     }
     if let Some(parent) = stack.last_mut() {
-        if parent.text.is_empty() && text.trim().is_empty() {
+        if parent.text.is_empty() && text.trim_matches(XML_SPACE).is_empty() {
             return Ok(());
         }
         if parent.text.len() + text.len() > FIELD_LIMIT {
@@ -134,7 +135,7 @@ fn append_text(stack: &mut [Node], text: &str) -> Result<(), Issue> {
             ));
         }
         parent.text.push_str(text);
-    } else if !text.trim().is_empty() {
+    } else if !text.trim_matches(XML_SPACE).is_empty() {
         return Err(malformed("Content outside the XML root is not allowed."));
     }
     Ok(())

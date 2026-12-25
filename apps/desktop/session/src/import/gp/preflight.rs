@@ -443,12 +443,23 @@ fn program(
                     "The declared GP instrument is percussion.",
                 ));
             }
-            if optional(node, "Program")?.is_some() {
+            let scalar = |field: &str| {
+                let setting = optional(node, field)?;
+                if setting.is_some_and(|setting| !plain_field(setting)) {
+                    return Err(problem(
+                        "gpMidiSetting",
+                        format!("The GP MIDI {field} setting must be a plain value."),
+                    )
+                    .at(location));
+                }
+                Ok(setting)
+            };
+            if scalar("Program")?.is_some() {
                 declared.insert(integer::<u8>(node, "Program")?);
             }
             // alphaTab's PlaybackInformation defaults are port 1, channels 0.
             for (field, default) in [("Port", 1), ("PrimaryChannel", 0), ("SecondaryChannel", 0)] {
-                nondefault_route |= optional(node, field)?
+                nondefault_route |= scalar(field)?
                     .is_some_and(|setting| setting.text().parse::<i64>() != Ok(default));
             }
             let basic_fields = [
@@ -459,8 +470,8 @@ fn program(
                 "ForeOneChannelPerString",
             ];
             let fields = if name == "MidiConnection" {
-                if let Some(flag) = optional(node, "ForeOneChannelPerString")? {
-                    if !plain_field(flag) || !matches!(flag.text(), "true" | "false") {
+                if let Some(flag) = scalar("ForeOneChannelPerString")? {
+                    if !matches!(flag.text(), "true" | "false") {
                         return Err(problem(
                             "gpMidiRouting",
                             "The GP per-string channel setting must be true or false.",

@@ -420,28 +420,36 @@ fn gp5_tied_continuation_is_refused_before_it_can_become_a_second_attack() {
         1
     );
 
-    let parsed = parse("tied.gp5", &tied);
-    assert_eq!(parsed.report.source.format, SourceFormat::Gp5);
-    assert_eq!(parsed.report.fatal, 1, "{:?}", parsed.report.diagnostics);
-    assert!(!parsed.report.editable && parsed.project.is_none());
-    let tie = &parsed.report.diagnostics[0];
-    assert_eq!(tie.code, "gpTie");
-    assert_eq!(
-        tie.location,
-        Some(Location {
-            part: 1,
-            staff: 1,
-            voice: 1,
-            measure: 1,
-            element: 2
-        })
-    );
+    let (header, voices) = tied.split_at(tied.len() - 41);
+    let (five_beats, empty) = voices.split_at(voices.len() - 4);
+    assert_eq!(five_beats[..4], [5, 0, 0, 0]);
+    assert_eq!(empty, [0; 4]);
+    let relocated = [header, empty, five_beats].concat();
+    for (input, voice) in [(&tied, 1), (&relocated, 2)] {
+        let parsed = parse("tied.gp5", input);
+        assert_eq!(parsed.report.source.format, SourceFormat::Gp5);
+        assert_eq!(parsed.report.fatal, 1, "{:?}", parsed.report.diagnostics);
+        assert!(!parsed.report.editable && parsed.project.is_none());
+        let tie = &parsed.report.diagnostics[0];
+        assert_eq!(tie.code, "gpTie");
+        assert_eq!(
+            tie.location,
+            Some(Location {
+                part: 1,
+                staff: 1,
+                voice,
+                measure: 1,
+                element: 2
+            })
+        );
+    }
 
     // The pinned reader's finalizer clears a continuation with no origin.
     let parsed = parse("orphaned.gp5", &gp5_open_guitar([2, 1]));
     assert!(parsed.project.is_none());
     assert_eq!(parsed.report.diagnostics[0].code, "gpTie");
     assert_eq!(parsed.report.diagnostics[0].location.unwrap().element, 1);
+    assert_eq!(parsed.report.diagnostics[0].location.unwrap().voice, 1);
 
     let parsed = parse("untied.gp5", &untied);
     assert_eq!(parsed.report.source.format, SourceFormat::Gp5);
@@ -536,7 +544,7 @@ fn gpif_let_ring_is_review_only_with_its_source_beat() {
 fn gpif_only_plain_single_sound_and_known_routing_metadata_are_disclosed() {
     let sound = "<Sound><Name>Guitar</Name><MIDI><Program>24</Program><MSB>0</MSB><LSB>0</LSB></MIDI></Sound>";
     let midi_defaults = format!(
-        "</GeneralMidi><Sounds>{sound}</Sounds><MidiConnection><ForeOneChannelPerString>false</ForeOneChannelPerString></MidiConnection>"
+        "</GeneralMidi><Sounds>{sound}</Sounds><MidiConnection><ForeOneChannelPerString>false</ForeOneChannelPerString></MidiConnection><MIDISettings><Port>1</Port><PrimaryChannel>0</PrimaryChannel><SecondaryChannel>0</SecondaryChannel></MIDISettings>"
     );
     let parsed = parse(
         "defaults.gp",
@@ -544,6 +552,36 @@ fn gpif_only_plain_single_sound_and_known_routing_metadata_are_disclosed() {
     );
     assert!(parsed.report.editable, "{:?}", parsed.report.diagnostics);
     assert_eq!(parsed.report.losses, 0);
+
+    for (fields, field) in [
+        ("<Port>1<Unsupported/></Port>", "Port"),
+        ("<Program>24<Unsupported/></Program>", "Program"),
+        (
+            "<PrimaryChannel mode=\"custom\">0</PrimaryChannel>",
+            "PrimaryChannel",
+        ),
+        (
+            "<SecondaryChannel>0<Unsupported/></SecondaryChannel>",
+            "SecondaryChannel",
+        ),
+    ] {
+        let parsed = parse(
+            "nested-midi.gp",
+            &edited_source(|xml| {
+                xml.replacen(
+                    "</GeneralMidi>",
+                    &format!("</GeneralMidi><MIDISettings>{fields}</MIDISettings>"),
+                    1,
+                )
+            }),
+        );
+        assert!(!parsed.report.editable && parsed.project.is_none());
+        assert_eq!(parsed.report.fatal, 1);
+        let issue = &parsed.report.diagnostics[0];
+        assert_eq!(issue.code, "gpMidiSetting");
+        assert!(issue.message.contains(field));
+        assert_eq!(issue.location.unwrap().part, 1);
+    }
 
     for unsupported in [
         format!("<Sounds>{sound}{sound}</Sounds>"),

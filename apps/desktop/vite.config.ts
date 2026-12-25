@@ -1,4 +1,5 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -33,7 +34,10 @@ class Session {
   constructor(profile: Profile) {
     const directory = profile === "dev" ? "debug" : profile;
     const program = join(crate, "target", directory, "session-stdio");
-    this.#process = spawn(program, [], { cwd: crate, stdio: ["pipe", "pipe", "inherit"] });
+    this.#process = spawn(program, ["--preview-namespace", randomUUID()], {
+      cwd: crate,
+      stdio: ["pipe", "pipe", "inherit"],
+    });
     createInterface({ input: this.#process.stdout }).on("line", (line) => this.#waiting.shift()?.resolve(line));
     const fail = (error: Error) => {
       this.#ended = error;
