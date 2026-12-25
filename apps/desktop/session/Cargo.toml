@@ -8,6 +8,8 @@ license-file = "../../../LICENSE"
 publish = false
 
 [dependencies]
+librecompose-playback-plan = { path = "../../../crates/playback-plan" }
+librecompose-project-io = { path = "../../../crates/project-io" }
 librecompose-project-core = { path = "../../../crates/project-core" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"

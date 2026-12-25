@@ -21,6 +21,7 @@ interface Props {
   readonly ready: boolean;
   readonly session: string | undefined;
   readonly revision: string | undefined;
+  readonly managed: boolean;
   readonly focusScore: () => void;
 }
 
@@ -31,7 +32,7 @@ function retire(job: Job, port: ImportUpload): void {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function ImportScore({ editor, port, ready, session, revision, focusScore }: Props) {
+export function ImportScore({ editor, port, ready, session, revision, managed, focusScore }: Props) {
   const [view, setView] = useState<View | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -63,9 +64,9 @@ export function ImportScore({ editor, port, ready, session, revision, focusScore
     if (phase === "review" && review) decline.current?.focus();
   }, [phase, review]);
 
-  function canStart(): boolean {
+  function canStart(accepting = false): boolean {
     try {
-      editor.requireIdleForImport();
+      editor.requireIdleForImport(accepting);
       setNotice(null);
       return true;
     } catch (error) {
@@ -123,7 +124,7 @@ export function ImportScore({ editor, port, ready, session, revision, focusScore
   function accept(report: ImportReport): void {
     const job = active.current;
     if (!job?.token || !report.editable || report.fatal > 0) return;
-    if (!job.deciding && !canStart()) return;
+    if (!job.deciding && !canStart(true)) return;
     job.deciding = true;
     setView({ state: "accepting", report });
     void editor.acceptImport(job.token).then(
@@ -197,7 +198,7 @@ export function ImportScore({ editor, port, ready, session, revision, focusScore
           {view?.state === "accepting" && <p role="status">Opening score…</p>}
           {view?.state === "failed" && <p role="alert">{view.message}</p>}
           {notice && <p role="alert">{notice}</p>}
-          {review && <Report report={review} />}
+          {review && <Report report={review} managed={managed} />}
           <div className="import-actions">
             {!deciding && (
               <button ref={decline} type="button" onClick={close}>
@@ -238,7 +239,7 @@ function locationOf(location: ImportLocation | null): string {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function Report({ report }: { readonly report: ImportReport }) {
+function Report({ report, managed }: { readonly report: ImportReport; readonly managed: boolean }) {
   const { source, fatal, losses, omitted, diagnostics } = report;
   const reviewOnly = fatal === 0 && !report.editable;
   return (
@@ -268,7 +269,11 @@ function Report({ report }: { readonly report: ImportReport }) {
       )}
       {omitted > 0 && <p>{omitted} more diagnostics are included in the counts above.</p>}
       {report.editable && fatal === 0 ? (
-        <p>Opening this score replaces the current unsaved score and its Undo and Redo history.</p>
+        <p>
+          {managed
+            ? "Opening this score leaves the current project and starts a fresh Undo and Redo history."
+            : "Opening this score replaces the current unsaved score and its Undo and Redo history."}
+        </p>
       ) : (
         <p>This score cannot be opened in this editor. The current score is still open.</p>
       )}

@@ -52,6 +52,8 @@ body {
 
 header.bar {
   flex-wrap: wrap;
+  gap: 6px 5px;
+  padding-inline: 12px;
   position: relative;
 }
 
@@ -73,7 +75,7 @@ h1 {
 }
 
 .size output {
-  min-width: 52px;
+  min-width: 44px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   color: var(--on-ink-quiet);
@@ -94,6 +96,19 @@ h1 {
   place-items: center;
   min-width: 32px;
   padding: 0 8px;
+}
+
+.project-panel li button {
+  width: 100%;
+  justify-items: start;
+}
+
+.bar .tools button {
+  padding-inline: 5px;
+}
+
+.bar .project-dialog button {
+  border-color: var(--rule);
 }
 
 /* WebKitGTK would draw its own light control, so the arrow is ours too. */
@@ -141,6 +156,158 @@ h1 {
 .bar :focus-visible {
   outline: 2px solid var(--mark-on-ink);
   outline-offset: 1px;
+}
+
+.transport,
+.projects {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bar .play {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  width: 63px;
+  background: var(--mark);
+  color: #fff;
+  font-weight: 650;
+}
+
+.bar .play:disabled {
+  background: var(--ink-raised);
+  color: var(--on-ink-quiet);
+}
+
+.bar .play:hover:not(:disabled) {
+  background: #a20050;
+}
+
+.play span {
+  font-size: 10px;
+}
+
+.playback-position {
+  width: 69px;
+  color: var(--on-ink-quiet);
+  text-align: center;
+  font-size: 11px;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.playback-bar {
+  color: var(--on-ink);
+}
+
+.playback-position progress {
+  display: block;
+  width: 100%;
+  height: 2px;
+  appearance: none;
+  border: 0;
+  background: var(--ink-raised);
+  accent-color: var(--mark-on-ink);
+}
+
+.playback-position progress::-webkit-progress-bar {
+  background: var(--ink-raised);
+}
+
+.playback-position progress::-webkit-progress-value {
+  background: var(--mark-on-ink);
+}
+
+.bar .save-project {
+  border-color: #514d58;
+}
+
+.bar .project-toggle {
+  display: flex;
+  gap: 4px;
+  max-width: 134px;
+  color: var(--on-ink-quiet);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.project-toggle span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-panel {
+  position: absolute;
+  z-index: 4;
+  inset: calc(100% + 6px) auto auto 12px;
+  width: min(248px, calc(100vw - 24px));
+  max-height: min(340px, calc(100vh - 140px));
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid #514d58;
+  border-radius: 8px;
+  background: var(--ink);
+  box-shadow: 0 8px 22px rgb(23 22 26 / 25%);
+}
+
+.project-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.project-panel h2,
+.project-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.project-panel ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-panel li + li {
+  margin-top: 2px;
+}
+
+.project-dialog {
+  width: min(410px, calc(100vw - 32px));
+  padding: 18px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.project-dialog::backdrop {
+  background: rgb(23 22 26 / 38%);
+}
+
+.project-dialog p {
+  line-height: 1.5;
+}
+
+.project-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bar :where(.project-dialog) button:hover:not(:disabled) {
+  background: var(--mark-soft);
+}
+
+.song-feedback {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 4px 8px;
+  border-left: 2px solid var(--mark-on-ink);
+  font-size: 13px;
+  color: var(--on-ink);
 }
 
 .import-review {

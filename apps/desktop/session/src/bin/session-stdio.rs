@@ -21,6 +21,9 @@ const LARGE_FRAME: &str = r#"{"error":{"reason":"badCall","message":"The session
 
 fn main() -> io::Result<()> {
     let mut host = startup(std::env::args_os().skip(1))?;
+    if let Some(path) = std::env::var_os("TOO_LOUD_PREVIEW_LIBRARY") {
+        host = host.with_preview_library(path.into());
+    }
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut frame = Vec::new();
@@ -63,6 +66,8 @@ enum CallName {
     Open,
     Read,
     Submit,
+    Preview,
+    Project,
     ImportStart,
     ImportChunk,
     ImportFinish,
@@ -73,7 +78,15 @@ enum CallName {
 
 impl CallName {
     fn is_import(&self) -> bool {
-        !matches!(self, Self::Open | Self::Read | Self::Submit)
+        match self {
+            Self::Open | Self::Read | Self::Submit | Self::Preview | Self::Project => false,
+            Self::ImportStart
+            | Self::ImportChunk
+            | Self::ImportFinish
+            | Self::ImportStatus
+            | Self::ImportCancel
+            | Self::ImportAccept => true,
+        }
     }
 }
 

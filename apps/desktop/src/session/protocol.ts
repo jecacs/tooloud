@@ -13,6 +13,7 @@
  * example because its session is closed.
  */
 import type { Exact, Name, Pitch, ScoreWindow, Stop, WrittenValue } from "@too-loud/notation-adapter";
+import type { Preview, PreviewCall } from "../playback/player.ts";
 
 /** The scores that the session can open. All of them are original examples. */
 export type ScoreChoice = "guitar" | "longGuitar" | "piano" | "percussion" | "clarinet";
@@ -97,7 +98,35 @@ export interface Page {
   readonly caret: number;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly project?: ProjectStatus | null;
 }
+
+export interface ProjectStatus {
+  readonly id: string;
+  readonly dirty: boolean;
+}
+
+interface ProjectTarget {
+  readonly session: Name;
+  readonly revision: string;
+}
+
+export type ProjectCall = ProjectTarget &
+  (
+    | { readonly action: "list" | "leaveUncertain" }
+    | { readonly action: "save"; readonly operation: string }
+    | { readonly action: "open"; readonly id: string }
+    | { readonly action: "recover" | "dismiss"; readonly id: string; readonly token: string }
+    | { readonly action: "discardRecovery"; readonly id: string; readonly token: string; readonly operation: string }
+    | { readonly action: "closeProject"; readonly operation: string; readonly discard: boolean }
+  );
+
+export type ProjectResult =
+  | { readonly kind: "list"; readonly ids: readonly string[] }
+  | { readonly kind: "saved"; readonly project: ProjectStatus; readonly version: string }
+  | { readonly kind: "opened"; readonly id: string | null; readonly page: Page }
+  | { readonly kind: "recovery"; readonly id: string; readonly token: string; readonly hasSaved: boolean }
+  | { readonly kind: "cancelled" };
 
 export type Change =
   | { readonly kind: "unchanged" }
@@ -203,5 +232,7 @@ export interface SessionPort {
   open(score: ScoreChoice, page: PageRequest): Promise<Page>;
   read(session: Name, page: PageRequest): Promise<Page>;
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;
+  preview?(call: PreviewCall): Promise<Preview>;
+  project?(call: ProjectCall): Promise<ProjectResult>;
   readonly imports?: ImportPort;
 }

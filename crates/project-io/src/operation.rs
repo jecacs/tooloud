@@ -52,6 +52,20 @@ pub enum Edit {
         at: MeasurePosition,
         value: WrittenValue,
     },
+    /// Adds a new tone to an existing event.
+    AddChordTone { event: EventId, input: NoteInput },
+    /// Changes a note's written spelling, optionally selecting a string.
+    ChangeWrittenPitch {
+        note: NoteId,
+        written: SpelledPitch,
+        string: Option<StringNumber>,
+    },
+    /// Changes the written value of an existing event.
+    ChangeDuration { event: EventId, value: WrittenValue },
+    /// Deletes a note by its stable identity.
+    DeleteNote { note: NoteId },
+    /// Deletes an existing event.
+    DeleteEvent { event: EventId },
 }
 
 impl From<Edit> for Command {
@@ -82,7 +96,84 @@ impl From<Edit> for Command {
                 position: at,
                 value,
             },
+            Edit::AddChordTone { event, input } => Self::AddChordTone {
+                event: EventRef::Existing(event),
+                input,
+            },
+            Edit::ChangeWrittenPitch {
+                note,
+                written,
+                string,
+            } => Self::ChangeWrittenPitch {
+                note,
+                written,
+                string,
+            },
+            Edit::ChangeDuration { event, value } => Self::ChangeDuration {
+                event: EventRef::Existing(event),
+                value,
+            },
+            Edit::DeleteNote { note } => Self::DeleteNote { note },
+            Edit::DeleteEvent { event } => Self::DeleteEvent {
+                event: EventRef::Existing(event),
+            },
         }
+    }
+}
+
+impl TryFrom<&Command> for Edit {
+    type Error = Error;
+
+    fn try_from(command: &Command) -> Result<Self, Error> {
+        Ok(match *command {
+            Command::ChangeFret {
+                note,
+                fingering,
+                key,
+            } => Self::ChangeFret {
+                note,
+                fingering,
+                key,
+            },
+            Command::InsertNote {
+                voice,
+                position: at,
+                value,
+                input,
+            } => Self::InsertNote {
+                voice,
+                at,
+                value,
+                input,
+            },
+            Command::InsertRest {
+                voice,
+                position: at,
+                value,
+            } => Self::InsertRest { voice, at, value },
+            Command::AddChordTone {
+                event: EventRef::Existing(event),
+                input,
+            } => Self::AddChordTone { event, input },
+            Command::ChangeWrittenPitch {
+                note,
+                written,
+                string,
+            } => Self::ChangeWrittenPitch {
+                note,
+                written,
+                string,
+            },
+            Command::ChangeDuration {
+                event: EventRef::Existing(event),
+                value,
+            } => Self::ChangeDuration { event, value },
+            Command::DeleteNote { note } => Self::DeleteNote { note },
+            Command::DeleteEvent {
+                event: EventRef::Existing(event),
+            } => Self::DeleteEvent { event },
+            _ => return Err(Error::Unsupported("editor command")),
+        })
     }
 }
 
@@ -130,14 +221,58 @@ impl Request {
         Envelope::decode(encoded)
     }
 
-    pub(crate) fn core(&self, action: Action) -> librecompose_project_core::Request {
-        librecompose_project_core::Request {
+    pub(crate) fn for_editor(
+        scope: Scope,
+        request: &librecompose_project_core::Request,
+    ) -> Result<Self, Error> {
+        if request.project != scope.project {
+            return Err(Error::Scope);
+        }
+        let intent = match &request.action {
+            Action::Edit {
+                commands,
+                playability: Playability::Report,
+            } => {
+                if commands.len() > MAX_BATCH {
+                    return Err(Error::Limit("edit batch"));
+                }
+                Intent::Edit(
+                    commands
+                        .iter()
+                        .map(Edit::try_from)
+                        .collect::<Result<_, _>>()?,
+                )
+            }
+            Action::Undo => Intent::Undo,
+            Action::Redo => Intent::Redo,
+            _ => return Err(Error::Unsupported("editor intent")),
+        };
+        Ok(Self {
+            scope,
+            session: request.session,
+            operation: request.operation,
+            expected: request.expected,
+            intent,
+        })
+    }
+
+    pub(crate) fn to_core(&self) -> Result<librecompose_project_core::Request, Error> {
+        let action = match &self.intent {
+            Intent::Edit(edits) => Action::Edit {
+                commands: edits.iter().cloned().map(Into::into).collect(),
+                playability: Playability::Report,
+            },
+            Intent::Undo => Action::Undo,
+            Intent::Redo => Action::Redo,
+            _ => return Err(Error::Invalid("use the Save or Discard endpoint")),
+        };
+        Ok(librecompose_project_core::Request {
             project: self.scope.project,
             session: self.session,
             operation: self.operation,
             expected: self.expected,
             action,
-        }
+        })
     }
 }
 
@@ -157,6 +292,8 @@ pub enum Assigned {
     Note(EventId, NoteId),
     /// A written rest was inserted.
     Rest(EventId),
+    /// A note was added to an existing event.
+    ChordTone(EventId, NoteId),
 }
 
 /// The stable outcome of an accepted operation.
@@ -197,13 +334,13 @@ impl Receipt {
     pub(crate) fn from_core(
         request: &Request,
         generation: i64,
-        core: librecompose_project_core::Receipt,
+        core: &librecompose_project_core::Receipt,
     ) -> Result<Self, Error> {
         let transaction = |id| Transaction {
             session: request.session,
             id,
         };
-        let effect = match core.outcome {
+        let effect = match &core.outcome {
             Outcome::Unchanged => Effect::Unchanged,
             Outcome::Edited {
                 transaction: id,
@@ -211,27 +348,30 @@ impl Receipt {
                 ..
             } => {
                 let assigned = results
-                    .into_iter()
-                    .filter_map(|result| match result {
+                    .iter()
+                    .filter_map(|result| match *result {
                         CommandResult::NoteInserted { event, note } => {
                             Some(Assigned::Note(event, note))
                         }
                         CommandResult::RestInserted { event } => Some(Assigned::Rest(event)),
+                        CommandResult::ChordToneAdded { event, note } => {
+                            Some(Assigned::ChordTone(event, note))
+                        }
                         _ => None,
                     })
                     .collect();
-                Effect::Edited(transaction(id), assigned)
+                Effect::Edited(transaction(*id), assigned)
             }
             Outcome::Undone {
                 transaction: id,
                 undone,
                 ..
-            } => Effect::Undone(transaction(id), transaction(undone)),
+            } => Effect::Undone(transaction(*id), transaction(*undone)),
             Outcome::Redone {
                 transaction: id,
                 redone,
                 ..
-            } => Effect::Redone(transaction(id), transaction(redone)),
+            } => Effect::Redone(transaction(*id), transaction(*redone)),
             _ => return Err(Error::Invalid("unexpected command outcome")),
         };
         Ok(Self::at(request, generation, core.revision, effect))
@@ -307,6 +447,11 @@ enum EditRecord {
     ChangeFret(Id, Stop, i8),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
+    AddChordTone(Id, Input),
+    ChangeWrittenPitch(Id, Pitch, Option<u8>),
+    ChangeDuration(Id, Rhythm),
+    DeleteNote(Id),
+    DeleteEvent(Id),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -315,6 +460,35 @@ enum Input {
     Fret(Stop, i8),
     Written(Pitch, u8),
     Pitched(Pitch),
+}
+
+impl Input {
+    fn from_note(input: NoteInput) -> Result<Self, Error> {
+        Ok(match input {
+            NoteInput::Fret { fingering, key } => Self::Fret(fingering.into(), key.fifths()),
+            NoteInput::Written { pitch, string } => Self::Written(pitch.into(), string.get()),
+            NoteInput::Pitched { written } => Self::Pitched(written.into()),
+            NoteInput::Percussion { .. } => {
+                return Err(Error::Unsupported("percussion note input"));
+            }
+        })
+    }
+
+    fn into_note(self) -> Result<NoteInput, Error> {
+        Ok(match self {
+            Self::Fret(stop, key) => NoteInput::Fret {
+                fingering: stop.into_stop()?,
+                key: KeySignature::new(key)?,
+            },
+            Self::Written(pitch, string) => NoteInput::Written {
+                pitch: pitch.into_pitch()?,
+                string: StringNumber::new(string)?,
+            },
+            Self::Pitched(pitch) => NoteInput::Pitched {
+                written: pitch.into_pitch()?,
+            },
+        })
+    }
 }
 
 impl EditRecord {
@@ -334,21 +508,29 @@ impl EditRecord {
                 at,
                 value,
                 input,
-            } => {
-                let input = match input {
-                    NoteInput::Fret { fingering, key } => {
-                        Input::Fret(fingering.into(), key.fifths())
-                    }
-                    NoteInput::Written { pitch, string } => {
-                        Input::Written(pitch.into(), string.get())
-                    }
-                    NoteInput::Pitched { written } => Input::Pitched(written.into()),
-                    NoteInput::Percussion { .. } => {
-                        return Err(Error::Unsupported("percussion note input"));
-                    }
-                };
-                Self::InsertNote(slot(voice), at.into(), value.into(), input)
+            } => Self::InsertNote(
+                slot(voice),
+                at.into(),
+                value.into(),
+                Input::from_note(input)?,
+            ),
+            Edit::AddChordTone { event, input } => {
+                Self::AddChordTone(Hex(event.to_bytes()), Input::from_note(input)?)
             }
+            Edit::ChangeWrittenPitch {
+                note,
+                written,
+                string,
+            } => Self::ChangeWrittenPitch(
+                Hex(note.to_bytes()),
+                written.into(),
+                string.map(StringNumber::get),
+            ),
+            Edit::ChangeDuration { event, value } => {
+                Self::ChangeDuration(Hex(event.to_bytes()), value.into())
+            }
+            Edit::DeleteNote { note } => Self::DeleteNote(Hex(note.to_bytes())),
+            Edit::DeleteEvent { event } => Self::DeleteEvent(Hex(event.to_bytes())),
         })
     }
 
@@ -369,24 +551,31 @@ impl EditRecord {
                 voice: slot(voice)?,
                 at: at.into_position()?,
                 value: value.into_written()?,
-                input: match input {
-                    Input::Fret(stop, key) => NoteInput::Fret {
-                        fingering: stop.into_stop()?,
-                        key: KeySignature::new(key)?,
-                    },
-                    Input::Written(pitch, string) => NoteInput::Written {
-                        pitch: pitch.into_pitch()?,
-                        string: StringNumber::new(string)?,
-                    },
-                    Input::Pitched(pitch) => NoteInput::Pitched {
-                        written: pitch.into_pitch()?,
-                    },
-                },
+                input: input.into_note()?,
             },
             Self::InsertRest(voice, at, value) => Edit::InsertRest {
                 voice: slot(voice)?,
                 at: at.into_position()?,
                 value: value.into_written()?,
+            },
+            Self::AddChordTone(event, input) => Edit::AddChordTone {
+                event: EventId::from_bytes(event.0)?,
+                input: input.into_note()?,
+            },
+            Self::ChangeWrittenPitch(note, pitch, string) => Edit::ChangeWrittenPitch {
+                note: NoteId::from_bytes(note.0)?,
+                written: pitch.into_pitch()?,
+                string: string.map(StringNumber::new).transpose()?,
+            },
+            Self::ChangeDuration(event, value) => Edit::ChangeDuration {
+                event: EventId::from_bytes(event.0)?,
+                value: value.into_written()?,
+            },
+            Self::DeleteNote(note) => Edit::DeleteNote {
+                note: NoteId::from_bytes(note.0)?,
+            },
+            Self::DeleteEvent(event) => Edit::DeleteEvent {
+                event: EventId::from_bytes(event.0)?,
             },
         })
     }
@@ -485,6 +674,7 @@ enum EffectRecord {
 enum AssignedRecord {
     Note(Id, Id),
     Rest(Id),
+    ChordTone(Id, Id),
 }
 
 pub(crate) struct Recorded {
@@ -508,6 +698,10 @@ impl Recorded {
                                 AssignedRecord::Note(Hex(event.to_bytes()), Hex(note.to_bytes()))
                             }
                             Assigned::Rest(event) => AssignedRecord::Rest(Hex(event.to_bytes())),
+                            Assigned::ChordTone(event, note) => AssignedRecord::ChordTone(
+                                Hex(event.to_bytes()),
+                                Hex(note.to_bytes()),
+                            ),
                         })
                         .collect(),
                 ),
@@ -559,6 +753,10 @@ impl Recorded {
                             AssignedRecord::Rest(event) => {
                                 Assigned::Rest(EventId::from_bytes(event.0)?)
                             }
+                            AssignedRecord::ChordTone(event, note) => Assigned::ChordTone(
+                                EventId::from_bytes(event.0)?,
+                                NoteId::from_bytes(note.0)?,
+                            ),
                         })
                     })
                     .collect::<Result<_, _>>()?;

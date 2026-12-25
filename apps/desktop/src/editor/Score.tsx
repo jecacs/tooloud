@@ -273,9 +273,13 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
     const gesture = gestureFor(event.nativeEvent);
-    if (!gesture) return;
-    event.preventDefault();
-    void editor.perform(gesture);
+    if (gesture) {
+      event.preventDefault();
+      void editor.perform(gesture);
+    } else if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!event.repeat) editor.togglePlayback();
+    }
   };
 
   const onPointerDown = (event: PointerEvent) => {

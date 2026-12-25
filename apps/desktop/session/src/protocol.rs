@@ -298,6 +298,8 @@ pub struct Page {
     pub score: ScoreWindow,
     /// The operation that advanced the revision, or None in a newly opened session.
     pub last_operation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<crate::ProjectStatus>,
     pub staff: Name,
     pub voice: u8,
     pub stops: Vec<CaretStop>,

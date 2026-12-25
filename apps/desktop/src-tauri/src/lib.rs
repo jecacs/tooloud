@@ -3,33 +3,51 @@
 //! The shell carries calls from the page to the Rust session. It knows no
 //! music. `permissions/score.toml` lists the calls, and Tauri refuses all others.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use librecompose_desktop_session::{
     CallError, Host, ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall,
-    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Page, ReadCall,
-    SubmitCall, Submitted,
+    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Page, Preview,
+    PreviewCall, ProjectCall, ProjectResult, ReadCall, SubmitCall, Submitted,
 };
 use tauri::plugin::{self, TauriPlugin};
-use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Wry};
+use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Window, WindowEvent, Wry};
 
-type Shared<'a> = State<'a, Mutex<Host>>;
+const EDITOR: &str = "main";
+type Slot = Arc<Mutex<EditorHost>>;
+type Shared<'a> = State<'a, Slot>;
 
-// The editor's ordinary commands run in page order on the main thread.
+enum EditorHost {
+    Open(Box<Host>),
+    Closing,
+    Closed,
+}
+
+const REQUEST_CLOSE: &str = "window.dispatchEvent(new Event('tooloud-close-request'))";
 
 #[tauri::command]
-fn open(host: Shared<'_>, call: OpenCall) -> Result<Page, CallError> {
-    session(&host).open(call)
+async fn open(host: Shared<'_>, call: OpenCall) -> Result<Page, CallError> {
+    on_session(&host, |host| host.open(call)).await
 }
 
 #[tauri::command]
-fn read(host: Shared<'_>, call: ReadCall) -> Result<Page, CallError> {
-    session(&host).read(call)
+async fn read(host: Shared<'_>, call: ReadCall) -> Result<Page, CallError> {
+    on_session(&host, |host| host.read(call)).await
 }
 
 #[tauri::command]
-fn submit(host: Shared<'_>, call: SubmitCall) -> Result<Submitted, CallError> {
-    session(&host).submit(call)
+async fn submit(host: Shared<'_>, call: SubmitCall) -> Result<Submitted, CallError> {
+    on_session(&host, |host| host.submit(call)).await
+}
+
+#[tauri::command]
+async fn preview(host: Shared<'_>, call: PreviewCall) -> Result<Preview, CallError> {
+    on_session(&host, |host| host.preview_score(call)).await
+}
+
+#[tauri::command]
+async fn project(host: Shared<'_>, call: ProjectCall) -> Result<ProjectResult, CallError> {
+    on_session(&host, |host| host.project(call)).await
 }
 
 // Tauri deserializes the invoke payload before these typed handlers. Rust
@@ -37,27 +55,27 @@ fn submit(host: Shared<'_>, call: SubmitCall) -> Result<Submitted, CallError> {
 // cancellation cleanup belong to the supervisor outside the Host lock.
 #[tauri::command]
 async fn import_start(host: Shared<'_>, call: ImportStartCall) -> Result<ImportStarted, CallError> {
-    session(&host).import_start(call)
+    on_session(&host, |host| host.import_start(call)).await
 }
 
 #[tauri::command]
 async fn import_chunk(host: Shared<'_>, call: ImportChunkCall) -> Result<(), CallError> {
-    session(&host).import_chunk(call)
+    on_session(&host, |host| host.import_chunk(call)).await
 }
 
 #[tauri::command]
 async fn import_finish(host: Shared<'_>, call: ImportTokenCall) -> Result<(), CallError> {
-    session(&host).import_finish(call)
+    on_session(&host, |host| host.import_finish(call)).await
 }
 
 #[tauri::command]
 async fn import_status(host: Shared<'_>, call: ImportTokenCall) -> Result<ImportStatus, CallError> {
-    session(&host).import_status(call)
+    on_session(&host, |host| host.import_status(call)).await
 }
 
 #[tauri::command]
 async fn import_cancel(host: Shared<'_>, call: ImportCancelCall) -> Result<(), CallError> {
-    session(&host).import_cancel(call)
+    on_session(&host, |host| host.import_cancel(call)).await
 }
 
 #[tauri::command]
@@ -65,23 +83,46 @@ async fn import_accept(
     host: Shared<'_>,
     call: ImportAcceptCall,
 ) -> Result<ImportAccepted, CallError> {
-    session(&host).import_accept(call)
+    on_session(&host, |host| host.import_accept(call)).await
 }
 
-fn session<'a>(host: &'a Mutex<Host>) -> MutexGuard<'a, Host> {
-    host.lock()
-        .expect("a call that panics on the main thread ends the application")
+async fn on_session<T: Send + 'static>(
+    host: &Slot,
+    action: impl FnOnce(&mut Host) -> Result<T, CallError> + Send + 'static,
+) -> Result<T, CallError> {
+    let host = Arc::clone(host);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = host.lock().map_err(|_| unavailable())?;
+        let EditorHost::Open(host) = &mut *host else {
+            return Err(unavailable());
+        };
+        action(host)
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+fn unavailable() -> CallError {
+    CallError {
+        reason: "sessionUnavailable",
+        message:
+            "The score session is unavailable. Restart Too Loud to check any recoverable work."
+                .into(),
+    }
 }
 
 /// The application with its commands. The focus check adds a window to it.
 pub fn app() -> Builder<Wry> {
     Builder::default()
-        .manage(Mutex::new(Host::default()))
+        .manage(Arc::new(Mutex::new(EditorHost::Open(Box::default()))))
         .plugin(stay())
+        .on_window_event(guard_close)
         .invoke_handler(tauri::generate_handler![
             open,
             read,
             submit,
+            preview,
+            project,
             import_start,
             import_chunk,
             import_finish,
@@ -91,21 +132,107 @@ pub fn app() -> Builder<Wry> {
         ])
 }
 
+fn guard_close(window: &Window, event: &WindowEvent) {
+    if window.label() != EDITOR {
+        return;
+    }
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    let state = window.state::<Slot>();
+    if state
+        .try_lock()
+        .is_ok_and(|slot| matches!(*slot, EditorHost::Closed))
+    {
+        return;
+    }
+    api.prevent_close();
+    let window = window.clone();
+    let host = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || match drain(&host, true) {
+        Close::Decision => notify_close(&window),
+        Close::Ready => {
+            let _ = window.close();
+        }
+        Close::Pending => (),
+    });
+}
+
+enum Close {
+    Decision,
+    Ready,
+    Pending,
+}
+
+fn drain(host: &Slot, ask_page: bool) -> Close {
+    let owned = {
+        let mut slot = host
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*slot {
+            EditorHost::Open(host) if ask_page && host.needs_close_decision() => {
+                return Close::Decision;
+            }
+            EditorHost::Open(_) => std::mem::replace(&mut *slot, EditorHost::Closing),
+            EditorHost::Closing => return Close::Pending,
+            EditorHost::Closed => return Close::Ready,
+        }
+    };
+    // Finish any active call, then cancel and reap the importer and release
+    // storage outside the mutex before allowing the native window to close.
+    drop(owned);
+    *host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = EditorHost::Closed;
+    host.clear_poison();
+    Close::Ready
+}
+
+fn notify_close(window: &Window) {
+    if let Some(webview) = window.get_webview_window(window.label()) {
+        let _ = webview.eval(REQUEST_CLOSE);
+    }
+}
+
 /// Keeps the window on its own page. Another page would throw the music away
 /// and could carry it off, and the content policy does not cover navigation.
 fn stay() -> TauriPlugin<Wry> {
     plugin::Builder::new("stay")
         .on_navigation(is_own)
+        .setup(|app, _| {
+            if let Ok(root) = app.path().app_data_dir() {
+                let state = app.state::<Slot>();
+                if let Ok(mut slot) = state.try_lock() {
+                    *slot = EditorHost::Open(Box::new(
+                        Host::default().with_native_library(root.join("projects")),
+                    ));
+                }
+            }
+            Ok(())
+        })
         .on_event(|application, event| {
-            if matches!(event, RunEvent::Exit) {
-                let host = application.state::<Mutex<Host>>();
-                let closed = {
-                    let mut host = session(&host);
-                    std::mem::take(&mut *host)
-                };
-                // Reap the owned worker before process exit, outside the Host
-                // lock and after Tauri has finished serving the editor.
-                drop(closed);
+            let RunEvent::ExitRequested { api, code, .. } = event else {
+                return;
+            };
+            let state = application.state::<Slot>();
+            if state
+                .try_lock()
+                .is_ok_and(|slot| matches!(*slot, EditorHost::Closed))
+            {
+                return;
+            }
+            api.prevent_exit();
+            if let Some(window) = application.get_webview_window(EDITOR) {
+                let _ = window.close();
+            } else {
+                let application = application.clone();
+                let host = Arc::clone(&state);
+                let code = code.unwrap_or(0);
+                tauri::async_runtime::spawn_blocking(move || {
+                    if matches!(drain(&host, false), Close::Ready) {
+                        application.exit(code);
+                    }
+                });
             }
         })
         .build()

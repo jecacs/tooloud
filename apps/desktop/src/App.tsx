@@ -14,6 +14,7 @@ import { isMac } from "./editor/keys.ts";
 import { Score } from "./editor/Score.tsx";
 import { BASE_NAMES, describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
+import { Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
 
 const SCORES: readonly { readonly choice: ScoreChoice; readonly title: string }[] = [
@@ -60,6 +61,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     editor.open("guitar").catch((error: unknown) => setFailure(String(error)));
   }, [editor]);
   useEffect(start, [start]);
+  useEffect(() => () => editor.stopPlayback(), [editor]);
 
   const perform = (gesture: Gesture) => () => void editor.perform(gesture);
   const percent = SIZES[size] ?? 100;
@@ -111,6 +113,11 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
                 Imported score
               </option>
             )}
+            {state?.score === "project" && (
+              <option value="project" disabled>
+                Project score
+              </option>
+            )}
           </select>
         </span>
         {editor.imports && (
@@ -120,9 +127,12 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             ready={state !== null}
             session={state?.page.score.session}
             revision={state?.page.score.revision}
+            managed={Boolean(state?.page.project)}
             focusScore={focusScore}
           />
         )}
+        <Transport editor={editor} ready={state !== null} />
+        <Projects editor={editor} project={state?.page.project} ready={state !== null} focusScore={focusScore} />
         <div className="tools" role="toolbar" aria-label="Note length">
           {BASES.map((base) => (
             <Tool
@@ -163,6 +173,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             +
           </Tool>
         </div>
+        <SongFeedback editor={editor} />
       </header>
       <main>
         {state && (

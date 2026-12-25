@@ -12,6 +12,11 @@ function latin({ key, code }: Key): string {
   return isForeign ? code.slice(-1).toLowerCase() : key;
 }
 
+export function isSaveShortcut(event: Key & Pick<KeyboardEvent, "isComposing">, mac = isMac): boolean {
+  const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return command && !event.isComposing && !event.altKey && !event.shiftKey && latin(event).toLowerCase() === "s";
+}
+
 /**
  * Translates a key into a gesture. These defaults are provisional until
  * musicians have tried them.

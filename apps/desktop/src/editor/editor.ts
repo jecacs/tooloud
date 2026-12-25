@@ -11,7 +11,9 @@ import type {
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
+import { type PlaybackState, Player } from "../playback/player.ts";
 import { startScore } from "../session/import.ts";
+import { CallError } from "../session/port.ts";
 import type {
   Action,
   CaretRequest,
@@ -24,6 +26,8 @@ import type {
   Page,
   PageRequest,
   Place,
+  ProjectCall,
+  ProjectResult,
   Reply,
   ScoreChoice,
   SessionPort,
@@ -53,7 +57,7 @@ export type Problem = Question | { readonly kind: "refused"; readonly message: s
 
 export interface EditorState {
   /** Which score is open. */
-  readonly score: ScoreChoice | "imported";
+  readonly score: ScoreChoice | "imported" | "project";
   readonly page: Page;
   /** The index of the caret in `page.stops`. */
   readonly caret: number;
@@ -108,7 +112,43 @@ export type Gesture =
 
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
 const IMPORT_REPLY_MS = 2000;
+const PROJECT_REPLY_MS = 5000;
+const SAVE_AUTHORITY_LOST =
+  "The Save result remains unknown because the previous score session could not be verified. " +
+  "Reopen the project library in a new window to check the project. Restart the development server if needed.";
 const LAST_IMPORT_GENERATION = (1n << 64n) - 1n;
+const STOPPED: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
+type MakePlayer = (
+  prepare: NonNullable<SessionPort["preview"]>,
+  changed: (state: PlaybackState) => void,
+) => Pick<Player, "play" | "dispose">;
+
+interface Transport extends PlaybackState {
+  readonly loop: boolean;
+}
+
+type RecoveryOffer = Extract<ProjectResult, { kind: "recovery" }>;
+type SaveCall = Extract<ProjectCall, { action: "save" }>;
+
+interface ProjectFlow {
+  readonly status: "ready" | "retrySave" | "uncertain";
+  readonly busy: boolean;
+  readonly listing: boolean;
+  readonly error: string | null;
+  readonly notice: { readonly text: string; readonly quiet?: boolean } | null;
+  readonly ids: readonly string[] | null;
+  readonly prompt: { readonly kind: "close" } | { readonly kind: "recovery"; readonly offer: RecoveryOffer } | null;
+}
+
+const PROJECT_READY: ProjectFlow = {
+  status: "ready",
+  busy: false,
+  listing: false,
+  error: null,
+  notice: null,
+  ids: null,
+  prompt: null,
+};
 
 /** A decision may already have reached Rust. Only the same intent can reconcile it. */
 export class ImportReplyLost extends Error {
@@ -130,6 +170,13 @@ export class ImportReplyLost extends Error {
 export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
+  readonly #playbackListeners = new Set<() => void>();
+  readonly #makePlayer: MakePlayer;
+  #transport: Transport = { ...STOPPED, loop: false };
+  #playback: { dispose: () => void } | null = null;
+  #project: ProjectFlow = PROJECT_READY;
+  #listing: Promise<void> | null = null;
+  #saveRetry: SaveCall | null = null;
   #state: EditorState | null = null;
   #queue: Promise<void> = Promise.resolve();
   /** Ends the open question. Null leaves the matter as it is. */
@@ -153,8 +200,9 @@ export class Editor {
   /** Only Undo gestures already waiting need proof of the edit they were meant to undo. */
   #waitingUndo: { through: number; operation: string | null } | null = null;
 
-  constructor(port: SessionPort) {
+  constructor(port: SessionPort, makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed)) {
     this.#port = port;
+    this.#makePlayer = makePlayer;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -164,13 +212,386 @@ export class Editor {
 
   state = (): EditorState | null => this.#state;
 
+  project = (): ProjectFlow => this.#project;
+
+  #showProject(change: Partial<ProjectFlow>): void {
+    this.#project = { ...this.#project, ...change };
+    for (const listener of this.#listeners) listener();
+  }
+
+  subscribePlayback = (listener: () => void): (() => void) => {
+    this.#playbackListeners.add(listener);
+    return () => this.#playbackListeners.delete(listener);
+  };
+
+  playback = (): Transport => this.#transport;
+
+  #showPlayback(state: Transport): void {
+    if (state.phase === "error" && this.#transport.phase !== "error") {
+      this.#invalidateList();
+      this.#clearReadyProjectFeedback();
+    }
+    this.#transport = state;
+    for (const listener of this.#playbackListeners) listener();
+  }
+
+  toggleLoop(): void {
+    if (this.#transport.phase === "starting" || this.#transport.phase === "playing") return;
+    this.#showPlayback({ ...this.#transport, loop: !this.#transport.loop });
+  }
+
+  togglePlayback(): void {
+    if (this.#transport.phase === "playing" || this.#transport.phase === "starting") this.stopPlayback();
+    else void this.play();
+  }
+
+  /** Called directly by the transport gesture so audio activation reaches the player. */
+  play(): Promise<void> {
+    this.#invalidateList();
+    this.#clearReadyProjectFeedback();
+    this.stopPlayback();
+    const state = this.#state;
+    const port = this.#port;
+    if (!state || !port.preview) {
+      this.#playbackError("MIDI preview is unavailable in this window.");
+      return Promise.resolve();
+    }
+    const blocked =
+      this.#projectBlock() ??
+      (this.#project.prompt ? "Finish the open project decision before playing." : this.#inputBlock("playing"));
+    if (blocked) {
+      this.#playbackError(blocked);
+      return Promise.resolve();
+    }
+    const { session, revision } = state.page.score;
+    const { loop } = this.#transport;
+    const owner = { dispose: () => {} };
+    this.#playback = owner;
+    try {
+      const player = this.#makePlayer(port.preview.bind(port), (update) => {
+        const current = this.#state?.page.score;
+        if (this.#playback === owner && current?.session === session && current.revision === revision) {
+          this.#showPlayback({ ...update, loop: this.#transport.loop });
+        }
+      });
+      owner.dispose = () => player.dispose();
+      return player.play(session, revision, currentStop(state).number, loop).catch((error: unknown) => {
+        if (this.#playback === owner) this.#playbackError(messageOf(error));
+      });
+    } catch (error) {
+      if (this.#playback === owner) this.#playbackError(messageOf(error));
+      return Promise.resolve();
+    }
+  }
+
+  stopPlayback(): void {
+    const old = this.#playback;
+    this.#playback = null;
+    old?.dispose();
+    if (this.#transport.phase !== "idle") {
+      this.#showPlayback({ ...STOPPED, loop: this.#transport.loop });
+    }
+  }
+
+  #playbackError(message: string): void {
+    this.stopPlayback();
+    this.#showPlayback({ ...STOPPED, phase: "error", message, loop: this.#transport.loop });
+  }
+
+  #inputBlock(action: string): string | null {
+    if (this.#state?.typed) return `Press Enter to finish the fret or Escape to cancel it before ${action}.`;
+    if (this.#answer) return `Answer the current score question before ${action}.`;
+    if (this.#importDecision) return `Check the pending import result before ${action}.`;
+    if (this.#pending > 0) return `Wait for the current score action to finish before ${action}.`;
+    return null;
+  }
+
+  #projectBlock(allowed: ProjectFlow["status"] = "ready"): string | null {
+    if (this.#project.busy) return "Wait for the current project action to finish.";
+    if (this.#project.status === "uncertain" && allowed !== "uncertain")
+      return "Project storage is uncertain. Leave the project for recovery to continue.";
+    if (this.#project.status === "retrySave" && allowed !== "retrySave")
+      return "The Save result is unknown. Check the same Save before continuing.";
+    return null;
+  }
+
+  #clearReadyProjectFeedback(): void {
+    const { status, busy, prompt, error, notice } = this.#project;
+    if (status === "ready" && !busy && !prompt && (error || notice)) {
+      this.#showProject({ error: null, notice: null });
+    }
+  }
+
+  #projectRefusal(error: string): void {
+    // Keep recovery instructions when an unrelated action is refused.
+    if (this.#project.status === "ready" || !this.#project.error) this.#showProject({ error, notice: null });
+  }
+
+  #replacementBlock(): string | null {
+    if (this.#state?.page.project?.dirty) return "Save or Close the current project before opening another score.";
+    return null;
+  }
+
+  #requireProjectCall(): NonNullable<SessionPort["project"]> {
+    if (!this.#port.project) throw new Error("The project library is unavailable in this window.");
+    return this.#port.project.bind(this.#port);
+  }
+
+  #projectTarget() {
+    const { session, revision } = this.#now().page.score;
+    return { session, revision };
+  }
+
+  /** One musician decision per request. A project error never counts as a successful transition. */
+  async #projectAction(
+    action: string,
+    work: (call: NonNullable<SessionPort["project"]>) => Promise<void>,
+    allowed: ProjectFlow["status"] = "ready",
+  ): Promise<void> {
+    if (!this.#state) return;
+    this.#invalidateList();
+    const blocked = this.#projectBlock(allowed) ?? this.#inputBlock(action);
+    if (blocked) {
+      this.#projectRefusal(blocked);
+      return;
+    }
+    this.#showProject({ busy: true, error: null, notice: null });
+    try {
+      await this.#enqueue(() => work(this.#requireProjectCall()), false);
+    } catch (error) {
+      if (error instanceof CallError && error.reason === "projectUncertain") this.#projectUncertain(error.message);
+      else this.#showProject({ error: messageOf(error) });
+    } finally {
+      this.#showProject({ busy: false });
+    }
+  }
+
+  #projectUncertain(error: string): void {
+    this.#invalidateList();
+    this.stopPlayback();
+    this.#saveRetry = null;
+    this.#showProject({ status: "uncertain", prompt: null, error });
+  }
+
+  listProjects(): Promise<void> {
+    if (this.#listing) return this.#listing;
+    if (!this.#state || this.#projectBlock() || this.#project.prompt || this.#importDecision) {
+      return Promise.resolve();
+    }
+    const target = this.#projectTarget();
+    // Listing never owns editor input. Only this lookup can publish its reply.
+    const task = Promise.resolve().then(async () => {
+      if (this.#listing !== task) return;
+      try {
+        const answer = await withinProjectWait(
+          () => this.#requireProjectCall()({ ...target, action: "list" }),
+          "The project list did not arrive. List projects again to retry.",
+        );
+        if (this.#listing !== task) return;
+        if (answer.kind !== "list") throw new Error("The project library sent an unexpected reply. Try again.");
+        this.#showProject({ ids: answer.ids });
+      } catch (error) {
+        if (this.#listing === task) this.#showProject({ error: messageOf(error) });
+      } finally {
+        if (this.#listing === task) this.#invalidateList();
+      }
+    });
+    this.#listing = task;
+    this.#showProject({ listing: true, error: null });
+    return task;
+  }
+
+  #invalidateList(): void {
+    if (!this.#listing) return;
+    this.#listing = null;
+    this.#showProject({ listing: false });
+  }
+
+  openProject(id: string): Promise<void> {
+    if (this.#project.prompt) return Promise.resolve();
+    return this.#projectAction("opening a project", async (call) => {
+      const blocked = this.#replacementBlock();
+      if (blocked) throw new Error(blocked);
+      const target = this.#projectTarget();
+      this.stopPlayback();
+      const answer = await call({ ...target, action: "open", id });
+      if (answer.kind === "recovery" && answer.id === id && answer.token) {
+        this.#showProject({ prompt: { kind: "recovery", offer: answer } });
+      } else {
+        this.#takeOpened(answer, id);
+      }
+    });
+  }
+
+  resolveRecovery(action: "recover" | "dismiss" | "discardRecovery"): Promise<void> {
+    const prompt = this.#project.prompt;
+    if (prompt?.kind !== "recovery") return Promise.resolve();
+    const { id, token, hasSaved } = prompt.offer;
+    return this.#projectAction("deciding on recovery", async (call) => {
+      const request = { ...this.#projectTarget(), id, token };
+      try {
+        const answer = await call(
+          action === "discardRecovery" ? { ...request, action, operation: newOperation() } : { ...request, action },
+        );
+        if (action === "dismiss" || (action === "discardRecovery" && !hasSaved)) {
+          if (answer.kind !== "cancelled") throw new Error("The recovery decision sent an unexpected reply.");
+        } else {
+          this.#takeOpened(answer, id);
+        }
+      } finally {
+        // A discard decision may have committed even if the saved side could not open.
+        // A subsequent attempt starts with a fresh library Open and a new offer.
+        this.#showProject({ prompt: null });
+      }
+    });
+  }
+
+  saveProject(): Promise<void> {
+    if (this.#project.prompt) return Promise.resolve();
+    return this.#projectAction("saving", (call) => this.#save(call), "retrySave");
+  }
+
+  async #save(call: NonNullable<SessionPort["project"]>): Promise<void> {
+    const target = this.#projectTarget();
+    const id = this.#now().page.project?.id;
+    const retry = this.#saveRetry;
+    const request = retry ?? { ...target, action: "save", operation: newOperation() };
+    if (target.session !== request.session || target.revision !== request.revision)
+      throw new Error(SAVE_AUTHORITY_LOST);
+    try {
+      const answer = await withinProjectWait(() => call(request), "No Save answer came.");
+      if (
+        answer.kind !== "saved" ||
+        !/^[1-9]\d*$/.test(answer.project.id) ||
+        (id !== undefined && answer.project.id !== id) ||
+        !/^[0-9a-f]{48}$/.test(answer.version)
+      ) {
+        throw new Error("The Save reply did not identify this project and version.");
+      }
+      this.#saveRetry = null;
+      this.#update({ page: { ...this.#now().page, project: answer.project } });
+      this.#showProject({
+        status: "ready",
+        ids: null,
+        notice: { text: `Project ${answer.project.id} saved.`, quiet: true },
+      });
+    } catch (error) {
+      if (retry && error instanceof CallError && lostSaveAuthority(error.reason)) {
+        // The reply did not come from the authority that can resolve this request.
+        throw new Error(SAVE_AUTHORITY_LOST);
+      }
+      await this.#reconcileProject(target);
+      if (error instanceof CallError) {
+        if (error.reason !== "projectUncertain") {
+          this.#saveRetry = null;
+          this.#showProject({ status: "ready" });
+        }
+        throw error;
+      }
+      this.#saveRetry = request;
+      this.#showProject({ status: "retrySave" });
+      throw new Error("The Save result is unknown. Use Check Save result to check the same request.");
+    }
+  }
+
+  /** Refreshes only storage status. The drawing, local input, caret and selection stay where they were. */
+  async #reconcileProject({ session, revision }: Pick<ScoreWindow, "session" | "revision">): Promise<void> {
+    const page = await withinProjectWait(
+      () => this.#port.read(session, this.#request(this.#caretRequest())),
+      "No project status came.",
+    ).catch(() => null);
+    const current = this.#now().page;
+    if (
+      page?.project &&
+      (!current.project || current.project.id === page.project.id) &&
+      page.score.session === session &&
+      page.score.revision === revision &&
+      current.score.session === session &&
+      current.score.revision === revision
+    ) {
+      this.#update({ page: { ...current, project: page.project } });
+    }
+  }
+
+  closeProject(): Promise<void> {
+    this.#invalidateList();
+    this.stopPlayback();
+    if (this.#project.prompt) return Promise.resolve();
+    const blocked = this.#projectBlock() ?? this.#inputBlock("closing a project");
+    if (blocked) {
+      this.#projectRefusal(blocked);
+      return Promise.resolve();
+    }
+    const project = this.#state?.page.project;
+    if (!project) return Promise.resolve();
+    if (project.dirty) {
+      this.#showProject({ prompt: { kind: "close" }, error: null, notice: null });
+      return Promise.resolve();
+    }
+    return this.#projectAction("closing a project", (call) => this.#close(call, false));
+  }
+
+  resolveClose(action: "save" | "discard" | "cancel"): Promise<void> {
+    if (this.#project.prompt?.kind !== "close" || this.#project.busy) return Promise.resolve();
+    this.#showProject({ prompt: null });
+    if (action === "cancel") return Promise.resolve();
+    return this.#projectAction("closing a project", async (call) => {
+      if (action === "save") await this.#save(call);
+      await this.#close(call, action === "discard");
+    });
+  }
+
+  async #close(call: NonNullable<SessionPort["project"]>, discard: boolean): Promise<void> {
+    this.#takeOpened(
+      await call({ ...this.#projectTarget(), action: "closeProject", discard, operation: newOperation() }),
+      null,
+    );
+    this.#showProject({ notice: { text: "Project closed. You can close the window." } });
+  }
+
+  leaveUncertainProject(): Promise<void> {
+    if (this.#project.status !== "uncertain") return Promise.resolve();
+    this.stopPlayback();
+    return this.#projectAction(
+      "leaving for recovery",
+      async (call) => {
+        this.#takeOpened(await call({ ...this.#projectTarget(), action: "leaveUncertain" }), null);
+        this.#showProject({
+          notice: { text: "Project left for recovery. Open it again to check the work on disk." },
+        });
+      },
+      "uncertain",
+    );
+  }
+
+  #takeOpened(answer: ProjectResult, id: string | null): void {
+    if (
+      answer.kind !== "opened" ||
+      answer.id !== id ||
+      (answer.page.project?.id ?? null) !== id ||
+      answer.page.score.session === this.#projectTarget().session
+    ) {
+      throw new Error("The project reply did not identify a fresh score. The current score is still displayed.");
+    }
+    this.#showOpened(id === null ? "guitar" : "project", answer.page);
+  }
+
   get imports(): ImportUpload | undefined {
     return this.#port.imports;
   }
 
   /** Import must never settle unresolved notes, choices or queued edits on the musician's behalf. */
-  requireIdleForImport(): void {
-    if (!this.#state || this.#pending > 0 || this.#answer || this.#state.typed !== "" || this.#importDecision)
+  requireIdleForImport(accepting = false): void {
+    const blocked = this.#projectBlock() ?? (accepting ? this.#replacementBlock() : null);
+    if (blocked) throw new Error(blocked);
+    if (
+      !this.#state ||
+      this.#pending > 0 ||
+      this.#answer ||
+      this.#state.typed !== "" ||
+      this.#importDecision ||
+      this.#project.prompt
+    )
       throw new Error("Finish or cancel the current input before importing a score.");
   }
 
@@ -197,10 +618,12 @@ export class Editor {
     if (this.#accepting || (this.#importDecision && this.#importDecision.token !== token))
       throw new Error("An import decision is already in progress.");
     if (!this.#importDecision) {
-      this.requireIdleForImport();
+      this.requireIdleForImport(true);
       this.#importDecision = { token, operation: newOperation() };
     }
 
+    this.#invalidateList();
+    this.stopPlayback();
     this.#accepting = true;
     try {
       const { operation } = this.#importDecision;
@@ -236,11 +659,24 @@ export class Editor {
 
   /** Opens a score and closes the one before. */
   open(score: ScoreChoice): Promise<void> {
+    this.#invalidateList();
     if (this.#importDecision) return Promise.reject(new ImportReplyLost());
+    const blocked =
+      this.#projectBlock() ??
+      this.#replacementBlock() ??
+      (this.#state?.page.project ? this.#inputBlock("opening another score") : null);
+    if (blocked || this.#project.prompt) {
+      const error = blocked ?? "Decide how to leave the current project first.";
+      this.#projectRefusal(error);
+      return Promise.reject(new Error(error));
+    }
+    this.stopPlayback();
     this.#opening += 1;
     this.#answer?.(null);
     return this.#enqueue(async () => {
       this.#opening -= 1;
+      const blocked = this.#replacementBlock();
+      if (blocked) throw new Error(blocked);
       const request = { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
       const page = await this.#reach(() => this.#port.open(score, request));
       if (!page) {
@@ -253,6 +689,8 @@ export class Editor {
   }
 
   #showOpened(score: EditorState["score"], page: Page): void {
+    this.#saveRetry = null;
+    this.#showProject({ ...PROJECT_READY, busy: this.#project.busy });
     if (page.score.session !== this.#state?.page.score.session) this.#importGeneration = 0n;
     this.#lostTargetThrough = 0;
     this.#waitingUndo = null;
@@ -275,7 +713,12 @@ export class Editor {
 
   /** Answers the open question or runs after all earlier gestures. Resolves like `idle`. */
   perform(gesture: Gesture): Promise<void> {
-    if (this.#importDecision) return this.idle();
+    if (this.#project.busy) {
+      const message = "Wait for the current project action to finish, then try the score input again.";
+      if (this.#state?.problem?.message !== message) this.#update({ problem: { kind: "refused", message } });
+      return this.idle();
+    }
+    if (this.#importDecision || this.#projectBlock() || this.#project.prompt) return this.idle();
     if (!this.#decide(gesture)) {
       const seen = this.#state?.problem ?? null;
       const moves = this.#lostMoves;
@@ -288,7 +731,7 @@ export class Editor {
       void this.#enqueue(async () => {
         this.#queued -= 1;
         try {
-          if (this.#opening > 0 || moves !== this.#lostMoves) return;
+          if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
           const placed = await this.#perform(gesture, seen, number);
           if (click && placed === true) {
@@ -318,14 +761,15 @@ export class Editor {
     });
   }
 
-  #enqueue(work: () => Promise<void>): Promise<void> {
+  #enqueue(work: () => Promise<void>, showProblem = true): Promise<void> {
     this.#pending += 1;
     const done = this.#queue.then(work).finally(() => {
       this.#pending -= 1;
     });
     this.#queue = done.catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      if (this.#state) this.#update({ problem: { kind: "refused", message } });
+      if (!showProblem) return;
+      if (error instanceof CallError && error.reason === "projectUncertain") this.#projectUncertain(error.message);
+      else if (this.#state) this.#update({ problem: { kind: "refused", message: messageOf(error) } });
     });
     return done;
   }
@@ -363,6 +807,12 @@ export class Editor {
   }
 
   #set(state: EditorState): void {
+    const previous = this.#state?.page.score;
+    const next = state.page.score;
+    if (previous?.session !== next.session || previous.revision !== next.revision) {
+      this.#invalidateList();
+      this.stopPlayback();
+    }
     this.#state = state;
     for (const listener of this.#listeners) listener();
   }
@@ -845,9 +1295,35 @@ export class Editor {
   }
 }
 
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+function lostSaveAuthority(reason: string): boolean {
+  return (
+    reason === "closedSession" ||
+    reason === "sessionUnavailable" ||
+    reason === "staleRevision" ||
+    reason === "badRevision"
+  );
+}
+
+async function withinProjectWait<T>(call: () => Promise<T>, timeout: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(timeout)), PROJECT_REPLY_MS);
+    });
+    return await Promise.race([call(), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A fresh number for each intent of the musician. */
 function newOperation(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const bytes = new Uint8Array(16);
+  do {
+    crypto.getRandomValues(bytes);
+  } while (bytes.every((byte) => byte === 0));
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 

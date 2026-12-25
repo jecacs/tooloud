@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { ImportAccepted, ImportStatus, Page, SessionPort, Submitted } from "./protocol.ts";
+import type { Preview } from "../playback/player.ts";
+import type { ImportAccepted, ImportStatus, Page, ProjectResult, SessionPort, Submitted } from "./protocol.ts";
 
 /** Rust answered that the call itself is wrong, for example because its session is closed. */
 export class CallError extends Error {
@@ -21,7 +22,7 @@ const IMPORT_CALLS = {
 } as const;
 
 type ImportCall = keyof typeof IMPORT_CALLS;
-type Call = "open" | "read" | "submit" | ImportCall;
+type Call = "open" | "read" | "submit" | "preview" | "project" | ImportCall;
 type Send = <T>(call: Call, body: object, signal?: AbortSignal) => Promise<T>;
 const isImport = (call: Call): call is ImportCall => call in IMPORT_CALLS;
 
@@ -62,6 +63,8 @@ export function connect(): SessionPort {
     open: (score, page) => send<Page>("open", { score, page }),
     read: (session, page) => send<Page>("read", { session, page }),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
+    preview: (call) => send<Preview>("preview", call),
+    project: (call) => send<ProjectResult>("project", call),
     imports: {
       start: (call, signal) => send<{ token: string }>("importStart", call, signal),
       chunk: (token, offset, data, signal) => send<void>("importChunk", { token, offset, data }, signal),

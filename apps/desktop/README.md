@@ -2,7 +2,7 @@
 
 The first window of Too Loud. It opens an empty guitar bar, takes notes from the keyboard and shows them as standard notation and TAB. One Rust session holds the music and its history. [What S2 proved and what is missing](../../docs/compatibility/s2-desktop-editor.md) is recorded separately.
 
-Nothing is saved yet. Closing the window or opening another score throws the music away.
+The desktop can [play and save a supported score](#play-and-reopen-a-guitar-score). A scratch score lives only in this window until the first Save. Closing or replacing it loses unsaved edits.
 
 ## Set up once
 
@@ -14,7 +14,7 @@ cargo fetch --locked --manifest-path apps/desktop/session/Cargo.toml
 cargo fetch --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-The native window also needs the web view of the system.
+Both session builds and the native application link against system SQLite. Install its headers and library for development. The native window also needs the system web view.
 
 | System | Prerequisite |
 |---|---|
@@ -54,16 +54,37 @@ On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
 ## Review an imported score
 
-On Linux, build the desktop session and import worker from the repository root before starting the editor. Use the same profile when running the editor and its worker.
+**Import requires Linux.** The current [worker](session/src/import_jobs.rs) returns `importUnavailable` on macOS and other platforms. Build the desktop session and import worker from the repository root before starting the Linux editor. Use the same profile when running the editor and its worker.
 
 ```sh
 cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline --bins
 cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline --release --bins
 ```
 
-Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the unsaved score and starts a fresh history. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
+Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the scratch score or a clean project and starts a fresh history. Save or close an edited project before replacing it. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
 
 Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See the [S3 support matrix and checks](../../docs/compatibility/s3-import.md) for what can be edited, reviewed or refused.
+
+## Play and reopen a guitar score
+
+The import walkthrough runs on Linux. For a manual control, start with the empty guitar and type `0` on string 1 before step 2. Manual entry, MIDI preview and project storage still need native Apple Silicon qualification.
+
+1. In the Linux native editor, open the [one-bar guitar example](../../tests/fixtures/import/guitar.musicxml) through import review. Play starts at the selected bar. Expect one E4 and three beats of rest. Loop bar repeats the bar. Stop ends preview.
+2. Select fret 0 on string 1. Type `2` and press `Enter`. The staff shows F♯5 and the [MIDI preview](../../docs/compatibility/song-preview.md) sounds F♯4. This lightweight instrument works locally with a functioning output. Full project instruments and effects remain separate work.
+3. Press **Save** and note the assigned project number. Undo and Redo remain available in the same session. Each new explicit Save retains a version. After restarting Too Loud, choose the saved number from the project library. Play should now reproduce F♯4 with fresh session history.
+4. To leave an edited project, choose **Close project** and decide whether to save, discard or cancel. If the editor exits unexpectedly, the next open can offer the unsaved work separately. A recovery decision concerns the working copy. Earlier saved versions remain on disk.
+
+The native library is the `projects` directory in the application's local data directory. This [provisional format](../../docs/compatibility/song-storage.md) is for development. Keep original scores. It stores supported musical content and identities, excluding the import report and foreign file. It refuses unsupported features such as ties and percussion. The MIDI preview can play some scores the library cannot save. The snapshot limit is 8 MiB. If you shrink a large imported score before the first Save, Undo or Redo may reach an earlier state above that limit. The editor refuses that step and keeps your current work and history. You can continue editing and saving the smaller score.
+
+For browser development, the library is off by default. To test it, create a private directory and start Vite from the repository root in the same shell.
+
+```sh
+export TOO_LOUD_PREVIEW_LIBRARY="$(mktemp -d "$HOME/too-loud-preview.XXXXXXXX")"
+printf '%s\n' "$TOO_LOUD_PREVIEW_LIBRARY"
+npm run dev
+```
+
+Reuse the same absolute directory to reopen these projects on a later run. A page refresh can leave the prior preview process holding the project until server shutdown. Close the project before refreshing. If it is busy in an old page, stop that development server and restart it with the same directory.
 
 ## Keys
 
@@ -84,6 +105,8 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `Alt+↑` `Alt+↓` | The same pitch on the next string |
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
 | Both | `R`, `Delete` | A rest, or remove the note |
+| Score | `Space` | Start or stop MIDI preview when the score has focus |
+| Window | `Ctrl+S` | Save the current project |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
 
 When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. Other score gestures wait for your choice. The count includes gestures already queued, even an `Enter` typed before the list appeared. Cancelling restores the previous tone. `Ctrl+Z` closes the list like `Escape`. A click selects a note or an empty place once the drawing is current. Resolve a pending fret first with `Enter` or `Escape`. A click on a stale target cannot direct a later fret edit.

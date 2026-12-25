@@ -3,8 +3,9 @@
 use std::{collections::BTreeMap, path::Path};
 
 use librecompose_project_core::{
-    Action, CommandService, EventId, MeasurePosition, NoteDescription, NoteId, OperationId,
-    Playability, Project, SessionId, SpelledPitch, VoiceSlot, WrittenValue,
+    CommandService, EventId, MeasurePosition, NoteDescription, NoteId, OperationId, Project,
+    Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch, VoiceSlot,
+    WrittenValue,
 };
 
 use crate::{
@@ -147,8 +148,36 @@ impl Writer {
         originals: &[Original<'_>],
     ) -> Result<Self, Error> {
         let (database, loaded) =
-            Database::create(path.as_ref(), Snapshot::new(project)?, originals)?;
-        Ok(Self::from_loaded(database, loaded, false))
+            Database::create(path.as_ref(), Snapshot::new(project)?, originals, None)?;
+        let service = Self::open_service(&loaded);
+        Ok(Self::from_loaded(database, loaded, false, service))
+    }
+
+    /// Moves a trusted local media-free editor into a new private directory.
+    ///
+    /// The caller provides an existing empty directory and retains the editor
+    /// on failure. Initialization publishes unsaved work. An explicit Save
+    /// creates the first saved version. Preserve any initialization artifacts
+    /// on failure and reconcile an uncertain outcome before trying again.
+    ///
+    /// The caller retains the session's pre-adoption retry records and handles
+    /// those retries itself. It must not resend those edits through storage or
+    /// reuse their operation identities for Save or Discard.
+    pub fn adopt(
+        path: impl AsRef<Path>,
+        editor: &mut Option<CommandService>,
+    ) -> Result<Self, Error> {
+        let live = editor.as_ref().ok_or(Error::NoDocument)?;
+        let project = live.snapshot();
+        if project.score().is_none() {
+            return Err(Error::Unsupported("editor project without a score"));
+        }
+        if !project.media().sources().is_empty() || !project.media().tracks().is_empty() {
+            return Err(Error::Unsupported("editor projects with media"));
+        }
+        let work = Snapshot::new(project.clone())?;
+        let (database, loaded) = Database::create(path.as_ref(), work, &[], Some(live.session()))?;
+        Ok(Self::from_loaded(database, loaded, false, editor.take()))
     }
 
     /// Reopens an existing project and verifies the state under a durable barrier.
@@ -158,22 +187,33 @@ impl Writer {
         let (database, loaded) = Database::open(path.as_ref())?;
         let recovery = loaded.work.as_ref().map(|work| &work.project)
             != loaded.saved.as_ref().map(|saved| &saved.project);
-        Ok(Self::from_loaded(database, loaded, recovery))
+        let service = if recovery {
+            None
+        } else {
+            Self::open_service(&loaded)
+        };
+        Ok(Self::from_loaded(database, loaded, recovery, service))
     }
 
-    fn from_loaded(database: Database, loaded: Loaded, recovery: bool) -> Self {
+    fn open_service(loaded: &Loaded) -> Option<CommandService> {
+        loaded
+            .work
+            .as_ref()
+            .map(|work| CommandService::open(work.project.clone(), loaded.header.session))
+    }
+
+    fn from_loaded(
+        database: Database,
+        loaded: Loaded,
+        recovery: bool,
+        service: Option<CommandService>,
+    ) -> Self {
         let Loaded {
             header,
             work,
             saved,
             catalog,
         } = loaded;
-        let service = if recovery {
-            None
-        } else {
-            work.as_ref()
-                .map(|work| CommandService::open(work.project.clone(), header.session))
-        };
         Self {
             database: Some(database),
             header,
@@ -201,6 +241,11 @@ impl Writer {
     /// Last confirmed generation.
     pub fn generation(&self) -> u64 {
         self.header.generation.unsigned_abs()
+    }
+
+    /// Whether this writer requires a fresh open to reconcile durable state.
+    pub fn is_fenced(&self) -> bool {
+        self.fenced
     }
 
     /// Current confirmed editable content. Pending recovery leaves the saved
@@ -294,14 +339,35 @@ impl Writer {
     ///
     /// An exact prior acceptance returns the durable historical result.
     pub fn submit(&mut self, request: &Request) -> Result<Receipt, Error> {
+        self.submit_operation(request, None)
+            .map(|(receipt, _)| receipt)
+    }
+
+    /// Commits a supported desktop edit, Undo or Redo using the active service.
+    ///
+    /// A new durable acceptance returns the original core receipt. An exact
+    /// recorded retry returns `None` without executing the request again.
+    /// The caller keeps live receipts for retries, including edits from before
+    /// adoption. Use [`Self::lookup`] for a retained durable envelope.
+    pub fn submit_editor(&mut self, request: CoreRequest) -> Result<Option<CoreReceipt>, Error> {
+        let durable = Request::for_editor(self.scope(), &request)?;
+        self.submit_operation(&durable, Some(request))
+            .map(|(_, core)| core)
+    }
+
+    fn submit_operation(
+        &mut self,
+        request: &Request,
+        editor: Option<CoreRequest>,
+    ) -> Result<(Receipt, Option<CoreReceipt>), Error> {
         if let Some(receipt) = self.lookup(request)? {
-            return Ok(receipt);
+            return Ok((receipt, None));
         }
         self.fresh(request)?;
         self.ready()?;
         let encoded = Envelope::encode(request)?;
         let mut next = self.header.next()?;
-        let candidate = match request.intent {
+        let restore = match request.intent {
             Intent::Restore(version) => Some(self.version(version)?.project),
             _ => None,
         };
@@ -311,25 +377,16 @@ impl Writer {
             prepared = Some(Snapshot::new(candidate.clone())?);
             Ok::<_, Error>(())
         };
-        let result = match &request.intent {
-            Intent::Edit(edits) => service.submit_checked(
-                request.core(Action::Edit {
-                    commands: edits.iter().cloned().map(Into::into).collect(),
-                    playability: Playability::Report,
-                }),
-                check,
-            ),
-            Intent::Undo => service.submit_checked(request.core(Action::Undo), check),
-            Intent::Redo => service.submit_checked(request.core(Action::Redo), check),
-            Intent::Restore(_) => service
+        let result = match restore {
+            Some(candidate) => service
                 .restore_trusted(
-                    candidate.ok_or(Error::UnknownVersion)?,
+                    candidate,
                     request.session,
                     request.expected,
                     request.operation,
                 )
                 .map(Ok),
-            _ => return Err(Error::Invalid("use the Save or Discard endpoint")),
+            None => service.submit_checked(editor.map_or_else(|| request.to_core(), Ok)?, check),
         }
         .map_err(Error::from)
         .and_then(|admitted| admitted);
@@ -351,11 +408,11 @@ impl Writer {
         match result {
             Ok(core) => {
                 let receipt =
-                    self.provisional(Receipt::from_core(request, next.generation, core))?;
+                    self.provisional(Receipt::from_core(request, next.generation, &core))?;
                 next.last_operation = Some(request.operation);
                 let record = self.provisional(Recorded::new(encoded, &receipt))?;
                 self.commit(next, Some(work), Some((&receipt, &record)), None)?;
-                Ok(receipt)
+                Ok((receipt, Some(core)))
             }
             Err(error) => {
                 // Issued identities are retired even though this binds no receipt.

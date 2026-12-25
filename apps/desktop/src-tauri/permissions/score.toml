@@ -1,8 +1,8 @@
 # Everything that the page may ask of Rust.
 [[permission]]
 identifier = "score"
-description = "Open, read, change and review a bounded score import for the one Rust session."
+description = "Edit and preview the active score, review imports and manage local projects."
 commands.allow = [
-  "open", "read", "submit",
+  "open", "read", "submit", "preview", "project",
   "import_start", "import_chunk", "import_finish", "import_status", "import_cancel", "import_accept"
 ]

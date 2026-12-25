@@ -197,6 +197,7 @@ pub(crate) fn page(
     let caret = resolve(&stops, caret_bar + 1, wanted).unwrap_or(0);
     Page {
         last_operation,
+        project: None,
         score: ScoreWindow {
             session: names.session.clone(),
             revision: project.revision().get().to_string(),

@@ -150,6 +150,7 @@ impl Database {
         path: &Path,
         work: Snapshot,
         originals: &[Original<'_>],
+        adopted_session: Option<SessionId>,
     ) -> Result<(Self, Loaded), Error> {
         let catalog = Catalog::build(&work.project, originals)?;
         let payload = catalog.encode()?;
@@ -172,7 +173,14 @@ impl Database {
         tx.pragma_update(None, "application_id", APPLICATION)?;
         tx.pragma_update(None, "user_version", FORMAT)?;
         let lineage: [u8; 16] = random(&tx)?;
-        let session = register_session(&tx, 1)?;
+        let session = match adopted_session {
+            Some(session) => session,
+            None => SessionId::from_bytes(random(&tx)?)?,
+        };
+        tx.execute(
+            "INSERT INTO sessions VALUES (?1, 1)",
+            params![session.to_bytes()],
+        )?;
         let header = Header {
             scope: Scope {
                 project: work.project.id(),
@@ -204,6 +212,8 @@ impl Database {
             ],
         )?;
         tx.commit().map_err(uncertain)?;
+        #[cfg(test)]
+        fault::hit(fault::Point::BeforeDirectorySync).map_err(uncertain)?;
         database.finish_sync()?;
         Ok((
             database,
@@ -719,15 +729,6 @@ fn session_rotation_refuses_the_active_identity() {
         checked_rotation(active, distinct.to_bytes()).unwrap(),
         distinct
     );
-}
-
-fn register_session(connection: &Connection, generation: i64) -> Result<SessionId, Error> {
-    let session = SessionId::from_bytes(random(connection)?)?;
-    connection.execute(
-        "INSERT INTO sessions VALUES (?1, ?2)",
-        params![session.to_bytes(), generation],
-    )?;
-    Ok(session)
 }
 
 fn uncertain(cause: impl Into<Error>) -> Error {

@@ -25,7 +25,7 @@ import { readFileSync } from "node:fs";
 const scope = readFileSync("apps/desktop/src-tauri/permissions/score.toml", "utf8");
 const commands = JSON.parse(scope.match(/^commands\.allow\s*=\s*(\[[^\]]*\])/m)?.[1] ?? "null");
 assert.deepEqual(commands?.sort(), [
-  "open", "read", "submit",
+  "open", "read", "submit", "preview", "project",
   "import_start", "import_chunk", "import_finish", "import_status", "import_cancel", "import_accept",
 ].sort());
 JS

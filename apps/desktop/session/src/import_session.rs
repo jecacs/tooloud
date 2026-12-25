@@ -282,7 +282,7 @@ impl Host {
                 )
             })?;
         let session = self.session(session)?;
-        if session.service.revision() != expected {
+        if session.revision() != expected {
             return Err(stale_import());
         }
         Ok((session, expected, generation.get()))
@@ -416,7 +416,7 @@ impl Host {
         }
         let active = self.imports.active(&call.token, Instant::now())?;
         if !self.session.as_ref().is_some_and(|session| {
-            active.session == session.names.session && active.revision == session.service.revision()
+            active.session == session.names.session && active.revision == session.revision()
         }) {
             self.imports.invalidate();
             return Err(stale_import());
@@ -486,7 +486,7 @@ fn display_name(name: &str) -> Result<String, CallError> {
     Ok(name.to_owned())
 }
 
-fn import_page() -> PageRequest {
+pub(crate) fn import_page() -> PageRequest {
     PageRequest {
         first: 1,
         count: 16,

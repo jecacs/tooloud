@@ -1,0 +1,206 @@
+import type { Preview, PreviewBar, PreviewHold } from "./player.ts";
+
+const LOOKAHEAD_SECONDS = 0.1;
+const LEAD_SECONDS = 0.03;
+const MAX_QUEUED_VOICES = 256;
+const MAX_ACTIVE_VOICES = 64;
+const UNDERRUN = "MIDI preview could not schedule audio in time.";
+
+interface Voice {
+  readonly oscillator: OscillatorNode;
+  readonly envelope: GainNode;
+  readonly endFrame: number;
+}
+
+interface Position {
+  readonly bar: number;
+  readonly progress: number;
+}
+
+/** One bounded graph and a rolling window on the audio sample clock. */
+export class PreviewTransport {
+  private readonly origin: number;
+  private readonly bus: GainNode;
+  private readonly voices = new Set<Voice>();
+  private nextHold = 0;
+  private passStart: number;
+  private barIndex: number;
+
+  constructor(
+    private readonly context: BaseAudioContext,
+    private readonly bars: readonly PreviewBar[],
+    firstBar: number,
+    private readonly from: number,
+    private readonly length: number,
+    private readonly holds: readonly PreviewHold[],
+    private readonly looping: boolean,
+    polyphony: number,
+  ) {
+    this.barIndex = firstBar;
+    this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
+    this.passStart = this.origin;
+    this.bus = context.createGain();
+    this.bus.gain.value = 0.12 / Math.sqrt(polyphony);
+    this.bus.connect(context.destination);
+  }
+
+  update(): Position | undefined {
+    const nowFrame = this.clock();
+    const elapsed = Math.max(0, nowFrame - this.origin);
+    for (const voice of this.voices) {
+      if (voice.endFrame <= nowFrame) this.forget(voice);
+    }
+
+    const horizon = nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate);
+    let hold = this.holds[this.nextHold];
+    while (hold) {
+      const start = this.passStart + hold.start;
+      if (start < nowFrame) throw new Error(UNDERRUN);
+      if (start >= horizon || this.voices.size >= MAX_QUEUED_VOICES) break;
+      this.sound(hold, start, this.passStart + hold.end);
+      this.nextHold += 1;
+      if (this.looping && this.nextHold === this.holds.length) {
+        this.nextHold = 0;
+        this.passStart += this.length;
+      }
+      hold = this.holds[this.nextHold];
+    }
+
+    if (!this.looping && elapsed >= this.length) return undefined;
+    const frame = this.from + (this.looping ? elapsed % this.length : elapsed);
+    let bar = this.bars[this.barIndex];
+    if (!bar) throw new Error("MIDI preview has no bar at this position.");
+    while (frame >= bar.end) {
+      this.barIndex += 1;
+      const next = this.bars[this.barIndex];
+      if (!next) throw new Error("MIDI preview has no bar at this position.");
+      bar = next;
+    }
+    return { bar: bar.number, progress: (frame - bar.start) / (bar.end - bar.start) };
+  }
+
+  dispose(): void {
+    this.bus.disconnect();
+    for (const voice of this.voices) {
+      voice.oscillator.stop();
+      this.forget(voice);
+    }
+  }
+
+  private clock(): number {
+    return Math.round(this.context.currentTime * this.context.sampleRate);
+  }
+
+  private sound(hold: PreviewHold, startFrame: number, endFrame: number): void {
+    const { sampleRate } = this.context;
+    const start = startFrame / sampleRate;
+    const end = endFrame / sampleRate;
+    const length = end - start;
+    const peak = hold.velocity / 127;
+    const attack = Math.min(0.003, length / 4);
+    const release = Math.min(0.018, length / 4);
+    const decay = Math.min(0.075, (length - attack - release) / 2);
+
+    const oscillator = this.context.createOscillator();
+    oscillator.type = "triangle";
+    oscillator.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
+    const envelope = this.context.createGain();
+    envelope.gain.setValueAtTime(0, start);
+    envelope.gain.linearRampToValueAtTime(peak, start + attack);
+    envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
+    envelope.gain.setValueAtTime(peak * 0.3, end - release);
+    envelope.gain.linearRampToValueAtTime(0, end);
+    const voice = { oscillator, envelope, endFrame };
+    oscillator.onended = () => this.forget(voice);
+    this.voices.add(voice);
+
+    try {
+      oscillator.connect(envelope);
+      envelope.connect(this.bus);
+      // The audio clock may advance while this voice is being set up.
+      if (this.context.currentTime > start) throw new Error(UNDERRUN);
+      oscillator.start(start);
+    } catch (error) {
+      this.forget(voice);
+      throw error;
+    }
+    oscillator.stop(end);
+  }
+
+  private forget(voice: Voice): void {
+    if (!this.voices.delete(voice)) return;
+    voice.oscillator.onended = null;
+    voice.oscillator.disconnect();
+    voice.envelope.disconnect();
+  }
+}
+
+export function transportFor(
+  context: BaseAudioContext,
+  preview: Preview,
+  startBar: number,
+  looping: boolean,
+): PreviewTransport {
+  const polyphony = validate(preview, context.sampleRate);
+  const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
+  const bar = preview.bars[firstBar];
+  if (!bar) throw new Error("This bar has no performed occurrence.");
+  const from = bar.start;
+  const to = looping ? bar.end : preview.endFrame;
+  const holds = preview.holds.flatMap((hold) =>
+    hold.end <= from || hold.start >= to
+      ? []
+      : [{ ...hold, start: Math.max(hold.start, from) - from, end: Math.min(hold.end, to) - from }],
+  );
+  if (looping && holds.length === 0) throw new Error("This bar has no sounding notes to loop.");
+  if (holds.some((hold) => hold.end - hold.start === 1)) {
+    throw new Error("MIDI preview cannot play a note that lasts only one output frame.");
+  }
+  return new PreviewTransport(context, preview.bars, firstBar, from, to - from, holds, looping, polyphony);
+}
+
+function validate(preview: Preview, rate: number): number {
+  const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
+  const integer = (value: number, min: number, max: number) =>
+    Number.isSafeInteger(value) && value >= min && value <= max;
+  if (
+    preview.rate !== rate ||
+    !integer(rate, 32_000, 192_000) ||
+    !integer(preview.endFrame, 1, rate * 600) ||
+    !integer(preview.holds.length, 1, 16_384) ||
+    !integer(preview.bars.length, 1, 4096)
+  ) {
+    throw invalid();
+  }
+  let end = 0;
+  for (const bar of preview.bars) {
+    if (bar.start !== end || !integer(bar.end, end + 1, preview.endFrame) || !integer(bar.number, 1, 65_536)) {
+      throw invalid();
+    }
+    end = bar.end;
+  }
+  if (end !== preview.endFrame) throw invalid();
+
+  // Release before attack at a shared frame. Normalize for this score's
+  // maximum possible number of simultaneous voices, including duplicate keys
+  // from different parts.
+  const ends = preview.holds.map((hold) => hold.end).sort((a, b) => a - b);
+  let polyphony = 0;
+  let released = 0;
+  let priorStart = 0;
+  for (const [index, hold] of preview.holds.entries()) {
+    if (
+      !integer(hold.key, 0, 127) ||
+      !integer(hold.velocity, 1, 127) ||
+      !integer(hold.start, priorStart, preview.endFrame) ||
+      !integer(hold.end, hold.start + 1, preview.endFrame)
+    ) {
+      throw invalid();
+    }
+    while ((ends[released] ?? Number.POSITIVE_INFINITY) <= hold.start) released += 1;
+    polyphony = Math.max(polyphony, index + 1 - released);
+    priorStart = hold.start;
+  }
+  if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
+  return polyphony;
+}

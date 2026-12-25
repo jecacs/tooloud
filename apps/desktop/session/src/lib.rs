@@ -13,6 +13,8 @@ mod import_jobs;
 mod import_session;
 mod names;
 mod page;
+mod preview;
+mod project;
 mod protocol;
 mod refusal;
 mod scores;
@@ -34,6 +36,9 @@ pub use import_session::{
 };
 use names::Names;
 use page::{Wish, unknown};
+pub use preview::{Preview, PreviewCall};
+use project::{Document, Library, PendingRecovery, ProjectOperation};
+pub use project::{ProjectCall, ProjectResult, ProjectStatus};
 pub use protocol::*;
 use refusal::{refusal, refuse, rejection};
 
@@ -44,6 +49,8 @@ pub struct Host {
     preview_namespace: Option<String>,
     session: Option<Session>,
     imports: Imports,
+    library: Option<Library>,
+    recovery: Option<PendingRecovery>,
 }
 
 /// One call as a line of JSON.
@@ -53,6 +60,8 @@ enum Call {
     Open(OpenCall),
     Read(ReadCall),
     Submit(SubmitCall),
+    Preview(PreviewCall),
+    Project(ProjectCall),
     ImportStart(ImportStartCall),
     ImportChunk(ImportChunkCall),
     ImportFinish(ImportTokenCall),
@@ -99,6 +108,16 @@ impl Host {
     }
 
     fn open_project(&mut self, project: Project, page: &PageRequest) -> Result<Page, CallError> {
+        self.can_replace()?;
+        let (number, name) = self.next_session()?;
+        let mut session = Session::open(project, number, name)?;
+        let wish = session.wish(page)?;
+        let page = session.page(&wish);
+        self.activate(number, session);
+        Ok(page)
+    }
+
+    fn next_session(&self) -> Result<(u64, String), CallError> {
         let number = self
             .opened
             .checked_add(1)
@@ -107,13 +126,14 @@ impl Host {
             Some(namespace) => format!("{namespace}-s{number}"),
             None => format!("s{number}"),
         };
-        let mut session = Session::open(project, number, name)?;
-        let wish = session.wish(page)?;
-        let page = session.page(&wish);
+        Ok((number, name))
+    }
+
+    fn activate(&mut self, number: u64, session: Session) {
         self.opened = number;
         self.session = Some(session);
         self.imports.invalidate();
-        Ok(page)
+        self.recovery = None;
     }
 
     /// Shows the score as it is now.
@@ -129,16 +149,24 @@ impl Host {
         self.imports.expire_idle();
         let session = self.session(&call.intent.session)?;
         let mut wish = session.wish(&call.page)?;
-        let before = session.service.revision();
+        let before = session.revision();
         let (reply, restored) = session.submit(call.intent)?;
         if let Some(span) = restored {
-            wish.follow(session.service.snapshot(), &span);
+            wish.follow(session.snapshot(), &span);
         }
         let page = session.page(&wish);
-        if session.service.revision() != before {
+        if session.revision() != before {
             self.imports.invalidate();
+            self.recovery = None;
         }
         Ok(Submitted { reply, page })
+    }
+
+    /// Plans MIDI preview from the exact committed revision.
+    pub fn preview_score(&mut self, call: PreviewCall) -> Result<Preview, CallError> {
+        let session = self.live_revision(&call.session, &call.revision)?;
+        let snapshot = session.snapshot().clone();
+        preview::prepare(&snapshot, session.editor.session(), call)
     }
 
     /// Serves one call as a line of JSON and returns one line of JSON.
@@ -147,6 +175,8 @@ impl Host {
             Ok(Call::Open(call)) => json(self.open(call)),
             Ok(Call::Read(call)) => json(self.read(call)),
             Ok(Call::Submit(call)) => json(self.submit(call)),
+            Ok(Call::Preview(call)) => json(self.preview_score(call)),
+            Ok(Call::Project(call)) => json(self.project(call)),
             Ok(Call::ImportStart(call)) => json(self.import_start(call)),
             Ok(Call::ImportChunk(call)) => json(self.import_chunk(call)),
             Ok(Call::ImportFinish(call)) => json(self.import_finish(call)),
@@ -155,6 +185,17 @@ impl Host {
             Ok(Call::ImportAccept(call)) => json(self.import_accept(call)),
             Err(error) => json::<()>(Err(CallError::new("badCall", error.to_string()))),
         }
+    }
+
+    fn live_revision(&mut self, name: &str, expected: &str) -> Result<&mut Session, CallError> {
+        let session = self.session(name)?;
+        if revision(expected)? != session.revision() {
+            return Err(CallError::new(
+                "staleRevision",
+                "The score changed. Repeat the action from the current revision.",
+            ));
+        }
+        Ok(session)
     }
 
     fn session(&mut self, name: &str) -> Result<&mut Session, CallError> {
@@ -182,12 +223,12 @@ fn json<T: Serialize>(result: Result<T, CallError>) -> String {
 
 #[derive(Debug)]
 struct Session {
-    service: CommandService,
+    editor: Document,
     names: Names,
     last_operation: Option<String>,
-    /// Every accepted action with the request that the core compared. A retry
-    /// must send the same request again, even if the music has changed since.
-    accepted: HashMap<OperationId, (Intent, Request)>,
+    /// Live receipts survive adoption, so retries never reapply scratch edits.
+    accepted: HashMap<OperationId, (Intent, Receipt)>,
+    project_operations: HashMap<OperationId, ProjectOperation>,
     imported: Option<import_session::ImportedSource>,
     /// The latest file selection admitted or fenced in this session.
     import_generation: u64,
@@ -209,88 +250,143 @@ impl Session {
     fn open(project: Project, number: u64, name: String) -> Result<Self, CallError> {
         let session = SessionId::new(number.into())
             .map_err(|error| CallError::new("badSession", error.to_string()))?;
-        Ok(Self {
-            service: CommandService::open(project, session),
+        Ok(Self::new(
+            Document::Scratch(Box::new(Some(CommandService::open(project, session)))),
+            name,
+        ))
+    }
+
+    fn new(editor: Document, name: String) -> Self {
+        Self {
+            editor,
             names: Names::new(name),
             last_operation: None,
             accepted: HashMap::new(),
+            project_operations: HashMap::new(),
             imported: None,
             import_generation: 0,
-        })
+        }
+    }
+
+    fn snapshot(&self) -> &Project {
+        self.editor.snapshot()
+    }
+
+    fn revision(&self) -> Revision {
+        self.snapshot().revision()
     }
 
     fn wish(&self, request: &PageRequest) -> Result<Wish, CallError> {
-        Wish::read(self.service.snapshot(), &self.names, request)
+        Wish::read(self.snapshot(), &self.names, request)
     }
 
     fn page(&mut self, wish: &Wish) -> Page {
-        let can_undo = self.service.undo_stack().len() > 0;
-        let can_redo = self.service.redo_stack().len() > 0;
-        let project = self.service.snapshot();
-        page::page(
-            project,
+        let (undo, redo) = self.editor.history();
+        let mut page = page::page(
+            self.editor.snapshot(),
             &mut self.names,
             wish,
             self.last_operation.clone(),
-            can_undo,
-            can_redo,
-        )
+            undo > 0,
+            redo > 0,
+        );
+        page.project = self.editor.managed().map(project::Managed::status);
+        page
     }
 
     /// Submits one action. After Undo and Redo it also returns where the music
     /// changed, because that may be far from the caret.
     fn submit(&mut self, intent: Intent) -> Result<(Reply, Option<RegionSpan>), CallError> {
+        self.editor.ensure_available()?;
         let operation = operation(&intent.operation)?;
         let expected = revision(&intent.expected)?;
-        let current = self.service.revision();
-        let request = match self.accepted.get(&operation) {
-            Some((first, request)) if *first == intent => request.clone(),
-            Some(_) => {
-                let refusal = refusal(&CommandError::OperationConflict(operation));
-                return Ok((Reply::Refused { refusal }, None));
+        let current = self.revision();
+        let receipt = match self.accepted.get(&operation) {
+            Some((first, receipt)) if *first == intent => receipt.clone(),
+            Some(_) => return Ok((conflicting_edit(operation), None)),
+            None if self.project_operations.contains_key(&operation) => {
+                return Ok((conflicting_edit(operation), None));
             }
-            // The core checks this too. It comes first here because the
-            // names of an old revision may not fit the music any more.
+            // An old revision's names may no longer fit the score.
             None if expected != current => {
-                let current = current.get().to_string();
-                return Ok((Reply::Stale { current }, None));
+                return Ok((
+                    Reply::Stale {
+                        current: current.get().to_string(),
+                    },
+                    None,
+                ));
             }
             None => match self.request(&intent, operation, expected) {
-                Ok(request) => request,
+                Ok(request) => {
+                    let result = self.editor.submit(request.clone());
+                    let receipt = match result {
+                        Ok(Some(receipt)) => receipt,
+                        Ok(None) => {
+                            return Err(CallError::new(
+                                "operationResultUnavailable",
+                                "This edit has already been saved. Its previous editor reply is unavailable.",
+                            ));
+                        }
+                        Err(librecompose_project_io::Error::Command(error)) => {
+                            let reply = match *error {
+                                CommandError::StaleRevision { current, .. } => Reply::Stale {
+                                    current: current.get().to_string(),
+                                },
+                                _ => {
+                                    let choices =
+                                        self.free_strings(&intent.action, &request.action, &error);
+                                    Reply::Refused {
+                                        refusal: choices.unwrap_or_else(|| refusal(&error)),
+                                    }
+                                }
+                            };
+                            return Ok((reply, None));
+                        }
+                        Err(librecompose_project_io::Error::Limit("record bytes"))
+                            if matches!(intent.action, Action::Undo | Action::Redo) =>
+                        {
+                            // A history envelope is fixed-size. A live writer
+                            // refused the snapshot before publishing it.
+                            self.editor.ensure_available()?;
+                            let action = if matches!(intent.action, Action::Undo) {
+                                "Undo"
+                            } else {
+                                "Redo"
+                            };
+                            let refusal = refuse(
+                                "projectHistoryLimit",
+                                format!(
+                                    "The score restored by {action} exceeds the {} local project snapshot limit. You can save the current score or keep editing it.",
+                                    project::SNAPSHOT_LIMIT
+                                ),
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
+                        Err(error) => return Err(self.editor.write_error(error)),
+                    };
+                    if self.revision() != current {
+                        self.last_operation = Some(intent.operation.clone());
+                    }
+                    self.accepted
+                        .insert(operation, (intent.clone(), receipt.clone()));
+                    receipt
+                }
                 Err(Refused::Call(error)) => return Err(error),
                 Err(Refused::Action(refusal)) => return Ok((Reply::Refused { refusal }, None)),
             },
         };
-        let mut restored = None;
-        let reply = match self.service.submit(request.clone()) {
-            Ok(receipt) => {
-                let text = intent.operation.clone();
-                self.accepted.insert(operation, (intent, request));
-                let revision = self.service.revision();
-                if revision != current {
-                    self.last_operation = Some(text.clone());
-                }
-                if receipt.revision == revision
-                    && let Outcome::Undone { region, .. } | Outcome::Redone { region, .. } =
-                        &receipt.outcome
-                {
-                    restored = region.first().copied();
-                }
-                Reply::Done {
-                    operation: text,
-                    revision: receipt.revision.get().to_string(),
-                    change: self.change(&receipt),
-                }
+        let restored = match &receipt.outcome {
+            Outcome::Undone { region, .. } | Outcome::Redone { region, .. }
+                if receipt.revision == self.revision() =>
+            {
+                region.first().copied()
             }
-            Err(CommandError::StaleRevision { current, .. }) => Reply::Stale {
-                current: current.get().to_string(),
-            },
-            Err(error) => {
-                let choices = self.free_strings(&intent.action, &request.action, &error);
-                Reply::Refused {
-                    refusal: choices.unwrap_or_else(|| refusal(&error)),
-                }
-            }
+            _ => None,
+        };
+        let reply = Reply::Done {
+            operation: intent.operation,
+            revision: receipt.revision.get().to_string(),
+            change: self.change(&receipt),
         };
         Ok((reply, restored))
     }
@@ -355,7 +451,7 @@ impl Session {
 
     /// Lists every place where the fretted instrument of a staff plays a pitch.
     fn stops(&self, staff: StaffId, pitch: Pitch) -> Option<Vec<Fingering>> {
-        let mut parts = self.service.snapshot().score()?.parts().iter();
+        let mut parts = self.snapshot().score()?.parts().iter();
         let part = parts.find(|part| part.staves().iter().any(|own| own.id() == staff))?;
         let instrument = part.instrument().fretted()?;
         let sounding = instrument
@@ -385,8 +481,8 @@ impl Session {
             }
         };
         Ok(Request {
-            project: self.service.snapshot().id(),
-            session: self.service.session(),
+            project: self.snapshot().id(),
+            session: self.editor.session(),
             expected,
             operation,
             action,
@@ -464,7 +560,7 @@ impl Session {
             }
             Edit::ChangeFret { note, stop } => {
                 let note = self.note(note)?;
-                let description = self.service.snapshot().describe_note(note);
+                let description = self.snapshot().describe_note(note);
                 Command::ChangeFret {
                     note,
                     fingering: fingering(*stop)?,
@@ -526,7 +622,6 @@ impl Session {
     /// Goes through every event of the score with its staff.
     fn events(&self) -> impl Iterator<Item = (StaffId, &Event)> {
         let parts = self
-            .service
             .snapshot()
             .score()
             .map_or(&[][..], |score| score.parts());
@@ -541,7 +636,7 @@ impl Session {
     /// the place is gone, the core refuses the command anyway.
     fn key(&self, place: Option<(StaffId, MeasureId)>) -> KeySignature {
         place
-            .and_then(|(staff, measure)| self.service.snapshot().concert_key_at(staff, measure))
+            .and_then(|(staff, measure)| self.snapshot().concert_key_at(staff, measure))
             .unwrap_or_else(scores::no_sharps_or_flats)
     }
 
@@ -586,6 +681,12 @@ impl Session {
                 events,
             },
         }
+    }
+}
+
+fn conflicting_edit(operation: OperationId) -> Reply {
+    Reply::Refused {
+        refusal: refusal(&CommandError::OperationConflict(operation)),
     }
 }
 
@@ -780,7 +881,7 @@ mod tests {
             shown = host.submit(SubmitCall { intent, page }).unwrap().page;
 
             assert_eq!(shown.score.revision, number.to_string());
-            let project = host.session.as_ref().unwrap().service.snapshot();
+            let project = host.session.as_ref().unwrap().snapshot();
             let attacks: Vec<_> = project.describe_notes().map(|note| note.attack()).collect();
             let [attack] = attacks[..] else {
                 panic!("{attacks:?}");
@@ -843,7 +944,7 @@ mod tests {
             let page = page.clone();
             shown = host.submit(SubmitCall { intent, page }).unwrap().page;
         }
-        let project = host.session.as_ref().unwrap().service.snapshot();
+        let project = host.session.as_ref().unwrap().snapshot();
         let written: Vec<_> = project
             .describe_notes()
             .filter_map(|note| note.written())

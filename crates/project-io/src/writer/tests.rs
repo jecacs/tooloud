@@ -229,6 +229,7 @@ fn uncertain_write_requires_a_fresh_successful_barrier() {
         let request = writer.request(fixture::op(2), fixture::fret(2));
         fault::at(point, Fault::Fail);
         assert!(matches!(writer.submit(&request), Err(Error::Uncertain(_))));
+        assert!(writer.is_fenced());
         assert_eq!(writer.current(), Some(&fixture.project));
         assert!(matches!(writer.lookup(&request), Err(Error::Fenced)));
         assert!(matches!(writer.submit(&request), Err(Error::Fenced)));
@@ -241,6 +242,7 @@ fn uncertain_write_requires_a_fresh_successful_barrier() {
         assert!(matches!(error, Error::Uncertain(_)), "{error:?}");
 
         let mut writer = Writer::open(project.path()).unwrap();
+        assert!(!writer.is_fenced());
         if point == Point::BeforeCommit {
             assert!(writer.lookup(&request).unwrap().is_none());
             assert!(matches!(
@@ -742,6 +744,96 @@ fn a_failed_save_never_confirms_close() {
     assert_eq!(writer.current_version(), Some(previous));
     assert!(writer.lookup(&close).unwrap().is_none());
     assert!(writer.recovery_offer().is_some());
+}
+
+fn scratch_with_edit() -> CommandService {
+    let fixture = Fixture::shared(120);
+    let project = Project::new(
+        fixture.project.id(),
+        fixture.project.timeline().clone(),
+        fixture.project.score().cloned(),
+    )
+    .unwrap();
+    let mut service = CommandService::open(project, SessionId::new(47).unwrap());
+    let Intent::Edit(edits) = fixture::fret(2) else {
+        unreachable!();
+    };
+    service
+        .submit(CoreRequest {
+            project: service.snapshot().id(),
+            session: service.session(),
+            operation: fixture::op(1),
+            expected: service.revision(),
+            action: librecompose_project_core::Action::Edit {
+                commands: edits.into_iter().map(Into::into).collect(),
+                playability: librecompose_project_core::Playability::Report,
+            },
+        })
+        .unwrap();
+    service
+}
+
+#[test]
+fn uncertain_initialization_leaves_editor_with_caller() {
+    let directory = TempProject::new().unwrap();
+    let mut editor = Some(scratch_with_edit());
+    let before = editor.as_ref().unwrap().snapshot().clone();
+    fault::at(Point::BeforeDirectorySync, Fault::Fail);
+    assert!(matches!(
+        Writer::adopt(directory.path(), &mut editor),
+        Err(Error::Uncertain(_))
+    ));
+    let editor = editor.as_ref().unwrap();
+    assert_eq!(editor.session(), SessionId::new(47).unwrap());
+    assert_eq!(editor.revision(), before.revision());
+    assert_eq!(editor.snapshot(), &before);
+    assert_eq!(editor.undo_stack().len(), 1);
+    let writer = Writer::open(directory.path()).unwrap();
+    let offer = writer.recovery_offer().unwrap();
+    assert_eq!(writer.recovery_snapshot(&offer).unwrap(), &before);
+    assert!(writer.current_version().is_none());
+}
+
+#[test]
+fn uncertain_first_save_retains_the_adopted_confirmed_work() {
+    for (point, persisted) in [
+        (Point::BeforeCommit, false),
+        (Point::BeforeDirectorySync, true),
+    ] {
+        let directory = TempProject::new().unwrap();
+        let mut editor = Some(scratch_with_edit());
+        let mut writer = Writer::adopt(directory.path(), &mut editor).unwrap();
+        assert!(editor.is_none());
+        assert_eq!(writer.history(), (1, 0));
+        let confirmed = writer.current().unwrap().clone();
+        let first = writer.save_request(fixture::op(2)).unwrap();
+        let SaveStart::Captured(ticket) = writer.begin_save(&first).unwrap() else {
+            panic!("first Save ticket");
+        };
+        fault::at(point, Fault::Fail);
+        assert!(matches!(
+            writer.finish_save_and_close(&ticket),
+            Err(Error::Uncertain(_))
+        ));
+        assert!(writer.is_fenced());
+        assert!(writer.current_version().is_none());
+        assert_eq!(writer.current(), Some(&confirmed));
+        assert_eq!(writer.current().unwrap().revision(), confirmed.revision());
+        assert!(matches!(writer.lookup(&first), Err(Error::Fenced)));
+        drop(writer);
+
+        let writer = Writer::open(directory.path()).unwrap();
+        assert!(!writer.is_fenced());
+        assert_eq!(writer.lookup(&first).unwrap().is_some(), persisted);
+        assert_eq!(writer.current_version().is_some(), persisted);
+        if persisted {
+            assert_eq!(writer.current(), Some(&confirmed));
+        } else {
+            let offer = writer.recovery_offer().unwrap();
+            assert_eq!(writer.recovery_snapshot(&offer).unwrap(), &confirmed);
+        }
+        assert_eq!(writer.history(), (0, 0));
+    }
 }
 
 #[test]
