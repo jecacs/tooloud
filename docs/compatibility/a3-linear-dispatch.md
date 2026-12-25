@@ -37,7 +37,7 @@ An explicit stop or natural render end releases active keys and sustain once per
 
 The control side prepares while stopped, then acknowledges the complete current descriptor and registration after restore. A failed restore or stale acknowledgment leaves playback fenced. After a committed document edit the last acknowledged descriptor remains inspectable and the mismatch is visible. The restarted worker does not submit a document operation. A retry of an accepted edit returns its original receipt, including after Undo. A changed retry conflicts, and a fresh stale edit fails before mutation. The single edit, Undo and Redo each advance the document once.
 
-Explicit stop and destruction of the sole control owner both detach the A2a generation. Detachment fences offers and output at the A2a generation check. A callback that has already accepted a result can finish, and a worker can continue holding an offer it already took. Owner destruction provides no proof of worker termination.
+Explicit stop and destruction of the sole control owner both detach the A2a generation. An exchange that already took a snapshot of the previous generation may still post an offer. Output acceptance rechecks the current generation separately. A callback that has already accepted a result can finish, and a worker can continue holding an offer it already took. Owner destruction provides no proof of worker termination.
 
 The local endpoint owns its registration through start and restore. On destruction it withdraws readiness, consumes the real A2a endpoint and deposits the resulting proof in its own registration. An explicit return keeps its proof by value until the caller retires the worker or discards the proof. The control owner can collect deposited proof after detaching, on stop or at the next prepare. A worker that is still live or a return that is still with the caller keeps the registration outstanding. The same region can retire 65 abandoned registrations and process the first period with generation 66.
 
@@ -130,7 +130,7 @@ Lock evidence is separate. Source inspection covers the concrete executor and th
 
 ## Check the settled branch
 
-CachyOS Linux x86_64, kernel `7.3.9-1-cachyos`, AMD Ryzen 9 5950X, Rust and Cargo 1.100.1. The developer shell's local IPC policy rejects the process mapping, so the process gates use the approved local shell. The JUCE probe runs separately against the existing reference checkout. The Rust build needs no reference checkout or registry package.
+CachyOS Linux x86_64, kernel `7.3.9-1-cachyos`, AMD Ryzen 9 5950X, Rust and Cargo 1.100.1. The writer's restricted shell denied the restart worker's region mapping with `EPERM`. The independent process and workspace checks ran successfully on a verified export in an approved local shell. The JUCE probe runs separately against the existing reference checkout. The Rust build needs no reference checkout or registry package.
 
 ```sh
 ./scripts/doctor.sh
@@ -144,6 +144,10 @@ cargo test --release --locked --offline -p librecompose-audio-handoff-process --
 At `f3aca93208dbe927f66bcc5a95f6713593b7cc80`, each workspace profile passed 1,116 checks. This includes the 1,078 existing checks, 36 host cases and two A3 allocator tests. The host checks include four process restart and watchdog cases. The four initially ignored A2a walks passed in the separate release run. Both focused fault-accounting tests in the A2a example passed. Formatting, Clippy, rustdoc with warnings denied and the local links and anchors passed. The focused 600-frame and timing commands each selected one case.
 
 The initial independent source review found three dispatch gaps. Regressions now cover the rounded tempo anchor, clip and marker ordering by offset, and the terminal stop across malformed and failed offers. The affected 27 debug cases passed on the reviewer’s separate run, followed by both full workspace profiles on the corrected sources.
+
+At `6c9c32e408486ff64e332413f5b96381dcf5e39e`, the independent debug and release workspace runs each passed 1,135 tests. They included 55 host cases, up from 36, and both allocator cases. The four A2a walks omitted by default passed in their separate release run. Both fault-accounting tests passed. The focused 600-frame dispatch selected one case, and the standalone restart suite passed all four cases. The dispatch example retained the 256, 256 and 88 frame splits and matched 1,200 samples against the clean reference after a held-slot worker exit and reap. The two calibrated allocator cases observed zero operations in 572 measured calls. Formatting, Clippy, rustdoc with warnings denied and the local links and anchors passed.
+
+The independent boundary and return-proof suites passed 15 of 15 and 5 of 5 cases in each profile. On `f3aca93208dbe927f66bcc5a95f6713593b7cc80`, the same suites had nine and three expected failures per profile. A separate observer passed all 72 terminal-boundary combinations in debug and release. On the base, all 36 exact-boundary combinations failed and the 36 inside-cutoff controls passed. Four further local endpoint lifetime cases passed in each profile.
 
 ## Next gate
 
