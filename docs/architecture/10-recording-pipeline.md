@@ -34,7 +34,7 @@ Registration includes take and source identity, channels, format, source offsets
 
 The [generated-input checkpoint and commands](../../crates/capture/README.md) exercise this path through the real A2a consumer. See [measurements and limits](../compatibility/a5a-checked-writer.md). One stable store lock protects registration before arm, the writer through finalization and the [later scanner](13-storage-and-recovery.md#a5a-test-store) in turn.
 
-The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. For each range it writes complete interleaved frames, synchronizes the segment and its entry, then publishes a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
+The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer synchronizes each range of complete interleaved frames and its segment directory entry before publishing a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
 
 Cancellation before the first period produces no consumer event. Control must establish cancellation or quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.
 

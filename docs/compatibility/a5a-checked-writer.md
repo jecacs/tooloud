@@ -77,6 +77,12 @@ The [decision tests](../../crates/capture/tests/decisions.rs) exercise two exist
 
 A lost recovered-file acknowledgment reuses the same verified file. A lost decision acknowledgment returns its existing receipt after resynchronization. An exact accepted retry after Undo leaves the current disposition unplaced. A corrupted recovered file or an alias of original media cannot pass acceptance.
 
+### Review correction
+
+Independent review identified a difference between the evidence observed at acceptance and the result of a later inspection. With the verified audio unchanged, a longer unverified suffix could change the returned receipt and make the original retry or Undo conflict. The regression reproduces this by changing three unverified bytes to 19 across two segments and adding a torn progress record after the accepted prefix.
+
+The initial decision now retains its observation of the original files together with the verified generation reference. Receipt reconstruction still verifies the journal prefix, extent map and recovered WAV under custody. The accepted observation stays fixed for exact retries and Undo. `Store::evidence` reports the latest condition of the originals separately. A pending offer still has to match current observations. The same 1 MiB record bound applies to the decision, so an observation too large to encode cannot receive a successful commit acknowledgment.
+
 ## Queue pressure and injected I/O
 
 The [lifecycle controls](../../crates/capture/tests/lifecycle.rs) hold a 1,024-frame queue for six 256-frame periods, drain exactly one period and admit one more. The peak is 1,024, with 1,280 admitted, 512 dropped, one gap and `Stopped` at 1,792. Device `[0, 1024)` and `[1536, 1792)` recover to packed file frames `[0, 1280)`. The gap `[1024, 1536)` occupies project frames `[48928, 49440)`. The second range starts at 49,440. The incomplete take has two rollovers at 512 frames per segment.
@@ -116,19 +122,19 @@ git diff --check
 git diff --cached --check
 ```
 
-The implementation and tests at `8f0e25532fbb7887aa60aaac35540d42c31390e9` passed the separate capture gates, including the focused one-test selection, formatting, Clippy, private-item documentation with warnings denied and the release example. Both profiles passed 68 tests each with no skips.
+The implementation and tests at `a82f0b9190e6a06e6d3713304ad828e00e2e82ad` passed the separate capture gates, including the focused one-test selection, formatting, Clippy, private-item documentation with warnings denied and the release example. Both profiles passed 71 tests each with no skips.
 
 | Standalone suite | Debug | Release |
 |---|---:|---:|
 | Library, including the stalled worker and control races | 16 | 16 |
-| Dispositions | 18 | 18 |
+| Dispositions | 21 | 21 |
 | Writer faults | 9 | 9 |
 | Lifecycle and queue | 9 | 9 |
 | Placement | 3 | 3 |
 | Recovery process schedules | 12 | 12 |
 | Rustdoc example | 1 | 1 |
 
-The root suites passed 1,078 tests in each profile. All four long schedule walks omitted by those suites passed separately in release, along with two fault-accounting tests. Both documentation builds passed with warnings denied. The first restricted root run returned EPERM during worker startup in four existing process tests. The numbers above come from complete reruns in a local shell with IPC available. The shared lock was released between heavy suites. The doctor found all required tools. CMake, Ninja and WebKitGTK development files were absent and optional for these checks.
+The root suites passed 1,078 tests in each profile. The receipt correction only changed the standalone workspace and explanatory documentation. All standalone gates ran again after the correction. All four long schedule walks omitted by those suites passed separately in release, along with two fault-accounting tests. Both documentation builds passed with warnings denied. The first restricted root run returned EPERM during worker startup in four existing process tests. The numbers above come from complete reruns in a local shell with IPC available. The shared lock was released between heavy suites. The doctor found all required tools. CMake, Ninja and WebKitGTK development files were absent and optional for these checks.
 
 The [existing research probes](../research/probes/README.md) serve as controls. The exact A2a queue test selected one case. The Python probe verified 6,144 frames with zero mismatches and returned 1/1/0 offers. The C++ probe on libsndfile 1.2.2 found only 16,384 readable frames for stale nonzero headers over 48,000 physical frames in both PCM24 and FLOAT. The A5a writer uses IEEE float32 only.
 
