@@ -18,6 +18,16 @@ name = "librecompose-audio-handoff-process"
 version = "0.1.0-dev"
 dependencies = [
  "librecompose-audio-handoff",
+ "librecompose-audio-host",
+]
+
+[[package]]
+name = "librecompose-audio-host"
+version = "0.1.0-dev"
+dependencies = [
+ "librecompose-audio-handoff",
+ "librecompose-audio-handoff-process",
+ "librecompose-project-core",
 ]
 
 [[package]]

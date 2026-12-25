@@ -4,6 +4,7 @@ members = [
     "crates/audio-handoff",
     "crates/audio-handoff-process",
     "crates/project-core",
+    "native/audio-host",
 ]
 resolver = "3"
 

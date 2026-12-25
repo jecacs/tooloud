@@ -21,6 +21,9 @@ panic-proof = []
 [dependencies]
 librecompose-audio-handoff = { path = "../audio-handoff" }
 
+[dev-dependencies]
+librecompose-audio-host = { path = "../../native/audio-host" }
+
 # The workspace forbids `unsafe`, and a member cannot relax a lint that is
 # forbidden. This crate holds all the `unsafe` code of the handoff, so it has a
 # table of its own.

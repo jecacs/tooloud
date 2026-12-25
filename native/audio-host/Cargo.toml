@@ -1,0 +1,20 @@
+[package]
+name = "librecompose-audio-host"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+librecompose-audio-handoff = { path = "../../crates/audio-handoff" }
+librecompose-project-core = { path = "../../crates/project-core" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+librecompose-audio-handoff-process = { path = "../../crates/audio-handoff-process" }
+
+[[test]]
+name = "restart"
+harness = false

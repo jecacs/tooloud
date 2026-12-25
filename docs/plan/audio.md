@@ -44,6 +44,8 @@ Pass when deterministic processor output matches the event table, repeated stop/
 
 **Qualify one minimal executor interface before binding the plan or file format.**
 
+The [Linux A3 fixture](../compatibility/a3-linear-dispatch.md) defines the Rust dispatch contract and records its local results. A1 still has to supply the general compiler, and P1 has to supply persisted state. Native host and hardware qualification remain open.
+
 Needs the A2a synthetic exchange only. Its [worker's side](../compatibility/a2a-dry-first-handoff.md#the-interfaces-for-the-next-packages) is where the executor stands. Events and the playhead reach it with the plan or as an extension of the offer under a new version of the layout. Use deterministic fixtures for future A1 and P1 data.
 
 Use a disposable harness under `native/audio-host`. Keep the initial executor linear. A derived Tracktion Edit is excluded. Compare low-level schedulers separately before M2.3 if measured loads justify one.

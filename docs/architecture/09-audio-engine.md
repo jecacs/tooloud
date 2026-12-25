@@ -23,7 +23,7 @@ Keep source and occurrence IDs, clip source frames and rates in the derived data
 
 ## Execute one device period
 
-**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md) as headless Rust, with a synthetic device and a synthetic effect · The callback captures dry input before offering a block or consuming a result. Every result names its period. **Accepted** for A3 and A4 · The worker cuts a period into prepared subblocks, each with a context of its own.
+**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md) as headless Rust with a synthetic device and effect. The callback captures dry input before offering a block or consuming a result. Every result names its period. The [Linux A3 fixture](../compatibility/a3-linear-dispatch.md#dispatch-contract) uses that worker to cut prepared subblocks and refresh each one's context. A4 still has to connect the native host.
 
 ```mermaid
 sequenceDiagram
@@ -62,6 +62,8 @@ The diagram shows the mode “same period”. In the delayed mode the callback r
 | Nothing a worker writes is used as an index or a length. | [`region.rs`](../../crates/audio-handoff/src/region.rs) |
 | What a worker left without an answer adds up in frames until it counts as hung. | [`hang.rs`](../../crates/audio-handoff/src/hang.rs) |
 
-Split work at prepared capacity, tempo, meter and navigation boundaries. The callback never executes plugins or writes files. The device counter remains monotonic through seek and loop jumps, and an offer carries audio and the device position, nothing musical.
+The A3 worker uses a checked mapping from the monotonic device counter to its prepared timeline. It splits at capacity, tempo, meter, navigation and exclusive render end. It reads events and musical context from an immutable plan owned by the worker and processes the whole offer into prepared scratch. A controlled processor failure completes the offer with silent output and exposes its own status. The callback can report that this completed silence played. The callback never executes plugins or writes files.
+
+One control owner detaches the old worker, acknowledges the prepared descriptor and its opaque registration, and retires the old state with proof the worker can no longer touch it. A committed Rust edit can precede successful sound activation. During that gap the fixture can inspect the last acknowledgment and refuses to attach a stale worker for the new revision. The controlled graph's latency is distinct from the period exchange and from any later hardware correction.
 
 Which of the two modes a product uses and what the monitor plays when a block is missing remain [open G1 choices](../research/final-audit.md#tradeoffs-and-owner-decisions). A2a plays silence. Crash continuity requires a separate process, which A2a shows on Linux with synthetic parts, and evidence on real hardware. [Recording](10-recording-pipeline.md) owns gap reporting and durable input progress.
