@@ -77,11 +77,13 @@ The [decision tests](../../crates/capture/tests/decisions.rs) exercise two exist
 
 A lost recovered-file acknowledgment reuses the same verified file. A lost decision acknowledgment returns its existing receipt after resynchronization. An exact accepted retry after Undo leaves the current disposition unplaced. A corrupted recovered file or an alias of original media cannot pass acceptance.
 
-### Review correction
+### Review corrections
 
 Independent review identified a difference between the evidence observed at acceptance and the result of a later inspection. With the verified audio unchanged, a longer unverified suffix could change the returned receipt and make the original retry or Undo conflict. The regression reproduces this by changing three unverified bytes to 19 across two segments and adding a torn progress record after the accepted prefix.
 
 The initial decision now retains its observation of the original files together with the verified generation reference. Receipt reconstruction still verifies the journal prefix, extent map and recovered WAV under custody. The accepted observation stays fixed for exact retries and Undo. `Store::evidence` reports the latest condition of the originals separately. A pending offer still has to match current observations. The same 1 MiB record bound applies to the decision, so an observation too large to encode cannot receive a successful commit acknowledgment.
+
+Two further regressions cover identity on reopen. A symlink alias of the same store must produce the same canonical media path and the same receipt. An inconsistent receipt carrying a valid checksum cannot turn an interrupted prefix into a closed one or change its end reason. The scanner keeps the verified journal status separately from any damage observed beyond that prefix.
 
 ## Queue pressure and injected I/O
 
@@ -122,12 +124,12 @@ git diff --check
 git diff --cached --check
 ```
 
-The implementation and tests at `a82f0b9190e6a06e6d3713304ad828e00e2e82ad` passed the separate capture gates, including the focused one-test selection, formatting, Clippy, private-item documentation with warnings denied and the release example. Both profiles passed 71 tests each with no skips.
+The implementation and tests at `ab374b94877c10a2da027ee1e7b910217b4b1965` passed the separate capture gates, including the focused one-test selection, formatting, Clippy, private-item documentation with warnings denied and the release example. Both profiles passed 73 tests each with no skips.
 
 | Standalone suite | Debug | Release |
 |---|---:|---:|
 | Library, including the stalled worker and control races | 16 | 16 |
-| Dispositions | 21 | 21 |
+| Dispositions | 23 | 23 |
 | Writer faults | 9 | 9 |
 | Lifecycle and queue | 9 | 9 |
 | Placement | 3 | 3 |
