@@ -4,18 +4,21 @@ use std::collections::{BTreeMap, HashMap};
 
 use librecompose_project_core::{
     BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
-    Fingering, Fret, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange,
-    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, OrdinaryLength,
-    Part, PartId, PercussionKit, PercussionSound, PercussionSoundId, Project, ProjectId, Rational,
-    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap,
-    TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, Voice, VoiceNumber,
-    WrittenTempo, WrittenValue,
+    Fingering, Fret, FrettedNote, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment,
+    KeyChange, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteContent,
+    NoteId, OrdinaryLength, Part, PartId, PercussionKit, PercussionSound, PercussionSoundId,
+    Project, ProjectId, Rational, RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId,
+    StringNumber, TempoMap, TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, Voice,
+    VoiceNumber, WrittenTempo, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{Base, Pitch, Stop, Value};
 
-use super::{Association, Candidate, Issue, Location, NOTE_LIMIT, SourceFormat};
+use super::{
+    Association, Candidate, Issue, Location, NOTE_LIMIT, SourceFormat, gp::MAX_PROJECTION,
+    gpif_major,
+};
 
 pub(in crate::import) const PART_LIMIT: usize = 32;
 pub(in crate::import) const STAFF_LIMIT: usize = 8;
@@ -175,6 +178,8 @@ pub(in crate::import) struct NoteData {
     pub sound: Option<u16>,
     pub tie_start: bool,
     pub tie_stop: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub let_ring: bool,
     pub location: Location,
 }
 
@@ -184,6 +189,60 @@ pub(in crate::import) struct TempoData {
     pub onset: Fraction,
     pub beat: Value,
     pub per_minute: Fraction,
+}
+
+/// Independent inventory of marked source tones for one explicit GP version.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpLetRing {
+    pub version: String,
+    pub tones: Vec<GpLetRingTone>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpLetRingTone {
+    pub location: Location,
+    pub stop: Stop,
+}
+
+impl GpLetRing {
+    fn fits<'a>(
+        &self,
+        source: &super::Source,
+        notes: impl Iterator<Item = (Option<GraceData>, &'a NoteData)>,
+    ) -> bool {
+        if source.modern_gp_version() != Some(self.version.as_str())
+            || self.tones.is_empty()
+            || self.tones.len() > MAX_PROJECTION
+        {
+            return false;
+        }
+        let mut expected = HashMap::with_capacity(self.tones.len());
+        for tone in &self.tones {
+            if expected
+                .insert((tone.location, tone.stop.string), tone.stop.fret)
+                .is_some()
+            {
+                return false;
+            }
+        }
+        for (grace, note) in notes.filter(|(_, note)| note.let_ring) {
+            let Some(stop) = note.stop else {
+                return false;
+            };
+            if grace.is_some()
+                || note.tie_start
+                || note.tie_stop
+                || note.written.is_none()
+                || note.sound.is_some()
+                || expected.remove(&(note.location, stop.string)) != Some(stop.fret)
+            {
+                return false;
+            }
+        }
+        expected.is_empty()
+    }
 }
 
 /// Positive source facts from GP preflight. The build rechecks that the
@@ -197,6 +256,8 @@ pub(in crate::import) struct GpQualification {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_dynamics: Vec<Option<(DynamicData, u32)>>,
     pub final_trailing_gap: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_ring: Option<GpLetRing>,
 }
 
 impl GpQualification {
@@ -228,14 +289,10 @@ impl GpQualification {
                     _ => "8",
                 };
                 !self.final_trailing_gap
-                    && source.version.as_deref().is_none_or(|version| {
-                        version.len() <= 24
-                            && version.split('.').next() == Some(major)
-                            && version.split('.').all(|segment| {
-                                !segment.is_empty()
-                                    && segment.bytes().all(|byte| byte.is_ascii_digit())
-                            })
-                    })
+                    && source
+                        .version
+                        .as_deref()
+                        .is_none_or(|version| gpif_major(version) == Some(major))
             }
             _ => false,
         };
@@ -266,7 +323,11 @@ impl GpQualification {
         };
         tempo_matches
             && (!multipart || Self::shared_keys_match(first, additional, data.bars.len()))
-            && Self::track_fits(first, self.dynamics, multipart.then_some(1))
+            && Self::track_fits(
+                first,
+                self.dynamics,
+                (multipart || self.let_ring.is_some()).then_some(1),
+            )
             && additional
                 .iter()
                 .zip(&self.additional_dynamics)
@@ -666,11 +727,16 @@ fn make_note(
         .and_then(|transpose| transpose.sounding_from_written(written))
         .ok_or_else(|| bad("The transposed pitch cannot be represented."))?;
     let note = match (data.stop, assignment.fretted()) {
-        (Some(stop), Some(_)) => Note::fretted(
-            id,
-            sounding,
-            Fingering::new(core(StringNumber::new(stop.string))?, Fret::new(stop.fret)),
-        ),
+        (Some(stop), Some(_)) => {
+            let fingering =
+                Fingering::new(core(StringNumber::new(stop.string))?, Fret::new(stop.fret));
+            Note::new(
+                id,
+                NoteContent::Fretted(
+                    FrettedNote::new(sounding, fingering).with_let_ring(data.let_ring),
+                ),
+            )
+        }
         (None, None) => Note::pitched(id, sounding),
         _ => {
             return Err(bad(
@@ -952,10 +1018,37 @@ pub(in crate::import) fn project(
             "A score must have between 1 and 32 parts.",
         ));
     }
-    let qualification = candidate
-        .gp_qualification
-        .take()
+    let qualification = candidate.gp_qualification.take();
+    let marked_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.let_ring.as_ref());
+    let notes = || {
+        data.parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| staff.voices.values().flatten())
+            .flat_map(|event| event.notes.iter().map(|note| (event.grace, note)))
+    };
+    let mark_location = notes().find_map(|(_, note)| note.let_ring.then_some(note.location));
+    let marks_match = marked_proof.map_or(mark_location.is_none(), |proof| {
+        proof.fits(candidate.source(), notes())
+    });
+    let qualification = qualification
+        .as_ref()
         .filter(|proof| proof.fits(&data, candidate));
+    let unsupported_mark = || {
+        let issue = Issue::new(
+            "gpLetRingProof",
+            "The worker's Let ring marks require matching source proof and an editable GP7 or GP8 score.",
+        );
+        match mark_location {
+            Some(location) => issue.at(location),
+            None => issue,
+        }
+    };
+    if !marks_match || marked_proof.is_some() && qualification.is_none() {
+        return Err(unsupported_mark());
+    }
     let multipart = data.parts.len() > 1;
     if multipart && qualification.is_none() {
         candidate.loss(
@@ -1155,6 +1248,17 @@ pub(in crate::import) fn project(
         if tail.is_some() {
             incomplete_rhythm(candidate, tail);
         }
+    }
+    if let Some(proof) = marked_proof {
+        if !candidate.report.editable {
+            return Err(unsupported_mark());
+        }
+        candidate.report.capabilities.push("letRing".into());
+        candidate.warning(
+            "gpLetRingPreview",
+            "Let ring is retained on the marked notes. Preview can extend it only within the performed bar, up to a same-string attack or silence.",
+            proof.tones.first().map(|tone| tone.location),
+        );
     }
     Ok((project, alloc.associations))
 }

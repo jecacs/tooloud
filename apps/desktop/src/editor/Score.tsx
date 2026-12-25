@@ -42,6 +42,9 @@ import {
   type Editor,
   type EditorState,
   type Gesture,
+  letRingEdit,
+  revisionAtLeast,
+  SHEET_WRITES,
   selectedNote,
 } from "./editor.ts";
 import { gestureFor } from "./keys.ts";
@@ -210,6 +213,7 @@ interface Props {
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
+  readonly onLetRingReady: (state: EditorState | null) => void;
   readonly navigationPending: () => boolean;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
@@ -230,6 +234,7 @@ export function Score({
   onMeasureContext,
   drawingGate,
   inputGate,
+  onLetRingReady,
   navigationPending,
   performInScore,
   goToBar,
@@ -316,10 +321,41 @@ export function Score({
   const question = state.problem !== null && state.problem.kind !== "refused";
   const showSeparateMessage = !music && (question || failure !== null);
 
+  const letRingPlaced = useCallback(
+    (target: EditorState, selected: string) => {
+      if (
+        !current ||
+        stage?.shown !== current ||
+        host.current?.clientWidth !== request.width ||
+        drawingOf(target.page.score, activeTrack(target).part.part) !== drawing
+      ) {
+        return false;
+      }
+      const { measure, cell, event } = currentStop(target);
+      const { cells, notes } = current.layout.geometry;
+      return (
+        cells.some(
+          (box) =>
+            box.staff === target.page.staff &&
+            box.voice === target.page.voice &&
+            box.measure === measure &&
+            box.index === cell &&
+            box.event === event,
+        ) &&
+        notes.some(
+          ({ note, view, event: home, box }) =>
+            note === selected && view === target.view && home === event && box.width > 0 && box.height > 0,
+        )
+      );
+    },
+    [current, drawing, request.width, stage],
+  );
+
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
       if (noteOnly && (marked.range || target.range)) return false;
       if (gesture.do === "cancel") return true;
+      if (gesture.do === "setLetRing") return !navigationPending() && letRingPlaced(target, gesture.note);
       const problem = target.problem;
       if (
         problem &&
@@ -331,10 +367,13 @@ export function Score({
         !navigationPending() &&
           shown &&
           stage?.shown === shown &&
+          (!SHEET_WRITES.has(gesture.do) ||
+            target.noteInputRevision === undefined ||
+            revisionAtLeast(shown.score.revision, target.noteInputRevision)) &&
           placementOf(target.page.score, activeTrack(target).part.part) === key,
       );
     },
-    [key, marked.range, navigationPending, shown, stage],
+    [key, letRingPlaced, marked.range, navigationPending, shown, stage],
   );
   useLayoutEffect(() => {
     inputGate.current = readyForInput;
@@ -342,6 +381,11 @@ export function Score({
       inputGate.current = null;
     };
   }, [inputGate, readyForInput]);
+
+  useLayoutEffect(() => {
+    const edit = letRingEdit(state);
+    onLetRingReady(edit && letRingPlaced(state, edit.note) ? state : null);
+  }, [letRingPlaced, onLetRingReady, state]);
 
   // Controls and shortcuts belong to the same visible score and measure target.
   const readyForBars = useCallback<BarDrawingGate>(

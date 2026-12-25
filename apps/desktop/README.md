@@ -73,6 +73,14 @@ On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
 **Whole-bar actions affect all tracks.** A note, a fret or a written rest edited on the sheet belongs to the active part. The bar menu changes the shared grid. Replacing occupied bars requires confirmation even when only a different track has music there.
 
+## Let a string ring
+
+Try the [original guitar exercise](../../tests/fixtures/import/let-ring/ring.gp) on Linux. Import it, read the review, open the score and click the high open E of the first chord in TAB. **Let ring** in the editing palette shows the state of that individual tone. Select the lower note of the same chord to inspect its separate state.
+
+Select the high E again. Turn **Let ring** off, play the passage, then Undo and play it again. The marked string sounds through the intervening note on a different string. A new attack on the same string, a rest, a gap or the end of the bar ends the extension. The [preview model](../../docs/compatibility/let-ring-playback.md) retains the written duration of the first note in both cases.
+
+Try changing the fret, duplicating the bar and clearing the mark in the copy. The original keeps its own mark. Save, close and reopen to check both bars. Use this version or a newer compatible build to read [projects and history containing this technique](../../docs/compatibility/let-ring-storage.md#record-compatibility).
+
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.

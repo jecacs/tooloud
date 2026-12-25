@@ -313,6 +313,10 @@ pub enum Edit {
         pitch: Pitch,
         string: Option<u8>,
     },
+    SetLetRing {
+        note: Name,
+        enabled: bool,
+    },
     ChangeDuration {
         event: Name,
         value: Value,
@@ -483,6 +487,9 @@ pub struct NoteView {
     pub sounding: Option<Pitch>,
     pub midi: Option<u8>,
     pub stop: Option<Stop>,
+    /// The authored Let ring mark on an ordinary fretted note.
+    #[serde(rename = "letRing", skip_serializing_if = "std::ops::Not::not")]
+    pub let_ring: bool,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
 }

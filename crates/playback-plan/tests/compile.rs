@@ -11,6 +11,8 @@ use librecompose_project_core::{
     WrittenValue,
 };
 
+mod let_ring;
+
 fn id(n: u128) -> NoteId {
     NoteId::new(n).unwrap()
 }

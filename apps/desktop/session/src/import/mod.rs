@@ -16,7 +16,7 @@ pub const DETAIL_LIMIT: usize = 100;
 const DEPTH_LIMIT: usize = 64;
 const ELEMENT_LIMIT: usize = 250_000;
 const NOTE_LIMIT: usize = 65_536;
-const SCHEMA: u8 = 1;
+const SCHEMA: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,10 +55,32 @@ impl Source {
             content_id: format!("sha256:{:x}", Sha256::digest(bytes)),
         }
     }
+
+    fn modern_gp_version(&self) -> Option<&str> {
+        self.version.as_deref().filter(|version| {
+            modern_gp_major(self.format).is_some_and(|major| gpif_major(version) == Some(major))
+        })
+    }
+}
+
+fn modern_gp_major(format: SourceFormat) -> Option<&'static str> {
+    match format {
+        SourceFormat::Gp7 => Some("7"),
+        SourceFormat::Gp8 => Some("8"),
+        _ => None,
+    }
+}
+
+fn gpif_major(value: &str) -> Option<&str> {
+    (value.len() <= 24
+        && value.split('.').all(|segment| {
+            !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
+        }))
+    .then(|| value.split('.').next().unwrap_or_default())
 }
 
 /// One-based source ordinals. Zero means the source location has no such scope.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct Location {
     pub part: u16,
     pub staff: u8,

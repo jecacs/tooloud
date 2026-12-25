@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use librecompose_project_core::{
-    Dynamic, LocalOffset, MeasurePosition, NoteDescription, PlaybackEvent, StaffId, Timeline,
-    VoiceNumber,
+    Dynamic, LocalOffset, MeasurePosition, NoteContent, NoteDescription, PlaybackEvent, StaffId,
+    Timeline, VoiceNumber,
 };
 
 use super::*;
@@ -33,6 +33,7 @@ pub(super) fn compile(
     let mut expanded = 0;
     let mut descriptions = HashMap::new();
     let mut used_parts = HashSet::new();
+    let mut marked_voices = HashSet::new();
     for description in project.describe_notes() {
         checked_count(descriptions.len(), 1, Bound::WrittenNotes)?;
         let occurrences = timeline
@@ -41,6 +42,9 @@ pub(super) fn compile(
         expanded = checked_count(expanded, occurrences, Bound::NoteOccurrencesAndClips)?;
         if occurrences != 0 {
             used_parts.insert(description.part);
+            if description.let_ring() {
+                marked_voices.insert(description.voice);
+            }
         }
         descriptions.insert(description.note, description);
     }
@@ -139,6 +143,7 @@ pub(super) fn compile(
             return Err(Error::Tie(from));
         }
     }
+    let let_ring = let_ring_releases(project, &marked_voices);
 
     let mut notes = Vec::with_capacity(expected.saturating_sub(clip_count));
     let mut clips = Vec::with_capacity(clip_count);
@@ -156,14 +161,26 @@ pub(super) fn compile(
                 if description.event != event {
                     return Err(Error::Tie(id));
                 }
-                let (segments, release) = resolve_span(timeline, id, &descriptions, &mut ties)?;
-                let release_frame = timeline.tempo().frame(release, rate).map_err(Error::Time)?;
+                let (segments, mut release) = resolve_span(timeline, id, &descriptions, &mut ties)?;
+                let mut release_frame =
+                    timeline.tempo().frame(release, rate).map_err(Error::Time)?;
                 if position < PerformancePosition::ORIGIN
                     || position >= release
                     || release > end
                     || frame >= release_frame
                 {
                     return Err(Error::NoteRange(id));
+                }
+                // Tied chains already own their release. Validate the original
+                // frame span before applying any articulation to a single attack.
+                if segments.len() == 1
+                    && description.let_ring()
+                    && let Some(&offset) = let_ring.get(&note)
+                {
+                    release = timeline
+                        .position(occurrence, offset)
+                        .ok_or(Error::Time(TempoError::ArithmeticOverflow))?;
+                    release_frame = timeline.tempo().frame(release, rate).map_err(Error::Time)?;
                 }
                 let attack = description.attack();
                 notes.push(PerformedNote {
@@ -329,6 +346,68 @@ fn score_inputs(
         }
     }
     Ok((instruments, dynamics, grace_count))
+}
+
+fn let_ring_releases(
+    project: &Project,
+    marked_voices: &HashSet<VoiceSlot>,
+) -> HashMap<NoteId, LocalOffset> {
+    let mut releases = HashMap::new();
+    if marked_voices.is_empty() {
+        return releases;
+    }
+    let Some(score) = project.score() else {
+        return releases;
+    };
+    for staff in score.parts().iter().flat_map(|part| part.staves()) {
+        for voice in staff
+            .voices()
+            .iter()
+            .filter(|voice| marked_voices.contains(&VoiceSlot::new(staff.id(), voice.number())))
+        {
+            let mut next = None;
+            let mut next_attacks = HashMap::new();
+            for event in voice.events().iter().rev() {
+                if event.is_rest() || event.notes().iter().any(|note| note.fingering().is_none()) {
+                    next = None;
+                    continue;
+                }
+
+                let position = event.position();
+                let end = event.end();
+                let end_position = MeasurePosition::new(position.measure(), end);
+                // Exact position equality also keeps the passage in one measure.
+                let passage_end = match next {
+                    Some((start, passage_end)) if start == end_position => passage_end,
+                    _ => {
+                        next_attacks.clear();
+                        end
+                    }
+                };
+                for note in event.notes() {
+                    if let NoteContent::Fretted(fretted) = note.content()
+                        && fretted.let_ring()
+                    {
+                        let string = fretted.fingering().string();
+                        let release = next_attacks.get(&string).copied().unwrap_or(passage_end);
+                        if release > end {
+                            releases.insert(note.id(), release);
+                        }
+                    }
+                }
+                // Update only after resolving the whole chord. Chord mates
+                // share an onset and cannot be subsequent string attacks.
+                next_attacks.extend(
+                    event
+                        .notes()
+                        .iter()
+                        .filter_map(|note| Some((note.fingering()?.string(), position.offset()))),
+                );
+                next = Some((position, passage_end));
+            }
+        }
+    }
+    releases
 }
 
 fn resolve_span(

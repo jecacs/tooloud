@@ -14,6 +14,7 @@ mod grace_notes;
 mod instruments;
 mod large_batches;
 mod last_identities;
+mod let_ring;
 mod markings;
 mod note_edits;
 mod note_rules;

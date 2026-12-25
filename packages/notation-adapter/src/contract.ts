@@ -44,6 +44,8 @@ export interface NoteView {
   readonly midi: number | null;
   /** Null for every instrument without frets. */
   readonly stop: Stop | null;
+  /** The selected technique of this fretted tone. An absent value means off. */
+  readonly letRing?: boolean;
   /** The name of the drum sound. Null for pitched notes. */
   readonly percussion: string | null;
   /** Playability findings in plain words. The music stays as it is. */

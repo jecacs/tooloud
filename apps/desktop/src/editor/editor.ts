@@ -70,6 +70,7 @@ interface BarDecision {
 }
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
+type LetRingEdit = Extract<Edit, { do: "setLetRing" }>;
 
 interface AdmittedWindow {
   readonly session: Name;
@@ -130,6 +131,8 @@ export interface EditorState {
   readonly range?: BarRange | null;
   readonly barNotice?: string | null;
   readonly barDecision?: BarDecision | null;
+  /** After a stale technique loses its tone, earlier ink cannot admit note input. */
+  readonly noteInputRevision?: string;
 }
 
 /** Where a click landed, in names of the drawing that was clicked. */
@@ -156,6 +159,7 @@ export interface Click {
 /** One gesture of the musician. */
 export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
+  | LetRingEdit
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
@@ -170,10 +174,11 @@ export type Gesture =
   | { readonly do: "choose"; readonly index: number }
   | { readonly do: "click"; readonly click: Click };
 
-const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
+export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "digit",
   "confirm",
   "addTone",
+  "setLetRing",
   "eraseDigit",
   "delete",
   "rest",
@@ -187,6 +192,7 @@ const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
 
 const MAX_BAR_RANGE = 64;
 const STALE_BARS = "The score or bar selection changed. Select the bars again.";
+const STALE_LET_RING = "The score changed. Select the tone on the current score and try Let ring again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
 const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
 const BAR_ATTEMPTS = 3;
@@ -258,6 +264,7 @@ export class ImportReplyLost extends Error {
 export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
+  readonly #letRingQueueListeners = new Set<() => void>();
   readonly #playbackListeners = new Set<() => void>();
   readonly #levelListeners = new Set<() => void>();
   readonly #makePlayer: MakePlayer;
@@ -309,6 +316,17 @@ export class Editor {
   };
 
   state = (): EditorState | null => this.#state;
+
+  subscribeLetRingAvailability = (listener: () => void): (() => void) => {
+    const unsubscribe = this.subscribe(listener);
+    this.#letRingQueueListeners.add(listener);
+    return () => {
+      unsubscribe();
+      this.#letRingQueueListeners.delete(listener);
+    };
+  };
+
+  letRingAvailable = (): boolean => this.#availableLetRing() !== null;
 
   project = (): ProjectFlow => this.#project;
 
@@ -850,8 +868,38 @@ export class Editor {
     this.#select();
   }
 
+  /** Checks the note and queue before the palette gives focus back to the score. */
+  canSetLetRing(gesture: LetRingEdit): boolean {
+    const available = this.#availableLetRing();
+    return available?.note === gesture.note && available.enabled === gesture.enabled;
+  }
+
+  #availableLetRing(): LetRingEdit | null {
+    return this.#state &&
+      !this.#opening &&
+      !this.#inputBlock("using Let ring") &&
+      !this.#projectBlock() &&
+      !this.#project.prompt
+      ? letRingEdit(this.#state)
+      : null;
+  }
+
   /** Answers the open question or queues a gesture. A supplied painted window binds note input. */
-  perform(gesture: Gesture, admittedWindow?: ScoreWindow): Promise<void> {
+  perform(
+    gesture: Gesture,
+    admittedWindow?: ScoreWindow,
+    stillPlaced?: (state: EditorState) => boolean,
+  ): Promise<void> {
+    const letRingSource = gesture.do === "setLetRing" ? this.#state : null;
+    if (
+      gesture.do === "setLetRing" &&
+      (!letRingSource ||
+        admittedWindow !== letRingSource.page.score ||
+        !this.canSetLetRing(gesture) ||
+        !stillPlaced?.(letRingSource))
+    ) {
+      return Promise.resolve();
+    }
     if (gesture.do === "bars") return this.bars(gesture.command);
     if (gesture.do === "extendBars" || gesture.do === "extendBarsTo" || gesture.do === "selectAllBars") {
       return this.#extendBars(gesture);
@@ -871,6 +919,9 @@ export class Editor {
     if (!this.#decide(gesture)) {
       const current = this.#state;
       const seen = current?.problem ?? null;
+      const paintedRevision = admittedWindow?.revision ?? current?.page.score.revision;
+      const paintedPage =
+        gesture.do === "click" && current?.page.score === gesture.click.score ? current.page : undefined;
       // Retain the small ordered measure headers and the active part from admission.
       const admitted: AdmittedWindow | null =
         admittedWindow && SHEET_WRITES.has(gesture.do)
@@ -894,7 +945,33 @@ export class Editor {
           if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
           if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
-          const placed = await this.#perform(gesture, seen, number, erasingRange, admitted);
+          const noteInputRevision = this.#state?.noteInputRevision;
+          if (
+            !anchor?.placed &&
+            SHEET_WRITES.has(gesture.do) &&
+            noteInputRevision !== undefined &&
+            paintedRevision !== undefined &&
+            !revisionAtLeast(paintedRevision, noteInputRevision)
+          ) {
+            return;
+          }
+          if (gesture.do === "setLetRing") {
+            const target = this.#state;
+            if (
+              !letRingSource ||
+              !target ||
+              !sameAuthority(letRingSource.page.score, target.page.score) ||
+              letRingSource.page.staff !== target.page.staff ||
+              letRingSource.page.voice !== target.page.voice ||
+              letRingSource.view !== target.view ||
+              this.#barBlock(false) ||
+              !matchesLetRing(target, gesture) ||
+              !stillPlaced?.(target)
+            ) {
+              return;
+            }
+          }
+          const placed = await this.#perform(gesture, seen, number, erasingRange, admitted, paintedPage);
           if (click && placed === true) {
             click.placed = true;
             this.#lostTargetThrough = 0;
@@ -923,15 +1000,22 @@ export class Editor {
   }
 
   #enqueue(work: () => Promise<void>, showProblem = true): Promise<void> {
+    const wasIdle = this.#pending === 0;
     this.#pending += 1;
     const done = this.#queue.then(work).finally(() => {
       this.#pending -= 1;
+      if (this.#pending === 0) {
+        for (const listener of this.#letRingQueueListeners) listener();
+      }
     });
     this.#queue = done.catch((error: unknown) => {
       if (!showProblem) return;
       if (error instanceof CallError && error.reason === "projectUncertain") this.#projectUncertain(error.message);
       else if (this.#state) this.#update({ problem: { kind: "refused", message: messageOf(error) } });
     });
+    if (wasIdle) {
+      for (const listener of this.#letRingQueueListeners) listener();
+    }
     return done;
   }
 
@@ -1014,6 +1098,7 @@ export class Editor {
     number: number,
     erasingRange: BarTarget | null,
     admitted: AdmittedWindow | null,
+    paintedPage: Page | undefined,
   ) {
     const state = this.#state;
     if (!state) return;
@@ -1036,6 +1121,13 @@ export class Editor {
       // The visible part can have several staves. A click from a different part
       // was aimed at a sheet that is no longer active.
       if (score.session !== page.score.session || partForStaff(score, staff)?.part !== activePart(page)?.part) return;
+      if (
+        state.noteInputRevision !== undefined &&
+        !revisionAtLeast(score.revision, state.noteInputRevision) &&
+        (state.typed || !retainsClickAnchor(gesture.click, paintedPage, page))
+      ) {
+        return;
+      }
     }
     if (!problem || problem !== seen) return this.#act(gesture, number, erasingRange);
     // The message goes together with what the gesture does. The window would show the old caret in between.
@@ -1087,6 +1179,9 @@ export class Editor {
         return this.#writePlace("change");
       case "addTone":
         return this.#writePlace("add");
+      case "setLetRing":
+        await this.#submit({ do: "edit", edits: [gesture] });
+        return;
       case "letter":
         return this.#letter(gesture.letter);
       case "semitone":
@@ -1960,17 +2055,13 @@ export class Editor {
   #select(wanted?: Name | null): void {
     const state = this.#now();
     const cell = currentCell(state);
-    const notes = cell.kind === "notes" ? cell.notes : [];
+    const ladder = state.view === "staff" ? currentBar(state).ladder : [];
+    const at = state.view === "tab" ? state.string : state.place;
+    const note = toneAtCaret(cell, ladder, state.view, at, wanted);
     if (state.view === "tab") {
-      const note =
-        notes.find((note) => note.note === wanted) ?? notes.find((note) => note.stop?.string === state.string);
       this.#update({ selected: note?.note ?? null, string: note?.stop?.string ?? state.string });
       return;
     }
-    const { ladder } = currentBar(state);
-    const distance = (note: NoteView) => Math.abs((placeOf(ladder, note) ?? state.place) - state.place);
-    const nearest = [...notes].sort((a, b) => distance(a) - distance(b))[0];
-    const note = notes.find((note) => note.note === wanted) ?? nearest;
     this.#update({
       selected: note?.note ?? null,
       place: (note && placeOf(ladder, note)) ?? state.place,
@@ -1998,6 +2089,7 @@ export class Editor {
 
   async #submit(action: Action): Promise<Reply | null> {
     const before = this.#now();
+    const technique = action.do === "edit" ? action.edits.find((edit) => edit.do === "setLetRing") : undefined;
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     const request = this.#request(
@@ -2007,24 +2099,29 @@ export class Editor {
     );
     const answer = await this.#reach(() => this.#port.submit(intent, request));
     if (!answer) {
-      await this.#refresh(intent.operation, before);
+      await this.#refresh(intent.operation, before, technique);
       return null;
     }
     const { reply, page } = answer;
     const through = this.#lastGesture;
+    const lostTone = technique !== undefined && lostLetRingTarget(before, page, technique.note);
+    if (lostTone) this.#lostTargetThrough = through;
+    const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     const history = action.do === "undo" || action.do === "redo";
     const sameRevisionHistory = history && sameAuthority(before.page.score, page.score);
     if (
       (reply.result === "done" && reply.operation !== intent.operation) ||
-      (!sameRevisionHistory && !this.#show(page))
+      (!sameRevisionHistory && !this.#show(page, page.caret, inputFence))
     ) {
       this.#protectWaitingUndo();
       return null;
     }
     if (sameRevisionHistory) this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
+    if (lostTone) this.#select();
     if (reply.result === "done") {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
+      if (lostTone) return reply;
       const created = reply.change.kind === "edited" ? reply.change : null;
       const restored =
         history &&
@@ -2051,9 +2148,12 @@ export class Editor {
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
-    } else {
+    } else if (!technique) {
       const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
       if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
+    } else {
+      this.#protectWaitingUndo();
+      this.#update({ problem: { kind: "refused", message: STALE_LET_RING } });
     }
     return reply;
   }
@@ -2087,7 +2187,7 @@ export class Editor {
   }
 
   /** Looks once whether an action that was given up had arrived after all. */
-  async #refresh(operation: string, before: EditorState): Promise<void> {
+  async #refresh(operation: string, before: EditorState, technique?: LetRingEdit): Promise<void> {
     if (this.#opening > 0) return;
     const { session, revision } = before.page.score;
     const waiting = this.#waitingUndo;
@@ -2100,14 +2200,18 @@ export class Editor {
               .catch(() => null)
           : null,
       );
-    if (!page || !this.#show(page)) return;
+    if (!page) return;
+    const lostTone = technique !== undefined && lostLetRingTarget(before, page, technique.note);
+    // Publishing the new page fences writes admitted during the read too. Undo still uses the cutoff from Escape.
+    const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
+    if (!this.#show(page, page.caret, inputFence)) return;
     if (waiting && page.lastOperation === operation) {
       this.#waitingUndo = { ...waiting, operation };
-    } else if (waiting && page.score.revision !== revision) {
+    } else if (!technique && waiting && page.score.revision !== revision) {
       const { event } = currentStop(before);
       if (!hasTarget(currentCell(this.#now()), before.selected, event)) this.#lostTargetThrough = waiting.through;
     }
-    this.#select(before.selected);
+    this.#select(lostTone ? undefined : before.selected);
   }
 
   async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
@@ -2118,7 +2222,11 @@ export class Editor {
   }
 
   /** Only a page for the current session can replace it, and revisions never go backwards. */
-  #show(page: Page, caret = page.caret, selection?: Pick<EditorState, "range" | "barDecision" | "barNotice">): boolean {
+  #show(
+    page: Page,
+    caret = page.caret,
+    selection?: Pick<EditorState, "range" | "barDecision" | "barNotice" | "noteInputRevision">,
+  ): boolean {
     const before = this.#now();
     const { score } = before.page;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
@@ -2370,7 +2478,7 @@ function sameBarTarget(state: EditorState, target: BarTarget): boolean {
 const barCount = ({ from, to }: BarTarget): number => to.number - from.number + 1;
 const barQuantity = (count: number): string => `${count} ${count === 1 ? "bar" : "bars"}`;
 
-function revisionAtLeast(value: string, before: string): boolean {
+export function revisionAtLeast(value: string, before: string): boolean {
   return typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) >= BigInt(before);
 }
 
@@ -2506,16 +2614,155 @@ function hasTarget(cell: Cell, note: Name | null, event: Name | null): boolean {
   return cell.kind === "space" ? event === null : cell.event === event;
 }
 
+function lostLetRingTarget(before: EditorState, page: Page, note: Name): boolean {
+  const { session, revision } = before.page.score;
+  if (
+    page.score.session !== session ||
+    page.score.revision === revision ||
+    !revisionAtLeast(page.score.revision, revision)
+  ) {
+    return false;
+  }
+  const original = currentStop(before);
+  const stop = page.stops[page.caret];
+  if (
+    !stop ||
+    original.measure !== stop.measure ||
+    original.onset !== stop.onset ||
+    before.page.staff !== page.staff ||
+    before.page.voice !== page.voice ||
+    activePart(before.page)?.part !== activePart(page)?.part
+  ) {
+    return true;
+  }
+  return !sameFrettedTone(
+    currentCell(before),
+    cellIn(page.score, page.staff, page.voice, stop.measure, stop.cell),
+    note,
+  );
+}
+
+function sameFrettedTone(before: Cell | undefined, after: Cell | undefined, note: Name): boolean {
+  if (before?.kind !== "notes" || after?.kind !== "notes" || before.event !== after.event) return false;
+  const original = before.notes.find((tone) => tone.note === note)?.stop;
+  const current = after.notes.find((tone) => tone.note === note)?.stop;
+  return !!original && current?.string === original.string;
+}
+
+/** A queued click on retired ink needs the same locally listed target before it can anchor an edit. */
+function retainsClickAnchor(click: Click, painted: Page | undefined, page: Page): boolean {
+  const { staff, inside, view, note, string, place } = click;
+  if (!painted || inside || staff !== painted.staff || staff !== page.staff || painted.voice !== page.voice) {
+    return false;
+  }
+  const before = clickCell(painted, click);
+  const after = clickCell(page, click);
+  if (
+    !before ||
+    !after ||
+    before.stop.number !== after.stop.number ||
+    before.stop.event !== after.stop.event ||
+    before.cell.kind !== after.cell.kind
+  ) {
+    return false;
+  }
+  if (note !== null) return sameFrettedTone(before.cell, after.cell, note);
+
+  if (view === "tab") {
+    if (string === null || !uniqueTabLane(painted, before.cell, string) || !uniqueTabLane(page, after.cell, string)) {
+      return false;
+    }
+    const original = toneAtCaret(before.cell, before.ladder, view, string);
+    const target = toneAtCaret(after.cell, after.ladder, view, string);
+    return original?.note === target?.note;
+  }
+
+  if (place === null) return false;
+  const oldPlace = nearestPlace(before.ladder, place);
+  const newPlace = nearestPlace(after.ladder, place);
+  if (oldPlace !== newPlace) return false;
+  const original = toneAtCaret(before.cell, before.ladder, view, oldPlace);
+  const target = toneAtCaret(after.cell, after.ladder, view, newPlace);
+  if (original?.note !== target?.note || (original && !sameFrettedTone(before.cell, after.cell, original.note))) {
+    return false;
+  }
+  const oldPitch = original?.written ?? before.ladder.find(({ place }) => place === oldPlace)?.pitch;
+  const newPitch = target?.written ?? after.ladder.find(({ place }) => place === newPlace)?.pitch;
+  return (
+    oldPitch !== undefined &&
+    oldPitch.step === newPitch?.step &&
+    oldPitch.octave === newPitch.octave &&
+    oldPitch.alteration === newPitch.alteration
+  );
+}
+
+function clickCell(page: Page, { measure, onset }: Click) {
+  const stop = page.stops.find((stop) => stop.measure === measure && stop.onset === onset);
+  const bar = barIn(page.score, page.staff, measure);
+  const cell = stop && bar?.voices.find(({ voice }) => voice === page.voice)?.cells[stop.cell];
+  if (!stop || !bar || !cell || (cell.kind === "space" ? null : cell.event) !== stop.event) return null;
+  return { stop, cell, ladder: bar.ladder };
+}
+
+function uniqueTabLane(page: Page, cell: Cell, string: number): boolean {
+  const instrument = activePart(page)?.instrument;
+  return (
+    instrument?.kind === "fretted" &&
+    instrument.strings.some((open) => open.string === string) &&
+    (cell.kind !== "notes" || cell.notes.filter((tone) => tone.stop?.string === string).length <= 1)
+  );
+}
+
+/** Resolves the preferred tone, or the lane or nearest staff position in score order. */
+function toneAtCaret(
+  cell: Cell,
+  ladder: BarView["ladder"],
+  view: View,
+  at: number,
+  wanted?: Name | null,
+): NoteView | undefined {
+  if (cell.kind !== "notes") return undefined;
+  const { notes } = cell;
+  const named = notes.find((note) => note.note === wanted);
+  if (named) return named;
+  if (view === "tab") return notes.find((note) => note.stop?.string === at);
+  const distance = (note: NoteView) => Math.abs((placeOf(ladder, note) ?? at) - at);
+  return [...notes].sort((a, b) => distance(a) - distance(b))[0];
+}
+
 function cellIn(score: ScoreWindow, staff: Name, voice: number, measure: Name, index: number): Cell | undefined {
+  return barIn(score, staff, measure)?.voices.find((own) => own.voice === voice)?.cells[index];
+}
+
+function barIn(score: ScoreWindow, staff: Name, measure: Name): BarView | undefined {
   const own = partForStaff(score, staff)?.staves.find((own) => own.staff === staff);
-  const bar = own?.bars.find((bar) => bar.measure === measure);
-  return bar?.voices.find((own) => own.voice === voice)?.cells[index];
+  return own?.bars.find((bar) => bar.measure === measure);
 }
 
 export function selectedNote(state: EditorState): NoteView | null {
   const cell = currentCell(state);
   if (cell.kind !== "notes") return null;
   return cell.notes.find((note) => note.note === state.selected) ?? null;
+}
+
+/** Captures the selected fretted tone and its next value from one Rust projection. */
+export function letRingEdit(state: EditorState): LetRingEdit | null {
+  if (
+    state.typed ||
+    state.range ||
+    state.barDecision ||
+    (state.problem && state.problem.kind !== "refused") ||
+    !isFretted(state)
+  ) {
+    return null;
+  }
+  const note = selectedNote(state);
+  return note?.stop ? { do: "setLetRing", note: note.note, enabled: note.letRing !== true } : null;
+}
+
+function matchesLetRing(state: EditorState, edit: LetRingEdit): boolean {
+  const selected = letRingEdit(state);
+  return selected?.note === edit.note && selected.enabled === edit.enabled;
 }
 
 /** The staff position uses a note's written spelling when the cursor is on that selected note. */

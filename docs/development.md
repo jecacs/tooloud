@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**Local guitar articulation candidate.** Follow the [Let ring exercise](../apps/desktop/README.md#let-a-string-ring) through [import](compatibility/let-ring-import.md), [linked editing](compatibility/let-ring-window.md), [session](compatibility/let-ring-session.md), [core](compatibility/let-ring-core.md), [storage](compatibility/let-ring-storage.md) and [MIDI preview](compatibility/let-ring-playback.md). This scope covers individual fretted tones and a bar-limited preview. Other techniques, complete S3 and S4, native Apple Silicon and production storage qualification remain open.
+
 **25 December 2026 · Local track editing candidate.** Start with [Edit two guitars](../apps/desktop/README.md#edit-two-guitars). The [current editor](compatibility/sprint1-score-workflows.md) accepts a reviewed single-guitar subset of GP5 and GPX and [one to eight supported GP7 or GP8 guitars](compatibility/gp-track-projection.md) on Linux. It supports whole-bar editing in the same project as linked notation, TAB and MIDI preview. Check [the limits and tests](compatibility/sprint1-score-workflows.md#editing-contract) before widening the import or structural edit profile. Full S3 and S4, production storage and native window qualification remain open.
 
 The [score workspace](compatibility/score-workspace.md) adds a pane-based editor to the local integration below. Run the [workspace walkthrough](../apps/desktop/README.md#score-workspace) from this checkout. The six display regions share the existing project and renderer.

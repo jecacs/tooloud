@@ -7,6 +7,8 @@ use librecompose_project_core::{
 };
 use serde::Deserialize;
 
+use crate::Stop;
+
 use super::super::{CANDIDATE_LIMIT, Issue, Location, build::BAR_LIMIT};
 use super::{
     GP_TRACK_LIMIT, MAX_PROJECTION, Pitch,
@@ -47,46 +49,58 @@ pub(super) struct Beat {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Note {
     pub(super) string: u8,
     pub(super) fret: u8,
     pub(super) sounding: u8,
     pub(super) written: u8,
     pub(super) accidental: u8,
+    pub(super) let_ring: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RingProjection {
+    Legacy,
+    Compare,
+    Preserve,
 }
 
 pub(super) struct Projection {
     pub xml: String,
     // Indexed by part, measure and generated XML measure child's ordinal.
     // Measures can include synthesized attributes and source-wide markings.
-    beats_by_child: Vec<Vec<Vec<u32>>>,
+    children: Vec<Vec<Vec<Child>>>,
+}
+
+#[derive(Default)]
+pub(super) struct Child {
+    pub source_beat: u32,
+    pub let_ring: Option<Stop>,
 }
 
 impl Projection {
-    pub fn source_beat(&self, location: Location) -> u32 {
-        location
-            .part
-            .checked_sub(1)
-            .and_then(|part| self.beats_by_child.get(usize::from(part)))
-            .and_then(|part| {
-                location
-                    .measure
-                    .checked_sub(1)
-                    .and_then(|measure| part.get(usize::from(measure)))
-            })
-            .and_then(|children| {
-                location
-                    .element
-                    .checked_sub(1)
-                    .and_then(|child| children.get(child as usize))
-            })
-            .copied()
-            .unwrap_or(0)
+    pub fn source_child(&mut self, location: Location) -> Option<&mut Child> {
+        self.children
+            .get_mut(usize::from(location.part.checked_sub(1)?))?
+            .get_mut(usize::from(location.measure.checked_sub(1)?))?
+            .get_mut(location.element.checked_sub(1)? as usize)
+    }
+
+    pub fn has_unmatched_marks(&self) -> bool {
+        self.children
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|child| child.let_ring.is_some())
     }
 }
 
-pub(super) fn score_xml(scores: &[Score], source: Option<&[Gpif]>) -> Result<Projection, Issue> {
+pub(super) fn score_xml(
+    scores: &[Score],
+    source: Option<&[Gpif]>,
+    ring: RingProjection,
+) -> Result<Projection, Issue> {
     if scores.is_empty() || scores.len() > GP_TRACK_LIMIT {
         return Err(problem(
             "gpStructure",
@@ -107,7 +121,7 @@ pub(super) fn score_xml(scores: &[Score], source: Option<&[Gpif]>) -> Result<Pro
     xml.push_str("</part-list>");
     let mut events = 0;
     let mut pickup_length = None;
-    let mut beats_by_child = Vec::with_capacity(scores.len());
+    let mut children = Vec::with_capacity(scores.len());
     for (index, score) in scores.iter().enumerate() {
         let part = index as u16 + 1;
         let location = Location {
@@ -155,8 +169,8 @@ pub(super) fn score_xml(scores: &[Score], source: Option<&[Gpif]>) -> Result<Pro
                 .at(location));
             }
             let source_bar = track.map(|track| &track.bars[index]);
-            let (children, length) =
-                measure(&mut xml, score, location, bar, source_bar).map_err(|issue| {
+            let (children, length) = measure(&mut xml, score, location, bar, source_bar, ring)
+                .map_err(|issue| {
                     if issue.location.is_some() {
                         issue
                     } else {
@@ -184,7 +198,7 @@ pub(super) fn score_xml(scores: &[Score], source: Option<&[Gpif]>) -> Result<Pro
             }
         }
         xml.push_str("</part>");
-        beats_by_child.push(measures);
+        children.push(measures);
     }
     xml.push_str("</score-partwise>");
     if xml.len() > CANDIDATE_LIMIT {
@@ -193,10 +207,7 @@ pub(super) fn score_xml(scores: &[Score], source: Option<&[Gpif]>) -> Result<Pro
             "The GP projection exceeded its 16 MiB envelope.",
         ));
     }
-    Ok(Projection {
-        xml,
-        beats_by_child,
-    })
+    Ok(Projection { xml, children })
 }
 
 fn measure(
@@ -205,7 +216,8 @@ fn measure(
     location: Location,
     bar: &Bar,
     source: Option<&SourceBar>,
-) -> Result<(Vec<u32>, Rational), Issue> {
+    ring: RingProjection,
+) -> Result<(Vec<Child>, Rational), Issue> {
     if source.is_some_and(|source| {
         source.meter != bar.meter
             || source.key != bar.key
@@ -304,13 +316,13 @@ fn measure(
         );
     }
     xml.push_str("</attributes>");
-    let mut children = vec![0];
+    let mut children = vec![Child::default()];
     if master_part && bar.repeat_start {
-        children.push(0);
+        children.push(Child::default());
         xml.push_str("<barline location=\"left\"><repeat direction=\"forward\"/></barline>");
     }
     for (tempo, position) in tempos.iter().zip(tempo_positions) {
-        children.push(0);
+        children.push(Child::default());
         let offset = units(position, divisions)?;
         let _ = write!(
             xml,
@@ -330,7 +342,10 @@ fn measure(
             return Err(disagrees().at(location));
         }
         if let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
-            children.push(beat_ordinal);
+            children.push(Child {
+                source_beat: beat_ordinal,
+                ..Child::default()
+            });
             let dynamic = dynamic.gp_xml();
             let _ = write!(
                 xml,
@@ -339,15 +354,70 @@ fn measure(
         }
         let duration = units(value.length().value(), divisions)?;
         if beat.notes.is_empty() {
-            children.push(beat_ordinal);
+            children.push(Child {
+                source_beat: beat_ordinal,
+                ..Child::default()
+            });
             xml.push_str("<note><rest/>");
             value_xml(xml, value, name, duration);
             xml.push_str("</note>");
         }
+        // A chord can be reordered by the reader. Each physical string
+        // selects exactly one independent source tone in this beat.
+        let marked_chord = ring != RingProjection::Legacy
+            && (beat.notes.iter().any(|note| note.let_ring)
+                || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.let_ring)));
+        let mut source_by_string = [None; 6];
+        if marked_chord && let Some(raw) = raw {
+            for tone in &raw.notes {
+                if source_by_string[usize::from(tone.string) - 1]
+                    .replace(tone)
+                    .is_some()
+                {
+                    return Err(problem(
+                        "gpStringConflict",
+                        "A GP chord assigns two source tones to the same string.",
+                    )
+                    .at(location));
+                }
+            }
+        }
         for (note_index, note) in beat.notes.iter().enumerate() {
-            let pitch = written_note(score, key, note, raw.map(|raw| &raw.notes[note_index]))
-                .map_err(|issue| issue.at(location))?;
-            children.push(beat_ordinal);
+            let source_note = match (marked_chord, raw) {
+                (_, None) => None,
+                (false, Some(raw)) => Some(&raw.notes[note_index]),
+                (true, Some(_)) => Some(
+                    note.string
+                        .checked_sub(1)
+                        .and_then(|index| source_by_string.get_mut(usize::from(index)))
+                        .and_then(Option::take)
+                        .ok_or_else(|| {
+                            problem(
+                                "gpFingeringConflict",
+                                "A GP reader chord tone has no matching source string.",
+                            )
+                            .at(location)
+                        })?,
+                ),
+            };
+            let pitch =
+                written_note(score, key, note, source_note).map_err(|issue| issue.at(location))?;
+            if ring != RingProjection::Legacy
+                && source_note.is_none_or(|tone| tone.let_ring != note.let_ring)
+            {
+                return Err(problem(
+                    "gpReaderDisagrees",
+                    "The pinned GP reader changed Let ring on a source tone.",
+                )
+                .at(location));
+            }
+            children.push(Child {
+                source_beat: beat_ordinal,
+                let_ring: (ring == RingProjection::Preserve && note.let_ring).then_some(Stop {
+                    string: note.string,
+                    fret: note.fret,
+                }),
+            });
             let Pitch {
                 step,
                 alter,
@@ -370,7 +440,7 @@ fn measure(
         }
     }
     if master_part && bar.repeat_count != 0 {
-        children.push(0);
+        children.push(Child::default());
         let _ = write!(
             xml,
             "<barline location=\"right\"><repeat direction=\"backward\" times=\"{}\"/></barline>",
@@ -623,4 +693,120 @@ fn duration_limit() -> Issue {
         "gpRhythmLimit",
         "GP rhythms and tempo positions exceed the exact timing budget.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::import::{SourceFormat, archive::Archive, xml};
+
+    use super::*;
+
+    const RING: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/import/let-ring/ring.gp"
+    ));
+
+    fn reader_note(string: u8, sounding: u8, let_ring: bool) -> Note {
+        Note {
+            string,
+            fret: 0,
+            sounding,
+            written: sounding + 12,
+            accidental: 0,
+            let_ring,
+        }
+    }
+
+    fn quarter(notes: Vec<Note>) -> Beat {
+        Beat {
+            empty: false,
+            base: 4,
+            dots: 0,
+            tuplet: None,
+            notes,
+        }
+    }
+
+    #[test]
+    fn exact_reader_mark_comparison_survives_reordered_chord_children() {
+        let zip = Archive::read_gp(RING).unwrap();
+        let tree = xml::read_tree(zip.get("Content/score.gpif").unwrap()).unwrap();
+        let source = preflight::check(&tree, SourceFormat::Gp8).unwrap();
+        assert_eq!(source[0].bars[0].beats[0].notes[0].string, 6);
+        // The reader projection here orders the high tone first. The raw
+        // exercise references the low tone first.
+        let mut read = [Score {
+            tuning: vec![64, 59, 55, 50, 45, 40],
+            capo: 0,
+            program: 24,
+            bars: vec![Bar {
+                meter: [4, 4],
+                pickup: false,
+                key: 1,
+                minor: false,
+                repeat_start: false,
+                repeat_count: 0,
+                tempo: vec![(120, 0.0)],
+                beats: vec![
+                    quarter(vec![reader_note(1, 64, true), reader_note(6, 40, false)]),
+                    quarter(vec![reader_note(2, 59, false)]),
+                    quarter(vec![reader_note(1, 64, false)]),
+                    quarter(vec![]),
+                ],
+            }],
+        }];
+        let location = |element| Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element,
+        };
+        let mut projected = score_xml(&read, Some(&source), RingProjection::Preserve)
+            .ok()
+            .unwrap();
+        let high = projected.source_child(location(2)).unwrap();
+        assert_eq!(high.source_beat, 1);
+        assert_eq!(high.let_ring, Some(Stop { string: 1, fret: 0 }));
+        let low = projected.source_child(location(3)).unwrap();
+        assert_eq!(low.source_beat, 1);
+        assert_eq!(low.let_ring, None);
+
+        for (high, low) in [(false, false), (true, true), (false, true)] {
+            let chord = &mut read[0].bars[0].beats[0].notes;
+            chord[0].let_ring = high;
+            chord[1].let_ring = low;
+            let issue = score_xml(&read, Some(&source), RingProjection::Preserve)
+                .err()
+                .unwrap();
+            assert_eq!(issue.code, "gpReaderDisagrees");
+            assert_eq!(issue.location, Some(location(1)));
+        }
+        let chord = &mut read[0].bars[0].beats[0].notes;
+        chord[0].let_ring = true;
+        chord[1].let_ring = false;
+        read[0].bars[0].beats[2].notes[0].let_ring = true;
+        let issue = score_xml(&read, Some(&source), RingProjection::Compare)
+            .err()
+            .unwrap();
+        assert_eq!(issue.code, "gpReaderDisagrees");
+        assert_eq!(issue.location, Some(location(3)));
+    }
+
+    #[test]
+    fn gp_reader_envelope_needs_a_boolean_mark_even_on_an_unmarked_tone() {
+        let wire = serde_json::json!({
+            "string": 6, "fret": 0, "sounding": 40, "written": 52, "accidental": 0
+        });
+        assert!(serde_json::from_value::<Note>(wire.clone()).is_err());
+        let mut complete = wire;
+        complete["letRing"] = serde_json::json!(false);
+        assert!(
+            !serde_json::from_value::<Note>(complete.clone())
+                .unwrap()
+                .let_ring
+        );
+        complete["letRing"] = serde_json::json!("false");
+        assert!(serde_json::from_value::<Note>(complete).is_err());
+    }
 }

@@ -642,6 +642,10 @@ impl Session {
                 written: spelled(*pitch)?,
                 string: string.map(string_number).transpose()?,
             },
+            Edit::SetLetRing { note, enabled } => Command::SetLetRing {
+                note: self.note(note)?,
+                enabled: *enabled,
+            },
             Edit::ChangeDuration { event, value } => Command::ChangeDuration {
                 event: EventRef::Existing(self.event(event)?),
                 value: written_value(*value)?,

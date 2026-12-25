@@ -1,3 +1,7 @@
+.palette-grid .palette-let-ring {
+  grid-column: span 2;
+}
+
 .inspector,
 .global-view {
   min-width: 0;

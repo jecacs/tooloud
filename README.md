@@ -12,6 +12,8 @@ Try [copying, editing and reopening a guitar passage](docs/compatibility/sprint1
 
 Try [the two-guitar exercise](apps/desktop/README.md#edit-two-guitars) to edit one part, hear both through the MIDI preview and duplicate a bar across the song. The [GP7 and GP8 import profile](docs/compatibility/gp-track-projection.md) covers up to eight supported guitars in one project.
 
+[Let ring](apps/desktop/README.md#let-a-string-ring) can extend the sound of one guitar string while the following notes are played on other strings. The written rhythm stays intact. A marked project needs a [compatible reader](docs/compatibility/let-ring-storage.md#record-compatibility).
+
 ## What you should be able to ask
 
 | Musician's request | Planned result |

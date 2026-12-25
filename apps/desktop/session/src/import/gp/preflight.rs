@@ -6,11 +6,13 @@ use librecompose_project_core::{NoteValue, Rational, TimeSignature, TupletRatio,
 
 use super::super::{
     Issue, Location, Source, SourceFormat,
-    build::{DynamicData, GP_TRACK_LIMIT, GpQualification},
+    build::{DynamicData, GP_TRACK_LIMIT, GpLetRingTone, GpQualification},
+    gpif_major, modern_gp_major,
     xml::Node,
 };
 use super::modern::BarLayer;
 use super::{MAX_PROJECTION, Pitch, Review, modern, problem};
+use crate::Stop;
 
 mod events;
 mod references;
@@ -60,6 +62,35 @@ impl Gpif {
             dynamics,
             additional_dynamics: Vec::new(),
             final_trailing_gap: false,
+            let_ring: None,
+        })
+    }
+
+    pub(super) fn let_ring_tones(&self, part: u16) -> impl Iterator<Item = GpLetRingTone> + '_ {
+        self.bars.iter().enumerate().flat_map(move |(bar, source)| {
+            source
+                .beats
+                .iter()
+                .enumerate()
+                .flat_map(move |(beat, source)| {
+                    source
+                        .notes
+                        .iter()
+                        .filter(|note| note.let_ring)
+                        .map(move |note| GpLetRingTone {
+                            location: Location {
+                                part,
+                                staff: 1,
+                                voice: 1,
+                                measure: bar as u16 + 1,
+                                element: beat as u32 + 1,
+                            },
+                            stop: Stop {
+                                string: note.string,
+                                fret: note.fret,
+                            },
+                        })
+                })
         })
     }
 }
@@ -123,6 +154,7 @@ pub(super) struct Note {
     pub midi: Option<u8>,
     pub concert: Option<Pitch>,
     pub written: Option<Pitch>,
+    pub let_ring: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +187,7 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
     }
     let version = version_node.map(Node::text);
     let encoding = encoding.map(Node::text);
-    let declared_major = version.and_then(declared_major);
+    let declared_major = version.and_then(gpif_major);
     if version.is_some() && declared_major.is_none() {
         return Err(problem(
             "gpVersion",
@@ -256,14 +288,6 @@ pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issu
     read_tracks(root, master, format, losses, review)
 }
 
-fn declared_major(value: &str) -> Option<&str> {
-    (value.len() <= 24
-        && value.split('.').all(|segment| {
-            !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
-        }))
-    .then(|| value.split('.').next().unwrap_or_default())
-}
-
 fn read_tracks(
     root: &Node,
     master: &Node,
@@ -281,25 +305,22 @@ fn read_tracks(
         ));
     }
     let multipart = count > 1;
-    if multipart {
-        let major = match format {
-            SourceFormat::Gp7 => "7",
-            SourceFormat::Gp8 => "8",
-            _ => {
-                return Err(problem(
-                    "gpTrack",
-                    "Only explicitly identified GP7 and GP8 files support multiple guitar tracks.",
-                ));
-            }
-        };
-        if !optional(root, "GPVersion")?
-            .is_some_and(|node| plain_field(node) && declared_major(node.text()) == Some(major))
-        {
-            return Err(problem(
-                "gpVersion",
-                "Multiple guitar tracks require an explicit GPVersion matching the identified file format.",
-            ));
-        }
+    let modern_major = modern_gp_major(format);
+    let version = optional(root, "GPVersion")?;
+    let explicit_modern_version = modern_major.is_some_and(|major| {
+        version.is_some_and(|node| plain_field(node) && gpif_major(node.text()) == Some(major))
+    });
+    if multipart && modern_major.is_none() {
+        return Err(problem(
+            "gpTrack",
+            "Only explicitly identified GP7 and GP8 files support multiple guitar tracks.",
+        ));
+    }
+    if multipart && !explicit_modern_version {
+        return Err(problem(
+            "gpVersion",
+            "Multiple guitar tracks require an explicit GPVersion matching the identified file format.",
+        ));
     }
 
     let track_nodes = by_id(track_nodes, "Track")?;
@@ -375,7 +396,7 @@ fn read_tracks(
             _ => unreachable!("a missing first tempo has no successor"),
         }
     }
-    let mut event_reader = events::Reader::new(&graph.beats, format);
+    let mut event_reader = events::Reader::new(&graph.beats, format, explicit_modern_version);
     let pickup = optional(master, "Anacrusis")?.is_some();
     for track in &mut tracks {
         track.guitar.pickup = pickup;

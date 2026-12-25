@@ -503,6 +503,8 @@ pub enum StructureError {
         /// The actual length of the measure.
         measure_length: OrdinaryLength,
     },
+    /// A grace note carries Let ring, which requires an ordinary event.
+    LetRingOnGrace(NoteId),
     /// A staff has two clef changes at the same position.
     DuplicateClefChange {
         /// The staff.
@@ -857,6 +859,9 @@ impl fmt::Display for StructureError {
                 "grace event {grace:?} at offset {} lies past measure length {measure_length}",
                 position.offset()
             ),
+            Self::LetRingOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry Let ring")
+            }
             Self::DuplicateClefChange { staff, position } => write!(
                 formatter,
                 "staff {staff:?} has two clef changes at {position:?}"

@@ -7,6 +7,7 @@ import {
   type Editor,
   type EditorState,
   type Gesture,
+  letRingEdit,
   pitchAtCaret,
   selectedNote,
 } from "../editor/editor.ts";
@@ -26,10 +27,12 @@ interface Action {
 export function Palette({
   editor,
   state,
+  letRingReady = false,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
   readonly editor: Editor;
   readonly state: EditorState;
+  readonly letRingReady?: boolean;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
   const perform = (gesture: Gesture) => () => {
@@ -44,6 +47,7 @@ export function Palette({
   const duration = BASES.indexOf(value.base);
   const cell = currentCell(state);
   const note = selectedNote(state);
+  const ring = letRingEdit(state);
   const instrument = state.page.score.parts.find(({ staves }) =>
     staves.some(({ staff }) => staff === state.page.staff),
   )?.instrument;
@@ -225,6 +229,17 @@ export function Palette({
         <h2>Notes</h2>
         <fieldset className="palette-grid" aria-label="Edit notes">
           {tools(edit)}
+          <Tool
+            label="Let ring"
+            className="palette-let-ring"
+            pressed={note?.letRing === true}
+            disabled={!letRingReady || !ring}
+            onUse={() => {
+              if (ring) perform(ring)();
+            }}
+          >
+            Let ring
+          </Tool>
         </fieldset>
       </div>
       <div className="palette-section">

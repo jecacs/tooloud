@@ -605,6 +605,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "String below",
       "Same pitch on string below",
       "Delete note or rest",
+      "Let ring",
       "Next beat",
       "Next measure",
     ].map(button),
@@ -649,6 +650,13 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   expect(await library.getAttribute("aria-expanded")).toBe("false");
   expect(await library.evaluate((element) => element === document.activeElement)).toBe(true);
   expect(await window.text()).toContain("string 1 fret 0");
+  await sheet.focus();
+  await window.press("r");
+  expect(await window.text()).toContain("rest");
+  expect(await button("Let ring").isDisabled()).toBe(true);
+  await button("Delete note or rest").focus();
+  await window.press("Tab");
+  expect(await button("Next beat").evaluate((control) => control === document.activeElement)).toBe(true);
   expect(window.complaints).toEqual([]);
 });
 

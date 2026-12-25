@@ -1004,6 +1004,8 @@ pub enum DescribedContent {
         fingering: Fingering,
         /// The capo of the instrument.
         capo: Capo,
+        /// Whether the note carries Let ring.
+        let_ring: bool,
     },
     /// A note on a non-fretted pitched instrument (piano, clarinet, ...).
     Pitched {
@@ -1055,6 +1057,15 @@ pub struct NoteDescription {
 }
 
 impl NoteDescription {
+    /// Returns whether this ordinary fretted note carries Let ring.
+    /// Non-fretted notes return `false`.
+    pub fn let_ring(&self) -> bool {
+        matches!(
+            self.content,
+            DescribedContent::Fretted { let_ring: true, .. }
+        )
+    }
+
     /// Returns the spelled sounding pitch, or `None` for unpitched percussion.
     pub fn sounding(&self) -> Option<SpelledPitch> {
         match self.content {

@@ -294,7 +294,6 @@ fn technique_and_profile_losses_point_to_the_actual_sibling() {
             "gpHammerOnPullOff",
         ),
         (r#"<Vibrato>Wide</Vibrato>"#, "gpVibrato"),
-        (r#"<LetRing/>"#, "gpLetRing"),
     ] {
         let source = if technique.starts_with("<Property ") {
             gp7().replace(
@@ -332,6 +331,56 @@ fn technique_and_profile_losses_point_to_the_actual_sibling() {
     assert!(tracks[0].review.losses.is_empty());
     assert_eq!(tracks[1].review.losses[0].code, "gpProfile");
     assert_eq!(tracks[1].review.losses[0].location.unwrap().part, 2);
+}
+
+#[test]
+fn explicit_gp7_resolves_let_ring_on_the_marked_tone_in_its_own_part() {
+    let source = gp7().replace(
+        "<Note id=\"1\"><Properties>",
+        "<Note id=\"1\"><LetRing/><Properties>",
+    );
+    let tracks = inspect(&source, SourceFormat::Gp7).unwrap();
+    assert!(tracks.iter().all(|track| track.review.losses.is_empty()));
+    assert!(!tracks[0].bars[0].beats[0].notes[0].let_ring);
+    let tones = tracks[1].let_ring_tones(2).collect::<Vec<_>>();
+    assert_eq!(tones.len(), 2);
+    for (index, tone) in tones.iter().enumerate() {
+        assert_eq!(
+            tone.location,
+            Location {
+                part: 2,
+                staff: 1,
+                voice: 1,
+                measure: 1,
+                element: index as u32 + 1,
+            }
+        );
+        assert_eq!(tone.stop, Stop { string: 1, fret: 1 });
+        assert!(tracks[1].bars[0].beats[index].notes[0].let_ring);
+    }
+
+    let versionless = source
+        .replace("<GPVersion>7</GPVersion>", "")
+        .replace("<Tracks>9 3</Tracks>", "<Tracks>3</Tracks>")
+        .replace(&guitar(9, 24), "")
+        .replace("<Bars>0 1</Bars>", "<Bars>1</Bars>");
+    let tracks = inspect(&versionless, SourceFormat::GpFamily).unwrap();
+    let issue = tracks[0]
+        .review
+        .losses
+        .iter()
+        .find(|issue| issue.code == "gpLetRing")
+        .unwrap();
+    assert_eq!(
+        issue.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 1,
+        })
+    );
 }
 
 #[test]

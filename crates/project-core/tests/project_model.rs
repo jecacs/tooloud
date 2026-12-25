@@ -200,6 +200,7 @@ fn expected_g1() -> NoteDescription {
             midi: 64,
             fingering: Fingering::new(string(1), Fret::OPEN),
             capo: Capo::NONE,
+            let_ring: false,
         },
         diagnostics: Vec::new(),
     }

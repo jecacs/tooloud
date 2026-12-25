@@ -201,6 +201,7 @@ function projectTrack(masterBars, track, index, count) {
                 sounding: note.realValue,
                 written: note.displayValue,
                 accidental: note.accidentalMode,
+                letRing: note.isLetRing,
               };
             }),
           };

@@ -27,8 +27,8 @@ impl Draft<'_> {
         let describes = |fact| reads(fact) || added(fact);
         let edits_cell = |cell: Option<Cell>| cell.is_some_and(|cell| edits(music(cell)));
         match *command {
-            // Captured note contents enter only through a trusted local edit.
-            Command::PlaceEvent { .. } => false,
+            // These operations require a trusted local edit.
+            Command::PlaceEvent { .. } | Command::SetLetRing { .. } => false,
             Command::InsertNote {
                 voice, position, ..
             }

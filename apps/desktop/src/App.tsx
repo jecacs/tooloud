@@ -73,11 +73,13 @@ interface AppProps {
 
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
+  const letRingAvailable = useSyncExternalStore(editor.subscribeLetRingAvailability, editor.letRingAvailable);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
   const inputGate = useRef<ScoreInputGate | null>(null);
+  const [letRingReady, setLetRingReady] = useState<EditorState | null>(null);
   const clearContext = useCallback(() => setContext(null), []);
   const panes = usePanes();
   const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
@@ -192,6 +194,13 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const allTracks = trackCount > 1;
   const onPaletteInput = (gesture: Gesture) => {
     const live = editor.state();
+    if (gesture.do === "setLetRing") {
+      const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
+      if (!live || letRingReady !== live || !editor.canSetLetRing(gesture) || !placed(live)) return;
+      void editor.perform(gesture, live.page.score, placed);
+      focusScore();
+      return;
+    }
     if (live && state?.page.staff === live.page.staff && inputGate.current?.(live, gesture, gesture.do === "delete")) {
       void performInScore(gesture, live);
     }
@@ -256,7 +265,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         <Transport editor={editor} state={state} onNavigate={navigate} />
       </header>
       <DocumentStrip editor={editor} state={state} activateTrack={!inspector && !global ? activateTrack : undefined} />
-      {state && palette && <Palette editor={editor} state={state} onUse={onPaletteInput} />}
+      {state && palette && (
+        <Palette
+          editor={editor}
+          state={state}
+          letRingReady={letRingAvailable && letRingReady === state}
+          onUse={onPaletteInput}
+        />
+      )}
       <main>
         {state && (
           <Score
@@ -267,6 +283,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             onMeasureContext={setContext}
             drawingGate={drawingGate}
             inputGate={inputGate}
+            onLetRingReady={setLetRingReady}
             navigationPending={navigationPending}
             performInScore={performInScore}
             goToBar={goToBar}

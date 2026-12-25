@@ -12,9 +12,9 @@ The review discloses omitted score and staff presentation, source track names, s
 
 Slash display may come from the part-view configuration or from a beat carrying explicit independent sounded notes. Every bar needs written notes or rests for its full duration, and beat-level slash display needs independent sounded notes.
 
-## Blocking guitar techniques
+## Guitar techniques
 
-The review locates authored palm mute, slides, bends, hammer-ons or pull-offs, vibrato and let ring at the first affected written beat of each track. Ties are refused. Unrecognized playback and notation semantics still block editing. Diagnostics identify the source part in master-track order and add the measure, voice and beat when those are known.
+The [Let ring importer](let-ring-import.md) preserves qualified per-note marks for explicitly identified GP7 and GP8 scores. Unsupported Let ring sources stay outside the editable profile. The review locates authored palm mute, slides, bends, hammer-ons or pull-offs and vibrato at the first affected written beat of each track. Ties are refused. Unrecognized playback and notation semantics still block editing. Diagnostics identify the source part in master-track order and add the measure, voice and beat when those are known.
 
 ## Verification
 

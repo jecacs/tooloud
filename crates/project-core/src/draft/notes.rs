@@ -182,7 +182,7 @@ impl Draft<'_> {
         self.change_note(
             note,
             CommandResult::AccidentalChanged { note },
-            |part, instrument, current| {
+            |_, part, instrument, current| {
                 let current_written = written_pitch(part, instrument, current)
                     .map_err(|_| Rejection::Note(EditError::WrongInstrumentKind))?;
                 let target =
@@ -203,6 +203,26 @@ impl Draft<'_> {
         )
     }
 
+    /// Assigns Let ring to a note in an ordinary event.
+    pub(super) fn set_let_ring(&mut self, note: NoteId, enabled: bool) -> Result<(), Rejection> {
+        self.change_note(
+            note,
+            CommandResult::LetRingChanged { note },
+            |home, _, _, current| {
+                if matches!(home, NoteHome::Grace(_)) {
+                    return Err(Rejection::LetRingOnGrace(note));
+                }
+                let NoteContent::Fretted(fretted) = current.content() else {
+                    return Err(Rejection::Note(EditError::WrongInstrumentKind));
+                };
+                Ok(Note::new(
+                    note,
+                    NoteContent::Fretted(fretted.with_let_ring(enabled)),
+                ))
+            },
+        )
+    }
+
     /// Replaces a note of an ordinary or a grace event with the result of an
     /// edit to it.
     ///
@@ -214,7 +234,7 @@ impl Draft<'_> {
         &mut self,
         id: NoteId,
         result: CommandResult,
-        edit: impl FnOnce(PartId, &InstrumentAssignment, &Note) -> Result<Note, Rejection>,
+        edit: impl FnOnce(NoteHome, PartId, &InstrumentAssignment, &Note) -> Result<Note, Rejection>,
     ) -> Result<(), Rejection> {
         if self.created_notes.contains(&id) {
             return Err(Rejection::UnknownNote(id));
@@ -256,8 +276,12 @@ impl Draft<'_> {
             .ok_or(Rejection::UnknownNote(id))?;
         let part_id = part.id();
         let instrument = part.instrument().clone();
-        let note = checked(part_id, &instrument, edit(part_id, &instrument, &current)?)
-            .map_err(Rejection::Note)?;
+        let note = checked(
+            part_id,
+            &instrument,
+            edit(home, part_id, &instrument, &current)?,
+        )
+        .map_err(Rejection::Note)?;
         let changed = note != current;
         let measure = match home {
             NoteHome::Ordinary(event_id) => {
@@ -810,8 +834,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             from: note(from),
             to: note(to),
         },
-        // Work stages reject placements before binding their commands.
-        Command::PlaceEvent { .. } => command.clone(),
+        // Work stages reject these local edits before binding their commands.
+        Command::PlaceEvent { .. } | Command::SetLetRing { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

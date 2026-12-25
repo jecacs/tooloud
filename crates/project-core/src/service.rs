@@ -950,10 +950,12 @@ impl CommandService {
                 commands,
                 playability,
             } => {
-                if commands
-                    .iter()
-                    .any(|command| matches!(command, Command::PlaceEvent { .. }))
-                {
+                if commands.iter().any(|command| {
+                    matches!(
+                        command,
+                        Command::PlaceEvent { .. } | Command::SetLetRing { .. }
+                    )
+                }) {
                     return Err(CommandError::Denied);
                 }
                 let (checked, issued) = build(&self.snapshot, commands, *playability);

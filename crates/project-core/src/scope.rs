@@ -275,6 +275,7 @@ impl Grant {
             CommandError::OutOfScope { dependency, .. } => reads(*dependency),
             CommandError::Rejected { reason, .. } => match *reason {
                 Rejection::LinkedOccurrence { clip, .. } => readable(&Command::UnlinkClip { clip }),
+                Rejection::LetRingOnGrace(_) => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {
                     let mut measures = snapshot.timeline().measures().iter();

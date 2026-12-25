@@ -250,6 +250,7 @@ fn expected_g1() -> NoteDescription {
             midi: 64,
             fingering: fingering(1, 0),
             capo: Capo::NONE,
+            let_ring: false,
         },
         diagnostics: Vec::new(),
     }
@@ -265,6 +266,7 @@ fn g1_at_fret_two() -> NoteDescription {
             midi: 66,
             fingering: fingering(1, 2),
             capo: Capo::NONE,
+            let_ring: false,
         },
         ..expected_g1()
     }
@@ -554,6 +556,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             midi,
             fingering: fingering(1, fret),
             capo: Capo::NONE,
+            let_ring: false,
         },
         ..expected_g1()
     }
@@ -578,6 +581,7 @@ fn b3_on_beat_two(event: EventId, note: NoteId) -> NoteDescription {
             midi: 59,
             fingering: fingering(2, 0),
             capo: Capo::NONE,
+            let_ring: false,
         },
         ..expected_g1()
     }
@@ -2664,6 +2668,7 @@ mod history {
                 midi: 61,
                 fingering: fingering(2, 2),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -2681,6 +2686,7 @@ mod history {
                 midi: 61,
                 fingering: fingering(2, 2),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -2691,6 +2697,7 @@ mod history {
                 midi: 61,
                 fingering: fingering(2, 2),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..c_sharp.clone()
         };
@@ -3070,6 +3077,7 @@ mod batches {
                 midi: 59,
                 fingering: fingering(2, 0),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -3524,6 +3532,7 @@ mod events {
                 midi: 59,
                 fingering: fingering(2, 0),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -3621,6 +3630,7 @@ mod events {
                 midi: 55,
                 fingering: fingering(3, 0),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -3770,6 +3780,7 @@ mod events {
                 midi: 59,
                 fingering: fingering(2, 0),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -4007,6 +4018,7 @@ mod shared_example {
                 midi: 59,
                 fingering: fingering(2, 0),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..chord_e4.clone()
         };
@@ -4149,6 +4161,7 @@ mod written_pitch {
                 midi: 60,
                 fingering: fingering(2, 1),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };
@@ -4258,6 +4271,7 @@ mod written_pitch {
                 midi: 61,
                 fingering: fingering(2, 2),
                 capo: Capo::NONE,
+                let_ring: false,
             },
             ..expected_g1()
         };

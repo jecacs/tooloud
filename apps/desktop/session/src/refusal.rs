@@ -59,6 +59,10 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "noPlayableString",
             "No free string of this instrument can play that pitch.",
         ),
+        Rejection::LetRingOnGrace(_) => refuse(
+            "letRingOnGrace",
+            "Let ring can only mark a fretted note with written duration.",
+        ),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
             "unknownEvent",

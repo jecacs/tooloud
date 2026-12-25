@@ -228,6 +228,7 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
           {note?.written && <Fact label="Written">{pitchText(note.written)}</Fact>}
           {note?.sounding && <Fact label="Sounding">{pitchText(note.sounding)}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
+          {note?.letRing && <Fact label="Technique">Let ring</Fact>}
           {facts.caretPitch && facts.caretPitch !== (note?.written && pitchText(note.written)) && (
             <Fact label="Caret pitch">{facts.caretPitch}</Fact>
           )}

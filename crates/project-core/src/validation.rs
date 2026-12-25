@@ -13,9 +13,9 @@ use crate::exact::Fraction;
 use crate::identity::IdentityValue;
 use crate::score::{TieEnd, TieShape};
 use crate::{
-    DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, GraceEvent, GraceEventId,
-    InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note, NoteContent,
-    NoteId, OrdinaryLength, Part, PartId, PitchedInstrument, Project, Rational, Score,
+    DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, FrettedNote, GraceEvent,
+    GraceEventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note,
+    NoteContent, NoteId, OrdinaryLength, Part, PartId, PitchedInstrument, Project, Rational, Score,
     SpelledPitch, Staff, StaffId, StringNumber, StructureError, Tie, Timeline, Track, Voice,
     VoiceNumber, VoiceSlot,
 };
@@ -94,13 +94,7 @@ pub(crate) fn note_facts(
 ) -> Result<NoteFacts, StructureError> {
     match (instrument, note.content()) {
         (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(entry)) => {
-            fretted_note_facts(
-                fretted,
-                note.id(),
-                entry.sounding(),
-                entry.fingering(),
-                entry.written_override(),
-            )
+            fretted_note_facts(fretted, note.id(), entry)
         }
         (InstrumentAssignment::Pitched(pitched), NoteContent::Pitched(entry)) => {
             pitched_note_facts(
@@ -143,10 +137,10 @@ pub(crate) fn note_facts(
 fn fretted_note_facts(
     instrument: &FrettedInstrument,
     id: NoteId,
-    sounding: SpelledPitch,
-    fingering: crate::Fingering,
-    written_override: Option<SpelledPitch>,
+    note: FrettedNote,
 ) -> Result<NoteFacts, StructureError> {
+    let sounding = note.sounding();
+    let fingering = note.fingering();
     let stopped = instrument.stopped_pitch_number(fingering).ok_or(
         StructureError::StringNotOnInstrument {
             note: id,
@@ -157,7 +151,7 @@ fn fretted_note_facts(
     let written = derive_written_pitch(
         id,
         sounding,
-        written_override,
+        note.written_override(),
         instrument.written_pitch(sounding),
         instrument.written_pitch_number(sounding),
     )?;
@@ -179,6 +173,7 @@ fn fretted_note_facts(
             midi: sounding.midi(),
             fingering,
             capo: instrument.capo(),
+            let_ring: note.let_ring(),
         },
         diagnostics,
     })
@@ -783,6 +778,9 @@ impl<'a> Validator<'a> {
                 return Err(StructureError::DuplicateNote(note.id()));
             }
             self.saw(note.id());
+            if matches!(note.content(), NoteContent::Fretted(fretted) if fretted.let_ring()) {
+                return Err(StructureError::LetRingOnGrace(note.id()));
+            }
             let facts = note_facts(part, instrument, note)?;
             self.diagnostics.extend(facts.diagnostics);
         }

@@ -685,43 +685,75 @@ struct NoteRecord {
     sounding: Pitch,
     stop: Option<Stop>,
     written: Option<Pitch>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "present_let_ring"
+    )]
+    let_ring: bool,
 }
 
 impl NoteRecord {
     fn from_note(note: &Note) -> Result<Self, Error> {
-        let NoteContentRecord(sounding, stop, written) = note.content().try_into()?;
+        let NoteContentRecord(sounding, stop, written, let_ring) = note.content().try_into()?;
         Ok(Self {
             id: Hex(note.id().to_bytes()),
             sounding,
             stop,
             written,
+            let_ring,
         })
     }
 
     fn into_note(self) -> Result<Note, Error> {
         let id = NoteId::from_bytes(self.id.0)?;
-        let content = NoteContentRecord(self.sounding, self.stop, self.written).into_content()?;
+        let content = NoteContentRecord(self.sounding, self.stop, self.written, self.let_ring)
+            .into_content()?;
         Ok(Note::new(id, content))
     }
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct NoteContentRecord(Pitch, Option<Stop>, Option<Pitch>);
+pub(crate) struct NoteContentRecord(
+    Pitch,
+    Option<Stop>,
+    Option<Pitch>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "present_let_ring"
+    )]
+    bool,
+);
+
+fn present_let_ring<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(de::Error::custom("omit the Let ring flag when false"))
+    }
+}
 
 impl TryFrom<NoteContent> for NoteContentRecord {
     type Error = Error;
 
     fn try_from(content: NoteContent) -> Result<Self, Error> {
-        let (sounding, stop, written) = match content {
+        let (sounding, stop, written, let_ring) = match content {
             NoteContent::Fretted(note) => (
                 note.sounding(),
                 Some(note.fingering().into()),
                 note.written_override(),
+                note.let_ring(),
             ),
-            NoteContent::Pitched(note) => (note.sounding(), None, note.written_override()),
+            NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), false),
             NoteContent::Percussion(_) => return Err(Error::Unsupported("unpitched notes")),
         };
-        Ok(Self(sounding.into(), stop, written.map(Into::into)))
+        Ok(Self(
+            sounding.into(),
+            stop,
+            written.map(Into::into),
+            let_ring,
+        ))
     }
 }
 
@@ -731,11 +763,12 @@ impl NoteContentRecord {
         let written = self.2.map(Pitch::into_pitch).transpose()?;
         Ok(match self.1 {
             Some(stop) => {
-                let note = FrettedNote::new(sounding, stop.into_stop()?);
+                let note = FrettedNote::new(sounding, stop.into_stop()?).with_let_ring(self.3);
                 NoteContent::Fretted(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
                 )
             }
+            None if self.3 => return Err(Error::Invalid("Let ring without a fret stop")),
             None => {
                 let note = PitchedNote::new(sounding);
                 NoteContent::Pitched(
@@ -845,6 +878,64 @@ impl ClipRecord {
                 PerformancePosition::new(start.into_rational()?),
             ))),
             None => Ok(clip),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture;
+
+    #[test]
+    fn snapshot_let_ring_flag_is_optional_and_strict() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let note = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
+        assert!(wire.contains(note));
+        let load = |wire: &str| Snapshot::load(wire.as_bytes().to_vec(), digest(wire.as_bytes()));
+        let restored = load(wire).unwrap();
+        assert_eq!(restored.payload, legacy.payload);
+        assert!(
+            !restored
+                .project
+                .describe_note(fixture::g1())
+                .unwrap()
+                .let_ring()
+        );
+
+        let with_fields = |fields: &str| {
+            wire.replacen(note, &format!("{},{fields}}}", &note[..note.len() - 1]), 1)
+        };
+        let marked_wire = with_fields(r#""let_ring":true"#);
+        let restored = load(&marked_wire).unwrap();
+        assert_eq!(restored.payload.as_ref(), marked_wire.as_bytes());
+        assert!(
+            restored
+                .project
+                .describe_note(fixture::g1())
+                .unwrap()
+                .let_ring()
+        );
+
+        for fields in [
+            r#""let_ring":false"#,
+            r#""let_ring":null"#,
+            r#""let_ring":"true""#,
+            r#""let_ring":true,"let_ring":true"#,
+            r#""let_ring":true,"unknown":true"#,
+        ] {
+            assert!(
+                matches!(load(&with_fields(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        for stop in [r#""stop":null,"#, ""] {
+            let without_stop = marked_wire.replacen(r#""stop":[1,0],"#, stop, 1);
+            assert!(matches!(
+                load(&without_stop),
+                Err(Error::Invalid("Let ring without a fret stop"))
+            ));
         }
     }
 }

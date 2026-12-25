@@ -378,6 +378,7 @@ fn note_views(
                     string: fingering.string().get(),
                     fret: fingering.fret().get(),
                 }),
+                let_ring: note.let_ring(),
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };

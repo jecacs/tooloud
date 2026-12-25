@@ -14,6 +14,7 @@ pub(super) struct Reader<'graph, 'source> {
     rhythms: BTreeMap<&'source str, (Rhythm, BTreeSet<&'static str>)>,
     notes: BTreeMap<&'source str, CheckedNote>,
     format: SourceFormat,
+    explicit_modern_version: bool,
 }
 
 struct CheckedNote {
@@ -26,12 +27,14 @@ impl<'graph, 'source> Reader<'graph, 'source> {
     pub fn new(
         beats: &'graph BTreeMap<&'source str, BeatSource<'source>>,
         format: SourceFormat,
+        explicit_modern_version: bool,
     ) -> Self {
         Self {
             beats,
             rhythms: BTreeMap::new(),
             notes: BTreeMap::new(),
             format,
+            explicit_modern_version,
         }
     }
 
@@ -236,6 +239,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             }
         };
         losses.extend(checked.losses.iter().copied());
+        if checked.value.let_ring && !self.explicit_modern_version {
+            technique(review, "gpLetRing", "let ring", location);
+        }
         for &(code, name) in &checked.techniques {
             technique(review, code, name, location);
         }
@@ -251,9 +257,7 @@ fn note_techniques(note: &Node) -> Vec<(&'static str, &'static str)> {
         }
     };
     for node in &note.children {
-        if node.name == "LetRing" {
-            add(("gpLetRing", "let ring"));
-        } else if note_vibrato(node) {
+        if note_vibrato(node) {
             add(("gpVibrato", "vibrato"));
         } else if node.name == "Properties" {
             for property in &node.children {
@@ -379,6 +383,15 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
             "GP ties are outside this bounded guitar projection.",
         ));
     }
+    let let_ring = optional(node, "LetRing")?;
+    if node.attribute("LetRing").is_some()
+        || let_ring.is_some_and(|mark| !plain_field(mark) || !mark.text().is_empty())
+    {
+        return Err(problem(
+            "gpLetRing",
+            "A GP LetRing marker must be an empty note field.",
+        ));
+    }
     extras_with(
         node,
         &["Properties", "InstrumentArticulation", "LetRing"],
@@ -439,6 +452,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         midi,
         concert,
         written,
+        let_ring: let_ring.is_some(),
     })
 }
 

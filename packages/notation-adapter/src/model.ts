@@ -125,6 +125,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
     }
   }
   score.finish(settings);
+  keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
   return { score, barCount, bars, notes, rows };
 }
@@ -148,6 +149,17 @@ const ATTRIBUTED_BAR_COUNT = 11;
 
 /** Differs from every real meter, so the next real one is printed again. */
 const NO_METER = { beats: 255, unit: 4 };
+
+/** alphaTab carries beat effects into following rests and spaces. Silence ends this mark. */
+function keepLetRingOnNotes(bars: Iterable<model.Bar>): void {
+  for (const { voices } of bars) {
+    for (const { beats } of voices) {
+      for (const beat of beats) {
+        if (beat.isRest) beat.isLetRing = false;
+      }
+    }
+  }
+}
 
 /**
  * alphaTab centers whatever fills a whole bar. That is right for a rest, but a
@@ -227,6 +239,7 @@ function buildNote(view: NoteView, instrument: Instrument): model.Note {
     // alphaTab counts the strings from the lowest one.
     note.string = instrument.strings.length - view.stop.string + 1;
     note.fret = view.stop.fret;
+    note.isLetRing = view.letRing === true;
   }
   if (instrument.kind === "percussion") {
     note.percussionArticulation = isGeneralMidiDrum(view.midi) ? view.midi : UNKNOWN_DRUM.id;

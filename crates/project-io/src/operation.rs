@@ -47,6 +47,8 @@ pub enum Edit {
         fingering: Fingering,
         key: KeySignature,
     },
+    /// Sets or clears Let ring on an ordinary fretted note.
+    SetLetRing { note: NoteId, enabled: bool },
     /// Inserts one pitched or fretted note.
     InsertNote {
         voice: VoiceSlot,
@@ -122,6 +124,7 @@ impl From<Edit> for Command {
                 fingering,
                 key,
             },
+            Edit::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
             Edit::InsertNote {
                 voice,
                 at,
@@ -227,6 +230,7 @@ impl TryFrom<&Command> for Edit {
                 fingering,
                 key,
             },
+            Command::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
             Command::InsertNote {
                 voice,
                 position: at,
@@ -610,6 +614,7 @@ type Slot = (Id, u8);
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum EditRecord {
     ChangeFret(Id, Stop, i8),
+    SetLetRing(Id, bool),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
     AddChordTone(Id, Input),
@@ -702,6 +707,7 @@ impl EditRecord {
                 fingering,
                 key,
             } => Self::ChangeFret(Hex(note.to_bytes()), fingering.into(), key.fifths()),
+            Edit::SetLetRing { note, enabled } => Self::SetLetRing(Hex(note.to_bytes()), enabled),
             Edit::InsertRest { voice, at, value } => {
                 Self::InsertRest(slot(voice), at.into(), value.into())
             }
@@ -792,6 +798,10 @@ impl EditRecord {
                 note: NoteId::from_bytes(note.0)?,
                 fingering: stop.into_stop()?,
                 key: KeySignature::new(key)?,
+            },
+            Self::SetLetRing(note, enabled) => Edit::SetLetRing {
+                note: NoteId::from_bytes(note.0)?,
+                enabled,
             },
             Self::InsertNote(voice, at, value, input) => Edit::InsertNote {
                 voice: slot(voice)?,
@@ -1402,6 +1412,97 @@ mod tests {
             let bad = wire.replacen(original, malformed, 1);
             assert_ne!(bad, wire);
             assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn placed_let_ring_flag_has_one_canonical_encoding() {
+        let Edit::PlaceEvent {
+            voice,
+            measure,
+            offset,
+            value,
+            mut notes,
+        } = placed(MeasureRef::Existing(MeasureId::new(5).unwrap()))
+        else {
+            unreachable!()
+        };
+        let unmarked = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
+        let marked = r#"[["f","sharp",4],[1,2],["g","flat",5],true]"#;
+        let legacy = request(vec![Edit::PlaceEvent {
+            voice,
+            measure,
+            offset,
+            value,
+            notes: notes.clone(),
+        }]);
+        let legacy_wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        assert!(legacy_wire.contains(unmarked));
+        assert_eq!(Request::from_bytes(legacy_wire.as_bytes()).unwrap(), legacy);
+
+        let NoteContent::Fretted(tone) = notes[0] else {
+            unreachable!()
+        };
+        notes[0] = NoteContent::Fretted(tone.with_let_ring(true));
+        let request = request(vec![Edit::PlaceEvent {
+            voice,
+            measure,
+            offset,
+            value,
+            notes,
+        }]);
+        let bytes = request.to_bytes().unwrap();
+        let wire = String::from_utf8(bytes).unwrap();
+        assert_eq!(wire, legacy_wire.replacen(unmarked, marked, 1));
+        assert_eq!(Request::from_bytes(wire.as_bytes()).unwrap(), request);
+        for malformed in [
+            r#"[["f","sharp",4],[1,2],["g","flat",5],false]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],null]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],1]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],true,true]"#,
+            r#"[["f","sharp",4],null,["g","flat",5],true]"#,
+            r#"[["f","sharp",4],["g","flat",5],true]"#,
+        ] {
+            let bad = wire.replacen(marked, malformed, 1);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_let_ring_requires_exact_arguments_and_an_edit_receipt() {
+        let note = NoteId::new(9).unwrap();
+        for enabled in [true, false] {
+            let request = request(vec![Edit::SetLetRing { note, enabled }]);
+            let bytes = request.to_bytes().unwrap();
+            let wire = String::from_utf8(bytes.clone()).unwrap();
+            let args = format!(r#"["00000000000000000000000000000009",{enabled}]"#);
+            assert!(wire.contains(&format!(r#""set_let_ring":{args}"#)));
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+            for malformed in [
+                r#"["00000000000000000000000000000009"]"#,
+                r#"["00000000000000000000000000000009",null]"#,
+                r#"["00000000000000000000000000000009",true,false]"#,
+                r#"["00000000000000000000000000000000",true]"#,
+            ] {
+                let bad = wire.replacen(&args, malformed, 1);
+                assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+            }
+            let transaction = Transaction {
+                session: request.session,
+                id: TransactionId::new(1).unwrap(),
+            };
+            for effect in [
+                Effect::Undone(transaction, transaction),
+                Effect::Edited(transaction, vec![Assigned::Rest(EventId::new(10).unwrap())]),
+            ] {
+                let receipt = Receipt::at(&request, 2, Revision::new(1), effect);
+                assert!(
+                    Recorded::new(bytes.clone(), &receipt)
+                        .unwrap()
+                        .validate()
+                        .is_err()
+                );
+            }
         }
     }
 

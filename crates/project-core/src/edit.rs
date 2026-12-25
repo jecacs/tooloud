@@ -20,9 +20,9 @@ use crate::project::derive_description;
 use crate::score::NoteInContext;
 use crate::validation::{note_facts, written_pitch};
 use crate::{
-    Capo, Fingering, Fret, FrettedInstrument, InstrumentAssignment, KeySignature, Note,
-    NoteContent, NoteDescription, NoteId, PartId, PercussionSoundId, PitchedInstrument, Project,
-    SpelledPitch, StringNumber, StructureError,
+    Capo, Fingering, Fret, FrettedInstrument, FrettedNote, InstrumentAssignment, KeySignature,
+    Note, NoteContent, NoteDescription, NoteId, PartId, PercussionSoundId, PitchedInstrument,
+    Project, SpelledPitch, StringNumber, StructureError,
 };
 
 /// A proposed replacement of one source note. Nothing has changed yet.
@@ -274,7 +274,7 @@ pub(crate) fn refretted(
     if stopped == entry.sounding().midi() {
         Ok(restrung(current, fingering))
     } else {
-        spelled_fretted(current.id(), stopped, fingering, key)
+        spelled_fretted(current.id(), stopped, fingering, key, entry.let_ring())
     }
 }
 
@@ -290,7 +290,7 @@ pub(crate) fn fretted(
         return Err(EditError::WrongInstrumentKind);
     };
     let stopped = stopped_midi(fretted, fingering)?;
-    spelled_fretted(id, stopped, fingering, key)
+    spelled_fretted(id, stopped, fingering, key, false)
 }
 
 /// Returns what a notation edit of `current` to `written` produces.
@@ -309,7 +309,12 @@ pub(crate) fn rewritten(
             if let Some(fret) = fretted.fret_for(string, sounding.midi()) {
                 let fingering = Fingering::new(string, fret);
                 let note = fretted_written_replacement(
-                    part, instrument, fretted, current, written, sounding, fingering,
+                    part,
+                    instrument,
+                    fretted,
+                    current,
+                    written,
+                    entry.with_stop_at_pitch(sounding, fingering),
                 );
                 return Ok(Rewritten::Note(note));
             }
@@ -343,14 +348,19 @@ pub(crate) fn rewritten_on(
     written: SpelledPitch,
     string: StringNumber,
 ) -> Result<Note, EditError> {
-    let (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(_)) =
+    let (InstrumentAssignment::Fretted(fretted), NoteContent::Fretted(entry)) =
         (instrument, current.content())
     else {
         return Err(EditError::WrongInstrumentKind);
     };
     let (sounding, fingering) = stop_on(fretted, written, string)?;
     Ok(fretted_written_replacement(
-        part, instrument, fretted, current, written, sounding, fingering,
+        part,
+        instrument,
+        fretted,
+        current,
+        written,
+        entry.with_stop_at_pitch(sounding, fingering),
     ))
 }
 
@@ -448,7 +458,7 @@ pub(crate) fn retune_note_preserve_frets(
             .ok()
             .filter(|midi| *midi <= 127)
             .ok_or(EditError::UnrepresentableSoundingPitch)?;
-        spelled_fretted(current.id(), midi, fingering, key)?
+        spelled_fretted(current.id(), midi, fingering, key, entry.let_ring())?
     };
     Ok(updated)
 }
@@ -552,7 +562,10 @@ fn drop_invalid_override(instrument: &FrettedInstrument, note: Note) -> Note {
         Some(written)
             if i32::from(written.midi()) != instrument.written_pitch_number(entry.sounding()) =>
         {
-            Note::fretted(note.id(), entry.sounding(), entry.fingering())
+            Note::new(
+                note.id(),
+                NoteContent::Fretted(entry.without_written_override()),
+            )
         }
         _ => note,
     }
@@ -595,11 +608,13 @@ fn spelled_fretted(
     midi: u8,
     fingering: Fingering,
     key: KeySignature,
+    let_ring: bool,
 ) -> Result<Note, EditError> {
     let sounding = key
         .spell(midi)
         .ok_or(EditError::UnrepresentableSoundingPitch)?;
-    Ok(Note::fretted(id, sounding, fingering))
+    let fretted = FrettedNote::new(sounding, fingering).with_let_ring(let_ring);
+    Ok(Note::new(id, NoteContent::Fretted(fretted)))
 }
 
 /// Finds the stop on a chosen string for a requested written pitch.
@@ -634,15 +649,14 @@ fn fretted_written_replacement(
     fretted: &FrettedInstrument,
     current: &Note,
     written: SpelledPitch,
-    sounding: SpelledPitch,
-    fingering: Fingering,
+    replacement: FrettedNote,
 ) -> Note {
     if written_pitch(part, instrument, current).ok() == Some(written) {
-        restrung(current, fingering)
+        restrung(current, replacement.fingering())
     } else {
         fretted_as_written(
             fretted,
-            Note::fretted(current.id(), sounding, fingering),
+            Note::new(current.id(), NoteContent::Fretted(replacement)),
             written,
         )
     }
@@ -672,13 +686,10 @@ fn restrung(note: &Note, fingering: Fingering) -> Note {
     let NoteContent::Fretted(entry) = note.content() else {
         return note.clone();
     };
-    let moved = Note::fretted(note.id(), entry.sounding(), fingering);
-    match entry.written_override() {
-        Some(written) => moved
-            .with_written_override(written)
-            .expect("fretted notes accept written overrides"),
-        None => moved,
-    }
+    Note::new(
+        note.id(),
+        NoteContent::Fretted(entry.with_fingering(fingering)),
+    )
 }
 
 /// Pairs a replacement note with its description in place of the source note.

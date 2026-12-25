@@ -220,10 +220,11 @@ impl<'a> Draft<'a> {
             } => self.change_note(
                 note,
                 CommandResult::FretChanged { note },
-                |part, instrument, current| {
+                |_, part, instrument, current| {
                     refretted(part, instrument, current, fingering, key).map_err(Rejection::Note)
                 },
             ),
+            Command::SetLetRing { note, enabled } => self.set_let_ring(note, enabled),
             Command::ChangeWrittenPitch {
                 note,
                 written,
@@ -231,7 +232,7 @@ impl<'a> Draft<'a> {
             } => self.change_note(
                 note,
                 CommandResult::WrittenPitchChanged { note },
-                |part, instrument, current| match string {
+                |_, part, instrument, current| match string {
                     Some(string) => rewritten_on(part, instrument, current, written, string)
                         .map_err(Rejection::Note),
                     None => match rewritten(part, instrument, current, written)
@@ -251,7 +252,7 @@ impl<'a> Draft<'a> {
             Command::ChangePercussionSound { note, sound } => self.change_note(
                 note,
                 CommandResult::PercussionSoundChanged { note },
-                |_part, instrument, current| {
+                |_, _, instrument, current| {
                     percussion_note(instrument, current.id(), sound).map_err(Rejection::Note)
                 },
             ),

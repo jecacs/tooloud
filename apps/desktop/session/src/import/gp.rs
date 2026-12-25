@@ -19,12 +19,12 @@ use zip::write::SimpleFileOptions;
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
     archive::Archive,
-    build::{GP_TRACK_LIMIT, GpQualification},
+    build::{GP_TRACK_LIMIT, GpLetRing, GpQualification},
     parse_musicxml, xml,
 };
 
 const MAX_GPIF: usize = 16 * 1024 * 1024;
-const MAX_PROJECTION: usize = 65_536;
+pub(super) const MAX_PROJECTION: usize = 65_536;
 const SCORE_PATH: &str = "Content/score.gpif";
 #[derive(Default)]
 struct Review {
@@ -52,9 +52,9 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let mut review = Review::default();
     let mut candidate = match load(&mut source, bytes, &mut review) {
-        Ok((projection, qualification)) => {
+        Ok((mut projection, qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
-            restore_source_locations(&mut candidate, &projection);
+            restore_source_locations(&mut candidate, &mut projection);
             candidate.gp_qualification = qualification;
             candidate
         }
@@ -73,10 +73,12 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     candidate
 }
 
-fn restore_source_locations(candidate: &mut Candidate, projection: &projection::Projection) {
+fn restore_source_locations(candidate: &mut Candidate, projection: &mut projection::Projection) {
     for diagnostic in &mut candidate.report.diagnostics {
         if let Some(location) = &mut diagnostic.location {
-            location.element = projection.source_beat(*location);
+            location.element = projection
+                .source_child(*location)
+                .map_or(0, |child| child.source_beat);
         }
     }
     let Some(score) = &mut candidate.score else {
@@ -86,19 +88,48 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
         for staff in &mut part.staves {
             for event in staff.voices.values_mut().flatten() {
                 for note in &mut event.notes {
-                    note.location.element = projection.source_beat(note.location);
-                    if note.location.element == 0 {
-                        let location = note.location;
+                    // The generated XML child identifies a tone before chord
+                    // members receive the same source beat ordinal.
+                    let location = note.location;
+                    let child = projection.source_child(location);
+                    let Some(child) = child.filter(|child| child.source_beat != 0) else {
                         candidate.fatal(
                             "gpLocation",
                             "A GP note lost its source beat during validation.",
                             Some(location),
                         );
                         return;
+                    };
+                    note.location.element = child.source_beat;
+                    if let Some(stop) = child.let_ring.take() {
+                        if event.grace.is_some()
+                            || note.tie_start
+                            || note.tie_stop
+                            || note.stop != Some(stop)
+                            || note.written.is_none()
+                            || note.sound.is_some()
+                        {
+                            let location = note.location;
+                            candidate.fatal(
+                                "gpLetRing",
+                                "A verified GP Let ring tone lost its ordinary fretted position during validation.",
+                                Some(location),
+                            );
+                            return;
+                        }
+                        note.let_ring = true;
                     }
                 }
             }
         }
+    }
+    if projection.has_unmatched_marks() {
+        candidate.fatal(
+            "gpLetRing",
+            "A verified GP Let ring tone was lost during validation.",
+            None,
+        );
+        return;
     }
     candidate.report.capabilities = [
         "writtenPitch",
@@ -147,11 +178,15 @@ fn load(
                 dynamics: None,
                 final_trailing_gap: profile.allow_trailing_gap,
                 additional_dynamics: Vec::new(),
+                let_ring: None,
             })
         } else {
             None
         };
-        return Ok((projection::score_xml(&[score], None)?, qualification));
+        return Ok((
+            projection::score_xml(&[score], None, projection::RingProjection::Legacy)?,
+            qualification,
+        ));
     }
     if bytes.starts_with(b"BCFS") || bytes.starts_with(b"BCFZ") {
         source.format = SourceFormat::Gp6;
@@ -290,12 +325,38 @@ fn finish_gpif(
         review.warnings.append(&mut track.review.warnings);
     }
     let scores = alpha_tab(mode, canonical)?;
-    let rendered = projection::score_xml(&scores, Some(&inspected))?;
-    let qualification = if review.losses.is_empty() {
+    let mut qualification = if review.losses.is_empty() {
         qualify_tracks(source.format, &inspected)
     } else {
         None
     };
+    let mut ring = projection::RingProjection::Legacy;
+    if let Some(version) = source.modern_gp_version() {
+        ring = projection::RingProjection::Compare;
+        let mut tones = inspected
+            .iter()
+            .enumerate()
+            .flat_map(|(part, track)| track.let_ring_tones(part as u16 + 1))
+            .peekable();
+        if let Some(first) = tones.peek() {
+            if let Some(proof) = &mut qualification {
+                proof.let_ring = Some(GpLetRing {
+                    version: version.to_owned(),
+                    tones: tones.collect(),
+                });
+                ring = projection::RingProjection::Preserve;
+            } else {
+                review.losses.push(
+                    problem(
+                        "gpLetRing",
+                        "Let ring requires a qualified Guitar Pro 7 or 8 score.",
+                    )
+                    .at(first.location),
+                );
+            }
+        }
+    }
+    let rendered = projection::score_xml(&scores, Some(&inspected), ring)?;
     Ok((rendered, qualification))
 }
 

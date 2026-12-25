@@ -12,6 +12,8 @@ The [score workflow checkpoint](docs/compatibility/sprint1-score-workflows.md) c
 
 For the current local editor, start with the [two-guitar walkthrough](apps/desktop/README.md#edit-two-guitars). The [track interface](docs/compatibility/track-window.md), [Rust session](docs/compatibility/track-session.md) and [import qualifications](docs/compatibility/gp-track-qualification.md) extend the single-guitar checkpoint above. The selected part controls note input. Whole bars and preview use every track. Native Apple Silicon qualification remains open.
 
+For the next local guitar increment, try [Let ring](apps/desktop/README.md#let-a-string-ring) and check [stored record compatibility](docs/compatibility/let-ring-storage.md#record-compatibility). The per-note flag flows through a musician's local commands, Save and Undo. Keep broader import support, active playback behavior and target-platform evidence separate.
+
 ## Working without previous sessions
 
 The repository contains everything needed for work on the Rust core once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.5 evidence](docs/compatibility/m0.5-time-and-placement.md) and the specification of the package the owner assigns. The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.

@@ -221,6 +221,7 @@ pub struct GraceEvent {
 
 impl GraceEvent {
     /// Creates a grace event holding a single note.
+    /// Project validation rejects a grace note carrying Let ring.
     pub fn new(
         id: GraceEventId,
         position: MeasurePosition,
@@ -241,6 +242,7 @@ impl GraceEvent {
 
     /// Creates a grace chord holding one or more notes (up to
     /// [`Event::MAX_NOTES`]).
+    /// Project validation rejects a grace note carrying Let ring.
     pub fn chord(
         id: GraceEventId,
         position: MeasurePosition,
@@ -1100,22 +1102,23 @@ impl Event {
     }
 }
 
-/// Content of a note on a fretted instrument: spelled sounding pitch, chosen
-/// string and fret, and optional written spelling override.
+/// Content of a note on a fretted instrument.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FrettedNote {
     sounding: SpelledPitch,
     fingering: Fingering,
     written_override: Option<SpelledPitch>,
+    let_ring: bool,
 }
 
 impl FrettedNote {
-    /// Creates fretted note content without a written spelling override.
+    /// Creates fretted note content without a written spelling override or Let ring.
     pub const fn new(sounding: SpelledPitch, fingering: Fingering) -> Self {
         Self {
             sounding,
             fingering,
             written_override: None,
+            let_ring: false,
         }
     }
 
@@ -1123,6 +1126,47 @@ impl FrettedNote {
     pub const fn with_written_override(self, written: SpelledPitch) -> Self {
         Self {
             written_override: Some(written),
+            ..self
+        }
+    }
+
+    /// Sets or clears Let ring. Project validation requires an ordinary event
+    /// for a marked note. The event's written duration is independent.
+    pub const fn with_let_ring(self, enabled: bool) -> Self {
+        Self {
+            let_ring: enabled,
+            ..self
+        }
+    }
+
+    /// Returns whether the note carries Let ring.
+    pub const fn let_ring(self) -> bool {
+        self.let_ring
+    }
+
+    /// Changes the stop while retaining the pitch and its written spelling.
+    pub(crate) const fn with_fingering(self, fingering: Fingering) -> Self {
+        Self { fingering, ..self }
+    }
+
+    /// Replaces the pitch and stop and clears the old written override.
+    pub(crate) const fn with_stop_at_pitch(
+        self,
+        sounding: SpelledPitch,
+        fingering: Fingering,
+    ) -> Self {
+        Self {
+            sounding,
+            fingering,
+            written_override: None,
+            ..self
+        }
+    }
+
+    /// Drops the override so the instrument derives the written pitch.
+    pub(crate) const fn without_written_override(self) -> Self {
+        Self {
+            written_override: None,
             ..self
         }
     }

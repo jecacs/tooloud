@@ -857,6 +857,7 @@ fn written_note(
             sound: Some(sound as u16),
             tie_start,
             tie_stop,
+            let_ring: false,
             location,
         }));
     }
@@ -908,6 +909,7 @@ fn written_note(
         sound: None,
         tie_start,
         tie_stop,
+        let_ring: false,
         location,
     }))
 }
