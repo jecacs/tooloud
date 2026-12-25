@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::media::{self, Evidence};
+use crate::media::{self, Evidence, Status, Unverified};
 use crate::{Error, Point, Record, Registration, Result, Store};
 
 /// The result of reconciling one take under exclusive custody.
@@ -60,7 +60,8 @@ pub enum Disposition {
 /// old receipt even if a later Undo changed the current disposition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    /// The exact source and extents referenced by the decision.
+    /// The original accepted offer, including its observation at acceptance.
+    /// See [Store::evidence] for current observations.
     pub offer: Offer,
     /// The caller's operation identity within this fixture lineage.
     pub operation: u128,
@@ -104,6 +105,103 @@ struct Decision {
     operation: u128,
     choice: Choice,
     parent: Option<u128>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<ReceiptObservation>,
+}
+
+/// Freeze the forensic observations delivered in the initial receipt. Each
+/// reconciliation still derives and verifies the media and extent map from
+/// the journal prefix identified by MediaRef.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptObservation {
+    status: Status,
+    segments: u32,
+    uncertain_bytes: u64,
+    unverified: Vec<Unverified>,
+    damaged_at: Option<u64>,
+}
+
+impl ReceiptObservation {
+    fn new(evidence: &Evidence) -> Self {
+        Self {
+            status: evidence.status,
+            segments: evidence.segments,
+            uncertain_bytes: evidence.uncertain_bytes,
+            unverified: evidence.unverified.clone(),
+            damaged_at: evidence.damaged_at,
+        }
+    }
+
+    fn restore(&self, registration: &Registration, evidence: &mut Evidence) -> Result<()> {
+        let invalid = || Error::Invalid("inconsistent receipt observation");
+        let last = evidence.extents.last().ok_or_else(invalid)?;
+        // A newly damaged progress record after a verified close can mask
+        // the closed status without changing the verified generation.
+        let compatible_status = self.status == evidence.status
+            || matches!(self.status, Status::Closed { .. }) && evidence.damaged_at.is_some()
+            || matches!(evidence.status, Status::Closed { .. }) && self.damaged_at.is_some();
+        if !compatible_status
+            || self.status == Status::Cancelled
+            || matches!(self.status, Status::Closed { at, .. } if at != last.device.end)
+            || self
+                .damaged_at
+                .is_some_and(|at| at != evidence.generation || self.status != Status::Interrupted)
+        {
+            return Err(invalid());
+        }
+
+        let verified_frames = evidence
+            .extents
+            .iter()
+            .rev()
+            .find_map(|span| span.file.as_ref().map(|frames| frames.end))
+            .ok_or_else(invalid)?;
+        let segment_frames = u64::from(registration.segment_frames);
+        let mut observed = verified_frames.div_ceil(segment_frames);
+        let mut previous = None;
+        let mut bytes = 0u64;
+        for tail in &self.unverified {
+            if u64::from(tail.segment) >= media::MAX_RECORDS
+                || previous.is_some_and(|before| before >= tail.segment)
+            {
+                return Err(invalid());
+            }
+            let first = u64::from(tail.segment) * segment_frames;
+            let frames = verified_frames.saturating_sub(first).min(segment_frames);
+            if frames == 0 {
+                observed += 1;
+            }
+            let start = if frames == 0 && tail.bytes.end < media::HEADER_BYTES {
+                0
+            } else {
+                media::HEADER_BYTES + frames * u64::from(registration.width())
+            };
+            if tail.bytes.start != start {
+                return Err(invalid());
+            }
+            let count = tail
+                .bytes
+                .end
+                .checked_sub(tail.bytes.start)
+                .filter(|count| *count > 0)
+                .ok_or_else(invalid)?;
+            bytes = bytes.checked_add(count).ok_or_else(invalid)?;
+            previous = Some(tail.segment);
+        }
+        if bytes != self.uncertain_bytes
+            || observed > u64::from(self.segments)
+            || u64::from(self.segments) > media::MAX_RECORDS
+        {
+            return Err(invalid());
+        }
+        evidence.status = self.status;
+        evidence.segments = self.segments;
+        evidence.uncertain_bytes = self.uncertain_bytes;
+        evidence.unverified.clone_from(&self.unverified);
+        evidence.damaged_at = self.damaged_at;
+        Ok(())
+    }
 }
 
 impl Decision {
@@ -160,6 +258,20 @@ impl Store {
     pub fn scan(&self, take: u128) -> Result<Scan> {
         let _custody = self.lock()?;
         self.scan_locked(take)
+    }
+
+    /// Inspect the current journal and original media under exclusive custody.
+    /// This reports newly observed damage even after a decision has committed
+    /// its own observation. It does not publish media or change a disposition.
+    ///
+    /// # Errors
+    ///
+    /// A busy store, invalid registration or unconfirmed synchronization
+    /// prevents inspection.
+    pub fn evidence(&self, take: u128) -> Result<Evidence> {
+        let _custody = self.lock()?;
+        let registration = self.registration(take)?;
+        Ok(media::inspect(self, &registration)?.evidence)
     }
 
     /// Scan every registration. An invalid take does not hide an independent
@@ -305,13 +417,20 @@ impl Store {
                 .check(Point::Recovered)
                 .map_err(|_| Error::Unknown("recovered media acknowledgment"))?;
         }
+        let mut evidence = capture.evidence;
+        if let Some(observation) = initial
+            .as_ref()
+            .and_then(|decision| decision.observation.as_ref())
+        {
+            observation.restore(&registration, &mut evidence)?;
+        }
         for decision in initial.iter().chain(&undo) {
             self.reconcile(&Self::decision_path(&dir, decision.generation))?;
         }
         Ok(Observed::Verified(Box::new(Reconciled {
             offer: Offer {
                 registration,
-                evidence: capture.evidence,
+                evidence,
                 path,
             },
             initial,
@@ -351,6 +470,9 @@ impl Store {
             operation,
             choice,
             parent,
+            observation: parent
+                .is_none()
+                .then(|| ReceiptObservation::new(&offer.evidence)),
         };
         self.publish(
             &Self::decision_path(&dir, generation),
@@ -390,6 +512,7 @@ fn validate_decisions(
         && (first.media != *media
             || first.generation != 1
             || first.parent.is_some()
+            || first.observation.is_none()
             || first.choice == Choice::Undo)
     {
         return Err(Error::Invalid("initial decision identity or generation"));
@@ -402,6 +525,7 @@ fn validate_decisions(
             || undo.operation == first.operation
             || first.choice != Choice::Attach
             || undo.choice != Choice::Undo
+            || undo.observation.is_some()
         {
             return Err(Error::Invalid("undo decision identity or generation"));
         }

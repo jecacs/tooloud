@@ -1,6 +1,6 @@
 use crate::{Error, Registration, Result};
 
-pub(super) const HEADER_BYTES: u64 = 56;
+pub(crate) const HEADER_BYTES: u64 = 56;
 
 /// RIFF/WAVE with a fixed 16-byte fmt chunk, a four-byte fact chunk and
 /// interleaved little-endian IEEE float32 data. All chunks are word aligned.

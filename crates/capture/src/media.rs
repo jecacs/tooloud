@@ -10,9 +10,10 @@ mod wav;
 mod writer;
 
 pub(crate) use scan::{Verified, inspect, recover, verify};
+pub(crate) use wav::HEADER_BYTES;
 pub(crate) use writer::Journal;
 
-const MAX_RECORDS: u64 = 65_536;
+pub(crate) const MAX_RECORDS: u64 = 65_536;
 const MAX_READ_FRAMES: usize = 4_096;
 
 /// Progress acknowledged by the writer before a fault or normal completion.
@@ -81,7 +82,8 @@ pub struct Evidence {
     pub generation: u64,
     /// CRC of the last verified progress record, binding the prefix.
     pub digest: u32,
-    /// Physical bytes outside confirmed payloads, excluding intact headers.
+    /// Physical bytes outside confirmed payloads. A complete 56-byte header
+    /// region is excluded even if malformed. A shorter fragment counts in full.
     pub uncertain_bytes: u64,
     /// Number of segment files observed.
     pub segments: u32,

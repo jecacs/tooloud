@@ -217,6 +217,163 @@ fn exact_attach_retry_after_undo_returns_old_receipt_without_reinsertion() {
 }
 
 #[test]
+fn committed_receipts_survive_changes_to_unverified_bytes() {
+    let fixture = Fixture::new();
+    let dir = fixture.dir(fixture.reg.take);
+    let segment = dir.join("s-0.wav");
+    let mut original = fs::read(&segment).unwrap();
+    let verified_end = original.len() as u64;
+    original.extend([0xab, 0xcd, 0xef]);
+    fs::write(&segment, &original).unwrap();
+    let offer = fixture.pending();
+    assert_eq!(offer.evidence.uncertain_bytes, 3);
+    assert_eq!(
+        offer.evidence.unverified[0].bytes,
+        verified_end..verified_end + 3
+    );
+    let recovered = fs::read(&offer.path).unwrap();
+    let attached = fixture.store.decide(&offer, 900, Choice::Attach).unwrap();
+    let committed = fs::read(dir.join("d-1")).unwrap();
+
+    original.extend([0x12, 0x34]);
+    fs::write(&segment, &original).unwrap();
+    fs::write(dir.join("s-1.wav"), b"partial header").unwrap();
+    fs::write(dir.join("p-3"), b"torn").unwrap();
+    let reopened = fixture.reopen();
+    let latest = reopened.evidence(fixture.reg.take).unwrap();
+    assert_eq!(latest.generation, offer.evidence.generation);
+    assert_eq!(latest.digest, offer.evidence.digest);
+    assert_eq!(latest.extents, offer.evidence.extents);
+    assert_eq!(latest.status, Status::Interrupted);
+    assert_eq!(latest.damaged_at, Some(3));
+    assert_eq!(latest.segments, 2);
+    assert_eq!(latest.uncertain_bytes, 19);
+    assert_eq!(latest.unverified[0].bytes, verified_end..verified_end + 5);
+    assert_eq!(latest.unverified[1].bytes, 0..14);
+    assert_eq!(published_decisions(&dir), ["d-1"]);
+    assert_one_recovered(&dir);
+    let originals: Vec<_> = [
+        "registration",
+        "p-0",
+        "p-1",
+        "p-2",
+        "p-3",
+        "s-0.wav",
+        "s-1.wav",
+    ]
+    .into_iter()
+    .map(|name| (name, fs::read(dir.join(name)).unwrap()))
+    .collect();
+
+    let mut changed_offer = offer.clone();
+    changed_offer.evidence = latest;
+    assert!(matches!(
+        reopened.decide(&changed_offer, 900, Choice::Attach),
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        reopened.decide(&offer, 900, Choice::Discard),
+        Err(Error::Conflict)
+    ));
+    let retry = reopened.decide(&offer, 900, Choice::Attach);
+    let scanned = reopened.scan(fixture.reg.take);
+    let undo = reopened.undo(&attached, 901);
+    assert!(
+        matches!(&retry, Ok(receipt) if *receipt == attached)
+            && matches!(&scanned, Ok(Scan::Resolved(receipt)) if *receipt == attached)
+            && matches!(&undo, Ok(receipt) if receipt.disposition == Disposition::Unplaced),
+        "retry={retry:?}, scan={scanned:?}, undo={undo:?}",
+    );
+    let undone = undo.unwrap();
+    assert_eq!(undone.offer, offer);
+    assert_eq!(
+        fixture.reopen().scan(fixture.reg.take).unwrap(),
+        Scan::Resolved(undone.clone())
+    );
+    assert_eq!(
+        fixture
+            .reopen()
+            .decide(&offer, 900, Choice::Attach)
+            .unwrap(),
+        attached
+    );
+    assert_eq!(fixture.reopen().undo(&attached, 901).unwrap(), undone);
+    for (name, bytes) in originals {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
+    }
+    assert_eq!(fs::read(dir.join("d-1")).unwrap(), committed);
+    assert_eq!(fs::read(&offer.path).unwrap(), recovered);
+    assert_eq!(published_decisions(&dir), ["d-1", "d-2"]);
+    assert_one_recovered(&dir);
+
+    // The historical receipt never vouches for a now-damaged verified prefix.
+    original[(verified_end - 1) as usize] ^= 1;
+    fs::write(&segment, &original).unwrap();
+    assert!(matches!(
+        reopened.scan(fixture.reg.take),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        reopened.decide(&offer, 900, Choice::Attach),
+        Err(Error::Invalid(_))
+    ));
+    assert!(matches!(
+        reopened.undo(&attached, 901),
+        Err(Error::Invalid(_))
+    ));
+    assert_eq!(fs::read(segment).unwrap(), original);
+    assert_eq!(fs::read(&offer.path).unwrap(), recovered);
+    assert_eq!(published_decisions(&dir), ["d-1", "d-2"]);
+}
+
+#[test]
+fn a_pending_offer_revalidates_current_unverified_bytes_without_republishing_media() {
+    let fixture = Fixture::new();
+    let offer = fixture.pending();
+    let dir = fixture.dir(fixture.reg.take);
+    let segment = dir.join("s-0.wav");
+    let mut original = fs::read(&segment).unwrap();
+    original.push(0x7f);
+    fs::write(segment, original).unwrap();
+    let reopened = fixture.reopen();
+    assert!(matches!(
+        reopened.decide(&offer, 900, Choice::Attach),
+        Err(Error::Conflict)
+    ));
+    assert!(published_decisions(&dir).is_empty());
+    let refreshed = pending(reopened.scan(fixture.reg.take).unwrap());
+    assert_eq!(refreshed.evidence.generation, offer.evidence.generation);
+    assert_eq!(refreshed.evidence.uncertain_bytes, 1);
+    assert_eq!(refreshed.path, offer.path);
+    assert_one_recovered(&dir);
+    assert_eq!(
+        reopened
+            .decide(&refreshed, 900, Choice::Attach)
+            .unwrap()
+            .offer,
+        refreshed
+    );
+}
+
+#[test]
+fn a_checksummed_receipt_with_inconsistent_observation_is_refused() {
+    let fixture = Fixture::new();
+    let offer = fixture.pending();
+    fixture.store.decide(&offer, 900, Choice::Attach).unwrap();
+    let path = fixture.dir(fixture.reg.take).join("d-1");
+    let record = fs::read(&path).unwrap();
+    let mut data: serde_json::Value = serde_json::from_slice(&record[16..]).unwrap();
+    data["observation"]["uncertain_bytes"] = serde_json::json!(1);
+    let payload = serde_json::to_vec(&data).unwrap();
+    let mut staged = record[..8].to_vec();
+    staged.extend((payload.len() as u32).to_le_bytes());
+    staged.extend(crc32fast::hash(&payload).to_le_bytes());
+    staged.extend(payload);
+    fs::write(path, &staged).unwrap();
+    assert_decision_refused(&fixture, &offer, "inconsistent receipt observation");
+}
+
+#[test]
 fn competing_undo_cannot_replace_the_first_undo() {
     let fixture = Fixture::new();
     let offer = fixture.pending();
