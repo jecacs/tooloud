@@ -247,7 +247,9 @@ impl Store {
     ///
     /// Returns busy while the writer or another scan holds custody. Malformed
     /// records, unavailable dependencies and uncertain synchronization remain
-    /// visible and leave the originals intact.
+    /// visible and leave the originals intact. An I/O failure during the
+    /// first verification of a newly linked WAV leaves an unknown outcome.
+    /// A fresh scan can reconcile the surviving file.
     pub fn scan(&self, take: u128) -> Result<Scan> {
         let _custody = self.lock()?;
         self.scan_locked(take)
@@ -404,9 +406,14 @@ impl Store {
             budget.require_recovery_headroom()?;
             self.reconstruct(&dir, &registration, &capture, &path)?;
         }
-        // Verify and synchronize the recovered file before reconciling any
-        // visible decision that refers to it.
-        media::verify(self, &registration, &capture, &path)?;
+        // After our link, an I/O failure leaves a visible publication whose
+        // verification is unconfirmed. Keep explicit integrity failures.
+        media::verify(self, &registration, &capture, &path).map_err(|error| match error {
+            Error::Io(_) if newly_recovered => {
+                Error::Unknown("published recovered media verification")
+            }
+            error => error,
+        })?;
         if newly_recovered {
             self.hooks
                 .check(Point::Recovered)

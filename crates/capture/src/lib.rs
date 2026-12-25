@@ -251,6 +251,8 @@ pub enum Point {
     Rollover,
     /// Recovered WAV linked, before staging cleanup and reconciliation.
     RecoveredLinked,
+    /// About to open a recovered WAV for verification.
+    VerifyRecovered,
     Recovered,
     Reconcile,
     /// All staging bytes written, before sync.

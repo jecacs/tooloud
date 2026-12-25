@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::disk::{
     DirectoryBudget, MEDIA_STAGE_FILE, checked_file, close, is_media_stage, read_exact, write_all,
 };
-use crate::{Error, Registration, Result, Store};
+use crate::{Error, Point, Registration, Result, Store};
 
 use super::wav::{self, HEADER_BYTES};
 use super::{
@@ -44,6 +44,7 @@ pub(crate) fn verify(
     path: &Path,
 ) -> Result<()> {
     let expected = wav::header(reg, capture.file_frames)?;
+    store.hooks.check(Point::VerifyRecovered)?;
     let mut file = checked_file(OpenOptions::new().read(true), path)?;
     let metadata = file.metadata()?;
     if capture

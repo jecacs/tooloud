@@ -77,6 +77,8 @@ The [decision tests](../../crates/capture/tests/decisions.rs) exercise two exist
 
 A lost recovered-file acknowledgment reuses the same verified file. A lost decision acknowledgment returns its existing receipt after resynchronization. An exact accepted retry after Undo leaves the current disposition unplaced. A corrupted recovered file or an alias of original media cannot pass acceptance.
 
+An I/O error during the first verification after linking leaves the recovered WAV's confirmation unknown. A fresh scan can verify that same file and issue a pending offer. The regression forces an open failure at this boundary, then checks the specific I/O error on an existing WAV and verifies reuse with the same inode and exact bytes once access returns. The journals and original media stay intact throughout.
+
 ### Review corrections
 
 Independent review identified a difference between the evidence observed at acceptance and the result of a later inspection. With the verified audio unchanged, a longer unverified suffix could change the returned receipt and make the original retry or Undo conflict. The regression reproduces this by changing three unverified bytes to 19 across two segments and adding a torn progress record after the accepted prefix.
@@ -150,7 +152,7 @@ The implementation and tests at `ab374b94877c10a2da027ee1e7b910217b4b1965` passe
 
 The root suites passed 1,078 tests in each profile. The receipt correction only changed the standalone workspace and explanatory documentation. All standalone gates ran again after the correction. All four long schedule walks omitted by those suites passed separately in release, along with two fault-accounting tests. Both documentation builds passed with warnings denied. The first restricted root run returned EPERM during worker startup in four existing process tests. The numbers above come from complete reruns in a local shell with IPC available. The shared lock was released between heavy suites. The doctor found all required tools. CMake, Ninja and WebKitGTK development files were absent and optional for these checks.
 
-The directory and ownership correction passes 85 standalone checks in each profile, including the callback swap compile-fail test. Each profile leaves the two full-size cases for the separate release invocations in the crate README. The standalone formatting, Clippy, private-item documentation and release example also pass. The release recovery suite passed 20 consecutive runs alongside a full-size observer.
+The directory, ownership and first-verification corrections pass 86 standalone checks in each profile, including the callback swap compile-fail test. Each profile leaves the two full-size cases for the separate release invocations in the crate README. The standalone formatting, Clippy, private-item documentation and release example also pass. The release recovery suite passed 20 consecutive runs alongside a full-size observer.
 
 The [existing research probes](../research/probes/README.md) serve as controls. The exact A2a queue test selected one case. The Python probe verified 6,144 frames with zero mismatches and returned 1/1/0 offers. The C++ probe on libsndfile 1.2.2 found only 16,384 readable frames for stale nonzero headers over 48,000 physical frames in both PCM24 and FLOAT. The A5a writer uses IEEE float32 only.
 

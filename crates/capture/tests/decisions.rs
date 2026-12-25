@@ -6,9 +6,10 @@ mod limits;
 
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use librecompose_audio_handoff::{Capture, Report, Stop};
@@ -601,6 +602,97 @@ fn a_lost_recovered_media_acknowledgment_reuses_the_existing_file() {
             .disposition,
         Disposition::Attached
     );
+}
+
+#[test]
+fn first_recovered_wav_verification_failure_reopens_the_published_file() {
+    struct Fault(Arc<Mutex<Vec<Point>>>);
+
+    impl Hooks for Fault {
+        fn check(&self, point: Point) -> io::Result<()> {
+            if matches!(
+                point,
+                Point::RecoveredLinked | Point::VerifyRecovered | Point::Recovered
+            ) {
+                self.0.lock().unwrap().push(point);
+            }
+            if point == Point::VerifyRecovered {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(())
+        }
+    }
+
+    let fixture = Fixture::new();
+    let take = fixture.reg.take;
+    let dir = fixture.dir(take);
+    let paths = || {
+        fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = paths();
+    let originals: Vec<_> = before.iter().map(|path| fs::read(path).unwrap()).collect();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let block_read = || fixture.reopen().with_hooks(Fault(Arc::clone(&events)));
+
+    let first = block_read().scan(take);
+    assert!(
+        matches!(
+            first,
+            Err(Error::Unknown("published recovered media verification"))
+        ),
+        "{first:?}"
+    );
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [Point::RecoveredLinked, Point::VerifyRecovered]
+    );
+    let after = paths();
+    let mut added = after.difference(&before);
+    let wav = added.next().unwrap();
+    assert!(added.next().is_none());
+    assert!(
+        wav.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("recovered-")
+    );
+    let bytes = fs::read(wav).unwrap();
+    assert_eq!(bytes, fs::read(dir.join("s-0.wav")).unwrap());
+    let identity = || {
+        let info = fs::metadata(wav).unwrap();
+        (info.dev(), info.ino(), info.nlink())
+    };
+    let published = identity();
+    assert_eq!(published.2, 1);
+
+    assert!(matches!(
+        block_read().scan(take),
+        Err(Error::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(
+        events.lock().unwrap().as_slice(),
+        [
+            Point::RecoveredLinked,
+            Point::VerifyRecovered,
+            Point::VerifyRecovered
+        ]
+    );
+    let recovered = pending(fixture.reopen().scan(take).unwrap());
+    assert_eq!(recovered.path, fs::canonicalize(wav).unwrap());
+    assert_eq!(
+        fixture.reopen().scan(take).unwrap(),
+        Scan::Pending(recovered)
+    );
+    assert_eq!(identity(), published);
+    assert_eq!(paths(), after);
+    assert_eq!(fs::read(wav).unwrap(), bytes);
+    assert!(published_decisions(&dir).is_empty());
+    for (path, expected) in before.into_iter().zip(originals) {
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
 }
 
 #[test]
