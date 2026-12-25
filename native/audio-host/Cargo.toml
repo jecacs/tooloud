@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 librecompose-audio-handoff = { path = "../../crates/audio-handoff" }
 librecompose-project-core = { path = "../../crates/project-core" }
+librecompose-playback-plan = { path = "../../crates/playback-plan" }
 
 [lints]
 workspace = true

@@ -4,6 +4,7 @@ mod executor;
 pub mod fixtures;
 pub mod lifecycle;
 mod plan;
+pub mod score;
 
 pub use executor::{Completed, Executor, ProcessError, ProcessorState, Readback, Trace};
 pub use librecompose_project_core::Rational;

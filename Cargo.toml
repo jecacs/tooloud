@@ -3,6 +3,7 @@ members = [
     "crates/ai-studio",
     "crates/audio-handoff",
     "crates/audio-handoff-process",
+    "crates/playback-plan",
     "crates/project-core",
     "native/audio-host",
 ]
