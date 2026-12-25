@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::disk::{DirectoryBudget, MEDIA_STAGE_FILE, MEDIA_STAGE_PREFIX};
 use crate::media::{self, Evidence, Status, Unverified};
 use crate::{Error, Point, Record, Registration, Result, Store};
 
@@ -263,7 +264,8 @@ impl Store {
     pub fn evidence(&self, take: u128) -> Result<Evidence> {
         let _custody = self.lock()?;
         let registration = self.registration(take)?;
-        Ok(media::inspect(self, &registration)?.evidence)
+        let (capture, _) = media::inspect(self, &registration)?;
+        Ok(capture.evidence)
     }
 
     /// Scan every registration. An invalid take does not hide an independent
@@ -371,10 +373,8 @@ impl Store {
 
     fn reconcile_take(&self, take: u128, may_recover: bool) -> Result<Observed> {
         let registration = self.registration(take)?;
-        let mut capture = media::inspect(self, &registration)?;
-        // Different spellings of the same store share the same lock. Issue
-        // one canonical path so the original offer still matches on reopen.
-        let dir = self.directory(take).canonicalize()?;
+        let (mut capture, budget) = media::inspect(self, &registration)?;
+        let dir = self.directory(take)?;
         let media = MediaRef::new(&registration, &capture.evidence);
         let initial = self.decision(&dir, 1)?;
         let undo = self.decision(&dir, 2)?;
@@ -401,6 +401,7 @@ impl Store {
             if initial.is_some() {
                 return Err(Error::Invalid("decision refers to missing recovered media"));
             }
+            budget.require_recovery_headroom()?;
             self.reconstruct(&dir, &registration, &capture, &path)?;
         }
         // Verify and synchronize the recovered file before reconciling any
@@ -441,9 +442,12 @@ impl Store {
         let stage = MediaStage::create(dir)?;
         media::recover(self, registration, capture, &stage.path)?;
         match fs::hard_link(&stage.path, path) {
-            Ok(()) => Ok(()),
+            Ok(()) => self
+                .hooks
+                .check(Point::RecoveredLinked)
+                .map_err(|_| Error::Unknown("recovered media publication")),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(Error::Conflict),
-            Err(_) => Err(Error::Unknown("recovered media publication")),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -456,7 +460,7 @@ impl Store {
         parent: Option<u128>,
     ) -> Result<Receipt> {
         self.require_unused_operation(offer.registration.take, operation)?;
-        let dir = self.directory(offer.registration.take);
+        let dir = self.directory(offer.registration.take)?;
         let decision = Decision {
             media: MediaRef::new(&offer.registration, &offer.evidence),
             generation,
@@ -479,10 +483,11 @@ impl Store {
         // The store lock also serializes decisions across takes. Consult the
         // published receipt records, including Undo. Stages bind no ID.
         for other in self.takes()?.into_iter().filter(|other| *other != take) {
-            let dir = self.directory(other);
+            let dir = self.directory(other)?;
             if !fs::symlink_metadata(&dir)?.is_dir() {
                 continue;
             }
+            DirectoryBudget::read(&dir, |_| Ok(()))?;
             for generation in 1..=2 {
                 if let Some(decision) = self.decision(&dir, generation)?
                     && decision.media.registration.lineage == self.lineage
@@ -547,10 +552,10 @@ impl MediaStage {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..1024 {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!(".staged-media-{}-{seq}", std::process::id()));
+            let dir = parent.join(format!("{MEDIA_STAGE_PREFIX}{}-{seq}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => {
-                    let path = dir.join("recovered.wav");
+                    let path = dir.join(MEDIA_STAGE_FILE);
                     return Ok(Self { dir, path });
                 }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {}

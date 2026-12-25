@@ -30,9 +30,9 @@ struct Segment {
 }
 
 impl Journal {
-    pub(crate) fn new(store: Store, reg: Registration) -> Self {
+    pub(crate) fn new(store: Store, reg: Registration, dir: PathBuf) -> Self {
         Self {
-            dir: store.directory(reg.take),
+            dir,
             store,
             reg,
             sequence: 0,

@@ -1,4 +1,8 @@
 mod common;
+#[path = "decisions/identity.rs"]
+mod identity;
+#[path = "decisions/limits.rs"]
+mod limits;
 
 use std::fs;
 use std::io;

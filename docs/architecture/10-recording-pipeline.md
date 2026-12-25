@@ -32,11 +32,11 @@ Registration includes take and source identity, channels, format, source offsets
 
 ### A5a writer
 
-The [generated-input checkpoint and commands](../../crates/capture/README.md) exercise this path through the real A2a consumer. See [measurements and limits](../compatibility/a5a-checked-writer.md). One stable store lock protects registration before arm, the writer through finalization and the [later scanner](13-storage-and-recovery.md#a5a-test-store) in turn.
+The [generated-input checkpoint and commands](../../crates/capture/README.md) exercise this path through the real A2a consumer. See [measurements and limits](../compatibility/a5a-checked-writer.md). The store resolves its existing root when the handle is created. One stable lock in that directory protects registration before arm, the writer through finalization and the [later scanner](13-storage-and-recovery.md#a5a-test-store) in turn.
 
 The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer synchronizes each range of complete interleaved frames and its segment directory entry before publishing a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
 
-Cancellation before the first period produces no consumer event. Control must establish cancellation or quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.
+Cancellation before the first period produces no consumer event. The recorder owns the original A2a callback and lends access to its period method. Device closure therefore returns the callback to its own control endpoint before signaling quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.
 
 Dry-frame continuity and audible monitoring continuity require separate evidence. A2a [measures both](../compatibility/a2a-dry-first-handoff.md#the-fault-run-and-the-long-run) for a synthetic effect: the take is whole, and the monitor is silent while there is no worker that answers. A thread in the plugin process cannot establish survival of a plugin crash. Live capture depends on A4, P1 and G3, with G2 also required on macOS.
 

@@ -27,6 +27,18 @@ cargo run --manifest-path "$m" --locked --offline --release --example recover_ta
 
 The example and process tests create private temporary directories. The owner removes its own tree on return after comparisons and child reaping. A killed supervisor can leave its fixture behind. Keep any such tree until the interruption has been investigated. The library never removes an original take.
 
+### Full directory limits
+
+The default suites exercise the adjacent staging indices. Run these two additional release tests sequentially. On Linux, use a fresh private `TMPDIR` on a local filesystem with at least 2,200,000 KiB and 250,000 inodes available. Each test can create over 130,000 entries. Keep the fixture for diagnosis if the watchdog fires.
+
+```sh
+m=crates/capture/Cargo.toml
+timeout --signal=TERM --kill-after=5s 240s cargo test --manifest-path "$m" --locked --offline --release --test decisions limits::full_journal_and_full_directory_replay_both_decisions -- --exact --ignored --nocapture
+timeout --signal=TERM --kill-after=5s 240s cargo test --manifest-path "$m" --locked --offline --release --test recovery limits::recovered_media_needs_two_names_and_reopens_at_the_limit_after_exit -- --exact --ignored --nocapture
+```
+
+The first test fills the journal and both decision namespaces and checks replay after losing each acknowledgment. The second test leaves the recovered WAV and its staging directory linked at the directory limit, then checks that the WAV reopens byte for byte after the child exits.
+
 ## Scope
 
 [Recording](../../docs/architecture/10-recording-pipeline.md#a5a-writer) uses the [A2a consumer](../audio-handoff/src/capture.rs). [Recovery](../../docs/architecture/13-storage-and-recovery.md#a5a-test-store) uses a disposable, single-lineage test store. It has no project command execution, automatic Save, device access or plugin. Process-exit results apply only to the fixture filesystem. Live A5 and the P1 format remain open.

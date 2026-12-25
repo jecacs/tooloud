@@ -1,6 +1,10 @@
 mod common;
+#[path = "recovery/limits.rs"]
+mod limits;
 #[path = "recovery/matrix.rs"]
 mod matrix;
+#[path = "recovery/ownership.rs"]
+mod ownership;
 #[path = "recovery/process.rs"]
 mod process;
 
@@ -40,6 +44,9 @@ fn closed_take_is_offered_once() {
                     receipt.generation
                 );
             }
+            "recovered-linked" => limits::exit_after_link(&directory),
+            "bound-store-root" => ownership::verify_bound_root(&directory),
+            "distinct-device-endpoints" => ownership::verify_distinct_endpoints(&directory),
             _ => matrix::run_child(&action, &directory),
         }
         return;

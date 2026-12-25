@@ -17,7 +17,7 @@ mod temp;
 
 pub use media::{Evidence, Extent, Stats, Status, Unverified};
 pub use recovery::{Choice, Disposition, Offer, Receipt, Scan};
-pub use writer::{Recorder, Report};
+pub use writer::{DeviceCallback, Recorder, Report};
 
 use librecompose_audio_handoff::{ArmError, End};
 use serde::{Deserialize, Serialize};
@@ -187,16 +187,25 @@ impl From<End> for Finish {
 /// custody anew. The small cap bounds a scan returning all extent maps at once.
 #[derive(Clone)]
 pub struct Store {
-    root: PathBuf,
+    root: std::result::Result<PathBuf, Arc<io::Error>>,
     lineage: Lineage,
     hooks: Arc<dyn Hooks>,
 }
 
 impl Store {
-    /// The caller owns the directory, its contents and its lifetime.
+    /// Bind an existing directory, resolving relative and symlink spellings
+    /// now. If resolution fails, later operations return that error.
+    /// The caller keeps the private directory stable for the handle's lifetime.
     pub fn new(root: impl AsRef<Path>, lineage: Lineage) -> Self {
+        let root = root.as_ref().canonicalize().and_then(|path| {
+            if path.metadata()?.is_dir() {
+                Ok(path)
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotADirectory))
+            }
+        });
         Self {
-            root: root.as_ref().to_owned(),
+            root: root.map_err(Arc::new),
             lineage,
             hooks: Arc::new(OrdinaryIo),
         }
@@ -206,6 +215,12 @@ impl Store {
     pub fn with_hooks(mut self, hooks: impl Hooks + 'static) -> Self {
         self.hooks = Arc::new(hooks);
         self
+    }
+
+    fn root(&self) -> Result<&Path> {
+        self.root
+            .as_deref()
+            .map_err(|error| io::Error::new(error.kind(), Arc::clone(error)).into())
     }
 }
 
@@ -234,6 +249,8 @@ pub enum Point {
     MediaClose,
     BeforeRollover,
     Rollover,
+    /// Recovered WAV linked, before staging cleanup and reconciliation.
+    RecoveredLinked,
     Recovered,
     Reconcile,
     /// All staging bytes written, before sync.

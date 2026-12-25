@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions, read_dir};
+use std::fs::{File, Metadata, OpenOptions, symlink_metadata};
 use std::io::{ErrorKind, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use crate::disk::{checked_file, close, read_exact, write_all};
+use crate::disk::{
+    DirectoryBudget, MEDIA_STAGE_FILE, checked_file, close, is_media_stage, read_exact, write_all,
+};
 use crate::{Error, Registration, Result, Store};
 
 use super::wav::{self, HEADER_BYTES};
@@ -19,7 +21,7 @@ pub(crate) fn recover(
     capture: &Verified,
     path: &Path,
 ) -> Result<()> {
-    let dir = store.directory(reg.take);
+    let dir = store.directory(reg.take)?;
     let header = wav::header(reg, capture.file_frames)?;
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     let result = (|| {
@@ -50,6 +52,11 @@ pub(crate) fn verify(
     {
         return Err(Error::Invalid("recovered media aliases an original"));
     }
+    if metadata.nlink() != 1
+        && (metadata.nlink() != 2 || !has_recovery_stage(&store.directory(reg.take)?, &metadata)?)
+    {
+        return Err(Error::Invalid("unexplained recovered media links"));
+    }
     let len = HEADER_BYTES + capture.file_frames * u64::from(reg.width());
     let mut header = [0; HEADER_BYTES as usize];
     read_exact(&mut file, &mut header)?;
@@ -61,6 +68,28 @@ pub(crate) fn verify(
     }
     close(file)?;
     store.reconcile(path)
+}
+
+fn has_recovery_stage(dir: &Path, recovered: &Metadata) -> Result<bool> {
+    let mut matched = false;
+    DirectoryBudget::read(dir, |entry| {
+        if !matched
+            && entry.file_name().to_str().is_some_and(is_media_stage)
+            && entry.file_type()?.is_dir()
+        {
+            match symlink_metadata(entry.path().join(MEDIA_STAGE_FILE)) {
+                Ok(stage) => {
+                    matched = stage.is_file()
+                        && stage.dev() == recovered.dev()
+                        && stage.ino() == recovered.ino();
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    })?;
+    Ok(matched)
 }
 
 /// Verified plan for one operation. Use only under the custody held during
@@ -166,9 +195,6 @@ impl Verified {
         record_path: &Path,
         event: Event,
     ) -> Result<()> {
-        if self.journal_status != Status::Interrupted {
-            return Err(Error::Invalid("progress after terminal record"));
-        }
         match event {
             Event::Origin(first) if self.evidence.generation == 0 => {
                 reg.position(first, first)?;
@@ -262,24 +288,17 @@ struct Inventory {
 }
 
 impl Inventory {
-    fn read(dir: &Path) -> Result<Self> {
+    fn read(dir: &Path) -> Result<(Self, DirectoryBudget)> {
         let mut result = Self {
             last_record: None,
             segments: BTreeMap::new(),
             inodes: BTreeSet::new(),
         };
-        // Include room for an unacknowledged segment and staging records,
-        // and cap the search even if the directory contains unrelated files.
-        for (index, entry) in read_dir(dir)?.enumerate() {
-            if index >= 2 * MAX_RECORDS as usize + 8 {
-                return Err(Error::Invalid("capture directory entry limit"));
-            }
-            let entry = entry?;
+        let budget = DirectoryBudget::read(dir, |entry| {
             let name = entry.file_name();
-            if name.as_encoded_bytes().starts_with(b"d-") && name != "d-1" && name != "d-2" {
-                return Err(Error::Invalid("unsupported decision generation"));
-            }
-            let Some(name) = name.to_str() else { continue };
+            let Some(name) = name.to_str() else {
+                return Ok(());
+            };
             if let Some(name) = name.strip_prefix("p-") {
                 let sequence = decimal(name)?;
                 if sequence >= MAX_RECORDS || !entry.file_type()?.is_file() {
@@ -298,8 +317,9 @@ impl Inventory {
                 }
                 result.segments.insert(segment as u32, metadata.len());
             }
-        }
-        Ok(result)
+            Ok(())
+        })?;
+        Ok((result, budget))
     }
 }
 
@@ -313,13 +333,20 @@ fn decimal(name: &str) -> Result<u64> {
     Ok(value)
 }
 
-pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<Verified> {
-    let dir = store.directory(reg.take);
-    let inventory = Inventory::read(&dir)?;
+pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<(Verified, DirectoryBudget)> {
+    let dir = store.directory(reg.take)?;
+    let (inventory, budget) = Inventory::read(&dir)?;
     let mut verified = Verified::new();
     let registration = checksum(reg)?;
     if let Some(last) = inventory.last_record {
         for sequence in 0..=last {
+            // Inventory already checked every progress name and type. Once
+            // a terminal record is verified no later payload can belong to
+            // this chain, even if it is an intact record from another take.
+            if verified.journal_status != Status::Interrupted {
+                verified.evidence.damaged_at = Some(sequence);
+                break;
+            }
             let path = progress_path(&dir, sequence);
             let accepted = (|| {
                 let record = store.read_record::<Progress>(&path)?;
@@ -351,7 +378,7 @@ pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<Verified> {
     verified.evidence.status = verified.status_at(verified.evidence.damaged_at);
     verified.note_tail(reg, inventory.segments)?;
     verified.original_inodes = inventory.inodes;
-    Ok(verified)
+    Ok((verified, budget))
 }
 
 fn damaged(error: &Error) -> bool {
@@ -415,7 +442,11 @@ mod tests {
     }
 
     fn two_frames(store: &Store, reg: &Registration) {
-        let mut writer = Journal::new(store.clone(), reg.clone());
+        let mut writer = Journal::new(
+            store.clone(),
+            reg.clone(),
+            store.directory(reg.take).unwrap(),
+        );
         writer.begin(1024).unwrap();
         writer.frames(1024, 1, &[-0.375, 0.125]).unwrap();
         writer.frames(1025, 1, &[0.0, -0.0]).unwrap();
@@ -432,13 +463,13 @@ mod tests {
         let (_temp, store, reg) = fixture();
         let _custody = store.register(&reg).unwrap();
         two_frames(&store, &reg);
-        let dir = store.directory(reg.take);
+        let dir = store.directory(reg.take).unwrap();
         let segment = dir.join("s-0.wav");
         let mut corrupted = fs::read(&segment).unwrap();
         corrupted[71] ^= 0x80;
         fs::write(&segment, &corrupted).unwrap();
 
-        let capture = inspect(&store, &reg).unwrap();
+        let (capture, _) = inspect(&store, &reg).unwrap();
         let evidence = &capture.evidence;
         assert_eq!(evidence.generation, 2);
         assert_eq!(evidence.damaged_at, Some(2));
@@ -472,7 +503,7 @@ mod tests {
             let (_temp, store, reg) = fixture();
             let _custody = store.register(&reg).unwrap();
             two_frames(&store, &reg);
-            let segment = store.directory(reg.take).join("s-0.wav");
+            let segment = store.directory(reg.take).unwrap().join("s-0.wav");
             let mut corrupted = fs::read(&segment).unwrap();
             let expected_uncertain = if torn {
                 corrupted.truncate(53);
@@ -483,7 +514,8 @@ mod tests {
             };
             fs::write(&segment, &corrupted).unwrap();
 
-            let evidence = inspect(&store, &reg).unwrap().evidence;
+            let (capture, _) = inspect(&store, &reg).unwrap();
+            let evidence = capture.evidence;
             assert_eq!(evidence.generation, 1);
             assert_eq!(evidence.damaged_at, Some(1));
             assert_eq!(evidence.status, Status::Interrupted);
@@ -499,7 +531,7 @@ mod tests {
             let (_temp, store, reg) = fixture();
             let _custody = store.register(&reg).unwrap();
             two_frames(&store, &reg);
-            let path = store.directory(reg.take).join("p-2");
+            let path = store.directory(reg.take).unwrap().join("p-2");
             let mut record: Progress = store.read_record(&path).unwrap();
             if wrong_chain {
                 record.previous ^= 1;
@@ -510,7 +542,8 @@ mod tests {
             }
             replace_record(&store, &path, &record);
 
-            let evidence = inspect(&store, &reg).unwrap().evidence;
+            let (capture, _) = inspect(&store, &reg).unwrap();
+            let evidence = capture.evidence;
             assert_eq!(evidence.damaged_at, Some(2));
             assert_eq!(evidence.generation, 2);
             assert_eq!(evidence.extents[0].device, 1024..1025);
@@ -523,7 +556,7 @@ mod tests {
         let (_temp, store, reg) = fixture();
         let _custody = store.register(&reg).unwrap();
         two_frames(&store, &reg);
-        let path = store.directory(reg.take).join("p-1");
+        let path = store.directory(reg.take).unwrap().join("p-1");
         let mut record: Progress = store.read_record(&path).unwrap();
         record.source = 999;
         replace_record(&store, &path, &record);
@@ -537,7 +570,8 @@ mod tests {
             panic!("expected audio record")
         }
         replace_record(&store, &path, &record);
-        let evidence = inspect(&store, &reg).unwrap().evidence;
+        let (capture, _) = inspect(&store, &reg).unwrap();
+        let evidence = capture.evidence;
         assert_eq!(evidence.damaged_at, Some(1));
         assert_eq!(evidence.uncertain_bytes, 16);
         assert!(evidence.extents.is_empty());
@@ -548,14 +582,14 @@ mod tests {
         let (_temp, store, reg) = fixture();
         let _custody = store.register(&reg).unwrap();
         two_frames(&store, &reg);
-        let dir = store.directory(reg.take);
+        let dir = store.directory(reg.take).unwrap();
         let path = dir.join("s-0.wav");
         let raw_len = 4_294_967_368;
         let sparse = OpenOptions::new().write(true).open(&path).unwrap();
         sparse.set_len(raw_len).unwrap();
         close(sparse).unwrap();
 
-        let capture = inspect(&store, &reg).unwrap();
+        let (capture, _) = inspect(&store, &reg).unwrap();
         assert_eq!(capture.evidence.uncertain_bytes, 4_294_967_296);
         assert_eq!(
             capture.evidence.unverified,

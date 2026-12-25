@@ -1,5 +1,6 @@
 use std::io;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -16,7 +17,7 @@ use crate::media::{Journal, Stats};
 use crate::{Error, Finish, Point, Registration, Result, Store};
 
 type DeviceRegion = Arc<SharedRegion>;
-type DeviceCallback = Callback<DeviceRegion, Polling>;
+type A2aCallback = Callback<DeviceRegion, Polling>;
 
 const MAX_READ: usize = 4096;
 const IDLE_POLL: Duration = Duration::from_micros(100);
@@ -28,12 +29,33 @@ const REPORT_WAIT: Duration = Duration::from_secs(5);
 /// consumer for the entire preparation. Registration, stop and device closure
 /// use the control endpoint outside device periods.
 pub struct Recorder {
-    callback: Option<DeviceCallback>,
+    callback: Option<A2aCallback>,
     control: Arc<Mutex<Control<DeviceRegion>>>,
     setup: Setup,
     writer: Option<JoinHandle<()>>,
     commands: Option<Sender<Take>>,
     active: Option<Active>,
+}
+
+/// Borrowed access to a recorder's device period.
+///
+/// The callback endpoint stays owned by its preparation. Borrowing it does
+/// not allow exchanging endpoints between recorders.
+pub struct DeviceCallback<'a> {
+    endpoint: &'a mut A2aCallback,
+}
+
+impl DeviceCallback<'_> {
+    /// Process one numbered period through the original A2a handoff.
+    pub fn period(
+        &mut self,
+        first: u64,
+        frames: usize,
+        input: &[&[f32]],
+        output: &mut [&mut [f32]],
+    ) -> librecompose_audio_handoff::Report {
+        self.endpoint.period(first, frames, input, output)
+    }
 }
 
 /// What the writer observed and could confirm for a take.
@@ -84,6 +106,7 @@ struct Signal {
 struct Take {
     _custody: Custody,
     store: Store,
+    directory: PathBuf,
     registration: Registration,
     read_frames: usize,
     signal: Arc<Signal>,
@@ -141,9 +164,18 @@ impl Recorder {
     }
 
     /// Borrow the original A2a callback without touching writer state.
-    pub fn callback(&mut self) -> Result<&mut DeviceCallback> {
+    ///
+    /// ```compile_fail,E0308
+    /// use librecompose_capture::Recorder;
+    ///
+    /// fn exchange(a: &mut Recorder, b: &mut Recorder) {
+    ///     std::mem::swap(a.callback().unwrap(), b.callback().unwrap());
+    /// }
+    /// ```
+    pub fn callback(&mut self) -> Result<DeviceCallback<'_>> {
         self.callback
             .as_mut()
+            .map(|endpoint| DeviceCallback { endpoint })
             .ok_or(Error::Invalid("device is closed"))
     }
 
@@ -177,6 +209,7 @@ impl Recorder {
                 "registration differs from device preparation",
             ));
         }
+        let directory = store.directory(reg.take)?;
         let custody = store.register(&reg)?;
         store
             .hooks
@@ -184,7 +217,7 @@ impl Recorder {
             .map_err(|_| Error::Unknown("registration confirmed without an acknowledgment"))?;
         let armed = control(&self.control).arm(TakeId(reg.take), &reg.inputs);
         if let Err(error) = armed {
-            Journal::new(store.clone(), reg).cancel()?;
+            Journal::new(store.clone(), reg, directory).cancel()?;
             return Err(Error::Arm(error));
         }
         let signal = Arc::new(Signal::default());
@@ -192,6 +225,7 @@ impl Recorder {
         let take = Take {
             _custody: custody,
             store: store.clone(),
+            directory,
             registration: reg,
             read_frames,
             signal: Arc::clone(&signal),
@@ -310,7 +344,7 @@ fn discard(report: &mut Report, range: Range<u64>) {
 
 fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &Take) -> Report {
     let reg = &take.registration;
-    let mut journal = Journal::new(take.store.clone(), reg.clone());
+    let mut journal = Journal::new(take.store.clone(), reg.clone(), take.directory.clone());
     let mut report = Report {
         origin: None,
         end: None,

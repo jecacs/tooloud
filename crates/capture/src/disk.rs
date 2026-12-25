@@ -3,6 +3,8 @@
 //! The caller supplies a private root on a local filesystem. Every cooperating
 //! writer and scanner locks the same inode and holds it through reconciliation.
 
+mod inventory;
+
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -14,6 +16,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{Error, Hooks, Point, Record, Registration, Result, Store};
 
+pub(crate) use inventory::{DirectoryBudget, MEDIA_STAGE_FILE, MEDIA_STAGE_PREFIX, is_media_stage};
+use inventory::{MAX_STAGE_ATTEMPTS, is_decision_name};
+
 const LOCK: &str = ".capture.lock";
 const REGISTRATION: &str = "registration";
 const MAGIC: [u8; 4] = *b"A5AR";
@@ -23,7 +28,6 @@ const MAX_PAYLOAD: usize = 1 << 20;
 // scan_all returns every extent map at once. Keep the aggregate bounded even
 // if each take has 65,536 alternating gap and media records.
 const MAX_TAKES: usize = 32;
-const MAX_STAGE_ATTEMPTS: u32 = 1_024;
 const MAX_INTERRUPTS: usize = 8;
 
 /// One lock inode stays in place across operations and process exits.
@@ -50,7 +54,7 @@ impl Store {
                 .create(true)
                 .truncate(false)
                 .mode(0o600),
-            &self.root.join(LOCK),
+            &self.root()?.join(LOCK),
         )?;
         match lock.try_lock() {
             Ok(()) => Ok(Custody { lock }),
@@ -59,8 +63,8 @@ impl Store {
         }
     }
 
-    pub(crate) fn directory(&self, take: u128) -> PathBuf {
-        self.root.join(format!("take-{take}"))
+    pub(crate) fn directory(&self, take: u128) -> Result<PathBuf> {
+        Ok(self.root()?.join(format!("take-{take}")))
     }
 
     pub(crate) fn register(&self, reg: &Registration) -> Result<Custody> {
@@ -89,7 +93,7 @@ impl Store {
                 return Err(Error::Conflict);
             }
         }
-        let dir = self.directory(reg.take);
+        let dir = self.directory(reg.take)?;
         match fs::create_dir(&dir) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(Error::Conflict),
@@ -97,7 +101,7 @@ impl Store {
         }
         // Confirm the parent entry for this take before allowing the
         // registration record to be published in it.
-        sync_directory(&self.root)?;
+        sync_directory(self.root()?)?;
         self.publish(&dir.join(REGISTRATION), Record::Registration, reg)?;
         Ok(custody)
     }
@@ -105,12 +109,12 @@ impl Store {
     pub(crate) fn registration(&self, take: u128) -> Result<Registration> {
         let (path, reg) = self.read_registration(take)?;
         self.reconcile(&path)?;
-        sync_directory(&self.root).map_err(|_| Error::Unknown("take directory sync"))?;
+        sync_directory(self.root()?).map_err(|_| Error::Unknown("take directory sync"))?;
         Ok(reg)
     }
 
     fn read_registration(&self, take: u128) -> Result<(PathBuf, Registration)> {
-        let dir = self.directory(take);
+        let dir = self.directory(take)?;
         if !fs::symlink_metadata(&dir)?.is_dir() {
             return Err(Error::Invalid("invalid take directory"));
         }
@@ -126,7 +130,7 @@ impl Store {
     pub(crate) fn takes(&self) -> Result<Vec<u128>> {
         let mut takes = Vec::new();
         let mut unrelated = 0;
-        for entry in fs::read_dir(&self.root)? {
+        for entry in fs::read_dir(self.root()?)? {
             let name = entry?.file_name();
             if let Some(number) = name.to_str().and_then(|name| name.strip_prefix("take-"))
                 && let Ok(take) = number.parse::<u128>()
@@ -165,6 +169,14 @@ impl Store {
             .file_name()
             .and_then(|name| name.to_str())
             .ok_or(Error::Invalid("invalid record name"))?;
+        if kind == Record::Decision {
+            if !is_decision_name(name.as_ref()) {
+                return Err(Error::Invalid("unsupported decision generation"));
+            }
+            // The canonical stage and destination both fit their reserved
+            // slots, even if an interrupted publication leaves both names.
+            DirectoryBudget::read(dir, |_| Ok(()))?;
+        }
         let (stage, mut file) = create_stage(dir, name)?;
         let written = (|| {
             let mut written = 0;
@@ -458,7 +470,7 @@ mod tests {
             store.register(&duplicate_source),
             Err(Error::Conflict)
         ));
-        assert!(!store.directory(99).exists());
+        assert!(!store.directory(99).unwrap().exists());
         assert_eq!(store.takes().unwrap(), [u128::MAX]);
     }
 
@@ -475,6 +487,7 @@ mod tests {
         let custody = store.lock().unwrap();
         let stage = store
             .directory(registration.take)
+            .unwrap()
             .join(".staged-registration-0");
         assert_eq!(
             store.read_record::<Registration>(&stage).unwrap(),
@@ -513,7 +526,10 @@ mod tests {
 
         let store = temp.store();
         let custody = store.lock().unwrap();
-        let path = store.directory(registration.take).join(REGISTRATION);
+        let path = store
+            .directory(registration.take)
+            .unwrap()
+            .join(REGISTRATION);
         let original = fs::read(&path).unwrap();
         assert_eq!(store.registration(registration.take).unwrap(), registration);
         assert_eq!(fs::read(path).unwrap(), original);
