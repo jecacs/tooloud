@@ -1,29 +1,25 @@
-import { createAlphaTabRenderer, type NoteBase, type Renderer } from "@too-loud/notation-adapter";
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  BASES,
-  currentBar,
-  currentStop,
-  currentValue,
-  type Editor,
-  type EditorState,
-  type Gesture,
-  isFretted,
-} from "./editor/editor.ts";
+import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { currentBar, currentStop, type Editor, type EditorState, isFretted } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import { Score } from "./editor/Score.tsx";
-import { BASE_NAMES, describe } from "./editor/words.ts";
+import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
+import { command, option, PaneToggles, Tool, usePanes } from "./workspace/Frame.tsx";
+import { Icon } from "./workspace/Icons.tsx";
+import { Palette } from "./workspace/Palette.tsx";
+import { GlobalView, Inspector } from "./workspace/Panels.tsx";
+import "./workspace/frame.css";
 
-const SCORES: readonly { readonly choice: ScoreChoice; readonly title: string }[] = [
-  { choice: "guitar", title: "Guitar, 8 empty bars" },
-  { choice: "longGuitar", title: "Guitar riff, 256 bars" },
-  { choice: "piano", title: "Piano" },
-  { choice: "percussion", title: "Drums" },
-  { choice: "clarinet", title: "Clarinet in B♭" },
-];
+const SCORES = [
+  { choice: "guitar", title: "Guitar, 8 empty bars", tab: "Guitar" },
+  { choice: "longGuitar", title: "Guitar riff, 256 bars", tab: "Guitar riff" },
+  { choice: "piano", title: "Piano", tab: "Piano" },
+  { choice: "percussion", title: "Drums", tab: "Drums" },
+  { choice: "clarinet", title: "Clarinet in B♭", tab: "Clarinet in B♭" },
+] as const;
 
 /** Sizes of the score in percent. 100 is easy to read from a normal distance. */
 const SIZES = [60, 80, 100, 125, 160, 200];
@@ -32,16 +28,13 @@ const NORMAL_SCALE = 1.25;
 const larger = (size: number) => Math.min(size + 1, SIZES.length - 1);
 const smaller = (size: number) => Math.max(size - 1, 0);
 
-const command = isMac ? "⌘" : "Ctrl+";
-const option = isMac ? "⌥" : "Alt+";
-
 /** Gives the keyboard back to the music. */
 const focusScore = () => document.querySelector<HTMLElement>(".sheet")?.focus();
 
 /** A click beside the controls takes nothing away from the score. */
 function keepFocus(event: MouseEvent) {
   const { target } = event;
-  if (!(target instanceof Element) || !target.closest(".bar")) return;
+  if (!(target instanceof Element) || !target.closest(".bar, .document-strip, .editing-palette")) return;
   if (!target.closest("button, input, label, select")) event.preventDefault();
 }
 
@@ -55,7 +48,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [failure, setFailure] = useState<string | null>(null);
-  const byPointer = useRef(false);
+  const panes = usePanes();
 
   const start = useCallback(() => {
     editor.open("guitar").catch((error: unknown) => setFailure(String(error)));
@@ -63,7 +56,6 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   useEffect(start, [start]);
   useEffect(() => () => editor.stopPlayback(), [editor]);
 
-  const perform = (gesture: Gesture) => () => void editor.perform(gesture);
   const percent = SIZES[size] ?? 100;
 
   // The size belongs to the window, so its keys work wherever the focus is.
@@ -85,96 +77,59 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     return () => window.removeEventListener("mousedown", keepFocus);
   }, []);
 
-  const value = state && currentValue(state);
+  const { palette, inspector, global, overlay } = panes.layout;
   return (
-    <div className="window">
+    <div
+      className="window"
+      data-palette={Boolean(state && palette && overlay !== "palette")}
+      data-inspector={Boolean(state && inspector && overlay !== "inspector")}
+      data-overview={Boolean(state && global)}
+      data-overlay={state ? overlay : undefined}
+    >
       <header className="bar">
-        <h1>Too Loud</h1>
-        <span className="select">
-          <select
-            aria-label="Open a score"
-            value={state?.score ?? "guitar"}
-            onPointerDown={() => (byPointer.current = true)}
-            onKeyDown={() => (byPointer.current = false)}
-            onChange={(event) => {
-              // The list shows the new name once that score is there.
-              void editor.open(event.target.value as ScoreChoice).catch(() => {});
-              // Arrow keys walk through the list, so they keep the focus here.
-              if (byPointer.current) focusScore();
-            }}
-          >
-            {SCORES.map(({ choice, title }) => (
-              <option key={choice} value={choice}>
-                {title}
-              </option>
-            ))}
-            {state?.score === "imported" && (
-              <option value="imported" disabled>
-                Imported score
-              </option>
-            )}
-            {state?.score === "project" && (
-              <option value="project" disabled>
-                Project score
-              </option>
-            )}
-          </select>
-        </span>
-        {editor.imports && (
-          <ImportScore
-            editor={editor}
-            port={editor.imports}
-            ready={state !== null}
-            session={state?.page.score.session}
-            revision={state?.page.score.revision}
-            managed={Boolean(state?.page.project)}
-            focusScore={focusScore}
-          />
-        )}
-        <Transport editor={editor} ready={state !== null} />
-        <Projects editor={editor} project={state?.page.project} ready={state !== null} focusScore={focusScore} />
-        <div className="tools" role="toolbar" aria-label="Note length">
-          {BASES.map((base) => (
-            <Tool
-              key={base}
-              label={BASE_NAMES[base]}
-              pressed={value?.base === base}
-              onUse={perform({ do: "base", base })}
-            >
-              <NoteIcon base={base} />
+        <div className="window-tools">
+          <h1 className="brand">
+            <Icon name="mark" />
+            <span className="spoken">Too Loud</span>
+          </h1>
+          <PaneToggles {...panes} />
+          <fieldset className="tools size" aria-label="Size">
+            <Tool label="Smaller" hint={`${command}−`} disabled={size === 0} onUse={() => setSize(smaller)}>
+              <Icon name="minus" />
             </Tool>
-          ))}
-          <Tool label="Dotted" hint="." pressed={(value?.dots ?? 0) > 0} onUse={perform({ do: "dot" })}>
-            <NoteIcon base="quarter" dotted />
-          </Tool>
-          <Tool label="Rest" hint="R" onUse={perform({ do: "rest" })}>
-            Rest
-          </Tool>
+            <output aria-label="Size of the score">{percent} %</output>
+            <Tool
+              label="Larger"
+              hint={`${command}+`}
+              disabled={size === SIZES.length - 1}
+              onUse={() => setSize(larger)}
+            >
+              <Icon name="plus" />
+            </Tool>
+          </fieldset>
+          <fieldset className="tools history" aria-label="History">
+            <Tool
+              label="Undo"
+              hint={`${command}Z`}
+              disabled={!state?.page.canUndo && !state?.typed && (!state?.problem || state.problem.kind === "refused")}
+              onUse={() => void editor.perform({ do: "undo" })}
+            >
+              <Icon name="undo" />
+            </Tool>
+            <Tool
+              label="Redo"
+              hint={isMac ? "⇧⌘Z" : "Ctrl+Y"}
+              disabled={!state?.page.canRedo}
+              onUse={() => void editor.perform({ do: "redo" })}
+            >
+              <Icon name="redo" />
+            </Tool>
+          </fieldset>
         </div>
-        <div className="tools" role="toolbar" aria-label="History">
-          <Tool label="Undo" hint={`${command}Z`} disabled={!state?.page.canUndo} onUse={perform({ do: "undo" })}>
-            Undo
-          </Tool>
-          <Tool
-            label="Redo"
-            hint={isMac ? "⇧⌘Z" : "Ctrl+Y"}
-            disabled={!state?.page.canRedo}
-            onUse={perform({ do: "redo" })}
-          >
-            Redo
-          </Tool>
-        </div>
-        <div className="tools size" role="toolbar" aria-label="Size">
-          <Tool label="Smaller" hint={`${command}−`} disabled={size === 0} onUse={() => setSize(smaller)}>
-            −
-          </Tool>
-          <output aria-label="Size of the score">{percent} %</output>
-          <Tool label="Larger" hint={`${command}+`} disabled={size === SIZES.length - 1} onUse={() => setSize(larger)}>
-            +
-          </Tool>
-        </div>
-        <SongFeedback editor={editor} />
+        <Transport editor={editor} state={state} />
       </header>
+      <DocumentStrip editor={editor} state={state} />
+      {state && palette && <Palette editor={editor} state={state} />}
       <main>
         {state && (
           <Score editor={editor} state={state} scale={(NORMAL_SCALE * percent) / 100} createRenderer={createRenderer} />
@@ -188,11 +143,74 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           </p>
         )}
       </main>
+      {state && inspector && <Inspector editor={editor} state={state} focusScore={focusScore} />}
+      {state && global && <GlobalView editor={editor} state={state} focusScore={focusScore} />}
       <footer className="bar">
         {state && <Position editor={editor} state={state} />}
         {state && <Keys state={state} />}
       </footer>
     </div>
+  );
+}
+
+function DocumentStrip({ editor, state }: { readonly editor: Editor; readonly state: EditorState | null }) {
+  const byPointer = useRef(false);
+  const project = state?.page.project;
+  const title = project
+    ? `Project ${project.id}`
+    : state?.score === "imported"
+      ? "Imported score"
+      : (SCORES.find(({ choice }) => choice === state?.score)?.tab ?? "Opening score…");
+  return (
+    <section className="document-strip" aria-label="Score document">
+      <div className="document-tab" aria-current="page" title={title}>
+        <Icon name="document" />
+        <span>{title}</span>
+      </div>
+      <span className="select">
+        <select
+          aria-label="Open a score"
+          value={state?.score ?? "guitar"}
+          onPointerDown={() => (byPointer.current = true)}
+          onKeyDown={() => (byPointer.current = false)}
+          onChange={(event) => {
+            // The list shows the new name once that score is there.
+            void editor.open(event.target.value as ScoreChoice).catch(() => {});
+            // Arrow keys walk through the list, so they keep the focus here.
+            if (byPointer.current) focusScore();
+          }}
+        >
+          {SCORES.map(({ choice, title: option }) => (
+            <option key={choice} value={choice}>
+              {option}
+            </option>
+          ))}
+          {state?.score === "imported" && (
+            <option value="imported" disabled>
+              Imported score
+            </option>
+          )}
+          {state?.score === "project" && (
+            <option value="project" disabled>
+              Project score
+            </option>
+          )}
+        </select>
+      </span>
+      {editor.imports && (
+        <ImportScore
+          editor={editor}
+          port={editor.imports}
+          ready={state !== null}
+          session={state?.page.score.session}
+          revision={state?.page.score.revision}
+          managed={Boolean(project)}
+          focusScore={focusScore}
+        />
+      )}
+      <Projects editor={editor} project={project} ready={state !== null} focusScore={focusScore} />
+      <SongFeedback editor={editor} />
+    </section>
   );
 }
 
@@ -225,32 +243,6 @@ function Position({ editor, state }: { editor: Editor; state: EditorState }) {
   );
 }
 
-interface ToolProps {
-  readonly label: string;
-  readonly hint?: string;
-  readonly pressed?: boolean;
-  readonly disabled?: boolean;
-  readonly onUse: () => void;
-  readonly children: ReactNode;
-}
-
-/** A button that leaves the keyboard with the score when the mouse uses it. */
-function Tool({ label, hint, pressed, disabled, onUse, children }: ToolProps) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={pressed}
-      title={hint ? `${label} (${hint})` : label}
-      disabled={disabled}
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={onUse}
-    >
-      {children}
-    </button>
-  );
-}
-
 /** The keys that matter where the caret is. */
 function Keys({ state }: { state: EditorState }) {
   const keys: (readonly [key: string, use: string])[] = [];
@@ -271,38 +263,5 @@ function Keys({ state }: { state: EditorState }) {
         </li>
       ))}
     </ul>
-  );
-}
-
-const FLAGS: Partial<Record<NoteBase, number>> = { eighth: 1, sixteenth: 2, thirtySecond: 3 };
-
-/** A plain note, drawn here so that the buttons need no font. */
-function NoteIcon({ base, dotted = false }: { base: NoteBase; dotted?: boolean }) {
-  const open = base === "whole" || base === "half";
-  return (
-    <svg viewBox="0 0 20 26" width="17" height="22" aria-hidden="true">
-      <ellipse
-        cx="8"
-        cy="20"
-        rx="4.7"
-        ry="3.2"
-        transform="rotate(-20 8 20)"
-        fill={open ? "none" : "currentColor"}
-        stroke="currentColor"
-        strokeWidth="1.8"
-      />
-      {base !== "whole" && <path d="M12.6 18.6V2.5" stroke="currentColor" strokeWidth="1.7" />}
-      {Array.from({ length: FLAGS[base] ?? 0 }, (_, flag) => (
-        <path
-          // biome-ignore lint/suspicious/noArrayIndexKey: the flags never change places
-          key={flag}
-          d={`M12.6 ${2.6 + flag * 4}c.4 3 4.8 3.4 4.2 7.6`}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        />
-      ))}
-      {dotted && <circle cx="17" cy="20" r="1.7" fill="currentColor" />}
-    </svg>
   );
 }

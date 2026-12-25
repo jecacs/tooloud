@@ -1,24 +1,26 @@
-/*
- * Black frame, white paper, and one loud colour for everything that belongs to
- * the musician: the caret, the selection and what is switched on.
- */
+/* Shared desktop surfaces and the marks on the score. */
 :root {
-  --ink: #17161a;
-  --ink-raised: #2b2930;
-  --on-ink: #f3f2f5;
-  --on-ink-quiet: #b3afbb;
-  --paper: #ffffff;
-  --mark: #c2005f;
-  --mark-on-ink: #ff5ca3;
-  --mark-soft: rgb(194 0 95 / 14%);
+  --panel: #34383d;
+  --panel-deep: #272b30;
+  --panel-raised: #42474d;
+  --panel-line: #202327;
+  --text: #e1e4e6;
+  --muted: #acb4bc;
+  --accent: #368add;
+  --track: #4ebaa4;
+  --paper: #fff;
+  --ink: #171a1d;
+  --mark: #1765b1;
+  --mark-soft: rgb(23 101 177 / 15%);
   --warn: #8a4b00;
-  --rule: #d9d6de;
+  --rule: #d4d8dc;
+  --focus: #8cc6ff;
   font-family: system-ui, "Segoe UI", "Noto Sans", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--ink);
 }
 
-/* A swipe past the end of the score must not lead back in the history of a browser. The music is only in memory. */
+/* A swipe past the score must not take the browser back. The open score may only be in memory. */
 html {
   overscroll-behavior-x: none;
 }
@@ -29,399 +31,7 @@ html {
 
 body {
   margin: 0;
-  background: var(--ink);
-}
-
-.window {
-  display: grid;
-  /* The column may get narrower than the drawing in it. */
-  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
-  height: 100vh;
-}
-
-/* The frame */
-
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 8px 20px;
-  padding: 7px 16px;
-  background: var(--ink);
-  color: var(--on-ink);
-}
-
-header.bar {
-  flex-wrap: wrap;
-  gap: 6px 5px;
-  padding-inline: 12px;
-  position: relative;
-}
-
-h1 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-}
-
-.tools {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.size {
-  margin-left: auto;
-}
-
-.size output {
-  min-width: 44px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  color: var(--on-ink-quiet);
-}
-
-.bar button,
-.bar select {
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.bar button {
-  display: grid;
-  place-items: center;
-  min-width: 32px;
-  padding: 0 8px;
-}
-
-.project-panel li button {
-  width: 100%;
-  justify-items: start;
-}
-
-.bar .tools button {
-  padding-inline: 5px;
-}
-
-.bar .project-dialog button {
-  border-color: var(--rule);
-}
-
-/* WebKitGTK would draw its own light control, so the arrow is ours too. */
-.bar select {
-  padding: 0 28px 0 10px;
-  background: var(--ink-raised);
-  appearance: none;
-}
-
-.bar option {
-  background: var(--ink-raised);
-  color: var(--on-ink);
-}
-
-.select {
-  position: relative;
-}
-
-.select::after {
-  content: "▾";
-  position: absolute;
-  right: 10px;
-  top: 7px;
-  color: var(--on-ink-quiet);
-  pointer-events: none;
-}
-
-.bar button:disabled {
-  color: #77727f;
-}
-
-.bar .import-actions button {
-  border-color: var(--rule);
-}
-
-.bar button:hover:not(:disabled) {
-  background: var(--ink-raised);
-}
-
-.bar button[aria-pressed="true"] {
-  background: var(--mark);
-  color: #fff;
-}
-
-.bar :focus-visible {
-  outline: 2px solid var(--mark-on-ink);
-  outline-offset: 1px;
-}
-
-.transport,
-.projects {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.bar .play {
-  display: flex;
-  justify-content: center;
-  gap: 5px;
-  width: 63px;
-  background: var(--mark);
-  color: #fff;
-  font-weight: 650;
-}
-
-.bar .play:disabled {
-  background: var(--ink-raised);
-  color: var(--on-ink-quiet);
-}
-
-.bar .play:hover:not(:disabled) {
-  background: #a20050;
-}
-
-.play span {
-  font-size: 10px;
-}
-
-.playback-position {
-  width: 69px;
-  color: var(--on-ink-quiet);
-  text-align: center;
-  font-size: 11px;
-  line-height: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.playback-bar {
-  color: var(--on-ink);
-}
-
-.playback-position progress {
-  display: block;
-  width: 100%;
-  height: 2px;
-  appearance: none;
-  border: 0;
-  background: var(--ink-raised);
-  accent-color: var(--mark-on-ink);
-}
-
-.playback-position progress::-webkit-progress-bar {
-  background: var(--ink-raised);
-}
-
-.playback-position progress::-webkit-progress-value {
-  background: var(--mark-on-ink);
-}
-
-.bar .save-project {
-  border-color: #514d58;
-}
-
-.bar .project-toggle {
-  display: flex;
-  gap: 4px;
-  max-width: 134px;
-  color: var(--on-ink-quiet);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.project-toggle span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.project-panel {
-  position: absolute;
-  z-index: 4;
-  inset: calc(100% + 6px) auto auto 12px;
-  width: min(248px, calc(100vw - 24px));
-  max-height: min(340px, calc(100vh - 140px));
-  overflow: auto;
-  padding: 10px;
-  border: 1px solid #514d58;
-  border-radius: 8px;
-  background: var(--ink);
-  box-shadow: 0 8px 22px rgb(23 22 26 / 25%);
-}
-
-.project-panel-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.project-panel h2,
-.project-dialog h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
-.project-panel ul {
-  margin: 8px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.project-panel li + li {
-  margin-top: 2px;
-}
-
-.project-dialog {
-  width: min(410px, calc(100vw - 32px));
-  padding: 18px;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--paper);
-  color: var(--ink);
-}
-
-.project-dialog::backdrop {
-  background: rgb(23 22 26 / 38%);
-}
-
-.project-dialog p {
-  line-height: 1.5;
-}
-
-.project-decisions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.bar :where(.project-dialog) button:hover:not(:disabled) {
-  background: var(--mark-soft);
-}
-
-.song-feedback {
-  flex-basis: 100%;
-  margin: 0;
-  padding: 4px 8px;
-  border-left: 2px solid var(--mark-on-ink);
-  font-size: 13px;
-  color: var(--on-ink);
-}
-
-.import-review {
-  position: absolute;
-  z-index: 3;
-  inset: calc(100% + 8px) 16px auto auto;
-  width: min(430px, calc(100vw - 32px));
-  max-height: calc(100vh - 120px);
-  overflow: auto;
-  padding: 16px;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--paper);
-  box-shadow: 0 8px 22px rgb(23 22 26 / 20%);
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.import-review h2 {
-  margin: 0;
-  font-size: 17px;
-}
-
-.import-review p {
-  margin: 12px 0;
-  line-height: 1.4;
-}
-
-.import-review [role="alert"] {
-  color: var(--warn);
-}
-
-.import-source {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 16px;
-}
-
-.import-diagnostics {
-  max-height: min(310px, 42vh);
-  overflow: auto;
-  padding-inline-start: 22px;
-  line-height: 1.5;
-}
-
-.import-diagnostics li + li {
-  margin-top: 6px;
-}
-
-.import-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.bar .import-actions button:hover {
-  background: var(--mark-soft);
-}
-
-.bar .import-actions .import-accept {
-  border-color: var(--mark);
-  color: var(--mark);
-}
-
-.import-review :focus-visible {
-  outline-color: var(--mark);
-}
-
-/* One line, whatever it says, so that the sheet never changes its height. */
-footer.bar {
-  height: 36px;
-  padding-block: 0;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 24px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.position {
-  flex: 1 0 auto;
-}
-
-.position input {
-  width: 6ch;
-  padding: 2px 4px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: var(--ink-raised);
-  color: inherit;
-  font: inherit;
-  text-align: center;
-}
-
-/* What does not fit wraps into the lines that nobody sees. */
-.keys {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0 14px;
-  height: 24px;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  list-style: none;
-  color: var(--on-ink-quiet);
-}
-
-kbd {
-  font: inherit;
-  font-weight: 600;
-  color: var(--on-ink);
+  background: var(--panel-deep);
 }
 
 /* The paper */
@@ -429,20 +39,26 @@ kbd {
 main {
   position: relative;
   min-height: 0;
-  background: var(--paper);
+  min-width: 0;
+  background: #d3d6d9;
 }
 
 .sheet {
-  height: 100%;
+  height: calc(100% - 8px);
+  margin: 8px 12px 0;
   overflow: auto;
   scrollbar-gutter: stable;
-  padding: 24px 32px 96px;
+  padding: 16px 20px 96px;
+  background: var(--paper);
+  box-shadow: 0 1px 5px rgb(23 26 29 / 18%);
   outline: none;
   cursor: default;
 }
 
 .sheet:focus-visible {
-  box-shadow: inset 0 3px 0 var(--mark);
+  box-shadow:
+    inset 0 2px 0 var(--mark),
+    0 1px 5px rgb(23 26 29 / 18%);
 }
 
 .page {
@@ -521,7 +137,7 @@ main {
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--ink);
-  color: var(--on-ink);
+  color: var(--text);
   line-height: 1.4;
 }
 
@@ -539,7 +155,7 @@ main {
 }
 
 .choices > div:hover {
-  background: var(--ink-raised);
+  background: var(--panel-raised);
 }
 
 .choices > div[aria-selected="true"] {
@@ -549,7 +165,7 @@ main {
 
 .message .hint {
   font-size: 12px;
-  color: var(--on-ink-quiet);
+  color: var(--muted);
 }
 
 /* The music stands, but nobody can play it like this. */

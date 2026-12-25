@@ -1,0 +1,592 @@
+.window {
+  --palette-width: 160px;
+  --inspector-width: 224px;
+  --left: 0px;
+  --right: 0px;
+  --overview: 0px;
+  position: relative;
+  display: grid;
+  grid-template:
+    "toolbar toolbar toolbar" auto
+    "document document document" auto
+    "palette score inspector" minmax(0, 1fr)
+    "overview overview overview" var(--overview)
+    "status status status" 24px
+    / var(--left) minmax(0, 1fr) var(--right);
+  height: 100vh;
+}
+
+.window:is([data-palette="true"], [data-overlay="palette"]) {
+  --left: var(--palette-width);
+}
+
+.window:is([data-inspector="true"], [data-overlay="inspector"]) {
+  --right: var(--inspector-width);
+}
+
+.window[data-overview="true"] {
+  --overview: 100px;
+}
+
+.window > main {
+  grid-area: score;
+}
+
+.window > .inspector {
+  grid-area: inspector;
+}
+
+.window > .global-view {
+  grid-area: overview;
+}
+
+.bar,
+.document-strip,
+.editing-palette {
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+header.bar {
+  grid-area: toolbar;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.window-tools,
+.brand,
+.tools,
+.projects {
+  display: flex;
+  align-items: center;
+}
+
+.brand {
+  margin: 0;
+  min-width: 25px;
+  justify-content: center;
+  color: var(--text);
+}
+
+.brand svg {
+  width: 22px;
+  height: 22px;
+}
+
+.tools,
+.projects {
+  gap: 2px;
+}
+
+.window fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.window-tools > .tools {
+  margin-inline-start: 7px;
+  padding-inline-start: 7px;
+  border-inline-start: 1px solid var(--panel-line);
+}
+
+.size output {
+  min-width: 39px;
+  text-align: center;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button, select) {
+  min-height: 24px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  background: var(--panel-raised);
+  color: inherit;
+  font: inherit;
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button):hover:not(:disabled) {
+  background: #525960;
+  color: #fff;
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button)[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: #274c70;
+  color: #fff;
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button):disabled {
+  border-color: transparent;
+  background: var(--panel);
+  color: #858f99;
+}
+
+:is(.bar, .document-strip, .editing-palette) :focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.tools button {
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.transport {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) clamp(178px, 17vw, 198px);
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.transport-tools {
+  justify-self: center;
+  gap: 3px;
+}
+
+.transport-tools .play {
+  width: 57px;
+  background: #245c91;
+  border-color: #3e78ad;
+  color: #fff;
+  font-weight: 650;
+}
+
+.transport-tools .play:hover:not(:disabled) {
+  background: #2f71ad;
+}
+
+.playback-position {
+  position: relative;
+  min-width: 0;
+  padding: 3px 6px 5px;
+  border: 1px solid #191d21;
+  border-radius: 3px;
+  background: #1d272e;
+  color: #c1cbd2;
+  font-size: 11px;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.preview-source {
+  color: #a4b6c4;
+}
+
+.preview-tempo,
+.playback-bar {
+  color: #e3eef6;
+  white-space: nowrap;
+}
+
+.playback-position progress {
+  position: absolute;
+  inset: auto 0 0;
+  display: block;
+  width: 100%;
+  height: 2px;
+  appearance: none;
+  border: 0;
+  background: #344755;
+  accent-color: var(--accent);
+}
+
+.playback-position progress::-webkit-progress-bar {
+  background: #344755;
+}
+
+.playback-position progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.document-strip {
+  grid-area: document;
+  z-index: 4;
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  min-height: 28px;
+  padding: 1px 8px;
+  border-bottom: 1px solid var(--panel-line);
+  background: var(--panel-deep);
+}
+
+.document-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  max-width: min(174px, 35vw);
+  padding: 0 8px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px 3px 0 0;
+  background: var(--panel-raised);
+  box-shadow: inset 0 -2px var(--accent);
+  font-weight: 600;
+}
+
+.document-tab svg,
+.project-toggle svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.document-tab span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* WebKitGTK otherwise applies light system colors to the select. */
+.document-strip select {
+  max-width: 170px;
+  padding: 0 20px 0 6px;
+  appearance: none;
+}
+
+.document-strip option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.select {
+  position: relative;
+}
+
+.select::after {
+  content: "▾";
+  position: absolute;
+  right: 7px;
+  top: 4px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.project-chevron {
+  color: var(--muted);
+}
+
+.document-strip .project-toggle {
+  color: var(--text);
+}
+
+.project-panel,
+.import-review {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  max-height: calc(100vh - 112px);
+  overflow: auto;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  box-shadow: 0 5px 16px rgb(23 26 29 / 32%);
+}
+
+.project-panel {
+  z-index: 3;
+  inset-inline-start: 8px;
+  width: min(248px, calc(100vw - 16px));
+  padding: 8px;
+  background: var(--panel-deep);
+}
+
+.project-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 5px;
+}
+
+.project-panel :is(h2, ul) {
+  margin: 0;
+}
+
+.project-panel h2,
+.project-dialog h2,
+.import-review h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.project-panel ul {
+  padding: 5px 0 0;
+  list-style: none;
+}
+
+.project-panel li + li {
+  margin-top: 2px;
+}
+
+.project-panel :where(li) button {
+  width: 100%;
+  justify-content: start;
+}
+
+.project-dialog {
+  width: min(410px, calc(100vw - 24px));
+  padding: 14px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.project-dialog::backdrop {
+  background: rgb(23 26 29 / 40%);
+}
+
+.project-dialog p {
+  line-height: 1.5;
+}
+
+.project-decisions,
+.import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.song-feedback {
+  flex: 1 1 193px;
+  max-width: min(475px, 100%);
+  max-height: 48px;
+  overflow: auto;
+  margin: 0 0 0 auto;
+  padding: 4px 6px;
+  border-inline-start: 2px solid var(--accent);
+  background: var(--panel);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.import-review {
+  z-index: 2;
+  inset-inline-end: 8px;
+  width: min(430px, calc(100vw - 16px));
+  padding: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.import-review p {
+  margin: 8px 0;
+  line-height: 1.4;
+}
+
+.import-review [role="alert"] {
+  color: var(--warn);
+}
+
+.import-source {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.import-diagnostics {
+  max-height: min(310px, 38vh);
+  overflow: auto;
+  padding-inline-start: 19px;
+  line-height: 1.5;
+}
+
+.import-diagnostics li + li {
+  margin-top: 4px;
+}
+
+.import-actions {
+  justify-content: flex-end;
+}
+
+.editing-palette {
+  grid-area: palette;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-inline-end: 1px solid var(--panel-line);
+}
+
+.palette-section {
+  display: grid;
+  gap: 4px;
+  padding: 7px 8px 8px;
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.palette-section h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 14px;
+}
+
+.palette-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 3px;
+}
+
+.palette-heading span {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.palette-grid,
+.input-modes {
+  display: grid;
+  gap: 2px;
+}
+
+.palette-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.input-modes {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.palette-grid button {
+  min-width: 0;
+  min-height: 29px;
+  padding: 0;
+}
+
+.document-strip :is(.project-decisions, .import-actions) button {
+  border-color: var(--rule);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.document-strip :is(.project-decisions, .import-actions) button:focus-visible {
+  outline-color: var(--mark);
+}
+
+.document-strip .import-actions .import-accept {
+  border-color: var(--mark);
+  color: var(--mark);
+}
+
+.document-strip .project-decisions button:disabled {
+  border-color: var(--rule);
+  background: #e6e9ec;
+  color: #606971;
+}
+
+.document-strip :is(.project-decisions, .import-actions) button:hover:not(:disabled) {
+  background: var(--mark-soft);
+  color: var(--ink);
+}
+
+footer.bar {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px;
+  border-top: 1px solid var(--panel-line);
+  background: var(--panel-deep);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.position {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.position input {
+  width: 5.5ch;
+  height: 19px;
+  padding: 0 2px;
+  border: 1px solid var(--panel-line);
+  border-radius: 2px;
+  background: var(--panel-raised);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+}
+
+/* Longer shortcut hints wrap below the status row when their room runs out. */
+.keys {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 0 9px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 22px;
+}
+
+.keys kbd {
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+}
+
+@media (max-width: 690px) {
+  header.bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+
+  .transport-tools {
+    justify-self: start;
+  }
+}
+
+/* Below the desktop minimum, leave room for the scrollable score beside a temporary pane. */
+@media (max-width: 498px) {
+  .window {
+    --palette-width: min(160px, 45vw);
+    --inspector-width: min(224px, 45vw);
+  }
+}
+
+@media (max-width: 390px) {
+  .transport {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+}

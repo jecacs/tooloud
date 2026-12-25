@@ -5,7 +5,7 @@ let desk: Desk;
 beforeAll(async () => {
   desk = await Desk.start();
 });
-afterAll(() => desk.end());
+afterAll(() => desk?.end());
 
 async function openSlow(width?: number) {
   const window = await desk.open({ path: "test/chrome/slow.html", width });
@@ -34,10 +34,12 @@ test.concurrent("only the latest resize and zoom can supply click targets at the
   await finish(2);
   await finish(1);
   const wide = await window.drawingWidth();
+  const wideRoom = await window.drawingRoom();
 
   await window.page.setViewportSize({ width: 1060, height: 820 });
   await window.settle();
   expect(await asked()).toBe(4);
+  expect(await window.drawingRoom()).toBeLessThan(wideRoom);
   await window.click((await window.frets())[0]);
   expect(await window.text()).toContain(second);
 
@@ -47,7 +49,7 @@ test.concurrent("only the latest resize and zoom can supply click targets at the
   await finish(4);
   const narrow = await window.drawingWidth();
   expect(narrow).toBeLessThan(wide);
-  expect(narrow).toBeLessThanOrEqual(860);
+  expect(narrow).toBeLessThanOrEqual(await window.drawingRoom());
   await window.click((await window.frets())[0]);
   expect(await window.text()).toContain(first);
   const frets = await window.frets();
@@ -66,6 +68,49 @@ test.concurrent("only the latest resize and zoom can supply click targets at the
   await window.click((await window.frets())[0]);
   expect(await window.text()).toContain(first);
   expect(await window.hasFocus()).toBe(true);
+});
+
+test.concurrent("only an in-flow side pane needs a settled redraw, and a pending choice survives both widths", async () => {
+  const { window, asked, finish } = await openSlow(1280);
+  const sheet = window.page.locator(".sheet");
+  const original = await sheet.elementHandle();
+  const text = "Bar 1, beat 1, at D5: empty";
+  await window.press(window.shortcuts.staff, "d");
+  const choice = window.page.getByRole("option", { selected: true });
+  expect(await choice.innerText()).toBe("String 2, fret 3");
+  expect(await window.text()).toBe(text);
+  expect(await asked()).toBe(1);
+  const room = await window.drawingRoom();
+  const inspectorWidth = await window.page.locator(".inspector").evaluate((pane) => pane.getBoundingClientRect().width);
+
+  for (const [step, shown] of [false, true].entries()) {
+    await window.togglePane("Inspector");
+    expect(await window.drawingRoom(), `inspector shown ${shown}`).toBe(shown ? room : room + inspectorWidth);
+    expect(await asked()).toBe(2 + step);
+    expect(await window.isInSight("message")).toBe(true);
+    expect(await choice.innerText()).toBe("String 2, fret 3");
+    expect(await window.text()).toBe(text);
+    await finish(1 + step);
+    expect(await asked()).toBe(2 + step);
+    expect(await window.isInSight("message")).toBe(true);
+    expect(await window.caretInSight()).toBe(true);
+  }
+  expect(await sheet.evaluate((score, previous) => score === previous, original)).toBe(true);
+  await window.togglePane("Global view");
+  expect(await window.drawingRoom()).toBe(room);
+  expect(await asked()).toBe(3);
+  expect(await choice.innerText()).toBe("String 2, fret 3");
+  expect(await window.isInSight("message")).toBe(true);
+  await window.togglePane("Global view");
+  expect(await asked()).toBe(3);
+  expect(await window.hasFocus()).toBe(true);
+
+  const note = await window.change("Enter");
+  expect(note.page.score.revision).toBe("1");
+  await finish(3);
+  expect(await window.frets()).toMatchObject([{ text: "3" }]);
+  expect(await window.marks("selection")).toHaveLength(2);
+  expect(window.complaints).toEqual([]);
 });
 
 test.concurrent("old ink and hits stay retired after a guitar is reopened", async () => {

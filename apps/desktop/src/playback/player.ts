@@ -48,11 +48,27 @@ const START_TIMEOUT_MS = 5000;
 export class Player {
   private output: Output | undefined;
   private disposed = false;
+  private level = 1;
 
   constructor(
     private readonly prepare: (call: PreviewCall) => Promise<Preview>,
     private readonly changed: (state: PlaybackState) => void,
   ) {}
+
+  /** Sets a normalized preview multiplier for the current or next output. */
+  setLevel(level: number): void {
+    if (this.disposed || !Number.isFinite(level)) return;
+    const gain = Math.max(0, Math.min(1, level));
+    if (gain === this.level) return;
+    this.level = gain;
+    const output = this.output;
+    if (output?.context.state !== "running") return;
+    try {
+      output.transport?.setLevel(gain);
+    } catch (error) {
+      this.fail(error);
+    }
+  }
 
   async play(session: string, revision: string, startBar: number, loopBar: boolean): Promise<void> {
     if (this.disposed) return;
@@ -98,7 +114,7 @@ export class Player {
         throw new Error("MIDI preview does not match the requested score or output rate.");
       }
 
-      run.transport = transportFor(context, preview, startBar, loopBar);
+      run.transport = transportFor(context, preview, startBar, loopBar, this.level);
       this.tick(run);
     } catch (error) {
       if (this.output === output) this.fail(error);

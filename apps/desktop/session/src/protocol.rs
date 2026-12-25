@@ -296,6 +296,8 @@ pub enum Edit {
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub score: ScoreWindow,
+    /// Exact quarter notes per minute throughout the performance, or None if the rate varies.
+    pub constant_quarter_tempo: Option<String>,
     /// The operation that advanced the revision, or None in a newly opened session.
     pub last_operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

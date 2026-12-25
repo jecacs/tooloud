@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Clef, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
     MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, SpelledPitch, StaffId,
-    Step, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
+    Step, TempoMap, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::names::Names;
@@ -198,6 +198,7 @@ pub(crate) fn page(
     Page {
         last_operation,
         project: None,
+        constant_quarter_tempo: constant_quarter_tempo(project.timeline().tempo()),
         score: ScoreWindow {
             session: names.session.clone(),
             revision: project.revision().get().to_string(),
@@ -223,6 +224,15 @@ pub(crate) fn page(
         can_undo,
         can_redo,
     }
+}
+
+fn constant_quarter_tempo(tempo: &TempoMap) -> Option<String> {
+    let (initial, remaining) = tempo.changes().split_first()?;
+    let quarter_rate = initial.mark().quarters_per_minute();
+    remaining
+        .iter()
+        .all(|change| change.mark().quarters_per_minute() == quarter_rate)
+        .then(|| quarter_rate.to_string())
 }
 
 pub(crate) fn unknown(name: &str) -> CallError {
@@ -639,5 +649,71 @@ fn instrument(assignment: &InstrumentAssignment) -> Instrument {
         },
         InstrumentAssignment::Pitched(_) => Instrument::Pitched,
         InstrumentAssignment::Percussion(_) => Instrument::Percussion,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use librecompose_project_core::{PerformancePosition, TempoChange, TempoMark};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{Host, ScoreChoice, scores};
+
+    #[test]
+    fn page_reports_exact_quarter_tempo_without_changing_score_or_history() {
+        let half = TempoMark::new(
+            WrittenValue::new(NoteValue::Half, 0).unwrap(),
+            Rational::new(60, 1).unwrap(),
+        )
+        .unwrap();
+        let fractional = TempoMark::quarter(Rational::new(721, 6).unwrap()).unwrap();
+        let origin = PerformancePosition::ORIGIN;
+        let later = PerformancePosition::new(Rational::new(28, 1).unwrap());
+        let map = |first, second| {
+            TempoMap::new([
+                TempoChange::new(origin, first),
+                TempoChange::new(later, second),
+            ])
+            .unwrap()
+        };
+        let blank = scores::project(ScoreChoice::Guitar).unwrap();
+        let request = json!({
+            "first": 1, "count": 1, "voice": 1,
+            "step": {"base": "quarter", "dots": 0, "tuplet": null}
+        });
+
+        for (tempo, expected) in [
+            (TempoMap::constant(half), json!("120")),
+            (TempoMap::constant(fractional), json!("721/6")),
+            (map(half, TempoMark::DEFAULT), json!("120")),
+            (map(half, fractional), Value::Null),
+        ] {
+            let project = Project::new(
+                blank.id(),
+                blank.timeline().clone().with_tempo(tempo),
+                blank.score().cloned(),
+            )
+            .unwrap();
+            let mut host = Host::default();
+            let initial = host
+                .open_project(
+                    project.clone(),
+                    &serde_json::from_value(request.clone()).unwrap(),
+                )
+                .unwrap();
+            let read = json!({"call": "read", "session": initial.score.session, "page": request});
+            let answer: Value = serde_json::from_str(&host.answer(&read.to_string())).unwrap();
+            let page = &answer["ok"];
+            assert_eq!(page.get("constantQuarterTempo"), Some(&expected));
+            assert_eq!(page["score"]["revision"], initial.score.revision);
+            assert_eq!(page["lastOperation"], Value::Null);
+            assert_eq!(page["canUndo"], false);
+            assert_eq!(page["canRedo"], false);
+            assert_eq!(
+                host.session(&initial.score.session).unwrap().snapshot(),
+                &project
+            );
+        }
     }
 }

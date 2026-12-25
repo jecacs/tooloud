@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+The [score workspace](compatibility/score-workspace.md) adds a pane-based editor to the local integration below. Run the [workspace walkthrough](../apps/desktop/README.md#score-workspace) from this checkout. The six display regions share the existing project and renderer.
+
 **25 December 2026 · Local editor integration.** This checkout joins [S3](compatibility/s3-import.md) with the Rust [performance plan](../crates/playback-plan/src/lib.rs) and [project writer](../crates/project-io/src/lib.rs). Start with [Play and reopen a guitar score](../apps/desktop/README.md#play-and-reopen-a-guitar-score). The preview uses a local Web Audio instrument. The library stores supported scores and versions after explicit Save. The full project sound, live recording, production storage format and Apple Silicon qualification remain open. The earlier component records below describe their own revisions.
 
 Run the 927-test workspace and the separate suites for the editor and project writer. The [desktop checks](../apps/desktop/README.md#check-it) cover the session and frontend. Run `cargo test --manifest-path crates/project-io/Cargo.toml --locked --offline` from the root and repeat with `--release`.

@@ -118,10 +118,16 @@ const SAVE_AUTHORITY_LOST =
   "Reopen the project library in a new window to check the project. Restart the development server if needed.";
 const LAST_IMPORT_GENERATION = (1n << 64n) - 1n;
 const STOPPED: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
+type PreviewPlayer = Pick<Player, "play" | "dispose"> & Partial<Pick<Player, "setLevel">>;
 type MakePlayer = (
   prepare: NonNullable<SessionPort["preview"]>,
   changed: (state: PlaybackState) => void,
-) => Pick<Player, "play" | "dispose">;
+) => PreviewPlayer;
+
+interface PreviewLevel {
+  readonly volume: number;
+  readonly muted: boolean;
+}
 
 interface Transport extends PlaybackState {
   readonly loop: boolean;
@@ -171,9 +177,11 @@ export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
   readonly #playbackListeners = new Set<() => void>();
+  readonly #levelListeners = new Set<() => void>();
   readonly #makePlayer: MakePlayer;
   #transport: Transport = { ...STOPPED, loop: false };
-  #playback: { dispose: () => void } | null = null;
+  #playback: { player?: PreviewPlayer } | null = null;
+  #level: PreviewLevel = { volume: 100, muted: false };
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
@@ -226,6 +234,36 @@ export class Editor {
 
   playback = (): Transport => this.#transport;
 
+  subscribeLevel = (listener: () => void): (() => void) => {
+    this.#levelListeners.add(listener);
+    return () => this.#levelListeners.delete(listener);
+  };
+
+  previewLevel = (): PreviewLevel => this.#level;
+
+  /** Sets the window's preview gain as an integer percentage. */
+  setPreviewVolume(percent: number): void {
+    if (!Number.isFinite(percent)) return;
+    const volume = Math.round(Math.max(0, Math.min(100, percent)));
+    if (volume !== this.#level.volume) this.#updatePreviewLevel({ ...this.#level, volume });
+  }
+
+  togglePreviewMute(): void {
+    this.#updatePreviewLevel({ ...this.#level, muted: !this.#level.muted });
+  }
+
+  #previewGain(): number {
+    return this.#level.muted ? 0 : this.#level.volume / 100;
+  }
+
+  #updatePreviewLevel(level: PreviewLevel): void {
+    const previous = this.#previewGain();
+    this.#level = level;
+    const gain = this.#previewGain();
+    if (gain !== previous) this.#playback?.player?.setLevel?.(gain);
+    for (const listener of this.#levelListeners) listener();
+  }
+
   #showPlayback(state: Transport): void {
     if (state.phase === "error" && this.#transport.phase !== "error") {
       this.#invalidateList();
@@ -265,7 +303,7 @@ export class Editor {
     }
     const { session, revision } = state.page.score;
     const { loop } = this.#transport;
-    const owner = { dispose: () => {} };
+    const owner: { player?: PreviewPlayer } = {};
     this.#playback = owner;
     try {
       const player = this.#makePlayer(port.preview.bind(port), (update) => {
@@ -274,7 +312,9 @@ export class Editor {
           this.#showPlayback({ ...update, loop: this.#transport.loop });
         }
       });
-      owner.dispose = () => player.dispose();
+      owner.player = player;
+      const gain = this.#previewGain();
+      if (gain !== 1) player.setLevel?.(gain);
       return player.play(session, revision, currentStop(state).number, loop).catch((error: unknown) => {
         if (this.#playback === owner) this.#playbackError(messageOf(error));
       });
@@ -287,7 +327,7 @@ export class Editor {
   stopPlayback(): void {
     const old = this.#playback;
     this.#playback = null;
-    old?.dispose();
+    old?.player?.dispose();
     if (this.#transport.phase !== "idle") {
       this.#showPlayback({ ...STOPPED, loop: this.#transport.loop });
     }

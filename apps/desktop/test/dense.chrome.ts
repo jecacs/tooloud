@@ -1,24 +1,34 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Submitted } from "../src/session/protocol.ts";
-import { Desk, type Point, type Window } from "./chrome.ts";
+import { Desk, type Point, panes, type Window } from "./chrome.ts";
 
 let desk: Desk;
 beforeAll(async () => {
   desk = await Desk.start();
 });
-afterAll(() => desk.end());
+afterAll(() => desk?.end());
 
 const NO_FRET_23 = "There is no fret 23. The highest fret is 22.";
 
-const roomOf = (window: Window) => window.page.locator(".drawing").evaluate((drawing) => drawing.clientWidth);
-
-/** Gives the drawing an exact width, whatever the browser takes for its scroll bar. */
+/** Gives the drawing an exact width across pane breakpoints and scrollbar changes. */
 async function giveRoom(window: Window, room: number): Promise<void> {
-  const size = window.page.viewportSize();
-  if (!size) throw new Error("the page has no size");
-  await window.page.setViewportSize({ ...size, width: size.width + room - (await roomOf(window)) });
-  await window.settle();
-  expect(await roomOf(window)).toBe(room);
+  const measured: number[] = [];
+  for (let correction = 0; correction < 5; correction += 1) {
+    for (const pane of ["Editing palette", "Inspector"] as const) {
+      if (await window.page.locator(panes[pane]).isVisible()) {
+        await window.togglePane(pane);
+        expect(await window.page.locator(panes[pane]).count()).toBe(0);
+      }
+    }
+    const actual = await window.drawingRoom();
+    measured.push(actual);
+    if (actual === room) break;
+    const size = window.page.viewportSize();
+    if (!size) throw new Error("the page has no size");
+    await window.page.setViewportSize({ ...size, width: size.width + room - actual });
+    await window.settle();
+  }
+  expect(await window.drawingRoom(), `drawing room after measurements ${measured.join(", ")}`).toBe(room);
 }
 
 /** Opens a blank guitar, or another score, at 200% with a step of a 32nd. */
@@ -42,14 +52,31 @@ async function openAlternating(fret: string, room: number) {
 
 const scrolled = (window: Window) => window.page.locator(".sheet").evaluate((sheet) => sheet.scrollLeft);
 
+/** Points the wheel at the visible paper, clear of the window controls. */
+async function wheelOnSheet(window: Window): Promise<Point> {
+  const sheet = await window.sheetClient();
+  const point = { x: sheet.x + sheet.width / 2, y: sheet.y + sheet.height / 2 };
+  expect(
+    await window.page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest(".sheet")), point),
+  ).toBe(true);
+  await window.page.mouse.move(point.x, point.y);
+  return point;
+}
+
 /** Tells whether the TAB clef on the line of the caret is in sight. */
 async function clefInSight(window: Window): Promise<boolean> {
   const [caret] = await window.marks("caret");
   if (!caret) throw new Error("there is no caret");
   const away = (clef: Point) => Math.abs(clef.y - caret.y);
   const [clef] = (await window.tabClefs()).sort((one, other) => away(one) - away(other));
-  const width = await window.page.locator(".sheet").evaluate((sheet) => sheet.clientWidth);
-  return clef !== undefined && clef.x - clef.width / 2 >= 0 && clef.x + clef.width / 2 <= width;
+  const sheet = await window.sheetClient();
+  return (
+    clef !== undefined &&
+    clef.x - clef.width / 2 >= sheet.x &&
+    clef.x + clef.width / 2 <= sheet.x + sheet.width &&
+    clef.y >= sheet.y &&
+    clef.y <= sheet.y + sheet.height
+  );
 }
 
 /** Tells whether all of a message is in sight, right below the caret. */
@@ -155,7 +182,7 @@ test.concurrent.each([
 ] as const)("every gap between 32nds at fret %s takes a click in a room of %s points", async (fret, room) => {
   const { window } = await openAlternating(fret, room);
   await clickEveryGap(window, "in a narrow window");
-  expect(await roomOf(window)).toBe(room);
+  expect(await window.drawingRoom()).toBe(room);
   await giveRoom(window, 1300);
   await clickEveryGap(window, "in a wide window");
   await giveRoom(window, room);
@@ -222,13 +249,16 @@ test.concurrent("a bar wider than the window scrolls inside of the score, and th
 
   // Without the keyboard: the wheel leads to the end of the bar as well, and a click finds its last note.
   await window.press("Home");
-  await window.page.mouse.move(300, 300);
+  await wheelOnSheet(window);
   await expect
     .poll(async () => {
       await window.page.mouse.wheel(400, 0);
-      return (await window.frets()).at(-1)?.x;
+      const last = (await window.frets()).at(-1);
+      if (!last) throw new Error("the last fret is missing");
+      const sheet = await window.sheetClient();
+      return last.x + last.width / 2 - (sheet.x + sheet.width);
     })
-    .toBeLessThan(680);
+    .toBeLessThan(0);
   await window.click((await window.frets()).at(-1));
   expect(await window.text()).toBe(last);
 
@@ -251,11 +281,11 @@ test.concurrent("a wheel that goes past the clef does not leave the page", async
   await window.press("7");
   const note = await window.text();
   expect(note).toContain("Bar 1, beat 1, string 1: B5,");
-  await window.page.mouse.move(300, 300);
+  const { x, y } = await wheelOnSheet(window);
   // Chrome takes this for the gesture that goes back in its history, and goes there with the next click.
   await window.page.mouse.wheel(-450, 0);
   await window.page.waitForTimeout(500);
-  await window.page.mouse.click(300, 300);
+  await window.page.mouse.click(x, y);
   await window.page.waitForTimeout(500);
   expect(window.page.url()).toContain("localhost");
   await window.press(window.shortcuts.firstBar);
@@ -282,7 +312,11 @@ test.concurrent("the credit of alphaTab stays in sight above a bar that is wider
   if (!usual || !credit) throw new Error("the credit is missing");
   expect(credit.width).toBeGreaterThan(100);
   expect(credit.x).toBeCloseTo(usual.x, 0);
-  expect(credit.x + credit.width).toBeLessThan(await sheet.evaluate((sheet) => sheet.clientWidth));
+  const client = await window.sheetClient();
+  expect(credit.x).toBeGreaterThanOrEqual(client.x);
+  expect(credit.x + credit.width).toBeLessThan(client.x + client.width);
+  expect(credit.y).toBeGreaterThanOrEqual(client.y);
+  expect(credit.y + credit.height).toBeLessThan(client.y + client.height);
   expect(window.complaints).toEqual([]);
 });
 
@@ -294,7 +328,7 @@ test.concurrent.each([
   // Only a dense bar reaches over the edge.
   expect((await window.drawingWidth()) > 641).toBe(filled !== null);
   await window.press(window.shortcuts.nextBar, "End");
-  expect(await roomOf(window)).toBe(641);
+  expect(await window.drawingRoom()).toBe(641);
   const start = await scrolled(window);
   const expectInSight = async (step: string) => {
     expect(await window.text(), step).toBe("Bar 2, beat 4 7/8, string 1: empty");
@@ -347,12 +381,13 @@ test.concurrent("the finding of every conflict is in sight in a bar that is wide
 });
 
 test.concurrent("a line that fits comes back as a whole after the far end of a dense bar", async () => {
-  const window = await desk.open();
+  const window = await desk.open({ width: 1740 });
   const { zoomIn, firstBar } = window.shortcuts;
   await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
   await window.press(...Array(16).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat());
   // The dense bar has a line of its own. Two bars share each of the next lines.
-  expect(await window.drawingWidth()).toBeGreaterThan((await roomOf(window)) + 100);
+  expect(await window.drawingWidth()).toBeGreaterThan((await window.drawingRoom()) + 100);
+  const positions: Point[] = [];
   for (const bar of [2, 3, 4, 5]) {
     await window.press(firstBar, "End");
     expect(await scrolled(window)).toBeGreaterThan(100);
@@ -360,11 +395,23 @@ test.concurrent("a line that fits comes back as a whole after the far end of a d
     expect(await window.text()).toBe(`Bar ${bar}, beat 1, string 1: empty`);
     expect([bar, await clefInSight(window), await scrolled(window)]).toEqual([bar, true, 0]);
     // The line also has room for some ledger lines.
-    const [[sheet], [guide]] = [await window.boxes("sheet"), await window.boxes("guide")];
-    if (!sheet || !guide) throw new Error("the sheet or the guide is missing");
+    const [sheet, [guide], [drawing]] = [
+      await window.sheetClient(),
+      await window.boxes("guide"),
+      await window.boxes("drawing"),
+    ];
+    if (!guide || !drawing) throw new Error("the guide or drawing is missing");
+    positions.push({ x: guide.x - drawing.x, y: guide.y - drawing.y });
     const room = [guide.y - sheet.y, sheet.y + sheet.height - guide.y - guide.height];
     expect(Math.min(...room), `bar ${bar}`).toBeGreaterThan(40);
   }
+  const [two, three, four, five] = positions;
+  if (!two || !three || !four || !five) throw new Error("an adjacent bar is missing");
+  expect(two.y).toBeCloseTo(three.y, 0);
+  expect(two.x).toBeLessThan(three.x);
+  expect(four.y).toBeCloseTo(five.y, 0);
+  expect(four.x).toBeLessThan(five.x);
+  expect(four.y).toBeGreaterThan(two.y);
   // So it does at any beat, when somebody has scrolled away and goes on with the keyboard.
   await window.page.locator(".sheet").evaluate((sheet) => sheet.scrollBy(200, 0));
   await window.press("ArrowRight");

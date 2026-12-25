@@ -6,7 +6,7 @@ let desk: Desk;
 beforeAll(async () => {
   desk = await Desk.start();
 });
-afterAll(() => desk.end());
+afterAll(() => desk?.end());
 
 const near = (a: Point | undefined, b: Point | undefined, distance = 4) =>
   a !== undefined && b !== undefined && Math.hypot(a.x - b.x, a.y - b.y) <= distance;
@@ -45,7 +45,7 @@ test.concurrent("the first walkthrough needs no click, and both views mark the s
 
 describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale) => {
   test.concurrent("a click finds the same note in both views, whatever moved the music", async () => {
-    const window = await desk.open({ scale });
+    const window = await desk.open({ scale, width: 1740 });
     // A chord, a rest, an empty beat, and one more note.
     await window.press("0", "ArrowDown", "0", "ArrowRight", "r", "ArrowRight", "ArrowRight", "5");
     const notes = [
@@ -68,10 +68,11 @@ describe.each([1, 1.5, 2])("on a display with %s pixels for each point", (scale)
       expect([(await window.frets()).length, (await window.heads()).length], moved).toEqual([3, 3]);
     };
     await check("after the entry");
+    expect(await window.drawingRoom()).toBeGreaterThan(1200);
     expect(await window.drawingWidth()).toBeGreaterThan(1200);
     await window.page.setViewportSize({ width: 820, height: 600 });
     await window.settle();
-    expect(await window.drawingWidth()).toBeLessThanOrEqual(820);
+    expect(await window.drawingWidth()).toBeLessThanOrEqual(await window.drawingRoom());
     await check("after a resize");
     await window.press(window.shortcuts.zoomIn, window.shortcuts.zoomIn);
     await check("after a larger size");
@@ -122,10 +123,16 @@ test.concurrent("a note far from its staff is found where it is drawn, at every 
 
 test.concurrent("clicks beside the music change nothing", async () => {
   const window = await desk.open();
-  for (let x = 10; x < 1360; x += 110) {
-    for (let y = 60; y < 780; y += 90) await window.page.mouse.click(x, y);
+  const before = await window.text();
+  const points = await window.blankPoints(".sheet");
+  // Sample the blank paper around the actual drawing, including both sides and different rows.
+  expect(new Set(points.map(({ x }) => x)).size).toBeGreaterThan(2);
+  expect(new Set(points.map(({ y }) => y)).size).toBeGreaterThan(5);
+  expect(points.length).toBeGreaterThanOrEqual(104);
+  for (let click = 0; click < 104; click += 1) {
+    await window.click(points[Math.floor((click * points.length) / 104)]);
   }
-  await window.settle();
+  expect(await window.text()).toBe(before);
   expect(await window.heads()).toEqual([]);
   expect(await window.page.getByRole("button", { name: "Undo" }).isDisabled()).toBe(true);
   expect(await window.hasFocus()).toBe(true);
@@ -419,6 +426,10 @@ describe("with a slow renderer", () => {
 
   test.concurrent("the marks wait for their drawing, and an old drawing never appears", async () => {
     const { window, finish, asked } = await open();
+    await window.press("ArrowRight", "ArrowRight");
+    expect(await window.text()).toContain("beat 3, string 1");
+    const [oldTarget] = await window.marks("caret");
+    await window.press("ArrowLeft", "ArrowLeft");
     const [start] = await window.marks("caret");
     await window.press("7", "ArrowRight", "5");
     expect(await asked()).toBe(3);
@@ -427,7 +438,7 @@ describe("with a slow renderer", () => {
     expect(await window.marks("caret")).toEqual([start]);
     expect(await window.marks("selection")).toEqual([]);
     // A click on the old drawing would mean something else by now.
-    await window.click(start && { x: start.x + 400, y: start.y });
+    await window.click(oldTarget);
     expect(await window.text()).toContain("beat 2, string 1");
     await finish(2);
     expect((await window.frets()).map(({ text }) => text)).toEqual(["7", "5"]);
@@ -499,39 +510,122 @@ test.concurrent("a riff with a rest, a chord, other lengths and frets 2 and 12 n
   expect(await window.hasFocus()).toBe(true);
 });
 
-test.concurrent("every control has a name and a place in the order of the Tab key", async () => {
-  const window = await desk.open();
+test.concurrent("Tab reaches every region in a named order and skips disabled controls", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
   await window.press("0");
-  const names: string[] = [];
-  for (let step = 0; step < 16; step += 1) {
-    await window.press("Tab");
-    names.push(
-      await window.page.evaluate(() => {
-        const element = document.activeElement;
-        if (element === document.body) return "(the end of the page)";
-        const label = element instanceof HTMLInputElement ? element.labels?.[0]?.textContent.trim() : null;
-        return label ?? element?.getAttribute("aria-label") ?? "nameless";
-      }),
-    );
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const transport = page.getByRole("region", { name: "MIDI preview" });
+  const library = button("Project library, Unsaved score");
+  const inspector = page.getByRole("complementary", { name: "Inspector" });
+  const track = inspector.getByRole("tab", { name: "Track" });
+  const song = inspector.getByRole("tab", { name: "Song" });
+  const panel = inspector.getByRole("tabpanel", { name: "Track" });
+  const tuning = panel.locator("summary").filter({ hasText: /^Tuning$/ });
+  const caret = panel.locator("summary").filter({ hasText: /^Caret$/ });
+  const sheet = page.getByRole("application", { name: "Score", exact: true });
+
+  expect(await button("Redo").isDisabled()).toBe(true);
+  for (const name of ["First bar", "Previous bar"]) {
+    expect(await transport.getByRole("button", { name, exact: true }).isDisabled()).toBe(true);
   }
-  expect(names).toEqual([
-    ...["Bar", "(the end of the page)"],
-    ...["Open a score", "Import score…"],
-    ...["Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Dotted", "Rest"],
-    // Redo has nothing to do, so the Tab key passes it by.
-    ...["Undo", "Smaller", "Larger", "Score"],
-  ]);
+  expect(await button("String above").isDisabled()).toBe(true);
+  expect(await button("Add chord tone").isDisabled()).toBe(true);
+
+  const first = [
+    track,
+    panel,
+    tuning,
+    caret,
+    button("Last bar in the score"),
+    button("Go to bar 1"),
+    button("Mute preview"),
+    page.getByRole("slider", { name: "Preview volume" }),
+    page.getByLabel("Bar", { exact: true }),
+    page.locator("body"),
+  ];
+  const backToScore = [
+    ...["Editing palette", "Inspector", "Global view", "Smaller", "Larger", "Undo"].map(button),
+    ...["Play MIDI preview", "Next bar", "Loop bar"].map((name) =>
+      transport.getByRole("button", { name, exact: true }),
+    ),
+    page.getByRole("combobox", { name: "Open a score" }),
+    button("Import score…"),
+    button("Save project"),
+    library,
+    ...[
+      "Staff input",
+      "TAB input",
+      "Whole",
+      "Half",
+      "Quarter",
+      "Eighth",
+      "Sixteenth",
+      "Thirty-second",
+      "Dotted",
+      "Rest",
+      "Longer note length",
+      "Shorter note length",
+      "Raise semitone",
+      "Lower semitone",
+      "String below",
+      "Same pitch on string below",
+      "Delete note or rest",
+      "Next beat",
+      "Next measure",
+    ].map(button),
+    sheet,
+  ];
+  for (const [step, target] of [...first, ...backToScore].entries()) {
+    await window.press("Tab");
+    expect(
+      await target.evaluate((element) => element === document.activeElement),
+      `Tab ${step + 1} expected ${target}`,
+    ).toBe(true);
+  }
+  expect(await window.hasFocus()).toBe(true);
+
+  // The tabs have one tab stop. Arrows select a page, Tab enters its content, and Shift+Tab returns.
+  await window.press("Tab", "ArrowRight");
+  expect(await song.getAttribute("aria-selected")).toBe("true");
+  expect(await track.getAttribute("tabindex")).toBe("-1");
+  expect(await song.evaluate((tab) => tab === document.activeElement)).toBe(true);
+  const songPanel = inspector.getByRole("tabpanel", { name: "Song" });
+  await window.press("Tab");
+  expect(await songPanel.evaluate((element) => element === document.activeElement)).toBe(true);
+  for (const section of ["Score", "Position"]) {
+    await window.press("Tab");
+    const summary = songPanel.locator("summary").filter({ hasText: new RegExp(`^${section}$`) });
+    expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
+  }
+  await window.press("Shift+Tab", "Shift+Tab");
+  await window.press("Shift+Tab", "Home", "Tab", "Tab", "Space");
+  expect(await tuning.evaluate((summary) => summary === document.activeElement)).toBe(true);
+  expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(false);
+  await window.press("Space");
+  expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(true);
+
+  // The library has a reachable close control and Escape hands the keyboard back to its trigger.
+  await library.focus();
+  await window.press("Enter");
+  expect(await library.getAttribute("aria-expanded")).toBe("true");
+  await window.press("Tab");
+  expect(await button("Hide project library").evaluate((element) => element === document.activeElement)).toBe(true);
+  await window.press("Escape");
+  expect(await library.getAttribute("aria-expanded")).toBe("false");
+  expect(await library.evaluate((element) => element === document.activeElement)).toBe(true);
+  expect(await window.text()).toContain("string 1 fret 0");
+  expect(window.complaints).toEqual([]);
 });
 
 test.concurrent("a click beside the controls leaves the keyboard with the score", async () => {
   const window = await desk.open();
-  for (const [index, bar] of ["header", "footer"].entries()) {
+  for (const bar of ["header.bar", "footer.bar"]) {
+    const points = await window.blankPoints(bar);
+    const point = points[Math.floor(points.length / 2)];
+    if (!point) throw new Error(`there is no exposed background in ${bar}`);
     for (const button of ["left", "right"] as const) {
-      const box = await window.page.locator(bar).boundingBox();
-      if (!box) throw new Error(`there is no ${bar}`);
-      // Between the tools of the header, and at the lower edge of the footer.
-      const x = index === 0 ? box.x + box.width * 0.75 : box.x + box.width / 2;
-      await window.page.mouse.click(x, box.y + box.height - 3, { button });
+      await window.page.mouse.click(point.x, point.y, { button });
       expect(await window.hasFocus(), `${button} button on the ${bar}`).toBe(true);
     }
   }

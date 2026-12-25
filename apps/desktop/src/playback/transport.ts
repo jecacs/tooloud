@@ -2,6 +2,7 @@ import type { Preview, PreviewBar, PreviewHold } from "./player.ts";
 
 const LOOKAHEAD_SECONDS = 0.1;
 const LEAD_SECONDS = 0.03;
+const LEVEL_RAMP_SECONDS = 0.015;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
 const UNDERRUN = "MIDI preview could not schedule audio in time.";
@@ -21,6 +22,8 @@ interface Position {
 export class PreviewTransport {
   private readonly origin: number;
   private readonly bus: GainNode;
+  private readonly normalizedGain: number;
+  private levelRamp: { from: number; to: number; start: number };
   private readonly voices = new Set<Voice>();
   private nextHold = 0;
   private passStart: number;
@@ -35,13 +38,33 @@ export class PreviewTransport {
     private readonly holds: readonly PreviewHold[],
     private readonly looping: boolean,
     polyphony: number,
+    level: number,
   ) {
     this.barIndex = firstBar;
     this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
     this.passStart = this.origin;
     this.bus = context.createGain();
-    this.bus.gain.value = 0.12 / Math.sqrt(polyphony);
+    this.normalizedGain = 0.12 / Math.sqrt(polyphony);
+    const gain = this.normalizedGain * level;
+    this.bus.gain.value = gain;
+    this.levelRamp = { from: gain, to: gain, start: context.currentTime };
     this.bus.connect(context.destination);
+  }
+
+  setLevel(level: number): void {
+    const now = this.context.currentTime;
+    const { from, to, start } = this.levelRamp;
+    const progress = Math.min(1, (now - start) / LEVEL_RAMP_SECONDS);
+    const current = progress === 1 ? to : from + (to - from) * progress;
+    const target = this.normalizedGain * level;
+
+    // Replace the bus automation from its current value so rapid fader moves
+    // neither accumulate gain events nor jump to an unfinished ramp's target.
+    const gain = this.bus.gain;
+    gain.cancelScheduledValues(0);
+    gain.setValueAtTime(current, now);
+    gain.linearRampToValueAtTime(target, now + LEVEL_RAMP_SECONDS);
+    this.levelRamp = { from: current, to: target, start: now };
   }
 
   update(): Position | undefined {
@@ -140,6 +163,7 @@ export function transportFor(
   preview: Preview,
   startBar: number,
   looping: boolean,
+  level = 1,
 ): PreviewTransport {
   const polyphony = validate(preview, context.sampleRate);
   const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
@@ -156,7 +180,7 @@ export function transportFor(
   if (holds.some((hold) => hold.end - hold.start === 1)) {
     throw new Error("MIDI preview cannot play a note that lasts only one output frame.");
   }
-  return new PreviewTransport(context, preview.bars, firstBar, from, to - from, holds, looping, polyphony);
+  return new PreviewTransport(context, preview.bars, firstBar, from, to - from, holds, looping, polyphony, level);
 }
 
 function validate(preview: Preview, rate: number): number {

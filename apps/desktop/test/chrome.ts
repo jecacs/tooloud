@@ -17,6 +17,14 @@ export interface Ink extends Point {
   readonly width: number;
 }
 
+export const panes = {
+  "Editing palette": ".editing-palette",
+  Inspector: ".inspector",
+  "Global view": ".global-view",
+} as const;
+
+export type Pane = keyof typeof panes;
+
 /** Serves the window with the real Rust session and opens it in Google Chrome. */
 export class Desk {
   private readonly server: ViteDevServer;
@@ -380,6 +388,47 @@ export class Window {
     return this.page.locator(".drawing > div").evaluate((drawing) => drawing.getBoundingClientRect().width);
   }
 
+  /** The width offered to the renderer, excluding sheet padding and the scrollbar. */
+  drawingRoom(): Promise<number> {
+    return this.page.locator(".drawing").evaluate((drawing) => drawing.clientWidth);
+  }
+
+  /** The visible client rectangle in the same viewport coordinates as the ink. */
+  sheetClient(): Promise<Box> {
+    return this.page.locator(".sheet").evaluate((sheet) => {
+      const { x, y } = sheet.getBoundingClientRect();
+      return { x: x + sheet.clientLeft, y: y + sheet.clientTop, width: sheet.clientWidth, height: sheet.clientHeight };
+    });
+  }
+
+  paneToggle(name: Pane) {
+    return this.page.getByRole("button", { name, exact: true });
+  }
+
+  async togglePane(name: Pane): Promise<void> {
+    await this.paneToggle(name).click();
+    await this.settle();
+  }
+
+  /** Finds uncovered background in the named region. Child controls and score ink are excluded. */
+  blankPoints(region: string): Promise<Point[]> {
+    return this.page.locator(region).evaluate((area) => {
+      const { left, top } = area.getBoundingClientRect();
+      const points: Point[] = [];
+      for (let dy = 2; dy < area.clientHeight; dy += 7) {
+        for (let dx = 2; dx < area.clientWidth; dx += 11) {
+          const x = Math.floor(left + area.clientLeft + dx);
+          const y = Math.floor(top + area.clientTop + dy);
+          const target = document.elementFromPoint(x, y);
+          if (target === area || (area.matches(".sheet") && target?.matches(".page") && area.contains(target))) {
+            points.push({ x, y });
+          }
+        }
+      }
+      return points;
+    });
+  }
+
   message(): Promise<string> {
     return this.page.locator(".message").innerText();
   }
@@ -482,7 +531,9 @@ export class Window {
       const box = document.querySelector(`.${name}`)?.getBoundingClientRect();
       const sheet = document.querySelector(".sheet");
       if (!box || !sheet) return false;
-      const { left, top } = sheet.getBoundingClientRect();
+      const { x, y } = sheet.getBoundingClientRect();
+      const left = x + sheet.clientLeft;
+      const top = y + sheet.clientTop;
       const [right, bottom] = [left + sheet.clientWidth, top + sheet.clientHeight];
       // The browser scrolls by whole points, so an edge can miss by less than one.
       return left - box.left < 1 && box.right - right < 1 && top - box.top < 1 && box.bottom - bottom < 1;

@@ -38,6 +38,18 @@ The same window works in a browser. Then no web view of the system is needed. Ru
 
 If the window stays blank on X11 with an NVIDIA card, start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The fault is [in the web view](https://v2.tauri.app/develop/debug/linux-graphics/). Wayland does not need this.
 
+## Score workspace
+
+The editor opens one document. Use the three pane controls at the top left to show or hide the **Editing palette**, **Inspector** and **Global view**. In a narrow window some panes start closed so there is still room to write. The document strip contains the current score and the controls for importing and saving. The [project library](#play-and-reopen-a-guitar-score) opens saved projects.
+
+- Use the top row for history, zoom, bar navigation, Play, Stop and looping. The display reads the quarter-note rate from the Rust timeline. A changing rate has no single numeric value.
+- Use the palette for note length, a dot, a rest, pitch and position changes. The staff and TAB buttons change where input goes. They preserve the linked notation and fingering.
+- Choose **Track** on the right to inspect the instrument, selected note and, for a fretted part, tuning and fret positions. Choose **Song** to inspect the score and current bar.
+- Choose a numbered cell in **Global view** to move the edit caret. Arrows move between map buttons. Press Enter to navigate. The map shows the currently loaded measures only. Use the window arrows or the Bar field for a longer score. Piano staves share one track.
+- The volume and mute controls affect the local MIDI preview. They stay with this window. They make no project edit and change no instrument or export setting.
+
+For a populated example, choose **Guitar riff, 256 bars**. Try changing the active bar, toggling a pane and zooming. Confirm that the caret still addresses the same beat after each view change. The [workspace checks](../../docs/compatibility/score-workspace.md) cover the component and geometry contracts.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.

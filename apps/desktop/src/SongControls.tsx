@@ -1,41 +1,80 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { Editor } from "./editor/editor.ts";
+import { currentStop, type Editor, type EditorState } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
+import { command, Tool } from "./workspace/Frame.tsx";
+import { Icon } from "./workspace/Icons.tsx";
+import { instrumentName } from "./workspace/overview.ts";
 
-export function Transport({ editor, ready }: { editor: Editor; ready: boolean }) {
+export function Transport({ editor, state }: { readonly editor: Editor; readonly state: EditorState | null }) {
   const { phase, bar, progress, loop } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
   const active = phase === "playing" || phase === "starting";
+  const position = state ? currentStop(state).number : null;
+  const previous = !position || position === 1;
+  const first = previous && !state?.caret;
+  const last = !state || position === state.page.score.measureCount;
+  const part = state?.page.score.parts.find(({ staves }) => staves.some(({ staff }) => staff === state.page.staff));
+  const source = state && part ? instrumentName(part.instrument, state.score) : null;
+  const tempo = state?.page.constantQuarterTempo;
+  const tempoLabel = tempo === undefined ? "Tempo unavailable" : tempo === null ? "Variable tempo" : `♩ = ${tempo}`;
   return (
     <section className="transport" aria-label="MIDI preview">
-      <button
-        type="button"
-        className="play"
-        aria-label={active ? "Stop MIDI preview" : "Play MIDI preview"}
-        title="Space when the score has focus"
-        disabled={!ready}
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => editor.togglePlayback()}
-      >
-        <span aria-hidden="true">{active ? "■" : "▶"}</span>
-        {active ? "Stop" : "Play"}
-      </button>
+      <fieldset className="tools transport-tools" aria-label="Preview and bar navigation">
+        <Tool
+          label="First bar"
+          hint={`${command}Home`}
+          disabled={first}
+          onUse={() => void editor.perform({ do: "goto", bar: 1 })}
+        >
+          <Icon name="first" />
+        </Tool>
+        <Tool
+          label="Previous bar"
+          hint={`${command}←`}
+          disabled={previous}
+          onUse={() => void editor.perform({ do: "bar", by: -1 })}
+        >
+          <Icon name="previous" />
+        </Tool>
+        <Tool
+          className="play"
+          label={active ? "Stop MIDI preview" : "Play MIDI preview"}
+          hint="Space when the score has focus"
+          disabled={!state}
+          onUse={() => editor.togglePlayback()}
+        >
+          <Icon name={active ? "stop" : "play"} />
+          {active ? "Stop" : "Play"}
+        </Tool>
+        <Tool
+          label="Next bar"
+          hint={`${command}→`}
+          disabled={last}
+          onUse={() => void editor.perform({ do: "bar", by: 1 })}
+        >
+          <Icon name="next" />
+        </Tool>
+        <Tool
+          label="Loop bar"
+          hint="repeat the selected bar"
+          pressed={loop}
+          disabled={!state || active}
+          onUse={() => editor.toggleLoop()}
+        >
+          <Icon name="loop" />
+        </Tool>
+      </fieldset>
       <div className="playback-position">
-        <span>MIDI preview</span>
-        <div className="playback-bar">{phase === "starting" ? "Starting…" : `Bar ${bar ?? "—"}`}</div>
+        <div className="preview-line">
+          <span>MIDI preview</span>
+          {source && <span className="preview-source">{source}</span>}
+        </div>
+        <div className="preview-line">
+          <span className="preview-tempo">{tempoLabel}</span>
+          <div className="playback-bar">{phase === "starting" ? "Starting…" : `Bar ${bar ?? position ?? "—"}`}</div>
+        </div>
         <progress aria-label="Preview bar progress" max={1} value={progress} />
       </div>
-      <button
-        type="button"
-        aria-label="Loop bar"
-        aria-pressed={loop}
-        title="Repeat the selected bar"
-        disabled={!ready || active}
-        onPointerDown={(event) => event.preventDefault()}
-        onClick={() => editor.toggleLoop()}
-      >
-        Loop
-      </button>
     </section>
   );
 }
@@ -164,8 +203,11 @@ export function Projects({ editor, project, ready, focusScore }: ProjectProps) {
           }
         }}
       >
-        <span>{summary}</span>
-        <span aria-hidden="true">▾</span>
+        <Icon name="library" />
+        <span>{detail ?? label}</span>
+        <span className="project-chevron" aria-hidden="true">
+          ▾
+        </span>
       </button>
       {expanded && (
         <section

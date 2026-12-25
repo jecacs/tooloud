@@ -89,6 +89,8 @@ export interface CaretStop {
 
 export interface Page {
   readonly score: ScoreWindow;
+  /** Exact quarter notes per minute throughout the performance, or null if the rate varies. */
+  readonly constantQuarterTempo?: string | null;
   /** The operation that advanced the revision, or null in a newly opened session. */
   readonly lastOperation: string | null;
   readonly staff: Name;

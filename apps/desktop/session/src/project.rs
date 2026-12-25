@@ -87,7 +87,7 @@ pub enum ProjectResult {
     },
     Opened {
         id: Option<String>,
-        page: Page,
+        page: Box<Page>,
     },
     Recovery {
         id: String,
@@ -360,7 +360,10 @@ impl Host {
                 }
                 let (number, session, page) = self.blank_scratch()?;
                 self.activate(number, session);
-                Ok(ProjectResult::Opened { id: None, page })
+                Ok(ProjectResult::Opened {
+                    id: None,
+                    page: Box::new(page),
+                })
             }
         }
     }
@@ -459,7 +462,10 @@ impl Host {
         let mut session = Session::new(Managed::document(id.clone(), writer), name);
         let page = session.page(wish);
         self.activate(number, session);
-        ProjectResult::Opened { id: Some(id), page }
+        ProjectResult::Opened {
+            id: Some(id),
+            page: Box::new(page),
+        }
     }
 
     fn enter_saved(
@@ -566,7 +572,10 @@ impl Host {
         };
         result.map_err(|error| managed.write_error(error))?;
         self.activate(number, blank);
-        Ok(ProjectResult::Opened { id: None, page })
+        Ok(ProjectResult::Opened {
+            id: None,
+            page: Box::new(page),
+        })
     }
 }
 
