@@ -90,3 +90,11 @@ flowchart TB
 ```
 
 Registration is durable before input is admitted. Take ID, project lineage and source identity connect capture to project dispositions. A crash after closure but before attachment leaves an offer to reconcile. A crash after the attachment commit returns its existing receipt. Undo preserves an unplaced disposition so reopening cannot silently reinsert the clip. Recovery never repairs an actively owned take or deletes original media.
+
+### A5a test store
+
+The [standalone capture crate and commands](../../crates/capture/README.md) exercise the [writer](10-recording-pipeline.md#a5a-writer) and this reconciliation boundary on generated data. The [evidence](../compatibility/a5a-checked-writer.md) covers process exit and injected I/O failures. P1 still owns project storage.
+
+Under the same exclusive lock, scan every registration regardless of closure. Validate identity, ordered ranges and file contents, then re-establish synchronization of surviving publications before confirming them. A staged record alone cannot advance the generation. A visible record whose publication was never acknowledged needs this reconciliation too. The scanner preserves originals and publishes a distinct recovered WAV for the verified prefix. With no verified frames it reports that outcome explicitly.
+
+An offer names this generation, source and recovered file. Recheck it under custody at decision time. One record commits attachment, explicit unplacement or discard together with its receipt. Undo adds a newer unplaced disposition. Returning the previous receipt on an exact retry leaves the newer state intact. This fixture has no session history or saved-version writer.
