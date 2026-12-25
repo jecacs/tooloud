@@ -10,8 +10,8 @@ use librecompose_audio_handoff::{
     Callback, Mode, Output, PeriodReport, Polling, Report, Setup, SharedRegion, Silence,
 };
 use librecompose_audio_host::lifecycle::{
-    ControlledHandoff, Document, Lifecycle, LifecycleError, RestoreError, SavedState,
-    ScannerSnapshot,
+    Acknowledgment, ControlledHandoff, Document, Lifecycle, LifecycleError, RestoreError,
+    SavedState, ScannerSnapshot, StartingWorker,
 };
 use librecompose_audio_host::{
     DeviceFrame, Event, EventKind, FrameMap, PrepareError, Prepared, ProcessorState, ProjectFrame,
@@ -85,6 +85,298 @@ fn period<const N: usize>(
 fn assert_silent<const N: usize>(report: PeriodReport, out: [[f32; N]; 2]) {
     assert!(matches!(report.output, Output::Silent(_)));
     assert!(out.iter().flatten().all(|sample| sample.to_bits() == 0));
+}
+
+enum ControlAction {
+    Keep,
+    Stop,
+    Drop,
+}
+
+fn check_control_fence(action: ControlAction) {
+    let ControlledHandoff {
+        mut owner,
+        mut callback,
+        consumer: _consumer,
+    } = open();
+    let (mut worker, receipt) = prepare_current(&mut owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    owner.acknowledge(&receipt).unwrap();
+    let generation = worker.generation();
+
+    let (priming, out) = period::<64>(&mut callback, 1000, [1.0, 2.0]);
+    assert_eq!(priming.output, Output::Silent(Silence::Priming));
+    assert_silent(priming, out);
+    let initial = worker.run().unwrap();
+    assert_eq!((initial.given.first, initial.given.frames), (1000, 64));
+    assert_eq!((initial.status, initial.returned), (Ok(()), true));
+
+    let owner = match action {
+        ControlAction::Keep => Some(owner),
+        ControlAction::Stop => {
+            owner.stop();
+            Some(owner)
+        }
+        ControlAction::Drop => {
+            drop(owner);
+            None
+        }
+    };
+    let (next, next_out) = period::<64>(&mut callback, 1064, [1.0, 2.0]);
+    let more = worker.run();
+    let (last, last_out) = period::<64>(&mut callback, 1128, [1.0, 2.0]);
+
+    if matches!(action, ControlAction::Keep) {
+        assert_eq!(
+            next.output,
+            Output::Played {
+                generation,
+                sequence: 0
+            }
+        );
+        assert_eq!(next_out, [[3.0; 64], [6.0; 64]]);
+        let more = more.unwrap();
+        assert_eq!(
+            (more.given.sequence, more.status, more.returned),
+            (1, Ok(()), true)
+        );
+        assert_eq!(
+            last.output,
+            Output::Played {
+                generation,
+                sequence: 1
+            }
+        );
+        assert_eq!(last_out, [[3.0; 64], [6.0; 64]]);
+    } else {
+        assert_eq!(
+            (
+                next.output,
+                more.map(|completed| completed.given.sequence),
+                last.output
+            ),
+            (
+                Output::Silent(Silence::Missed),
+                None,
+                Output::Silent(Silence::NoWorker)
+            )
+        );
+        assert_silent(next, next_out);
+        assert_silent(last, last_out);
+    }
+
+    if let Some(mut owner) = owner {
+        owner.stop();
+        owner.retire(worker.return_to_owner()).unwrap();
+    }
+}
+
+#[test]
+fn dropping_the_control_owner_fences_completed_output_and_fresh_offers() {
+    check_control_fence(ControlAction::Drop);
+}
+
+#[test]
+fn stopping_the_control_owner_fences_completed_output_and_fresh_offers() {
+    check_control_fence(ControlAction::Stop);
+}
+
+#[test]
+fn keeping_the_control_owner_plays_completed_output_and_posts_fresh_offers() {
+    check_control_fence(ControlAction::Keep);
+}
+
+fn prepare_current(
+    owner: &mut Lifecycle<Region>,
+    saved: SavedState,
+) -> Result<StartingWorker<Region>, LifecycleError> {
+    let prepared = Prepared::new(from_project(service().snapshot()).unwrap()).unwrap();
+    owner.prepare(prepared, MAPPING, &SCANNER, saved)
+}
+
+fn assert_outstanding(owner: &mut Lifecycle<Region>) {
+    assert!(matches!(
+        prepare_current(owner, SavedState::current(STATE)),
+        Err(LifecycleError::OutstandingWorker)
+    ));
+}
+
+fn play_with_replacement(
+    handoff: &mut ControlledHandoff<Region, Polling>,
+    generation: u32,
+    stale: Option<&Acknowledgment>,
+) {
+    let (mut worker, receipt) = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(worker.generation().get(), generation);
+    if let Some(stale) = stale {
+        assert_eq!(
+            handoff.owner.acknowledge(stale),
+            Err(LifecycleError::StaleAcknowledgment)
+        );
+    }
+    handoff.owner.acknowledge(&receipt).unwrap();
+    let (priming, out) = period::<64>(&mut handoff.callback, 1000, [1.0, 2.0]);
+    assert_eq!(priming.output, Output::Silent(Silence::Priming));
+    assert_silent(priming, out);
+    let first = worker.run().unwrap();
+    assert_eq!((first.given.first, first.given.frames), (1000, 64));
+    assert_eq!((first.status, first.returned), (Ok(()), true));
+    let (played, out) = period::<64>(&mut handoff.callback, 1064, [1.0, 2.0]);
+    assert_eq!(
+        played.output,
+        Output::Played {
+            generation: worker.generation(),
+            sequence: 0
+        }
+    );
+    assert_eq!(out, [[3.0; 64], [6.0; 64]]);
+    handoff.owner.stop();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+}
+
+#[test]
+fn joined_starting_endpoint_drop_allows_replacement_after_stop() {
+    let mut handoff = open();
+    let starting = prepare_current(&mut handoff.owner, SavedState::current(STATE)).unwrap();
+    thread::spawn(move || drop(starting)).join().unwrap();
+    assert_outstanding(&mut handoff.owner);
+    handoff.owner.stop();
+    play_with_replacement(&mut handoff, 2, None);
+}
+
+#[test]
+fn restored_endpoint_drop_withdraws_an_unattached_acknowledgment() {
+    let mut handoff = open();
+    let (worker, receipt) = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    thread::spawn(move || drop(worker)).join().unwrap();
+    assert_eq!(
+        handoff.owner.acknowledge(&receipt),
+        Err(LifecycleError::StaleAcknowledgment)
+    );
+    assert_outstanding(&mut handoff.owner);
+    handoff.owner.stop();
+    play_with_replacement(&mut handoff, 2, Some(&receipt));
+}
+
+#[test]
+fn active_endpoint_unwind_allows_replacement_only_after_stop() {
+    let mut handoff = open();
+    let (worker, receipt) = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    handoff.owner.acknowledge(&receipt).unwrap();
+    let exited = thread::spawn(move || {
+        let _owned_endpoint = worker;
+        panic!("controlled worker unwind outside held work");
+    })
+    .join();
+    assert!(exited.is_err());
+    assert_outstanding(&mut handoff.owner);
+    handoff.owner.stop();
+    play_with_replacement(&mut handoff, 2, Some(&receipt));
+}
+
+#[test]
+fn stop_before_drop_keeps_a_live_endpoint_fenced_until_it_returns() {
+    let mut handoff = open();
+    let (worker, receipt) = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    handoff.owner.acknowledge(&receipt).unwrap();
+    handoff.owner.stop();
+    thread::spawn(|| ()).join().unwrap();
+    assert_outstanding(&mut handoff.owner);
+    thread::spawn(move || drop(worker)).join().unwrap();
+    play_with_replacement(&mut handoff, 2, Some(&receipt));
+}
+
+#[test]
+fn abandoned_endpoints_reclaim_all_desk_entries_across_65_registrations() {
+    let mut handoff = open();
+    for generation in 1..=65 {
+        let starting = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+            .unwrap_or_else(|error| panic!("registration {generation}: {error:?}"));
+        drop(starting);
+        handoff.owner.stop();
+    }
+    assert!(handoff.owner.acknowledged().is_none());
+    assert_eq!(handoff.owner.position(), 0);
+    play_with_replacement(&mut handoff, 66, None);
+}
+
+#[test]
+fn discarding_an_explicit_return_leaves_the_proof_for_a_retiring_owner() {
+    let mut handoff = open();
+    let returned = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .return_to_owner();
+    handoff.owner.stop();
+    assert_outstanding(&mut handoff.owner);
+    drop(returned);
+    play_with_replacement(&mut handoff, 2, None);
+}
+
+#[test]
+fn a_discarded_restore_failure_retires_its_unattached_worker_on_stop() {
+    let mut handoff = open();
+    let starting = prepare_current(
+        &mut handoff.owner,
+        SavedState {
+            format: 0,
+            processor: STATE,
+        },
+    )
+    .unwrap();
+    let Err(failure) = starting.restore() else {
+        panic!("unknown controlled processor state format restored");
+    };
+    assert_eq!(failure.reason, RestoreError::UnknownFormat);
+    drop(failure);
+    handoff.owner.stop();
+    play_with_replacement(&mut handoff, 2, None);
+}
+
+#[test]
+fn active_retirement_rejection_returns_the_proof_for_one_explicit_retry() {
+    let mut handoff = open();
+    let (worker, receipt) = prepare_current(&mut handoff.owner, SavedState::current(STATE))
+        .unwrap()
+        .restore()
+        .unwrap();
+    handoff.owner.acknowledge(&receipt).unwrap();
+    let returned = handoff.owner.retire(worker.return_to_owner()).unwrap_err();
+    handoff.owner.stop();
+    assert_outstanding(&mut handoff.owner);
+    handoff.owner.retire(returned).unwrap();
+    play_with_replacement(&mut handoff, 2, Some(&receipt));
+}
+
+#[test]
+fn negotiated_lifecycle_refuses_a_plan_smaller_than_its_slot() {
+    let mut handoff = open();
+    let mut plan = from_project(service().snapshot()).unwrap();
+    plan.config.period_capacity = 256;
+    assert!(matches!(
+        handoff.owner.prepare(
+            Prepared::new(plan).unwrap(),
+            MAPPING,
+            &SCANNER,
+            SavedState::current(STATE)
+        ),
+        Err(LifecycleError::Device)
+    ));
+    assert!(handoff.owner.acknowledged().is_none());
+    play_with_replacement(&mut handoff, 1, None);
 }
 
 #[test]

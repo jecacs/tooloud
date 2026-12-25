@@ -280,6 +280,12 @@ impl Executor {
             return Err(ProcessError::FrameMapping);
         }
         self.expected = Some(end);
+        if given.passed_by > 0 {
+            self.processor.record(Trace::Gap {
+                from: DeviceFrame(given.first - given.passed_by),
+                to: first,
+            });
+        }
         if given.frames == 0 || given.frames > self.prepared.plan.config.period_capacity {
             self.reset_failed_offer(first, end);
             return Err(ProcessError::PeriodSize);
@@ -290,14 +296,8 @@ impl Executor {
         }
 
         let finish = self.stop.unwrap_or(self.end);
-        if given.passed_by > 0 {
-            self.processor.record(Trace::Gap {
-                from: DeviceFrame(given.first - given.passed_by),
-                to: first,
-            });
-            if !self.stopped && first < finish {
-                self.reset(first, false);
-            }
+        if given.passed_by > 0 && first < finish {
+            self.reset(first, false);
         }
 
         let mut device = first.max(self.begin);
@@ -313,8 +313,8 @@ impl Executor {
             }
             slice += 1;
         }
-        if !self.stopped && finish < end {
-            self.reset(finish.max(first), true);
+        if let Some(at) = self.terminal_position(first, end) {
+            self.reset(at, true);
         }
         Ok(())
     }
@@ -404,12 +404,15 @@ impl Executor {
     }
 
     fn reset_failed_offer(&mut self, at: DeviceFrame, end: DeviceFrame) {
+        let terminal = self.terminal_position(at, end);
+        self.reset(terminal.unwrap_or(at), terminal.is_some());
+    }
+
+    fn terminal_position(&self, first: DeviceFrame, end: DeviceFrame) -> Option<DeviceFrame> {
         let finish = self.stop.unwrap_or(self.end);
-        if finish < end {
-            self.reset(finish.max(at), true);
-        } else {
-            self.reset(at, false);
-        }
+        // Samples and ordinary events exclude the end. A separate reset closes
+        // the passage even when no later offer arrives.
+        (finish <= end).then_some(finish.max(first))
     }
 
     fn reset(&mut self, device: DeviceFrame, stopped: bool) {
@@ -573,6 +576,75 @@ impl ControlledProcessor {
             self.trace.push(event);
         } else {
             self.dropped_trace = self.dropped_trace.saturating_add(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use librecompose_audio_handoff::{Mode, Polling, Report, Setup, SharedRegion};
+
+    use super::*;
+    use crate::fixtures::first_plan;
+
+    #[test]
+    fn terminal_completion_resets_both_delay_cursors_and_valid_counts() {
+        let mut plan = first_plan();
+        plan.descriptor.latency = 16;
+        let setup = Setup {
+            epoch: plan.descriptor.epoch,
+            rate: plan.descriptor.rate,
+            inputs: 2,
+            outputs: 2,
+            queue_frames: 512,
+            slots: 2,
+            slot_frames: 128,
+            mode: Mode::OnePeriodLater,
+            lease: 512,
+            hang_limit: 512,
+        };
+        let region = Arc::new(SharedRegion::new(setup.layout().unwrap()));
+        let mut handoff = setup.prepare(region, Polling::new()).unwrap();
+        let enlistment = handoff.control.enlist().unwrap();
+        let mut worker = handoff.control.open_worker(&enlistment).unwrap();
+        handoff.control.attach(&enlistment).unwrap();
+
+        let mut executor = Executor::new(
+            Prepared::new(plan).unwrap(),
+            FrameMap {
+                device: DeviceFrame(1000),
+                project: ProjectFrame(1000),
+            },
+            ProcessorState::default(),
+        )
+        .unwrap();
+        assert!(executor.request_stop(DeviceFrame(1256)));
+        let mut offer = |executor: &mut Executor, first, frames| {
+            let mut left = [f32::NAN; 128];
+            let mut right = left;
+            assert!(matches!(
+                handoff.callback.period(
+                    first,
+                    frames,
+                    &[&[0.25; 128][..frames], &[0.5; 128][..frames]],
+                    &mut [&mut left[..frames], &mut right[..frames]],
+                ),
+                Report::Period(_)
+            ));
+            let done = executor.run(&mut worker).unwrap();
+            assert_eq!((done.status, done.returned), (Ok(()), true));
+        };
+        // Feed 255 frames in total so the unreset indexes would be 15.
+        offer(&mut executor, 1001, 127);
+        for delay in &executor.processor.delay {
+            assert_eq!((delay.valid, delay.next), (16, 15));
+            assert!(delay.samples.iter().all(|sample| *sample > 0.0));
+        }
+        offer(&mut executor, 1128, 128);
+        for delay in &executor.processor.delay {
+            assert_eq!((delay.valid, delay.next), (0, 0));
         }
     }
 }

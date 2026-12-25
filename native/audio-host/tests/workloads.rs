@@ -35,24 +35,51 @@ fn first_period_after_fault_and_graph_replacement() {
 struct Observations {
     callback: Vec<u128>,
     worker: Vec<u128>,
+    outcomes: Outcomes,
+}
+
+struct CallbackObservation {
+    frames: usize,
+    elapsed_ns: u128,
+    outcome: Output,
+}
+
+#[derive(Default)]
+struct Outcomes {
+    played: usize,
     misses: usize,
     no_slot: usize,
 }
 
-impl Observations {
-    fn record(&mut self, elapsed: Duration, outcome: Output) {
-        self.callback.push(elapsed.as_nanos());
-        self.misses += usize::from(outcome == Output::Silent(Silence::Missed));
-        self.no_slot += usize::from(outcome == Output::Silent(Silence::NoSlot));
+impl Outcomes {
+    fn record(&mut self, outcome: Output) {
+        match outcome {
+            Output::Played { .. } => self.played += 1,
+            Output::Silent(Silence::Missed) => self.misses += 1,
+            Output::Silent(Silence::NoSlot) => self.no_slot += 1,
+            other => panic!("unexpected timing trial result: {other:?}"),
+        }
     }
 
+    fn report(&self, completed: usize) -> String {
+        // In this attached, in-range fixture, only NoSlot precedes publication.
+        let posted = self.played + self.misses;
+        let scheduled = posted + self.no_slot;
+        assert!((self.played..=posted).contains(&completed));
+        format!(
+            "scheduled={scheduled} posted={posted} completed={completed} played={} missed={} no-slot={}",
+            self.played, self.misses, self.no_slot
+        )
+    }
+}
+
+impl Observations {
     fn print(mut self, workload: &str, frames: usize) {
+        let counts = self.outcomes.report(self.worker.len());
         println!(
-            "{workload} / {frames} frames: callback {}; worker {}; missed={} no-slot={}",
+            "{workload} / {frames} frames: {counts}; callback {}; worker {}",
             distribution(&mut self.callback),
-            distribution(&mut self.worker),
-            self.misses,
-            self.no_slot
+            distribution(&mut self.worker)
         );
     }
 }
@@ -83,12 +110,16 @@ impl Drop for StopPolling {
 
 #[test]
 fn uninstrumented_monotonic_thread_trial() {
+    let mut total = Outcomes::default();
+    let mut completed = 0;
     for pattern in &PATTERNS {
-        monotonic_trial(pattern);
+        completed += monotonic_trial(pattern, &mut total);
     }
+    assert_eq!(total.played + total.misses + total.no_slot, 550);
+    println!("trial total: {}", total.report(completed));
 }
 
-fn monotonic_trial(pattern: &Pattern) {
+fn monotonic_trial(pattern: &Pattern, total: &mut Outcomes) -> usize {
     let passage = Passage::pattern(pattern, false);
     let mut executor = passage.executor(0, 1, 1);
     let mut exchange = handoff(Polling::new());
@@ -128,8 +159,7 @@ fn monotonic_trial(pattern: &Pattern) {
     }
     exchange.control.attach(&registration).unwrap();
 
-    let mut warm = Observations::default();
-    let mut measured = BTreeMap::<usize, Observations>::new();
+    let mut callbacks = Vec::with_capacity(passage.steps.len());
     let mut output = [[f32::NAN; SLOT]; 2];
     let start = Instant::now();
     for (index, step) in passage.steps.into_iter().enumerate() {
@@ -144,7 +174,7 @@ fn monotonic_trial(pattern: &Pattern) {
             step.frames,
             &mut output,
         );
-        let elapsed = before.elapsed();
+        let elapsed_ns = before.elapsed().as_nanos();
         assert_eq!(report.sequence, index as u64);
         match report.output {
             Output::Played {
@@ -157,14 +187,11 @@ fn monotonic_trial(pattern: &Pattern) {
             other => panic!("unexpected timing trial result: {other:?}"),
         }
         step.check_output(1, &output, matches!(report.output, Output::Silent(_)));
-        if index < WARMUP {
-            warm.record(elapsed, report.output);
-        } else {
-            measured
-                .entry(step.frames)
-                .or_default()
-                .record(elapsed, report.output);
-        }
+        callbacks.push(CallbackObservation {
+            frames: step.frames,
+            elapsed_ns,
+            outcome: report.output,
+        });
     }
 
     drop(stop);
@@ -172,12 +199,25 @@ fn monotonic_trial(pattern: &Pattern) {
     assert!(exchange.control.reclaim(gone));
     exchange.control.close(exchange.callback);
     let completed = result.unwrap();
-    println!(
-        "{}: worker returned {} slots including warmups and late completions",
-        pattern.name,
-        completed.len()
-    );
+
+    let mut warm = Observations::default();
+    let mut measured = BTreeMap::<usize, Observations>::new();
+    let mut counts = Outcomes::default();
+    for (index, record) in callbacks.iter().enumerate() {
+        let observations = if index < WARMUP {
+            &mut warm
+        } else {
+            measured.entry(record.frames).or_default()
+        };
+        observations.callback.push(record.elapsed_ns);
+        observations.outcomes.record(record.outcome);
+        counts.record(record.outcome);
+        total.record(record.outcome);
+    }
+    let returned = completed.len();
+    println!("{} total: {}", pattern.name, counts.report(returned));
     for (sequence, frames, elapsed) in completed {
+        assert_eq!(callbacks[sequence as usize].frames, frames);
         let observations = if sequence < WARMUP as u64 {
             &mut warm
         } else {
@@ -189,4 +229,5 @@ fn monotonic_trial(pattern: &Pattern) {
     for (frames, observations) in measured {
         observations.print(pattern.name, frames);
     }
+    returned
 }

@@ -542,6 +542,208 @@ fn assert_releases(trace: &[Trace], device: u64, stopped: bool) {
     }
 }
 
+fn assert_terminal_at(executor: &Executor, at: u64) {
+    let trace = executor.trace();
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|entry| matches!(entry, Trace::Reset { .. }))
+            .copied()
+            .collect::<Vec<_>>(),
+        [Trace::Reset {
+            device: DeviceFrame(at),
+            stopped: true,
+        }]
+    );
+    assert_releases(trace, at, true);
+    let state = executor.readback();
+    assert_eq!((state.held_keys, state.sustained_channels), (0, 0));
+    assert_eq!(state.delivered_events, [7, 7]);
+    assert_eq!(
+        trace
+            .iter()
+            .filter(|entry| matches!(
+                entry,
+                Trace::Event {
+                    kind: EventKind::Stop,
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
+}
+
+enum Cutoff {
+    Explicit,
+    Natural,
+    Fault,
+}
+
+fn check_cutoff_at_period_end(cutoff: Cutoff) {
+    for gap in [0, 64] {
+        let mut plan = active_plan();
+        plan.descriptor.latency = 16;
+        plan.config.capacity = 64;
+        if matches!(cutoff, Cutoff::Natural) {
+            plan.end = ProjectFrame(1256);
+        } else {
+            plan.events.extend(marker(1256, EventKind::Marker(71)));
+        }
+        let mut rig = Rig::new(plan, FRAME_MAP);
+        if !matches!(cutoff, Cutoff::Natural) {
+            rig.inspect(|executor| assert!(executor.request_stop(DeviceFrame(1256))));
+        }
+        let (initial, _) = rig.call(1000, &[0.25; 128]);
+        assert_eq!(initial.status, Ok(()));
+        rig.inspect(|executor| {
+            let state = executor.readback();
+            assert_eq!((state.held_keys, state.sustained_channels), (4, 2));
+            if matches!(cutoff, Cutoff::Fault) {
+                executor.fail_on_slice(1);
+            }
+        });
+        let tail = std::array::from_fn::<_, 128, _>(|i| (1128 + i) as f32);
+        let (last, out) = rig.call(1128, &tail);
+        if matches!(cutoff, Cutoff::Fault) {
+            assert_eq!(last.status, Err(ProcessError::Processor { slice: 1 }));
+            for channel in out {
+                positive_zero(&channel);
+            }
+        } else {
+            assert_eq!(last.status, Ok(()));
+            for channel in out {
+                assert_eq!(channel[..16], [0.25; 16]);
+                assert_eq!(channel[16..], tail[..112]);
+                assert_eq!(channel[127], 1239.0);
+            }
+        }
+        // Inspect the completion before any successor or retirement.
+        let mut trace_len = 0;
+        rig.inspect(|executor| {
+            assert_terminal_at(executor, 1256);
+            trace_len = executor.trace().len();
+        });
+        let (next, out) = rig.call(1256 + gap, &[0.5; 64]);
+        assert_eq!(next.status, Ok(()));
+        assert_eq!(next.given.passed_by, gap);
+        for channel in out {
+            positive_zero(&channel);
+        }
+        rig.inspect(|executor| {
+            assert_terminal_at(executor, 1256);
+            let extra = (gap != 0).then_some(Trace::Gap {
+                from: DeviceFrame(1256),
+                to: DeviceFrame(1256 + gap),
+            });
+            assert_eq!(&executor.trace()[trace_len..], extra.as_slice());
+        });
+        rig.retire();
+    }
+}
+
+#[test]
+fn explicit_stop_at_the_exclusive_end_finishes_with_the_offer() {
+    check_cutoff_at_period_end(Cutoff::Explicit);
+}
+
+#[test]
+fn natural_end_at_the_exclusive_end_finishes_with_the_offer() {
+    check_cutoff_at_period_end(Cutoff::Natural);
+}
+
+#[test]
+fn failed_last_slice_keeps_the_terminal_boundary_and_returns_one_silent_period() {
+    check_cutoff_at_period_end(Cutoff::Fault);
+}
+
+#[test]
+fn size_refusal_at_the_exclusive_end_finishes_with_the_offer() {
+    let mut plan = active_plan();
+    plan.descriptor.latency = 16;
+    plan.config.period_capacity = 128;
+    plan.config.capacity = 128;
+    let mut rig = Rig::new(plan, FRAME_MAP);
+    rig.inspect(|executor| assert!(executor.request_stop(DeviceFrame(1256))));
+    assert_eq!(rig.call(1000, &[0.25; 64]).0.status, Ok(()));
+    let (last, out) = rig.call(1064, &[0.25; 192]);
+    assert_eq!(last.status, Err(ProcessError::PeriodSize));
+    for channel in out {
+        positive_zero(&channel);
+    }
+    rig.inspect(|executor| assert_terminal_at(executor, 1256));
+    let (next, out) = rig.call(1256, &[0.5; 64]);
+    assert_eq!(next.status, Ok(()));
+    for channel in out {
+        positive_zero(&channel);
+    }
+    rig.inspect(|executor| assert_terminal_at(executor, 1256));
+}
+
+#[test]
+fn a_stop_requested_after_completion_takes_effect_before_the_next_sample() {
+    let mut rig = Rig::new(active_plan(), FRAME_MAP);
+    let (previous, out) = rig.call(1000, &[0.25; 128]);
+    assert_eq!(previous.status, Ok(()));
+    assert_eq!(out, [vec![0.25; 128], vec![0.25; 128]]);
+    rig.inspect(|executor| {
+        assert_eq!(executor.readback().held_keys, 4);
+        assert!(executor.request_stop(DeviceFrame(1128)));
+        assert_eq!(executor.readback().held_keys, 4);
+    });
+    let (_, out) = rig.call(1128, &[0.5; 64]);
+    for channel in out {
+        positive_zero(&channel);
+    }
+    rig.inspect(|executor| assert_terminal_at(executor, 1128));
+}
+
+#[test]
+fn the_gap_is_recorded_once_including_when_the_next_offer_is_too_large() {
+    for (frames, status) in [(256, Ok(())), (600, Err(ProcessError::PeriodSize))] {
+        let mut plan = active_plan();
+        plan.descriptor.latency = 16;
+        plan.config.period_capacity = 256;
+        let mut rig = Rig::new(plan, FRAME_MAP);
+        assert_eq!(rig.call(1000, &[0.25; 64]).0.status, Ok(()));
+        rig.inspect(Executor::clear_trace);
+
+        let (next, out) = rig.call(1128, &vec![0.0; frames]);
+        assert_eq!((next.given.passed_by, next.status), (64, status));
+        for channel in out {
+            positive_zero(&channel);
+        }
+        let (recovery, out) = rig.call(1128 + frames as u64, &[0.5; 64]);
+        assert_eq!((recovery.given.passed_by, recovery.status), (0, Ok(())));
+        for channel in out {
+            positive_zero(&channel[..16]);
+            assert_eq!(channel[16..], [0.5; 48]);
+        }
+
+        rig.inspect(|executor| {
+            let trace = executor.trace();
+            assert_eq!(
+                trace.first(),
+                Some(&Trace::Gap {
+                    from: DeviceFrame(1064),
+                    to: DeviceFrame(1128),
+                })
+            );
+            assert_eq!(
+                trace
+                    .iter()
+                    .filter(|entry| matches!(entry, Trace::Gap { .. } | Trace::Reset { .. }))
+                    .count(),
+                2
+            );
+            assert_releases(trace, 1128, false);
+            let state = executor.readback();
+            assert_eq!((state.held_keys, state.sustained_channels), (0, 0));
+            assert_eq!(state.delivered_events, [6, 6]);
+        });
+    }
+}
+
 #[test]
 fn a_gap_landing_on_navigation_releases_once_without_replaying() {
     let mut plan = active_plan();

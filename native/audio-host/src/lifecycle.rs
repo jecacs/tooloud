@@ -2,7 +2,7 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, ThreadId};
 
 use librecompose_audio_handoff::{
@@ -54,7 +54,7 @@ impl SavedState {
 }
 
 /// The device and capture consumer remain A2a endpoints.
-pub struct ControlledHandoff<R, P> {
+pub struct ControlledHandoff<R: Region, P> {
     pub owner: Lifecycle<R>,
     pub callback: Callback<R, P>,
     pub consumer: Consumer,
@@ -64,7 +64,7 @@ pub struct ControlledHandoff<R, P> {
 ///
 /// The owner stays on its opening thread. Starting and restored workers may
 /// move to a separate processing thread. Only this owner attaches a worker.
-pub struct Lifecycle<R> {
+pub struct Lifecycle<R: Region> {
     control: Control<R>,
     setup: Setup,
     document: Document,
@@ -72,6 +72,12 @@ pub struct Lifecycle<R> {
     acknowledged: Option<Descriptor>,
     thread: ThreadId,
     _thread_bound: PhantomData<Rc<()>>,
+}
+
+impl<R: Region> Drop for Lifecycle<R> {
+    fn drop(&mut self) {
+        self.control.detach();
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,8 +92,24 @@ struct Registration {
     enlistment: Enlistment,
     descriptor: Descriptor,
     prepared_on: ThreadId,
-    /// Serializes attachment with the receipt owner's return outside held work.
-    ready: Mutex<bool>,
+    /// Serializes attachment with readiness withdrawal outside held work.
+    state: Mutex<RegistrationState>,
+}
+
+#[derive(Debug, Default)]
+struct RegistrationState {
+    ready: bool,
+    abandoned: Option<Gone>,
+}
+
+impl Registration {
+    fn state(&self) -> MutexGuard<'_, RegistrationState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn deposit(&self, gone: Gone) {
+        self.state().abandoned = Some(gone);
+    }
 }
 
 /// Which handoff operation prevented installation.
@@ -149,6 +171,7 @@ impl<R: Region + Clone> Lifecycle<R> {
         scanner: &ScannerSnapshot,
         saved: SavedState,
     ) -> Result<StartingWorker<R>, LifecycleError> {
+        self.collect_abandoned();
         if self.registration.is_some() {
             return Err(LifecycleError::OutstandingWorker);
         }
@@ -180,12 +203,14 @@ impl<R: Region + Clone> Lifecycle<R> {
             enlistment,
             descriptor: descriptor.clone(),
             prepared_on: self.thread,
-            ready: Mutex::new(false),
+            state: Mutex::default(),
         });
         self.registration = Some((Phase::Awaiting, Arc::clone(&registration)));
         Ok(StartingWorker {
-            worker,
-            registration,
+            worker: LocalWorker {
+                endpoint: Some(worker),
+                registration,
+            },
             prepared,
             mapping,
             saved,
@@ -204,15 +229,15 @@ impl<R: Region + Clone> Lifecycle<R> {
         }
         // The private registration binds the entire immutable descriptor to
         // this acknowledgment, including fields outside the document identity.
-        let ready = pending.ready.lock().expect("lifecycle registration lock");
-        if !*ready {
+        let state = pending.state();
+        if !state.ready {
             return Err(LifecycleError::StaleAcknowledgment);
         }
         self.control
             .attach(&pending.enlistment)
             .map_err(LifecycleError::Attach)?;
         self.acknowledged = Some(pending.descriptor.clone());
-        drop(ready);
+        drop(state);
         self.registration = Some((Phase::Active, Arc::clone(pending)));
         Ok(())
     }
@@ -238,23 +263,39 @@ impl<R: Region + Clone> Lifecycle<R> {
         if let Some((phase, _)) = &mut self.registration {
             *phase = Phase::Retiring;
         }
+        self.collect_abandoned();
     }
 
     /// Retire the exact detached or never-attached registration upon return.
     /// A proof for another registration is returned intact to its caller.
-    pub fn retire(&mut self, returned: ReturnedWorker) -> Result<(), ReturnedWorker> {
+    pub fn retire(&mut self, mut returned: ReturnedWorker) -> Result<(), ReturnedWorker> {
         let Some((phase, pending)) = &self.registration else {
             return Err(returned);
         };
         if *phase == Phase::Active || !Arc::ptr_eq(pending, &returned.registration) {
             return Err(returned);
         }
+        let gone = returned.gone.take().expect("unconsumed local return");
+        self.reclaim(gone);
+        Ok(())
+    }
+
+    fn collect_abandoned(&mut self) {
+        let Some((Phase::Retiring, pending)) = &self.registration else {
+            return;
+        };
+        let gone = pending.state().abandoned.take();
+        if let Some(gone) = gone {
+            self.reclaim(gone);
+        }
+    }
+
+    fn reclaim(&mut self, gone: Gone) {
         assert!(
-            self.control.reclaim(returned.gone),
+            self.control.reclaim(gone),
             "lifecycle owns the sole unreclaimed registration"
         );
         self.registration = None;
-        Ok(())
     }
 
     /// The descriptor most recently acknowledged, available after detachment.
@@ -285,9 +326,8 @@ impl<R: Region + Clone> Lifecycle<R> {
 }
 
 /// A locally registered worker awaiting controlled processor state restoration.
-pub struct StartingWorker<R> {
-    worker: Worker<R>,
-    registration: Arc<Registration>,
+pub struct StartingWorker<R: Region> {
+    worker: LocalWorker<R>,
     prepared: Prepared,
     mapping: FrameMap,
     saved: SavedState,
@@ -334,7 +374,6 @@ impl<R: Region> StartingWorker<R> {
     pub fn restore(self) -> Result<(RestoredWorker<R>, Acknowledgment), RestoreFailure> {
         let Self {
             worker,
-            registration,
             prepared,
             mapping,
             saved,
@@ -349,62 +388,73 @@ impl<R: Region> StartingWorker<R> {
             Err(reason) => {
                 return Err(RestoreFailure {
                     reason,
-                    returned: ReturnedWorker::from_local(worker, registration),
+                    returned: worker.return_to_owner(),
                 });
             }
         };
-        *registration
-            .ready
-            .lock()
-            .expect("lifecycle registration lock") = true;
+        worker.registration.state().ready = true;
         let acknowledgment = Acknowledgment {
-            registration: Arc::clone(&registration),
+            registration: Arc::clone(&worker.registration),
             restored_on: thread::current().id(),
         };
-        Ok((
-            RestoredWorker {
-                live: LiveWorker(registration),
-                worker,
-                executor,
-            },
-            acknowledgment,
-        ))
+        Ok((RestoredWorker { worker, executor }, acknowledgment))
     }
 
     /// Cancel before restore. The owner still consumes this proof.
     pub fn return_to_owner(self) -> ReturnedWorker {
-        ReturnedWorker::from_local(self.worker, self.registration)
+        self.worker.return_to_owner()
     }
 }
 
 /// The restored executor and A2a worker together.
-pub struct RestoredWorker<R> {
-    // Drop readiness first, including if the caller drops the worker without
-    // delivering a return proof. No one may reclaim that implicit drop.
-    live: LiveWorker,
-    worker: Worker<R>,
+pub struct RestoredWorker<R: Region> {
+    worker: LocalWorker<R>,
     executor: Executor,
 }
 
-struct LiveWorker(Arc<Registration>);
+/// Owns the sole registered endpoint from local open through return.
+struct LocalWorker<R: Region> {
+    endpoint: Option<Worker<R>>,
+    registration: Arc<Registration>,
+}
 
-impl Drop for LiveWorker {
+impl<R: Region> LocalWorker<R> {
+    fn take_proof(&mut self) -> Option<Gone> {
+        let worker = self.endpoint.take()?;
+        self.registration.state().ready = false;
+        // The lock is released before returning and destroying the endpoint.
+        Gone::returned(worker)
+    }
+
+    fn return_to_owner(mut self) -> ReturnedWorker {
+        let gone = self.take_proof().expect("sole locally opened endpoint");
+        ReturnedWorker {
+            gone: Some(gone),
+            registration: Arc::clone(&self.registration),
+        }
+    }
+}
+
+impl<R: Region> Drop for LocalWorker<R> {
     fn drop(&mut self) {
-        *self
-            .0
-            .ready
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        if let Some(gone) = self.take_proof() {
+            self.registration.deposit(gone);
+        }
     }
 }
 
 impl<R: Region> RestoredWorker<R> {
     pub fn run(&mut self) -> Option<Completed> {
-        self.executor.run(&mut self.worker)
+        self.executor
+            .run(self.worker.endpoint.as_mut().expect("live local endpoint"))
     }
 
     pub fn generation(&self) -> Generation {
-        self.worker.generation()
+        self.worker
+            .endpoint
+            .as_ref()
+            .expect("live local endpoint")
+            .generation()
     }
 
     pub fn trace(&self) -> &[Trace] {
@@ -434,23 +484,23 @@ impl<R: Region> RestoredWorker<R> {
 
     /// Return the local endpoint after the caller stops scheduling it.
     pub fn return_to_owner(mut self) -> ReturnedWorker {
-        let registration = Arc::clone(&self.live.0);
-        drop(self.live);
+        let returned = self.worker.return_to_owner();
         self.executor.release_on_return();
-        ReturnedWorker::from_local(self.worker, registration)
+        returned
     }
 }
 
 /// Return of the sole local endpoint opened by this owner.
 #[derive(Debug)]
 pub struct ReturnedWorker {
-    gone: Gone,
+    gone: Option<Gone>,
     registration: Arc<Registration>,
 }
 
-impl ReturnedWorker {
-    fn from_local<R: Region>(worker: Worker<R>, registration: Arc<Registration>) -> Self {
-        let gone = Gone::returned(worker).expect("lifecycle owns a locally opened worker");
-        Self { gone, registration }
+impl Drop for ReturnedWorker {
+    fn drop(&mut self) {
+        if let Some(gone) = self.gone.take() {
+            self.registration.deposit(gone);
+        }
     }
 }
