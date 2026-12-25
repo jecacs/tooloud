@@ -7,8 +7,8 @@ beforeAll(async () => {
 });
 afterAll(() => desk?.end());
 
-async function openSlow(width?: number) {
-  const window = await desk.open({ path: "test/chrome/slow.html", width });
+async function openSlow(width?: number, height?: number) {
+  const window = await desk.open({ path: "test/chrome/slow.html", width, height });
   const asked = () => window.page.evaluate(() => globalThis.window.layouts.length);
   const finish = async (index: number, error?: string) => {
     await window.page.evaluate(
@@ -76,7 +76,7 @@ test.concurrent("only an in-flow side pane needs a settled redraw, and a pending
   const original = await sheet.elementHandle();
   const text = "Bar 1, beat 1, at D5: empty";
   await window.press(window.shortcuts.staff, "d");
-  const choice = window.page.getByRole("option", { selected: true });
+  const choice = window.page.getByRole("listbox", { name: "Ways to play D5" }).getByRole("option", { selected: true });
   expect(await choice.innerText()).toBe("String 2, fret 3");
   expect(await window.text()).toBe(text);
   expect(await asked()).toBe(1);
@@ -314,6 +314,57 @@ test.concurrent("whole-measure selection reuses a drawing and a retired layout c
   expect(await context.count()).toBe(0);
   expect(await window.hasFocus()).toBe(true);
   expect(await marks.count()).toBe(2);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("a deferred bar shortcut shows its notice on the scrolled sheet", async () => {
+  const { window, asked, finish } = await openSlow(1280, 800);
+  const { page, shortcuts } = window;
+  const beforeOpen = await asked();
+  await window.choose("longGuitar");
+  expect(await asked()).toBe(beforeOpen + 1);
+  await finish(beforeOpen);
+  await window.goTo(16);
+  expect(await window.text()).toMatch(/^Bar 16, beat 1, string 1:/);
+  expect(await window.caretInSight()).toBe(true);
+
+  const scrollTop = () => page.locator(".sheet").evaluate((sheet) => sheet.scrollTop);
+  expect(await scrollTop()).toBeGreaterThan(50);
+  const notice = page.getByRole("status").filter({ hasText: "Wait for the score drawing before using bar commands." });
+  expect(await notice.count()).toBe(0);
+  const submitted: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit")
+      submitted.push(request.url());
+  });
+  const redraw = await asked();
+  await window.press(shortcuts.zoomIn);
+  expect(await asked()).toBe(redraw + 1);
+  await window.press(shortcuts.cutBars);
+  expect(submitted).toEqual([]);
+  expect(await scrollTop()).toBeGreaterThan(50);
+
+  const paper = await window.sheetClient();
+  const viewport = page.viewportSize();
+  const box = await notice.boundingBox();
+  if (!viewport || !box) throw new Error("the viewport or drawing notice has no box");
+  expect(box.x).toBeGreaterThanOrEqual(Math.max(0, paper.x));
+  expect(box.y).toBeGreaterThanOrEqual(Math.max(0, paper.y));
+  expect(box.x + box.width).toBeLessThanOrEqual(Math.min(viewport.width, paper.x + paper.width));
+  expect(box.y + box.height).toBeLessThanOrEqual(Math.min(viewport.height, paper.y + paper.height));
+  expect(
+    await page.evaluate(() => {
+      const { documentElement: root, scrollingElement } = document;
+      if (!scrollingElement) throw new Error("the page has no scrolling element");
+      return [scrollingElement.scrollWidth - root.clientWidth, scrollingElement.scrollHeight - root.clientHeight];
+    }),
+  ).toEqual([0, 0]);
+
+  await finish(redraw);
+  expect(await notice.count()).toBe(0);
+  expect(submitted).toEqual([]);
+  expect(await window.caretInSight()).toBe(true);
+  expect(await window.hasFocus()).toBe(true);
   expect(window.complaints).toEqual([]);
 });
 

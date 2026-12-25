@@ -1,9 +1,10 @@
 //! Compiles whole-bar gestures into the existing trusted score edit path.
 
 use librecompose_project_core::{
-    Action, Command, Event, EventRef, InstrumentAssignment, LocalOffset, Measure,
+    Action, Capo, Command, Event, EventRef, InstrumentAssignment, LocalOffset, Measure,
     MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, MeasureRef, NoteContent,
-    Occurrence, Part, Playability, Project, TimeSignature, Timeline, VoiceSlot, WrittenValue,
+    Occurrence, Part, Playability, Project, Staff, TimeSignature, Timeline, Transposition, Tuning,
+    VoiceSlot, WrittenValue,
 };
 
 use crate::{BarAction, BarCommand, BarEndpoint, ClipboardStatus, Names, Refusal, refuse};
@@ -12,6 +13,7 @@ const MAX_BARS: usize = 64;
 const MAX_COMMANDS: usize = 256;
 const MAX_NEW_IDS: usize = 1_024;
 const MAX_CHORD_TONES: usize = 16;
+const MAX_GUITAR_PARTS: usize = 8;
 
 /// One session's private buffer. It holds values, never original event or note IDs.
 #[derive(Debug)]
@@ -199,7 +201,7 @@ pub(crate) fn plan(
 struct Selection<'a> {
     first: usize,
     bars: &'a [Measure],
-    part: &'a Part,
+    parts: &'a [Part],
 }
 
 impl<'a> Selection<'a> {
@@ -221,22 +223,23 @@ impl<'a> Selection<'a> {
         let Some(score) = project.score() else {
             return Err(refuse(
                 "unsupportedBarScore",
-                "Open a score with one fretted or pitched part to edit whole bars.",
+                "Open a fretted or pitched score to edit whole bars.",
             ));
         };
-        let [part] = score.parts() else {
-            return Err(refuse(
-                "unsupportedBarScore",
-                "Whole-bar editing requires one score part.",
-            ));
-        };
-        if matches!(part.instrument(), InstrumentAssignment::Percussion(_))
+        let parts = score.parts();
+        if matches!(parts, [part] if matches!(part.instrument(), InstrumentAssignment::Percussion(_)))
             || !project.media().sources().is_empty()
             || !project.media().tracks().is_empty()
         {
             return Err(refuse(
                 "unsupportedBarScore",
                 "Whole-bar editing requires a fretted or pitched score without audio tracks.",
+            ));
+        }
+        if parts.len() != 1 && !matched_guitars(parts) {
+            return Err(refuse(
+                "unsupportedBarScore",
+                "Whole-bar editing in a multipart score requires up to eight standard guitars with no capo, octave-down transposition, one staff and voice 1 per guitar.",
             ));
         }
         if !timeline.repeat_markers().is_empty() || timeline.form().ne(grid.iter().map(Measure::id))
@@ -252,9 +255,9 @@ impl<'a> Selection<'a> {
                 "Whole-bar editing cannot preserve ties in this score.",
             ));
         }
-        if part
+        let selection = Self { first, bars, parts };
+        if selection
             .staves()
-            .iter()
             .flat_map(|staff| staff.voices())
             .any(|voice| !voice.grace_events().is_empty())
         {
@@ -263,11 +266,15 @@ impl<'a> Selection<'a> {
                 "Whole-bar editing cannot preserve grace notes in this score.",
             ));
         }
-        Ok(Self { first, bars, part })
+        Ok(selection)
+    }
+
+    fn staves(&self) -> impl Iterator<Item = &Staff> {
+        self.parts.iter().flat_map(Part::staves)
     }
 
     fn events(&self) -> impl Iterator<Item = (usize, VoiceSlot, &Event)> {
-        self.part.staves().iter().flat_map(move |staff| {
+        self.staves().flat_map(move |staff| {
             staff.voices().iter().flat_map(move |voice| {
                 let slot = VoiceSlot::new(staff.id(), voice.number());
                 voice.events().iter().filter_map(move |event| {
@@ -346,7 +353,7 @@ impl<'a> Selection<'a> {
             ));
         }
         for bar in self.bars {
-            commands.push(Command::DeleteMeasure { measure: bar.id() });
+            push(commands, Command::DeleteMeasure { measure: bar.id() })?;
         }
         let Some(successor) = grid.get(self.first + self.bars.len()) else {
             return Ok(());
@@ -364,7 +371,7 @@ impl<'a> Selection<'a> {
                 starts(at.measure()) < successor_start
             }
         };
-        for staff in self.part.staves() {
+        for staff in self.staves() {
             let id = staff.id();
             if let Some(change) = staff
                 .clefs()
@@ -431,6 +438,22 @@ impl<'a> Selection<'a> {
         }
         Ok(())
     }
+}
+
+fn matched_guitars(parts: &[Part]) -> bool {
+    if !(2..=MAX_GUITAR_PARTS).contains(&parts.len()) {
+        return false;
+    }
+    let standard_tuning = Tuning::standard_guitar();
+    parts.iter().all(|part| {
+        let (Some(guitar), [staff]) = (part.instrument().fretted(), part.staves()) else {
+            return false;
+        };
+        guitar.tuning() == &standard_tuning
+            && guitar.capo() == Capo::NONE
+            && guitar.transposition() == Transposition::OCTAVE_DOWN
+            && matches!(staff.voices(), [voice] if voice.number().get() == 1)
+    })
 }
 
 impl Capture {

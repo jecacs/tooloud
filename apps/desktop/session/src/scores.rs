@@ -44,6 +44,7 @@ pub(crate) type Built<T> = Result<T, Broken>;
 pub(crate) fn project(choice: ScoreChoice) -> Result<Project, CallError> {
     match choice {
         ScoreChoice::Guitar => guitar(8, 1, false),
+        ScoreChoice::GuitarDuo => guitar_duo(),
         ScoreChoice::LongGuitar => guitar(256, 1, true),
         ScoreChoice::Piano => piano(),
         ScoreChoice::Percussion => percussion(),
@@ -116,6 +117,37 @@ pub(crate) fn guitar(bars: usize, sharps: i8, riff: bool) -> Built<Project> {
                 value: WrittenValue::new(NoteValue::Quarter, 0)?,
             });
         }
+    }
+    play(blank, commands)
+}
+
+/// Two separately editable guitars share a simple open-string exercise.
+fn guitar_duo() -> Built<Project> {
+    let instrument = InstrumentAssignment::standard_guitar(Capo::NONE)?;
+    let key = KeySignature::new(1)?;
+    let staves = [(Clef::TrebleOctaveDown, Some(key))];
+    let blank = blank_score(
+        20,
+        [
+            blank_part(0, 0, instrument.clone(), &staves)?,
+            blank_part(1, 1, instrument, &staves)?,
+        ],
+    )?;
+    let (first, second) = (staff_id(0)?, staff_id(1)?);
+    let open_e = NoteInput::Fret {
+        fingering: Fingering::new(StringNumber::new(1)?, Fret::new(0)),
+        key,
+    };
+    let mut commands = Vec::new();
+    let mut last = None;
+    for (staff, eighth) in [(first, 0), (second, 0), (second, 2)] {
+        enter(
+            &mut commands,
+            &mut last,
+            (staff, 0, eighth),
+            NoteValue::Quarter,
+            open_e,
+        )?;
     }
     play(blank, commands)
 }
@@ -265,16 +297,21 @@ fn blank(
     instrument: InstrumentAssignment,
     staves: &[(Clef, Option<KeySignature>)],
 ) -> Built<Project> {
-    let meter = TimeSignature::new(4, 4)?;
-    let measures = (0..bars)
-        .map(|bar| Ok(Measure::with_time_signature(measure_id(bar)?, meter)))
-        .collect::<Built<Vec<_>>>()?;
+    blank_score(bars, [blank_part(0, 0, instrument, staves)?])
+}
+
+fn blank_part(
+    index: u128,
+    first_staff: usize,
+    instrument: InstrumentAssignment,
+    staves: &[(Clef, Option<KeySignature>)],
+) -> Built<Part> {
     let staves = staves
         .iter()
         .enumerate()
         .map(|(index, (clef, key))| {
             let voice = Voice::new(VoiceNumber::new(1)?, [])?;
-            let staff = Staff::new(staff_id(index)?, [voice])?
+            let staff = Staff::new(staff_id(first_staff + index)?, [voice])?
                 .with_clefs([ClefChange::new(position(0, 0)?, *clef)])?;
             Ok(match key {
                 Some(key) => staff.with_key_changes([KeyChange::new(measure_id(0)?, *key)])?,
@@ -282,11 +319,18 @@ fn blank(
             })
         })
         .collect::<Built<Vec<_>>>()?;
-    let part = Part::new(PartId::new(FIRST)?, instrument, staves)?;
+    Ok(Part::new(PartId::new(FIRST + index)?, instrument, staves)?)
+}
+
+fn blank_score(bars: usize, parts: impl IntoIterator<Item = Part>) -> Built<Project> {
+    let meter = TimeSignature::new(4, 4)?;
+    let measures = (0..bars)
+        .map(|bar| Ok(Measure::with_time_signature(measure_id(bar)?, meter)))
+        .collect::<Built<Vec<_>>>()?;
     Ok(Project::new(
         ProjectId::new(FIRST)?,
         Timeline::new(measures)?,
-        Some(Score::new([part])?),
+        Some(Score::new(parts)?),
     )?)
 }
 

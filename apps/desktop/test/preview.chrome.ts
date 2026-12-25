@@ -8,7 +8,7 @@ beforeAll(async () => {
 });
 afterAll(() => desk?.end());
 
-const transportModule = "/src/playback/transport.ts";
+const offlineTransport = { url: "/test/chrome/offline-transport.ts", type: "module" };
 
 test.each([
   { rate: 44_100, release: 22_050, end: 88_200 },
@@ -16,6 +16,7 @@ test.each([
 ])("renders the one-quarter guitar control at $rate Hz", async ({ rate, release, end }) => {
   const window = await desk.open();
   try {
+    await window.page.addScriptTag(offlineTransport);
     for (const [key, expected] of [
       [64, 329.6276],
       [66, 369.9944],
@@ -30,12 +31,11 @@ test.each([
         bars: [{ number: 1, start: 0, end }],
       };
       const result = await window.page.evaluate(
-        async ({ path, preview, release }) => {
-          const { transportFor }: typeof import("../src/playback/transport.ts") = await import(path);
+        async ({ preview, release }) => {
           const { rate, endFrame } = preview;
           const leadFrames = Math.ceil(0.03 * rate);
           const context = new OfflineAudioContext(1, leadFrames + endFrame, rate);
-          const transport = transportFor(context, preview, 1, false);
+          const transport = globalThis.window.offlineTransportFor(context, preview, 1, false);
           transport.update();
           const all = (await context.startRendering()).getChannelData(0);
           transport.dispose();
@@ -56,7 +56,7 @@ test.each([
             peak,
           };
         },
-        { path: transportModule, preview, release },
+        { preview, release },
       );
       expect(result).toMatchObject({ finite: true, zeroBefore: true, zeroAfter: true, frames: end });
       expect(result.peak).toBeGreaterThan(0.035);
@@ -73,13 +73,13 @@ test.each([
 test("restarts one overlapping voice at each bar loop and releases it at the exact boundary", async () => {
   const window = await desk.open();
   try {
-    const result = await window.page.evaluate(async (path) => {
+    await window.page.addScriptTag(offlineTransport);
+    const result = await window.page.evaluate(async () => {
       const rate = 48_000;
       const lead = 1440;
       const length = 4800;
       const context = new OfflineAudioContext(1, lead + length * 3, rate);
-      const { transportFor }: typeof import("../src/playback/transport.ts") = await import(path);
-      const transport = transportFor(
+      const transport = globalThis.window.offlineTransportFor(
         context,
         {
           rate,
@@ -123,7 +123,7 @@ test("restarts one overlapping voice at each bar loop and releases it at the exa
           0,
         ),
       };
-    }, transportModule);
+    });
     expect(result.finite).toBe(true);
     expect(result.peak).toBeGreaterThan(0.025);
     expect(result.edges.every((edge) => edge < 1e-6)).toBe(true);

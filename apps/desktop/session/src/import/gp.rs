@@ -18,7 +18,9 @@ use zip::write::SimpleFileOptions;
 
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
-    archive::Archive, build::GpQualification, parse_musicxml, xml,
+    archive::Archive,
+    build::{GP_TRACK_LIMIT, GpQualification},
+    parse_musicxml, xml,
 };
 
 const MAX_GPIF: usize = 16 * 1024 * 1024;
@@ -48,18 +50,12 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
             &[]
         },
     );
-    let parsed = load(&mut source, bytes);
-    match parsed {
-        Ok((projection, review, qualification)) => {
+    let mut review = Review::default();
+    let mut candidate = match load(&mut source, bytes, &mut review) {
+        Ok((projection, qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             restore_source_locations(&mut candidate, &projection);
             candidate.gp_qualification = qualification;
-            for loss in review.losses {
-                candidate.loss(loss.code, loss.message, loss.location);
-            }
-            for warning in review.warnings {
-                candidate.warning(warning.code, warning.message, warning.location);
-            }
             candidate
         }
         Err(issue) => {
@@ -67,7 +63,14 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
             candidate.issue(issue);
             candidate
         }
+    };
+    for loss in review.losses {
+        candidate.loss(loss.code, loss.message, loss.location);
     }
+    for warning in review.warnings {
+        candidate.warning(warning.code, warning.message, warning.location);
+    }
+    candidate
 }
 
 fn restore_source_locations(candidate: &mut Candidate, projection: &projection::Projection) {
@@ -85,10 +88,11 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
                 for note in &mut event.notes {
                     note.location.element = projection.source_beat(note.location);
                     if note.location.element == 0 {
+                        let location = note.location;
                         candidate.fatal(
                             "gpLocation",
                             "A GP note lost its source beat during validation.",
-                            None,
+                            Some(location),
                         );
                         return;
                     }
@@ -100,7 +104,11 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
         "writtenPitch",
         "exactRhythm",
         "tuningAndFret",
-        "singleGuitarStaffVoice",
+        if score.parts.len() == 1 {
+            "singleGuitarStaffVoice"
+        } else {
+            "orderedGuitarParts"
+        },
         "writtenTempo",
         "ordinaryRepeats",
         "reviewBeforeReplace",
@@ -115,7 +123,8 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
 fn load(
     source: &mut Source,
     bytes: &[u8],
-) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
+    review: &mut Review,
+) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
     if bytes.len() > SOURCE_LIMIT {
         return Err(problem(
             "sourceLimit",
@@ -125,28 +134,29 @@ fn load(
     if let Some(version) = binary_version(bytes) {
         source.format = SourceFormat::Gp5;
         source.version = Some(version.to_owned());
-        let mut score = alpha_tab("gp5", bytes)?;
+        let [mut score] = alpha_tab("gp5", bytes)?
+            .try_into()
+            .map_err(|_| problem("gpEnvelope", "Expected one GP5 guitar projection."))?;
         let profile = gp5::review(bytes, &score)?;
-        let qualification = if profile.qualified && profile.review.losses.is_empty() {
+        *review = profile.review;
+        let qualification = if profile.qualified && review.losses.is_empty() {
             projection::normalize_gp5_tempo(&mut score, profile.opening_quarter_bpm)?;
             Some(GpQualification {
                 format: SourceFormat::Gp5,
                 opening_quarter_bpm: profile.opening_quarter_bpm,
                 dynamics: None,
                 final_trailing_gap: profile.allow_trailing_gap,
+                additional_dynamics: Vec::new(),
             })
         } else {
             None
         };
-        return Ok((
-            projection::score_xml(&score, None)?,
-            profile.review,
-            qualification,
-        ));
+        return Ok((projection::score_xml(&[score], None)?, qualification));
     }
     if bytes.starts_with(b"BCFS") || bytes.starts_with(b"BCFZ") {
         source.format = SourceFormat::Gp6;
-        let (gpif, container, review) = gpx::unpack(bytes)?;
+        let (gpif, container, archive_review) = gpx::unpack(bytes)?;
+        *review = archive_review;
         return load_gpif(source, &gpif, review, &container);
     }
     if !bytes.starts_with(b"PK\x03\x04") {
@@ -186,7 +196,6 @@ fn load(
     let gpif = archive
         .get(SCORE_PATH)
         .ok_or_else(|| problem("gpPayload", "The GP-family ZIP needs Content/score.gpif."))?;
-    let mut review = Review::default();
     let raw = checked_gpif(source, gpif)?;
     let identified = modern::identified(source.format);
     let mut auxiliary = false;
@@ -203,13 +212,36 @@ fn load(
     }
     if auxiliary {
         modern::omit(
-            &mut review,
+            review,
             "gpArchiveLayout",
             "The editor leaves the source layout, style and inactive view preferences behind.",
             Location::default(),
         );
     }
-    let inspected = preflight::check(&raw, source.format)?;
+    let mut inspected = preflight::check(&raw, source.format)?;
+    if identified && let Some(data) = archive.get("Content/PartConfiguration") {
+        match modern::slash_parts(data, inspected.len()) {
+            Some(parts) => {
+                for part in parts {
+                    modern::omit(
+                        &mut inspected[usize::from(part) - 1].review,
+                        "gpSlashDisplay",
+                        "The editor keeps sounded notes and omits the source slash display setting.",
+                        Location {
+                            part,
+                            ..Location::default()
+                        },
+                    );
+                }
+            }
+            None => modern::omit(
+                review,
+                "gpPartConfiguration",
+                "The editor could not interpret the source part view configuration. Its display settings, including any slash notation, are omitted.",
+                Location::default(),
+            ),
+        }
+    }
     let canonical = canonical_zip(gpif)?;
     drop(raw);
     drop(archive);
@@ -219,9 +251,9 @@ fn load(
 fn load_gpif(
     source: &mut Source,
     gpif: &[u8],
-    review: Review,
+    review: &mut Review,
     canonical: &[u8],
-) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
+) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
     let raw = checked_gpif(source, gpif)?;
     let inspected = preflight::check(&raw, source.format)?;
     drop(raw);
@@ -248,21 +280,36 @@ fn checked_gpif(source: &mut Source, gpif: &[u8]) -> Result<xml::Node, Issue> {
 
 fn finish_gpif(
     source: &Source,
-    inspected: preflight::Gpif,
-    mut review: Review,
+    mut inspected: Vec<preflight::Gpif>,
+    review: &mut Review,
     mode: &'static str,
     canonical: &[u8],
-) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
-    let score = alpha_tab(mode, canonical)?;
-    let rendered = projection::score_xml(&score, Some(&inspected))?;
-    let qualification = if review.losses.is_empty() && inspected.review.losses.is_empty() {
-        inspected.qualification(source.format)
+) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+    for track in &mut inspected {
+        review.losses.append(&mut track.review.losses);
+        review.warnings.append(&mut track.review.warnings);
+    }
+    let scores = alpha_tab(mode, canonical)?;
+    let rendered = projection::score_xml(&scores, Some(&inspected))?;
+    let qualification = if review.losses.is_empty() {
+        qualify_tracks(source.format, &inspected)
     } else {
         None
     };
-    review.losses.extend(inspected.review.losses);
-    review.warnings.extend(inspected.review.warnings);
-    Ok((rendered, review, qualification))
+    Ok((rendered, qualification))
+}
+
+fn qualify_tracks(format: SourceFormat, tracks: &[preflight::Gpif]) -> Option<GpQualification> {
+    let (first, rest) = tracks.split_first()?;
+    let mut proof = first.qualification(format)?;
+    for track in rest {
+        let next = track.qualification(format)?;
+        if next.opening_quarter_bpm != proof.opening_quarter_bpm || next.final_trailing_gap {
+            return None;
+        }
+        proof.additional_dynamics.push(next.dynamics);
+    }
+    Some(proof)
 }
 
 fn binary_version(bytes: &[u8]) -> Option<&'static str> {
@@ -304,12 +351,22 @@ fn canonical_zip(gpif: &[u8]) -> Result<Vec<u8>, Issue> {
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum ReaderReply {
-    Projected { score: projection::Score },
-    Tied { tied: Location },
-    Rejected { error: String },
+    Projected {
+        score: projection::Score,
+    },
+    Tracks {
+        tracks: Vec<projection::Score>,
+    },
+    Tied {
+        tied: Location,
+    },
+    Rejected {
+        error: String,
+        location: Option<Location>,
+    },
 }
 
-fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<projection::Score, Issue> {
+fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<Vec<projection::Score>, Issue> {
     let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../import/read-gp.mjs");
     let mut child = Command::new("/usr/bin/node")
         .args(["--jitless", "--max-old-space-size=128"])
@@ -368,12 +425,15 @@ fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<projection::Score, Issu
         ));
     }
     match serde_json::from_slice::<ReaderReply>(&response) {
-        Ok(ReaderReply::Projected { score }) => Ok(score),
+        Ok(ReaderReply::Projected { score }) => Ok(vec![score]),
+        Ok(ReaderReply::Tracks { tracks }) if mode == "gpif" && (2..=GP_TRACK_LIMIT).contains(&tracks.len()) => Ok(tracks),
         Ok(ReaderReply::Tied { tied }) if mode == "gp5" => Err(problem(
             "gpTie", "This GP5 score contains a tie. The limited guitar importer cannot preserve its attack.",
         ).at(tied)),
-        Ok(ReaderReply::Rejected { error }) if error.chars().count() <= 180 => {
-            Err(problem("gpReaderRefused", error))
+        Ok(ReaderReply::Rejected { error, location }) if error.chars().count() <= 180 => {
+            let mut issue = problem("gpReaderRefused", error);
+            issue.location = location;
+            Err(issue)
         }
         _ => Err(problem(
             "gpEnvelope",

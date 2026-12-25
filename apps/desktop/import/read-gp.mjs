@@ -1,15 +1,22 @@
-// Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker has
-// already identifies the format and supplies a GP5 stream or one checked GPIF
+// Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker
+// identifies the format and supplies a GP5 stream or one checked GPIF
 // payload in a canonical filesystem or stored ZIP. The adapter opens no paths.
 import { Environment, io, meta, Settings } from "@coderline/alphatab/core";
 
 const MAX_INPUT = 16 * 1024 * 1024 + 1024;
 const MAX_OUTPUT = 16 * 1024 * 1024;
 const MAX_PROJECTION = 65536;
+const MAX_TRACKS = 8;
+const MAX_BARS = 1024;
 
 const IMPORTER = { gp5: "Guitar Pro 3-5", gpx: "Guitar Pro 6", gpif: "Guitar Pro 7-8" };
 
-class Refusal extends Error {}
+class Refusal extends Error {
+  constructor(message, location) {
+    super(message);
+    this.location = location;
+  }
+}
 
 class TiedNote extends Error {
   constructor(track, bar, voice, beat, sourceVoice) {
@@ -73,8 +80,8 @@ function checkGp5Links(score, voiceSlots) {
   }
 }
 
-function insist(condition, message) {
-  if (!condition) throw new Refusal(message);
+function insist(condition, message, location) {
+  if (!condition) throw new Refusal(message, location);
 }
 
 async function sourceBytes() {
@@ -110,39 +117,60 @@ function readScore(bytes, format) {
   return score;
 }
 
-function project(score) {
+function project(score, mode) {
+  const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
-    score.tracks.length === 1 && score.tracks[0].staves.length === 1,
-    "One guitar track with one staff is supported.",
+    score.tracks.length >= 1 && score.tracks.length <= maxTracks,
+    maxTracks === 1 ? "One guitar track is supported." : "One to eight GP tracks are supported.",
   );
-  const track = score.tracks[0];
+  insist(
+    score.masterBars.length >= 1 && score.masterBars.length <= MAX_BARS,
+    "The GP projection exceeds its master bar limit.",
+  );
+  let events = 0;
+  const count = (amount, location) => {
+    events += amount;
+    insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.", location);
+  };
+  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count));
+}
+
+function projectTrack(masterBars, track, index, count) {
+  const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
+  insist(track.index === index, "The GP reader changed the track order.", part);
+  insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
   const staff = track.staves[0];
+  const staffLocation = { ...part, staff: 1 };
+  insist(staff.index === 0 && staff.track === track, "The GP staff is out of order.", staffLocation);
   insist(
     !staff.isPercussion && track.playbackInfo.program >= 24 && track.playbackInfo.program <= 31,
     "The selected GP track must identify a guitar instrument.",
+    part,
   );
   insist(
     staff.tuning.length === 6 && staff.transpositionPitch === 0 && staff.displayTranspositionPitch === -12,
     "A six-string guitar with octave-down written transposition is required.",
+    staffLocation,
   );
-  insist(
-    staff.bars.length > 0 && staff.bars.length === score.masterBars.length,
-    "The GP stave and master bar counts disagree.",
-  );
-  let events = 0;
+  insist(staff.bars.length === masterBars.length, "The GP stave and master bar counts disagree.", staffLocation);
   return {
     tuning: staff.tuning,
     capo: staff.capo,
     program: track.playbackInfo.program,
     bars: staff.bars.map((bar, i) => {
-      const master = score.masterBars[i];
+      const master = masterBars[i];
+      const measure = { ...staffLocation, measure: i + 1 };
+      insist(bar.index === i && bar.staff === staff, "The GP bars are out of order.", measure);
+      const voice = bar.voices[0];
       insist(
-        bar.voices.length >= 1 && bar.voices.slice(1).every((voice) => voice.isEmpty),
+        voice?.index === 0 && bar.voices.slice(1).every((other) => other.isEmpty),
         "The GP score must use only voice 1.",
+        measure,
       );
       insist(
         bar.clef === 4 && bar.clefOttava === 2,
         "The GP guitar needs a treble clef with ordinary octave placement.",
+        measure,
       );
       return {
         meter: [master.timeSignatureNumerator, master.timeSignatureDenominator],
@@ -152,10 +180,10 @@ function project(score) {
         repeatStart: master.isRepeatStart,
         repeatCount: master.repeatCount,
         tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
-        beats: bar.voices[0].beats.map((beat) => {
-          events += 1 + beat.notes.length;
-          insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.");
-          insist(beat.graceType === 0, "GP grace notes are outside the projected profile.");
+        beats: voice.beats.map((beat, index) => {
+          const location = { ...measure, voice: 1, element: index + 1 };
+          count(1 + beat.notes.length, location);
+          insist(beat.graceType === 0, "GP grace notes are outside the projected profile.", location);
           return {
             empty: beat.isEmpty,
             base: beat.duration,
@@ -165,6 +193,7 @@ function project(score) {
               insist(
                 note.isStringed && note.string >= 1 && note.string <= staff.tuning.length,
                 "A GP note has no valid guitar string.",
+                location,
               );
               return {
                 string: staff.tuning.length + 1 - note.string,
@@ -183,8 +212,9 @@ function project(score) {
 
 let response;
 try {
-  const projected = project(readScore(await sourceBytes(), process.argv[2]));
-  const encoded = JSON.stringify({ score: projected });
+  const mode = process.argv[2];
+  const tracks = project(readScore(await sourceBytes(), mode), mode);
+  const encoded = JSON.stringify(tracks.length === 1 ? { score: tracks[0] } : { tracks });
   insist(Buffer.byteLength(encoded) <= MAX_OUTPUT, "The GP projection exceeds its response limit.");
   response = encoded;
 } catch (error) {
@@ -193,8 +223,11 @@ try {
   if (error instanceof TiedNote) {
     response = JSON.stringify({ tied: error.location });
   } else {
-    const ownError = error instanceof Refusal;
-    response = JSON.stringify({ error: ownError ? error.message.slice(0, 180) : "The GP reader rejected this score." });
+    response = JSON.stringify(
+      error instanceof Refusal
+        ? { error: error.message.slice(0, 180), location: error.location }
+        : { error: "The GP reader rejected this score." },
+    );
   }
 }
 process.stdout.write(response);

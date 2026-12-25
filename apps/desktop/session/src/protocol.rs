@@ -17,6 +17,7 @@ pub type Name = String;
 #[serde(rename_all = "camelCase")]
 pub enum ScoreChoice {
     Guitar,
+    GuitarDuo,
     LongGuitar,
     Piano,
     Percussion,

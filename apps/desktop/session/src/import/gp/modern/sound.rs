@@ -8,7 +8,7 @@ use crate::import::{SourceFormat, xml::Node};
 pub(super) fn master(node: &Node) -> bool {
     container(node)
         && matches!(node.children.as_slice(), [master] if master.name == "Master"
-        && effect_chain(master, true))
+        && effect_chain(master, EffectProfile::Master))
 }
 
 pub(super) fn track(node: &Node, format: SourceFormat) -> bool {
@@ -28,37 +28,96 @@ pub(super) fn track(node: &Node, format: SourceFormat) -> bool {
         })
 }
 
-pub(super) fn modern_sound(sound: &Node) -> bool {
-    sound.children.iter().any(|field| field.name == "RSE")
+pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> bool {
+    let electric = format == SourceFormat::Gp7
+        && sound
+            .child("Path")
+            .is_some_and(|field| scalar(field, &["Stringed/Electric Guitars/Clean Guitar"]));
+    let (program, path, patch, position, effects) = if electric {
+        if !matches!(track.child("InstrumentSet"), Some(set) if instrument(set, "electricGuitar")) {
+            return false;
+        }
+        (
+            "27",
+            "Stringed/Electric Guitars/Clean Guitar",
+            "Strat-Guitar",
+            "2",
+            EffectProfile::CleanElectric,
+        )
+    } else {
+        (
+            "25",
+            "Stringed/Acoustic Guitars/Steel Guitar",
+            "D-Steel",
+            "0",
+            EffectProfile::Steel {
+                gp7_hall: format == SourceFormat::Gp7,
+            },
+        )
+    };
+    let (Some(midi), Some(rse)) = (sound.child("MIDI"), sound.child("RSE")) else {
+        return false;
+    };
+    midi.child("Program")
+        .is_some_and(|node| scalar(node, &[program]))
+        && sound
+            .child("Path")
+            .is_some_and(|node| scalar(node, &[path]))
+        && rse
+            .child("SoundbankPatch")
+            .is_some_and(|node| scalar(node, &[patch]))
+        && (!electric
+            || rse
+                .child("Pickups")
+                .and_then(|node| node.child("OverloudPosition"))
+                .is_some_and(|node| scalar(node, &[position])))
         && container(sound)
         && unique_fields(sound, |field| match field.name.as_str() {
             "MIDI" => fields(field, &["Program", "MSB", "LSB"], |setting| {
                 setting.text().parse::<u8>().is_ok_and(|value| value <= 127)
             }),
             "Name" | "Label" => plain_field(field),
-            "Path" => scalar(field, &["Stringed/Acoustic Guitars/Steel Guitar"]),
+            "Path" => scalar(field, &[path]),
             "Role" => scalar(field, &["Factory", "User"]),
             "RSE" => {
                 container(field)
                     && unique_fields(field, |setting| match setting.name.as_str() {
-                        "EffectsChain" | "EffectChain" => effect_chain(setting, false),
-                        "SoundbankPatch" => scalar(setting, &["D-Steel"]),
-                        "Pickups" => pickups(setting),
+                        "EffectsChain" | "EffectChain" => effect_chain(setting, effects),
+                        "SoundbankPatch" => scalar(setting, &[patch]),
+                        "Pickups" => pickups(setting, position),
                         "ElementsSettings" => empty(setting),
                         _ => false,
                     })
+                    && !(field.child("EffectsChain").is_some()
+                        && field.child("EffectChain").is_some())
             }
             _ => false,
         })
 }
 
-pub(super) fn instrument(node: &Node) -> bool {
-    let Some("steelGuitar") = node.child("Type").map(Node::text) else {
+pub(super) fn electric_equipment(track: &Node) -> bool {
+    track
+        .child("InstrumentSet")
+        .is_some_and(|node| instrument(node, "electricGuitar"))
+        && matches!(
+            track.child("Sounds").map(|sounds| sounds.children.as_slice()),
+            Some([sound]) if modern_sound(sound, track, SourceFormat::Gp7)
+                && sound.child("Path").is_some_and(|node| node.text() == "Stringed/Electric Guitars/Clean Guitar")
+        )
+}
+
+pub(super) fn instrument(node: &Node, equipment: &str) -> bool {
+    if node.child("Type").map(Node::text) != Some(equipment)
+        || equipment == "electricGuitar"
+            && !["Name", "LineCount", "Elements"]
+                .iter()
+                .all(|field| node.child(field).is_some())
+    {
         return false;
-    };
+    }
     container(node)
         && unique_fields(node, |field| match field.name.as_str() {
-            "Type" => scalar(field, &["steelGuitar"]),
+            "Type" => scalar(field, &[equipment]),
             "Name" => plain_field(field),
             "LineCount" => scalar(field, &["5"]),
             "Elements" => {
@@ -118,22 +177,29 @@ fn normalized(text: &str) -> bool {
         .is_ok_and(|number| (0.0..=1.0).contains(&number))
 }
 
-fn pickups(node: &Node) -> bool {
+fn pickups(node: &Node, position: &str) -> bool {
     fields(
         node,
         &["OverloudPosition", "Tones", "Volumes"],
         |field| match field.name.as_str() {
-            "OverloudPosition" => field.text() == "0",
+            "OverloudPosition" => field.text() == position,
             _ => field.text() == "1 1",
         },
     )
 }
 
-fn effect_chain(node: &Node, master: bool) -> bool {
-    container(node) && effects(node, master)
+#[derive(Clone, Copy)]
+enum EffectProfile {
+    Master,
+    Steel { gp7_hall: bool },
+    CleanElectric,
 }
 
-fn effects(node: &Node, master: bool) -> bool {
+fn effect_chain(node: &Node, profile: EffectProfile) -> bool {
+    container(node) && effects(node, profile)
+}
+
+fn effects(node: &Node, profile: EffectProfile) -> bool {
     if node.children.len() > 8 {
         return false;
     }
@@ -145,14 +211,16 @@ fn effects(node: &Node, master: bool) -> bool {
         let Some(id) = effect.attribute("id") else {
             return empty(effect);
         };
-        let count = match (master, id) {
-            (true, "M06_DynamicAnalogDynamic") => 8,
-            (true, "M03_StudioReverbRoomStudioA") => 5,
-            (true, "M08_GraphicEQ10Band") => 13,
-            (true, "I01_VolumeAndPan") => 2,
-            (false, "E30_EqGEq") => 8,
-            (false, "M07_DynamicClassicDynamic") => 3,
-            (false, "M04_StudioReverbRoomAmbience") => 5,
+        let count = match (profile, id) {
+            (EffectProfile::Master, "M06_DynamicAnalogDynamic") => 8,
+            (EffectProfile::Master, "M03_StudioReverbRoomStudioA") => 5,
+            (EffectProfile::Master, "M08_GraphicEQ10Band") => 13,
+            (EffectProfile::Master, "I01_VolumeAndPan") => 2,
+            (EffectProfile::Steel { .. } | EffectProfile::CleanElectric, "E30_EqGEq") => 8,
+            (EffectProfile::Steel { .. }, "M07_DynamicClassicDynamic") => 3,
+            (EffectProfile::Steel { .. }, "M04_StudioReverbRoomAmbience") => 5,
+            (EffectProfile::Steel { gp7_hall: true }, "M01_StudioReverbHallConcertHall") => 6,
+            (EffectProfile::CleanElectric, "A01_ComboTop30") => 8,
             _ => return false,
         };
         ids.insert(id)
@@ -226,7 +294,7 @@ fn legacy_track_field(field: &Node) -> bool {
                         && matches!(chain.children.as_slice(), [name, rail]
                             if name.name == "Name" && scalar(name, &[title]) && rail.name == "Rail"
                                 && rail.attribute("name") == Some("FirstRail") && rail.text().is_empty()
-                                && if index == 0 { effects(rail, false) }
+                                && if index == 0 { effects(rail, EffectProfile::Steel { gp7_hall: false }) }
                                     else { rail.children.len() <= 8 && rail.children.iter().all(|effect| effect.name == "Effect" && empty(effect)) })
                 })
         }

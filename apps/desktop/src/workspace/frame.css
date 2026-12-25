@@ -28,6 +28,14 @@
   --overview: 100px;
 }
 
+.window[data-overview="true"][data-multi-track] {
+  --overview: 134px;
+}
+
+.window[data-overview="true"][data-many-tracks] {
+  --overview: 160px;
+}
+
 .window > main {
   grid-area: score;
 }
@@ -60,7 +68,7 @@ header.bar {
   gap: 8px;
   min-height: 48px;
   padding: 4px 10px;
-  background: linear-gradient(#3a3e43, #303439);
+  background: linear-gradient(#303640, #232832);
   border-bottom: 1px solid var(--panel-line);
 }
 
@@ -158,7 +166,8 @@ header.bar {
 
 .transport {
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) clamp(178px, 17vw, 198px);
+  grid-template-columns: max-content minmax(0, 198px);
+  justify-content: center;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -170,9 +179,11 @@ header.bar {
 }
 
 .transport-tools .play {
-  width: 57px;
-  background: #424a52;
-  border-color: #575e66;
+  width: 28px;
+  min-height: 28px;
+  border-radius: 50%;
+  background: #242831;
+  border-color: #acb6c4;
   color: #fff;
   font-weight: 650;
 }
@@ -190,9 +201,9 @@ header.bar {
   position: relative;
   min-width: 0;
   padding: 3px 6px 5px;
-  border: 1px solid #191d21;
+  border: 1px solid #111418;
   border-radius: 3px;
-  background: #20282d;
+  background: #161a20;
   color: #c1cbd2;
   font-size: 11px;
   line-height: 13px;
@@ -206,7 +217,14 @@ header.bar {
 }
 
 .preview-source {
-  color: #a4b6c4;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-line > :last-child {
+  flex: none;
 }
 
 .preview-tempo,
@@ -567,6 +585,11 @@ footer.bar {
   text-overflow: ellipsis;
 }
 
+.current-track {
+  color: var(--text);
+  font-weight: 650;
+}
+
 .position input {
   width: 5.5ch;
   height: 19px;
@@ -613,7 +636,7 @@ footer.bar {
   }
 
   .transport {
-    grid-template-columns: minmax(max-content, 1fr) minmax(143px, 0.9fr);
+    grid-template-columns: max-content minmax(0, 198px);
     gap: 4px;
   }
 }
@@ -626,6 +649,10 @@ footer.bar {
 
   .transport-tools {
     justify-self: start;
+  }
+
+  .transport {
+    justify-content: start;
   }
 }
 

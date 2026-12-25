@@ -1,0 +1,514 @@
+//! Materialize each checked reference as a separate beat or note occurrence.
+
+use std::collections::btree_map::Entry;
+
+use super::{
+    references::{BeatSource, StaffBar},
+    track::Track,
+    *,
+};
+
+// A voice references checked, bounded values. No occurrence owns source XML.
+pub(super) struct Reader<'graph, 'source> {
+    beats: &'graph BTreeMap<&'source str, BeatSource<'source>>,
+    rhythms: BTreeMap<&'source str, (Rhythm, BTreeSet<&'static str>)>,
+    notes: BTreeMap<&'source str, CheckedNote>,
+    format: SourceFormat,
+}
+
+struct CheckedNote {
+    value: Note,
+    losses: BTreeSet<&'static str>,
+    techniques: Vec<(&'static str, &'static str)>,
+}
+
+impl<'graph, 'source> Reader<'graph, 'source> {
+    pub fn new(
+        beats: &'graph BTreeMap<&'source str, BeatSource<'source>>,
+        format: SourceFormat,
+    ) -> Self {
+        Self {
+            beats,
+            rhythms: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            format,
+        }
+    }
+
+    pub fn read(
+        &mut self,
+        bar: &StaffBar<'source>,
+        track: &mut Track<'source>,
+        bar_location: Location,
+    ) -> Result<Vec<Beat>, Issue> {
+        let mut losses = BTreeSet::new();
+        let review = &mut track.guitar.review;
+        let identified = modern::identified(self.format);
+        extras_with(
+            bar.node,
+            &["Clef", "Voices"],
+            &mut losses,
+            "GP staff-bar markings are outside the editable profile.",
+            |field| layout_metadata(field, identified, BarLayer::Staff, review, bar_location),
+        );
+        if required(bar.node, "Clef")?.text() != "G2" {
+            return Err(problem("gpClef", "The GP guitar needs a treble clef."));
+        }
+        extras(
+            bar.voice,
+            &["Beats"],
+            &mut losses,
+            "GP voice markings are outside the editable profile.",
+        );
+
+        let sources = self.beats;
+        let mut beats = Vec::new();
+        for (index, id) in refs(bar.voice, "Beats")?.enumerate() {
+            if let Some(beat) = track.checked_beats.get(id) {
+                beats.push(beat.clone());
+                continue;
+            }
+            let location = Location {
+                voice: 1,
+                element: index as u32 + 1,
+                ..bar_location
+            };
+            let beat = self
+                .read_beat(&sources[id], track, &mut losses, location)
+                .map_err(|issue| located(issue, location))?;
+            track.checked_beats.insert(id, beat.clone());
+            beats.push(beat);
+        }
+        for message in losses {
+            track.losses.entry(message).or_insert(bar_location);
+        }
+        Ok(beats)
+    }
+
+    // Beat-level playback or presentation checks can depend on the track.
+    // First use on each track supplies the location for its review.
+    fn read_beat(
+        &mut self,
+        source: &BeatSource<'source>,
+        track: &mut Track<'source>,
+        losses: &mut BTreeSet<&'static str>,
+        location: Location,
+    ) -> Result<Beat, Issue> {
+        #[cfg(test)]
+        tests::record_read(tests::DefinitionRead::BeatFields);
+        let review = &mut track.guitar.review;
+        let identified = modern::identified(self.format);
+        let gpx = self.format == SourceFormat::Gp6;
+        let beat_node = source.node;
+        let (id, rhythm_node) = source.rhythm;
+        let (rhythm, rhythm_losses) = match self.rhythms.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mut losses = BTreeSet::new();
+                let rhythm = read_rhythm(rhythm_node, &mut losses)?;
+                entry.insert((rhythm, losses))
+            }
+        };
+        let rhythm = *rhythm;
+        losses.extend(rhythm_losses.iter().copied());
+        if let Some(properties) = optional(beat_node, "Properties")?
+            && properties.children.iter().any(beat_vibrato)
+        {
+            technique(review, "gpVibrato", "vibrato", location);
+        }
+        extras_with(
+            beat_node,
+            &["Rhythm", "Notes", "Dynamic"],
+            losses,
+            "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.",
+            |field| {
+                if !identified {
+                    return false;
+                }
+                if field.name == "Chord" || !gpx && field.name == "Slashed" {
+                    return true;
+                }
+                if !modern::beat(field, track.legacy_bank, beat_vibrato) {
+                    return false;
+                }
+                if matches!(field.name.as_str(), "Bank" | "Properties") {
+                    if field.name == "Properties"
+                        && !field.children.is_empty()
+                        && field.children.iter().all(beat_vibrato)
+                    {
+                        return true;
+                    }
+                    modern::omit(
+                        review,
+                        "gpStaticSound",
+                        "The editor leaves the original guitar preset and static mixer settings behind.",
+                        location,
+                    );
+                } else {
+                    modern::omit(
+                        review,
+                        "gpBarLayout",
+                        "The editor leaves source scale, beaming and stem layout behind.",
+                        location,
+                    );
+                }
+                true
+            },
+        );
+        let dynamic = optional(beat_node, "Dynamic")?
+            .map(read_dynamic)
+            .transpose()
+            .map_err(|issue| issue.at(location))?;
+        let mut notes = Vec::with_capacity(source.notes.len());
+        for &(id, node) in &source.notes {
+            let parsed = self.note(id, node, losses, review, location)?;
+            if gpx && parsed.concert.is_none() && parsed.written.is_none() {
+                modern::omit(
+                    review,
+                    "gpInferredSpelling",
+                    "Written spelling is derived from the GP6 stop and key when the source supplies no separate spelling.",
+                    location,
+                );
+            }
+            notes.push(parsed);
+        }
+        if identified
+            && let Some(chord) = optional(beat_node, "Chord").map_err(|issue| issue.at(location))?
+        {
+            if !plain_field(chord) || !track.diagrams.contains(chord.text()) || notes.is_empty() {
+                return Err(problem(
+                    "gpChordReference",
+                    "A GP chord diagram needs one resolved ID and independent sounded notes.",
+                )
+                .at(location));
+            }
+            modern::omit(
+                review,
+                "gpChordDisplay",
+                "The editor keeps the sounded notes and omits the chord label and diagram artwork.",
+                location,
+            );
+        }
+        if identified
+            && !gpx
+            && let Some(slash) = optional(beat_node, "Slashed")?
+        {
+            if !plain_field(slash) || !slash.text().is_empty() || notes.is_empty() {
+                return Err(problem(
+                    "gpSlash",
+                    "GP slash notation needs independent sounded notes to be imported.",
+                )
+                .at(location));
+            }
+            modern::omit(
+                review,
+                "gpSlashDisplay",
+                "The editor keeps the explicit sounded notes and omits the slash display.",
+                location,
+            );
+        }
+
+        Ok(Beat {
+            rhythm,
+            notes,
+            dynamic,
+        })
+    }
+
+    fn note(
+        &mut self,
+        id: &'source str,
+        node: &'source Node,
+        losses: &mut BTreeSet<&'static str>,
+        review: &mut Review,
+        location: Location,
+    ) -> Result<Note, Issue> {
+        let checked = match self.notes.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let mut losses = BTreeSet::new();
+                let value = read_note(node, &mut losses, self.format == SourceFormat::Gp6)?;
+                entry.insert(CheckedNote {
+                    value,
+                    losses,
+                    techniques: note_techniques(node),
+                })
+            }
+        };
+        losses.extend(checked.losses.iter().copied());
+        for &(code, name) in &checked.techniques {
+            technique(review, code, name, location);
+        }
+        Ok(checked.value)
+    }
+}
+
+fn note_techniques(note: &Node) -> Vec<(&'static str, &'static str)> {
+    let mut techniques = Vec::new();
+    let mut add = |pair| {
+        if !techniques.contains(&pair) {
+            techniques.push(pair);
+        }
+    };
+    for node in &note.children {
+        if node.name == "LetRing" {
+            add(("gpLetRing", "let ring"));
+        } else if note_vibrato(node) {
+            add(("gpVibrato", "vibrato"));
+        } else if node.name == "Properties" {
+            for property in &node.children {
+                if let Some(pair) = note_property_technique(property) {
+                    add(pair);
+                }
+            }
+        }
+    }
+    techniques
+}
+
+fn technique(review: &mut Review, code: &'static str, name: &'static str, location: Location) {
+    if !review.losses.iter().any(|issue| issue.code == code) {
+        review.losses.push(
+            problem(
+                code,
+                format!("The source uses the {name} technique, which the editor cannot represent."),
+            )
+            .at(location),
+        );
+    }
+}
+
+fn note_property_technique(node: &Node) -> Option<(&'static str, &'static str)> {
+    if node.name != "Property" {
+        return None;
+    }
+    match node.attribute("name")? {
+        "PalmMuted" if enabled(node) => Some(("gpPalmMute", "palm mute")),
+        "Slide"
+            if plain_property(node, "Flags")
+                && node.children[0]
+                    .text()
+                    .parse::<u8>()
+                    .is_ok_and(|flags| flags != 0) =>
+        {
+            Some(("gpSlide", "slide"))
+        }
+        "Bended" => Some(("gpBend", "bend")),
+        "BendOriginValue"
+        | "BendOriginOffset"
+        | "BendMiddleValue"
+        | "BendMiddleOffset1"
+        | "BendMiddleOffset2"
+        | "BendDestinationValue"
+        | "BendDestinationOffset"
+            if plain_property(node, "Float") =>
+        {
+            Some(("gpBend", "bend"))
+        }
+        "HopoOrigin" | "HopoDestination" if enabled(node) => {
+            Some(("gpHammerOnPullOff", "hammer-on/pull-off"))
+        }
+        _ => None,
+    }
+}
+
+fn enabled(node: &Node) -> bool {
+    plain_property(node, "Enable") && node.children[0].text().is_empty()
+}
+
+fn note_vibrato(node: &Node) -> bool {
+    node.name == "Vibrato" && plain_field(node) && matches!(node.text(), "Slight" | "Wide")
+}
+
+fn beat_vibrato(node: &Node) -> bool {
+    node.name == "Property"
+        && node.attribute("name") == Some("VibratoWTremBar")
+        && plain_property(node, "Strength")
+        && matches!(node.children[0].text(), "Slight" | "Wide")
+}
+
+fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhythm, Issue> {
+    #[cfg(test)]
+    tests::record_read(tests::DefinitionRead::Rhythm);
+    extras(
+        node,
+        &["NoteValue", "PrimaryTuplet", "AugmentationDot"],
+        losses,
+        "GP compound notation values outside ordinary rhythms and primary tuplets are excluded.",
+    );
+    let base = match required(node, "NoteValue")?.text() {
+        "Whole" => 1,
+        "Half" => 2,
+        "Quarter" => 4,
+        "Eighth" => 8,
+        "16th" => 16,
+        "32nd" => 32,
+        "64th" => 64,
+        "128th" => 128,
+        _ => {
+            return Err(problem(
+                "gpRhythm",
+                "A GP note value is outside the supported rhythm profile.",
+            ));
+        }
+    };
+    let read = |element: &Node, name| {
+        element
+            .attribute(name)
+            .and_then(|value| value.parse::<u16>().ok())
+            .ok_or_else(|| problem("gpRhythm", "A GP rhythm modifier is invalid."))
+    };
+    let dots = optional(node, "AugmentationDot")?
+        .map(|element| read(element, "count"))
+        .transpose()?
+        .unwrap_or(0);
+    let dots = u8::try_from(dots)
+        .map_err(|_| problem("gpRhythm", "A GP augmentation-dot count is invalid."))?;
+    let tuplet = optional(node, "PrimaryTuplet")?
+        .map(|element| -> Result<_, Issue> { Ok([read(element, "num")?, read(element, "den")?]) })
+        .transpose()?;
+    Ok(Rhythm { base, dots, tuplet })
+}
+
+fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Result<Note, Issue> {
+    #[cfg(test)]
+    tests::record_read(tests::DefinitionRead::Note);
+    if optional(node, "Tie")?.is_some() {
+        return Err(problem(
+            "gpTie",
+            "GP ties are outside this bounded guitar projection.",
+        ));
+    }
+    extras_with(
+        node,
+        &["Properties", "InstrumentArticulation", "LetRing"],
+        losses,
+        "GP note markings or techniques outside pitches and positions are excluded.",
+        note_vibrato,
+    );
+    if optional(node, "InstrumentArticulation")?
+        .is_some_and(|node| !plain_field(node) || node.text() != "0")
+    {
+        losses.insert("GP non-default note articulation is outside the editable profile.");
+    }
+    let properties = required(node, "Properties")?;
+    if properties.children.iter().any(|node| {
+        !matches!(
+            node.attribute("name"),
+            Some("String" | "Fret" | "Midi" | "ConcertPitch" | "TransposedPitch")
+        ) && note_property_technique(node).is_none()
+    }) {
+        losses.insert("GP note properties outside source pitch and fingering are excluded.");
+    }
+    let stop = |name| {
+        property(properties, name)?
+            .filter(|node| plain_property(node, name))
+            .map(|node| integer::<u8>(node, name))
+            .transpose()?
+            .ok_or_else(|| problem("gpStop", "A GP note is missing its string or fret."))
+    };
+    let string = 6u8
+        .checked_sub(stop("String")?)
+        .filter(|string| *string > 0)
+        .ok_or_else(|| problem("gpStop", "A GP note lies outside its six strings."))?;
+    let fret = stop("Fret")?;
+    let midi = property(properties, "Midi")?
+        .map(|node| {
+            if !plain_property(node, "Number") {
+                return Err(problem(
+                    "gpPitch",
+                    "An encoded GP MIDI value must be a plain number.",
+                ));
+            }
+            integer(node, "Number")
+        })
+        .transpose()?;
+    let concert = property(properties, "ConcertPitch")?
+        .map(read_pitch)
+        .transpose()?;
+    let written = property(properties, "TransposedPitch")?
+        .map(read_pitch)
+        .transpose()?;
+    if (!gpx || concert.is_some() || written.is_some()) && (concert.is_none() || written.is_none())
+    {
+        losses.insert("The GP source omits an explicit written or concert spelling.");
+    }
+    Ok(Note {
+        string,
+        fret,
+        midi,
+        concert,
+        written,
+    })
+}
+
+fn read_pitch(property: &Node) -> Result<Pitch, Issue> {
+    let node = required(property, "Pitch")?;
+    if !property.text().is_empty()
+        || property.children.len() != 1
+        || !plain_container(node, &["Step", "Accidental", "Octave"])
+    {
+        return Err(problem(
+            "gpPitch",
+            "An encoded GP spelling must contain only step, accidental and octave.",
+        ));
+    }
+    let step = match required(node, "Step")?.text() {
+        "C" => 'C',
+        "D" => 'D',
+        "E" => 'E',
+        "F" => 'F',
+        "G" => 'G',
+        "A" => 'A',
+        "B" => 'B',
+        _ => {
+            return Err(problem(
+                "gpPitch",
+                "A GP pitch uses an unsupported step name.",
+            ));
+        }
+    };
+    let alter = match optional(node, "Accidental")?
+        .map(Node::text)
+        .unwrap_or_default()
+    {
+        "bb" => -2,
+        "b" => -1,
+        "" => 0,
+        "#" => 1,
+        "x" | "##" => 2,
+        _ => {
+            return Err(problem(
+                "gpAccidental",
+                "A GP pitch uses an unsupported accidental.",
+            ));
+        }
+    };
+    let octave = integer::<i8>(node, "Octave")?
+        .checked_sub(1)
+        .ok_or_else(|| problem("gpOctave", "A GP pitch uses an unsupported octave."))?;
+    Ok(Pitch {
+        step,
+        alter,
+        octave,
+    })
+}
+
+fn read_dynamic(node: &Node) -> Result<DynamicData, Issue> {
+    Ok(match node.text() {
+        "PPP" if plain_field(node) => DynamicData::Ppp,
+        "PP" if plain_field(node) => DynamicData::Pp,
+        "P" if plain_field(node) => DynamicData::P,
+        "MP" if plain_field(node) => DynamicData::Mp,
+        "MF" if plain_field(node) => DynamicData::Mf,
+        "F" if plain_field(node) => DynamicData::F,
+        "FF" if plain_field(node) => DynamicData::Ff,
+        "FFF" if plain_field(node) => DynamicData::Fff,
+        _ => {
+            return Err(problem(
+                "gpDynamic",
+                "A GP beat has an unsupported dynamic marking.",
+            ));
+        }
+    })
+}

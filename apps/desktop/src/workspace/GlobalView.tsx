@@ -1,4 +1,4 @@
-import type { ScoreWindow } from "@too-loud/notation-adapter";
+import type { Name, ScoreWindow } from "@too-loud/notation-adapter";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -12,10 +12,11 @@ import { currentStop, type Editor } from "../editor/editor.ts";
 import { gestureFor } from "../editor/keys.ts";
 import type { BarPoint } from "../session/protocol.ts";
 import { containsBar } from "./MeasureSelection.tsx";
-import { barOverview, instrumentName, type OverviewBar, playingBar } from "./overview.ts";
+import { activeTrack, barOverview, type OverviewBar, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
+import { ignoreRepeatedActivation, trackStaff } from "./TrackButtons.tsx";
 
-type Row = "header" | "track";
+type Row = Name | null;
 interface MapFocus {
   readonly row: Row;
   readonly number: number;
@@ -25,17 +26,27 @@ interface Drag {
   readonly pointer: number;
   readonly source: ScoreWindow;
   readonly anchor: BarPoint;
+  readonly row: string | undefined;
   moved: boolean;
 }
 
 const mapTarget = (element: EventTarget | null) =>
   element instanceof Element ? element.closest<HTMLButtonElement>("button[data-map-bar]") : null;
 
-export function GlobalView({ editor, state, focusScore }: PanelProps) {
+export function GlobalView({
+  editor,
+  state,
+  focusScore,
+  activateTrack,
+  goToBar,
+}: PanelProps & { readonly goToBar: (bar: number) => Promise<void> }) {
   const { score } = state.page;
   const stop = currentStop(state);
   const active = stop.number;
   const tracks = useMemo(() => barOverview(score), [score]);
+  const { part } = activeTrack(state);
+  const allTracks = tracks.length > 1;
+  const rows: readonly Row[] = [null, ...tracks.map(({ part }) => part)];
   const first = score.measures[0]?.number ?? active;
   const last = score.measures.at(-1)?.number ?? active;
   const total = score.measureCount;
@@ -50,15 +61,25 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
     roving.focus.number >= first &&
     roving.focus.number <= last
       ? roving.focus
-      : { row: "track", number: active };
+      : { row: part.part, number: active };
   const tracking = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
   const [preview, setPreview] = useState<{ source: ScoreWindow; anchor: BarPoint; focus: BarPoint } | null>(null);
   const drag = preview?.source === score ? preview : null;
 
   function goTo(bar: number) {
-    void editor.perform({ do: "goto", bar });
-    focusScore();
+    const origin = document.activeElement;
+    void goToBar(bar).then(() => {
+      const live = editor.state();
+      if (
+        live?.page.score.session === score.session &&
+        live.page.staff === state.page.staff &&
+        currentStop(live).number === bar &&
+        document.activeElement === origin
+      ) {
+        focusScore();
+      }
+    });
   }
 
   function selectRange(anchor: BarPoint, focus: BarPoint, source: ScoreWindow) {
@@ -68,6 +89,7 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
       const live = editor.state();
       if (
         live?.page.score === source &&
+        live.page.staff === state.page.staff &&
         live.range &&
         live.range !== previous &&
         live.range.anchor.measure === anchor.measure &&
@@ -93,19 +115,27 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
     const button = mapTarget(event.target);
     const point = pointFor(button);
     if (!button || !point || event.shiftKey) return;
-    tracking.current = { pointer: event.pointerId, source: score, anchor: point, moved: false };
+    tracking.current = {
+      pointer: event.pointerId,
+      source: score,
+      anchor: point,
+      row: button.dataset.mapRow,
+      moved: false,
+    };
     button.setPointerCapture(event.pointerId);
   }
 
   function dragTarget(event: PointerEvent<HTMLElement>) {
     const button = mapTarget(document.elementFromPoint(event.clientX, event.clientY));
-    return button && event.currentTarget.contains(button) ? pointFor(button) : undefined;
+    return button && event.currentTarget.contains(button)
+      ? { point: pointFor(button), row: button.dataset.mapRow }
+      : null;
   }
 
   function mapPointerMove(event: PointerEvent<HTMLElement>) {
     const gesture = tracking.current;
     if (!gesture || gesture.pointer !== event.pointerId || gesture.source !== score) return;
-    const target = dragTarget(event);
+    const target = dragTarget(event)?.point;
     gesture.moved ||= target !== undefined && target.measure !== gesture.anchor.measure;
     if (!gesture.moved) return;
     setPreview((prior) =>
@@ -127,10 +157,11 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
       event.type === "pointerup" &&
       !gesture.moved &&
       gesture.source === score &&
-      target?.measure === gesture.anchor.measure;
+      target?.point?.measure === gesture.anchor.measure &&
+      target?.row === gesture.row;
     suppressClick.current = !click;
-    if (event.type === "pointerup" && gesture.source === score && target && !click) {
-      selectRange(gesture.anchor, target, gesture.source);
+    if (event.type === "pointerup" && gesture.source === score && target?.point && gesture.moved) {
+      selectRange(gesture.anchor, target.point, gesture.source);
     }
   }
 
@@ -187,10 +218,10 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
         target = { row, number: Math.min(last, point.number + 1) };
         break;
       case "ArrowUp":
-        target = { row: "header", number: point.number };
+        target = { row: rows[Math.max(0, rows.indexOf(row) - 1)] ?? null, number: point.number };
         break;
       case "ArrowDown":
-        target = { row: "track", number: point.number };
+        target = { row: rows[Math.min(rows.length - 1, rows.indexOf(row) + 1)] ?? null, number: point.number };
         break;
       case "Home":
         target = { row, number: first };
@@ -201,25 +232,26 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
       default:
         return;
     }
-    const button = buttons.current.get(`${target.row} ${target.number}`);
+    const button = buttons.current.get(`${target.row ?? ""} ${target.number}`);
     if (!button) return;
     event.preventDefault();
-    setRoving({ session: score.session, staff: state.page.staff, active, focus: target });
     button.focus();
   }
 
   function mapButton(point: BarPoint, row: Row) {
     const number = point.number;
-    const key = `${row} ${number}`;
+    const key = `${row ?? ""} ${number}`;
     return {
       ref: (button: HTMLButtonElement | null) => {
         if (button) buttons.current.set(key, button);
         else buttons.current.delete(key);
       },
       "data-map-bar": number,
+      "data-map-row": row ?? undefined,
       "data-range": Boolean(state.range && containsBar(state.range, number)) || undefined,
       "data-drag": Boolean(drag && containsBar(drag, number)) || undefined,
       tabIndex: tabStop.number === number && tabStop.row === row ? 0 : -1,
+      onFocus: () => setRoving({ session: score.session, staff: state.page.staff, active, focus: { row, number } }),
       onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => mapKey(event, point, row),
     };
   }
@@ -267,12 +299,12 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
               {score.measures.map((point) => (
                 <th scope="col" key={point.measure}>
                   <button
-                    {...mapButton(point, "header")}
+                    {...mapButton(point, null)}
                     className="overview-number"
                     type="button"
-                    aria-label={`Select bar ${point.number}`}
+                    aria-label={`Select bar ${point.number}${allTracks ? " on all tracks" : ""}`}
                     aria-pressed={Boolean(state.range && containsBar(state.range, point.number))}
-                    title={`Select bar ${point.number}`}
+                    title={`Select bar ${point.number}${allTracks ? " on all tracks" : ""}`}
                     onClick={(event) => select(point, event.shiftKey)}
                   >
                     {point.number}
@@ -283,43 +315,53 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
           </thead>
           <tbody>
             {tracks.map(({ part, instrument, staves, bars }, index) => {
-              const activeTrack = staves.includes(state.page.staff);
+              const current = staves.includes(state.page.staff);
+              const staff = trackStaff(staves, state.page.staff);
+              if (!staff) return null;
+              const name = trackName(instrument, state, index);
               return (
-                <tr key={part} data-active={activeTrack || undefined}>
+                <tr key={part} data-track={index + 1} data-active={current || undefined}>
                   <th scope="row" className="overview-track">
-                    <span className="overview-swatch" aria-hidden="true" />
-                    <span className="overview-track-number">{index + 1}</span> {instrumentName(instrument, state.score)}
+                    {allTracks ? (
+                      <button
+                        type="button"
+                        className="track-button"
+                        aria-label={`Select track ${index + 1}`}
+                        aria-pressed={current}
+                        onKeyDown={ignoreRepeatedActivation}
+                        onClick={() => activateTrack(staff, state)}
+                      >
+                        <span className="overview-swatch" aria-hidden="true" />
+                        {name}
+                      </button>
+                    ) : (
+                      <>
+                        <span className="overview-swatch" aria-hidden="true" />
+                        <span className="overview-track-number">1</span> {name}
+                      </>
+                    )}
                   </th>
                   {bars.map((bar) => {
                     const summary = describeActivity(bar);
+                    const label = allTracks ? `Go to track ${index + 1} bar ${bar.number}` : `Go to bar ${bar.number}`;
                     return (
                       <td key={bar.measure}>
-                        {activeTrack ? (
-                          <button
-                            {...mapButton(bar, "track")}
-                            type="button"
-                            className="overview-bar"
-                            aria-label={`Go to bar ${bar.number}`}
-                            aria-description={summary}
-                            aria-current={bar.number === active ? "location" : undefined}
-                            title={`Bar ${bar.number} · ${summary}`}
-                            onClick={(event) => {
-                              if (event.shiftKey) select(bar, true);
-                              else {
-                                void editor.goToMeasure(bar, score);
-                                focusScore();
-                              }
-                            }}
-                          >
-                            <ActivityBlock bar={bar} />
-                            <PlaybackCursor editor={editor} bar={bar.number} />
-                          </button>
-                        ) : (
-                          <span className="overview-bar" title={summary}>
-                            <span className="panel-sr">{summary}</span>
-                            <ActivityBlock bar={bar} />
-                          </span>
-                        )}
+                        <button
+                          {...mapButton(bar, part)}
+                          type="button"
+                          className="overview-bar"
+                          aria-label={label}
+                          aria-description={summary}
+                          aria-current={current && bar.number === active ? "location" : undefined}
+                          title={`${allTracks ? `${name} · ` : ""}Bar ${bar.number} · ${summary}`}
+                          onClick={(event) => {
+                            if (event.shiftKey) select(bar, true);
+                            else activateTrack(staff, state, bar);
+                          }}
+                        >
+                          <ActivityBlock bar={bar} />
+                          <PlaybackCursor editor={editor} bar={bar.number} />
+                        </button>
                       </td>
                     );
                   })}
@@ -329,7 +371,7 @@ export function GlobalView({ editor, state, focusScore }: PanelProps) {
           </tbody>
         </table>
       </nav>
-      <PreviewLevel editor={editor} />
+      <PreviewLevel editor={editor} allTracks={allTracks} />
     </section>
   );
 }
@@ -406,7 +448,7 @@ function PlaybackLabel({
   );
 }
 
-function PreviewLevel({ editor }: { readonly editor: Editor }) {
+function PreviewLevel({ editor, allTracks }: { readonly editor: Editor; readonly allTracks: boolean }) {
   const { muted, volume } = useSyncExternalStore(editor.subscribeLevel, editor.previewLevel);
   return (
     <fieldset className="overview-preview">
@@ -416,7 +458,7 @@ function PreviewLevel({ editor }: { readonly editor: Editor }) {
           Mute
         </button>
         <label>
-          <span>Preview volume</span>
+          <span>{allTracks ? "Shared preview volume" : "Preview volume"}</span>
           <input
             type="range"
             min={0}

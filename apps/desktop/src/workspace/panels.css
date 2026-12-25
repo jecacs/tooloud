@@ -35,7 +35,7 @@
 }
 
 .global-view button,
-.inspector :where(.inspector-tabs) button {
+.inspector :where(.inspector-tabs, .track-buttons) button {
   min-width: 0;
   box-sizing: border-box;
   background: var(--panel);
@@ -47,7 +47,7 @@
 }
 
 .global-view button:where(:hover:not(:disabled)),
-.inspector .inspector-tabs button:where(:hover) {
+.inspector :is(.inspector-tabs, .track-buttons) button:where(:hover) {
   background: var(--panel-raised);
   color: var(--text);
 }
@@ -230,6 +230,60 @@
   font-variant-numeric: tabular-nums;
 }
 
+[data-multi-track] .global-view {
+  --overview-track-size: clamp(97px, 13vw, 188px);
+}
+
+.track-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.inspector .track-buttons {
+  padding: 5px;
+  border-bottom: 1px solid var(--panel-line);
+  background: var(--panel-deep);
+}
+
+.track-buttons .track-button,
+.global-view .track-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 5px;
+  min-height: 23px;
+  white-space: nowrap;
+}
+
+[data-track="2"] {
+  --track: #dbb25f;
+}
+
+[data-track="3"] {
+  --track: #93aff1;
+}
+
+[data-track="4"] {
+  --track: #de94a8;
+}
+
+[data-track="5"] {
+  --track: #93bf79;
+}
+
+[data-track="6"] {
+  --track: #bea8ea;
+}
+
+[data-track="7"] {
+  --track: #ea9f7d;
+}
+
+[data-track="8"] {
+  --track: #8bc6dc;
+}
+
 .global-view .overview-heading,
 .global-view .overview-preview-controls {
   display: flex;
@@ -343,8 +397,9 @@
   color: var(--muted);
 }
 
-.global-view .overview-swatch {
+.overview-swatch {
   display: inline-block;
+  flex: none;
   width: 5px;
   height: 10px;
   margin-inline-end: 5px;
@@ -353,12 +408,34 @@
   vertical-align: middle;
 }
 
+.track-button .overview-swatch,
 .global-view [data-active] .overview-swatch {
   background: var(--track);
 }
 
+.global-view tbody .overview-track:has(.track-button) {
+  padding: 0;
+}
+
+.global-view .track-button {
+  display: flex;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  color: var(--text);
+}
+
+.global-view .track-button[aria-pressed="true"],
+.track-buttons .track-button[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--focus);
+  background: #394959;
+  color: #fff;
+  font-weight: 650;
+}
+
 .global-view .overview-bar {
   position: relative;
+  isolation: isolate;
   display: block;
   width: 100%;
   height: 24px;
@@ -393,8 +470,34 @@
   background: var(--muted);
 }
 
+[data-multi-track] .overview-bar:has(.overview-notes) {
+  background: color-mix(in srgb, var(--track) 78%, var(--panel-deep));
+}
+
+[data-multi-track] .overview-bar:hover:not([data-range]) {
+  background: color-mix(in srgb, var(--track) 54%, var(--panel));
+}
+
+[data-multi-track] .overview-notes {
+  display: none;
+}
+
 .global-view [data-active] .overview-notes {
   background: var(--track);
+}
+
+[data-multi-track] .global-view .overview-bar[aria-current] {
+  box-shadow: inset 0 0 0 2px var(--focus);
+}
+
+[data-multi-track] .overview-bar[aria-current]::after {
+  position: absolute;
+  inset: 5px auto 5px 5px;
+  aspect-ratio: 1;
+  border: 1px solid var(--text);
+  border-radius: 2px;
+  background: var(--panel-line);
+  content: "";
 }
 
 .global-view .overview-rest {
@@ -408,6 +511,7 @@
 
 .global-view .overview-playing {
   position: absolute;
+  z-index: 1;
   inset: 1px;
   border-top: 2px solid var(--text);
   pointer-events: none;
@@ -495,6 +599,10 @@
 
 .global-view .overview-bar[data-range][aria-current] {
   box-shadow: inset 0 0 0 1px var(--focus);
+}
+
+[data-multi-track] .overview-bar[data-range]:has(.overview-notes) {
+  background: color-mix(in srgb, var(--track) 46%, #274366);
 }
 
 .global-view :is(.overview-number, .overview-bar)[data-drag] {

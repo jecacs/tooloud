@@ -8,6 +8,7 @@ import {
   linesAt,
   type NoteBox,
   noteAt,
+  type PartView,
   placeAt,
   type Renderer,
   roomOf,
@@ -33,13 +34,31 @@ import { flushSync } from "react-dom";
 import type { BarPoint } from "../session/protocol.ts";
 import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
 import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
-import { type Click, currentBar, currentStop, type Editor, type EditorState, selectedNote } from "./editor.ts";
+import { activeTrack } from "../workspace/overview.ts";
+import {
+  type Click,
+  currentBar,
+  currentStop,
+  type Editor,
+  type EditorState,
+  type Gesture,
+  selectedNote,
+} from "./editor.ts";
 import { gestureFor } from "./keys.ts";
 import { describe, pitchText } from "./words.ts";
 
-/** Two pages with the same key look the same, wherever the caret is. */
-const drawingOf = ({ session, revision, measures }: ScoreWindow): string =>
-  [session, revision, measures[0]?.measure, measures.length].join(" ");
+const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
+  JSON.stringify([session, part, measures.map(({ measure, number }) => [measure, number])]);
+
+/** Two pages with the same key look the same, wherever the caret is within a track. */
+export const drawingOf = (score: ScoreWindow, part: string): string => `${score.revision} ${placementOf(score, part)}`;
+
+/** Render the selected part's staves on the full grid, preserving the Rust-issued entities. */
+export function scoreForTrack(score: ScoreWindow, part: PartView): ScoreWindow {
+  return score.parts.length === 1 ? score : { ...score, parts: [part] };
+}
+
+export type ScoreInputGate = (target: EditorState, gesture: Gesture, noteOnly?: boolean) => boolean;
 
 /** The horizontal place of a caret stop inside of its cell. */
 const xOf = (geometry: Geometry, cell: CellBox, within: number): number => cell.x + within * roomOf(geometry, cell);
@@ -143,7 +162,8 @@ function unplayable(score: ScoreWindow): Set<string> {
 }
 
 /** Finds what lies under the pointer, in the names of the drawing on the screen. */
-function clickAt({ score, layout }: Shown, { page }: EditorState, x: number, y: number): Click | null {
+function clickAt({ layout }: Shown, { page }: EditorState, x: number, y: number): Click | null {
+  const { score } = page;
   const { geometry } = layout;
   // Ledger lines carry a note far from its staff, so the note itself comes first.
   const hit = noteAt(geometry, x, y);
@@ -189,15 +209,31 @@ interface Props {
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
+  readonly inputGate: RefObject<ScoreInputGate | null>;
+  readonly navigationPending: () => boolean;
+  readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
+  readonly goToBar: (bar: number) => Promise<void>;
 }
 
 interface Installed {
   readonly request: LayoutRequest;
   readonly shown: Shown;
+  readonly placement: { readonly key: string };
 }
 
 /** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
-export function Score({ editor, state, scale, createRenderer, onMeasureContext, drawingGate }: Props) {
+export function Score({
+  editor,
+  state,
+  scale,
+  createRenderer,
+  onMeasureContext,
+  drawingGate,
+  inputGate,
+  navigationPending,
+  performInScore,
+  goToBar,
+}: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const around = useRef<HTMLDivElement>(null);
@@ -212,9 +248,16 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
   const [barWait, setBarWait] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { score } = state.page;
-  const drawing = drawingOf(score);
+  const { part } = activeTrack(state);
+  const key = placementOf(score, part.part);
+  // Returning to a track or bar window starts a new presentation, even at the same revision.
+  const placement = useMemo(() => ({ key }), [key]);
+  const drawing = drawingOf(score, part.part);
   // biome-ignore lint/correctness/useExhaustiveDependencies: requests follow the drawing, and a retry asks for another layout
-  const request = useMemo(() => ({ score, width, scale }), [drawing, width, scale, attempt]);
+  const request = useMemo(
+    () => ({ score: scoreForTrack(score, part), width, scale }),
+    [drawing, width, scale, attempt],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the sheet keeps its first renderer
   useLayoutEffect(() => {
@@ -236,6 +279,8 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
   }, []);
 
   useLayoutEffect(() => {
+    // Zoom, resize and retries can retire the layout without changing the score.
+    contextTicket.current += 1;
     if (!stage || request.width === 0) return;
     let active = true;
     stage.show(request).then(
@@ -244,7 +289,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
         if (!active || !result || stage.shown !== result) return;
         // The marks move in the same frame as the drawing.
         flushSync(() => {
-          setInstalled({ request, shown: result });
+          setInstalled({ request, shown: result, placement });
           setFailure(null);
           setBarWait(false);
         });
@@ -256,12 +301,12 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
     return () => {
       active = false;
     };
-  }, [stage, request]);
+  }, [stage, request, placement]);
 
   // Stage owns the pixels. A completion can only supply marks while its drawing is still on the page.
-  const shown = stage?.shown === installed?.shown ? (installed?.shown ?? null) : null;
+  const shown = installed?.placement === placement && stage?.shown === installed.shown ? installed.shown : null;
   const current = installed?.request === request ? shown : null;
-  // Old ink keeps its last caret and selection. Input belongs to the current drawing.
+  // A note redraw inside the same placement keeps its last caret and selection until the new ink arrives.
   const [settled, setSettled] = useState(state);
   if (current && settled !== state) setSettled(state);
   const marked = current ? state : settled;
@@ -271,14 +316,49 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
   const question = state.problem !== null && state.problem.kind !== "refused";
   const showSeparateMessage = !music && (question || failure !== null);
 
+  const readyForInput = useCallback<ScoreInputGate>(
+    (target, gesture, noteOnly) => {
+      if (noteOnly && (marked.range || target.range)) return false;
+      if (gesture.do === "cancel") return true;
+      const problem = target.problem;
+      if (
+        problem &&
+        problem.kind !== "refused" &&
+        (gesture.do === "confirm" || (problem.kind === "choose" && (gesture.do === "choose" || gesture.do === "line")))
+      )
+        return true;
+      return Boolean(
+        !navigationPending() &&
+          shown &&
+          stage?.shown === shown &&
+          placementOf(target.page.score, activeTrack(target).part.part) === key,
+      );
+    },
+    [key, marked.range, navigationPending, shown, stage],
+  );
+  useLayoutEffect(() => {
+    inputGate.current = readyForInput;
+    return () => {
+      inputGate.current = null;
+    };
+  }, [inputGate, readyForInput]);
+
   // Controls and shortcuts belong to the same visible score and measure target.
   const readyForBars = useCallback<BarDrawingGate>(
     (target) => {
-      const ready = Boolean(current && stage?.shown === current && sameBarTarget(state, target));
+      const ready = Boolean(
+        !navigationPending() &&
+          current &&
+          stage?.shown === current &&
+          host.current?.clientWidth === request.width &&
+          target &&
+          drawingOf(target.page.score, activeTrack(target).part.part) === drawing &&
+          sameBarTarget(state, target),
+      );
       if (!ready) setBarWait(true);
       return ready;
     },
-    [current, stage, state],
+    [current, drawing, navigationPending, request.width, stage, state],
   );
 
   useLayoutEffect(() => {
@@ -300,6 +380,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.key === "Process") return;
     contextTicket.current += 1;
+    const live = editor.state();
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !event.repeat && current) {
       event.preventDefault();
       const position = caret.current?.getBoundingClientRect();
@@ -311,7 +392,11 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
     const gesture = gestureFor({ ...event, repeat: false });
     if (gesture) {
       event.preventDefault();
-      const live = editor.state();
+      if (gesture.do === "undo" || gesture.do === "redo") {
+        if (barWait) setBarWait(false);
+        void editor.perform(gesture);
+        return;
+      }
       const deletes = gesture.do === "delete" || gesture.do === "eraseDigit";
       const bars =
         gesture.do === "bars" ||
@@ -325,8 +410,13 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
       )
         return;
       if (bars && !readyForBars(live)) return;
+      // These moves use the queued caret, including while its next window is being loaded or drawn.
+      const navigation =
+        live?.page.score.session === score.session &&
+        (gesture.do === "bar" || gesture.do === "time" || gesture.do === "edge" || gesture.do === "goto");
+      if (!live || (!navigation && !readyForInput(live, gesture))) return;
       if (barWait) setBarWait(false);
-      void editor.perform(gesture);
+      void performInScore(gesture, live);
     } else if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       if (!event.repeat) editor.togglePlayback();
@@ -335,8 +425,12 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
 
   function pointerOnDrawing(event: MouseEvent) {
     const inner = host.current;
+    const live = editor.state();
     // The width can change before ResizeObserver has reported it to React.
     if (
+      navigationPending() ||
+      !live ||
+      drawingOf(live.page.score, activeTrack(live).part.part) !== drawing ||
       !current ||
       stage?.shown !== current ||
       !inner ||
@@ -347,7 +441,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
     )
       return null;
     const origin = inner.getBoundingClientRect();
-    return { shown: current, x: event.clientX - origin.left, y: event.clientY - origin.top };
+    return { shown: current, live, x: event.clientX - origin.left, y: event.clientY - origin.top };
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -355,9 +449,9 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
     if (event.button !== 0) return;
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
-    const { shown, x, y } = pointer;
+    const { shown, live, x, y } = pointer;
     const geometry = shown.layout.geometry;
-    const hit = clickAt(shown, state, x, y);
+    const hit = clickAt(shown, live, x, y);
     // The thin end barline is a separate whole-measure target.
     const barline =
       !hit?.note &&
@@ -371,8 +465,8 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
       if (point) {
         event.preventDefault();
         event.currentTarget.focus({ preventScroll: true });
-        const anchor = event.shiftKey ? (state.range?.anchor ?? currentStop(state)) : point;
-        void editor.selectBars(anchor, point, score);
+        const anchor = event.shiftKey ? (live.range?.anchor ?? currentStop(live)) : point;
+        void editor.selectBars(anchor, point, live.page.score);
       }
       return;
     }
@@ -382,13 +476,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
   function openMeasureContext(point: BarPoint, source: ScoreWindow, from: HTMLElement, x: number, y: number) {
     const ticket = ++contextTicket.current;
     const before = editor.state();
-    if (
-      !before ||
-      chooserOpen(editor, before) ||
-      before.page.score.session !== source.session ||
-      before.page.score.revision !== source.revision
-    )
-      return;
+    if (!before || chooserOpen(editor, before) || !readyForBars(before) || before.page.score !== source) return;
     if (before.range && containsBar(before.range, point.number)) {
       onMeasureContext({ state: before, from, x, y });
       return;
@@ -398,8 +486,11 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
       if (
         contextTicket.current !== ticket ||
         chooserOpen(editor, live) ||
-        live?.page.score.session !== source.session ||
-        live.page.score.revision !== source.revision ||
+        navigationPending() ||
+        live?.page.score !== source ||
+        live.page.staff !== before.page.staff ||
+        stage?.shown !== current ||
+        host.current?.clientWidth !== request.width ||
         live.range?.anchor.measure !== point.measure ||
         live.range.focus.measure !== point.measure
       )
@@ -412,11 +503,11 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
     if (event.target instanceof Element && host.current?.parentElement?.contains(event.target)) event.preventDefault();
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
-    const { shown, x, y } = pointer;
-    const hit = clickAt(shown, state, x, y) ?? linesAt(shown.layout.geometry, x, y);
+    const { shown, live, x, y } = pointer;
+    const hit = clickAt(shown, live, x, y) ?? linesAt(shown.layout.geometry, x, y);
     const point = shown.score.measures.find(({ measure }) => measure === hit?.measure);
     if (!point) return;
-    openMeasureContext(point, score, event.currentTarget, event.clientX, event.clientY);
+    openMeasureContext(point, live.page.score, event.currentTarget, event.clientX, event.clientY);
   };
 
   const first = score.measures[0]?.number ?? 1;
@@ -436,7 +527,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
       onPointerDown={onPointerDown}
       onContextMenu={onContextMenu}
     >
-      {first > 1 && <MoreBars label="Earlier bars" onUse={() => void editor.perform({ do: "goto", bar: first - 1 })} />}
+      {first > 1 && <MoreBars label="Earlier bars" onUse={() => void goToBar(first - 1)} />}
       {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
       {barWait && !state.problem && (
         <p className="bar-drawing-wait" role="status">
@@ -444,7 +535,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
         </p>
       )}
       <div className="page">
-        <div ref={host} className="drawing" aria-hidden="true" />
+        <div ref={host} className="drawing" aria-hidden="true" style={shown ? undefined : { visibility: "hidden" }} />
         {shown && marks && (
           <div className="marks" aria-hidden="true">
             <div ref={around} className="around" style={at(marks.around)} />
@@ -472,9 +563,7 @@ export function Score({ editor, state, scale, createRenderer, onMeasureContext, 
           <Message box={message} editor={editor} state={state} guide={music.guide} width={music.messageWidth} />
         )}
       </div>
-      {last < score.measureCount && (
-        <MoreBars label="Later bars" onUse={() => void editor.perform({ do: "goto", bar: last + 1 })} />
-      )}
+      {last < score.measureCount && <MoreBars label="Later bars" onUse={() => void goToBar(last + 1)} />}
       {failure && (
         <p className="failure" role="alert">
           The score could not be drawn. {failure}{" "}
@@ -504,8 +593,8 @@ function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
       className="more"
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
-        event.currentTarget.closest<HTMLElement>(".sheet")?.focus();
         onUse();
+        event.currentTarget.closest<HTMLElement>(".sheet")?.focus();
       }}
     >
       {label}
@@ -534,9 +623,12 @@ function Message({ box, editor, state, guide, width }: MessageProps) {
   const text = problem?.message ?? finding;
   if (!text) return null;
   const stop = guide ? null : currentStop(state);
-  const style: CSSProperties = guide
-    ? { left: Math.max(0, Math.min(guide.x - 20, width - 300)), top: guide.y + guide.height + 14 }
-    : { position: "sticky", top: 0 };
+  let style: CSSProperties = { position: "sticky", top: 0 };
+  if (guide) {
+    const maxWidth = 300;
+    const left = Math.max(0, Math.min(guide.x - 20, width - maxWidth));
+    style = { left, minWidth: Math.min(maxWidth, guide.x - left + 1), top: guide.y + guide.height + 14 };
+  }
   return (
     <div
       ref={box}

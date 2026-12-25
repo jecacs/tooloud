@@ -11,7 +11,8 @@ import {
   selectedNote,
 } from "../editor/editor.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
-import { instrumentName } from "./overview.ts";
+import { activeTrack, trackName } from "./overview.ts";
+import { type ActivateTrack, TrackButtons } from "./TrackButtons.tsx";
 
 const CLEFS: Readonly<Record<Clef, string>> = {
   treble: "Treble",
@@ -37,11 +38,9 @@ interface FretMarker {
 }
 
 export function inspectorFacts(state: EditorState) {
-  const { page, score, view } = state;
+  const { page, view } = state;
   const { measure, number, beat } = currentStop(state);
-  const partIndex = page.score.parts.findIndex(({ staves }) => staves.some(({ staff }) => staff === page.staff));
-  const part = page.score.parts[partIndex];
-  if (!part) throw new Error("the active staff has no part");
+  const { part, index: partIndex } = activeTrack(state);
   const staffIndex = part.staves.findIndex(({ staff }) => staff === page.staff);
 
   const cell = currentCell(state);
@@ -77,8 +76,9 @@ export function inspectorFacts(state: EditorState) {
   const meter = page.score.measures.find((bar) => bar.measure === measure)?.meter;
   return {
     instrumentKind: instrument.kind,
-    instrumentLabel: instrumentName(instrument, score),
+    instrumentLabel: trackName(instrument, state, partIndex),
     trackNumber: partIndex + 1,
+    trackCount: page.score.parts.length,
     staffNumber: staffIndex + 1,
     staffCount: part.staves.length,
     voice: page.voice,
@@ -104,7 +104,13 @@ type InspectorFacts = ReturnType<typeof inspectorFacts>;
 const PAGES = ["Track", "Song"] as const;
 type PageName = (typeof PAGES)[number];
 
-export function Inspector({ state }: { readonly state: EditorState }) {
+export function Inspector({
+  state,
+  activateTrack,
+}: {
+  readonly state: EditorState;
+  readonly activateTrack?: ActivateTrack;
+}) {
   const facts = inspectorFacts(state);
   const [page, setPage] = useState<PageName>("Track");
   const tabs = useRef<Partial<Record<PageName, HTMLButtonElement>>>({});
@@ -157,7 +163,15 @@ export function Inspector({ state }: { readonly state: EditorState }) {
           tabIndex={page === name ? 0 : -1}
           hidden={page !== name}
         >
-          {page === name && (name === "Track" ? <Track facts={facts} /> : <Song facts={facts} />)}
+          {page === name &&
+            (name === "Track" ? (
+              <>
+                {activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
+                <Track facts={facts} />
+              </>
+            ) : (
+              <Song facts={facts} />
+            ))}
         </div>
       ))}
     </aside>
@@ -231,12 +245,14 @@ function Song({ facts }: { readonly facts: InspectorFacts }) {
         <dl className="inspector-facts">
           <Fact label="Project">{project ? `Project ${project.id}` : "Unsaved score"}</Fact>
           {project && <Fact label="Status">{project.dirty ? "Edited" : "Saved"}</Fact>}
+          {facts.trackCount > 1 && <Fact label="Tracks">{facts.trackCount}</Fact>}
           <Fact label="Length">{`${facts.total} ${facts.total === 1 ? "bar" : "bars"}`}</Fact>
           <Fact label="Revision">{facts.revision}</Fact>
         </dl>
       </Section>
       <Section label="Position">
         <dl className="inspector-facts">
+          {facts.trackCount > 1 && <Fact label="Active track">{facts.instrumentLabel}</Fact>}
           <Fact label="Active bar">{facts.bar}</Fact>
           <Fact label="Beat">{facts.beat}</Fact>
           <Fact label="Meter">{facts.meter ?? "Unavailable"}</Fact>

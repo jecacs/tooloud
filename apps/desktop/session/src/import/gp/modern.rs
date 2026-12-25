@@ -56,6 +56,53 @@ pub(super) fn auxiliary(name: &str, data: &[u8]) -> bool {
     }
 }
 
+/// Decode the known GP7/8 part-view layout only far enough to disclose slash display.
+/// The first view lists all source tracks. Each following view lists its own track.
+pub(super) fn slash_parts(mut bytes: &[u8], track_count: usize) -> Option<Vec<u16>> {
+    fn number(bytes: &mut &[u8]) -> Option<usize> {
+        let (value, rest) = bytes.split_first_chunk::<4>()?;
+        *bytes = rest;
+        usize::try_from(u32::from_be_bytes(*value)).ok()
+    }
+
+    if !(1..=super::super::build::GP_TRACK_LIMIT).contains(&track_count) {
+        return None;
+    }
+    let views = number(&mut bytes)?;
+    if views != track_count + 1 {
+        return None;
+    }
+    let mut slash = vec![false; track_count];
+    for view in 0..views {
+        let (&multi_rest, remaining) = bytes.split_first()?;
+        bytes = remaining;
+        let width = number(&mut bytes)?;
+        if multi_rest > 1 || width != if view == 0 { track_count } else { 1 } {
+            return None;
+        }
+        let (flags, remaining) = bytes.split_at_checked(width)?;
+        bytes = remaining;
+        for (index, &flags) in flags.iter().enumerate() {
+            if flags & !0x0f != 0 {
+                return None;
+            }
+            let part = if view == 0 { index } else { view - 1 };
+            slash[part] |= flags & 0x04 != 0;
+        }
+    }
+    if !bytes.is_empty() && (number(&mut bytes)? >= views || !bytes.is_empty()) {
+        return None;
+    }
+    Some(
+        slash
+            .iter()
+            .enumerate()
+            .filter(|(_, enabled)| **enabled)
+            .map(|(index, _)| index as u16 + 1)
+            .collect(),
+    )
+}
+
 fn plain_preferences(data: &[u8]) -> bool {
     serde_json::from_slice::<Preferences>(data).is_ok_and(|prefs| {
         prefs.tonality.is_none_or(|tonality| !tonality.is_active)
@@ -211,15 +258,19 @@ pub(super) fn track(node: &Node, track: &Node, format: SourceFormat, program: u8
                 && no_content(node)
                 && node.attribute("ref") == Some("s-gtr6")
         }
-        "InstrumentSet" => program == 25 && sound::instrument(node),
+        "InstrumentSet" => match (format, program) {
+            (_, 25) => sound::instrument(node, "steelGuitar"),
+            (SourceFormat::Gp7, 27) => sound::electric_equipment(track),
+            _ => false,
+        },
         "Automations" => sound::opening_sound(node, track),
         "RSE" => sound::track(node, format),
         _ => false,
     }
 }
 
-pub(super) fn modern_sound(sound: &Node) -> bool {
-    sound::modern_sound(sound)
+pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> bool {
+    sound::modern_sound(sound, track, format)
 }
 
 pub(super) fn track_layout(name: &str) -> bool {
@@ -426,7 +477,11 @@ pub(super) enum BarLayer {
     Beat,
 }
 
-pub(super) fn beat(node: &Node, legacy_bank: Option<&str>) -> bool {
+pub(super) fn beat(
+    node: &Node,
+    legacy_bank: Option<&str>,
+    blocked_technique: impl Fn(&Node) -> bool,
+) -> bool {
     match node.name.as_str() {
         "ConcertPitchStemOrientation" | "TransposedPitchStemOrientation" => {
             scalar(node, &["Undefined", "Upward", "Downward"])
@@ -438,6 +493,9 @@ pub(super) fn beat(node: &Node, legacy_bank: Option<&str>) -> bool {
                 && {
                     let mut pickup = BTreeSet::new();
                     node.children.iter().all(|property| {
+                if blocked_technique(property) {
+                    return true;
+                }
                 let Some(name @ ("PrimaryPickupTone" | "PrimaryPickupVolume")) = property.attribute("name") else {
                     return false;
                 };

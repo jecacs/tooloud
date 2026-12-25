@@ -12,9 +12,11 @@ existing editor state and Undo/Redo history. The Save itself creates a durable
 version. A Save error after transfer can therefore leave a managed project with
 recoverable unsaved work. Opening or recovering a project in a new session
 generates new page names and starts with empty Undo/Redo history. Persisted
-musical IDs, notation spelling and fingerings survive the round trip. Library
-projects store Too Loud scores. Import reports, source associations and foreign
-file bytes belong to the live import session.
+musical IDs, notation spelling and fingerings survive the round trip. Each
+native host uses its own UUID namespace for page names, import tokens and
+recovery offers. A new host rejects calls addressed to a session from an
+earlier process. Library projects store Too Loud scores. Import reports,
+source associations and foreign file bytes belong to the live import session.
 
 A dirty managed project blocks another Open, an example change or acceptance of
 an import. Save it or choose Save, Discard or Cancel from Close. Native close
@@ -55,3 +57,8 @@ current score.
 MIDI preview has its own support limits. See [the storage contract](song-storage.md) and
 [the preview contract](song-preview.md). Native behavior on macOS and audio
 output on real devices require separate qualification.
+
+The Linux [Song check](../../apps/desktop/src-tauri/linux/song-check.mjs) uses
+the isolated software compositor and sends the test editor a native X11 close
+request. It checks Cancel, Discard and reopening the saved project in a fresh
+process while keeping WebDriver available through the close decisions.

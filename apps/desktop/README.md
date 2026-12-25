@@ -64,6 +64,15 @@ The caret waits on string 1 of the TAB, so start typing.
 
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
+## Edit two guitars
+
+1. Choose **Guitar duo, 20 bars** from **Open a score**. For a one-bar Linux import with the same opening, choose **Import score…**, select [duo.gp](../../tests/fixtures/import/tracks/duo.gp) and accept its review.
+2. Select the first bar of **Guitar 2** in **Global view**. Click its first open string in TAB and type `2`, then Enter. The linked head rises to F♯. Guitar 1 still starts on E. Play the score to hear both parts and the next open E on guitar 2.
+3. Switch between the guitars in the **Track** inspector. A track change has no Undo step. The [track editor](../../docs/compatibility/track-editor.md) keeps both parts on one grid. The [window controls](../../docs/compatibility/track-window.md) distinguish the active part from the all-track preview.
+4. Select the first bar number in the lower map. Choose **Edit → Duplicate**. Both parts gain an independent copy of the bar in one Undo step. Save, close the project and reopen it from the library to continue working with both guitars.
+
+**Whole-bar actions affect all tracks.** A note, a fret or a written rest edited on the sheet belongs to the active part. The bar menu changes the shared grid. Replacing occupied bars requires confirmation even when only a different track has music there.
+
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
@@ -81,7 +90,7 @@ cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline -
 
 Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the scratch score or a clean project and starts a fresh history. Save or close an edited project before replacing it. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
 
-Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported one-guitar profile and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
+Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 
 ## Play and reopen a guitar score
 

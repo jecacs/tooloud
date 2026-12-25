@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Box } from "@too-loud/notation-adapter";
 import type { Locator, Request } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
@@ -5,10 +8,22 @@ import type { Page, PageRequest, Submitted } from "../src/session/protocol.ts";
 import { Desk, type Window as EditorWindow, type Pane, panes } from "./chrome.ts";
 
 let desk: Desk;
+let library: string | undefined;
+const previousLibrary = process.env.TOO_LOUD_PREVIEW_LIBRARY;
 beforeAll(async () => {
+  library = await mkdtemp(join(tmpdir(), "too-loud-workspace-chrome-"));
+  process.env.TOO_LOUD_PREVIEW_LIBRARY = library;
   desk = await Desk.start();
 });
-afterAll(() => desk?.end());
+afterAll(async () => {
+  try {
+    await desk?.end();
+  } finally {
+    if (previousLibrary === undefined) delete process.env.TOO_LOUD_PREVIEW_LIBRARY;
+    else process.env.TOO_LOUD_PREVIEW_LIBRARY = previousLibrary;
+    if (library) await rm(library, { recursive: true, force: true });
+  }
+});
 
 const button = (window: EditorWindow, name: string) => window.page.getByRole("button", { name, exact: true });
 const bar = (window: EditorWindow, number: number) => button(window, `Go to bar ${number}`);
@@ -314,7 +329,7 @@ test.concurrent.each([
         sessionCall(response.request()) === "project" && response.request().postDataJSON().action === "save",
     );
     await use(window, button(window, "Save project"));
-    expect((await (await saved).json()).ok).toMatchObject({ kind: "saved" });
+    expect(await (await saved).json()).toMatchObject({ ok: { kind: "saved" } });
     expect(await field.inputValue()).toBe("001");
     expect(await field.evaluate((element) => document.activeElement === element)).toBe(true);
     await field.press("Enter");
@@ -446,6 +461,23 @@ test.concurrent("the bar map roves by keyboard, follows the active window and wr
   await use(window, bar(window, 256));
   expect(await window.text()).toContain("string 1 fret 1");
   expect(mutations).toEqual(["submit"]);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("the long score scrolls within the sheet with the window frame in place", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  await window.choose("longGuitar");
+  const sheet = score(window);
+  expect(await sheet.getAttribute("aria-describedby")).toBe("caret-text");
+  expect(await sheet.evaluate(({ clientHeight, scrollHeight }) => scrollHeight > clientHeight)).toBe(true);
+  await noDocumentOverflow(window);
+
+  await window.goTo(16);
+  expect(await window.text()).toMatch(/^Bar 16, beat 1, string 1:/);
+  await visibleCaret(window);
+  expect(await sheet.evaluate(({ scrollTop }) => scrollTop)).toBeGreaterThan(0);
+  expect(await window.hasFocus()).toBe(true);
+  await noDocumentOverflow(window);
   expect(window.complaints).toEqual([]);
 });
 

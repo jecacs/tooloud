@@ -1,0 +1,454 @@
+//! The independent instrument setup and diagnostics for one GP track.
+
+use super::*;
+
+pub(super) const STANDARD_TUNING: [u8; 6] = [64, 59, 55, 50, 45, 40];
+
+pub(super) struct Track<'a> {
+    pub guitar: Gpif,
+    pub diagrams: BTreeSet<&'a str>,
+    pub checked_beats: BTreeMap<&'a str, Beat>,
+    pub legacy_bank: Option<&'a str>,
+    pub losses: BTreeMap<&'static str, Location>,
+}
+
+pub(super) fn read(
+    track: &Node,
+    track_location: Location,
+    format: SourceFormat,
+    multipart: bool,
+) -> Result<Track<'_>, Issue> {
+    let identified = modern::identified(format);
+    let gpx = format == SourceFormat::Gp6;
+    let staff_location = Location {
+        staff: 1,
+        ..track_location
+    };
+    let mut losses = BTreeSet::new();
+    let mut review = Review::default();
+    if multipart {
+        let mut fields = BTreeSet::new();
+        if track
+            .children
+            .iter()
+            .any(|field| !fields.insert(&field.name))
+        {
+            return Err(problem(
+                "gpStructure",
+                "A GP guitar repeats a unique track setting.",
+            ));
+        }
+    }
+    let program = program(track, &mut losses, &mut review, track_location, format)?;
+    extras_with(
+        track,
+        &[
+            "Name",
+            "ShortName",
+            "Transpose",
+            "PartSounding",
+            "GeneralMidi",
+            "MidiConnection",
+            "MIDISettings",
+            "Sounds",
+            "Staves",
+        ],
+        &mut losses,
+        "GP track settings, effects, lyrics or playback state are outside the notation profile.",
+        |field| {
+            if gpx && field.name == "Properties" {
+                return true;
+            }
+            if !identified || !modern::track(field, track, format, program) {
+                return false;
+            }
+            if modern::track_layout(&field.name) {
+                modern::omit(
+                    &mut review,
+                    "gpTrackLayout",
+                    "The editor leaves track layout, display settings and empty lyric slots behind.",
+                    track_location,
+                );
+            } else {
+                modern::omit(
+                    &mut review,
+                    "gpStaticSound",
+                    "The editor leaves the original guitar preset and static mixer settings behind.",
+                    track_location,
+                );
+            }
+            true
+        },
+    );
+    let output_label = multipart.then(|| format!("Guitar {}", track_location.part));
+    let mut renamed = false;
+    for field in ["Name", "ShortName"] {
+        if let Some(label) = optional(track, field)? {
+            if multipart && !plain_field(label) {
+                return Err(problem(
+                    "gpTrackLabel",
+                    "A GP track label must be plain text.",
+                ));
+            }
+            let published = output_label.as_deref().unwrap_or("Guitar");
+            renamed |= !label.text().is_empty() && label.text() != published;
+        }
+    }
+    if renamed {
+        let detail = if multipart {
+            "The editor uses its numbered Guitar label in place of the source track label."
+        } else {
+            "The editor leaves the original track label behind."
+        };
+        review
+            .warnings
+            .push(problem("gpTrackLabel", detail).at(track_location));
+    }
+    let transpose = optional(track, "Transpose")?;
+    let part_sounding = optional(track, "PartSounding")?;
+    if transpose.is_none() && !gpx
+        || transpose.is_some_and(|node| !plain_container(node, &["Octave", "Chromatic"]))
+        || part_sounding
+            .is_some_and(|node| !plain_container(node, &["NominalKey", "TranspositionPitch"]))
+        || transpose
+            .map(|node| {
+                Ok::<_, Issue>((
+                    integer::<i8>(node, "Octave")?,
+                    integer::<i8>(node, "Chromatic")?,
+                ))
+            })
+            .transpose()?
+            .is_some_and(|value| value != (-1, 0))
+        || gpx && part_sounding.is_none()
+        || part_sounding
+            .map(|node| {
+                Ok::<_, Issue>((
+                    required(node, "NominalKey")?.text(),
+                    integer::<i8>(node, "TranspositionPitch")?,
+                ))
+            })
+            .transpose()?
+            .is_some_and(|value| value != ("C", -12))
+    {
+        return Err(problem("gpTranspose", "GP guitar needs consistent octave-down written transposition and neutral key transposition.").at(track_location));
+    }
+    let properties = if gpx {
+        if optional(track, "Staves")?.is_some() {
+            return Err(problem(
+                "gpStaff",
+                "GP6 staff and track properties must identify one unambiguous guitar.",
+            ));
+        }
+        required(track, "Properties")?
+    } else {
+        let staves = required(track, "Staves")?;
+        let [staff] = staves.children.as_slice() else {
+            return Err(problem("gpStaff", "GP guitar needs one declared staff."));
+        };
+        if staff.name != "Staff" {
+            return Err(problem("gpStaff", "GP guitar needs one declared staff."));
+        }
+        extras(
+            staff,
+            &["Properties"],
+            &mut losses,
+            "GP staff markings are outside the editable profile.",
+        );
+        required(staff, "Properties")?
+    };
+    let tuning_field = property(properties, "Tuning")?
+        .ok_or_else(|| problem("missingTuning", "GP guitar has no explicit tuning."))?;
+    let tuning = required(tuning_field, "Pitches")?
+        .text()
+        .split_whitespace()
+        .map(str::parse::<u8>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| {
+            problem(
+                "invalidTuning",
+                "The GP tuning must name MIDI values for six open strings.",
+            )
+        })?;
+    if tuning.len() != 6 || tuning.iter().any(|pitch| *pitch > 127) {
+        return Err(problem(
+            "invalidTuning",
+            "The GP tuning must name MIDI values for six open strings.",
+        ));
+    }
+    let tuning = tuning.into_iter().rev().collect();
+    let capo = property(properties, "CapoFret")?
+        .map(|node| integer(node, "Fret"))
+        .transpose()?
+        .unwrap_or(0);
+    let fret_count = property(properties, "FretCount")?
+        .map(|node| integer(node, "Number"))
+        .transpose()?;
+    let mut property_names = BTreeSet::new();
+    for field in &properties.children {
+        let name = field.attribute("name");
+        if !property_names.insert((field.name.as_str(), name)) {
+            return Err(problem(
+                "gpStructure",
+                "A GP guitar repeats a unique staff property.",
+            )
+            .at(staff_location));
+        }
+        let supported = match name {
+            Some("Tuning") if field.name == "Property" => {
+                !identified || modern::tuning(field, &mut review, staff_location)
+            }
+            Some("CapoFret") if field.name == "Property" => plain_property(field, "Fret"),
+            _ if identified && modern::staff_property(field, fret_count) => {
+                modern::omit(
+                    &mut review,
+                    "gpStaffLayout",
+                    "The editor leaves the source staff and tuning display settings behind.",
+                    staff_location,
+                );
+                true
+            }
+            _ => false,
+        };
+        if !supported {
+            losses.insert("GP staff properties such as fret count or partial capo are outside the editable profile.");
+        }
+    }
+    if multipart && (capo != 0 || tuning != STANDARD_TUNING) {
+        return Err(problem(
+            "gpTrackSetup",
+            "A GP guitar in a multipart score needs six standard-tuned strings and no capo.",
+        )
+        .at(staff_location));
+    }
+    let diagrams = if identified {
+        modern::diagrams(properties)?
+    } else {
+        BTreeSet::new()
+    };
+    let legacy_bank = if gpx {
+        optional(track, "RSE")?
+            .and_then(|rse| rse.child("Bank"))
+            .map(Node::text)
+    } else {
+        None
+    };
+    Ok(Track {
+        guitar: Gpif {
+            tuning,
+            capo,
+            program,
+            pickup: false,
+            bars: Vec::new(),
+            review,
+        },
+        diagrams,
+        checked_beats: BTreeMap::new(),
+        legacy_bank,
+        losses: losses
+            .into_iter()
+            .map(|message| (message, track_location))
+            .collect(),
+    })
+}
+
+fn program(
+    track: &Node,
+    losses: &mut BTreeSet<&'static str>,
+    review: &mut Review,
+    location: Location,
+    format: SourceFormat,
+) -> Result<u8, Issue> {
+    let mut declared = BTreeSet::new();
+    let mut nondefault_route = false;
+    for name in ["GeneralMidi", "MidiConnection", "MIDISettings"] {
+        if let Some(node) = optional(track, name)? {
+            if node.attribute("table") == Some("Percussion") {
+                return Err(problem(
+                    "gpInstrument",
+                    "The declared GP instrument is percussion.",
+                ));
+            }
+            let scalar = |field: &str| {
+                let setting = optional(node, field)?;
+                if setting.is_some_and(|setting| !plain_field(setting)) {
+                    return Err(problem(
+                        "gpMidiSetting",
+                        format!("The GP MIDI {field} setting must be a plain value."),
+                    )
+                    .at(location));
+                }
+                Ok(setting)
+            };
+            if scalar("Program")?.is_some() {
+                declared.insert(integer::<u8>(node, "Program")?);
+            }
+            // alphaTab's PlaybackInformation defaults are port 1, channels 0.
+            for (field, default) in [("Port", 1), ("PrimaryChannel", 0), ("SecondaryChannel", 0)] {
+                nondefault_route |= scalar(field)?
+                    .is_some_and(|setting| setting.text().parse::<i64>() != Ok(default));
+            }
+            let basic_fields = [
+                "Program",
+                "Port",
+                "PrimaryChannel",
+                "SecondaryChannel",
+                "ForeOneChannelPerString",
+            ];
+            let fields = if name == "MidiConnection"
+                || format == SourceFormat::Gp6 && name == "GeneralMidi"
+            {
+                if let Some(flag) = scalar("ForeOneChannelPerString")? {
+                    if !matches!(flag.text(), "true" | "false") {
+                        return Err(problem(
+                            "gpMidiRouting",
+                            "The GP per-string channel setting must be true or false.",
+                        )
+                        .at(location));
+                    }
+                    nondefault_route |= flag.text() == "true";
+                }
+                &basic_fields[..]
+            } else {
+                &basic_fields[..4]
+            };
+            extras(
+                node,
+                fields,
+                losses,
+                "GP MIDI settings beyond the declared instrument program are outside the notation profile.",
+            );
+        }
+    }
+    if let Some(sounds) = optional(track, "Sounds")? {
+        for sound in &sounds.children {
+            if sound.name == "Sound"
+                && let Some(midi) = optional(sound, "MIDI")?
+            {
+                declared.insert(integer::<u8>(midi, "Program")?);
+            }
+        }
+        if !plain_sound_metadata(sounds, review, location)? {
+            let modern_preset = modern::identified(format)
+                && !sounds.has_attributes()
+                && sounds.text().is_empty()
+                && matches!(sounds.children.as_slice(), [sound] if sound.name == "Sound" && modern::modern_sound(sound, track, format));
+            if modern_preset {
+                if sounds.children[0].children.iter().any(|field| {
+                    matches!(field.name.as_str(), "Name" | "Label") && !field.text().is_empty()
+                }) {
+                    modern::omit(
+                        review,
+                        "gpSoundLabel",
+                        "The editor leaves the original guitar preset label behind.",
+                        location,
+                    );
+                }
+                modern::omit(
+                    review,
+                    "gpStaticSound",
+                    "The editor leaves the original guitar preset and static mixer settings behind.",
+                    location,
+                );
+            } else {
+                losses.insert("GP sound definitions beyond one plain MIDI preset are outside the notation profile.");
+            }
+        }
+    }
+    let Some(program) = declared.first().copied() else {
+        return Err(problem(
+            "gpInstrument",
+            "The GP file does not declare a guitar instrument program.",
+        ));
+    };
+    if declared.len() != 1 || !(24..=31).contains(&program) {
+        return Err(problem(
+            "gpInstrument",
+            "The GP file has conflicting or unsupported instrument programs.",
+        ));
+    }
+    if program != 24 {
+        review.warnings.push(problem("gpMidiProgram", format!("The editor keeps the guitar notation and leaves source MIDI program {program} behind.")).at(location));
+    }
+    if nondefault_route {
+        review.warnings.push(
+            problem(
+                "gpMidiRouting",
+                "The editor leaves the source MIDI port, channel and per-string routing settings behind.",
+            )
+            .at(location),
+        );
+    }
+    Ok(program)
+}
+
+fn plain_sound_metadata(
+    sounds: &Node,
+    review: &mut Review,
+    location: Location,
+) -> Result<bool, Issue> {
+    let [sound] = sounds.children.as_slice() else {
+        return Ok(false);
+    };
+    if sound.name != "Sound"
+        || sounds.has_attributes()
+        || !sounds.text().is_empty()
+        || sound.has_attributes()
+        || !sound.text().is_empty()
+        || sound
+            .children
+            .iter()
+            .any(|field| !matches!(field.name.as_str(), "Name" | "MIDI"))
+    {
+        return Ok(false);
+    }
+    let Some(midi) = optional(sound, "MIDI")? else {
+        return Ok(false);
+    };
+    let label = optional(sound, "Name")?;
+    if label.is_some_and(|field| !plain_field(field))
+        || midi.has_attributes()
+        || !midi.text().is_empty()
+        || midi.children.iter().any(|field| {
+            !matches!(field.name.as_str(), "Program" | "MSB" | "LSB") || !plain_field(field)
+        })
+    {
+        return Ok(false);
+    }
+    let mut nondefault_bank = false;
+    for key in ["MSB", "LSB"] {
+        if let Some(field) = optional(midi, key)? {
+            let value = field
+                .text()
+                .parse::<u8>()
+                .ok()
+                .filter(|value| *value <= 127)
+                .ok_or_else(|| {
+                    problem(
+                        "gpMidiBank",
+                        "A GP MIDI bank value must be between 0 and 127.",
+                    )
+                    .at(location)
+                })?;
+            nondefault_bank |= value != 0;
+        }
+    }
+    if nondefault_bank {
+        review.warnings.push(
+            problem(
+                "gpMidiBank",
+                "The editor leaves the source MIDI bank setting behind.",
+            )
+            .at(location),
+        );
+    }
+    if label.is_some_and(|name| !matches!(name.text(), "" | "Guitar")) {
+        review.warnings.push(
+            problem(
+                "gpSoundLabel",
+                "The editor leaves the source MIDI sound label behind.",
+            )
+            .at(location),
+        );
+    }
+    Ok(true)
+}

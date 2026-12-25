@@ -21,6 +21,7 @@ pub(in crate::import) const PART_LIMIT: usize = 32;
 pub(in crate::import) const STAFF_LIMIT: usize = 8;
 pub(in crate::import) const VOICE_LIMIT: u8 = 16;
 pub(in crate::import) const BAR_LIMIT: usize = 1024;
+pub(in crate::import) const GP_TRACK_LIMIT: usize = 8;
 const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
 
@@ -187,19 +188,32 @@ pub(in crate::import) struct TempoData {
 
 /// Positive source facts from GP preflight. The build rechecks that the
 /// validated wire score supports their narrow performance representation.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::import) struct GpQualification {
     pub format: SourceFormat,
     pub opening_quarter_bpm: Option<u16>,
     pub dynamics: Option<(DynamicData, u32)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_dynamics: Vec<Option<(DynamicData, u32)>>,
     pub final_trailing_gap: bool,
 }
 
 impl GpQualification {
-    fn fits(self, data: &ScoreData, candidate: &Candidate) -> bool {
+    fn fits(&self, data: &ScoreData, candidate: &Candidate) -> bool {
+        let [first, additional @ ..] = data.parts.as_slice() else {
+            return false;
+        };
+        let multipart = !additional.is_empty();
         let source = candidate.source();
-        if !candidate.report.editable || source.format != self.format {
+        if !candidate.report.editable
+            || source.format != self.format
+            || additional.len() != self.additional_dynamics.len()
+            || (multipart
+                && (data.parts.len() > GP_TRACK_LIMIT
+                    || !matches!(self.format, SourceFormat::Gp7 | SourceFormat::Gp8)
+                    || source.version.is_none()))
+        {
             return false;
         }
         let source_matches = match self.format {
@@ -225,44 +239,13 @@ impl GpQualification {
             }
             _ => false,
         };
-        let [part] = data.parts.as_slice() else {
-            return false;
-        };
-        let [staff] = part.staves.as_slice() else {
-            return false;
-        };
-        let Some(events) = staff.voices.get(&1) else {
-            return false;
-        };
         if !source_matches
             || data.bars.is_empty()
             || data.bars.len() > BAR_LIMIT
-            || staff.voices.len() != 1
-            || part.capo != 0
-            || !part.sounds.is_empty()
-            || part.transpose != Some([-7, -12])
-            || part.tuning
-                != Tuning::standard_guitar()
-                    .open_strings()
-                    .iter()
-                    .copied()
-                    .map(Pitch::from)
-                    .collect::<Vec<_>>()
-            || staff.clefs.as_slice() != [(0, Fraction::ZERO, ClefData::TrebleOctaveDown)]
             || data
                 .bars
                 .iter()
                 .any(|bar| bar.pickup || bar.repeat_start || bar.repeat_end.is_some())
-            || events.iter().any(|event| {
-                event.grace.is_some()
-                    || event.notes.iter().any(|note| {
-                        note.tie_start
-                            || note.tie_stop
-                            || note.stop.is_none()
-                            || note.written.is_none()
-                            || note.sound.is_some()
-                    })
-            })
         {
             return false;
         }
@@ -281,11 +264,115 @@ impl GpQualification {
             }
             _ => false,
         };
-        tempo_matches && self.dynamics_match(staff, events)
+        tempo_matches
+            && (!multipart || Self::shared_keys_match(first, additional, data.bars.len()))
+            && Self::track_fits(first, self.dynamics, multipart.then_some(1))
+            && additional
+                .iter()
+                .zip(&self.additional_dynamics)
+                .enumerate()
+                .all(|(index, (part, dynamics))| {
+                    Self::track_fits(part, *dynamics, Some(index as u16 + 2))
+                })
     }
 
-    fn dynamics_match(self, staff: &StaffData, events: &[EventData]) -> bool {
-        let Some((dynamic, count)) = self.dynamics else {
+    fn shared_keys_match(first: &PartData, additional: &[PartData], bars: usize) -> bool {
+        let [staff] = first.staves.as_slice() else {
+            return false;
+        };
+        // GP projection emits a key signature at every master measure.
+        staff.keys.len() == bars
+            && staff
+                .keys
+                .iter()
+                .enumerate()
+                .all(|(index, &(bar, fifths))| {
+                    usize::from(bar) == index && KeySignature::new(fifths).is_ok()
+                })
+            && additional
+                .iter()
+                .all(|part| matches!(part.staves.as_slice(), [other] if other.keys == staff.keys))
+    }
+
+    fn track_fits(
+        part: &PartData,
+        dynamics: Option<(DynamicData, u32)>,
+        part_ordinal: Option<u16>,
+    ) -> bool {
+        let [staff] = part.staves.as_slice() else {
+            return false;
+        };
+        let Some(events) = staff.voices.get(&1) else {
+            return false;
+        };
+        if staff.voices.len() != 1
+            || part.capo != 0
+            || !part.sounds.is_empty()
+            || part.transpose != Some([-7, -12])
+            || !part.tuning.iter().copied().eq(Tuning::standard_guitar()
+                .open_strings()
+                .iter()
+                .copied()
+                .map(Pitch::from))
+            || staff.clefs.as_slice() != [(0, Fraction::ZERO, ClefData::TrebleOctaveDown)]
+            || events.iter().any(|event| {
+                event.grace.is_some()
+                    || event.notes.iter().any(|note| {
+                        note.tie_start
+                            || note.tie_stop
+                            || note.stop.is_none()
+                            || note.written.is_none()
+                            || note.sound.is_some()
+                    })
+            })
+        {
+            return false;
+        }
+        part_ordinal.is_none_or(|part| Self::locations_match(events, part))
+            && Self::dynamics_match(dynamics, staff, events)
+    }
+
+    fn locations_match(events: &[EventData], part: u16) -> bool {
+        // GP projection emits beats in written order, including written rests.
+        // A shared note or beat definition still has a fresh source occurrence.
+        let mut previous = None;
+        let mut beat = 0;
+        for event in events {
+            let Ok(onset) = event.onset.checked() else {
+                return false;
+            };
+            let position = (event.bar, onset);
+            if previous.is_some_and(|last| position <= last) {
+                return false;
+            }
+            if previous.is_none_or(|(bar, _)| event.bar != bar) {
+                beat = 0;
+            }
+            beat += 1;
+            previous = Some(position);
+            let Some(measure) = event.bar.checked_add(1) else {
+                return false;
+            };
+            let expected = Location {
+                part,
+                staff: 1,
+                voice: 1,
+                measure,
+                element: beat,
+            };
+            if event.notes.iter().any(|note| note.location != expected) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn dynamics_match(
+        dynamics: Option<(DynamicData, u32)>,
+        staff: &StaffData,
+        events: &[EventData],
+    ) -> bool {
+        let Some((dynamic, count)) = dynamics else {
             return staff.dynamics.is_empty();
         };
         let mut positions = HashMap::new();
@@ -309,7 +396,7 @@ impl GpQualification {
         positions.values().all(|position| *position)
     }
 
-    fn proven_tail(self, data: &ScoreData) -> Result<Option<MeasureId>, Issue> {
+    fn proven_tail(&self, data: &ScoreData) -> Result<Option<MeasureId>, Issue> {
         if !self.final_trailing_gap {
             return Ok(None);
         }
@@ -794,6 +881,7 @@ fn staff(
     alloc: &mut Allocation,
     candidate: &mut Candidate,
     mut defer: Option<&mut DeferredGpDisplay>,
+    scope: Location,
 ) -> Result<Staff, Issue> {
     let id = core(StaffId::new(alloc.id()))?;
     let voices = voices(&mut data, assignment, measures, alloc, candidate)?;
@@ -833,7 +921,7 @@ fn staff(
             let location = Location {
                 measure,
                 voice: voice.unwrap_or(0),
-                ..Location::default()
+                ..scope
             };
             if let Some(display) = &mut defer {
                 display.dynamics.push(location);
@@ -864,28 +952,30 @@ pub(in crate::import) fn project(
             "A score must have between 1 and 32 parts.",
         ));
     }
-    if data.parts.len() != 1 {
+    let qualification = candidate
+        .gp_qualification
+        .take()
+        .filter(|proof| proof.fits(&data, candidate));
+    let multipart = data.parts.len() > 1;
+    if multipart && qualification.is_none() {
         candidate.loss(
             "partDisplay",
-            "The editor can edit one guitar part at a time.",
+            "Editing more than one part requires a qualified Guitar Pro 7 or 8 score.",
             None,
         );
     }
-    let mut qualification = candidate
-        .gp_qualification
-        .filter(|proof| proof.fits(&data, candidate));
     let tail_measure = qualification
+        .as_ref()
         .map(|proof| proof.proven_tail(&data))
         .transpose()?
         .flatten();
-    if qualification.is_some_and(|proof| proof.final_trailing_gap && tail_measure.is_none()) {
-        qualification = None;
-    }
+    let qualified =
+        qualification.is_some_and(|proof| !proof.final_trailing_gap || tail_measure.is_some());
     let mut deferred = DeferredGpDisplay::default();
-    let timeline = timeline(&data, candidate, qualification.map(|_| &mut deferred))?;
+    let timeline = timeline(&data, candidate, qualified.then_some(&mut deferred))?;
     let mut parts = Vec::new();
     let mut alloc = Allocation::default();
-    for part in data.parts {
+    for (part_index, part) in data.parts.into_iter().enumerate() {
         if part.staves.is_empty() || part.staves.len() > STAFF_LIMIT {
             return Err(Issue::new(
                 "staffLimit",
@@ -945,14 +1035,24 @@ pub(in crate::import) fn project(
             }
         }
         let mut staves = Vec::new();
-        for staff_data in part.staves {
+        for (staff_index, staff_data) in part.staves.into_iter().enumerate() {
+            let scope = if multipart {
+                Location {
+                    part: part_index as u16 + 1,
+                    staff: staff_index as u8 + 1,
+                    ..Location::default()
+                }
+            } else {
+                Location::default()
+            };
             staves.push(staff(
                 staff_data,
                 &instrument,
                 data.bars.len(),
                 &mut alloc,
                 candidate,
-                qualification.map(|_| &mut deferred),
+                qualified.then_some(&mut deferred),
+                scope,
             )?);
         }
         parts.push(core(Part::new(
@@ -1011,7 +1111,7 @@ pub(in crate::import) fn project(
         let location = note.and_then(|id| locations.get(&id).copied());
         candidate.loss(code, message, location);
     }
-    if qualification.is_some() && candidate.report.editable {
+    if qualified && candidate.report.editable {
         if let (Some(location), [written]) = (deferred.tempo, project.timeline().written_tempos()) {
             let timeline = core(project.timeline().clone().with_written_tempos(Vec::new()))?
                 .with_tempo(TempoMap::constant(written.mark()));
@@ -1030,7 +1130,8 @@ pub(in crate::import) fn project(
                 Some(location),
             );
         }
-        if let Some(&location) = deferred.dynamics.first() {
+        deferred.dynamics.dedup_by_key(|location| location.part);
+        for location in deferred.dynamics {
             candidate.warning(
                 "gpDynamicsAppearance",
                 "The uniform written dynamics are kept for playback. The editor leaves their printed symbols behind.",

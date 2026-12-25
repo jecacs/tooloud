@@ -23,11 +23,22 @@ interface Action {
 }
 
 /** Buttons send the same gestures as the score's own keys. */
-export function Palette({ editor, state }: { readonly editor: Editor; readonly state: EditorState }) {
-  const perform = (gesture: Gesture) => () => void editor.perform(gesture);
+export function Palette({
+  editor,
+  state,
+  onUse = (gesture) => void editor.perform(gesture),
+}: {
+  readonly editor: Editor;
+  readonly state: EditorState;
+  readonly onUse?: (gesture: Gesture) => void;
+}) {
+  const perform = (gesture: Gesture) => () => {
+    if (gesture.do === "delete" && (state.range || editor.state()?.range)) return;
+    onUse(gesture);
+  };
   const selectView = (view: EditorState["view"]) => () => {
     const active = editor.state();
-    if (active && active.view !== view) void editor.perform({ do: "view", view });
+    if (active && active.view !== view) onUse({ do: "view", view });
   };
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
@@ -122,7 +133,7 @@ export function Palette({ editor, state }: { readonly editor: Editor; readonly s
       key: "Delete",
       icon: "remove",
       gesture: { do: "delete" },
-      enabled: pending || note !== null || cell.kind === "rest",
+      enabled: !state.range && (pending || note !== null || cell.kind === "rest"),
     },
   ];
   const navigation: Action[] = [

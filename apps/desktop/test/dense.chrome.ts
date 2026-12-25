@@ -53,14 +53,13 @@ async function openAlternating(fret: string, room: number) {
 const scrolled = (window: Window) => window.page.locator(".sheet").evaluate((sheet) => sheet.scrollLeft);
 
 /** Points the wheel at the visible paper, clear of the window controls. */
-async function wheelOnSheet(window: Window): Promise<Point> {
+async function wheelOnSheet(window: Window): Promise<void> {
   const sheet = await window.sheetClient();
   const point = { x: sheet.x + sheet.width / 2, y: sheet.y + sheet.height / 2 };
   expect(
     await window.page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest(".sheet")), point),
   ).toBe(true);
   await window.page.mouse.move(point.x, point.y);
-  return point;
 }
 
 /** Tells whether the TAB clef on the line of the caret is in sight. */
@@ -281,13 +280,20 @@ test.concurrent("a wheel that goes past the clef does not leave the page", async
   await window.press("7");
   const note = await window.text();
   expect(note).toContain("Bar 1, beat 1, string 1: B5,");
-  const { x, y } = await wheelOnSheet(window);
+  await window.click(await window.headOf("7"));
+  expect(await window.text()).toContain("Bar 1, beat 1, at B5:");
+  const [fret] = await window.frets();
+  if (!fret) throw new Error("the TAB note is missing");
+  expect(fret.text).toBe("7");
+  await window.page.mouse.move(fret.x, fret.y);
   // Chrome takes this for the gesture that goes back in its history, and goes there with the next click.
   await window.page.mouse.wheel(-450, 0);
   await window.page.waitForTimeout(500);
-  await window.page.mouse.click(x, y);
+  await window.click((await window.frets())[0]);
   await window.page.waitForTimeout(500);
   expect(window.page.url()).toContain("localhost");
+  expect(await window.text()).toBe(note);
+  expect(await window.hasFocus()).toBe(true);
   await window.press(window.shortcuts.firstBar);
   expect(await window.text()).toBe(note);
   expect(window.complaints).toEqual([]);
@@ -380,13 +386,25 @@ test.concurrent("the finding of every conflict is in sight in a bar that is wide
   expect(window.complaints).toEqual([]);
 });
 
-test.concurrent("a line that fits comes back as a whole after the far end of a dense bar", async () => {
-  const window = await desk.open({ width: 1740 });
+test.concurrent.each([
+  { setup: "on a full-width sheet", width: 1360, room: 1281 },
+  { setup: "with both side panes open", width: 1740, room: null },
+])("a line that fits comes back as a whole after the far end of a dense bar $setup", async ({ width, room }) => {
+  const window = await desk.open({ width });
+  if (room === null) {
+    expect(await window.page.locator(panes["Editing palette"]).isVisible()).toBe(true);
+    expect(await window.page.locator(panes.Inspector).isVisible()).toBe(true);
+  } else {
+    await giveRoom(window, room);
+  }
   const { zoomIn, firstBar } = window.shortcuts;
   await window.press("-", "-", "-", zoomIn, zoomIn, zoomIn);
+  const paper = await window.drawingRoom();
+  expect(await window.drawingWidth()).toBeLessThanOrEqual(paper);
   await window.press(...Array(16).fill(["1", "2", "ArrowRight", "ArrowRight"]).flat());
   // The dense bar has a line of its own. Two bars share each of the next lines.
-  expect(await window.drawingWidth()).toBeGreaterThan((await window.drawingRoom()) + 100);
+  expect(await window.drawingRoom()).toBe(paper);
+  expect(await window.drawingWidth()).toBeGreaterThan(paper + 100);
   const positions: Point[] = [];
   for (const bar of [2, 3, 4, 5]) {
     await window.press(firstBar, "End");

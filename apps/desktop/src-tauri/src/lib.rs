@@ -12,6 +12,7 @@ use librecompose_desktop_session::{
 };
 use tauri::plugin::{self, TauriPlugin};
 use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Window, WindowEvent, Wry};
+use uuid::Uuid;
 
 const EDITOR: &str = "main";
 type Slot = Arc<Mutex<EditorHost>>;
@@ -111,10 +112,15 @@ fn unavailable() -> CallError {
     }
 }
 
+fn native_host() -> Host {
+    Host::preview(Uuid::new_v4().to_string()).expect("generated namespace is a canonical UUID v4")
+}
+
 /// The application with its commands. The focus check adds a window to it.
 pub fn app() -> Builder<Wry> {
+    let host = EditorHost::Open(Box::new(native_host()));
     Builder::default()
-        .manage(Arc::new(Mutex::new(EditorHost::Open(Box::default()))))
+        .manage(Arc::new(Mutex::new(host)))
         .plugin(stay())
         .on_window_event(guard_close)
         .invoke_handler(tauri::generate_handler![
@@ -204,7 +210,7 @@ fn stay() -> TauriPlugin<Wry> {
                 let state = app.state::<Slot>();
                 if let Ok(mut slot) = state.try_lock() {
                     *slot = EditorHost::Open(Box::new(
-                        Host::default().with_native_library(root.join("projects")),
+                        native_host().with_native_library(root.join("projects")),
                     ));
                 }
             }
@@ -252,4 +258,106 @@ fn is_own(webview: &Webview, url: &Url) -> bool {
 /// The configuration, the permissions and the page, all built into the program.
 pub fn context() -> Context {
     tauri::generate_context!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use librecompose_desktop_session::{
+        Action, Base, Cell, Edit, Intent, PageRequest, Place, Reply, ScoreChoice, Stop, Value,
+    };
+
+    #[test]
+    fn separate_native_hosts_reject_retired_page_names() {
+        let quarter = Value {
+            base: Base::Quarter,
+            dots: 0,
+            tuplet: None,
+        };
+        let open = OpenCall {
+            score: ScoreChoice::Guitar,
+            page: PageRequest {
+                first: 1,
+                count: 1,
+                step: quarter,
+                staff: None,
+                voice: 1,
+                caret: None,
+            },
+        };
+        let mut first_host = native_host();
+        let mut second_host = native_host();
+        let first = first_host.open(open.clone()).unwrap();
+        let second = second_host.open(open.clone()).unwrap();
+        let first_names = (
+            &first.score.session,
+            &first.staff,
+            &first.score.measures[0].measure,
+        );
+        let second_names = (
+            &second.score.session,
+            &second.staff,
+            &second.score.measures[0].measure,
+        );
+        assert!(
+            first_names.0 != second_names.0
+                && first_names.1 != second_names.1
+                && first_names.2 != second_names.2,
+            "independent hosts reused session, staff or measure names: {first_names:?}, {second_names:?}"
+        );
+
+        let read = ReadCall {
+            session: first.score.session.clone(),
+            page: open.page.clone(),
+        };
+        let submit = SubmitCall {
+            intent: Intent {
+                session: first.score.session.clone(),
+                expected: first.score.revision.clone(),
+                operation: "00000000000000000000000000000001".into(),
+                action: Action::Edit {
+                    edits: vec![Edit::InsertFret {
+                        at: Place {
+                            staff: first.staff.clone(),
+                            voice: 1,
+                            measure: first.score.measures[0].measure.clone(),
+                            onset: "0".into(),
+                        },
+                        value: quarter,
+                        stop: Stop { string: 1, fret: 2 },
+                    }],
+                },
+            },
+            page: open.page.clone(),
+        };
+
+        assert_eq!(
+            second_host.read(read.clone()).unwrap_err().reason,
+            "closedSession"
+        );
+        assert_eq!(
+            second_host.submit(submit.clone()).unwrap_err().reason,
+            "closedSession"
+        );
+        let second_read = ReadCall {
+            session: second.score.session.clone(),
+            page: open.page.clone(),
+        };
+        assert_eq!(second_host.read(second_read).unwrap(), second);
+
+        assert_eq!(first_host.read(read.clone()).unwrap(), first);
+        let edited = first_host.submit(submit).unwrap();
+        assert!(matches!(edited.reply, Reply::Done { .. }));
+        let cells = &edited.page.score.parts[0].staves[0].bars[0].voices[0].cells;
+        let Cell::Notes { notes, .. } = &cells[0] else {
+            panic!("the first beat should contain the fretted note");
+        };
+        assert_eq!(notes[0].midi, Some(66));
+        assert_eq!(notes[0].stop, Some(Stop { string: 1, fret: 2 }));
+
+        let reopened = first_host.open(open).unwrap();
+        let namespace = first.score.session.strip_suffix("-s1").unwrap();
+        assert_eq!(reopened.score.session, format!("{namespace}-s2"));
+        assert_eq!(first_host.read(read).unwrap_err().reason, "closedSession");
+    }
 }

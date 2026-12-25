@@ -1,30 +1,39 @@
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { currentStop, type Editor, type EditorState } from "./editor/editor.ts";
+import { currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
-import { instrumentName } from "./workspace/overview.ts";
+import { activeTrackName } from "./workspace/overview.ts";
 
-export function Transport({ editor, state }: { readonly editor: Editor; readonly state: EditorState | null }) {
+export function Transport({
+  editor,
+  state,
+  onNavigate,
+}: {
+  readonly editor: Editor;
+  readonly state: EditorState | null;
+  readonly onNavigate: (gesture: Gesture) => Promise<void>;
+}) {
   const { phase, bar, progress, loop } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
   const active = phase === "playing" || phase === "starting";
-  const position = state ? currentStop(state).number : null;
+  const caret = state ? currentStop(state) : null;
+  const position = caret?.number;
   const previous = !position || position === 1;
   const first = previous && !state?.caret;
   const last = !state || position === state.page.score.measureCount;
-  const part = state?.page.score.parts.find(({ staves }) => staves.some(({ staff }) => staff === state.page.staff));
-  const source = state && part ? instrumentName(part.instrument, state.score) : null;
+  const source = state ? activeTrackName(state) : null;
+  const allTracks = Boolean(state && state.page.score.parts.length > 1);
   const tempo = state?.page.constantQuarterTempo;
   const tempoLabel = tempo === undefined ? "Tempo unavailable" : tempo === null ? "Variable tempo" : `♩ = ${tempo}`;
   return (
-    <section className="transport" aria-label="MIDI preview">
+    <section className="transport" aria-label={allTracks ? "MIDI preview, all tracks" : "MIDI preview"}>
       <fieldset className="tools transport-tools" aria-label="Preview and bar navigation">
         <Tool
           label="First bar"
           hint={`${command}Home`}
           disabled={first}
-          onUse={() => void editor.perform({ do: "goto", bar: 1 })}
+          onUse={() => void onNavigate({ do: "goto", bar: 1 })}
         >
           <Icon name="first" />
         </Tool>
@@ -32,7 +41,7 @@ export function Transport({ editor, state }: { readonly editor: Editor; readonly
           label="Previous bar"
           hint={`${command}←`}
           disabled={previous}
-          onUse={() => void editor.perform({ do: "bar", by: -1 })}
+          onUse={() => void onNavigate({ do: "bar", by: -1 })}
         >
           <Icon name="previous" />
         </Tool>
@@ -44,14 +53,8 @@ export function Transport({ editor, state }: { readonly editor: Editor; readonly
           onUse={() => editor.togglePlayback()}
         >
           <Icon name={active ? "stop" : "play"} />
-          {active ? "Stop" : "Play"}
         </Tool>
-        <Tool
-          label="Next bar"
-          hint={`${command}→`}
-          disabled={last}
-          onUse={() => void editor.perform({ do: "bar", by: 1 })}
-        >
+        <Tool label="Next bar" hint={`${command}→`} disabled={last} onUse={() => void onNavigate({ do: "bar", by: 1 })}>
           <Icon name="next" />
         </Tool>
         <Tool
@@ -66,12 +69,19 @@ export function Transport({ editor, state }: { readonly editor: Editor; readonly
       </fieldset>
       <div className="playback-position">
         <div className="preview-line">
-          <span>MIDI preview</span>
-          {source && <span className="preview-source">{source}</span>}
+          {source && (
+            <strong className="preview-source" title={source}>
+              {source}
+            </strong>
+          )}
+          <span>{allTracks ? "MIDI · All tracks" : "MIDI preview"}</span>
         </div>
         <div className="preview-line">
           <span className="preview-tempo">{tempoLabel}</span>
-          <div className="playback-bar">{phase === "starting" ? "Starting…" : `Bar ${bar ?? position ?? "—"}`}</div>
+          <div className="playback-bar">
+            {phase === "starting" ? "Starting…" : `Bar ${bar ?? position ?? "—"}`}
+            {allTracks && !active && caret && <span> · Beat {caret.beat}</span>}
+          </div>
         </div>
         <progress aria-label="Preview bar progress" max={1} value={progress} />
       </div>

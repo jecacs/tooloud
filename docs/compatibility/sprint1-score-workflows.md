@@ -16,7 +16,9 @@ Choose **Import score…** and read the review before replacing the current scor
 | GP5, GPX | [Legacy import](import-legacy.md) checks the source fields and guitar setup. GPX is the Guitar Pro 6 filesystem format. |
 | GP7, GP8 | [Modern import](import-modern.md) checks the container and score declarations, including supported static playback data and independently sounded notes under diagrams. |
 
-The editable Guitar Pro profile concentrates on one standard six-string guitar, one staff, one voice, zero capo and supported ordinary rhythms. Read the omissions even when a score can open. Multitrack scores, effects, articulations and tempo changes require further work. A different file with the same extension may stay in review or be refused. Preview and edit qualification covers the supported profile. Import currently requires the Linux worker.
+The [current track profile](gp-track-projection.md) covers one through eight standard six-string guitars in GP7 and GP8. Each guitar has one staff, one voice, zero capo and supported ordinary rhythms. Multipart files need an explicit matching GP version. GP5 and GPX retain the single-guitar profile. Read the omissions even when a score can open. Other ensembles, effects, articulations and tempo changes require further work. A different file with the same extension may stay in review or be refused. Preview and edit qualification covers the supported profile. Import currently requires the Linux worker.
+
+For a second walkthrough, [edit a two-guitar project](../../apps/desktop/README.md#edit-two-guitars).
 
 ## Choose and edit a range
 
@@ -38,7 +40,7 @@ Right-click for the measure menu. Escape dismisses the menu. A range can span mu
 
 The [desktop session](measure-session.md) owns the clipboard and interprets selected bars. Each musical action uses the [same transaction service](measure-placement.md) and [durable history checks](measure-storage.md) as note editing. Copy preserves the captured content even if the source changes. The destination gets fresh note and event identities. Staff markings stay with their destination. One effective action adds one Undo step. These gestures are local to the musician's active document. The in-memory clipboard and interactive confirmations provide no authority for an external caller or an AI proposal.
 
-The current limit is 64 bars per gesture, subject to event and identity budgets. Use complete metered bars in one supported pitched or fretted part. Repeats, ties, grace events, unpitched parts, audio media and other unsupported structures can prevent a whole-bar edit. A refusal leaves the music unchanged.
+The current limit is 64 bars per gesture, subject to event and identity budgets. Use complete metered bars in one supported pitched or fretted part or across [a supported guitar ensemble](track-session.md#whole-bars). Repeats, ties, grace events, unpitched parts, audio media and other unsupported structures can prevent a whole-bar edit. A refusal leaves the music unchanged.
 
 ## Reproduce the checks
 

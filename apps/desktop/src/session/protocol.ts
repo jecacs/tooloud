@@ -16,7 +16,7 @@ import type { Exact, Name, Pitch, ScoreWindow, Stop, WrittenValue } from "@too-l
 import type { Preview, PreviewCall } from "../playback/player.ts";
 
 /** The scores that the session can open. All of them are original examples. */
-export type ScoreChoice = "guitar" | "longGuitar" | "piano" | "percussion" | "clarinet";
+export type ScoreChoice = "guitar" | "guitarDuo" | "longGuitar" | "piano" | "percussion" | "clarinet";
 
 export interface Place {
   readonly staff: Name;

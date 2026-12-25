@@ -7,6 +7,7 @@ import type {
   NoteView,
   Pitch,
   ScoreWindow,
+  StaffView,
   Stop,
   View,
   WrittenValue,
@@ -69,6 +70,13 @@ interface BarDecision {
 }
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
+
+interface AdmittedWindow {
+  readonly session: Name;
+  readonly part: Name | null;
+  readonly measures: readonly BarPoint[];
+  readonly generation: symbol;
+}
 
 interface BarTarget extends Authority {
   readonly range: BarRange | null;
@@ -162,6 +170,21 @@ export type Gesture =
   | { readonly do: "choose"; readonly index: number }
   | { readonly do: "click"; readonly click: Click };
 
+const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
+  "digit",
+  "confirm",
+  "addTone",
+  "eraseDigit",
+  "delete",
+  "rest",
+  "dot",
+  "string",
+  "semitone",
+  "length",
+  "letter",
+  "base",
+]);
+
 const MAX_BAR_RANGE = 64;
 const STALE_BARS = "The score or bar selection changed. Select the bars again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
@@ -245,6 +268,7 @@ export class Editor {
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
   #state: EditorState | null = null;
+  #presentation = Symbol();
   #queue: Promise<void> = Promise.resolve();
   /** Ends the open question. Null leaves the matter as it is. */
   #answer: ((choice: number | null) => void) | null = null;
@@ -809,7 +833,7 @@ export class Editor {
     this.#pendingTransfer = null;
     this.#barSubmission = null;
     this.#barOwnerRetired = false;
-    const fretted = page.score.parts[0]?.instrument.kind === "fretted";
+    const fretted = activePart(page)?.instrument.kind === "fretted";
     this.#set({
       score,
       page,
@@ -826,8 +850,8 @@ export class Editor {
     this.#select();
   }
 
-  /** Answers the open question or runs after all earlier gestures. Resolves like `idle`. */
-  perform(gesture: Gesture): Promise<void> {
+  /** Answers the open question or queues a gesture. A supplied painted window binds note input. */
+  perform(gesture: Gesture, admittedWindow?: ScoreWindow): Promise<void> {
     if (gesture.do === "bars") return this.bars(gesture.command);
     if (gesture.do === "extendBars" || gesture.do === "extendBarsTo" || gesture.do === "selectAllBars") {
       return this.#extendBars(gesture);
@@ -845,7 +869,18 @@ export class Editor {
     }
     if (this.#importDecision || this.#projectBlock() || this.#project.prompt) return this.idle();
     if (!this.#decide(gesture)) {
-      const seen = this.#state?.problem ?? null;
+      const current = this.#state;
+      const seen = current?.problem ?? null;
+      // Retain the small ordered measure headers and the active part from admission.
+      const admitted: AdmittedWindow | null =
+        admittedWindow && SHEET_WRITES.has(gesture.do)
+          ? {
+              session: admittedWindow.session,
+              part: current?.page.score === admittedWindow ? (activePart(current.page)?.part ?? null) : null,
+              measures: admittedWindow.measures,
+              generation: this.#presentation,
+            }
+          : null;
       const moves = this.#lostMoves;
       const click = gesture.do === "click" ? { placed: false } : null;
       if (click) this.#pendingClick = click;
@@ -859,7 +894,7 @@ export class Editor {
           if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
           if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
-          const placed = await this.#perform(gesture, seen, number, erasingRange);
+          const placed = await this.#perform(gesture, seen, number, erasingRange, admitted);
           if (click && placed === true) {
             click.placed = true;
             this.#lostTargetThrough = 0;
@@ -933,7 +968,8 @@ export class Editor {
   }
 
   #set(state: EditorState): void {
-    const previous = this.#state?.page.score;
+    const previousPage = this.#state?.page;
+    const previous = previousPage?.score;
     const next = state.page.score;
     if (previous?.session !== next.session || previous.revision !== next.revision) {
       this.#invalidateList();
@@ -947,6 +983,16 @@ export class Editor {
     ) {
       state = { ...state, barDecision: null };
       this.#barConfirmation = null;
+    }
+    // Returning to the same part and bars starts a new presentation.
+    if (
+      !previousPage ||
+      (previousPage !== state.page &&
+        (previousPage.score.session !== next.session ||
+          activePart(previousPage)?.part !== activePart(state.page)?.part ||
+          !sameMeasureWindow(previousPage.score.measures, next.measures)))
+    ) {
+      this.#presentation = Symbol();
     }
     this.#state = state;
     for (const listener of this.#listeners) listener();
@@ -962,14 +1008,38 @@ export class Editor {
   }
 
   /** `seen` is what the window said when the key was pressed. Anything newer stays, because nobody has read it. */
-  async #perform(gesture: Gesture, seen: Problem | null, number: number, erasingRange: BarTarget | null) {
-    if (!this.#state) return;
-    // The names of another session mean nothing here.
-    if (gesture.do === "click" && gesture.click.score.session !== this.#state.page.score.session) return;
-    const { problem } = this.#state;
+  async #perform(
+    gesture: Gesture,
+    seen: Problem | null,
+    number: number,
+    erasingRange: BarTarget | null,
+    admitted: AdmittedWindow | null,
+  ) {
+    const state = this.#state;
+    if (!state) return;
+    const { page, problem } = state;
+    if (
+      admitted &&
+      !(erasingRange && !state.typed) &&
+      (admitted.generation !== this.#presentation || !matchesAdmittedWindow(admitted, page))
+    ) {
+      this.#protectWaitingUndo();
+      if (!problem || problem === seen) {
+        this.#update({
+          problem: { kind: "refused", message: "The sheet changed before the edit. Try again on the current score." },
+        });
+      }
+      return;
+    }
+    if (gesture.do === "click") {
+      const { score, staff } = gesture.click;
+      // The visible part can have several staves. A click from a different part
+      // was aimed at a sheet that is no longer active.
+      if (score.session !== page.score.session || partForStaff(score, staff)?.part !== activePart(page)?.part) return;
+    }
     if (!problem || problem !== seen) return this.#act(gesture, number, erasingRange);
     // The message goes together with what the gesture does. The window would show the old caret in between.
-    this.#state = { ...this.#state, problem: null };
+    this.#state = { ...state, problem: null };
     return this.#act(gesture, number, erasingRange).finally(() => this.#update({}));
   }
 
@@ -1081,28 +1151,124 @@ export class Editor {
     }
   }
 
-  /** Navigate only to the actual numbered measure the caller clicked. */
-  goToMeasure(point: BarPoint, source: ScoreWindow): Promise<void> {
-    return this.#enqueueBars(
-      async () => {
-        const before = this.#now();
-        if (source !== before.page.score || !listedBar(source, point)) return this.#barNotice(STALE_BARS);
-        const old = currentStop(before);
-        const caret = before.page.stops.findIndex((stop) => sameBar(stop, point));
-        if (caret < 0) return this.#barNotice(STALE_BARS);
-        if (before.typed && (old.measure !== point.measure || caret !== before.caret)) {
-          if (!(await this.#enterFret(Number(before.typed)))) return;
+  /** Activates the clicked track and its first stop in that bar. */
+  goToMeasure(point: BarPoint, source: ScoreWindow, staff?: Name): Promise<boolean> {
+    return this.#enqueueNavigation(source, staff, { measure: point.measure, number: point.number });
+  }
+
+  /** Activates the track at the current musical position, preserving a whole-bar range. */
+  selectTrack(staff: Name, source: ScoreWindow): Promise<boolean> {
+    return this.#enqueueNavigation(source, staff);
+  }
+
+  #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
+    const page = this.#state?.page;
+    if (!page) return Promise.resolve(false);
+    const target = staff ?? page.staff;
+    const move = { placed: false };
+    this.#pendingClick = move;
+    const moves = this.#lostMoves;
+    const blocked = this.#barBlock(true);
+    const valid = source === page.score && (!bar || listedBar(source, bar)) && partForStaff(source, target);
+    if (blocked || !valid) this.#barNotice(blocked ?? STALE_BARS);
+
+    return new Promise((resolve) => {
+      let interrupted = false;
+      const finish = (placed: boolean) => {
+        stop();
+        resolve(placed);
+      };
+      const checkQuestion = () => {
+        if (this.#answer) {
+          interrupted = true;
+          finish(false);
         }
-        const state = this.#now();
-        const resolved = state.page.stops.findIndex((stop) => sameBar(stop, point));
-        if (state.page.score.session !== source.session || resolved < 0) return this.#barNotice(STALE_BARS);
-        this.clearRange();
-        this.#update({ caret: resolved });
-        this.#select();
-        return true;
-      },
-      { navigation: true },
-    );
+      };
+      const stop = this.subscribe(checkQuestion);
+      const done = this.#enqueue(async () => {
+        try {
+          if (blocked || !valid || interrupted || this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
+          const waiting = this.#barBlock(true);
+          const before = this.#now();
+          if (waiting || moves !== this.#lostMoves || !sameAuthority(source, before.page.score)) {
+            this.#barNotice(waiting ?? STALE_BARS);
+            return;
+          }
+          move.placed = await this.#navigate(before, target, bar, () => interrupted);
+          if (move.placed) this.#lostTargetThrough = 0;
+        } finally {
+          if (this.#pendingClick === move) this.#pendingClick = null;
+        }
+      });
+      void done.then(
+        () => finish(move.placed),
+        () => finish(false),
+      );
+      if (blocked || !valid) finish(false);
+      else checkQuestion();
+    });
+  }
+
+  async #navigate(
+    before: EditorState,
+    staff: Name,
+    bar: BarPoint | undefined,
+    interrupted: () => boolean,
+  ): Promise<boolean> {
+    const old = currentStop(before);
+    const point = bar ?? old;
+    const onset = bar ? null : old.onset;
+    const switching = staff !== before.page.staff;
+    if (!switching && !bar) return true;
+    const first = (page: Page) => page.stops.findIndex((stop) => sameBar(stop, point));
+    if (before.typed && (switching || (bar && first(before.page) !== before.caret))) {
+      if (!(await this.#enterFret(Number(before.typed)))) return false;
+    }
+
+    const state = this.#now();
+    const { score } = state.page;
+    if (
+      interrupted() ||
+      this.#barBlock(true) ||
+      score.session !== before.page.score.session ||
+      state.page.staff !== before.page.staff ||
+      state.page.voice !== before.page.voice
+    ) {
+      return false;
+    }
+    if (!listedBar(score, point)) {
+      this.#barNotice(STALE_BARS);
+      return false;
+    }
+    let page = state.page;
+    let caret = bar ? first(page) : state.caret;
+    if (switching) {
+      const request = {
+        ...this.#request(onset === null ? { number: point.number, onset: "first" } : { measure: point.measure, onset }),
+        staff,
+      } as const;
+      const reply = await withinProjectWait(() => this.#port.read(score.session, request), "No score page came.");
+      if (interrupted() || this.#barBlock(true) || this.#now().page !== state.page) return false;
+      if (!navigationPage(reply, page, staff, point, onset, request.step)) {
+        this.#barNotice(STALE_BARS);
+        return false;
+      }
+      // Copy and Save can change metadata without advancing the score revision.
+      // A checked navigation read grants authority only for the staff and stops.
+      page = { ...page, staff: reply.staff, voice: reply.voice, stops: reply.stops, caret: reply.caret };
+      caret = reply.caret;
+    }
+    if (caret < 0) {
+      this.#barNotice(STALE_BARS);
+      return false;
+    }
+    this.#barConfirmation = null;
+    const range = bar ? null : (this.#now().range ?? null);
+    if (!this.#show(page, caret, { range, barDecision: null, barNotice: null })) {
+      return false;
+    }
+    this.#select();
+    return true;
   }
 
   #setRange(anchor: BarPoint, focus: BarPoint): void {
@@ -1188,7 +1354,8 @@ export class Editor {
           if (barCount(target) === current.page.score.measureCount) {
             return this.#barRefusal(command, "Keep at least one bar in the score.");
           }
-          this.#confirmBars("delete", target, clipboard, `Delete ${barQuantity(barCount(target))} from the score?`);
+          const scope = current.page.score.parts.length > 1 ? "all tracks" : "the score";
+          this.#confirmBars("delete", target, clipboard, `Delete ${barQuantity(barCount(target))} from ${scope}?`);
           return;
         }
         const token = paste ? (dependency?.token ?? clipboard) : null;
@@ -1263,17 +1430,15 @@ export class Editor {
   #enqueueBars(
     work: () => Promise<unknown>,
     {
-      navigation = false,
       transfer = null,
       command,
     }: {
-      navigation?: boolean;
       transfer?: BarTransfer | null;
       command?: BarCommand;
     } = {},
   ): Promise<void> {
     if (!this.#state || this.#barOwnerRetired) return Promise.resolve();
-    const blocked = this.#barBlock(navigation);
+    const blocked = this.#barBlock(false);
     if (blocked) {
       this.#barRefusal(command, blocked);
       if (command && command !== "copy" && !this.#answer) {
@@ -1286,24 +1451,17 @@ export class Editor {
     if (transfer) this.#pendingTransfer = transfer;
     const score = this.#state.page.score;
     const moves = this.#lostMoves;
-    const click = navigation ? null : this.#pendingClick;
-    const move = navigation ? { placed: false } : null;
-    if (move) this.#pendingClick = move;
+    const click = this.#pendingClick;
     void this.#enqueue(async () => {
       try {
         if (!sameAuthority(score, this.#now().page.score) || moves !== this.#lostMoves || (click && !click.placed)) {
           return this.#barRefusal(command, STALE_BARS);
         }
-        const blocked = this.#barBlock(navigation);
+        const blocked = this.#barBlock(false);
         if (blocked) return this.#barRefusal(command, blocked);
         if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
-        const placed = await work();
-        if (move && placed === true) {
-          move.placed = true;
-          this.#lostTargetThrough = 0;
-        }
+        await work();
       } finally {
-        if (move && this.#pendingClick === move) this.#pendingClick = null;
         if (transfer && this.#pendingTransfer === transfer) this.#pendingTransfer = null;
       }
     }).catch(() => {});
@@ -1427,7 +1585,11 @@ export class Editor {
         clipboard === page.clipboard?.token &&
         sameBarTarget(this.#now(), target)
       ) {
-        this.#confirmBars(command, target, clipboard, reply.refusal.message);
+        const message =
+          before.page.score.parts.length > 1
+            ? "Replace the contents of the selected bars across all tracks?"
+            : reply.refusal.message;
+        this.#confirmBars(command, target, clipboard, message);
       } else {
         this.#barRefusal(command, reply.refusal.message);
       }
@@ -1565,7 +1727,7 @@ export class Editor {
   /** One digit waits only while a second one could still name a fret. */
   async #digit(digit: number): Promise<void> {
     const { typed, page, view } = this.#now();
-    const instrument = page.score.parts[0]?.instrument;
+    const instrument = activePart(page)?.instrument;
     if (instrument?.kind !== "fretted") return;
     if (view !== "tab") this.#changeView("tab");
     const digits = typed + digit;
@@ -1712,7 +1874,7 @@ export class Editor {
     this.clearRange();
     const state = this.#now();
     if (state.view === "tab") {
-      const instrument = state.page.score.parts[0]?.instrument;
+      const instrument = activePart(state.page)?.instrument;
       const strings = instrument?.kind === "fretted" ? instrument.strings.length : 1;
       this.#update({ string: Math.min(strings, Math.max(1, state.string - by)) });
       this.#select();
@@ -1850,8 +2012,8 @@ export class Editor {
     }
     const { reply, page } = answer;
     const through = this.#lastGesture;
-    const sameRevisionHistory =
-      (action.do === "undo" || action.do === "redo") && sameAuthority(before.page.score, page.score);
+    const history = action.do === "undo" || action.do === "redo";
+    const sameRevisionHistory = history && sameAuthority(before.page.score, page.score);
     if (
       (reply.result === "done" && reply.operation !== intent.operation) ||
       (!sameRevisionHistory && !this.#show(page))
@@ -1864,7 +2026,18 @@ export class Editor {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
       const created = reply.change.kind === "edited" ? reply.change : null;
-      const note = created?.notes[0] ?? (created?.events[0] ? null : before.selected);
+      const restored =
+        history &&
+        !sameRevisionHistory &&
+        (reply.change.kind === "undone" || reply.change.kind === "redone") &&
+        reply.revision === page.score.revision &&
+        activePart(before.page)?.part !== activePart(page)?.part
+          ? currentCell(this.#now())
+          : null;
+      const onlyNote = restored?.kind === "notes" && restored.notes.length === 1 ? restored.notes[0] : null;
+      const note = onlyNote?.stop
+        ? onlyNote.note
+        : (created?.notes[0] ?? (created?.events[0] ? null : before.selected));
       if (reply.revision !== page.score.revision) {
         const event = created?.events[0] ?? currentStop(before).event;
         if (!hasTarget(currentCell(this.#now()), note, event)) {
@@ -1874,7 +2047,7 @@ export class Editor {
         }
       }
       this.#select(note);
-      if (action.do === "undo" || action.do === "redo") this.clearRange();
+      if (history) this.clearRange();
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
@@ -1938,19 +2111,33 @@ export class Editor {
   }
 
   async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
-    const request = this.#request(caret, bar);
-    const { session } = this.#now().page.score;
-    const page = await this.#reach(() =>
-      this.#port.read(session, staff === undefined ? request : { ...request, staff }),
-    );
-    return page !== null && this.#show(page);
+    const before = this.#now().page;
+    const request = { ...this.#request(caret, bar), staff: staff ?? before.staff };
+    const page = await this.#reach(() => this.#port.read(before.score.session, request));
+    return page !== null && page.staff === request.staff && page.voice === request.voice && this.#show(page);
   }
 
   /** Only a page for the current session can replace it, and revisions never go backwards. */
-  #show(page: Page): boolean {
-    const { score } = this.#now().page;
-    if (page.score.session !== score.session || BigInt(page.score.revision) < BigInt(score.revision)) return false;
-    this.#update({ page, caret: page.caret });
+  #show(page: Page, caret = page.caret, selection?: Pick<EditorState, "range" | "barDecision" | "barNotice">): boolean {
+    const before = this.#now();
+    const { score } = before.page;
+    if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
+    if (page.staff === before.page.staff) this.#update({ ...selection, page, caret });
+    else {
+      const instrument = activePart(page)?.instrument;
+      if (!instrument) return false;
+      const fretted = instrument.kind === "fretted";
+      const bar = currentBar({ ...before, page, caret });
+      this.#update({
+        ...selection,
+        page,
+        caret,
+        selected: null,
+        view: fretted ? (isFretted(before) ? before.view : "tab") : "staff",
+        string: fretted ? Math.min(before.string, instrument.strings.length) : 1,
+        place: nearestPlace(bar.ladder, before.place),
+      });
+    }
     return true;
   }
 
@@ -1977,6 +2164,187 @@ const sameBar = (left: BarPoint | undefined, right: BarPoint): boolean =>
 
 const listedBar = (score: ScoreWindow, point: BarPoint): boolean =>
   score.measures.some((measure) => sameBar(measure, point));
+
+const partForStaff = (score: ScoreWindow, name: Name) =>
+  score.parts.find((part) => part.staves.some(({ staff }) => staff === name));
+
+const activePart = (page: Page) => partForStaff(page.score, page.staff);
+
+const sameMeasureWindow = (left: readonly BarPoint[], right: readonly BarPoint[]): boolean =>
+  left === right || (left.length === right.length && left.every((bar, i) => sameBar(right[i], bar)));
+
+function matchesAdmittedWindow(admitted: AdmittedWindow, page: Page): boolean {
+  const { score } = page;
+  return (
+    admitted.session === score.session &&
+    admitted.part === activePart(page)?.part &&
+    sameMeasureWindow(admitted.measures, score.measures)
+  );
+}
+
+const EXACT_ONSET = /^(0|[1-9]\d{0,18})(\/[1-9]\d{0,19})?$/;
+const CARET_BASES: readonly NoteBase[] = [...BASES, "sixtyFourth", "hundredTwentyEighth"];
+type Fraction = readonly [numerator: bigint, denominator: bigint];
+
+function fraction(exact: Exact): Fraction {
+  const [numerator = "0", denominator = "1"] = exact.split("/");
+  return [BigInt(numerator), BigInt(denominator)];
+}
+
+const compare = ([a, b]: Fraction, [c, d]: Fraction): bigint => a * d - c * b;
+
+/** The written value expresses a length in quarters. This is used only to check a page. */
+function writtenLength({ base, dots, tuplet }: WrittenValue): Fraction {
+  const dotted = (1n << BigInt(dots + 1)) - 1n;
+  const unit = 1n << BigInt(CARET_BASES.indexOf(base) + dots);
+  return [4n * dotted * BigInt(tuplet?.normal ?? 1), unit * BigInt(tuplet?.actual ?? 1)];
+}
+
+function writtenEnd([at, unit]: Fraction, value: WrittenValue): Fraction {
+  const [length, denominator] = writtenLength(value);
+  return [at * denominator + length * unit, unit * denominator];
+}
+
+const mayBeSpacePlaceholder = (cell: Cell): boolean =>
+  cell.kind === "space" && cell.value.base === "hundredTwentyEighth" && !cell.value.dots && !cell.value.tuplet;
+
+/** Another voice can establish the actual end of a measure with an ambiguous terminal space. */
+function projectedBarEnd(score: ScoreWindow, barIndex: number): Fraction | undefined {
+  for (const { staves } of score.parts) {
+    for (const { bars } of staves) {
+      for (const { cells } of bars[barIndex]?.voices ?? []) {
+        const last = cells.at(-1);
+        if (last && !mayBeSpacePlaceholder(last)) return writtenEnd(fraction(last.onset), last.value);
+      }
+    }
+  }
+  return undefined;
+}
+
+// Match Rust's share: subtract before conversion. The common start denominator cancels in the ratio.
+const cellDistance = (at: Fraction, start: Fraction): number => Number(compare(at, start)) / Number(at[1]);
+const MAX_WITHIN = 1 - Number.EPSILON / 2;
+// Allow rounding across the divisions and equivalent unreduced endpoints, on a normalized [0, 1) scale.
+const WITHIN_TOLERANCE = 4 * Number.EPSILON;
+
+/** Checks coverage and cell ownership without constructing a new grid of stops. */
+function navigationStops(
+  page: Page,
+  score: ScoreWindow,
+  staff: StaffView,
+  step: WrittenValue,
+  keep: Exact | null,
+): boolean {
+  const [gridNumerator, gridDenominator] = writtenLength(step);
+  const ceilGridIndex = ([at, unit]: Fraction) =>
+    (at * gridDenominator + unit * gridNumerator - 1n) / (unit * gridNumerator);
+  const keptMeasure = page.stops[page.caret]?.measure;
+  let index = 0;
+  for (const [barIndex, head] of score.measures.entries()) {
+    const bar = staff.bars[barIndex];
+    const cells = bar?.voices.find(({ voice }) => voice === page.voice)?.cells;
+    if (bar?.measure !== head.measure || !cells?.length) return false;
+    let previous: Fraction | null = null;
+    for (const [cellIndex, cell] of cells.entries()) {
+      const start = fraction(cell.onset);
+      const next = cells[cellIndex + 1];
+      const exactEnd = next
+        ? fraction(next.onset)
+        : mayBeSpacePlaceholder(cell)
+          ? projectedBarEnd(score, barIndex)
+          : writtenEnd(start, cell.value);
+      // Rust can draw a shorter terminal fragment with an undotted 128th. The
+      // displayed length bounds it when the voices give no exact endpoint.
+      const end = exactEnd ?? writtenEnd(start, cell.value);
+      const span = exactEnd && cellDistance(exactEnd, start);
+      const event = cell.kind === "space" ? null : cell.event;
+      const startsGap = cellIndex === 0 || cells[cellIndex - 1]?.kind !== "space";
+      let sawStart = false;
+      let gridStops = 0n;
+      let previousWithin = 0;
+      let stop = page.stops[index];
+      while (stop && sameBar(stop, head) && stop.cell === cellIndex) {
+        if (
+          stop.event !== event ||
+          !Number.isFinite(stop.within) ||
+          stop.within < 0 ||
+          stop.within >= 1 ||
+          typeof stop.beat !== "string" ||
+          typeof stop.onset !== "string" ||
+          !EXACT_ONSET.test(stop.onset)
+        )
+          return false;
+        const at = fraction(stop.onset);
+        const fromStart = compare(at, start);
+        if (fromStart < 0n || compare(at, end) >= 0n || (previous && compare(previous, at) >= 0n)) return false;
+        if ((fromStart === 0n) !== (stop.within === 0)) return false;
+        if (span === undefined) {
+          if (stop.within < previousWithin) return false;
+        } else {
+          const within = Math.min(cellDistance(at, start) / span, MAX_WITHIN);
+          if (Math.abs(stop.within - within) > WITHIN_TOLERANCE) return false;
+        }
+        if (fromStart === 0n) sawStart = true;
+        if (event !== null) {
+          if (fromStart !== 0n) return false;
+        } else if ((at[0] * gridDenominator) % (at[1] * gridNumerator) === 0n) {
+          gridStops += 1n;
+        } else if (!(startsGap && fromStart === 0n) && !(stop.measure === keptMeasure && stop.onset === keep)) {
+          return false;
+        }
+        previous = at;
+        previousWithin = stop.within;
+        index += 1;
+        stop = page.stops[index];
+      }
+      if ((event !== null || startsGap) && !sawStart) return false;
+      if (event === null && exactEnd && gridStops !== ceilGridIndex(end) - ceilGridIndex(start)) return false;
+    }
+  }
+  return index === page.stops.length;
+}
+
+function navigationPage(
+  page: Page,
+  before: Page,
+  staff: Name,
+  point: BarPoint,
+  onset: Exact | null,
+  step: WrittenValue,
+): boolean {
+  const { score, voice } = before;
+  const part = partForStaff(score, staff);
+  const active = part?.staves.find((candidate) => candidate.staff === staff);
+  const placed = page?.stops?.[page.caret];
+  if (
+    !active ||
+    !placed ||
+    !Array.isArray(page.stops) ||
+    !Number.isSafeInteger(page.caret) ||
+    !Array.isArray(page.score?.measures) ||
+    !Array.isArray(page.score?.parts) ||
+    !sameAuthority(page.score, score) ||
+    page.staff !== staff ||
+    page.voice !== voice ||
+    page.score.measureCount !== score.measureCount ||
+    page.score.measures.length !== score.measures.length ||
+    !score.measures.every((bar, i) => sameBar(page.score.measures[i], bar)) ||
+    activePart(page)?.part !== part?.part ||
+    !sameBar(placed, point) ||
+    !navigationStops(page, score, active, step, onset)
+  ) {
+    return false;
+  }
+  if (onset === null) {
+    return placed.onset === "0" && page.caret === page.stops.findIndex((stop) => sameBar(stop, point));
+  }
+
+  // The host inserts an exact stop in a gap. In an event it selects the last
+  // projected stop at or before the requested onset.
+  const wanted = fraction(onset);
+  const found = page.stops.findLastIndex((stop) => sameBar(stop, point) && compare(fraction(stop.onset), wanted) <= 0n);
+  return found === page.caret && (placed.event !== null || placed.onset === onset);
+}
 
 function barTarget(state: EditorState): BarTarget {
   const { session, revision } = state.page.score;
@@ -2119,13 +2487,10 @@ export function currentStop(state: EditorState): CaretStop {
 
 export function currentBar(state: EditorState): BarView {
   const { measure } = currentStop(state);
-  for (const part of state.page.score.parts) {
-    for (const staff of part.staves) {
-      if (staff.staff !== state.page.staff) continue;
-      const bar = staff.bars.find((bar) => bar.measure === measure);
-      if (bar) return bar;
-    }
-  }
+  const { page } = state;
+  const staff = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
+  const bar = staff?.bars.find((bar) => bar.measure === measure);
+  if (bar) return bar;
   throw new Error("the caret has no bar");
 }
 
@@ -2142,7 +2507,7 @@ function hasTarget(cell: Cell, note: Name | null, event: Name | null): boolean {
 }
 
 function cellIn(score: ScoreWindow, staff: Name, voice: number, measure: Name, index: number): Cell | undefined {
-  const own = score.parts.flatMap((part) => part.staves).find((own) => own.staff === staff);
+  const own = partForStaff(score, staff)?.staves.find((own) => own.staff === staff);
   const bar = own?.bars.find((bar) => bar.measure === measure);
   return bar?.voices.find((own) => own.voice === voice)?.cells[index];
 }
@@ -2183,7 +2548,5 @@ function currentPlace(state: EditorState): Place {
 }
 
 export function isFretted(state: EditorState): boolean {
-  return state.page.score.parts.some(
-    (part) => part.instrument.kind === "fretted" && part.staves.some(({ staff }) => staff === state.page.staff),
-  );
+  return activePart(state.page)?.instrument.kind === "fretted";
 }

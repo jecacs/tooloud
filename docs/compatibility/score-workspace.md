@@ -2,6 +2,8 @@
 
 The [desktop editor](../../apps/desktop/README.md#score-workspace) keeps the current score open while its surrounding tools change. The selector opens a different example. The project library and import review still use the same Rust session and replacement checks.
 
+The [guitar track view](track-window.md) keeps every part in the Rust session. The central sheet draws the active part. Its [navigation checks](track-editor.md) preserve full-score playback, and [scrolling checks](score-window-corrections.md) keep commands tied to the visible drawing.
+
 ## Window structure
 
 | Region | Musician's action | State owner |

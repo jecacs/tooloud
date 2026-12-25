@@ -461,12 +461,46 @@ describe("with a slow renderer", () => {
     expect(await failure.count()).toBe(0);
     expect((await window.frets()).map(({ text }) => text)).toEqual(["7", "8"]);
   });
+
+  test.concurrent("the last bar can receive a new note only after its layout is painted", async ({ expect }) => {
+    const { window, finish, asked } = await open();
+    await window.choose("longGuitar");
+    await finish(1);
+    let submissions = 0;
+    window.page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit") submissions += 1;
+    });
+
+    await window.press(window.shortcuts.lastBar);
+    expect(await asked()).toBe(3);
+    const unedited = await window.text();
+    expect(unedited).toMatch(/^Bar 256, beat 1,/);
+    expect(await window.caretInSight()).toBe(false);
+    await window.press("7");
+    expect(submissions).toBe(0);
+    expect(await window.text()).toBe(unedited);
+
+    await finish(2);
+    await expect.poll(() => window.caretInSight()).toBe(true);
+    expect(submissions).toBe(0);
+    await window.change("7");
+    expect(submissions).toBe(1);
+    await finish(3);
+    expect(await window.text()).toBe("Bar 256, beat 1, string 1: B5, sounds B4, string 1 fret 7, quarter");
+    expect(await window.caretInSight()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  });
 });
 
-test.concurrent("the caret stays in sight in a long score, at the end and after every change of size", async () => {
+test.concurrent("the caret stays in sight in a long score, at the end and after every change of size", async ({
+  expect,
+}) => {
   const window = await desk.open();
   await window.choose("longGuitar");
-  await window.press(window.shortcuts.lastBar, "7");
+  await window.press(window.shortcuts.lastBar);
+  expect(await window.text()).toMatch(/^Bar 256, beat 1,/);
+  await expect.poll(() => window.caretInSight()).toBe(true);
+  await window.press("7");
   expect(await window.text()).toBe("Bar 256, beat 1, string 1: B5, sounds B4, string 1 fret 7, quarter");
   expect(await window.caretInSight()).toBe(true);
   for (const [width, height] of [

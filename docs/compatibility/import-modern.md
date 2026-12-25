@@ -1,12 +1,14 @@
 # Editable Guitar Pro import
 
-Import reviews the original source before offering replacement. The editable notation profile uses one standard six-string guitar, zero capo, one staff and voice, treble clef with octave-down guitar transposition, and supported ordinary written rhythm. Each scored occurrence supplies its own note and event identities, including occurrences that reuse a source definition. A chord symbol requires a unique diagram reference and independent sounded notes on its beat.
+Import reviews the original source before offering replacement. The [GP7 and GP8 track profile](gp-track-source.md) supports one to eight standard six-string guitars, each with zero capo, one staff and voice, treble clef with octave-down guitar transposition, and supported ordinary written rhythm. GP5 and GP6 keep their original single-guitar rules. Each scored occurrence supplies its own note and event identities, including occurrences that reuse a source definition. A chord symbol requires a unique diagram reference and independent sounded notes on its beat.
 
 GP7 and GP8 require a checked ZIP directory and the canonical `Content/score.gpif` member. The original source identity covers the complete archive. Its format and any version come from GPIF declarations. The outer `VERSION` member identifies the container. A Guitar Pro data descriptor may reverse its two size fields when both sizes, the member extent, the local header fields, the directory, and decompression and checksum checks agree. MusicXML archives use the strict standard descriptor order. GP6 uses a checked filesystem and legacy guitar transposition fields. Its version can be absent.
 
 The review lists omitted source labels, chord diagrams, page and staff layout, tuning label and spelling preferences, scale and beaming, known inactive preferences, MIDI routing and static guitar preset settings. The editor keeps the independently encoded notes and rests. An explicit opening quarter-note rate from a qualified GP5, GP6, GP7 or GP8 source becomes the exact project playback rate. The printed metronome marking and any source tempo label or visibility preference are omitted. Uniform explicit dynamics remain as staff marks and affect preview. Their printed symbols are omitted. Qualified GP5 can keep a final contiguous unfilled tail as a gap.
 
 Changes in written tempo or dynamics, tempo ramps, active playback preferences, unsupported guitar techniques and unrepresentable markings remain review-only or cause a structural refusal. Contradictions in source position, spelling, instrument or transposition may prevent projection. Chord diagrams cannot supply missing sounded notes. MusicXML and unidentified GP-family scores keep their existing marking policy. An unidentified GP-family score with a chord symbol remains available in review and cannot replace the current score. The [import worker limits](s3-import.md#resource-and-protocol-bounds), [preview scope](song-preview.md#scope-and-limits) and [storage contract](song-storage.md) apply.
+
+See [track qualification](gp-track-qualification.md) for the later multipart checks.
 
 ## Linux evidence
 

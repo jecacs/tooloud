@@ -1,23 +1,26 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { currentBar, currentStop, type Editor, type EditorState, isFretted } from "./editor/editor.ts";
+import { currentBar, currentStop, type Editor, type EditorState, type Gesture, isFretted } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
-import { Score } from "./editor/Score.tsx";
+import { Score, type ScoreInputGate } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
-import { type BarDrawingGate, BarMenus, type MeasureContext } from "./workspace/BarMenus.tsx";
+import { type BarDrawingGate, BarMenus, chooserOpen, type MeasureContext } from "./workspace/BarMenus.tsx";
 import { command, option, PaneToggles, Tool, usePanes } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { boundsOf } from "./workspace/MeasureSelection.tsx";
+import { activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
+import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
 import "./workspace/frame.css";
 
 const SCORES = [
   { choice: "guitar", title: "Guitar, 8 empty bars", tab: "Guitar" },
   { choice: "longGuitar", title: "Guitar riff, 256 bars", tab: "Guitar riff" },
+  { choice: "guitarDuo", title: "Guitar duo, 20 bars", tab: "Guitar duo" },
   { choice: "piano", title: "Piano", tab: "Piano" },
   { choice: "percussion", title: "Drums", tab: "Drums" },
   { choice: "clarinet", title: "Clarinet in B♭", tab: "Clarinet in B♭" },
@@ -31,13 +34,35 @@ const larger = (size: number) => Math.min(size + 1, SIZES.length - 1);
 const smaller = (size: number) => Math.max(size - 1, 0);
 
 /** Gives the keyboard back to the music. */
-const focusScore = () => document.querySelector<HTMLElement>(".sheet")?.focus();
+const focusScore = () => document.querySelector<HTMLElement>(".sheet")?.focus({ preventScroll: true });
 
 /** A click beside the controls takes nothing away from the score. */
 function keepFocus(event: MouseEvent) {
   const { target } = event;
   if (!(target instanceof Element) || !target.closest(".bar, .document-strip, .editing-palette")) return;
   if (!target.closest("button, input, label, select")) event.preventDefault();
+}
+
+/** A move within the loaded grid can run immediately, even during a note redraw. */
+function leavesWindow(state: EditorState, gesture: Gesture): boolean {
+  const { score, stops } = state.page;
+  const current = currentStop(state).number;
+  let target: number;
+  switch (gesture.do) {
+    case "goto":
+      target = Math.min(Math.max(gesture.bar, 1), score.measureCount);
+      break;
+    case "time":
+      if (stops[state.caret + gesture.by]) return false;
+      target = current + gesture.by;
+      break;
+    case "bar":
+      target = current + gesture.by;
+      break;
+    default:
+      return false;
+  }
+  return target >= 1 && target <= score.measureCount && !score.measures.some(({ number }) => number === target);
 }
 
 interface AppProps {
@@ -52,8 +77,82 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
+  const inputGate = useRef<ScoreInputGate | null>(null);
   const clearContext = useCallback(() => setContext(null), []);
   const panes = usePanes();
+  const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
+  const navigationPending = useCallback(() => activation.current.pending > 0, []);
+  const duringNavigation = async <T,>(run: () => Promise<T>): Promise<T> => {
+    const clock = activation.current;
+    clock.pending += 1;
+    try {
+      return await run();
+    } finally {
+      clock.pending -= 1;
+    }
+  };
+
+  const navigate = (gesture: Gesture) =>
+    duringNavigation(async () => {
+      const awaitingAnswer = () => {
+        const problem = editor.state()?.problem;
+        return Boolean(problem && problem.kind !== "refused");
+      };
+      await editor.perform(gesture);
+      // The gesture queue can report idle while it is parked at a question.
+      while (awaitingAnswer()) {
+        await new Promise<void>((resolve) => {
+          const stop = editor.subscribe(() => {
+            if (awaitingAnswer()) return;
+            stop();
+            resolve();
+          });
+        });
+        await editor.idle();
+      }
+    });
+
+  const performInScore = (gesture: Gesture, live: EditorState): Promise<void> =>
+    leavesWindow(live, gesture) ? navigate(gesture) : editor.perform(gesture, live.page.score);
+  const goToBar = (bar: number) => navigate({ do: "goto", bar });
+
+  useEffect(() => {
+    const changed = () => {
+      activation.current.focus += 1;
+    };
+    document.addEventListener("focusin", changed);
+    window.addEventListener("blur", changed);
+    return () => {
+      document.removeEventListener("focusin", changed);
+      window.removeEventListener("blur", changed);
+      changed();
+    };
+  }, []);
+
+  const activateTrack: ActivateTrack = (staff, state, point) => {
+    const source = state.page.score;
+    const clock = activation.current;
+    const origin = document.activeElement;
+    const focus = clock.focus;
+    const ticket = ++clock.ticket;
+    void duringNavigation(() =>
+      point ? editor.goToMeasure(point, source, staff) : editor.selectTrack(staff, source),
+    ).then((ok) => {
+      const live = editor.state();
+      if (
+        ok &&
+        clock.ticket === ticket &&
+        clock.focus === focus &&
+        origin === document.activeElement &&
+        live?.page.score.session === source.session &&
+        live.page.staff === staff &&
+        (!point || currentStop(live).measure === point.measure) &&
+        !chooserOpen(editor, live)
+      ) {
+        focusScore();
+      }
+    });
+  };
 
   const start = useCallback(() => {
     editor.open("guitar").catch((error: unknown) => setFailure(String(error)));
@@ -89,6 +188,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   }, []);
 
   const { palette, inspector, global, overlay } = panes.layout;
+  const trackCount = state?.page.score.parts.length ?? 0;
+  const allTracks = trackCount > 1;
+  const onPaletteInput = (gesture: Gesture) => {
+    const live = editor.state();
+    if (live && state?.page.staff === live.page.staff && inputGate.current?.(live, gesture, gesture.do === "delete")) {
+      void performInScore(gesture, live);
+    }
+  };
   return (
     <div
       className="window"
@@ -96,6 +203,8 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       data-inspector={Boolean(state && inspector && overlay !== "inspector")}
       data-overview={Boolean(state && global)}
       data-overlay={state ? overlay : undefined}
+      data-multi-track={allTracks || undefined}
+      data-many-tracks={trackCount > 2 || undefined}
     >
       <header className="bar">
         <div className="window-tools">
@@ -144,10 +253,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             </Tool>
           </fieldset>
         </div>
-        <Transport editor={editor} state={state} />
+        <Transport editor={editor} state={state} onNavigate={navigate} />
       </header>
-      <DocumentStrip editor={editor} state={state} />
-      {state && palette && <Palette editor={editor} state={state} />}
+      <DocumentStrip editor={editor} state={state} activateTrack={!inspector && !global ? activateTrack : undefined} />
+      {state && palette && <Palette editor={editor} state={state} onUse={onPaletteInput} />}
       <main>
         {state && (
           <Score
@@ -157,6 +266,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             createRenderer={createRenderer}
             onMeasureContext={setContext}
             drawingGate={drawingGate}
+            inputGate={inputGate}
+            navigationPending={navigationPending}
+            performInScore={performInScore}
+            goToBar={goToBar}
           />
         )}
         {failure && !state && (
@@ -168,14 +281,24 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           </p>
         )}
       </main>
-      {state && inspector && <Inspector editor={editor} state={state} focusScore={focusScore} />}
-      {state && global && <GlobalView editor={editor} state={state} focusScore={focusScore} />}
+      {state && inspector && <Inspector state={state} activateTrack={activateTrack} />}
+      {state && global && (
+        <GlobalView
+          editor={editor}
+          state={state}
+          focusScore={focusScore}
+          activateTrack={activateTrack}
+          goToBar={goToBar}
+        />
+      )}
       <footer className="bar">
-        {state && <Position editor={editor} state={state} />}
+        {state && <Position goToBar={goToBar} state={state} />}
         {state && <BarStatus state={state} />}
         {state && <Keys state={state} />}
       </footer>
-      {state?.barDecision && !editor.project().prompt && <BarDecision editor={editor} decision={state.barDecision} />}
+      {state?.barDecision && !editor.project().prompt && (
+        <BarDecision editor={editor} decision={state.barDecision} allTracks={allTracks} />
+      )}
     </div>
   );
 }
@@ -185,7 +308,8 @@ function BarStatus({ state }: { readonly state: EditorState }) {
   const selection =
     bounds &&
     (bounds.first === bounds.last ? `Selected bar ${bounds.first}` : `Selected bars ${bounds.first}–${bounds.last}`);
-  const text = [selection, state.barNotice].filter(Boolean).join(" · ");
+  const scope = selection && state.page.score.parts.length > 1 ? "All tracks" : "";
+  const text = [selection, scope, state.barNotice].filter(Boolean).join(" · ");
   return (
     <output className="bar-status" title={text || undefined}>
       {text}
@@ -196,9 +320,11 @@ function BarStatus({ state }: { readonly state: EditorState }) {
 function BarDecision({
   editor,
   decision,
+  allTracks,
 }: {
   readonly editor: Editor;
   readonly decision: NonNullable<EditorState["barDecision"]>;
+  readonly allTracks: boolean;
 }) {
   const [shown, setShown] = useState({ decision, generation: 0 });
   if (shown.decision !== decision) setShown({ decision, generation: shown.generation + 1 });
@@ -210,7 +336,11 @@ function BarDecision({
     <ProjectDialog
       key={shown.generation}
       restoreFocus
-      title={paste ? "Replace bar contents?" : "Delete selected bars?"}
+      title={
+        paste
+          ? `Replace bar contents${allTracks ? " on all tracks" : ""}?`
+          : `Delete selected bars${allTracks ? " on all tracks" : ""}?`
+      }
       cancel={() => resolve(false)}
       actions={
         <button type="button" onClick={() => resolve(true)}>
@@ -223,7 +353,15 @@ function BarDecision({
   );
 }
 
-function DocumentStrip({ editor, state }: { readonly editor: Editor; readonly state: EditorState | null }) {
+function DocumentStrip({
+  editor,
+  state,
+  activateTrack,
+}: {
+  readonly editor: Editor;
+  readonly state: EditorState | null;
+  readonly activateTrack: ActivateTrack | undefined;
+}) {
   const byPointer = useRef(false);
   const project = state?.page.project;
   const title = project
@@ -279,13 +417,14 @@ function DocumentStrip({ editor, state }: { readonly editor: Editor; readonly st
         />
       )}
       <Projects editor={editor} project={project} ready={state !== null} focusScore={focusScore} />
+      {state && activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
       <SongFeedback editor={editor} />
     </section>
   );
 }
 
 /** Shows where the caret is. Another bar number moves it there. */
-function Position({ editor, state }: { editor: Editor; state: EditorState }) {
+function Position({ goToBar, state }: { goToBar: (bar: number) => Promise<void>; state: EditorState }) {
   const { number } = currentStop(state);
   return (
     <form
@@ -293,10 +432,11 @@ function Position({ editor, state }: { editor: Editor; state: EditorState }) {
       onSubmit={(event) => {
         event.preventDefault();
         const bar = Number(new FormData(event.currentTarget).get("bar")?.toString().trim() || Number.NaN);
-        if (Number.isInteger(bar)) void editor.perform({ do: "goto", bar });
+        if (Number.isInteger(bar)) void goToBar(bar);
         focusScore();
       }}
     >
+      {state.page.score.parts.length > 1 && <span className="current-track">{activeTrackName(state)} · </span>}
       <label>
         Bar{" "}
         <input

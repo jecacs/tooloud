@@ -37,6 +37,7 @@ type Menu = { readonly kind: Title | "Measure"; readonly from: HTMLElement; read
 export const sameBarTarget = (before: EditorState, after: EditorState | null) =>
   before.page.score.session === after?.page.score.session &&
   before.page.score.revision === after.page.score.revision &&
+  before.page.staff === after.page.staff &&
   before.range === after.range &&
   (before.range || currentStop(before).measure === currentStop(after).measure);
 
@@ -233,12 +234,13 @@ export function BarMenus({
         >
           {items.map(({ id, label, hint }, index) => {
             const unavailable = (id === "paste" || id === "pasteInsert") && !state?.page.clipboard;
+            const action = state && state.page.score.parts.length > 1 ? `${label} on all tracks` : label;
             return (
               <button
                 key={id}
                 type="button"
                 role="menuitem"
-                aria-label={label}
+                aria-label={action}
                 aria-describedby={hint ? `score-key-${id}` : undefined}
                 aria-disabled={unavailable || undefined}
                 tabIndex={active === index ? 0 : -1}
@@ -247,7 +249,7 @@ export function BarMenus({
                 }}
                 onFocus={() => setActive(index)}
               >
-                {label}
+                {action}
                 {hint && <kbd id={`score-key-${id}`}>{hint}</kbd>}
               </button>
             );

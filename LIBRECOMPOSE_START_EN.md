@@ -10,6 +10,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 The [score workflow checkpoint](docs/compatibility/sprint1-score-workflows.md) covers whole-bar editing, the session clipboard, project storage and the Linux guitar import profile. Start with the [playable example](docs/compatibility/sprint1-score-workflows.md#first-playable-example). Keep the broader editor and platform gates open.
 
+For the current local editor, start with the [two-guitar walkthrough](apps/desktop/README.md#edit-two-guitars). The [track interface](docs/compatibility/track-window.md), [Rust session](docs/compatibility/track-session.md) and [import qualifications](docs/compatibility/gp-track-qualification.md) extend the single-guitar checkpoint above. The selected part controls note input. Whole bars and preview use every track. Native Apple Silicon qualification remains open.
+
 ## Working without previous sessions
 
 The repository contains everything needed for work on the Rust core once the [baseline tools](docs/development.md#start-from-a-clean-checkout) are installed. Start at the [checkpoint](docs/development.md#current-checkpoint), then read [the current foundation](docs/adr/0003-foundations.md), [the M0.5 evidence](docs/compatibility/m0.5-time-and-placement.md) and the specification of the package the owner assigns. The [diagram directory](docs/architecture/README.md) explains the planned product. The external reports and old snapshots are optional background.

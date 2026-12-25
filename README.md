@@ -10,6 +10,8 @@ The goal is to write standard notation and linked tablature, import Guitar Pro s
 
 Try [copying, editing and reopening a guitar passage](docs/compatibility/sprint1-score-workflows.md#first-playable-example). The Linux editor can open a [subset of GP5, GPX, GP7 and GP8 files](docs/compatibility/sprint1-score-workflows.md#import-coverage) for editing after review.
 
+Try [the two-guitar exercise](apps/desktop/README.md#edit-two-guitars) to edit one part, hear both through the MIDI preview and duplicate a bar across the song. The [GP7 and GP8 import profile](docs/compatibility/gp-track-projection.md) covers up to eight supported guitars in one project.
+
 ## What you should be able to ask
 
 | Musician's request | Planned result |

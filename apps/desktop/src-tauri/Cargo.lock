@@ -1633,6 +1633,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-runtime-wry",
+ "uuid",
 ]
 
 [[package]]

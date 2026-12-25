@@ -1,4 +1,4 @@
-import type { Instrument, Name, ScoreWindow } from "@too-loud/notation-adapter";
+import type { Instrument, Name, PartView, ScoreWindow } from "@too-loud/notation-adapter";
 import type { EditorState } from "../editor/editor.ts";
 import type { PlaybackState } from "../playback/player.ts";
 
@@ -49,7 +49,7 @@ export function barOverview({ parts, measures }: ScoreWindow): readonly Overview
 export function instrumentName(instrument: Instrument, score: EditorState["score"]): string {
   switch (instrument.kind) {
     case "fretted":
-      return score === "guitar" || score === "longGuitar" ? "Guitar" : "Fretted instrument";
+      return score === "guitar" || score === "longGuitar" || score === "guitarDuo" ? "Guitar" : "Fretted instrument";
     case "pitched":
       if (score === "piano") return "Piano";
       if (score === "clarinet") return "Clarinet in B♭";
@@ -57,6 +57,25 @@ export function instrumentName(instrument: Instrument, score: EditorState["score
     case "percussion":
       return score === "percussion" ? "Drums" : "Percussion";
   }
+}
+
+export function activeTrack(state: EditorState): { readonly part: PartView; readonly index: number } {
+  const { staff, score } = state.page;
+  const index = score.parts.findIndex(({ staves }) => staves.some((candidate) => candidate.staff === staff));
+  const part = score.parts[index];
+  if (!part) throw new Error("The active staff has no track.");
+  return { part, index };
+}
+
+export function trackName(instrument: Instrument, state: EditorState, index: number): string {
+  if (state.page.score.parts.length === 1) return instrumentName(instrument, state.score);
+  const name = instrument.kind === "fretted" ? "Guitar" : instrumentName(instrument, state.score);
+  return `${name} ${index + 1}`;
+}
+
+export function activeTrackName(state: EditorState): string {
+  const { part, index } = activeTrack(state);
+  return trackName(part.instrument, state, index);
 }
 
 /** Playback's written bar, independent of the editing caret and projection. */
