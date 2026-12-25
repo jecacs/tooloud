@@ -12,9 +12,7 @@ use crate::lifecycle::{
     Acknowledgment, ControlledHandoff, Document, Lifecycle, LifecycleError, ReturnedWorker,
     SavedState, ScannerSnapshot, StartingWorker,
 };
-use crate::{
-    Config, Descriptor, DeviceFrame, FrameMap, PrepareError, Prepared, ProjectFrame, Target,
-};
+use crate::{Config, Descriptor, PrepareError, Prepared, Target};
 
 /// Maximum markers in a capacity-sized A3 window including its reset reserve.
 pub const MAX_MARKERS: usize = 2_048;
@@ -124,7 +122,7 @@ pub struct ScoreLifecycle<R: Region> {
     session: SessionId,
     document: Document,
     setup: Setup,
-    current: Option<u64>,
+    pending_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,7 +158,7 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
             session,
             document,
             setup,
-            current: None,
+            pending_generation: None,
         };
         Ok(ScoreHandoff {
             owner,
@@ -187,7 +185,7 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
             })
             .map_err(|_| ActivationError::GenerationExhausted)?
             + 1;
-        self.current = Some(generation);
+        self.pending_generation = Some(generation);
         Ok(Ticket {
             project: project.clone(),
             session: self.session,
@@ -207,12 +205,13 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
         if revision != self.document.revision {
             self.inner.observe_revision(revision)?;
             self.document.revision = revision;
-            self.current = None;
+            self.pending_generation = None;
         }
         Ok(())
     }
 
-    /// Begin restore for the current plan. The last acknowledgment remains
+    /// Begin restore for the current plan. The first taken device period
+    /// supplies this score's origin. The previous acknowledgment remains
     /// visible until another worker is successfully attached.
     pub fn start(
         &mut self,
@@ -220,13 +219,9 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
         scanner: &ScannerSnapshot,
     ) -> Result<StartingWorker<R>, ActivationError> {
         self.require_current(compilation.descriptor())?;
-        let mapping = FrameMap {
-            device: DeviceFrame(self.inner.position()),
-            project: ProjectFrame(0),
-        };
         Ok(self
             .inner
-            .prepare(compilation.prepared, mapping, scanner, compilation.saved)?)
+            .prepare_score(compilation.prepared, scanner, compilation.saved)?)
     }
 
     /// Attach only the worker restored for the current committed selection.
@@ -240,11 +235,15 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
             self.cancel();
             return Err(ActivationError::Lifecycle(LifecycleError::Targets));
         }
-        Ok(self.inner.acknowledge(acknowledgment)?)
+        self.inner.acknowledge(acknowledgment)?;
+        // An attached worker has no pending scanner decision. A replay must
+        // be rejected before it can cancel that live registration.
+        self.pending_generation = None;
+        Ok(())
     }
 
     pub fn cancel(&mut self) {
-        self.current = None;
+        self.pending_generation = None;
         self.inner.stop();
     }
 
@@ -263,7 +262,7 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
     }
 
     fn require_current(&self, descriptor: &Descriptor) -> Result<(), ActivationError> {
-        if Some(descriptor.plan) != self.current {
+        if Some(descriptor.plan) != self.pending_generation {
             return Err(ActivationError::StaleGeneration);
         }
         Ok(())

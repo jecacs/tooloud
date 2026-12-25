@@ -10,6 +10,7 @@ use librecompose_audio_handoff::{
     OpenWorkerError, Pace, Region, Setup, SetupError, Worker,
 };
 
+use crate::executor::StartOrigin;
 use crate::{
     Completed, Descriptor, DeviceFrame, Executor, FrameMap, PrepareError, Prepared, ProcessorState,
     Readback, Target, Trace,
@@ -171,6 +172,31 @@ impl<R: Region + Clone> Lifecycle<R> {
         scanner: &ScannerSnapshot,
         saved: SavedState,
     ) -> Result<StartingWorker<R>, LifecycleError> {
+        self.prepare_with_origin(prepared, StartOrigin::Fixed(mapping), scanner, saved)
+    }
+
+    pub(crate) fn prepare_score(
+        &mut self,
+        prepared: Prepared,
+        scanner: &ScannerSnapshot,
+        saved: SavedState,
+    ) -> Result<StartingWorker<R>, LifecycleError> {
+        let provisional = DeviceFrame(self.position());
+        self.prepare_with_origin(
+            prepared,
+            StartOrigin::FirstTake { provisional },
+            scanner,
+            saved,
+        )
+    }
+
+    fn prepare_with_origin(
+        &mut self,
+        prepared: Prepared,
+        origin: StartOrigin,
+        scanner: &ScannerSnapshot,
+        saved: SavedState,
+    ) -> Result<StartingWorker<R>, LifecycleError> {
         self.collect_abandoned();
         if self.registration.is_some() {
             return Err(LifecycleError::OutstandingWorker);
@@ -212,7 +238,7 @@ impl<R: Region + Clone> Lifecycle<R> {
                 registration,
             },
             prepared,
-            mapping,
+            origin,
             saved,
         })
     }
@@ -329,7 +355,7 @@ impl<R: Region + Clone> Lifecycle<R> {
 pub struct StartingWorker<R: Region> {
     worker: LocalWorker<R>,
     prepared: Prepared,
-    mapping: FrameMap,
+    origin: StartOrigin,
     saved: SavedState,
 }
 
@@ -375,11 +401,11 @@ impl<R: Region> StartingWorker<R> {
         let Self {
             worker,
             prepared,
-            mapping,
+            origin,
             saved,
         } = self;
         let opened = if saved.format == SavedState::FORMAT {
-            Executor::new(prepared, mapping, saved.processor).map_err(RestoreError::Executor)
+            Executor::with_origin(prepared, origin, saved.processor).map_err(RestoreError::Executor)
         } else {
             Err(RestoreError::UnknownFormat)
         };

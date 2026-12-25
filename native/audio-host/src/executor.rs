@@ -126,6 +126,12 @@ impl Delay {
     }
 }
 
+/// Fixed A3 coordinates, or a stopped score that has yet to take a period.
+pub(crate) enum StartOrigin {
+    Fixed(FrameMap),
+    FirstTake { provisional: DeviceFrame },
+}
+
 /// Linear consumer of one prepared plan. Construction and destruction belong
 /// outside held work. The real A2a Worker owns the exchange; this executor
 /// owns its scratch, both delay branches, and diagnostic storage.
@@ -133,6 +139,7 @@ impl Delay {
 pub struct Executor {
     prepared: Prepared,
     mapping: FrameMap,
+    awaiting_origin: bool,
     begin: DeviceFrame,
     end: DeviceFrame,
     stop: Option<DeviceFrame>,
@@ -153,11 +160,37 @@ impl Executor {
         mapping: FrameMap,
         state: ProcessorState,
     ) -> Result<Self, PrepareError> {
+        Self::with_origin(prepared, StartOrigin::Fixed(mapping), state)
+    }
+
+    pub(crate) fn with_origin(
+        prepared: Prepared,
+        origin: StartOrigin,
+        state: ProcessorState,
+    ) -> Result<Self, PrepareError> {
+        let (mapping, awaiting_origin) = match origin {
+            StartOrigin::Fixed(mapping) => (mapping, false),
+            StartOrigin::FirstTake { provisional } => {
+                if prepared.plan.start != ProjectFrame(0) {
+                    return Err(PrepareError::FrameMapping);
+                }
+                (
+                    FrameMap {
+                        device: provisional,
+                        project: ProjectFrame(0),
+                    },
+                    true,
+                )
+            }
+        };
         let start = mapping
             .to_device(prepared.plan.start)
             .ok_or(PrepareError::FrameMapping)?;
         let end = mapping
             .to_device(prepared.plan.end)
+            // The provisional interval admits stop requests. The taken
+            // period may start earlier, so only its mapping must fully fit.
+            .or(awaiting_origin.then_some(DeviceFrame(u64::MAX)))
             .ok_or(PrepareError::FrameMapping)?;
         let capacity = prepared.plan.config.period_capacity;
         let latency = prepared.plan.descriptor.latency;
@@ -168,6 +201,7 @@ impl Executor {
         Ok(Self {
             prepared,
             mapping,
+            awaiting_origin,
             begin: start,
             end,
             stop: None,
@@ -267,6 +301,21 @@ impl Executor {
         fault: Option<usize>,
     ) -> Result<(), ProcessError> {
         let first = DeviceFrame(given.first);
+        // Only a successful take reaches this point. Detached, expired and
+        // never-taken periods do not spend the new score's time.
+        if std::mem::take(&mut self.awaiting_origin) && !self.stopped {
+            let mapping = FrameMap {
+                device: first,
+                project: ProjectFrame(0),
+            };
+            let Some(end) = mapping.to_device(self.prepared.plan.end) else {
+                self.reset(first, true);
+                return Err(ProcessError::FrameMapping);
+            };
+            self.mapping = mapping;
+            self.begin = first;
+            self.end = end;
+        }
         let end = DeviceFrame(
             given
                 .first
@@ -295,7 +344,7 @@ impl Executor {
             self.output[channel][..given.frames].fill(0.0);
         }
 
-        let finish = self.stop.unwrap_or(self.end);
+        let finish = self.finish();
         if given.passed_by > 0 && first < finish {
             self.reset(first, false);
         }
@@ -408,8 +457,12 @@ impl Executor {
         self.reset(terminal.unwrap_or(at), terminal.is_some());
     }
 
+    fn finish(&self) -> DeviceFrame {
+        self.stop.map_or(self.end, |stop| stop.min(self.end))
+    }
+
     fn terminal_position(&self, first: DeviceFrame, end: DeviceFrame) -> Option<DeviceFrame> {
-        let finish = self.stop.unwrap_or(self.end);
+        let finish = self.finish();
         // Samples and ordinary events exclude the end. A separate reset closes
         // the passage even when no later offer arrives.
         (finish <= end).then_some(finish.max(first))
@@ -646,5 +699,160 @@ mod tests {
         for delay in &executor.processor.delay {
             assert_eq!((delay.valid, delay.next), (0, 0));
         }
+    }
+
+    struct DeferredProbe {
+        handoff: librecompose_audio_handoff::Handoff<Arc<SharedRegion>, Polling>,
+        worker: Worker<Arc<SharedRegion>>,
+        executor: Executor,
+    }
+
+    impl DeferredProbe {
+        fn new(provisional: u64, length: i64) -> Self {
+            let mut plan = first_plan();
+            plan.start = ProjectFrame(0);
+            plan.end = ProjectFrame(length);
+            plan.contexts.truncate(1);
+            let context = &mut plan.contexts[0];
+            context.at = plan.start;
+            context.project = plan.start;
+            context.quarter = Rational::new(0, 1).unwrap();
+            plan.clips.clear();
+            plan.events = vec![crate::Event {
+                at: plan.start,
+                recipient: Recipient::First,
+                kind: EventKind::Attack {
+                    channel: 0,
+                    key: 65,
+                },
+            }];
+            let setup = Setup {
+                epoch: plan.descriptor.epoch,
+                rate: plan.descriptor.rate,
+                inputs: 2,
+                outputs: 2,
+                queue_frames: 512,
+                slots: 2,
+                slot_frames: 128,
+                mode: Mode::OnePeriodLater,
+                lease: 512,
+                hang_limit: 512,
+            };
+            let region = Arc::new(SharedRegion::new(setup.layout().unwrap()));
+            let mut handoff = setup.prepare(region, Polling::new()).unwrap();
+            let enlistment = handoff.control.enlist().unwrap();
+            let worker = handoff.control.open_worker(&enlistment).unwrap();
+            handoff.control.attach(&enlistment).unwrap();
+            let executor = Executor::with_origin(
+                Prepared::new(plan).unwrap(),
+                StartOrigin::FirstTake {
+                    provisional: DeviceFrame(provisional),
+                },
+                ProcessorState::default(),
+            )
+            .unwrap();
+            Self {
+                handoff,
+                worker,
+                executor,
+            }
+        }
+
+        fn period(&mut self, device: u64, frames: usize) -> Completed {
+            let mut left = [0.0; 128];
+            let mut right = left;
+            let input = &[1.0; 128][..frames];
+            assert!(matches!(
+                self.handoff.callback.period(
+                    device,
+                    frames,
+                    &[input; 2],
+                    &mut [&mut left[..frames], &mut right[..frames]],
+                ),
+                Report::Period(_)
+            ));
+            let completed = self.executor.run(&mut self.worker).unwrap();
+            assert!(completed.returned);
+            completed
+        }
+    }
+
+    #[test]
+    fn first_take_before_provisional_origin_cannot_extend_past_the_score_end() {
+        let mut probe = DeferredProbe::new(128, 64);
+        // Model the callback publishing its end before observing attachment.
+        // 160 was valid when requested, but the actual score ends at 128.
+        assert!(probe.executor.request_stop(DeviceFrame(160)));
+        assert_eq!(probe.period(64, 128).status, Ok(()));
+        assert!(matches!(
+            probe.executor.trace(),
+            [
+                Trace::Block {
+                    device: DeviceFrame(64),
+                    project: ProjectFrame(0),
+                    frames: 64,
+                    ..
+                },
+                Trace::Event {
+                    kind: EventKind::Attack {
+                        channel: 0,
+                        key: 65
+                    },
+                    ..
+                },
+                Trace::Reset {
+                    device: DeviceFrame(128),
+                    stopped: true
+                },
+                Trace::Event {
+                    kind: EventKind::Release {
+                        channel: 0,
+                        key: 65
+                    },
+                    ..
+                },
+                Trace::Event {
+                    recipient: Recipient::First,
+                    kind: EventKind::Stop,
+                    ..
+                },
+                Trace::Event {
+                    recipient: Recipient::Second,
+                    kind: EventKind::Stop,
+                    ..
+                },
+            ]
+        ));
+        probe.executor.clear_trace();
+        assert_eq!(probe.period(192, 128).status, Ok(()));
+        assert!(probe.executor.trace().is_empty());
+    }
+
+    #[test]
+    fn processor_failure_after_taking_the_origin_does_not_restart_the_score() {
+        let mut probe = DeferredProbe::new(0, 192);
+        probe.executor.fail_on_slice(0);
+        assert_eq!(
+            probe.period(64, 64).status,
+            Err(ProcessError::Processor { slice: 0 })
+        );
+        assert!(!probe.executor.trace().iter().any(|entry| matches!(
+            entry,
+            Trace::Event {
+                kind: EventKind::Attack { .. },
+                ..
+            }
+        )));
+        probe.executor.clear_trace();
+        assert_eq!(probe.period(128, 64).status, Ok(()));
+        assert!(matches!(
+            probe.executor.trace(),
+            [Trace::Block {
+                device: DeviceFrame(128),
+                project: ProjectFrame(64),
+                frames: 64,
+                ..
+            },]
+        ));
     }
 }

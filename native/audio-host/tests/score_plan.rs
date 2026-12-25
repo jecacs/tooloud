@@ -1305,8 +1305,16 @@ fn stale_cancelled_failed_and_changed_route_generations_cannot_attach() {
         handoff.owner.acknowledge(&old_ack, &scanner),
         Err(ActivationError::StaleGeneration)
     ));
+    assert!(matches!(
+        handoff.owner.acknowledge(&old_ack, &wrong_scanner),
+        Err(ActivationError::StaleGeneration)
+    ));
     handoff.owner.acknowledge(&ack, &scanner).unwrap();
     assert_eq!(handoff.owner.acknowledged(), Some(ack.descriptor()));
+    assert!(matches!(
+        handoff.owner.acknowledge(&old_ack, &wrong_scanner),
+        Err(ActivationError::StaleGeneration)
+    ));
     let Report::Period(_) = handoff
         .callback
         .period(128, 64, &inputs, &mut [&mut left, &mut right])
@@ -1322,6 +1330,580 @@ fn stale_cancelled_failed_and_changed_route_generations_cannot_attach() {
             key: 64
         },
     }));
+    handoff.owner.cancel();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+}
+
+const ACTIVATION_NOTE_END: u64 = 24_000;
+const ACTIVATION_END: u64 = 96_000;
+const ACTIVATION_ATTACK: Trace = Trace::Event {
+    recipient: Recipient::Second,
+    offset: 0,
+    kind: EventKind::Attack {
+        channel: 9,
+        key: 65,
+    },
+};
+
+fn activation_project() -> (Project, librecompose_audio_host::score::Settings) {
+    use librecompose_audio_host::score::{Route, Slot};
+    use librecompose_project_core::{
+        Clef, InstrumentAssignment, Note, NoteValue, Part, Score, Step,
+    };
+    use score_passage::{GUITAR, at, bars, event, pitch, staff};
+
+    let note = Note::pitched(NoteId::new(1).unwrap(), pitch(Step::F, 4));
+    let event = event(1, at(1, 0), NoteValue::Quarter, &[note]);
+    let part = Part::new(
+        GUITAR,
+        InstrumentAssignment::piano(),
+        [staff(1, Clef::Treble, [event])],
+    )
+    .unwrap();
+    let project = score_project(bars(1), Score::new([part]).unwrap());
+    let mut options = guitar_only(SampleRate::new(48_000).unwrap());
+    options.parts[0].route = Route {
+        slot: Slot::Second,
+        channel: 9,
+    };
+    (project, options)
+}
+
+fn activation_period(
+    handoff: &mut ScoreHandoff<Region, Polling>,
+    first: u64,
+) -> (librecompose_audio_handoff::PeriodReport, [[f32; 64]; 2]) {
+    let mut left = [f32::NAN; 64];
+    let mut right = left;
+    let report = handoff.callback.period(
+        first,
+        64,
+        &[&[1.0; 64], &[-2.0; 64]],
+        &mut [&mut left, &mut right],
+    );
+    let Report::Period(report) = report else {
+        panic!("activation period refused at {first}: {report:?}");
+    };
+    (report, [left, right])
+}
+
+fn activation_assert_first(worker: &RestoredWorker<Region>, origin: u64) {
+    assert_eq!(
+        worker.trace(),
+        [
+            Trace::Block {
+                device: DeviceFrame(origin),
+                project: ProjectFrame(0),
+                frames: 64,
+                quarter: q(0, 1).quarters(),
+                tempo_qpm: 120,
+                meter: (4, 4),
+            },
+            ACTIVATION_ATTACK,
+        ],
+        "first taken period must start the score",
+    );
+}
+
+#[test]
+fn activation_delayed_restore_preserves_the_opening_attack_and_full_note() {
+    use librecompose_audio_handoff::Output;
+
+    let (project, options) = activation_project();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    for (before, after) in [(0, 0), (1, 0), (0, 1), (3, 5)] {
+        let mut handoff = open(&project, options.rate, 64);
+        let selected = handoff
+            .owner
+            .request(&project, options.clone())
+            .unwrap()
+            .compile()
+            .unwrap();
+        let starting = handoff.owner.start(selected, &scanner).unwrap();
+
+        for first in (0..before * 64).step_by(64) {
+            assert!(matches!(
+                activation_period(&mut handoff, first).0.output,
+                Output::Silent(_)
+            ));
+        }
+        let (mut worker, acknowledgment) = starting.restore().unwrap();
+        for first in (before * 64..(before + after) * 64).step_by(64) {
+            assert!(matches!(
+                activation_period(&mut handoff, first).0.output,
+                Output::Silent(_)
+            ));
+        }
+        assert_eq!(worker.run(), None, "no offer exists before attachment");
+        assert!(worker.trace().is_empty());
+        handoff
+            .owner
+            .acknowledge(&acknowledgment, &scanner)
+            .unwrap();
+
+        let origin = (before + after) * 64;
+        let (offer, _) = activation_period(&mut handoff, origin);
+        let completed = worker.run().unwrap();
+        assert_eq!(
+            (completed.given.first, completed.given.sequence),
+            (origin, offer.sequence)
+        );
+        assert_eq!((completed.returned, completed.status), (true, Ok(())));
+        activation_assert_first(&worker, origin);
+        let (played, output) = activation_period(&mut handoff, origin + 64);
+        assert_eq!(
+            played.output,
+            Output::Played {
+                generation: worker.generation(),
+                sequence: offer.sequence,
+            }
+        );
+        assert_eq!(output, [[1.0; 64], [-2.0; 64]]);
+
+        let mut events = Vec::new();
+        let mut resets = Vec::new();
+        for first in ((origin + 64)..=(origin + ACTIVATION_END + 64)).step_by(64) {
+            if first != origin + 64 {
+                activation_period(&mut handoff, first);
+            }
+            worker.clear_trace();
+            let completed = worker.run().unwrap();
+            assert_eq!(
+                (completed.given.first, completed.returned, completed.status),
+                (first, true, Ok(()))
+            );
+            let mut anchor = None;
+            for entry in worker.trace() {
+                match *entry {
+                    Trace::Block {
+                        device, project, ..
+                    } => {
+                        assert_eq!(device.0, first);
+                        assert_eq!(project.0, i64::try_from(first - origin).unwrap());
+                        anchor = Some(device.0);
+                    }
+                    Trace::Reset { device, stopped } => {
+                        assert!(stopped);
+                        resets.push(device.0);
+                        anchor = Some(device.0);
+                    }
+                    Trace::Event {
+                        recipient,
+                        kind,
+                        offset,
+                    } => {
+                        events.push((
+                            anchor.unwrap() + u64::try_from(offset).unwrap(),
+                            recipient,
+                            kind,
+                        ));
+                    }
+                    other => panic!("unexpected activation trace {other:?}"),
+                }
+            }
+        }
+        assert_eq!(resets, [origin + ACTIVATION_END]);
+        assert_eq!(
+            events,
+            [
+                (
+                    origin + ACTIVATION_NOTE_END,
+                    Recipient::Second,
+                    EventKind::Release {
+                        channel: 9,
+                        key: 65
+                    }
+                ),
+                (origin + ACTIVATION_END, Recipient::First, EventKind::Stop),
+                (origin + ACTIVATION_END, Recipient::Second, EventKind::Stop),
+            ]
+        );
+        assert_eq!(
+            (
+                worker.readback().held_keys,
+                worker.readback().sustained_channels
+            ),
+            (0, 0)
+        );
+        handoff.owner.cancel();
+        handoff.owner.retire(worker.return_to_owner()).unwrap();
+    }
+}
+
+#[test]
+fn activation_consumed_acknowledgment_replay_keeps_current_worker_attached() {
+    use librecompose_audio_handoff::Output;
+
+    let (project, options) = activation_project();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let mut changed = TARGETS;
+    changed[0].id += 100;
+    for replay_scanner in [scanner, ScannerSnapshot::new(changed)] {
+        let mut handoff = open(&project, options.rate, 64);
+        let (mut worker, acknowledgment) =
+            activation_start(&mut handoff, &project, options.clone());
+        handoff
+            .owner
+            .acknowledge(&acknowledgment, &scanner)
+            .unwrap();
+
+        let replay = acknowledgment.clone();
+        let replay_result = handoff.owner.acknowledge(&replay, &replay_scanner);
+        assert!(replay_result.is_err());
+        let (offer, _) = activation_period(&mut handoff, 0);
+        let completed = worker.run().expect("replay detached the active worker");
+        assert_eq!(
+            (
+                completed.given.sequence,
+                completed.returned,
+                completed.status
+            ),
+            (offer.sequence, true, Ok(()))
+        );
+        activation_assert_first(&worker, 0);
+        let (played, output) = activation_period(&mut handoff, 64);
+        assert_eq!(
+            played.output,
+            Output::Played {
+                generation: worker.generation(),
+                sequence: offer.sequence,
+            }
+        );
+        assert_eq!(output, [[1.0; 64], [-2.0; 64]]);
+        assert_eq!(
+            handoff.owner.acknowledged(),
+            Some(acknowledgment.descriptor())
+        );
+        handoff.owner.cancel();
+        handoff.owner.retire(worker.return_to_owner()).unwrap();
+    }
+}
+
+fn activation_start(
+    handoff: &mut ScoreHandoff<Region, Polling>,
+    project: &Project,
+    options: librecompose_audio_host::score::Settings,
+) -> (
+    RestoredWorker<Region>,
+    librecompose_audio_host::lifecycle::Acknowledgment,
+) {
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let compilation = handoff
+        .owner
+        .request(project, options)
+        .unwrap()
+        .compile()
+        .unwrap();
+    handoff
+        .owner
+        .start(compilation, &scanner)
+        .unwrap()
+        .restore()
+        .unwrap()
+}
+
+#[test]
+fn activation_expired_offer_does_not_spend_score_time_and_later_gap_does() {
+    use librecompose_audio_handoff::{Output, Silence};
+
+    let (project, options) = activation_project();
+    let mut handoff = open(&project, options.rate, 64);
+    let (mut worker, acknowledgment) = activation_start(&mut handoff, &project, options);
+    let scanner = ScannerSnapshot::new(TARGETS);
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+
+    let (expired, _) = activation_period(&mut handoff, 0);
+    let (first, _) = activation_period(&mut handoff, 64);
+    assert_eq!(first.output, Output::Silent(Silence::Missed));
+    let completed = worker.run().unwrap();
+    assert_eq!(
+        (
+            completed.given.first,
+            completed.given.sequence,
+            completed.given.passed_by
+        ),
+        (64, first.sequence, 0)
+    );
+    assert_ne!(completed.given.sequence, expired.sequence);
+    assert_eq!((completed.returned, completed.status), (true, Ok(())));
+    activation_assert_first(&worker, 64);
+
+    let (played, output) = activation_period(&mut handoff, 128);
+    assert_eq!(
+        played.output,
+        Output::Played {
+            generation: worker.generation(),
+            sequence: first.sequence,
+        }
+    );
+    assert_eq!(output, [[1.0; 64], [-2.0; 64]]);
+
+    // Skip the just-offered period after the score is already in motion.
+    activation_period(&mut handoff, 192);
+    worker.clear_trace();
+    let completed = worker.run().unwrap();
+    assert_eq!(
+        (
+            completed.given.first,
+            completed.given.passed_by,
+            completed.status
+        ),
+        (192, 64, Ok(()))
+    );
+    assert_eq!(
+        worker.trace(),
+        [
+            Trace::Gap {
+                from: DeviceFrame(128),
+                to: DeviceFrame(192)
+            },
+            Trace::Reset {
+                device: DeviceFrame(192),
+                stopped: false
+            },
+            Trace::Event {
+                recipient: Recipient::Second,
+                offset: 0,
+                kind: EventKind::Release {
+                    channel: 9,
+                    key: 65
+                }
+            },
+            Trace::Block {
+                device: DeviceFrame(192),
+                project: ProjectFrame(128),
+                frames: 64,
+                quarter: q(2, 375).quarters(),
+                tempo_qpm: 120,
+                meter: (4, 4)
+            },
+        ]
+    );
+    worker.clear_trace();
+    activation_period(&mut handoff, 256);
+    assert!(worker.run().unwrap().returned);
+    assert!(matches!(
+        worker.trace(),
+        [Trace::Block {
+            device: DeviceFrame(256),
+            project: ProjectFrame(192),
+            ..
+        },]
+    ));
+
+    handoff.owner.cancel();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+}
+
+fn activation_assert_stops(trace: &[Trace], device: u64) {
+    assert_eq!(
+        trace,
+        [
+            Trace::Reset {
+                device: DeviceFrame(device),
+                stopped: true
+            },
+            Trace::Event {
+                recipient: Recipient::First,
+                offset: 0,
+                kind: EventKind::Stop
+            },
+            Trace::Event {
+                recipient: Recipient::Second,
+                offset: 0,
+                kind: EventKind::Stop
+            },
+        ]
+    );
+}
+
+#[test]
+fn activation_preserves_absolute_stops_across_the_first_take() {
+    use librecompose_audio_handoff::Output;
+
+    let (project, options) = activation_project();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    for cutoff in [64, 128, 160] {
+        let mut handoff = open(&project, options.rate, 64);
+        let (mut worker, acknowledgment) =
+            activation_start(&mut handoff, &project, options.clone());
+        assert!(worker.request_stop(DeviceFrame(cutoff)));
+        activation_period(&mut handoff, 0);
+        activation_period(&mut handoff, 64);
+        handoff
+            .owner
+            .acknowledge(&acknowledgment, &scanner)
+            .unwrap();
+
+        let (offer, _) = activation_period(&mut handoff, 128);
+        let completed = worker.run().unwrap();
+        assert_eq!((completed.returned, completed.status), (true, Ok(())));
+        if cutoff > 128 {
+            assert!(matches!(
+                worker.trace(),
+                [
+                    Trace::Block {
+                        device: DeviceFrame(128),
+                        project: ProjectFrame(0),
+                        frames: 32,
+                        ..
+                    },
+                    ACTIVATION_ATTACK,
+                    Trace::Reset {
+                        device: DeviceFrame(160),
+                        stopped: true
+                    },
+                    Trace::Event {
+                        recipient: Recipient::First,
+                        offset: 0,
+                        kind: EventKind::Stop
+                    },
+                    Trace::Event {
+                        recipient: Recipient::Second,
+                        offset: 0,
+                        kind: EventKind::Release {
+                            channel: 9,
+                            key: 65
+                        }
+                    },
+                    Trace::Event {
+                        recipient: Recipient::Second,
+                        offset: 0,
+                        kind: EventKind::Stop
+                    },
+                ]
+            ));
+        } else {
+            activation_assert_stops(worker.trace(), 128);
+        }
+        let (played, output) = activation_period(&mut handoff, 192);
+        assert_eq!(
+            played.output,
+            Output::Played {
+                generation: worker.generation(),
+                sequence: offer.sequence,
+            }
+        );
+        let active = usize::try_from(cutoff.saturating_sub(128)).unwrap();
+        assert_eq!(&output[0][..active], &[1.0; 64][..active]);
+        assert_eq!(&output[1][..active], &[-2.0; 64][..active]);
+        assert!(
+            output
+                .iter()
+                .flat_map(|channel| &channel[active..])
+                .all(|sample| sample.to_bits() == 0)
+        );
+        worker.clear_trace();
+        assert!(worker.run().unwrap().returned);
+        assert!(worker.trace().is_empty());
+        assert_eq!(
+            (
+                worker.readback().held_keys,
+                worker.readback().sustained_channels
+            ),
+            (0, 0)
+        );
+        handoff.owner.cancel();
+        handoff.owner.retire(worker.return_to_owner()).unwrap();
+    }
+
+    // An explicitly stopped worker stays stopped even if it had no origin.
+    let mut handoff = open(&project, options.rate, 64);
+    let (mut worker, acknowledgment) = activation_start(&mut handoff, &project, options);
+    assert!(worker.stop_now(DeviceFrame(0)));
+    activation_assert_stops(worker.trace(), 0);
+    worker.clear_trace();
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+    activation_period(&mut handoff, 128);
+    assert_eq!(worker.run().unwrap().status, Ok(()));
+    assert!(worker.trace().is_empty());
+    handoff.owner.cancel();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+}
+
+#[test]
+fn activation_checks_the_entire_first_take_mapping_and_retires_an_overflow() {
+    use librecompose_audio_handoff::Output;
+    use librecompose_audio_host::ProcessError;
+
+    let (project, options) = activation_project();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let mut handoff = open(&project, options.rate, 64);
+    activation_period(&mut handoff, 0);
+    let (mut worker, acknowledgment) = activation_start(&mut handoff, &project, options.clone());
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+
+    let overflow = u64::MAX - 256;
+    let (offer, _) = activation_period(&mut handoff, overflow);
+    let completed = worker.run().unwrap();
+    assert_eq!(
+        (completed.given.first, completed.given.sequence),
+        (overflow, offer.sequence)
+    );
+    assert_eq!(
+        (completed.returned, completed.status),
+        (true, Err(ProcessError::FrameMapping))
+    );
+    activation_assert_stops(worker.trace(), overflow);
+    assert_eq!(worker.run(), None);
+
+    for first in [overflow + 64, overflow + 128, overflow + 192] {
+        let (played, output) = activation_period(&mut handoff, first);
+        assert_eq!(
+            played.output,
+            Output::Played {
+                generation: worker.generation(),
+                sequence: played.sequence - 1,
+            }
+        );
+        assert!(
+            output
+                .into_iter()
+                .flatten()
+                .all(|sample| sample.to_bits() == 0)
+        );
+        worker.clear_trace();
+        let completed = worker.run().unwrap();
+        assert_eq!((completed.returned, completed.status), (true, Ok(())));
+        assert!(worker.trace().is_empty());
+    }
+    handoff.owner.cancel();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+
+    // The exclusive device end may equal u64::MAX exactly.
+    let mut handoff = open(&project, options.rate, 64);
+    activation_period(&mut handoff, 0);
+    let (mut worker, acknowledgment) = activation_start(&mut handoff, &project, options);
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+    let origin = u64::MAX - ACTIVATION_END;
+    activation_period(&mut handoff, origin);
+    assert_eq!(worker.run().unwrap().status, Ok(()));
+    activation_assert_first(&worker, origin);
+    for delta in (64..ACTIVATION_END).step_by(64) {
+        worker.clear_trace();
+        activation_period(&mut handoff, origin + delta);
+        let completed = worker.run().unwrap();
+        assert_eq!((completed.returned, completed.status), (true, Ok(())));
+    }
+    let trace = worker.trace();
+    assert!(matches!(
+        trace.first(),
+        Some(Trace::Block { frames: 64, .. })
+    ));
+    activation_assert_stops(&trace[1..], u64::MAX);
+    assert_eq!(worker.readback().held_keys, 0);
     handoff.owner.cancel();
     handoff.owner.retire(worker.return_to_owner()).unwrap();
 }

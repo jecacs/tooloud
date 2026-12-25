@@ -8,10 +8,10 @@ mod score_passage;
 use std::hint::black_box;
 use std::sync::Arc;
 
-use librecompose_audio_handoff::{Polling, Report, SharedRegion};
-use librecompose_audio_host::DeviceFrame;
+use librecompose_audio_handoff::{Callback, Output, Polling, Report, SharedRegion};
 use librecompose_audio_host::lifecycle::ScannerSnapshot;
 use librecompose_audio_host::score::ScoreLifecycle;
+use librecompose_audio_host::{DeviceFrame, EventKind, ProjectFrame, Recipient, Trace};
 use librecompose_project_core::{
     Action, Command, CommandService, OperationId, PerformancePosition, Playability, Request,
     SampleRate,
@@ -51,6 +51,16 @@ fn compiled_score_and_replacement_use_no_allocator_while_holding_periods() {
     let inputs = [&[0.0; 1024][..]; 2];
     let mut left = [0.0; 1024];
     let mut right = [0.0; 1024];
+    let mut offer = |callback: &mut Callback<Arc<SharedRegion>, Polling>, position| {
+        let before = allocations();
+        let report = callback.period(position, 1024, &inputs, &mut [&mut left, &mut right]);
+        assert_eq!(allocations() - before, 0);
+        let Report::Period(report) = report else {
+            panic!("synthetic period refused")
+        };
+        report
+    };
+    let mut detached = [0; 2];
     let mut preparation = [0; 2];
     let mut held = [0; 2];
     let mut idle = [0; 2];
@@ -81,14 +91,26 @@ fn compiled_score_and_replacement_use_no_allocator_while_holding_periods() {
             .unwrap()
             .compile()
             .unwrap();
-        let cutoff = u64::try_from(compilation.score().end_frame().get()).unwrap() + position;
-        let (mut worker, acknowledgment) = handoff
-            .owner
-            .start(compilation, &scanner)
-            .unwrap()
-            .restore()
-            .unwrap();
+        let length = u64::try_from(compilation.score().end_frame().get()).unwrap();
+        let starting = handoff.owner.start(compilation, &scanner).unwrap();
         preparation[pass] = allocations() - before;
+        assert!(matches!(
+            offer(&mut handoff.callback, position).output,
+            Output::Silent(_)
+        ));
+        position += 1024;
+        detached[pass] += 1;
+
+        let before_restore = allocations();
+        let (mut worker, acknowledgment) = starting.restore().unwrap();
+        preparation[pass] += allocations() - before_restore;
+        assert!(matches!(
+            offer(&mut handoff.callback, position).output,
+            Output::Silent(_)
+        ));
+        position += 1024;
+        detached[pass] += 1;
+        let cutoff = position + length;
 
         let before_idle = allocations();
         assert_eq!(worker.run(), None);
@@ -98,18 +120,8 @@ fn compiled_score_and_replacement_use_no_allocator_while_holding_periods() {
             .owner
             .acknowledge(&acknowledgment, &scanner)
             .unwrap();
-        assert!(worker.request_stop(DeviceFrame(cutoff)));
         while position <= cutoff + 1024 {
-            let before_callback = allocations();
-            let report =
-                handoff
-                    .callback
-                    .period(position, 1024, &inputs, &mut [&mut left, &mut right]);
-            assert_eq!(allocations() - before_callback, 0);
-            let Report::Period(report) = report else {
-                panic!("synthetic period refused")
-            };
-
+            let report = offer(&mut handoff.callback, position);
             let before_held = allocations();
             let completed = worker.run().unwrap();
             let operations = allocations() - before_held;
@@ -117,6 +129,19 @@ fn compiled_score_and_replacement_use_no_allocator_while_holding_periods() {
             assert!(completed.returned);
             assert_eq!(completed.status, Ok(()));
             assert_eq!(completed.given.sequence, report.sequence);
+            if held[pass] == 0 {
+                assert!(matches!(worker.trace().first(), Some(Trace::Block {
+                    device: DeviceFrame(first), project: ProjectFrame(0), ..
+                }) if *first == position));
+                assert!(worker.trace().contains(&Trace::Event {
+                    recipient: Recipient::First,
+                    offset: 0,
+                    kind: EventKind::Attack {
+                        channel: 0,
+                        key: 64
+                    },
+                }));
+            }
             held[pass] += 1;
             worker.clear_trace();
             position += 1024;
@@ -126,11 +151,12 @@ fn compiled_score_and_replacement_use_no_allocator_while_holding_periods() {
         handoff.owner.cancel();
         handoff.owner.retire(worker.return_to_owner()).unwrap();
     }
+    assert_eq!(detached, [2, 2]);
     assert_eq!(held, [845, 939]);
     assert!(preparation.iter().all(|count| *count > 0));
     println!("allocator operations during initial and replacement preparation: {preparation:?}");
     println!(
-        "idle worker calls before each attachment: {idle:?}; actual held calls across both builds: {held:?}"
+        "detached callback calls: {detached:?}; idle worker polls: {idle:?}; held calls including both delayed first takes: {held:?}"
     );
     println!(
         "zero allocation, reallocation or free operations in those callback and held-worker calls"
