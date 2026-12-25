@@ -1,0 +1,818 @@
+//! Provisional snapshot format. Domain values enter only through constructors.
+
+use std::{fmt, io, sync::Arc};
+
+use librecompose_project_core::*;
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, IgnoredAny, SeqAccess, Visitor},
+};
+use sha2::{Digest as _, Sha256};
+
+use crate::Error;
+
+pub(crate) const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
+const FORMAT: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Hex<const N: usize>(pub [u8; N]);
+
+impl<const N: usize> Serialize for Hex<N> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut encoded = String::with_capacity(N * 2);
+        for byte in self.0 {
+            use fmt::Write;
+            write!(encoded, "{byte:02x}").expect("writing to a String succeeds");
+        }
+        serializer.serialize_str(&encoded)
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for Hex<N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let encoded = <&str>::deserialize(deserializer)?;
+        let bytes = encoded.as_bytes();
+        if bytes.len() != N * 2 || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(de::Error::custom(
+                "expected fixed-width lowercase hexadecimal",
+            ));
+        }
+        let mut result = [0; N];
+        for (byte, pair) in result.iter_mut().zip(bytes.as_chunks::<2>().0) {
+            let digit = |b| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
+            *byte = (digit(pair[0]) << 4) | digit(pair[1]);
+        }
+        Ok(Self(result))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(crate) struct List<T, const N: usize>(pub Vec<T>);
+
+impl<T, const N: usize> List<T, N> {
+    fn map_from<U>(
+        input: &[U],
+        convert: impl FnMut(&U) -> Result<T, Error>,
+    ) -> Result<Self, Error> {
+        if input.len() > N {
+            return Err(Error::Limit("snapshot collection"));
+        }
+        input
+            .iter()
+            .map(convert)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    fn unpack<U>(self, convert: impl FnMut(T) -> Result<U, Error>) -> Result<Vec<U>, Error> {
+        self.0.into_iter().map(convert).collect()
+    }
+}
+
+impl<'de, T: Deserialize<'de>, const N: usize> Deserialize<'de> for List<T, N> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Bounded<T, const N: usize>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>, const N: usize> Visitor<'de> for Bounded<T, N> {
+            type Value = List<T, N>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(formatter, "an array of at most {N} items")
+            }
+
+            fn visit_seq<S: SeqAccess<'de>>(
+                self,
+                mut sequence: S,
+            ) -> Result<Self::Value, S::Error> {
+                if sequence.size_hint().is_some_and(|size| size > N) {
+                    return Err(de::Error::custom("snapshot collection is too long"));
+                }
+                let mut values = Vec::new();
+                while values.len() < N {
+                    let Some(value) = sequence.next_element()? else {
+                        return Ok(List(values));
+                    };
+                    values.push(value);
+                }
+                if sequence.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(de::Error::custom("snapshot collection is too long"));
+                }
+                Ok(List(values))
+            }
+        }
+
+        deserializer.deserialize_seq(Bounded::<T, N>(std::marker::PhantomData))
+    }
+}
+
+/// SHA-256 digest of the canonical bytes of a record or media original.
+pub type Digest = [u8; 32];
+
+pub(crate) fn digest(bytes: &[u8]) -> Digest {
+    Sha256::digest(bytes).into()
+}
+
+struct BoundedBytes<const N: usize>(Vec<u8>);
+
+impl<const N: usize> io::Write for BoundedBytes<N> {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        if input.len() > N - self.0.len() {
+            return Err(io::Error::other("project record byte limit"));
+        }
+        self.0.extend_from_slice(input);
+        Ok(input.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn encode<const N: usize>(record: &impl Serialize) -> Result<Vec<u8>, Error> {
+    let mut buffer = BoundedBytes::<N>(Vec::new());
+    serde_json::to_writer(&mut buffer, record).map_err(|error| {
+        if error.is_io() {
+            Error::Limit("record bytes")
+        } else {
+            Error::Json(error)
+        }
+    })?;
+    Ok(buffer.0)
+}
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub project: Project,
+    pub payload: Arc<[u8]>,
+    pub digest: Digest,
+}
+
+impl Snapshot {
+    pub fn new(project: Project) -> Result<Self, Error> {
+        let record = Document::from_project(&project)?;
+        let payload = encode::<MAX_SNAPSHOT>(&record)?;
+        let digest = digest(&payload);
+        Ok(Self {
+            project,
+            payload: payload.into(),
+            digest,
+        })
+    }
+
+    pub fn load(payload: Vec<u8>, expected: Digest) -> Result<Self, Error> {
+        if payload.len() > MAX_SNAPSHOT {
+            return Err(Error::Limit("snapshot bytes"));
+        }
+        if digest(&payload) != expected {
+            return Err(Error::Invalid("snapshot checksum"));
+        }
+        let project = serde_json::from_slice::<Document>(&payload)?.into_project()?;
+        // Checked constructors can canonicalize input. Reject drift from the
+        // persisted representation (including silently replaced exact values).
+        let canonical = Self::new(project)?;
+        if canonical.payload.as_ref() != payload {
+            return Err(Error::Invalid("noncanonical snapshot"));
+        }
+        Ok(canonical)
+    }
+}
+
+type Id = Hex<16>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    id: Id,
+    revision: Hex<8>,
+    watermark: Id,
+    measures: List<MeasureRecord, { Timeline::MAX_OCCURRENCES }>,
+    form: List<Id, { Timeline::MAX_OCCURRENCES }>,
+    tempos: List<TempoRecord, { TempoMap::MAX_CHANGES }>,
+    score: Option<ScoreRecord>,
+    sources: List<SourceRecord, { Media::MAX_SOURCES }>,
+    tracks: List<TrackRecord, { Media::MAX_TRACKS }>,
+}
+
+impl Document {
+    fn from_project(project: &Project) -> Result<Self, Error> {
+        let timeline = project.timeline();
+        if !timeline.repeat_markers().is_empty() || !timeline.written_tempos().is_empty() {
+            return Err(Error::Unsupported(
+                "authored repeat markers or written tempos",
+            ));
+        }
+        Ok(Self {
+            version: FORMAT,
+            id: Hex(project.id().to_bytes()),
+            revision: Hex(project.revision().get().to_be_bytes()),
+            watermark: Hex(project.identity_watermark()),
+            measures: List::map_from(timeline.measures(), |m| {
+                Ok(MeasureRecord {
+                    id: Hex(m.id().to_bytes()),
+                    length: m.actual_length().value().into(),
+                    meter: m
+                        .time_signature()
+                        .map(|meter| (meter.numerator(), meter.denominator())),
+                    pickup: m.is_pickup(),
+                })
+            })?,
+            form: List(timeline.form().map(|m| Hex(m.to_bytes())).collect()),
+            tempos: List::map_from(timeline.tempo().changes(), |tempo| {
+                Ok(TempoRecord {
+                    at: tempo.at().quarters().into(),
+                    beat: tempo.mark().beat().into(),
+                    per_minute: tempo.mark().per_minute().into(),
+                })
+            })?,
+            score: project.score().map(ScoreRecord::from_score).transpose()?,
+            sources: List::map_from(project.media().sources(), |source| {
+                Ok(SourceRecord {
+                    id: Hex(source.id().to_bytes()),
+                    hertz: source.rate().hertz(),
+                    frames: source.frames(),
+                })
+            })?,
+            tracks: List::map_from(project.media().tracks(), TrackRecord::from_track)?,
+        })
+    }
+
+    fn into_project(self) -> Result<Project, Error> {
+        if self.version != FORMAT {
+            return Err(Error::Format);
+        }
+        let timeline = Timeline::new(self.measures.unpack(MeasureRecord::into_measure)?)?
+            .with_form(self.form.unpack(|id| Ok(MeasureId::from_bytes(id.0)?))?)?
+            .with_tempo(TempoMap::new(
+                self.tempos.unpack(TempoRecord::into_change)?,
+            )?);
+        let score = self.score.map(ScoreRecord::into_score).transpose()?;
+        let media = Media::new(
+            self.sources.unpack(|s| {
+                Ok(Source::new(
+                    SourceId::from_bytes(s.id.0)?,
+                    SampleRate::new(s.hertz)?,
+                    s.frames,
+                )?)
+            })?,
+            self.tracks.unpack(TrackRecord::into_track)?,
+        )?;
+        let project =
+            Project::with_media(ProjectId::from_bytes(self.id.0)?, timeline, score, media)?;
+        Ok(project.resume(
+            Revision::new(u64::from_be_bytes(self.revision.0)),
+            self.watermark.0,
+        )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasureRecord {
+    id: Id,
+    length: Fraction,
+    meter: Option<(u8, u8)>,
+    pickup: bool,
+}
+
+impl MeasureRecord {
+    fn into_measure(self) -> Result<Measure, Error> {
+        let id = MeasureId::from_bytes(self.id.0)?;
+        let length = OrdinaryLength::new(self.length.into_rational()?)?;
+        match (self.meter, self.pickup) {
+            (Some((top, bottom)), pickup) => Ok(Measure::with_meter(
+                id,
+                length,
+                TimeSignature::new(top, bottom)?,
+                if pickup {
+                    MeasureKind::Pickup
+                } else {
+                    MeasureKind::Regular
+                },
+            )?),
+            (None, false) => Ok(Measure::new(id, length)),
+            (None, true) => Err(Error::Invalid("pickup without meter")),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Fraction(i64, u64);
+
+impl From<Rational> for Fraction {
+    fn from(value: Rational) -> Self {
+        Self(value.numerator(), value.denominator())
+    }
+}
+
+impl Fraction {
+    fn into_rational(self) -> Result<Rational, Error> {
+        Ok(Rational::new(self.0, self.1)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TempoRecord {
+    at: Fraction,
+    beat: Rhythm,
+    per_minute: Fraction,
+}
+
+impl TempoRecord {
+    fn into_change(self) -> Result<TempoChange, Error> {
+        Ok(TempoChange::new(
+            PerformancePosition::new(self.at.into_rational()?),
+            TempoMark::new(self.beat.into_written()?, self.per_minute.into_rational()?)?,
+        ))
+    }
+}
+
+macro_rules! wire_enum {
+    ($wire:ident, $domain:ident, $($variant:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum $wire { $($variant),+ }
+
+        impl From<$domain> for $wire {
+            fn from(value: $domain) -> Self {
+                match value { $($domain::$variant => Self::$variant),+ }
+            }
+        }
+
+        impl From<$wire> for $domain {
+            fn from(value: $wire) -> Self {
+                match value { $($wire::$variant => Self::$variant),+ }
+            }
+        }
+    };
+}
+
+wire_enum!(
+    Base,
+    NoteValue,
+    Whole,
+    Half,
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    SixtyFourth,
+    HundredTwentyEighth
+);
+wire_enum!(Letter, Step, C, D, E, F, G, A, B);
+wire_enum!(
+    Accidental,
+    Alteration,
+    DoubleFlat,
+    Flat,
+    Natural,
+    Sharp,
+    DoubleSharp
+);
+wire_enum!(
+    ClefRecord,
+    Clef,
+    Treble,
+    Bass,
+    Alto,
+    Tenor,
+    TrebleOctaveDown,
+    BassOctaveDown,
+    Percussion
+);
+wire_enum!(Level, Dynamic, Ppp, Pp, P, Mp, Mf, F, Ff, Fff);
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Rhythm(Base, u8, Option<(u16, u16)>);
+
+impl From<WrittenValue> for Rhythm {
+    fn from(value: WrittenValue) -> Self {
+        Self(
+            value.base().into(),
+            value.dots(),
+            value.tuplet().map(|t| (t.actual(), t.normal())),
+        )
+    }
+}
+
+impl Rhythm {
+    pub(crate) fn into_written(self) -> Result<WrittenValue, Error> {
+        match self.2 {
+            Some((actual, normal)) => Ok(WrittenValue::with_tuplet(
+                self.0.into(),
+                self.1,
+                TupletRatio::new(actual, normal)?,
+            )?),
+            None => Ok(WrittenValue::new(self.0.into(), self.1)?),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Position(Id, Fraction);
+
+impl From<MeasurePosition> for Position {
+    fn from(value: MeasurePosition) -> Self {
+        Self(
+            Hex(value.measure().to_bytes()),
+            value.offset().value().into(),
+        )
+    }
+}
+
+impl Position {
+    pub(crate) fn into_position(self) -> Result<MeasurePosition, Error> {
+        Ok(MeasurePosition::new(
+            MeasureId::from_bytes(self.0.0)?,
+            LocalOffset::new(self.1.into_rational()?)?,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Pitch(Letter, Accidental, i8);
+
+impl From<SpelledPitch> for Pitch {
+    fn from(pitch: SpelledPitch) -> Self {
+        Self(
+            pitch.step().into(),
+            pitch.alteration().into(),
+            pitch.octave(),
+        )
+    }
+}
+
+impl Pitch {
+    pub(crate) fn into_pitch(self) -> Result<SpelledPitch, Error> {
+        Ok(SpelledPitch::new(self.0.into(), self.1.into(), self.2)?)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Stop(u8, u8);
+
+impl From<Fingering> for Stop {
+    fn from(stop: Fingering) -> Self {
+        Self(stop.string().get(), stop.fret().get())
+    }
+}
+
+impl Stop {
+    pub(crate) fn into_stop(self) -> Result<Fingering, Error> {
+        Ok(Fingering::new(
+            StringNumber::new(self.0)?,
+            Fret::new(self.1),
+        ))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScoreRecord {
+    parts: List<PartRecord, { Score::MAX_PARTS }>,
+}
+
+impl ScoreRecord {
+    fn from_score(score: &Score) -> Result<Self, Error> {
+        if !score.ties().is_empty() {
+            return Err(Error::Unsupported("ties"));
+        }
+        Ok(Self {
+            parts: List::map_from(score.parts(), PartRecord::from_part)?,
+        })
+    }
+
+    fn into_score(self) -> Result<Score, Error> {
+        Ok(Score::new(self.parts.unpack(PartRecord::into_part)?)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartRecord {
+    id: Id,
+    instrument: Instrument,
+    staves: List<StaffRecord, { Part::MAX_STAVES }>,
+}
+
+impl PartRecord {
+    fn from_part(part: &Part) -> Result<Self, Error> {
+        let instrument = match part.instrument() {
+            InstrumentAssignment::Fretted(frets) => Instrument::Fretted {
+                tuning: List::map_from(frets.tuning().open_strings(), |pitch| Ok((*pitch).into()))?,
+                highest: frets.highest_fret().get(),
+                capo: frets.capo().fret(),
+                transpose: transpose(frets.transposition()),
+            },
+            InstrumentAssignment::Pitched(pitched) => {
+                Instrument::Pitched(transpose(pitched.transposition()))
+            }
+            InstrumentAssignment::Percussion(_) => {
+                return Err(Error::Unsupported("percussion kits"));
+            }
+        };
+        Ok(Self {
+            id: Hex(part.id().to_bytes()),
+            instrument,
+            staves: List::map_from(part.staves(), StaffRecord::from_staff)?,
+        })
+    }
+
+    fn into_part(self) -> Result<Part, Error> {
+        let instrument = match self.instrument {
+            Instrument::Fretted {
+                tuning,
+                highest,
+                capo,
+                transpose: (diatonic, chromatic),
+            } => InstrumentAssignment::fretted_instrument(
+                Tuning::new(tuning.unpack(Pitch::into_pitch)?)?,
+                Fret::new(highest),
+                Capo::at_fret(capo),
+                Transposition::new(diatonic, chromatic),
+            )?,
+            Instrument::Pitched((diatonic, chromatic)) => {
+                InstrumentAssignment::pitched_instrument(Transposition::new(diatonic, chromatic))
+            }
+        };
+        Ok(Part::new(
+            PartId::from_bytes(self.id.0)?,
+            instrument,
+            self.staves.unpack(StaffRecord::into_staff)?,
+        )?)
+    }
+}
+
+fn transpose(value: Transposition) -> (i8, i8) {
+    (value.diatonic(), value.chromatic())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Instrument {
+    Fretted {
+        tuning: List<Pitch, 255>,
+        highest: u8,
+        capo: u8,
+        transpose: (i8, i8),
+    },
+    Pitched((i8, i8)),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StaffRecord {
+    id: Id,
+    voices: List<VoiceRecord, { Staff::MAX_VOICES }>,
+    clefs: List<(Position, ClefRecord), { Staff::MAX_CLEFS }>,
+    keys: List<(Id, i8), { Staff::MAX_KEY_CHANGES }>,
+    dynamics: List<(Position, Option<u8>, Level), { Staff::MAX_DYNAMICS }>,
+}
+
+impl StaffRecord {
+    fn from_staff(staff: &Staff) -> Result<Self, Error> {
+        Ok(Self {
+            id: Hex(staff.id().to_bytes()),
+            voices: List::map_from(staff.voices(), VoiceRecord::from_voice)?,
+            clefs: List::map_from(staff.clefs(), |c| {
+                Ok((c.position().into(), c.clef().into()))
+            })?,
+            keys: List::map_from(staff.key_changes(), |k| {
+                Ok((Hex(k.measure().to_bytes()), k.written().fifths()))
+            })?,
+            dynamics: List::map_from(staff.dynamics(), |d| {
+                Ok((
+                    d.position().into(),
+                    d.voice_scope().map(VoiceNumber::get),
+                    d.dynamic().into(),
+                ))
+            })?,
+        })
+    }
+
+    fn into_staff(self) -> Result<Staff, Error> {
+        Ok(Staff::new(
+            StaffId::from_bytes(self.id.0)?,
+            self.voices.unpack(VoiceRecord::into_voice)?,
+        )?
+        .with_clefs(
+            self.clefs
+                .unpack(|(at, clef)| Ok(ClefChange::new(at.into_position()?, clef.into())))?,
+        )?
+        .with_key_changes(self.keys.unpack(|(id, fifths)| {
+            Ok(KeyChange::new(
+                MeasureId::from_bytes(id.0)?,
+                KeySignature::new(fifths)?,
+            ))
+        })?)?
+        .with_dynamics(self.dynamics.unpack(|(at, voice, level)| {
+            Ok(DynamicMark::new(
+                at.into_position()?,
+                voice.map(VoiceNumber::new).transpose()?,
+                level.into(),
+            ))
+        })?)?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceRecord {
+    number: u8,
+    events: List<EventRecord, { Voice::MAX_EVENTS }>,
+}
+
+impl VoiceRecord {
+    fn from_voice(voice: &Voice) -> Result<Self, Error> {
+        if !voice.grace_events().is_empty() {
+            return Err(Error::Unsupported("grace events"));
+        }
+        Ok(Self {
+            number: voice.number().get(),
+            events: List::map_from(voice.events(), EventRecord::from_event)?,
+        })
+    }
+
+    fn into_voice(self) -> Result<Voice, Error> {
+        Ok(Voice::new(
+            VoiceNumber::new(self.number)?,
+            self.events.unpack(EventRecord::into_event)?,
+        )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventRecord {
+    id: Id,
+    at: Position,
+    rhythm: Rhythm,
+    notes: List<NoteRecord, { Event::MAX_NOTES }>,
+}
+
+impl EventRecord {
+    fn from_event(event: &Event) -> Result<Self, Error> {
+        Ok(Self {
+            id: Hex(event.id().to_bytes()),
+            at: event.position().into(),
+            rhythm: event.written_value().into(),
+            notes: List::map_from(event.notes(), NoteRecord::from_note)?,
+        })
+    }
+
+    fn into_event(self) -> Result<Event, Error> {
+        let id = EventId::from_bytes(self.id.0)?;
+        let at = self.at.into_position()?;
+        let rhythm = self.rhythm.into_written()?;
+        if self.notes.0.is_empty() {
+            return Ok(Event::rest(id, at, rhythm)?);
+        }
+        Ok(Event::chord(
+            id,
+            at,
+            rhythm,
+            self.notes.unpack(NoteRecord::into_note)?,
+        )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoteRecord {
+    id: Id,
+    sounding: Pitch,
+    stop: Option<Stop>,
+    written: Option<Pitch>,
+}
+
+impl NoteRecord {
+    fn from_note(note: &Note) -> Result<Self, Error> {
+        let sounding = note
+            .sounding()
+            .ok_or(Error::Unsupported("unpitched notes"))?;
+        Ok(Self {
+            id: Hex(note.id().to_bytes()),
+            sounding: sounding.into(),
+            stop: note.fingering().map(Into::into),
+            written: note.written_override().map(Into::into),
+        })
+    }
+
+    fn into_note(self) -> Result<Note, Error> {
+        let id = NoteId::from_bytes(self.id.0)?;
+        let sounding = self.sounding.into_pitch()?;
+        let note = match self.stop {
+            Some(stop) => Note::fretted(id, sounding, stop.into_stop()?),
+            None => Note::pitched(id, sounding),
+        };
+        match self.written {
+            Some(pitch) => Ok(note.with_written_override(pitch.into_pitch()?)?),
+            None => Ok(note),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceRecord {
+    id: Id,
+    hertz: u32,
+    frames: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrackRecord {
+    id: Id,
+    clips: List<ClipRecord, { Track::MAX_CLIPS }>,
+}
+
+impl TrackRecord {
+    fn from_track(track: &Track) -> Result<Self, Error> {
+        Ok(Self {
+            id: Hex(track.id().to_bytes()),
+            clips: List::map_from(track.clips(), ClipRecord::from_clip)?,
+        })
+    }
+
+    fn into_track(self) -> Result<Track, Error> {
+        Ok(Track::new(
+            TrackId::from_bytes(self.id.0)?,
+            self.clips.unpack(ClipRecord::into_clip)?,
+        )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClipRecord {
+    id: Id,
+    source: Id,
+    range: (u64, u64),
+    anchor: AnchorRecord,
+    link: Option<(Id, u32, Fraction)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AnchorRecord {
+    Beat(Fraction),
+    Elapsed(Fraction),
+}
+
+impl ClipRecord {
+    fn from_clip(clip: &Clip) -> Result<Self, Error> {
+        let range = clip.range();
+        Ok(Self {
+            id: Hex(clip.id().to_bytes()),
+            source: Hex(clip.source().to_bytes()),
+            range: (range.start().get(), range.end().get()),
+            anchor: match clip.anchor() {
+                Anchor::Beat(position) => AnchorRecord::Beat(position.quarters().into()),
+                Anchor::Elapsed(time) => AnchorRecord::Elapsed(
+                    time.exact_seconds()
+                        .ok_or(Error::Unsupported(
+                            "elapsed anchor exceeds exact rational range",
+                        ))?
+                        .into(),
+                ),
+            },
+            link: clip.link().map(|link| {
+                let occurrence = link.occurrence();
+                (
+                    Hex(occurrence.measure().to_bytes()),
+                    occurrence.pass(),
+                    link.start().quarters().into(),
+                )
+            }),
+        })
+    }
+
+    fn into_clip(self) -> Result<Clip, Error> {
+        let clip = Clip::new(
+            ClipId::from_bytes(self.id.0)?,
+            SourceId::from_bytes(self.source.0)?,
+            SourceRange::new(
+                SourceFrame::new(self.range.0),
+                SourceFrame::new(self.range.1),
+            )?,
+            match self.anchor {
+                AnchorRecord::Beat(at) => {
+                    Anchor::Beat(PerformancePosition::new(at.into_rational()?))
+                }
+                AnchorRecord::Elapsed(at) => {
+                    Anchor::Elapsed(ElapsedTime::from_seconds(at.into_rational()?))
+                }
+            },
+        );
+        match self.link {
+            Some((id, pass, start)) => Ok(clip.with_link(OccurrenceLink::new(
+                Occurrence::new(MeasureId::from_bytes(id.0)?, pass)?,
+                PerformancePosition::new(start.into_rational()?),
+            ))),
+            None => Ok(clip),
+        }
+    }
+}

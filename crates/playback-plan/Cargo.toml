@@ -1,0 +1,12 @@
+[package]
+name = "librecompose-playback-plan"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+librecompose-project-core = { path = "../project-core" }
+
+[lints]
+workspace = true

@@ -460,8 +460,15 @@ struct Step {
 /// An accepted request and its receipt.
 #[derive(Debug)]
 struct Accepted {
-    request: Request,
+    expected: Revision,
+    intent: AcceptedIntent,
     receipt: Receipt,
+}
+
+#[derive(Debug)]
+enum AcceptedIntent {
+    Action(Action),
+    Restore(Project),
 }
 
 /// The effect of an operation that passed every check, ready to commit.
@@ -622,6 +629,83 @@ impl CommandService {
     /// grant.
     pub fn submit(&mut self, request: Request) -> Result<Receipt, CommandError> {
         self.serve(None, request)
+    }
+
+    /// Checks a candidate snapshot in the trusted host before publishing it.
+    ///
+    /// The check runs only when this request would publish a new snapshot,
+    /// after the usual scope, retry and candidate checks. Returning an error
+    /// leaves music, revision, receipt and history untouched. Entity identities
+    /// already issued are still retired, just as on a rejected batch.
+    pub fn submit_checked<E>(
+        &mut self,
+        request: Request,
+        check: impl FnOnce(&Project) -> Result<(), E>,
+    ) -> Result<Result<Receipt, E>, CommandError> {
+        self.serve_checked(None, request, check)
+    }
+
+    /// Publishes an earlier validated snapshot as one ordinary undoable edit.
+    ///
+    /// The trusted host must resolve a specific stored version and establish
+    /// that it belongs to the same lineage before calling. A delegate cannot
+    /// call this method. Complete content equality preserves both stacks.
+    /// The publication preserves the largest retired identity watermark.
+    pub fn restore_trusted(
+        &mut self,
+        candidate: Project,
+        session: SessionId,
+        expected: Revision,
+        operation: OperationId,
+    ) -> Result<Receipt, CommandError> {
+        let project = candidate.id();
+        if project != self.snapshot.id() {
+            return Err(CommandError::WrongProject(project));
+        }
+        if session != self.session {
+            return Err(CommandError::WrongSession(session));
+        }
+        if let Some(accepted) = self.receipts.get(&(None, operation)) {
+            return match &accepted.intent {
+                AcceptedIntent::Restore(held)
+                    if accepted.expected == expected
+                        && held == &candidate
+                        && held.revision() == candidate.revision()
+                        && held.identity_watermark() == candidate.identity_watermark() =>
+                {
+                    Ok(accepted.receipt.clone())
+                }
+                _ => Err(CommandError::OperationConflict(operation)),
+            };
+        }
+        if expected != self.revision() {
+            return Err(CommandError::StaleRevision {
+                expected,
+                current: self.revision(),
+            });
+        }
+        let plan = if candidate == self.snapshot {
+            Plan::Keep(Outcome::Unchanged)
+        } else {
+            self.plan_publication(
+                candidate
+                    .clone()
+                    .with_identity_sequence(self.snapshot.identity_sequence()),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                vec![Dependency::Document],
+            )?
+        };
+        Ok(self.commit(
+            operation,
+            None,
+            expected,
+            AcceptedIntent::Restore(candidate),
+            plan,
+            Settle::Nothing,
+        ))
     }
 
     /// Records that the musician reviewed a proposal, and returns the review
@@ -802,6 +886,16 @@ impl CommandService {
         delegate: Option<GrantId>,
         request: Request,
     ) -> Result<Receipt, CommandError> {
+        self.serve_checked(delegate, request, |_| Ok::<_, std::convert::Infallible>(()))
+            .map(|checked| checked.unwrap_or_else(|impossible| match impossible {}))
+    }
+
+    fn serve_checked<E>(
+        &mut self,
+        delegate: Option<GrantId>,
+        request: Request,
+        check: impl FnOnce(&Project) -> Result<(), E>,
+    ) -> Result<Result<Receipt, E>, CommandError> {
         if request.project != self.snapshot.id() {
             return Err(CommandError::WrongProject(request.project));
         }
@@ -820,8 +914,10 @@ impl CommandService {
             }
         }
         if let Some(accepted) = self.receipts.get(&(delegate, request.operation)) {
-            return if accepted.request == request {
-                Ok(accepted.receipt.clone())
+            return if accepted.expected == request.expected
+                && matches!(&accepted.intent, AcceptedIntent::Action(action) if *action == request.action)
+            {
+                Ok(Ok(accepted.receipt.clone()))
             } else {
                 Err(CommandError::OperationConflict(request.operation))
             };
@@ -872,7 +968,19 @@ impl CommandService {
             Action::Approve { proposal, review } => self.plan_approval(*proposal, *review)?,
             Action::Discard { proposal } => self.plan_discard(delegate, *proposal)?,
         };
-        Ok(self.commit(request, delegate, plan, settle))
+        if let Plan::Publish(publication) = &plan
+            && let Err(error) = check(&publication.snapshot)
+        {
+            return Ok(Err(error));
+        }
+        Ok(Ok(self.commit(
+            request.operation,
+            delegate,
+            request.expected,
+            AcceptedIntent::Action(request.action),
+            plan,
+            settle,
+        )))
     }
 
     /// Keeps a new proposal and the session identities issued for it.
@@ -1323,8 +1431,10 @@ impl CommandService {
     /// change together.
     fn commit(
         &mut self,
-        request: Request,
+        operation: OperationId,
         delegate: Option<GrantId>,
+        expected: Revision,
+        intent: AcceptedIntent,
         plan: Plan,
         settle: Settle,
     ) -> Receipt {
@@ -1393,14 +1503,15 @@ impl CommandService {
             }
         }
         let receipt = Receipt {
-            operation: request.operation,
+            operation,
             revision: self.revision(),
             outcome,
         };
         self.receipts.insert(
-            (delegate, request.operation),
+            (delegate, operation),
             Accepted {
-                request,
+                expected,
+                intent,
                 receipt: receipt.clone(),
             },
         );
@@ -1701,7 +1812,14 @@ mod tests {
             writes: vec![Dependency::Instrument(PartId::new(1).unwrap())],
         }));
         let retune = request(&service, 2, edit([]));
-        service.commit(retune, None, plan, Settle::Nothing);
+        service.commit(
+            retune.operation,
+            None,
+            retune.expected,
+            super::AcceptedIntent::Action(retune.action),
+            plan,
+            Settle::Nothing,
+        );
 
         assert_eq!(
             service.review(proposal, Evidence::ScoreOnly),

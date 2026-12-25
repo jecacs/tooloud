@@ -186,6 +186,14 @@ impl ElapsedTime {
         Self(Fraction::from_rational(seconds))
     }
 
+    /// Exposes exact seconds when the value fits a [`Rational`].
+    ///
+    /// Wide arithmetic can exceed this range. A storage format using this
+    /// accessor must refuse those values.
+    pub fn exact_seconds(&self) -> Option<Rational> {
+        self.0.to_rational()
+    }
+
     /// Returns the exact time of output frame `frame` at `rate`, `frame /
     /// rate` seconds.
     ///

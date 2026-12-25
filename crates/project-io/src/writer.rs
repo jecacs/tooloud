@@ -1,0 +1,784 @@
+//! One serialized command service and session per durable writer.
+
+use std::{collections::BTreeMap, path::Path};
+
+use librecompose_project_core::{
+    Action, CommandService, EventId, MeasurePosition, NoteDescription, NoteId, OperationId,
+    Playability, Project, SessionId, SpelledPitch, VoiceSlot, WrittenValue,
+};
+
+use crate::{
+    Error,
+    catalog::{Catalog, Original, SourceIdentity},
+    codec::{Digest, Snapshot},
+    database::{Database, Header, Loaded, Mutation},
+    operation::{Effect, Envelope, Intent, Receipt, Recorded, Request, Scope, VersionId},
+};
+
+/// A checked earlier Save. Its version ID, contents and digest never change.
+pub struct SavedVersion {
+    /// Immutable version identifier in the originating lineage.
+    pub id: VersionId,
+    /// Snapshot as captured by Save, including its original revision.
+    pub project: Project,
+    /// Digest of the exact snapshot payload.
+    pub digest: Digest,
+}
+
+/// Observable differences between two versions, in stable identity order.
+pub struct VersionDiff {
+    /// Stable source notes added, removed or changed, including pitch spelling and stop.
+    pub notes: Vec<NoteChange>,
+    /// Inserted, removed and structurally changed events, including rests and chords.
+    pub events: Vec<EventChange>,
+    /// Whether the measure grid, performance form or tempo differs.
+    pub timeline_changed: bool,
+    /// Whether the complete score content differs.
+    pub score_changed: bool,
+    /// Whether media sources or placement differs.
+    pub media_changed: bool,
+}
+
+/// A changed note, keyed by its stable source identity.
+pub struct NoteChange {
+    /// Stable source note.
+    pub id: NoteId,
+    /// Written and sounding facts, including the source event identity.
+    pub before: Option<NoteDescription>,
+    /// Written and sounding facts after the change.
+    pub after: Option<NoteDescription>,
+    /// Explicit written spelling before the change, when present.
+    pub before_override: Option<SpelledPitch>,
+    /// Explicit written spelling after the change, when present.
+    pub after_override: Option<SpelledPitch>,
+}
+
+/// A changed rhythmic event, including its staff and voice.
+pub struct EventChange {
+    /// Stable source event.
+    pub id: EventId,
+    /// Original written event.
+    pub before: Option<WrittenEvent>,
+    /// Changed written event.
+    pub after: Option<WrittenEvent>,
+}
+
+/// Stored musical facts about a rhythmic event.
+#[derive(Debug, Eq, PartialEq)]
+pub struct WrittenEvent {
+    /// Staff and voice of the event.
+    pub voice: VoiceSlot,
+    /// Onset within the measure.
+    pub at: MeasurePosition,
+    /// Written rhythm, including dot and tuplet spelling.
+    pub value: WrittenValue,
+    /// Notes in chord order. Empty denotes a rest.
+    pub notes: Vec<NoteId>,
+}
+
+/// Exact recovery candidate observed under this writer generation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecoveryOffer {
+    scope: Scope,
+    generation: i64,
+    digest: Digest,
+}
+
+impl RecoveryOffer {
+    /// Digest of the confirmed unsaved snapshot.
+    pub fn digest(&self) -> Digest {
+        self.digest
+    }
+}
+
+/// A process-local Save capture capability. The original request survives it.
+#[derive(Debug)]
+pub struct SaveTicket {
+    scope: Scope,
+    session: SessionId,
+    number: u64,
+}
+
+/// Beginning a Save either captures work or resolves a durable historical retry.
+pub enum SaveStart {
+    /// A new Save captured a snapshot.
+    Captured(SaveTicket),
+    /// The original Save had already committed.
+    AlreadySaved(Receipt),
+}
+
+/// Result of attempting to close after an explicit Save.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveClose {
+    /// The latest content is saved and all handles have been released.
+    Closed,
+    /// Newer working content remains dirty and the writer is still open.
+    KeptOpen,
+}
+
+struct Pending {
+    number: u64,
+    request: Request,
+    captured: Snapshot,
+}
+
+/// The exclusive writer for a private local project directory.
+///
+/// After uncertainty the writer keeps its last confirmed snapshot available
+/// and fences durable replies and mutations until it is dropped and reopened.
+pub struct Writer {
+    database: Option<Database>,
+    header: Header,
+    catalog: Catalog,
+    work: Option<Snapshot>,
+    saved: Option<Snapshot>,
+    service: Option<CommandService>,
+    recovery: bool,
+    fenced: bool,
+    save_serial: u64,
+    pending: Option<Pending>,
+}
+
+impl Writer {
+    /// Initializes a fresh empty private directory with confirmed unsaved work.
+    pub fn create(
+        path: impl AsRef<Path>,
+        project: Project,
+        originals: &[Original<'_>],
+    ) -> Result<Self, Error> {
+        let (database, loaded) =
+            Database::create(path.as_ref(), Snapshot::new(project)?, originals)?;
+        Ok(Self::from_loaded(database, loaded, false))
+    }
+
+    /// Reopens an existing project and verifies the state under a durable barrier.
+    ///
+    /// Interrupted unsaved work remains available via a separate recovery offer.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let (database, loaded) = Database::open(path.as_ref())?;
+        let recovery = loaded.work.as_ref().map(|work| &work.project)
+            != loaded.saved.as_ref().map(|saved| &saved.project);
+        Ok(Self::from_loaded(database, loaded, recovery))
+    }
+
+    fn from_loaded(database: Database, loaded: Loaded, recovery: bool) -> Self {
+        let Loaded {
+            header,
+            work,
+            saved,
+            catalog,
+        } = loaded;
+        let service = if recovery {
+            None
+        } else {
+            work.as_ref()
+                .map(|work| CommandService::open(work.project.clone(), header.session))
+        };
+        Self {
+            database: Some(database),
+            header,
+            catalog,
+            work,
+            saved,
+            service,
+            recovery,
+            fenced: false,
+            save_serial: 0,
+            pending: None,
+        }
+    }
+
+    /// Project and lineage to address in commands.
+    pub fn scope(&self) -> Scope {
+        self.header.scope
+    }
+
+    /// Writer's current local session identity.
+    pub fn session(&self) -> SessionId {
+        self.header.session
+    }
+
+    /// Last confirmed generation.
+    pub fn generation(&self) -> u64 {
+        self.header.generation.unsigned_abs()
+    }
+
+    /// Current confirmed editable content. Pending recovery leaves the saved
+    /// snapshot visible here and the work separately inspectable.
+    pub fn current(&self) -> Option<&Project> {
+        let visible = if self.recovery {
+            &self.saved
+        } else {
+            &self.work
+        };
+        visible.as_ref().map(|snapshot| &snapshot.project)
+    }
+
+    /// Immutable ID of the latest explicit Save, if any.
+    pub fn current_version(&self) -> Option<VersionId> {
+        self.header.saved.map(|generation| VersionId {
+            lineage: self.scope().lineage,
+            generation,
+        })
+    }
+
+    /// Whether work differs from the last saved musical and media content.
+    pub fn is_dirty(&self) -> bool {
+        self.work.as_ref().map(|w| &w.project) != self.saved.as_ref().map(|s| &s.project)
+    }
+
+    /// Session Undo and Redo depths.
+    pub fn history(&self) -> (usize, usize) {
+        self.service.as_ref().map_or((0, 0), |service| {
+            (service.undo_stack().len(), service.redo_stack().len())
+        })
+    }
+
+    /// Ordered original media identities for the project.
+    pub fn sources(&self) -> Result<Vec<SourceIdentity>, Error> {
+        self.catalog.identities()
+    }
+
+    /// Effective writer journal mode and SQLite's synchronous integer.
+    pub fn journal_settings(&self) -> Result<(String, i32), Error> {
+        self.database()?.journal_settings()
+    }
+
+    /// Binds an edit or history operation to the current session and revision.
+    pub fn request(&self, operation: OperationId, intent: Intent) -> Request {
+        Request {
+            scope: self.scope(),
+            session: self.session(),
+            operation,
+            expected: self.header.revision,
+            intent,
+        }
+    }
+
+    /// Captures the envelope for a Save. The ticket captures the actual snapshot.
+    pub fn save_request(&self, operation: OperationId) -> Result<Request, Error> {
+        self.ready()?;
+        let work = self.work.as_ref().ok_or(Error::NoDocument)?;
+        Ok(self.request(operation, Intent::Save(work.digest)))
+    }
+
+    /// Binds a Discard request to confirmed work, including pending recovery.
+    pub fn discard_request(&self, operation: OperationId) -> Result<Request, Error> {
+        self.database()?;
+        let work = self.work.as_ref().ok_or(Error::NoDocument)?;
+        Ok(self.request(operation, Intent::Discard(work.digest)))
+    }
+
+    /// Looks up an exact request without executing it or asking for current work.
+    ///
+    /// Returns `None` if no operation has been accepted under this identity.
+    pub fn lookup(&self, request: &Request) -> Result<Option<Receipt>, Error> {
+        if request.scope != self.scope() {
+            return Err(Error::Scope);
+        }
+        let database = self.database()?;
+        database.check(&self.header)?;
+        match database.receipt(&self.header, request.operation)? {
+            Some((_, accepted, receipt)) if accepted == *request => {
+                if let Effect::Saved(version) = receipt.effect {
+                    database.version(&self.header, version.generation)?;
+                }
+                Ok(Some(receipt))
+            }
+            Some(_) => Err(Error::OperationConflict),
+            None => Ok(None),
+        }
+    }
+
+    /// Executes and commits a typed edit, Undo, Redo or restore.
+    ///
+    /// An exact prior acceptance returns the durable historical result.
+    pub fn submit(&mut self, request: &Request) -> Result<Receipt, Error> {
+        if let Some(receipt) = self.lookup(request)? {
+            return Ok(receipt);
+        }
+        self.fresh(request)?;
+        self.ready()?;
+        let encoded = Envelope::encode(request)?;
+        let mut next = self.header.next()?;
+        let candidate = match request.intent {
+            Intent::Restore(version) => Some(self.version(version)?.project),
+            _ => None,
+        };
+        let service = self.service.as_mut().ok_or(Error::NoDocument)?;
+        let mut prepared = None;
+        let check = |candidate: &Project| {
+            prepared = Some(Snapshot::new(candidate.clone())?);
+            Ok::<_, Error>(())
+        };
+        let result = match &request.intent {
+            Intent::Edit(edits) => service.submit_checked(
+                request.core(Action::Edit {
+                    commands: edits.iter().cloned().map(Into::into).collect(),
+                    playability: Playability::Report,
+                }),
+                check,
+            ),
+            Intent::Undo => service.submit_checked(request.core(Action::Undo), check),
+            Intent::Redo => service.submit_checked(request.core(Action::Redo), check),
+            Intent::Restore(_) => service
+                .restore_trusted(
+                    candidate.ok_or(Error::UnknownVersion)?,
+                    request.session,
+                    request.expected,
+                    request.operation,
+                )
+                .map(Ok),
+            _ => return Err(Error::Invalid("use the Save or Discard endpoint")),
+        }
+        .map_err(Error::from)
+        .and_then(|admitted| admitted);
+        let updated = service.snapshot();
+        let result = match result {
+            Err(error) if updated.identity_watermark() == self.header.watermark => {
+                return Err(error);
+            }
+            result => result,
+        };
+        let work = match prepared.map_or_else(|| Snapshot::new(updated.clone()), Ok) {
+            Ok(work) => work,
+            Err(error) => {
+                self.fence();
+                return Err(error);
+            }
+        };
+        next.set_work(Some(&work));
+        match result {
+            Ok(core) => {
+                let receipt =
+                    self.provisional(Receipt::from_core(request, next.generation, core))?;
+                next.last_operation = Some(request.operation);
+                let record = self.provisional(Recorded::new(encoded, &receipt))?;
+                self.commit(next, Some(work), Some((&receipt, &record)), None)?;
+                Ok(receipt)
+            }
+            Err(error) => {
+                // Issued identities are retired even though this binds no receipt.
+                self.commit(next, Some(work), None, None)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Captures the current immutable state for a later explicit Save.
+    pub fn begin_save(&mut self, request: &Request) -> Result<SaveStart, Error> {
+        let known = self.lookup(request)?;
+        let Intent::Save(digest) = request.intent else {
+            return Err(Error::Invalid("expected a Save request"));
+        };
+        if let Some(receipt) = known {
+            return Ok(SaveStart::AlreadySaved(receipt));
+        }
+        self.fresh(request)?;
+        self.ready()?;
+        let work = self.work.as_ref().ok_or(Error::NoDocument)?;
+        if work.digest != digest {
+            return Err(Error::StaleRequest);
+        }
+        if self.pending.is_some() {
+            return Err(Error::SaveInProgress);
+        }
+        self.save_serial = self
+            .save_serial
+            .checked_add(1)
+            .ok_or(Error::Limit("Save tickets"))?;
+        self.pending = Some(Pending {
+            number: self.save_serial,
+            request: request.clone(),
+            captured: work.clone(),
+        });
+        Ok(SaveStart::Captured(SaveTicket {
+            scope: self.scope(),
+            session: self.session(),
+            number: self.save_serial,
+        }))
+    }
+
+    /// Cancels an outstanding capture without changing any music or history.
+    pub fn cancel_save(&mut self, ticket: &SaveTicket) -> Result<(), Error> {
+        self.check_ticket(ticket)?;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// Completes a captured Save. An intervening edit remains unsaved.
+    pub fn finish_save(&mut self, ticket: &SaveTicket) -> Result<Receipt, Error> {
+        self.check_ticket(ticket)?;
+        let pending = self.pending.take().ok_or(Error::StaleToken)?;
+        if let Some(receipt) = self.lookup(&pending.request)? {
+            return Ok(receipt);
+        }
+        self.catalog.verify(&self.database()?.directory)?;
+        let mut next = self.header.next()?;
+        next.saved = Some(next.generation);
+        next.last_operation = Some(pending.request.operation);
+        let receipt = Receipt::at(
+            &pending.request,
+            next.generation,
+            pending.request.expected,
+            Effect::Saved(VersionId {
+                lineage: self.scope().lineage,
+                generation: next.generation,
+            }),
+        );
+        let record = Recorded::new(Envelope::encode(&pending.request)?, &receipt)?;
+        self.commit(
+            next,
+            self.work.clone(),
+            Some((&receipt, &record)),
+            Some(pending.captured),
+        )?;
+        Ok(receipt)
+    }
+
+    /// Completes the Save and closes only if the resulting saved content is current.
+    pub fn finish_save_and_close(
+        &mut self,
+        ticket: &SaveTicket,
+    ) -> Result<(Receipt, SaveClose), Error> {
+        let receipt = self.finish_save(ticket)?;
+        let closed = if self.is_dirty() {
+            SaveClose::KeptOpen
+        } else {
+            self.close();
+            SaveClose::Closed
+        };
+        Ok((receipt, closed))
+    }
+
+    /// Closes a session whose work matches the latest Save.
+    pub fn close_clean(&mut self) -> Result<(), Error> {
+        self.database()?;
+        if self.is_dirty() {
+            return Err(Error::Unsaved);
+        }
+        self.close();
+        Ok(())
+    }
+
+    /// Cancels a close decision without touching the session.
+    pub fn cancel_close(&self) -> Result<(), Error> {
+        self.database().map(|_| ())
+    }
+
+    /// Durably discards unsaved work before closing.
+    pub fn discard_and_close(&mut self, request: &Request) -> Result<Receipt, Error> {
+        self.discard(request, None)
+    }
+
+    /// Current unsaved-work offer, if opening found one.
+    pub fn recovery_offer(&self) -> Option<RecoveryOffer> {
+        if self.recovery {
+            self.header.work_digest.map(|digest| RecoveryOffer {
+                scope: self.scope(),
+                generation: self.header.generation,
+                digest,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Inspects the recoverable project without accepting or discarding it.
+    pub fn recovery_snapshot(&self, offer: &RecoveryOffer) -> Result<&Project, Error> {
+        self.check_offer(offer)?;
+        Ok(&self.work.as_ref().ok_or(Error::NoDocument)?.project)
+    }
+
+    /// Accepts the work into a fresh empty-history session.
+    ///
+    /// The work stays unsaved and can be offered again after another interruption.
+    pub fn accept_recovery(&mut self, offer: &RecoveryOffer) -> Result<(), Error> {
+        self.check_offer(offer)?;
+        let mut next = self.header.next()?;
+        next.session = self.database()?.fresh_session(self.header.session)?;
+        self.commit(next, self.work.clone(), None, None)?;
+        self.recovery = false;
+        self.service = self
+            .work
+            .as_ref()
+            .map(|work| CommandService::open(work.project.clone(), self.header.session));
+        Ok(())
+    }
+
+    /// Explicitly discards the exact offered work and closes the writer.
+    pub fn discard_recovery(
+        &mut self,
+        offer: &RecoveryOffer,
+        request: &Request,
+    ) -> Result<Receipt, Error> {
+        self.discard(request, Some(offer))
+    }
+
+    fn discard(
+        &mut self,
+        request: &Request,
+        offer: Option<&RecoveryOffer>,
+    ) -> Result<Receipt, Error> {
+        let known = self.lookup(request)?;
+        let Intent::Discard(digest) = request.intent else {
+            return Err(Error::Invalid("expected a Discard request"));
+        };
+        if let Some(receipt) = known {
+            return Ok(receipt);
+        }
+        self.fresh(request)?;
+        match offer {
+            Some(offer) => self.check_offer(offer)?,
+            None => self.ready()?,
+        }
+        if Some(digest) != self.header.work_digest {
+            return Err(Error::StaleRequest);
+        }
+        let work = self
+            .saved
+            .as_ref()
+            .map(|saved| {
+                let project = saved
+                    .project
+                    .clone()
+                    .resume(self.header.revision, self.header.watermark)?;
+                Snapshot::new(project)
+            })
+            .transpose()?;
+        let mut next = self.header.next()?;
+        next.set_work(work.as_ref());
+        next.last_operation = Some(request.operation);
+        let receipt = Receipt::at(
+            request,
+            next.generation,
+            request.expected,
+            Effect::Discarded,
+        );
+        let record = Recorded::new(Envelope::encode(request)?, &receipt)?;
+        self.commit(next, work, Some((&receipt, &record)), None)?;
+        self.close();
+        Ok(receipt)
+    }
+
+    /// Lists saved IDs in generation order. Each page contains at most 256 IDs.
+    pub fn versions(&self, after: Option<VersionId>, limit: u16) -> Result<Vec<VersionId>, Error> {
+        let after = after
+            .map(|id| self.check_version(id))
+            .transpose()?
+            .unwrap_or(0);
+        let database = self.database()?;
+        database.check(&self.header)?;
+        database.versions(&self.header, after, limit)
+    }
+
+    /// Loads one validated same-lineage version without altering the current state.
+    pub fn version(&self, version: VersionId) -> Result<SavedVersion, Error> {
+        let generation = self.check_version(version)?;
+        let database = self.database()?;
+        database.check(&self.header)?;
+        let snapshot = database.version(&self.header, generation)?;
+        self.catalog.check_project(&snapshot.project)?;
+        self.catalog.verify(&database.directory)?;
+        Ok(SavedVersion {
+            id: version,
+            project: snapshot.project,
+            digest: snapshot.digest,
+        })
+    }
+
+    /// Compares musical facts without altering working content or session history.
+    pub fn diff(&self, before: VersionId, after: VersionId) -> Result<VersionDiff, Error> {
+        let before = self.version(before)?.project;
+        let after = self.version(after)?.project;
+        let mut facts =
+            BTreeMap::<[u8; 16], (Option<NoteDescription>, Option<NoteDescription>)>::new();
+        for note in before.describe_notes() {
+            let id = note.note.to_bytes();
+            facts.entry(id).or_default().0 = Some(note);
+        }
+        for note in after.describe_notes() {
+            let id = note.note.to_bytes();
+            facts.entry(id).or_default().1 = Some(note);
+        }
+        let mut events = BTreeMap::new();
+        let before_overrides = written_events(&before, |id, event| {
+            events.entry(id).or_insert((None, None)).0 = Some(event)
+        });
+        let after_overrides = written_events(&after, |id, event| {
+            events.entry(id).or_insert((None, None)).1 = Some(event)
+        });
+        let notes = facts
+            .into_iter()
+            .filter_map(|(id, (before, after))| {
+                let before_override = before_overrides.get(&id).copied();
+                let after_override = after_overrides.get(&id).copied();
+                if before == after && before_override == after_override {
+                    return None;
+                }
+                Some(NoteId::from_bytes(id).map(|id| NoteChange {
+                    id,
+                    before,
+                    after,
+                    before_override,
+                    after_override,
+                }))
+            })
+            .collect::<Result<_, _>>()?;
+        let events = events
+            .into_iter()
+            .filter(|(_, (before, after))| before != after)
+            .map(|(id, (before, after))| {
+                EventId::from_bytes(id).map(|id| EventChange { id, before, after })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(VersionDiff {
+            notes,
+            events,
+            timeline_changed: before.timeline() != after.timeline(),
+            score_changed: before.score() != after.score(),
+            media_changed: before.media() != after.media(),
+        })
+    }
+
+    fn check_version(&self, version: VersionId) -> Result<i64, Error> {
+        if version.lineage != self.scope().lineage {
+            return Err(Error::Scope);
+        }
+        Ok(version.generation)
+    }
+
+    fn ready(&self) -> Result<(), Error> {
+        self.database()?;
+        if self.recovery {
+            return Err(Error::NeedsRecovery);
+        }
+        if self.service.is_none() {
+            return Err(Error::NoDocument);
+        }
+        Ok(())
+    }
+
+    fn check_offer(&self, offer: &RecoveryOffer) -> Result<(), Error> {
+        self.database()?;
+        if self.recovery_offer().as_ref() != Some(offer) {
+            return Err(Error::StaleToken);
+        }
+        Ok(())
+    }
+
+    fn check_ticket(&self, ticket: &SaveTicket) -> Result<(), Error> {
+        self.ready()?;
+        if ticket.scope != self.scope()
+            || ticket.session != self.session()
+            || self.pending.as_ref().map(|held| held.number) != Some(ticket.number)
+        {
+            return Err(Error::StaleToken);
+        }
+        Ok(())
+    }
+
+    fn fresh(&self, request: &Request) -> Result<(), Error> {
+        if request.session != self.session() {
+            return Err(Error::UnknownOutcome);
+        }
+        if self.pending.as_ref().is_some_and(|pending| {
+            pending.request.operation == request.operation && pending.request != *request
+        }) {
+            return Err(Error::OperationConflict);
+        }
+        if request.expected != self.header.revision {
+            return Err(Error::StaleRequest);
+        }
+        Ok(())
+    }
+
+    fn database(&self) -> Result<&Database, Error> {
+        if self.fenced {
+            return Err(Error::Fenced);
+        }
+        self.database.as_ref().ok_or(Error::Closed)
+    }
+
+    fn provisional<T>(&mut self, outcome: Result<T, Error>) -> Result<T, Error> {
+        outcome.inspect_err(|_| self.fence())
+    }
+
+    fn commit(
+        &mut self,
+        next: Header,
+        work: Option<Snapshot>,
+        recorded: Option<(&Receipt, &Recorded)>,
+        saved: Option<Snapshot>,
+    ) -> Result<(), Error> {
+        let database = self.database.as_mut().ok_or(Error::Closed)?;
+        let committed = database.publish(
+            &self.header,
+            Mutation {
+                header: &next,
+                work: work.as_ref(),
+                recorded,
+                saved: saved.as_ref(),
+            },
+        );
+        self.provisional(committed)?;
+        self.header = next;
+        self.work = work;
+        if saved.is_some() {
+            self.saved = saved;
+        }
+        Ok(())
+    }
+
+    fn fence(&mut self) {
+        self.fenced = true;
+        self.service = None;
+        self.pending = None;
+    }
+
+    fn close(&mut self) {
+        self.pending = None;
+        self.service = None;
+        self.database = None;
+        self.recovery = false;
+    }
+}
+
+fn written_events(
+    project: &Project,
+    mut visit: impl FnMut([u8; 16], WrittenEvent),
+) -> BTreeMap<[u8; 16], SpelledPitch> {
+    let mut overrides = BTreeMap::new();
+    for part in project.score().into_iter().flat_map(|score| score.parts()) {
+        for staff in part.staves() {
+            for voice in staff.voices() {
+                let slot = VoiceSlot::new(staff.id(), voice.number());
+                for event in voice.events() {
+                    let notes = event
+                        .notes()
+                        .iter()
+                        .map(|note| {
+                            if let Some(spelling) = note.written_override() {
+                                overrides.insert(note.id().to_bytes(), spelling);
+                            }
+                            note.id()
+                        })
+                        .collect();
+                    visit(
+                        event.id().to_bytes(),
+                        WrittenEvent {
+                            voice: slot,
+                            at: event.position(),
+                            value: event.written_value(),
+                            notes,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    overrides
+}
+
+#[cfg(test)]
+mod tests;

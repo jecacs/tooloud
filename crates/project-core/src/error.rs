@@ -284,6 +284,8 @@ impl std::error::Error for ValueError {}
 /// same candidate always produces the same error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StructureError {
+    /// Historical metadata predates an existing revision or retired identity.
+    HistoricalMetadataRegressed,
     /// A timeline must contain at least one measure.
     EmptyTimeline,
     /// Two measures of the timeline share an identity.
@@ -648,6 +650,9 @@ pub enum StructureError {
 impl fmt::Display for StructureError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::HistoricalMetadataRegressed => {
+                formatter.write_str("historical revision or entity watermark regressed")
+            }
             Self::EmptyTimeline => formatter.write_str("a timeline needs at least one measure"),
             Self::DuplicateMeasure(measure) => {
                 write!(formatter, "measure identity {measure:?} appears twice")

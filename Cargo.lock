@@ -10,5 +10,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "librecompose-playback-plan"
+version = "0.1.0-dev"
+dependencies = [
+ "librecompose-project-core",
+]
+
+[[package]]
 name = "librecompose-project-core"
 version = "0.1.0-dev"
