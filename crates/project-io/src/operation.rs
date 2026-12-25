@@ -2,13 +2,21 @@
 
 use crate::{
     Error,
-    codec::{Digest, Hex, List, Pitch, Position, Rhythm, Stop, digest, encode},
+    codec::{
+        ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord, Pitch, Position, Rhythm,
+        Stop, digest, encode,
+    },
 };
 use librecompose_project_core::*;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_OPERATION_BYTES: usize = 128 * 1024;
 const MAX_BATCH: usize = 256;
+const MAX_PLACED_TONES: usize = 16;
+const MAX_ASSIGNED: usize = 1_024;
+// Each assignment contributes at most 100 JSON bytes including its separator
+// (two fixed-width IDs and the variant); the remaining fields fit in 128 bytes.
+const _: () = assert!(128 + MAX_ASSIGNED * 100 <= MAX_OPERATION_BYTES);
 
 /// Persistent directory lineage, separate from the musical project identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,6 +74,40 @@ pub enum Edit {
     DeleteNote { note: NoteId },
     /// Deletes an existing event.
     DeleteEvent { event: EventId },
+    /// Inserts one regular measure of exactly the meter's length into the form.
+    InsertMeasure {
+        before: Option<MeasureId>,
+        meter: TimeSignature,
+    },
+    /// Deletes an existing measure.
+    DeleteMeasure { measure: MeasureId },
+    /// Places a rest or chord of literal notes in an existing or earlier inserted measure.
+    PlaceEvent {
+        voice: VoiceSlot,
+        measure: MeasureRef,
+        offset: LocalOffset,
+        value: WrittenValue,
+        notes: Vec<NoteContent>,
+    },
+    /// Sets the clef at a position in an existing measure.
+    SetClef {
+        staff: StaffId,
+        position: MeasurePosition,
+        clef: Clef,
+    },
+    /// Sets a staff's written key signature in an existing measure.
+    SetWrittenKey {
+        staff: StaffId,
+        measure: MeasureId,
+        key: KeySignature,
+    },
+    /// Sets a staff-wide or voice-scoped dynamic in an existing measure.
+    SetDynamic {
+        staff: StaffId,
+        position: MeasurePosition,
+        voice: Option<VoiceNumber>,
+        dynamic: Dynamic,
+    },
 }
 
 impl From<Edit> for Command {
@@ -116,6 +158,56 @@ impl From<Edit> for Command {
             Edit::DeleteNote { note } => Self::DeleteNote { note },
             Edit::DeleteEvent { event } => Self::DeleteEvent {
                 event: EventRef::Existing(event),
+            },
+            Edit::InsertMeasure { before, meter } => Self::InsertMeasure {
+                before,
+                length: meter.nominal_length(),
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+                form: MeasureFormPlacement::InForm,
+            },
+            Edit::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
+            Edit::PlaceEvent {
+                voice,
+                measure,
+                offset,
+                value,
+                notes,
+            } => Self::PlaceEvent {
+                voice,
+                measure,
+                offset,
+                value,
+                notes,
+            },
+            Edit::SetClef {
+                staff,
+                position,
+                clef,
+            } => Self::SetClef {
+                staff,
+                position,
+                clef,
+            },
+            Edit::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            } => Self::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            },
+            Edit::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
+            } => Self::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
             },
         }
     }
@@ -172,6 +264,61 @@ impl TryFrom<&Command> for Edit {
             Command::DeleteEvent {
                 event: EventRef::Existing(event),
             } => Self::DeleteEvent { event },
+            Command::InsertMeasure {
+                before,
+                length,
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+                form: MeasureFormPlacement::InForm,
+            } if length == meter.nominal_length() => Self::InsertMeasure { before, meter },
+            Command::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
+            Command::PlaceEvent {
+                voice,
+                measure,
+                offset,
+                value,
+                ref notes,
+            } => {
+                if notes.len() > MAX_PLACED_TONES {
+                    return Err(Error::Limit("placed chord tones"));
+                }
+                Self::PlaceEvent {
+                    voice,
+                    measure,
+                    offset,
+                    value,
+                    notes: notes.clone(),
+                }
+            }
+            Command::SetClef {
+                staff,
+                position,
+                clef,
+            } => Self::SetClef {
+                staff,
+                position,
+                clef,
+            },
+            Command::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            } => Self::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            },
+            Command::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
+            } => Self::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
+            },
             _ => return Err(Error::Unsupported("editor command")),
         })
     }
@@ -294,6 +441,12 @@ pub enum Assigned {
     Rest(EventId),
     /// A note was added to an existing event.
     ChordTone(EventId, NoteId),
+    /// A regular measure was inserted.
+    Measure(MeasureId),
+    /// A rest or chord was placed.
+    PlacedEvent(EventId),
+    /// A placed chord tone, after the corresponding event.
+    PlacedTone(EventId, NoteId),
 }
 
 /// The stable outcome of an accepted operation.
@@ -347,19 +500,31 @@ impl Receipt {
                 results,
                 ..
             } => {
-                let assigned = results
-                    .iter()
-                    .filter_map(|result| match *result {
+                let mut assigned = Vec::new();
+                for result in results {
+                    match *result {
                         CommandResult::NoteInserted { event, note } => {
-                            Some(Assigned::Note(event, note))
+                            assigned.push(Assigned::Note(event, note));
                         }
-                        CommandResult::RestInserted { event } => Some(Assigned::Rest(event)),
+                        CommandResult::RestInserted { event } => {
+                            assigned.push(Assigned::Rest(event));
+                        }
                         CommandResult::ChordToneAdded { event, note } => {
-                            Some(Assigned::ChordTone(event, note))
+                            assigned.push(Assigned::ChordTone(event, note));
                         }
-                        _ => None,
-                    })
-                    .collect();
+                        CommandResult::MeasureInserted { measure } => {
+                            assigned.push(Assigned::Measure(measure));
+                        }
+                        CommandResult::EventPlaced { event, ref notes } => {
+                            assigned.push(Assigned::PlacedEvent(event));
+                            assigned.extend(
+                                notes.iter().map(|note| Assigned::PlacedTone(event, *note)),
+                            );
+                        }
+                        _ => (),
+                    }
+                }
+                validate_assignments(&request.intent, &assigned)?;
                 Effect::Edited(transaction(*id), assigned)
             }
             Outcome::Undone {
@@ -452,6 +617,43 @@ enum EditRecord {
     ChangeDuration(Id, Rhythm),
     DeleteNote(Id),
     DeleteEvent(Id),
+    InsertMeasure(Option<Id>, (u8, u8)),
+    DeleteMeasure(Id),
+    PlaceEvent(
+        Slot,
+        MeasureReference,
+        Fraction,
+        Rhythm,
+        List<NoteContentRecord, MAX_PLACED_TONES>,
+    ),
+    SetClef(Id, Position, ClefRecord),
+    SetWrittenKey(Id, Id, i8),
+    SetDynamic(Id, Position, Option<u8>, Level),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum MeasureReference {
+    Existing(Id),
+    Inserted(usize),
+}
+
+impl From<MeasureRef> for MeasureReference {
+    fn from(reference: MeasureRef) -> Self {
+        match reference {
+            MeasureRef::Existing(id) => Self::Existing(Hex(id.to_bytes())),
+            MeasureRef::Inserted(index) => Self::Inserted(index),
+        }
+    }
+}
+
+impl MeasureReference {
+    fn into_reference(self) -> Result<MeasureRef, Error> {
+        Ok(match self {
+            Self::Existing(id) => MeasureRef::Existing(MeasureId::from_bytes(id.0)?),
+            Self::Inserted(index) => MeasureRef::Inserted(index),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -531,6 +733,50 @@ impl EditRecord {
             }
             Edit::DeleteNote { note } => Self::DeleteNote(Hex(note.to_bytes())),
             Edit::DeleteEvent { event } => Self::DeleteEvent(Hex(event.to_bytes())),
+            Edit::InsertMeasure { before, meter } => Self::InsertMeasure(
+                before.map(|id| Hex(id.to_bytes())),
+                (meter.numerator(), meter.denominator()),
+            ),
+            Edit::DeleteMeasure { measure } => Self::DeleteMeasure(Hex(measure.to_bytes())),
+            Edit::PlaceEvent {
+                voice,
+                measure,
+                offset,
+                value,
+                notes,
+            } => Self::PlaceEvent(
+                slot(voice),
+                measure.into(),
+                offset.value().into(),
+                value.into(),
+                List(
+                    notes
+                        .into_iter()
+                        .map(NoteContentRecord::try_from)
+                        .collect::<Result<_, _>>()?,
+                ),
+            ),
+            Edit::SetClef {
+                staff,
+                position,
+                clef,
+            } => Self::SetClef(Hex(staff.to_bytes()), position.into(), clef.into()),
+            Edit::SetWrittenKey {
+                staff,
+                measure,
+                key,
+            } => Self::SetWrittenKey(Hex(staff.to_bytes()), Hex(measure.to_bytes()), key.fifths()),
+            Edit::SetDynamic {
+                staff,
+                position,
+                voice,
+                dynamic,
+            } => Self::SetDynamic(
+                Hex(staff.to_bytes()),
+                position.into(),
+                voice.map(VoiceNumber::get),
+                dynamic.into(),
+            ),
         })
     }
 
@@ -577,17 +823,149 @@ impl EditRecord {
             Self::DeleteEvent(event) => Edit::DeleteEvent {
                 event: EventId::from_bytes(event.0)?,
             },
+            Self::InsertMeasure(before, (top, bottom)) => Edit::InsertMeasure {
+                before: before.map(|id| MeasureId::from_bytes(id.0)).transpose()?,
+                meter: TimeSignature::new(top, bottom)?,
+            },
+            Self::DeleteMeasure(measure) => Edit::DeleteMeasure {
+                measure: MeasureId::from_bytes(measure.0)?,
+            },
+            Self::PlaceEvent(voice, measure, offset, value, notes) => Edit::PlaceEvent {
+                voice: slot(voice)?,
+                measure: measure.into_reference()?,
+                offset: LocalOffset::new(offset.into_rational()?)?,
+                value: value.into_written()?,
+                notes: notes
+                    .0
+                    .into_iter()
+                    .map(NoteContentRecord::into_content)
+                    .collect::<Result<_, _>>()?,
+            },
+            Self::SetClef(staff, position, clef) => Edit::SetClef {
+                staff: StaffId::from_bytes(staff.0)?,
+                position: position.into_position()?,
+                clef: clef.into(),
+            },
+            Self::SetWrittenKey(staff, measure, key) => Edit::SetWrittenKey {
+                staff: StaffId::from_bytes(staff.0)?,
+                measure: MeasureId::from_bytes(measure.0)?,
+                key: KeySignature::new(key)?,
+            },
+            Self::SetDynamic(staff, position, voice, dynamic) => Edit::SetDynamic {
+                staff: StaffId::from_bytes(staff.0)?,
+                position: position.into_position()?,
+                voice: voice.map(VoiceNumber::new).transpose()?,
+                dynamic: dynamic.into(),
+            },
         })
     }
+}
+
+fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
+    if edits.len() > MAX_BATCH {
+        return Err(Error::Limit("edit batch"));
+    }
+    let mut identities = 0;
+    for (index, edit) in edits.iter().enumerate() {
+        let issued = match edit {
+            Edit::InsertNote { .. } => 2,
+            Edit::InsertRest { .. } | Edit::AddChordTone { .. } | Edit::InsertMeasure { .. } => 1,
+            Edit::PlaceEvent { measure, notes, .. } => {
+                if notes.len() > MAX_PLACED_TONES {
+                    return Err(Error::Limit("placed chord tones"));
+                }
+                if let MeasureRef::Inserted(source) = *measure
+                    && !matches!(edits[..index].get(source), Some(Edit::InsertMeasure { .. }))
+                {
+                    return Err(Error::Invalid("inserted measure reference"));
+                }
+                1 + notes.len()
+            }
+            _ => 0,
+        };
+        identities += issued;
+        if identities > MAX_ASSIGNED {
+            return Err(Error::Limit("edit assigned identities"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Error> {
+    let mismatch = || Error::Invalid("edit receipt assignments");
+    let edits = match intent {
+        Intent::Edit(edits) => edits.as_slice(),
+        Intent::Restore(_) => &[],
+        _ => return Err(mismatch()),
+    };
+    let mut assigned = assigned.iter().copied();
+    let mut previous = [0; 16];
+    let mut issued = |id| {
+        if id <= previous {
+            return Err(mismatch());
+        }
+        previous = id;
+        Ok(())
+    };
+    for edit in edits {
+        match edit {
+            Edit::InsertNote { .. } => {
+                let Some(Assigned::Note(event, note)) = assigned.next() else {
+                    return Err(mismatch());
+                };
+                issued(event.to_bytes())?;
+                issued(note.to_bytes())?;
+            }
+            Edit::InsertRest { .. } => {
+                let Some(Assigned::Rest(event)) = assigned.next() else {
+                    return Err(mismatch());
+                };
+                issued(event.to_bytes())?;
+            }
+            Edit::AddChordTone { event: target, .. } => {
+                let Some(Assigned::ChordTone(event, note)) = assigned.next() else {
+                    return Err(mismatch());
+                };
+                if event != *target {
+                    return Err(mismatch());
+                }
+                issued(note.to_bytes())?;
+            }
+            Edit::InsertMeasure { .. } => {
+                let Some(Assigned::Measure(measure)) = assigned.next() else {
+                    return Err(mismatch());
+                };
+                issued(measure.to_bytes())?;
+            }
+            Edit::PlaceEvent { notes, .. } => {
+                let Some(Assigned::PlacedEvent(event)) = assigned.next() else {
+                    return Err(mismatch());
+                };
+                issued(event.to_bytes())?;
+                for _ in notes {
+                    let Some(Assigned::PlacedTone(owner, note)) = assigned.next() else {
+                        return Err(mismatch());
+                    };
+                    if owner != event {
+                        return Err(mismatch());
+                    }
+                    issued(note.to_bytes())?;
+                }
+            }
+            _ => (),
+        }
+    }
+    if assigned.next().is_some() {
+        return Err(mismatch());
+    }
+    Ok(())
 }
 
 impl Envelope {
     pub fn encode(request: &Request) -> Result<Vec<u8>, Error> {
         let endpoint = match &request.intent {
             Intent::Edit(edits) => {
-                if edits.len() > MAX_BATCH {
-                    return Err(Error::Limit("edit batch"));
-                }
+                validate_edits(edits)?;
                 Endpoint::Edit(List(
                     edits
                         .iter()
@@ -662,7 +1040,7 @@ struct ResultRecord {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum EffectRecord {
     Unchanged,
-    Edited(Id, List<AssignedRecord, MAX_BATCH>),
+    Edited(Id, List<AssignedRecord, MAX_ASSIGNED>),
     Undone(Id, Id),
     Redone(Id, Id),
     Saved(VersionWire),
@@ -675,6 +1053,45 @@ enum AssignedRecord {
     Note(Id, Id),
     Rest(Id),
     ChordTone(Id, Id),
+    Measure(Id),
+    PlacedEvent(Id),
+    PlacedTone(Id, Id),
+}
+
+impl From<Assigned> for AssignedRecord {
+    fn from(assigned: Assigned) -> Self {
+        match assigned {
+            Assigned::Note(event, note) => Self::Note(Hex(event.to_bytes()), Hex(note.to_bytes())),
+            Assigned::Rest(event) => Self::Rest(Hex(event.to_bytes())),
+            Assigned::ChordTone(event, note) => {
+                Self::ChordTone(Hex(event.to_bytes()), Hex(note.to_bytes()))
+            }
+            Assigned::Measure(measure) => Self::Measure(Hex(measure.to_bytes())),
+            Assigned::PlacedEvent(event) => Self::PlacedEvent(Hex(event.to_bytes())),
+            Assigned::PlacedTone(event, note) => {
+                Self::PlacedTone(Hex(event.to_bytes()), Hex(note.to_bytes()))
+            }
+        }
+    }
+}
+
+impl AssignedRecord {
+    fn into_assigned(self) -> Result<Assigned, Error> {
+        Ok(match self {
+            Self::Note(event, note) => {
+                Assigned::Note(EventId::from_bytes(event.0)?, NoteId::from_bytes(note.0)?)
+            }
+            Self::Rest(event) => Assigned::Rest(EventId::from_bytes(event.0)?),
+            Self::ChordTone(event, note) => {
+                Assigned::ChordTone(EventId::from_bytes(event.0)?, NoteId::from_bytes(note.0)?)
+            }
+            Self::Measure(measure) => Assigned::Measure(MeasureId::from_bytes(measure.0)?),
+            Self::PlacedEvent(event) => Assigned::PlacedEvent(EventId::from_bytes(event.0)?),
+            Self::PlacedTone(event, note) => {
+                Assigned::PlacedTone(EventId::from_bytes(event.0)?, NoteId::from_bytes(note.0)?)
+            }
+        })
+    }
 }
 
 pub(crate) struct Recorded {
@@ -688,24 +1105,15 @@ impl Recorded {
         let id = |t: &Transaction| Hex(t.id.to_bytes());
         let effect = match &receipt.effect {
             Effect::Unchanged => EffectRecord::Unchanged,
-            Effect::Edited(t, assigned) => EffectRecord::Edited(
-                id(t),
-                List(
-                    assigned
-                        .iter()
-                        .map(|assigned| match assigned {
-                            Assigned::Note(event, note) => {
-                                AssignedRecord::Note(Hex(event.to_bytes()), Hex(note.to_bytes()))
-                            }
-                            Assigned::Rest(event) => AssignedRecord::Rest(Hex(event.to_bytes())),
-                            Assigned::ChordTone(event, note) => AssignedRecord::ChordTone(
-                                Hex(event.to_bytes()),
-                                Hex(note.to_bytes()),
-                            ),
-                        })
-                        .collect(),
-                ),
-            ),
+            Effect::Edited(t, assigned) => {
+                if assigned.len() > MAX_ASSIGNED {
+                    return Err(Error::Limit("edit receipt assignments"));
+                }
+                EffectRecord::Edited(
+                    id(t),
+                    List(assigned.iter().copied().map(Into::into).collect()),
+                )
+            }
             Effect::Undone(t, original) => EffectRecord::Undone(id(t), id(original)),
             Effect::Redone(t, original) => EffectRecord::Redone(id(t), id(original)),
             Effect::Saved(version) => EffectRecord::Saved((*version).into()),
@@ -726,6 +1134,9 @@ impl Recorded {
     }
 
     pub fn validate(&self) -> Result<(Request, Receipt), Error> {
+        if self.envelope.len() > MAX_OPERATION_BYTES || self.result.len() > MAX_OPERATION_BYTES {
+            return Err(Error::Limit("receipt bytes"));
+        }
         if record_digest(&self.envelope, &self.result) != self.checksum {
             return Err(Error::Invalid("receipt checksum"));
         }
@@ -739,27 +1150,29 @@ impl Recorded {
             })
         };
         let effect = match (&request.intent, result.effect) {
+            // A batch cannot recreate a deleted measure or directly delete an
+            // identity it just issued. Removing a placed event with its
+            // containing measure still changes the grid.
+            (Intent::Edit(edits), EffectRecord::Unchanged)
+                if edits.iter().any(|edit| {
+                    matches!(
+                        edit,
+                        Edit::InsertMeasure { .. }
+                            | Edit::DeleteMeasure { .. }
+                            | Edit::PlaceEvent { .. }
+                    )
+                }) =>
+            {
+                return Err(Error::Invalid("unchanged structural edit receipt"));
+            }
             (Intent::Edit(_) | Intent::Restore(_), EffectRecord::Unchanged) => Effect::Unchanged,
             (Intent::Edit(_) | Intent::Restore(_), EffectRecord::Edited(id, assigned)) => {
-                let assigned = assigned
+                let assigned: Vec<_> = assigned
                     .0
                     .into_iter()
-                    .map(|id| {
-                        Ok::<_, Error>(match id {
-                            AssignedRecord::Note(event, note) => Assigned::Note(
-                                EventId::from_bytes(event.0)?,
-                                NoteId::from_bytes(note.0)?,
-                            ),
-                            AssignedRecord::Rest(event) => {
-                                Assigned::Rest(EventId::from_bytes(event.0)?)
-                            }
-                            AssignedRecord::ChordTone(event, note) => Assigned::ChordTone(
-                                EventId::from_bytes(event.0)?,
-                                NoteId::from_bytes(note.0)?,
-                            ),
-                        })
-                    })
+                    .map(AssignedRecord::into_assigned)
                     .collect::<Result<_, _>>()?;
+                validate_assignments(&request.intent, &assigned)?;
                 Effect::Edited(as_transaction(id)?, assigned)
             }
             (Intent::Undo, EffectRecord::Undone(id, original)) => {
@@ -823,5 +1236,262 @@ impl VersionId {
         let generation =
             <[u8; 8]>::try_from(generation).map_err(|_| Error::Invalid("version identity"))?;
         VersionWire(Hex(lineage), i64::from_be_bytes(generation)).into_version()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Writer, fixture};
+
+    fn request(edits: Vec<Edit>) -> Request {
+        Request {
+            scope: Scope {
+                project: ProjectId::new(1).unwrap(),
+                lineage: LineageId([2; 16]),
+            },
+            session: SessionId::new(3).unwrap(),
+            operation: OperationId::new(4).unwrap(),
+            expected: Revision::INITIAL,
+            intent: Intent::Edit(edits),
+        }
+    }
+
+    fn placed(measure: MeasureRef) -> Edit {
+        let sounding = SpelledPitch::new(Step::F, Alteration::Sharp, 4).unwrap();
+        let written = SpelledPitch::new(Step::G, Alteration::Flat, 5).unwrap();
+        let stop = Fingering::new(StringNumber::new(1).unwrap(), Fret::new(2));
+        let tone =
+            NoteContent::Fretted(FrettedNote::new(sounding, stop).with_written_override(written));
+        Edit::PlaceEvent {
+            voice: VoiceSlot::new(StaffId::new(6).unwrap(), VoiceNumber::new(1).unwrap()),
+            measure,
+            offset: LocalOffset::new(Rational::new(1, 2).unwrap()).unwrap(),
+            value: WrittenValue::with_tuplet(NoteValue::Eighth, 1, TupletRatio::TRIPLET).unwrap(),
+            notes: vec![tone],
+        }
+    }
+
+    #[test]
+    fn structural_edits_cannot_have_unchanged_receipts() {
+        let measure = MeasureId::new(8).unwrap();
+        let insert = Edit::InsertMeasure {
+            before: None,
+            meter: TimeSignature::COMMON_TIME,
+        };
+        let delete = Edit::DeleteMeasure { measure };
+        let place = placed(MeasureRef::Existing(measure));
+        let mut rest = place.clone();
+        let Edit::PlaceEvent { notes, .. } = &mut rest else {
+            unreachable!()
+        };
+        notes.clear();
+        let no_op = Edit::SetWrittenKey {
+            staff: StaffId::new(6).unwrap(),
+            measure,
+            key: KeySignature::new(0).unwrap(),
+        };
+        let accepts_unchanged = |edits| {
+            let request = request(edits);
+            let receipt = Receipt::at(&request, 2, request.expected, Effect::Unchanged);
+            Recorded::new(request.to_bytes().unwrap(), &receipt)
+                .unwrap()
+                .validate()
+                .is_ok()
+        };
+        assert!(accepts_unchanged(vec![]));
+        assert!(accepts_unchanged(vec![no_op.clone()]));
+        let single = [insert.clone(), delete.clone(), place.clone(), rest]
+            .map(|edit| accepts_unchanged(vec![edit]));
+        assert_eq!(single, [false; 4]);
+        let mixed = [
+            vec![no_op, insert.clone()],
+            vec![insert, placed(MeasureRef::Inserted(0))],
+            vec![place, delete],
+        ];
+        assert_eq!(mixed.map(accepts_unchanged), [false; 3]);
+    }
+
+    #[test]
+    fn durable_receipts_keep_genuine_no_ops_and_structural_results() {
+        let directory = fixture::TempProject::new().unwrap();
+        let fixture = fixture::Fixture::shared(120);
+        let mut writer = Writer::create(
+            directory.path(),
+            fixture.project.clone(),
+            &fixture.originals(),
+        )
+        .unwrap();
+        let version = fixture::save(&mut writer, 1);
+        let mark = Edit::SetClef {
+            staff: fixture::voice().staff(),
+            position: fixture::at(1, 0),
+            clef: Clef::TrebleOctaveDown,
+        };
+        let unchanged = [
+            Intent::Edit(vec![]),
+            Intent::Edit(vec![Edit::ChangeDuration {
+                event: fixture::g1_event(),
+                value: fixture::quarter(),
+            }]),
+            Intent::Edit(vec![mark.clone()]),
+            Intent::Restore(version),
+        ];
+        for (intent, operation) in unchanged.into_iter().zip(2..) {
+            let request = writer.request(fixture::op(operation), intent);
+            let receipt = writer.submit(&request).unwrap();
+            assert_eq!(receipt.effect, Effect::Unchanged);
+            assert_eq!(receipt.revision, request.expected);
+            assert_eq!(writer.lookup(&request).unwrap(), Some(receipt));
+        }
+        assert_eq!(writer.history(), (0, 0));
+
+        let request = writer.request(
+            fixture::op(6),
+            Intent::Edit(vec![
+                mark,
+                Edit::InsertMeasure {
+                    before: None,
+                    meter: TimeSignature::COMMON_TIME,
+                },
+            ]),
+        );
+        let receipt = writer.submit(&request).unwrap();
+        assert_eq!(receipt.revision.get(), request.expected.get() + 1);
+        let appended = writer
+            .current()
+            .unwrap()
+            .timeline()
+            .measures()
+            .last()
+            .unwrap()
+            .id();
+        assert!(matches!(
+            &receipt.effect,
+            Effect::Edited(_, ids) if ids == &[Assigned::Measure(appended)]
+        ));
+        assert_eq!(writer.lookup(&request).unwrap(), Some(receipt));
+        assert_eq!(writer.history(), (1, 0));
+    }
+
+    #[test]
+    fn canonical_envelope_checks_refs_values_and_exact_spelling() {
+        let request = request(vec![
+            Edit::InsertMeasure {
+                before: None,
+                meter: TimeSignature::COMMON_TIME,
+            },
+            placed(MeasureRef::Inserted(0)),
+            placed(MeasureRef::Existing(MeasureId::new(5).unwrap())),
+        ]);
+        let bytes = request.to_bytes().unwrap();
+        assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+        let wire = String::from_utf8(bytes).unwrap();
+        assert!(wire.contains(r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#));
+        for (original, malformed) in [
+            (r#""inserted":0"#, r#""inserted":1"#),
+            (r#""inserted":0"#, r#""unknown":0"#),
+            ("[1,2]", "[2,4]"),
+            ("[4,4]", "[0,4]"),
+            (r#"[null,[4,4]]"#, r#"[null,[4,4],[2,1]]"#),
+            (
+                r#""00000000000000000000000000000005""#,
+                r#""00000000000000000000000000000000""#,
+            ),
+        ] {
+            let bad = wire.replacen(original, malformed, 1);
+            assert_ne!(bad, wire);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn receipt_checks_requested_assignments_and_owner_in_order() {
+        let request = request(vec![
+            Edit::InsertMeasure {
+                before: None,
+                meter: TimeSignature::COMMON_TIME,
+            },
+            placed(MeasureRef::Inserted(0)),
+        ]);
+        let measure = MeasureId::new(11).unwrap();
+        let event = EventId::new(12).unwrap();
+        let note = NoteId::new(13).unwrap();
+        let assignments = [
+            Assigned::Measure(measure),
+            Assigned::PlacedEvent(event),
+            Assigned::PlacedTone(event, note),
+        ];
+        let tx = Transaction {
+            session: request.session,
+            id: TransactionId::new(1).unwrap(),
+        };
+        let make =
+            |assigned| Receipt::at(&request, 1, Revision::new(1), Effect::Edited(tx, assigned));
+        let envelope = request.to_bytes().unwrap();
+        let receipt = make(assignments.to_vec());
+        let record = Recorded::new(envelope.clone(), &receipt).unwrap();
+        assert_eq!(record.validate().unwrap(), (request.clone(), receipt));
+        for malformed in [
+            vec![assignments[0], assignments[1]],
+            vec![assignments[1], assignments[0], assignments[2]],
+            vec![
+                assignments[0],
+                assignments[1],
+                Assigned::ChordTone(event, note),
+            ],
+            vec![
+                assignments[0],
+                assignments[1],
+                Assigned::PlacedTone(EventId::new(13).unwrap(), note),
+            ],
+            vec![
+                assignments[0],
+                assignments[1],
+                Assigned::PlacedTone(event, NoteId::new(11).unwrap()),
+            ],
+            vec![
+                assignments[0],
+                assignments[1],
+                assignments[2],
+                assignments[2],
+            ],
+        ] {
+            let record = Recorded::new(envelope.clone(), &make(malformed)).unwrap();
+            assert!(matches!(
+                record.validate(),
+                Err(Error::Invalid("edit receipt assignments"))
+            ));
+        }
+    }
+
+    #[test]
+    fn largest_assignment_variant_fits_the_result_budget() {
+        let request = request(vec![]);
+        let transaction = Transaction {
+            session: request.session,
+            id: TransactionId::new(u128::MAX).unwrap(),
+        };
+        let event = EventId::new(u128::MAX).unwrap();
+        let note = NoteId::new(u128::MAX).unwrap();
+        let envelope = request.to_bytes().unwrap();
+        // A list made entirely of the longest assignment overestimates any
+        // valid receipt, which also includes shorter event or measure records.
+        let largest = Assigned::PlacedTone(event, note);
+        let worst = |size| {
+            Receipt::at(
+                &request,
+                i64::MAX,
+                Revision::new(u64::MAX),
+                Effect::Edited(transaction, vec![largest; size]),
+            )
+        };
+        let record = Recorded::new(envelope.clone(), &worst(MAX_ASSIGNED)).unwrap();
+        assert!(record.result.len() <= 128 + MAX_ASSIGNED * 100);
+        assert!(record.result.len() <= MAX_OPERATION_BYTES);
+        assert!(matches!(
+            Recorded::new(envelope, &worst(MAX_ASSIGNED + 1)),
+            Err(Error::Limit("edit receipt assignments"))
+        ));
     }
 }

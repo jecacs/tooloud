@@ -17,43 +17,43 @@ use super::{
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Score {
-    tuning: Vec<u8>,
-    capo: u8,
-    program: u8,
-    bars: Vec<Bar>,
+    pub(super) tuning: Vec<u8>,
+    pub(super) capo: u8,
+    pub(super) program: u8,
+    pub(super) bars: Vec<Bar>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Bar {
-    meter: [u8; 2],
-    pickup: bool,
-    key: i8,
-    minor: bool,
-    repeat_start: bool,
-    repeat_count: u8,
-    tempo: Vec<(u16, f64)>,
-    beats: Vec<Beat>,
+pub(super) struct Bar {
+    pub(super) meter: [u8; 2],
+    pub(super) pickup: bool,
+    pub(super) key: i8,
+    pub(super) minor: bool,
+    pub(super) repeat_start: bool,
+    pub(super) repeat_count: u8,
+    pub(super) tempo: Vec<(u16, f64)>,
+    pub(super) beats: Vec<Beat>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Beat {
-    empty: bool,
-    base: u16,
-    dots: u8,
-    tuplet: Option<[u16; 2]>,
-    notes: Vec<Note>,
+pub(super) struct Beat {
+    pub(super) empty: bool,
+    pub(super) base: u16,
+    pub(super) dots: u8,
+    pub(super) tuplet: Option<[u16; 2]>,
+    pub(super) notes: Vec<Note>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Note {
-    string: u8,
-    fret: u8,
-    sounding: u8,
-    written: u8,
-    accidental: u8,
+pub(super) struct Note {
+    pub(super) string: u8,
+    pub(super) fret: u8,
+    pub(super) sounding: u8,
+    pub(super) written: u8,
+    pub(super) accidental: u8,
 }
 
 pub(super) struct Projection {
@@ -173,7 +173,7 @@ fn measure(
             format!("GP notes and rests end at quarter {total} in a bar of length {nominal}."),
         ));
     }
-    let tempos = tempos(bar, source)?;
+    let tempos = tempos(bar, source, index == 0)?;
     let tempo_positions = tempos
         .iter()
         .map(|tempo| tempo.ratio.checked_mul(length).ok_or_else(duration_limit))
@@ -250,6 +250,7 @@ fn measure(
         }
         if let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
             children.push(beat_ordinal);
+            let dynamic = dynamic.gp_xml();
             let _ = write!(
                 xml,
                 "<direction><direction-type><dynamics><{dynamic}/></dynamics></direction-type></direction>"
@@ -309,15 +310,48 @@ fn beat_location(measure: usize, element: u32) -> Location {
     }
 }
 
-fn tempos(bar: &Bar, source: Option<&SourceBar>) -> Result<Vec<Tempo>, Issue> {
+pub(super) fn normalize_gp5_tempo(score: &mut Score, opening: Option<u16>) -> Result<(), Issue> {
+    let Some((first, later)) = score.bars.split_first_mut() else {
+        return Err(disagrees());
+    };
+    let expected = (opening.unwrap_or(120), 0.0);
+    if later.iter().any(|bar| !bar.tempo.is_empty())
+        || first.tempo.is_empty()
+        || first.tempo.iter().any(|tempo| *tempo != expected)
+    {
+        return Err(disagrees());
+    }
+    first.tempo.clear();
+    if let Some(bpm) = opening {
+        first.tempo.push((bpm, 0.0));
+    }
+    Ok(())
+}
+
+fn tempos(bar: &Bar, source: Option<&SourceBar>, first: bool) -> Result<Vec<Tempo>, Issue> {
     if let Some(source) = source {
         // alphaTab inserts a default when GPIF omits tempo. Compare only the
         // authored source positions, then use their exact decimal rationals.
-        for tempo in &source.tempos {
+        let authored = |tempo: &Tempo| {
             let ratio = tempo.ratio.numerator() as f64 / tempo.ratio.denominator() as f64;
-            if !bar.tempo.contains(&(tempo.bpm, ratio)) {
-                return Err(disagrees());
-            }
+            (tempo.bpm, ratio)
+        };
+        let default = (first
+            && source
+                .tempos
+                .first()
+                .is_none_or(|tempo| tempo.ratio != Rational::ZERO))
+        .then(|| (source.tempos.first().map_or(120, |tempo| tempo.bpm), 0.0));
+        // The reader appends one synthetic opening mark at the first bar's
+        // initial rate when that bar has no authored mark at onset zero.
+        if !source
+            .tempos
+            .iter()
+            .map(authored)
+            .chain(default)
+            .eq(bar.tempo.iter().copied())
+        {
+            return Err(disagrees());
         }
         return Ok(source
             .tempos

@@ -1,0 +1,547 @@
+#![cfg(target_os = "linux")]
+
+use std::io::{Cursor, Read, Write};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use librecompose_desktop_session::{
+    Host,
+    import::{
+        CANDIDATE_LIMIT, Candidate, Location, Prepared, SourceFormat, archive::Archive,
+        parse_xml_or_mxl,
+    },
+};
+use librecompose_project_core::{Dynamic, Rational};
+use serde_json::{Value as Json, json};
+use sha2::{Digest, Sha256};
+use zip::CompressionMethod;
+use zip::write::SimpleFileOptions;
+
+// The repository's original single open E quarter and three explicit rests.
+const GUITAR: &[u8] = include_bytes!("../../../../tests/fixtures/import/s1-guitar-synthetic.gp");
+const TEMPO: &[u8] =
+    include_bytes!("../../../../tests/fixtures/import/s1-guitar-synthetic-tempo.gp");
+const SCORE: &str = "Content/score.gpif";
+const CONTAINER: &[u8] =
+    b"<container><rootfiles><rootfile full-path='score.xml'/></rootfiles></container>";
+const LABEL: &str = "<Chord>0</Chord>";
+const DIAGRAM: &str = r#"<Property name="DiagramCollection"><Items>
+    <Item id="0" name="Open E example"><Diagram stringCount="6" baseFret="0" fretCount="5">
+    <Fret string="5" fret="0"/></Diagram></Item></Items></Property>"#;
+const DYNAMIC: &str = "<Dynamic>F</Dynamic>";
+
+fn source(input: &[u8], version: &str) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(input)).unwrap();
+    let mut xml = String::new();
+    zip.by_name(SCORE)
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    if version.is_empty() {
+        return xml;
+    }
+    xml.replacen(
+        "<GPIF>",
+        &format!("<GPIF><GPVersion>{version}</GPVersion>"),
+        1,
+    )
+}
+
+fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new_stream(Vec::new());
+    for &(path, bytes) in entries {
+        zip.start_file(
+            path,
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn package(xml: &str) -> Vec<u8> {
+    archive(&[("VERSION", b"7.0"), (SCORE, xml.as_bytes())])
+}
+
+fn worker(input: &[u8]) -> serde_json::Value {
+    let mut child = Command::new("/usr/bin/prlimit")
+        .args(["--as=1073741824", "--cpu=8", "--"])
+        .arg(env!("CARGO_BIN_EXE_import-worker"))
+        .arg("fixture.gp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let mut output = Vec::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .take(CANDIDATE_LIMIT as u64 + 1)
+        .read_to_end(&mut output)
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(output.len() <= CANDIDATE_LIMIT);
+    serde_json::from_slice(&output).unwrap()
+}
+
+fn prepared(wire: serde_json::Value) -> Prepared {
+    serde_json::from_value::<Candidate>(wire).unwrap().prepare()
+}
+
+fn report_has(result: &Prepared, code: &str) {
+    assert!(
+        result
+            .report
+            .diagnostics
+            .iter()
+            .any(|issue| issue.code == code),
+        "Expected {code}, got {:?}",
+        result.report.diagnostics
+    );
+}
+
+fn descriptor(bytes: &[u8]) -> usize {
+    bytes
+        .windows(4)
+        .rposition(|window| window == b"PK\x07\x08")
+        .unwrap()
+}
+
+fn reverse_sizes(bytes: &mut [u8]) {
+    let at = descriptor(bytes) + 8;
+    bytes[at..at + 8].rotate_left(4);
+}
+
+#[test]
+fn gp_only_descriptor_reversal_keeps_all_extent_checks() {
+    let xml = source(GUITAR, "7");
+    let ordinary = package(&xml);
+    assert!(Archive::read(&ordinary).is_ok());
+    let original = prepared(worker(&ordinary));
+    assert!(original.report.editable, "{:?}", original.report);
+    let mut reversed = ordinary.clone();
+    reverse_sizes(&mut reversed);
+    let different = prepared(worker(&reversed));
+    assert!(different.report.editable, "{:?}", different.report);
+    assert_eq!(different.report.source.format, SourceFormat::Gp7);
+    assert_eq!(different.report.source.version.as_deref(), Some("7"));
+    assert_eq!(
+        different.report.source.content_id,
+        format!("sha256:{:x}", Sha256::digest(&reversed))
+    );
+    assert_eq!(
+        different.associations[0].note,
+        original.associations[0].note
+    );
+    assert_eq!(
+        Archive::read(&reversed).unwrap_err().code,
+        "archiveDescriptorOrder"
+    );
+
+    for field in [4, 8, 12] {
+        let mut hostile = reversed.clone();
+        let at = descriptor(&hostile);
+        hostile[at + field] ^= 0x80;
+        let result = prepared(worker(&hostile));
+        assert!(result.project.is_none());
+        assert_eq!(result.report.fatal, 1, "{:?}", result.report);
+    }
+
+    // Add a byte after the raw Deflate stream. The adjusted descriptor and
+    // directory still agree, but a decoder must consume the entire extent.
+    let mut extra = reversed.clone();
+    let at = descriptor(&extra);
+    let directory = extra
+        .windows(4)
+        .rposition(|data| data == b"PK\x01\x02")
+        .unwrap();
+    let end = extra.len() - 22;
+    let compressed = u32::from_le_bytes(extra[at + 12..at + 16].try_into().unwrap());
+    extra[at + 12..at + 16].copy_from_slice(&(compressed + 1).to_le_bytes());
+    extra[directory + 20..directory + 24].copy_from_slice(&(compressed + 1).to_le_bytes());
+    let start = u32::from_le_bytes(extra[end + 16..end + 20].try_into().unwrap());
+    extra[end + 16..end + 20].copy_from_slice(&(start + 1).to_le_bytes());
+    extra.insert(at, 0);
+    let result = prepared(worker(&extra));
+    assert!(result.project.is_none());
+    assert_eq!(result.report.fatal, 1);
+    assert!(result.report.diagnostics[0].message.contains("extra data"));
+
+    let mut mixed = archive(&[
+        ("VERSION", b"7.0"),
+        ("META-INF/container.xml", CONTAINER),
+        (SCORE, xml.as_bytes()),
+    ]);
+    reverse_sizes(&mut mixed);
+    let result = prepared(worker(&mixed));
+    assert!(result.project.is_none());
+    report_has(&result, "gpPayloadConflict");
+
+    let mxl = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
+    let mut mxl = archive(&[("META-INF/container.xml", CONTAINER), ("score.xml", mxl)]);
+    assert!(
+        parse_xml_or_mxl("fixture.mxl", &mxl)
+            .prepare()
+            .report
+            .editable
+    );
+    reverse_sizes(&mut mxl);
+    let result = parse_xml_or_mxl("fixture.mxl", &mxl).prepare();
+    assert!(result.project.is_none());
+    report_has(&result, "archiveDescriptorOrder");
+}
+
+#[test]
+fn positive_opening_tempo_and_uniform_dynamics_require_typed_source_facts() {
+    let xml = source(TEMPO, "8.1.0")
+        .replace(
+            "<Value>90 2</Value>",
+            "<Value>90 2</Value><Text>Andante</Text>",
+        )
+        .replace("<Notes>0</Notes>", &format!("<Notes>0</Notes>{DYNAMIC}"));
+    let wire = worker(&package(&xml));
+    let result = prepared(wire.clone());
+    assert!(result.report.editable, "{:?}", result.report);
+    assert_eq!(result.report.source.format, SourceFormat::Gp8);
+    assert_eq!(result.report.source.version.as_deref(), Some("8.1.0"));
+    report_has(&result, "gpTempoAppearance");
+    report_has(&result, "gpDynamicsAppearance");
+    let project = result.project.unwrap();
+    let timeline = project.timeline();
+    assert!(timeline.written_tempos().is_empty());
+    assert_eq!(
+        timeline.tempo().changes()[0].mark().quarters_per_minute(),
+        Rational::new(90, 1).unwrap()
+    );
+    let score = project.score().unwrap();
+    assert_eq!(
+        score.parts()[0].staves()[0].dynamics()[0].dynamic(),
+        Dynamic::F
+    );
+    let note = project.describe_notes().next().unwrap();
+    assert_eq!(note.midi(), Some(64));
+    let stop = note.fingering().unwrap();
+    assert_eq!((stop.string().get(), stop.fret().get()), (1, 0));
+    assert_eq!(note.note, result.associations[0].note);
+
+    for mutate in [
+        |wire: &mut serde_json::Value| {
+            wire.as_object_mut().unwrap().remove("gp_qualification");
+        },
+        |wire: &mut serde_json::Value| {
+            wire["gp_qualification"]["opening_quarter_bpm"] = 91.into();
+        },
+        |wire: &mut serde_json::Value| {
+            wire["report"]["source"]["format"] = "gpFamily".into();
+        },
+        |wire: &mut serde_json::Value| {
+            wire["gp_qualification"]["dynamics"][1] = 2.into();
+        },
+        |wire: &mut serde_json::Value| {
+            wire["report"]["source"]["version"] = "7".into();
+        },
+    ] {
+        let mut modified = wire.clone();
+        mutate(&mut modified);
+        let unqualified = prepared(modified);
+        assert!(!unqualified.report.editable);
+        report_has(&unqualified, "tempoDisplay");
+        report_has(&unqualified, "dynamicDisplay");
+        assert_eq!(
+            unqualified
+                .project
+                .unwrap()
+                .timeline()
+                .written_tempos()
+                .len(),
+            1
+        );
+    }
+    let absent = prepared(worker(&package(&source(GUITAR, "7"))));
+    assert!(absent.report.editable);
+    assert_eq!(absent.report.losses, 0, "{:?}", absent.report);
+    let absent = absent.project.unwrap();
+    assert!(absent.timeline().written_tempos().is_empty());
+    assert!(
+        absent.score().unwrap().parts()[0].staves()[0]
+            .dynamics()
+            .is_empty()
+    );
+}
+
+#[test]
+fn later_and_linear_tempos_and_changing_dynamics_keep_their_review_facts() {
+    let authored = source(TEMPO, "7");
+    for (xml, bpm, offset) in [
+        (
+            authored.replace("<Position>0</Position>", "<Position>0.5</Position>"),
+            90,
+            2,
+        ),
+        (
+            authored.replace("<Linear>false</Linear>", "<Linear>true</Linear>"),
+            90,
+            0,
+        ),
+    ] {
+        let result = prepared(worker(&package(&xml)));
+        assert!(!result.report.editable);
+        report_has(&result, "tempoDisplay");
+        let project = result.project.unwrap();
+        let mark = project.timeline().written_tempos()[0];
+        assert_eq!(
+            mark.position().offset().value(),
+            Rational::new(offset, 1).unwrap()
+        );
+        assert_eq!(
+            mark.mark().quarters_per_minute(),
+            Rational::new(bpm, 1).unwrap()
+        );
+    }
+
+    let later = "<Automation><Type>Tempo</Type><Linear>false</Linear><Bar>0</Bar><Position>0.5</Position><Value>137 2</Value></Automation>";
+    let multi = authored.replace("</Automations>", &format!("{later}</Automations>"));
+    let result = prepared(worker(&package(&multi)));
+    assert!(!result.report.editable);
+    let project = result.project.unwrap();
+    let marks = project.timeline().written_tempos();
+    assert_eq!(marks.len(), 2);
+    assert_eq!(
+        marks[1].position().offset().value(),
+        Rational::new(2, 1).unwrap()
+    );
+    assert_eq!(
+        marks[1].mark().quarters_per_minute(),
+        Rational::new(137, 1).unwrap()
+    );
+
+    let unordered = authored.replace("<Automations>", &format!("<Automations>{later}"));
+    let refusal = prepared(worker(&package(&unordered)));
+    assert!(refusal.project.is_none());
+    report_has(&refusal, "gpTempoOrder");
+
+    // The rest's explicit piano mark changes the dynamic from the first beat.
+    let xml = authored
+        .replace("<Notes>0</Notes>", &format!("<Notes>0</Notes>{DYNAMIC}"))
+        .replace(
+            "<Beat id=\"1\"><Rhythm ref=\"0\" /></Beat>",
+            "<Beat id=\"1\"><Rhythm ref=\"0\" /><Dynamic>P</Dynamic></Beat>",
+        );
+    let result = prepared(worker(&package(&xml)));
+    assert!(!result.report.editable);
+    report_has(&result, "dynamicDisplay");
+    report_has(&result, "tempoDisplay");
+    let project = result.project.unwrap();
+    let dynamics = project.score().unwrap().parts()[0].staves()[0].dynamics();
+    assert_eq!(
+        dynamics
+            .iter()
+            .map(|mark| mark.dynamic())
+            .collect::<Vec<_>>(),
+        [Dynamic::F, Dynamic::P]
+    );
+}
+
+#[test]
+fn chord_symbols_keep_independent_notes_and_reject_ambiguous_occurrences() {
+    let xml = source(GUITAR, "8.1.0")
+        .replace(
+            "</Properties></Staff>",
+            &format!("{DIAGRAM}</Properties></Staff>"),
+        )
+        .replace("<Notes>0</Notes>", &format!("<Notes>0</Notes>{LABEL}"))
+        .replace("<Beats>0 1 2 3</Beats>", "<Beats>0 1 0 3</Beats>")
+        .replace("    <Beat id=\"2\"><Rhythm ref=\"0\" /></Beat>\n", "");
+    let result = prepared(worker(&package(&xml)));
+    assert!(result.report.editable, "{:?}", result.report);
+    report_has(&result, "gpChordDisplay");
+    assert_eq!(result.associations.len(), 2);
+    assert_ne!(result.associations[0].note, result.associations[1].note);
+    assert_eq!(result.associations[0].location.element, 1);
+    assert_eq!(result.associations[1].location.element, 3);
+
+    for broken in [
+        xml.replace(LABEL, "<Chord>8</Chord>"),
+        xml.replace(LABEL, &format!("{LABEL}{LABEL}")),
+        xml.replace("<Notes>0</Notes>", ""),
+        xml.replace("</Items>", r#"<Item id="0" name="duplicate"/></Items>"#),
+    ] {
+        let refused = prepared(worker(&package(&broken)));
+        assert!(refused.project.is_none());
+        assert_eq!(refused.report.fatal, 1);
+    }
+
+    // The occurrence of a reused definition still checks its encoded
+    // pitch against its source stop.
+    let broken = xml.replace("<Number>64</Number>", "<Number>65</Number>");
+    let refused = prepared(worker(&package(&broken)));
+    report_has(&refused, "gpFingeringConflict");
+    assert!(refused.project.is_none());
+}
+
+#[test]
+fn unidentified_chord_symbols_keep_the_score_available_for_review() {
+    let source =
+        source(GUITAR, "").replace("<Notes>0</Notes>", &format!("<Notes>0</Notes>{LABEL}"));
+    for xml in [
+        source.clone(),
+        source.replace(
+            "</Properties></Staff>",
+            &format!("{DIAGRAM}</Properties></Staff>"),
+        ),
+    ] {
+        let input = package(&xml);
+        let prepared = prepared(worker(&input));
+        assert_eq!(prepared.report.source.format, SourceFormat::GpFamily);
+        assert!(prepared.report.source.version.is_none());
+        assert_eq!(prepared.report.fatal, 0, "{:?}", prepared.report);
+        assert!(!prepared.report.editable);
+        report_has(&prepared, "gpProfile");
+        assert_eq!(prepared.associations[0].location.element, 1);
+        assert_eq!(
+            prepared
+                .project
+                .unwrap()
+                .describe_notes()
+                .next()
+                .unwrap()
+                .midi(),
+            Some(64)
+        );
+        assert_direct_acceptance_refused(&input);
+    }
+}
+
+fn assert_direct_acceptance_refused(input: &[u8]) {
+    let mut host = Host::default();
+    let mut call =
+        |request: Json| serde_json::from_str::<Json>(&host.answer(&request.to_string())).unwrap();
+    let page = json!({"first":1,"count":1,"step":{"base":"quarter","dots":0},"staff":null,"voice":1,"caret":null});
+    let current = call(json!({"call":"open","score":"guitar","page":page}))["ok"].clone();
+    let session = &current["score"]["session"];
+    let revision = &current["score"]["revision"];
+    let token = call(
+        json!({"call":"importStart","session":session,"revision":revision,
+        "generation":"1","name":"fixture.gp","size":input.len()}),
+    )["ok"]["token"]
+        .clone();
+    assert!(token.is_string());
+    assert!(
+        call(json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(input)}))
+            .get("ok")
+            .is_some()
+    );
+    assert!(
+        call(json!({"call":"importFinish","token":token}))
+            .get("ok")
+            .is_some()
+    );
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let review = loop {
+        let status = call(json!({"call":"importStatus","token":token}));
+        match status["ok"]["state"].as_str() {
+            Some("review") => break status["ok"]["report"].clone(),
+            Some("parsing") if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            _ => panic!("Expected an import review, got {status}"),
+        }
+    };
+    assert_eq!(review["fatal"], 0);
+    assert_eq!(review["editable"], false);
+    assert_eq!(review["diagnostics"][0]["code"], "gpProfile");
+    let accept =
+        call(json!({"call":"importAccept","token":token,"operation":format!("{:032x}", 1)}));
+    assert_eq!(accept["error"]["reason"], "importNotEditable", "{accept}");
+    let after = call(json!({"call":"read","session":session,"page":page}));
+    assert_eq!(after["ok"], current);
+}
+
+#[test]
+fn identified_tuning_presentation_is_disclosed_without_changing_the_open_stop() {
+    for (version, presentation, disclosed) in [
+        (
+            "8.1.4",
+            "<Label>Open guitar</Label><LabelVisible>true</LabelVisible>",
+            true,
+        ),
+        ("8.1.4", "<LabelVisible>false</LabelVisible>", true),
+        ("8.1.4", "<Flat/>", true),
+        ("8.1.4", "", false),
+        (
+            "",
+            "<Label>Open guitar</Label><LabelVisible>true</LabelVisible><Flat/>",
+            false,
+        ),
+    ] {
+        let xml =
+            source(GUITAR, version).replace("</Pitches>", &format!("</Pitches>{presentation}"));
+        let result = prepared(worker(&package(&xml)));
+        assert!(result.report.editable, "{:?}", result.report);
+        assert_eq!(result.report.losses, u32::from(disclosed));
+        if disclosed {
+            let item = &result.report.diagnostics[0];
+            assert_eq!(item.code, "gpTuningDisplay");
+            assert_eq!(
+                item.location,
+                Some(Location {
+                    part: 1,
+                    staff: 1,
+                    ..Location::default()
+                })
+            );
+        }
+        let project = result.project.unwrap();
+        let note = project.describe_notes().next().unwrap();
+        let stop = note.fingering().unwrap();
+        assert_eq!(
+            (stop.string().get(), stop.fret().get(), note.midi()),
+            (1, 0, Some(64))
+        );
+        assert_eq!(note.note, result.associations[0].note);
+        assert_eq!(result.associations[0].location.element, 1);
+    }
+}
+
+#[test]
+fn presentation_permissions_do_not_hide_effects_or_active_preferences() {
+    let xml = source(GUITAR, "7");
+    let display = xml.replace("</Clef>", "</Clef><XProperties><XProperty id=\"1124139520\"><Double>0.5</Double></XProperty></XProperties>");
+    let result = prepared(worker(&package(&display)));
+    assert!(result.report.editable, "{:?}", result.report);
+    report_has(&result, "gpBarLayout");
+    for changed in [
+        display.replace("1124139520", "687935489"),
+        xml.replace("<Rhythm ref=\"0\" />", "<Rhythm ref=\"0\" /><Properties><Property name=\"Brush\"><Direction>Up</Direction></Property></Properties>"),
+        xml.replace("<Transpose>", "<Transpose><Unsupported/>"),
+        xml.replace("<Program>24</Program>", "<Program>0</Program>"),
+        xml.replace("<Number>64</Number>", "<Number>63</Number>"),
+        xml.replace("<Time>4/4</Time>", "<Time>4/4</Time><AlternateEndings>1</AlternateEndings>"),
+    ] {
+        let refused = prepared(worker(&package(&changed)));
+        assert!(!refused.report.editable, "{:?}", refused.report);
+    }
+    for (entry, content) in [
+        ("extra/second.gpif", &b"extra payload"[..]),
+        (
+            "Content/Preferences.json",
+            &br#"{"tempo":{"isActive":true,"mode":"Constant"}}"#[..],
+        ),
+        (
+            "Content/Preferences.json",
+            &br#"{"tempo":{"isActive":true,"isActive":false,"mode":"Constant"}}"#[..],
+        ),
+    ] {
+        let input = archive(&[
+            ("VERSION", b"7.0"),
+            (SCORE, xml.as_bytes()),
+            (entry, content),
+        ]);
+        let result = prepared(worker(&input));
+        assert!(!result.report.editable);
+        report_has(&result, "gpProfile");
+    }
+}

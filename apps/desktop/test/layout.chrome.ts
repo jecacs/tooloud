@@ -283,3 +283,98 @@ test.concurrent("the staff caret follows the selected head of a unison and can s
   expect(moved?.y).toBeLessThan(left.y);
   expect(await window.text()).toContain("string 2 fret 5");
 });
+
+test.concurrent("whole-measure selection reuses a drawing and a retired layout cannot open a measure menu", async () => {
+  const { window, asked, finish } = await openSlow();
+  const { page, shortcuts } = window;
+  const marks = page.locator(".measure-selection");
+  const context = page.getByRole("menu", { name: "Measure actions" });
+  await page.getByRole("button", { name: "Select bar 1", exact: true }).click();
+  await window.settle();
+  expect(await marks.count()).toBe(1);
+  await window.press(shortcuts.extendBars);
+  expect(await marks.count()).toBe(2);
+  expect(await asked()).toBe(1);
+  expect(await window.boxes("selection")).toHaveLength(0);
+
+  await window.press(shortcuts.zoomIn);
+  expect(await asked()).toBe(2);
+  const previous = (await window.marks("caret"))[0];
+  if (!previous) throw new Error("The old drawing has no caret.");
+  await page.mouse.click(previous.x, previous.y, { button: "right" });
+  expect(await context.count()).toBe(0);
+  expect(await marks.count()).toBe(2);
+  await finish(1);
+  const newCaret = (await window.marks("caret"))[0];
+  if (!newCaret) throw new Error("The zoomed drawing has no caret.");
+  await page.mouse.click(newCaret.x, newCaret.y, { button: "right" });
+  await context.waitFor();
+  expect(await marks.count()).toBe(2);
+  await window.press("Escape");
+  expect(await context.count()).toBe(0);
+  expect(await window.hasFocus()).toBe(true);
+  expect(await marks.count()).toBe(2);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("whole-measure shortcuts cannot act on a newer target while selected old ink is visible", async () => {
+  const { window, asked, finish } = await openSlow();
+  const { page, shortcuts } = window;
+  const select = page.getByRole("button", { name: "Select bar 1", exact: true });
+  const marks = page.locator(".measure-selection");
+  await select.click();
+  await window.settle();
+  await window.press(shortcuts.extendBars);
+  expect(await marks.count()).toBe(2);
+  expect(await asked()).toBe(1);
+
+  // Ordinary fret entry continues immediately. The old drawing keeps its selected bars until the new ink arrives.
+  const note = await window.change("7");
+  expect(note.page.score.revision).toBe("1");
+  expect(await asked()).toBe(2);
+  expect(await marks.count()).toBe(2);
+  const submitted: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit")
+      submitted.push(request.url());
+  });
+  await window.press(shortcuts.cutBars, shortcuts.duplicateBars, shortcuts.pasteBars, "Delete", "Backspace");
+  expect(submitted).toEqual([]);
+  expect(await page.locator(".bar-drawing-wait").isVisible()).toBe(true);
+  expect(await marks.count()).toBe(2);
+  const edit = page.getByRole("button", { name: "Edit", exact: true });
+  const bar = page.getByRole("button", { name: "Bar", exact: true });
+  const menu = page.getByRole("menu");
+  await edit.click();
+  expect(await menu.count()).toBe(0);
+  await bar.click();
+  expect(await menu.count()).toBe(0);
+
+  await finish(1);
+  expect(await page.locator(".bar-drawing-wait").count()).toBe(0);
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["7"]);
+  await select.click();
+  await window.settle();
+  const cleared = await window.change("Delete");
+  expect(cleared.reply).toMatchObject({ result: "done", revision: "2" });
+  expect(cleared.page.score.measureCount).toBe(8);
+  expect(submitted).toHaveLength(1);
+  await finish(2);
+  expect(await window.frets()).toEqual([]);
+
+  await bar.click();
+  const insert = menu.getByRole("menuitem", { name: "Insert bar after" });
+  await insert.waitFor();
+  await window.press(shortcuts.zoomIn);
+  expect(await asked()).toBe(4);
+  await insert.click();
+  await window.settle();
+  expect(submitted).toHaveLength(1);
+  expect(await page.locator(".bar-drawing-wait").isVisible()).toBe(true);
+  await finish(3);
+  await bar.click();
+  await insert.click();
+  await window.settle();
+  expect(submitted).toHaveLength(2);
+  expect(window.complaints).toEqual([]);
+});

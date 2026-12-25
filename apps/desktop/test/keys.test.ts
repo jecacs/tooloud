@@ -43,9 +43,10 @@ test("the arrows move, and with a modifier they change the note", () => {
 });
 
 test("the window keeps the keys that move the focus, change the size or belong to the system", () => {
-  for (const other of [key("Tab"), key("="), key("F5"), key("c", { ctrlKey: true }), key("e", { altKey: true })]) {
+  for (const other of [key("Tab"), key("="), key("F5"), key("f", { ctrlKey: true }), key("e", { altKey: true })]) {
     const isLength = other.key === "=";
     expect(gestureFor(other, false)).toEqual(isLength ? { do: "length", by: 1 } : null);
   }
   expect(gestureFor(key("=", { ctrlKey: true }), false)).toBeNull();
+  expect(gestureFor(key("c", { ctrlKey: true }), false)).toEqual({ do: "bars", command: "copy" });
 });

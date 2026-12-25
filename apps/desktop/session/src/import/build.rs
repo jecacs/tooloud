@@ -7,14 +7,15 @@ use librecompose_project_core::{
     Fingering, Fret, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, KeyChange,
     KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, OrdinaryLength,
     Part, PartId, PercussionKit, PercussionSound, PercussionSoundId, Project, ProjectId, Rational,
-    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMark, Tie,
-    TimeSignature, Timeline, Transposition, Tuning, Voice, VoiceNumber, WrittenTempo, WrittenValue,
+    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap,
+    TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, Voice, VoiceNumber,
+    WrittenTempo, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{Base, Pitch, Stop, Value};
 
-use super::{Association, Candidate, Issue, Location, NOTE_LIMIT};
+use super::{Association, Candidate, Issue, Location, NOTE_LIMIT, SourceFormat};
 
 pub(in crate::import) const PART_LIMIT: usize = 32;
 pub(in crate::import) const STAFF_LIMIT: usize = 8;
@@ -23,7 +24,7 @@ pub(in crate::import) const BAR_LIMIT: usize = 1024;
 const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(in crate::import) struct Fraction(i64, u64);
 
 impl Fraction {
@@ -120,6 +121,21 @@ pub(in crate::import) enum DynamicData {
     Fff,
 }
 
+impl DynamicData {
+    pub(in crate::import) fn gp_xml(self) -> &'static str {
+        match self {
+            Self::Ppp => "ppp",
+            Self::Pp => "pp",
+            Self::P => "p",
+            Self::Mp => "mp",
+            Self::Mf => "mf",
+            Self::F => "f",
+            Self::Ff => "ff",
+            Self::Fff => "fff",
+        }
+    }
+}
+
 impl From<DynamicData> for Dynamic {
     fn from(value: DynamicData) -> Self {
         match value {
@@ -169,6 +185,188 @@ pub(in crate::import) struct TempoData {
     pub per_minute: Fraction,
 }
 
+/// Positive source facts from GP preflight. The build rechecks that the
+/// validated wire score supports their narrow performance representation.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpQualification {
+    pub format: SourceFormat,
+    pub opening_quarter_bpm: Option<u16>,
+    pub dynamics: Option<(DynamicData, u32)>,
+    pub final_trailing_gap: bool,
+}
+
+impl GpQualification {
+    fn fits(self, data: &ScoreData, candidate: &Candidate) -> bool {
+        let source = candidate.source();
+        if !candidate.report.editable || source.format != self.format {
+            return false;
+        }
+        let source_matches = match self.format {
+            SourceFormat::Gp5 => {
+                matches!(source.version.as_deref(), Some("5.00" | "5.10"))
+                    && self.dynamics.is_none()
+            }
+            SourceFormat::Gp6 | SourceFormat::Gp7 | SourceFormat::Gp8 => {
+                let major = match self.format {
+                    SourceFormat::Gp6 => "6",
+                    SourceFormat::Gp7 => "7",
+                    _ => "8",
+                };
+                !self.final_trailing_gap
+                    && source.version.as_deref().is_none_or(|version| {
+                        version.len() <= 24
+                            && version.split('.').next() == Some(major)
+                            && version.split('.').all(|segment| {
+                                !segment.is_empty()
+                                    && segment.bytes().all(|byte| byte.is_ascii_digit())
+                            })
+                    })
+            }
+            _ => false,
+        };
+        let [part] = data.parts.as_slice() else {
+            return false;
+        };
+        let [staff] = part.staves.as_slice() else {
+            return false;
+        };
+        let Some(events) = staff.voices.get(&1) else {
+            return false;
+        };
+        if !source_matches
+            || data.bars.is_empty()
+            || data.bars.len() > BAR_LIMIT
+            || staff.voices.len() != 1
+            || part.capo != 0
+            || !part.sounds.is_empty()
+            || part.transpose != Some([-7, -12])
+            || part.tuning
+                != Tuning::standard_guitar()
+                    .open_strings()
+                    .iter()
+                    .copied()
+                    .map(Pitch::from)
+                    .collect::<Vec<_>>()
+            || staff.clefs.as_slice() != [(0, Fraction::ZERO, ClefData::TrebleOctaveDown)]
+            || data
+                .bars
+                .iter()
+                .any(|bar| bar.pickup || bar.repeat_start || bar.repeat_end.is_some())
+            || events.iter().any(|event| {
+                event.grace.is_some()
+                    || event.notes.iter().any(|note| {
+                        note.tie_start
+                            || note.tie_stop
+                            || note.stop.is_none()
+                            || note.written.is_none()
+                            || note.sound.is_some()
+                    })
+            })
+        {
+            return false;
+        }
+        let tempo_matches = match (self.opening_quarter_bpm, data.tempos.as_slice()) {
+            (None, []) => true,
+            (Some(bpm), [mark]) => {
+                mark.bar == 0
+                    && mark.onset == Fraction::ZERO
+                    && mark.beat
+                        == (Value {
+                            base: Base::Quarter,
+                            dots: 0,
+                            tuplet: None,
+                        })
+                    && mark.per_minute == Fraction(i64::from(bpm), 1)
+            }
+            _ => false,
+        };
+        tempo_matches && self.dynamics_match(staff, events)
+    }
+
+    fn dynamics_match(self, staff: &StaffData, events: &[EventData]) -> bool {
+        let Some((dynamic, count)) = self.dynamics else {
+            return staff.dynamics.is_empty();
+        };
+        let mut positions = HashMap::new();
+        if count == 0
+            || staff.dynamics.len() != count as usize
+            || staff.dynamics.iter().any(|&(bar, onset, voice, mark)| {
+                voice.is_some()
+                    || mark != dynamic
+                    || positions.insert((bar, onset), false).is_some()
+            })
+        {
+            return false;
+        }
+        for event in events {
+            if let Some(position) = positions.get_mut(&(event.bar, event.onset)) {
+                *position = true;
+            } else if !event.notes.is_empty() {
+                return false;
+            }
+        }
+        positions.values().all(|position| *position)
+    }
+
+    fn proven_tail(self, data: &ScoreData) -> Result<Option<MeasureId>, Issue> {
+        if !self.final_trailing_gap {
+            return Ok(None);
+        }
+        let bar = data.bars.len() as u16 - 1;
+        let mut end = Rational::ZERO;
+        for event in data.parts[0].staves[0].voices[&1]
+            .iter()
+            .filter(|event| event.bar == bar)
+        {
+            if event.onset.checked()? != end {
+                return Ok(None);
+            }
+            end = end.checked_add(event.length.checked()?).ok_or_else(|| {
+                Issue::new(
+                    "coreValidation",
+                    "The GP tail exceeds the exact timing budget.",
+                )
+            })?;
+        }
+        if end > Rational::ZERO && end < data.bars[usize::from(bar)].length.checked()? {
+            Ok(Some(measure_id(bar + 1)?))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeferredGpDisplay {
+    tempo: Option<Location>,
+    dynamics: Vec<Location>,
+}
+
+fn tempo_display(candidate: &mut Candidate, location: Location) {
+    candidate.loss(
+        "tempoDisplay",
+        "Written tempo is preserved. The editor cannot show it.",
+        Some(location),
+    );
+}
+
+fn dynamic_display(candidate: &mut Candidate, location: Location) {
+    candidate.loss(
+        "dynamicDisplay",
+        "The editor cannot draw this preserved dynamic marking.",
+        Some(location),
+    );
+}
+
+fn incomplete_rhythm(candidate: &mut Candidate, location: Option<Location>) {
+    candidate.loss(
+        "incompleteRhythm",
+        "The source contains incomplete written rhythm. Gaps and rests remain distinct.",
+        location,
+    );
+}
+
 fn core<T>(result: Result<T, impl std::fmt::Display>) -> Result<T, Issue> {
     result.map_err(|error| Issue::new("coreValidation", error.to_string()))
 }
@@ -196,7 +394,11 @@ fn position(number: u16, onset: Fraction) -> Result<MeasurePosition, Issue> {
     ))
 }
 
-fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Issue> {
+fn timeline(
+    data: &ScoreData,
+    candidate: &mut Candidate,
+    defer: Option<&mut DeferredGpDisplay>,
+) -> Result<Timeline, Issue> {
     if data.bars.is_empty() || data.bars.len() > BAR_LIMIT {
         return Err(Issue::new(
             "measureLimit",
@@ -274,14 +476,21 @@ fn timeline(data: &ScoreData, candidate: &mut Candidate) -> Result<Timeline, Iss
             tempo.per_minute.checked()?,
         ))?;
         tempos.push(WrittenTempo::new(position(measure, tempo.onset)?, mark));
-        candidate.loss(
-            "tempoDisplay",
-            "Written tempo is preserved. The editor cannot show it.",
-            Some(Location {
-                measure,
-                ..Location::default()
-            }),
-        );
+        let location = Location {
+            measure,
+            ..Location::default()
+        };
+        if defer.is_none() {
+            tempo_display(candidate, location);
+        }
+    }
+    if let Some(display) = defer
+        && !tempos.is_empty()
+    {
+        display.tempo = Some(Location {
+            measure: 1,
+            ..Location::default()
+        });
     }
     core(timeline.with_written_tempos(tempos))
 }
@@ -584,6 +793,7 @@ fn staff(
     measures: usize,
     alloc: &mut Allocation,
     candidate: &mut Candidate,
+    mut defer: Option<&mut DeferredGpDisplay>,
 ) -> Result<Staff, Issue> {
     let id = core(StaffId::new(alloc.id()))?;
     let voices = voices(&mut data, assignment, measures, alloc, candidate)?;
@@ -620,15 +830,16 @@ fn staff(
         .into_iter()
         .map(|(bar, onset, voice, dynamic)| {
             let measure = measure_number(bar, measures)?;
-            candidate.loss(
-                "dynamicDisplay",
-                "The editor cannot draw this preserved dynamic marking.",
-                Some(Location {
-                    measure,
-                    voice: voice.unwrap_or(0),
-                    ..Location::default()
-                }),
-            );
+            let location = Location {
+                measure,
+                voice: voice.unwrap_or(0),
+                ..Location::default()
+            };
+            if let Some(display) = &mut defer {
+                display.dynamics.push(location);
+            } else {
+                dynamic_display(candidate, location);
+            }
             let voice = core(voice.map(VoiceNumber::new).transpose())?;
             Ok(DynamicMark::new(
                 position(measure, onset)?,
@@ -660,7 +871,18 @@ pub(in crate::import) fn project(
             None,
         );
     }
-    let timeline = timeline(&data, candidate)?;
+    let mut qualification = candidate
+        .gp_qualification
+        .filter(|proof| proof.fits(&data, candidate));
+    let tail_measure = qualification
+        .map(|proof| proof.proven_tail(&data))
+        .transpose()?
+        .flatten();
+    if qualification.is_some_and(|proof| proof.final_trailing_gap && tail_measure.is_none()) {
+        qualification = None;
+    }
+    let mut deferred = DeferredGpDisplay::default();
+    let timeline = timeline(&data, candidate, qualification.map(|_| &mut deferred))?;
     let mut parts = Vec::new();
     let mut alloc = Allocation::default();
     for part in data.parts {
@@ -730,6 +952,7 @@ pub(in crate::import) fn project(
                 data.bars.len(),
                 &mut alloc,
                 candidate,
+                qualification.map(|_| &mut deferred),
             )?);
         }
         parts.push(core(Part::new(
@@ -740,12 +963,13 @@ pub(in crate::import) fn project(
     }
     let project_id = core(ProjectId::new(alloc.id()))?;
     let score = core(core(Score::new(parts))?.with_ties(alloc.ties))?;
-    let project = core(Project::new(project_id, timeline, Some(score)))?;
+    let mut project = core(Project::new(project_id, timeline, Some(score)))?;
     let locations: HashMap<_, _> = alloc
         .associations
         .iter()
         .map(|association| (association.note, association.location))
         .collect();
+    let mut tail = None;
     for diagnostic in project.diagnostics() {
         use librecompose_project_core::Diagnostic::*;
         let (code, message, note) = match *diagnostic {
@@ -769,14 +993,67 @@ pub(in crate::import) fn project(
                 "This named sound has no MIDI mapping.",
                 Some(note),
             ),
-            IncompleteMeasure { .. } | IncompleteVoice { .. } => (
-                "incompleteRhythm",
-                "The source contains incomplete written rhythm. Gaps and rests remain distinct.",
-                None,
-            ),
+            IncompleteVoice { measure, .. } if Some(measure) == tail_measure => {
+                tail = Some(Location {
+                    part: 1,
+                    staff: 1,
+                    voice: 1,
+                    measure: data.bars.len() as u16,
+                    element: 0,
+                });
+                continue;
+            }
+            IncompleteMeasure { .. } | IncompleteVoice { .. } => {
+                incomplete_rhythm(candidate, None);
+                continue;
+            }
         };
         let location = note.and_then(|id| locations.get(&id).copied());
         candidate.loss(code, message, location);
+    }
+    if qualification.is_some() && candidate.report.editable {
+        if let (Some(location), [written]) = (deferred.tempo, project.timeline().written_tempos()) {
+            let timeline = core(project.timeline().clone().with_written_tempos(Vec::new()))?
+                .with_tempo(TempoMap::constant(written.mark()));
+            project = core(Project::new(project_id, timeline, project.score().cloned()))?;
+            candidate
+                .report
+                .capabilities
+                .retain(|name| name != "writtenTempo");
+            candidate
+                .report
+                .capabilities
+                .push("openingPlaybackTempo".into());
+            candidate.warning(
+                "gpTempoAppearance",
+                "The opening quarter-note rate is kept for playback. The printed metronome marking, visibility and any tempo label are omitted.",
+                Some(location),
+            );
+        }
+        if let Some(&location) = deferred.dynamics.first() {
+            candidate.warning(
+                "gpDynamicsAppearance",
+                "The uniform written dynamics are kept for playback. The editor leaves their printed symbols behind.",
+                Some(location),
+            );
+        }
+        if let Some(location) = tail {
+            candidate.warning(
+                "gpTrailingGap",
+                "The last measure ends with unfilled time. The editor keeps that gap distinct from a written rest.",
+                Some(location),
+            );
+        }
+    } else {
+        if let Some(location) = deferred.tempo {
+            tempo_display(candidate, location);
+        }
+        for location in deferred.dynamics {
+            dynamic_display(candidate, location);
+        }
+        if tail.is_some() {
+            incomplete_rhythm(candidate, tail);
+        }
     }
     Ok((project, alloc.associations))
 }

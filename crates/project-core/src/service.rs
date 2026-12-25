@@ -241,7 +241,8 @@ pub enum CommandError {
     SessionIdentitiesExhausted,
     /// A delegate asked for an action that only the trusted caller may take,
     /// or for a proposal made under another grant. Also a grant of proposals
-    /// used for a work version, or the other way round.
+    /// used for a work version, or the other way round, or a request that
+    /// proposes a local-only command.
     Denied,
     /// The session has no grant with this identity.
     UnknownGrant(GrantId),
@@ -349,7 +350,7 @@ impl fmt::Display for CommandError {
             }
             Self::SessionIdentitiesExhausted => formatter
                 .write_str("the session has issued every proposal, review and grant identity"),
-            Self::Denied => formatter.write_str("a delegate may not take this action"),
+            Self::Denied => formatter.write_str("the command service denied this request"),
             Self::UnknownGrant(grant) => write!(formatter, "the session has no grant {grant:?}"),
             Self::GrantRevoked(grant) => write!(formatter, "grant {grant:?} was revoked"),
             Self::OutOfScope { grant, dependency } => {
@@ -949,6 +950,12 @@ impl CommandService {
                 commands,
                 playability,
             } => {
+                if commands
+                    .iter()
+                    .any(|command| matches!(command, Command::PlaceEvent { .. }))
+                {
+                    return Err(CommandError::Denied);
+                }
                 let (checked, issued) = build(&self.snapshot, commands, *playability);
                 // A proposal reserves its identities in the same record: they
                 // stay retired whatever happens to the proposal.

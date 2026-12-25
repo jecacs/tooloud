@@ -11,6 +11,7 @@
 pub mod import;
 mod import_jobs;
 mod import_session;
+mod measures;
 mod names;
 mod page;
 mod preview;
@@ -34,6 +35,7 @@ pub use import_session::{
     ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall, ImportSelectionCall,
     ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall,
 };
+use measures::{Clipboard, Plan};
 use names::Names;
 use page::{Wish, unknown};
 pub use preview::{Preview, PreviewCall};
@@ -149,10 +151,19 @@ impl Host {
         self.imports.expire_idle();
         let session = self.session(&call.intent.session)?;
         let mut wish = session.wish(&call.page)?;
+        let bar = match &call.intent.action {
+            Action::Bars(action) => action.location(),
+            _ => None,
+        };
         let before = session.revision();
         let (reply, restored) = session.submit(call.intent)?;
+        wish.reclamp(session.snapshot());
         if let Some(span) = restored {
             wish.follow(session.snapshot(), &span);
+        } else if let Some(number) = bar
+            && matches!(&reply, Reply::Done { revision, .. } if *revision == session.revision().get().to_string())
+        {
+            wish.follow_bar(session.snapshot(), number);
         }
         let page = session.page(&wish);
         if session.revision() != before {
@@ -228,6 +239,8 @@ struct Session {
     last_operation: Option<String>,
     /// Live receipts survive adoption, so retries never reapply scratch edits.
     accepted: HashMap<OperationId, (Intent, Receipt)>,
+    clipboard: Option<Clipboard>,
+    copies: HashMap<OperationId, (Intent, Reply)>,
     project_operations: HashMap<OperationId, ProjectOperation>,
     imported: Option<import_session::ImportedSource>,
     /// The latest file selection admitted or fenced in this session.
@@ -262,6 +275,8 @@ impl Session {
             names: Names::new(name),
             last_operation: None,
             accepted: HashMap::new(),
+            clipboard: None,
+            copies: HashMap::new(),
             project_operations: HashMap::new(),
             imported: None,
             import_generation: 0,
@@ -291,7 +306,12 @@ impl Session {
             redo > 0,
         );
         page.project = self.editor.managed().map(project::Managed::status);
+        page.clipboard = self.clipboard.as_ref().map(Clipboard::status);
         page
+    }
+
+    fn accepted_edit_operation(&self, operation: OperationId) -> bool {
+        self.accepted.contains_key(&operation) || self.copies.contains_key(&operation)
     }
 
     /// Submits one action. After Undo and Redo it also returns where the music
@@ -301,6 +321,14 @@ impl Session {
         let operation = operation(&intent.operation)?;
         let expected = revision(&intent.expected)?;
         let current = self.revision();
+        if let Some((first, reply)) = self.copies.get(&operation) {
+            let reply = if *first == intent {
+                reply.clone()
+            } else {
+                conflicting_edit(operation)
+            };
+            return Ok((reply, None));
+        }
         let receipt = match self.accepted.get(&operation) {
             Some((first, receipt)) if *first == intent => receipt.clone(),
             Some(_) => return Ok((conflicting_edit(operation), None)),
@@ -316,8 +344,28 @@ impl Session {
                     None,
                 ));
             }
-            None => match self.request(&intent, operation, expected) {
-                Ok(request) => {
+            None => match self.plan(&intent) {
+                Ok(Plan::Copy(clipboard)) => {
+                    if self.editor.clipboard_operation_used(operation)? {
+                        return Ok((conflicting_edit(operation), None));
+                    }
+                    let reply = Reply::Done {
+                        operation: intent.operation.clone(),
+                        revision: current.get().to_string(),
+                        change: Change::Unchanged,
+                    };
+                    self.clipboard = Some(clipboard);
+                    self.copies.insert(operation, (intent, reply.clone()));
+                    return Ok((reply, None));
+                }
+                Ok(Plan::Change(action, clipboard)) => {
+                    let request = Request {
+                        project: self.snapshot().id(),
+                        session: self.editor.session(),
+                        expected,
+                        operation,
+                        action,
+                    };
                     let result = self.editor.submit(request.clone());
                     let receipt = match result {
                         Ok(Some(receipt)) => receipt,
@@ -362,10 +410,28 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_))
+                            if matches!(intent.action, Action::Bars(_)) =>
+                        {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "barStorageLimit",
+                                "This edit exceeds a local project limit. Select fewer bars or remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
+                        Err(librecompose_project_io::Error::OperationConflict)
+                            if matches!(intent.action, Action::Bars(_)) =>
+                        {
+                            return Ok((conflicting_edit(operation), None));
+                        }
                         Err(error) => return Err(self.editor.write_error(error)),
                     };
                     if self.revision() != current {
                         self.last_operation = Some(intent.operation.clone());
+                    }
+                    if let Some(clipboard) = clipboard {
+                        self.clipboard = Some(clipboard);
                     }
                     self.accepted
                         .insert(operation, (intent.clone(), receipt.clone()));
@@ -460,15 +526,20 @@ impl Session {
         Some(instrument.fingerings_for(sounding.midi()))
     }
 
-    fn request(
-        &self,
-        intent: &Intent,
-        operation: OperationId,
-        expected: Revision,
-    ) -> Result<Request, Refused> {
+    fn plan(&self, intent: &Intent) -> Result<Plan, Refused> {
         let action = match &intent.action {
             Action::Undo => CoreAction::Undo,
             Action::Redo => CoreAction::Redo,
+            Action::Bars(action) => {
+                return measures::plan(
+                    self.snapshot(),
+                    &self.names,
+                    action,
+                    &intent.operation,
+                    self.clipboard.as_ref(),
+                )
+                .map_err(Refused::Action);
+            }
             Action::Edit { edits } => {
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
@@ -480,13 +551,7 @@ impl Session {
                 }
             }
         };
-        Ok(Request {
-            project: self.snapshot().id(),
-            session: self.editor.session(),
-            expected,
-            operation,
-            action,
-        })
+        Ok(Plan::Change(action, None))
     }
 
     fn command(&self, edit: &Edit, before: &[Command]) -> Result<Command, Refused> {
@@ -655,6 +720,13 @@ impl Session {
                     }
                     CommandResult::ChordToneAdded { note, .. } => {
                         notes.push(self.names.notes.name(*note));
+                    }
+                    CommandResult::EventPlaced {
+                        event,
+                        notes: placed,
+                    } => {
+                        events.push(self.names.events.name(*event));
+                        notes.extend(placed.iter().map(|note| self.names.notes.name(*note)));
                     }
                     _ => {}
                 }

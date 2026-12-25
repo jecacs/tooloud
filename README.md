@@ -8,6 +8,8 @@ The goal is to write standard notation and linked tablature, import Guitar Pro s
 
 **Current state** — The Rust core supports multi-instrument scores, linked guitar notation and TAB, reviewable edits, Undo/Redo, exact musical time and clip placement. A scripted caller can prepare alternatives on isolated versions within limits, and the musician keeps single changes. No AI model is connected yet. The [desktop editor](apps/desktop/README.md#play-and-reopen-a-guitar-score) links notation and TAB, reviews score imports, plays pitched notes with a local MIDI preview instrument and saves supported scores to a project library. Storage is provisional. The full instrument and effects path is still planned. The [tests](docs/development.md#current-checkpoint) have run on Linux. Native macOS verification is pending. The [research probes](docs/research/probes/README.md) are separate experiments. There is no audio host, recorder or Too Loud MCP server to launch yet.
 
+Try [copying, editing and reopening a guitar passage](docs/compatibility/sprint1-score-workflows.md#first-playable-example). The Linux editor can open a [subset of GP5, GPX, GP7 and GP8 files](docs/compatibility/sprint1-score-workflows.md#import-coverage) for editing after review.
+
 ## What you should be able to ask
 
 | Musician's request | Planned result |

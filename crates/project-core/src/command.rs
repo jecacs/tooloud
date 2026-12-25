@@ -5,16 +5,16 @@
 //! [`Command`]s, Undo or Redo. Commands use the musician's terms and name
 //! their targets by identity. They also carry the musical context that the
 //! service needs, such as the key that spells a pitch entered by fret. The
-//! service computes every change on its own snapshot, so a request never
-//! carries a computed note and a preview cannot stand in for one.
+//! service computes each change on its own snapshot. A trusted placement may
+//! carry captured note contents, with identities issued by the service.
 
 use std::fmt;
 
 use crate::{
     Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedInstrument,
     GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset, MeasureId,
-    MeasureKind, MeasurePosition, NoteId, Occurrence, OperationId, OrdinaryLength, PartId,
-    PercussionSoundId, PerformancePosition, ProjectId, ProposalId, RepeatMarker, ReviewId,
+    MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId, OrdinaryLength,
+    PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId, RepeatMarker, ReviewId,
     Revision, SessionId, SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber,
     StructureError, TempoError, TempoMark, TimeSignature, TrackId, TransactionId, ValueError,
     VoiceNumber, VoiceSlot, WrittenValue,
@@ -60,8 +60,8 @@ pub enum Action {
     /// refuses when later work sits above the named transaction, so it never
     /// undoes the musician's latest edit by mistake.
     UndoTransaction(TransactionId),
-    /// Builds an isolated candidate from the commands, exactly as
-    /// [`Action::Edit`] would apply them, without publishing anything. The
+    /// Builds an isolated candidate from commands available to proposals
+    /// using the same validation as [`Action::Edit`]. The
     /// receipt names the new [`Proposal`](crate::Proposal), which shows the
     /// change and the identities reserved for new entities.
     Propose {
@@ -125,6 +125,20 @@ pub enum Command {
         position: MeasurePosition,
         /// The written value, which gives the length.
         value: WrittenValue,
+    },
+    /// Places a captured ordinary chord or explicit rest with fresh identities.
+    /// Only accepted in a trusted, local [`Action::Edit`].
+    PlaceEvent {
+        /// The voice that receives the event.
+        voice: VoiceSlot,
+        /// The destination bar.
+        measure: MeasureRef,
+        /// The local onset in that bar.
+        offset: LocalOffset,
+        /// The written value, which gives the length.
+        value: WrittenValue,
+        /// The exact ordered chord contents. An empty list places a rest.
+        notes: Vec<NoteContent>,
     },
     /// Adds a note to an event, so that the event becomes or extends a chord.
     /// The new note shares the event's onset and length.
@@ -573,6 +587,16 @@ pub enum EventRef {
     Inserted(usize),
 }
 
+/// The measure that a placement targets.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum MeasureRef {
+    /// A measure that existed before this batch and is still present.
+    Existing(MeasureId),
+    /// The measure created by an earlier [`Command::InsertMeasure`] in this batch,
+    /// named by its zero-based command index.
+    Inserted(usize),
+}
+
 impl Command {
     /// The most voice bars one [`Command::CopyMeasures`] may visit: the voices
     /// it copies times the source bars it selects, each source bar counted
@@ -600,6 +624,13 @@ pub enum CommandResult {
     RestInserted {
         /// The new rest.
         event: EventId,
+    },
+    /// A captured ordinary chord or explicit rest was placed.
+    EventPlaced {
+        /// The new event.
+        event: EventId,
+        /// The new note identities in input order. Empty for a rest.
+        notes: Vec<NoteId>,
     },
     /// A note was added to an event.
     ChordToneAdded {
@@ -893,6 +924,9 @@ pub enum Rejection {
     UnknownVoice(VoiceSlot),
     /// The timeline has no measure with this identity.
     UnknownMeasure(MeasureId),
+    /// [`MeasureRef::Inserted`] names a later or missing command, or one
+    /// that did not insert a measure.
+    NotInsertedMeasure(usize),
     /// No event has this identity, for example because an earlier command
     /// of the batch deleted it.
     UnknownEvent(EventId),
@@ -1085,6 +1119,10 @@ impl fmt::Display for Rejection {
             Self::UnknownMeasure(measure) => {
                 write!(formatter, "the timeline has no measure {measure:?}")
             }
+            Self::NotInsertedMeasure(index) => write!(
+                formatter,
+                "command {index} of the batch did not insert a measure before this command"
+            ),
             Self::UnknownEvent(event) => write!(formatter, "the score has no event {event:?}"),
             Self::UnknownNote(note) => write!(formatter, "the score has no note {note:?}"),
             Self::NotInserted(index) => write!(

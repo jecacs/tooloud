@@ -7,13 +7,15 @@ use crate::edit::{
     Rewritten, checked, fretted, percussion_note, pitched_note, rewritten, rewritten_on,
     written_note,
 };
+use crate::identity::IdentitySequence;
 use crate::score::{TieEnd, TieShape};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
-    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, MeasurePosition, Note, NoteId,
-    NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber,
-    StructureError, Tie, Voice, VoiceSlot, WrittenValue,
+    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, LocalOffset, MeasurePosition,
+    MeasureRef, Note, NoteContent, NoteId, NoteInput, NoteRef, Part, PartId, Rejection, Score,
+    SpelledPitch, StaffId, StringNumber, StructureError, Tie, ValueError, Voice, VoiceSlot,
+    WrittenValue,
 };
 
 impl Draft<'_> {
@@ -25,26 +27,99 @@ impl Draft<'_> {
         value: WrittenValue,
         input: Option<NoteInput>,
     ) -> Result<(), Rejection> {
+        let measure = MeasureRef::Existing(position.measure());
+        self.insert_event(
+            slot,
+            measure,
+            position.offset(),
+            |draft, identities, id, pos| {
+                let (event, result) = match input {
+                    Some(input) => {
+                        let note = draft.new_note(slot, issue(identities)?, input)?;
+                        let result = CommandResult::NoteInserted {
+                            event: id,
+                            note: note.id(),
+                        };
+                        (Event::new(id, pos, value, note), result)
+                    }
+                    None => (
+                        Event::rest(id, pos, value),
+                        CommandResult::RestInserted { event: id },
+                    ),
+                };
+                Ok((event.map_err(Rejection::Value)?, result))
+            },
+        )
+    }
+
+    pub(super) fn place_event(
+        &mut self,
+        slot: VoiceSlot,
+        measure: MeasureRef,
+        offset: LocalOffset,
+        value: WrittenValue,
+        contents: &[NoteContent],
+    ) -> Result<(), Rejection> {
+        if contents.len() > Event::MAX_NOTES {
+            return Err(Rejection::Value(ValueError::TooManyNotes));
+        }
+        self.insert_event(slot, measure, offset, |draft, identities, id, position| {
+            let event = if contents.is_empty() {
+                Event::rest(id, position, value)
+            } else {
+                let part = draft
+                    .part_of_staff(slot.staff())
+                    .ok_or(Rejection::UnknownVoice(slot))?;
+                let notes = contents.iter().map(|&content| {
+                    let note = Note::new(issue(identities)?, content);
+                    checked(part.id(), part.instrument(), note).map_err(Rejection::Note)
+                });
+                let notes = notes.collect::<Result<Vec<_>, _>>()?;
+                Event::chord(id, position, value, notes)
+            }
+            .map_err(Rejection::Value)?;
+            let notes = event.notes().iter().map(Note::id).collect();
+            Ok((event, CommandResult::EventPlaced { event: id, notes }))
+        })
+    }
+
+    /// Validates and publishes one ordinary event to the draft with both
+    /// its event and note indexes and change contributors.
+    fn insert_event(
+        &mut self,
+        slot: VoiceSlot,
+        target: MeasureRef,
+        offset: LocalOffset,
+        build: impl FnOnce(
+            &Self,
+            &mut IdentitySequence,
+            EventId,
+            MeasurePosition,
+        ) -> Result<(Event, CommandResult), Rejection>,
+    ) -> Result<(), Rejection> {
         self.require_voice(slot)?;
-        let measure = position.measure();
-        let (measure_index, measure_length) = self.require_measure(measure)?;
+        let (measure, (measure_index, measure_length)) = match target {
+            MeasureRef::Existing(id) => (id, self.require_measure(id)?),
+            MeasureRef::Inserted(command) => {
+                let Some(&CommandResult::MeasureInserted { measure }) = self.results.get(command)
+                else {
+                    return Err(Rejection::NotInsertedMeasure(command));
+                };
+                let time = self
+                    .measures
+                    .get(&measure)
+                    .copied()
+                    .ok_or(Rejection::UnknownMeasure(measure))?;
+                (measure, time)
+            }
+        };
         if self.voice_events_slice(slot).len() >= Voice::MAX_EVENTS {
             return Err(Rejection::TooManyEvents(slot));
         }
         let mut identities = self.identities;
         let id = issue(&mut identities)?;
-        let (event, note) = match input {
-            Some(input) => {
-                let note = self.new_note(slot, issue(&mut identities)?, input)?;
-                let note_id = note.id();
-                let event = Event::new(id, position, value, note).map_err(Rejection::Value)?;
-                (event, Some(note_id))
-            }
-            None => (
-                Event::rest(id, position, value).map_err(Rejection::Value)?,
-                None,
-            ),
-        };
+        let position = MeasurePosition::new(measure, offset);
+        let (event, result) = build(self, &mut identities, id, position)?;
         if !fits_measure(event.end(), measure_length) {
             return Err(Rejection::MeasureOverflow {
                 position,
@@ -58,16 +133,13 @@ impl Draft<'_> {
         self.identities = identities;
         self.mark(slot, measure);
         self.created_events.insert(id);
-        if let Some(note) = note {
+        for note in event.notes().iter().map(Note::id) {
             self.created_notes.insert(note);
             self.contributors.insert(note, vec![self.results.len()]);
         }
         self.register_event(slot, time, &event);
         self.voice_events_mut(slot).insert(at, event);
-        self.results.push(match note {
-            Some(note) => CommandResult::NoteInserted { event: id, note },
-            None => CommandResult::RestInserted { event: id },
-        });
+        self.results.push(result);
         Ok(())
     }
 
@@ -683,9 +755,9 @@ impl Draft<'_> {
 /// Returns the event that a command of a batch inserted.
 fn inserted_event(results: &[CommandResult], command: usize) -> Option<EventId> {
     match results.get(command)? {
-        CommandResult::NoteInserted { event, .. } | CommandResult::RestInserted { event } => {
-            Some(*event)
-        }
+        CommandResult::NoteInserted { event, .. }
+        | CommandResult::RestInserted { event }
+        | CommandResult::EventPlaced { event, .. } => Some(*event),
         _ => None,
     }
 }
@@ -738,6 +810,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             from: note(from),
             to: note(to),
         },
+        // Work stages reject placements before binding their commands.
+        Command::PlaceEvent { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

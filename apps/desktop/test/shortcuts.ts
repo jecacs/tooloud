@@ -15,6 +15,16 @@ export function editorShortcuts(platform: string) {
     zoomIn: `${command}+=`,
     zoomOut: `${command}+-`,
     resetZoom: `${command}+0`,
+    copyBars: `${command}+c`,
+    cutBars: `${command}+x`,
+    pasteBars: `${command}+v`,
+    pasteBefore: `Shift+${command}+v`,
+    duplicateBars: `${command}+d`,
+    selectAllBars: `${command}+a`,
+    extendBars: "Shift+ArrowRight",
+    extendToStart: `Shift+${command}+Home`,
+    extendToEnd: `Shift+${command}+End`,
+    deleteBars: mac ? "Control+-" : "Control+Delete",
   };
 }
 

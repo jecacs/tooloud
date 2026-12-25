@@ -32,6 +32,20 @@ enum Wanted {
     Edge(Edge),
 }
 
+/// The validated request survives clamping and a temporarily absent bar.
+enum RequestedCaret {
+    WindowStart,
+    InBar {
+        number: usize,
+        edge: Edge,
+    },
+    At {
+        measure: MeasureId,
+        onset: Rational,
+        fallback: usize,
+    },
+}
+
 /// A page request that this score can answer.
 ///
 /// An action is applied only after its page request was read, so a mistake in
@@ -39,15 +53,16 @@ enum Wanted {
 pub(crate) struct Wish {
     step: Rational,
     active: VoiceSlot,
-    first: usize,
-    count: usize,
-    caret_bar: usize,
-    wanted: Wanted,
+    requested_first: usize,
+    requested_count: usize,
+    requested_caret: RequestedCaret,
+    window: Window,
 }
 
 impl Wish {
     /// Reads a request. The window moves when the caret would lie outside of
-    /// it, so an answer always shows the caret.
+    /// it, so an answer always shows the caret. A previously projected bar
+    /// that was deleted falls back to its old number for display only.
     pub(crate) fn read(
         project: &Project,
         names: &Names,
@@ -69,39 +84,65 @@ impl Wish {
             .map(|voice| VoiceSlot::new(staff, voice))
             .filter(|slot| score.voice(*slot).is_some())
             .ok_or_else(|| CallError::new("unknownVoice", "The staff has no such voice."))?;
-        let measures = project.timeline().measures();
-        let (caret_bar, wanted) = match &request.caret {
-            None => (None, Wanted::Edge(Edge::First)),
-            Some(CaretRequest::InBar { number, onset }) => (
-                Some(number.saturating_sub(1).min(measures.len() - 1)),
-                Wanted::Edge(*onset),
-            ),
+        let mut requested_caret = match &request.caret {
+            None => RequestedCaret::WindowStart,
+            Some(CaretRequest::InBar { number, onset }) => RequestedCaret::InBar {
+                number: *number,
+                edge: *onset,
+            },
             Some(CaretRequest::At { measure, onset }) => {
-                let bar = names
+                let id = names
                     .measures
                     .find(measure)
-                    .and_then(|id| measures.iter().position(|measure| measure.id() == id))
                     .ok_or_else(|| unknown(measure))?;
                 let onset = exact(onset)
                     .filter(|onset| LocalOffset::new(*onset).is_ok())
                     .ok_or_else(|| CallError::new("badOnset", format!("{onset:?} is no onset.")))?;
-                (Some(bar), Wanted::At(onset))
+                let fallback = *names
+                    .measure_positions
+                    .get(&id)
+                    .ok_or_else(|| unknown(measure))?;
+                RequestedCaret::At {
+                    measure: id,
+                    onset,
+                    fallback,
+                }
             }
         };
-        let count = request.count.clamp(1, measures.len());
-        let first = request.first.saturating_sub(1).min(measures.len() - count);
-        let mut wish = Self {
+        let window = Window::resolve(
+            project.timeline().measures(),
+            request.first,
+            request.count,
+            &mut requested_caret,
+        );
+        Ok(Self {
             step,
             active,
-            first,
-            count,
-            caret_bar: first,
-            wanted,
-        };
-        if let Some(bar) = caret_bar {
-            wish.move_to(bar);
-        }
-        Ok(wish)
+            requested_first: request.first,
+            requested_count: request.count,
+            requested_caret,
+            window,
+        })
+    }
+
+    /// Rebuilds the bounds against the current grid before any projection.
+    pub(crate) fn reclamp(&mut self, project: &Project) {
+        self.window = Window::resolve(
+            project.timeline().measures(),
+            self.requested_first,
+            self.requested_count,
+            &mut self.requested_caret,
+        );
+    }
+
+    /// Starts a completed bar action at its new written position.
+    pub(crate) fn follow_bar(&mut self, project: &Project, number: usize) {
+        self.window.wanted = Wanted::Edge(Edge::First);
+        self.window.move_to(
+            number
+                .saturating_sub(1)
+                .min(project.timeline().measures().len() - 1),
+        );
     }
 
     /// Puts the caret where an action changed the music.
@@ -109,9 +150,55 @@ impl Wish {
         let mut measures = project.timeline().measures().iter();
         if let Some(bar) = measures.position(|measure| measure.id() == span.measure) {
             self.active = span.voice;
-            self.wanted = Wanted::At(span.start.value());
-            self.move_to(bar);
+            self.window.wanted = Wanted::At(span.start.value());
+            self.window.move_to(bar);
         }
+    }
+}
+
+/// One resolved view of the current grid.
+struct Window {
+    first: usize,
+    count: usize,
+    caret_bar: usize,
+    wanted: Wanted,
+}
+
+impl Window {
+    fn resolve(
+        measures: &[Measure],
+        first: usize,
+        count: usize,
+        caret: &mut RequestedCaret,
+    ) -> Self {
+        let count = count.clamp(1, measures.len());
+        let first = first.saturating_sub(1).min(measures.len() - count);
+        let (bar, wanted) = match caret {
+            RequestedCaret::WindowStart => (first, Wanted::Edge(Edge::First)),
+            RequestedCaret::InBar { number, edge } => {
+                (number.saturating_sub(1), Wanted::Edge(*edge))
+            }
+            RequestedCaret::At {
+                measure,
+                onset,
+                fallback,
+            } => {
+                if let Some(bar) = measures.iter().position(|bar| bar.id() == *measure) {
+                    *fallback = bar;
+                    (bar, Wanted::At(*onset))
+                } else {
+                    (*fallback, Wanted::Edge(Edge::First))
+                }
+            }
+        };
+        let mut window = Self {
+            first,
+            count,
+            caret_bar: first,
+            wanted,
+        };
+        window.move_to(bar.min(measures.len() - 1));
+        window
     }
 
     /// Moves the window only as far as the caret needs it.
@@ -136,10 +223,14 @@ pub(crate) fn page(
     let Wish {
         step,
         active,
-        first,
-        count,
-        caret_bar,
-        wanted,
+        window:
+            Window {
+                first,
+                count,
+                caret_bar,
+                wanted,
+            },
+        ..
     } = *wish;
     let measures = project.timeline().measures();
     let window = &measures[first..first + count];
@@ -165,6 +256,7 @@ pub(crate) fn page(
                             Wanted::At(onset) if bar == caret_bar => Some(onset),
                             _ => None,
                         };
+                        names.measure_positions.insert(measure.id(), bar);
                         let name = names.measures.name(measure.id());
                         stops.extend(caret_stops(&cells, step, keep).into_iter().map(|stop| {
                             CaretStop {
@@ -198,6 +290,7 @@ pub(crate) fn page(
     Page {
         last_operation,
         project: None,
+        clipboard: None,
         constant_quarter_tempo: constant_quarter_tempo(project.timeline().tempo()),
         score: ScoreWindow {
             session: names.session.clone(),

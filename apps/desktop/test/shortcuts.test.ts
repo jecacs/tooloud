@@ -13,6 +13,16 @@ test("Chrome checks on a Mac send Command and Shift-Command-Z", () => {
     zoomIn: "Meta+=",
     zoomOut: "Meta+-",
     resetZoom: "Meta+0",
+    copyBars: "Meta+c",
+    cutBars: "Meta+x",
+    pasteBars: "Meta+v",
+    pasteBefore: "Shift+Meta+v",
+    duplicateBars: "Meta+d",
+    selectAllBars: "Meta+a",
+    extendBars: "Shift+ArrowRight",
+    extendToStart: "Shift+Meta+Home",
+    extendToEnd: "Shift+Meta+End",
+    deleteBars: "Control+-",
   });
 });
 
@@ -28,5 +38,15 @@ test("Chrome checks on Linux send Control and Control-Y", () => {
     zoomIn: "Control+=",
     zoomOut: "Control+-",
     resetZoom: "Control+0",
+    copyBars: "Control+c",
+    cutBars: "Control+x",
+    pasteBars: "Control+v",
+    pasteBefore: "Shift+Control+v",
+    duplicateBars: "Control+d",
+    selectAllBars: "Control+a",
+    extendBars: "Shift+ArrowRight",
+    extendToStart: "Shift+Control+Home",
+    extendToEnd: "Shift+Control+End",
+    deleteBars: "Control+Delete",
   });
 });

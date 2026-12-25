@@ -56,6 +56,8 @@ impl<I: Copy + Eq + Hash> Table<I> {
 pub(crate) struct Names {
     pub(crate) session: Name,
     pub(crate) measures: Table<MeasureId>,
+    /// Last projected written positions for caret repair after a bar disappears.
+    pub(crate) measure_positions: HashMap<MeasureId, usize>,
     pub(crate) parts: Table<PartId>,
     pub(crate) staves: Table<StaffId>,
     pub(crate) events: Table<EventId>,
@@ -67,6 +69,7 @@ impl Names {
     pub(crate) fn new(session: Name) -> Self {
         Self {
             measures: Table::new(&session, "m"),
+            measure_positions: HashMap::new(),
             parts: Table::new(&session, "p"),
             staves: Table::new(&session, "f"),
             events: Table::new(&session, "e"),

@@ -19,8 +19,10 @@ import {
 import {
   type CSSProperties,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -28,6 +30,9 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import type { BarPoint } from "../session/protocol.ts";
+import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
+import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
 import { type Click, currentBar, currentStop, type Editor, type EditorState, selectedNote } from "./editor.ts";
 import { gestureFor } from "./keys.ts";
 import { describe, pitchText } from "./words.ts";
@@ -182,6 +187,8 @@ interface Props {
   readonly state: EditorState;
   readonly scale: number;
   readonly createRenderer: () => Renderer;
+  readonly onMeasureContext: (context: MeasureContext) => void;
+  readonly drawingGate: RefObject<BarDrawingGate | null>;
 }
 
 interface Installed {
@@ -190,17 +197,19 @@ interface Installed {
 }
 
 /** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
-export function Score({ editor, state, scale, createRenderer }: Props) {
+export function Score({ editor, state, scale, createRenderer, onMeasureContext, drawingGate }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const around = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLDivElement>(null);
   const message = useRef<HTMLDivElement>(null);
+  const contextTicket = useRef(0);
   const [stage, setStage] = useState<Stage | null>(null);
   const [installed, setInstalled] = useState<Installed | null>(null);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
+  const [barWait, setBarWait] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { score } = state.page;
   const drawing = drawingOf(score);
@@ -237,6 +246,7 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
         flushSync(() => {
           setInstalled({ request, shown: result });
           setFailure(null);
+          setBarWait(false);
         });
       },
       (error: unknown) => {
@@ -261,6 +271,23 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
   const question = state.problem !== null && state.problem.kind !== "refused";
   const showSeparateMessage = !music && (question || failure !== null);
 
+  // Controls and shortcuts belong to the same visible score and measure target.
+  const readyForBars = useCallback<BarDrawingGate>(
+    (target) => {
+      const ready = Boolean(current && stage?.shown === current && sameBarTarget(state, target));
+      if (!ready) setBarWait(true);
+      return ready;
+    },
+    [current, stage, state],
+  );
+
+  useLayoutEffect(() => {
+    drawingGate.current = readyForBars;
+    return () => {
+      drawingGate.current = null;
+    };
+  }, [drawingGate, readyForBars]);
+
   const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
   // biome-ignore lint/correctness/useExhaustiveDependencies: what moves or changes has to stay in sight
   useEffect(() => {
@@ -270,11 +297,35 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
     for (const mark of [around, ...last]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [caretX, caretY, shown, height, state.problem, state.waiting, showSeparateMessage]);
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.target !== event.currentTarget) return;
-    const gesture = gestureFor(event.nativeEvent);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.key === "Process") return;
+    contextTicket.current += 1;
+    if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !event.repeat && current) {
+      event.preventDefault();
+      const position = caret.current?.getBoundingClientRect();
+      if (position) {
+        openMeasureContext(currentStop(state), score, event.currentTarget, position.left, position.bottom);
+      }
+      return;
+    }
+    const gesture = gestureFor({ ...event, repeat: false });
     if (gesture) {
       event.preventDefault();
+      const live = editor.state();
+      const deletes = gesture.do === "delete" || gesture.do === "eraseDigit";
+      const bars =
+        gesture.do === "bars" ||
+        gesture.do === "extendBars" ||
+        gesture.do === "extendBarsTo" ||
+        gesture.do === "selectAllBars" ||
+        (deletes && Boolean(marked.range || state.range || live?.range));
+      if (
+        event.repeat &&
+        (bars || deletes || gesture.do === "cancel" || gesture.do === "confirm" || gesture.do === "addTone")
+      )
+        return;
+      if (bars && !readyForBars(live)) return;
+      if (barWait) setBarWait(false);
       void editor.perform(gesture);
     } else if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
@@ -282,14 +333,90 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
     }
   };
 
-  const onPointerDown = (event: PointerEvent) => {
+  function pointerOnDrawing(event: MouseEvent) {
     const inner = host.current;
     // The width can change before ResizeObserver has reported it to React.
-    if (!current || stage?.shown !== current || !inner || inner.clientWidth !== request.width || event.button !== 0)
-      return;
+    if (
+      !current ||
+      stage?.shown !== current ||
+      !inner ||
+      inner.clientWidth !== request.width ||
+      !(event.target instanceof Element) ||
+      !inner.parentElement?.contains(event.target) ||
+      event.target.closest(".message")
+    )
+      return null;
     const origin = inner.getBoundingClientRect();
-    const click = clickAt(current, state, event.clientX - origin.left, event.clientY - origin.top);
-    if (click) void editor.perform({ do: "click", click });
+    return { shown: current, x: event.clientX - origin.left, y: event.clientY - origin.top };
+  }
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    contextTicket.current += 1;
+    if (event.button !== 0) return;
+    const pointer = pointerOnDrawing(event);
+    if (!pointer) return;
+    const { shown, x, y } = pointer;
+    const geometry = shown.layout.geometry;
+    const hit = clickAt(shown, state, x, y);
+    // The thin end barline is a separate whole-measure target.
+    const barline =
+      !hit?.note &&
+      geometry.lines.find(
+        ({ right, top, gap, count }) =>
+          Math.abs(x - right) <= Math.min(4, gap / 2) && y >= top - gap / 2 && y <= top + (count - 0.5) * gap,
+      );
+    if (event.shiftKey || barline) {
+      const measure = (barline || hit || linesAt(geometry, x, y))?.measure;
+      const point = shown.score.measures.find((bar) => bar.measure === measure);
+      if (point) {
+        event.preventDefault();
+        event.currentTarget.focus({ preventScroll: true });
+        const anchor = event.shiftKey ? (state.range?.anchor ?? currentStop(state)) : point;
+        void editor.selectBars(anchor, point, score);
+      }
+      return;
+    }
+    if (hit) void editor.perform({ do: "click", click: hit });
+  };
+
+  function openMeasureContext(point: BarPoint, source: ScoreWindow, from: HTMLElement, x: number, y: number) {
+    const ticket = ++contextTicket.current;
+    const before = editor.state();
+    if (
+      !before ||
+      chooserOpen(editor, before) ||
+      before.page.score.session !== source.session ||
+      before.page.score.revision !== source.revision
+    )
+      return;
+    if (before.range && containsBar(before.range, point.number)) {
+      onMeasureContext({ state: before, from, x, y });
+      return;
+    }
+    void editor.selectBars(point, point, source).then(() => {
+      const live = editor.state();
+      if (
+        contextTicket.current !== ticket ||
+        chooserOpen(editor, live) ||
+        live?.page.score.session !== source.session ||
+        live.page.score.revision !== source.revision ||
+        live.range?.anchor.measure !== point.measure ||
+        live.range.focus.measure !== point.measure
+      )
+        return;
+      onMeasureContext({ state: live, from, x, y });
+    });
+  }
+
+  const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.target instanceof Element && host.current?.parentElement?.contains(event.target)) event.preventDefault();
+    const pointer = pointerOnDrawing(event);
+    if (!pointer) return;
+    const { shown, x, y } = pointer;
+    const hit = clickAt(shown, state, x, y) ?? linesAt(shown.layout.geometry, x, y);
+    const point = shown.score.measures.find(({ measure }) => measure === hit?.measure);
+    if (!point) return;
+    openMeasureContext(point, score, event.currentTarget, event.clientX, event.clientY);
   };
 
   const first = score.measures[0]?.number ?? 1;
@@ -307,14 +434,23 @@ export function Score({ editor, state, scale, createRenderer }: Props) {
       tabIndex={0}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
+      onContextMenu={onContextMenu}
     >
       {first > 1 && <MoreBars label="Earlier bars" onUse={() => void editor.perform({ do: "goto", bar: first - 1 })} />}
       {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
+      {barWait && !state.problem && (
+        <p className="bar-drawing-wait" role="status">
+          Wait for the score drawing before using bar commands.
+        </p>
+      )}
       <div className="page">
         <div ref={host} className="drawing" aria-hidden="true" />
-        {marks && (
+        {shown && marks && (
           <div className="marks" aria-hidden="true">
             <div ref={around} className="around" style={at(marks.around)} />
+            {marked.range && (
+              <MeasureSelection score={shown.score} geometry={shown.layout.geometry} range={marked.range} />
+            )}
             <div className="guide" style={at(marks.guide)} />
             {boxes("warning", marks.warnings)}
             {boxes("selection", marks.selection)}

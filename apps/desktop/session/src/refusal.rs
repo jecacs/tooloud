@@ -64,6 +64,18 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "unknownEvent",
             "This note or rest is no longer in the score.",
         ),
+        Rejection::UnknownMeasure(_) => {
+            refuse("unknownMeasure", "Select a bar in the current score.")
+        }
+        Rejection::LastMeasure(_) => refuse("lastBar", "Leave at least one bar in the score."),
+        Rejection::InvalidMarking(_) => refuse(
+            "invalidBarContext",
+            "The resulting staff markings could not be preserved. Choose a different range.",
+        ),
+        Rejection::IdentitiesExhausted => refuse(
+            "scoreIdentityLimit",
+            "This score has no identities left for new material.",
+        ),
         Rejection::Note(error) => edit(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
     }

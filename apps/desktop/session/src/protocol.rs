@@ -230,8 +230,42 @@ pub struct Intent {
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Action {
     Edit { edits: Vec<Edit> },
+    Bars(BarAction),
     Undo,
     Redo,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BarAction {
+    pub command: BarCommand,
+    pub from: BarEndpoint,
+    pub to: BarEndpoint,
+    pub clipboard: Option<String>,
+    #[serde(default)]
+    pub replace: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum BarCommand {
+    Copy,
+    Cut,
+    Clear,
+    Paste,
+    PasteInsert,
+    Duplicate,
+    InsertBefore,
+    InsertAfter,
+    Delete,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BarEndpoint {
+    pub measure: Name,
+    /// One-based written position of the named measure at the expected revision.
+    pub number: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -302,12 +336,20 @@ pub struct Page {
     pub last_operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::ProjectStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<ClipboardStatus>,
     pub staff: Name,
     pub voice: u8,
     pub stops: Vec<CaretStop>,
     pub caret: usize,
     pub can_undo: bool,
     pub can_redo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ClipboardStatus {
+    pub token: String,
+    pub count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -24,6 +24,7 @@ pub enum SourceFormat {
     MusicXml,
     Mxl,
     Gp5,
+    Gp6,
     Gp7,
     Gp8,
     GpFamily,
@@ -198,6 +199,8 @@ pub struct Candidate {
     schema: u8,
     report: Report,
     score: Option<build::ScoreData>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gp_qualification: Option<build::GpQualification>,
 }
 
 impl Candidate {
@@ -214,6 +217,7 @@ impl Candidate {
                 diagnostics: Vec::new(),
             },
             score: None,
+            gp_qualification: None,
         }
     }
 

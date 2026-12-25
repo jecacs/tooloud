@@ -1,6 +1,6 @@
 use std::{path::Path, process::Command};
 
-use librecompose_project_core::Revision;
+use librecompose_project_core::{Revision, TimeSignature};
 use rusqlite::{Connection, OpenFlags};
 
 use super::*;
@@ -31,6 +31,13 @@ fn interrupted_writer_child() {
     }
     let request = match endpoint.as_str() {
         "edit" => writer.request(fixture::op(100), fixture::fret(3)),
+        "measure" => writer.request(
+            fixture::op(100),
+            Intent::Edit(vec![crate::Edit::InsertMeasure {
+                before: None,
+                meter: TimeSignature::COMMON_TIME,
+            }]),
+        ),
         "save" => writer.save_request(fixture::op(100)).unwrap(),
         "discard" => writer.discard_request(fixture::op(100)).unwrap(),
         _ => panic!("unknown test endpoint"),
@@ -53,6 +60,9 @@ fn interrupted_writer_child() {
         "edit" => {
             writer.submit(&request).unwrap();
         }
+        "measure" => {
+            writer.submit_editor(request.to_core().unwrap()).unwrap();
+        }
         "save" => {
             let SaveStart::Captured(ticket) = writer.begin_save(&request).unwrap() else {
                 panic!("ticket")
@@ -69,7 +79,7 @@ fn interrupted_writer_child() {
 
 #[test]
 fn process_exit_around_edit_save_and_discard_commits() {
-    for endpoint in ["edit", "save", "discard"] {
+    for endpoint in ["edit", "measure", "save", "discard"] {
         for phase in ["before", "after"] {
             let project = TempProject::new().unwrap();
             let fixture = Fixture::shared(120);
@@ -83,7 +93,8 @@ fn process_exit_around_edit_save_and_discard_commits() {
             let version = fixture::save(&mut writer, 1);
             let saved = writer.version(version).unwrap();
             let unsaved = writer.request(fixture::op(2), fixture::fret(2));
-            if endpoint != "edit" {
+            let edit = matches!(endpoint, "edit" | "measure");
+            if !edit {
                 writer.submit(&unsaved).unwrap();
             }
             drop(writer);
@@ -153,6 +164,35 @@ fn process_exit_around_edit_save_and_discard_commits() {
                         assert_eq!(work.revision(), Revision::new(1));
                         assert_eq!(work.describe_note(fixture::g1()).unwrap().midi(), Some(67));
                     }
+                    "measure" => {
+                        assert_eq!(writer.submit(&request).unwrap(), receipt);
+                        assert!(
+                            writer
+                                .submit_editor(request.to_core().unwrap())
+                                .unwrap()
+                                .is_none()
+                        );
+                        let offer = writer.recovery_offer().unwrap();
+                        let work = writer.recovery_snapshot(&offer).unwrap();
+                        let Effect::Edited(_, assigned) = receipt.effect else {
+                            panic!("committed insertion")
+                        };
+                        let [crate::Assigned::Measure(new)] = assigned.as_slice() else {
+                            panic!("one new measure ID")
+                        };
+                        assert_eq!(work.revision(), Revision::new(1));
+                        assert_eq!(work.timeline().measures().len(), 9);
+                        assert_eq!(work.timeline().form().last(), Some(*new));
+                        assert_eq!(work.timeline().measures()[8].id(), *new);
+                        assert_eq!(
+                            &work.timeline().measures()[..8],
+                            saved.project.timeline().measures()
+                        );
+                        assert_eq!(
+                            work.describe_note(fixture::g1()),
+                            saved.project.describe_note(fixture::g1())
+                        );
+                    }
                     "save" => {
                         let SaveStart::AlreadySaved(old) = writer.begin_save(&request).unwrap()
                         else {
@@ -191,7 +231,7 @@ fn process_exit_around_edit_save_and_discard_commits() {
                     _ => unreachable!(),
                 }
             } else {
-                let expected_generation = if endpoint == "edit" { 4 } else { 6 };
+                let expected_generation = if edit { 4 } else { 6 };
                 assert_eq!(writer.generation(), expected_generation);
                 match endpoint {
                     "save" => assert!(matches!(
@@ -207,7 +247,14 @@ fn process_exit_around_edit_save_and_discard_commits() {
                         Err(Error::UnknownOutcome)
                     )),
                 }
-                assert_eq!(writer.recovery_offer().is_some(), endpoint != "edit");
+                assert_eq!(writer.recovery_offer().is_some(), !edit);
+                if endpoint == "measure" {
+                    assert!(matches!(
+                        writer.submit_editor(request.to_core().unwrap()),
+                        Err(Error::UnknownOutcome)
+                    ));
+                    assert_eq!(writer.current(), Some(&saved.project));
+                }
             }
             assert_eq!(writer.history(), (0, 0));
         }

@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { currentStop, type Editor, type EditorState } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
@@ -310,38 +310,55 @@ export function Projects({ editor, project, ready, focusScore }: ProjectProps) {
   );
 }
 
-function ProjectDialog({
+export function ProjectDialog({
   title,
   children,
   actions,
   cancel,
   busy = false,
+  restoreFocus = false,
 }: {
   readonly title: string;
   readonly children: ReactNode;
   readonly actions: ReactNode;
   readonly cancel: () => void;
   readonly busy?: boolean;
+  readonly restoreFocus?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const heading = useId();
   useEffect(() => {
     const element = dialog.current;
+    const previous = document.activeElement;
     element?.showModal();
     cancelButton.current?.focus();
-    return () => element?.close();
-  }, []);
+    return () => {
+      element?.close();
+      if (
+        restoreFocus &&
+        previous instanceof HTMLElement &&
+        previous.isConnected &&
+        document.activeElement === document.body
+      ) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [restoreFocus]);
   return (
     <dialog
       ref={dialog}
       className="project-dialog"
-      aria-labelledby="project-question"
+      aria-labelledby={heading}
+      onKeyDown={(event) => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) cancel();
       }}
     >
-      <h2 id="project-question">{title}</h2>
+      <h2 id={heading}>{title}</h2>
       <p>{children}</p>
       <div className="project-decisions">
         <button ref={cancelButton} type="button" disabled={busy} onClick={cancel}>

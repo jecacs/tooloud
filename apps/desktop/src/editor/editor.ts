@@ -16,6 +16,8 @@ import { startScore } from "../session/import.ts";
 import { CallError } from "../session/port.ts";
 import type {
   Action,
+  BarCommand,
+  BarPoint,
   CaretRequest,
   CaretStop,
   Edit,
@@ -31,6 +33,7 @@ import type {
   Reply,
   ScoreChoice,
   SessionPort,
+  Submitted,
 } from "../session/protocol.ts";
 
 /** How many bars the window shows of a long score. */
@@ -55,6 +58,47 @@ type Question =
 /** What the window says beside the music. */
 export type Problem = Question | { readonly kind: "refused"; readonly message: string };
 
+interface BarRange {
+  readonly anchor: BarPoint;
+  readonly focus: BarPoint;
+}
+
+interface BarDecision {
+  readonly command: "paste" | "delete";
+  readonly message: string;
+}
+
+type Authority = Pick<ScoreWindow, "session" | "revision">;
+
+interface BarTarget extends Authority {
+  readonly range: BarRange | null;
+  readonly from: BarPoint;
+  readonly to: BarPoint;
+}
+
+interface BarConfirmation {
+  readonly decision: BarDecision;
+  readonly target: BarTarget;
+  readonly clipboard: string | null;
+}
+
+type BarAction = Extract<Action, { do: "bars" }>;
+
+interface BarSubmission {
+  readonly intent: Intent & { readonly action: BarAction };
+  readonly request: PageRequest;
+  readonly target: BarTarget;
+  pending: number;
+  reading: boolean;
+  uncertain: boolean;
+  acceptedRevision: string | null;
+  storageError: CallError | null;
+}
+
+type BarTransfer = { token: string | null };
+type BarAnswer = Submitted | "malformed";
+type BarRecovery = BarAnswer | CallError | null;
+
 export interface EditorState {
   /** Which score is open. */
   readonly score: ScoreChoice | "imported" | "project";
@@ -74,6 +118,10 @@ export interface EditorState {
   readonly problem: Problem | null;
   /** How many typed keys wait for the open question. */
   readonly waiting: number;
+  /** Endpoints from the current revision, possibly in different windows. */
+  readonly range?: BarRange | null;
+  readonly barNotice?: string | null;
+  readonly barDecision?: BarDecision | null;
 }
 
 /** Where a click landed, in names of the drawing that was clicked. */
@@ -100,6 +148,10 @@ export interface Click {
 /** One gesture of the musician. */
 export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
+  | { readonly do: "bars"; readonly command: BarCommand }
+  | { readonly do: "extendBars"; readonly by: -1 | 1 }
+  | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
+  | { readonly do: "selectAllBars" }
   | { readonly do: "confirm" | "addTone" | "cancel" | "eraseDigit" | "delete" | "rest" | "dot" | "undo" | "redo" }
   | { readonly do: "time" | "bar" | "line" | "string" | "semitone" | "length"; readonly by: -1 | 1 }
   | { readonly do: "edge"; readonly to: "first" | "last" }
@@ -110,6 +162,13 @@ export type Gesture =
   | { readonly do: "choose"; readonly index: number }
   | { readonly do: "click"; readonly click: Click };
 
+const MAX_BAR_RANGE = 64;
+const STALE_BARS = "The score or bar selection changed. Select the bars again.";
+const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
+const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
+const BAR_ATTEMPTS = 3;
+// Keep one slot for an explicit retry after the automatic attempts time out.
+const MAX_PENDING_BAR_ATTEMPTS = BAR_ATTEMPTS + 1;
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
 const IMPORT_REPLY_MS = 2000;
 const PROJECT_REPLY_MS = 5000;
@@ -207,6 +266,13 @@ export class Editor {
   #lostTargetThrough = 0;
   /** Only Undo gestures already waiting need proof of the edit they were meant to undo. */
   #waitingUndo: { through: number; operation: string | null } | null = null;
+
+  #barConfirmation: BarConfirmation | null = null;
+  /** A Paste dispatched during Copy or Cut needs that transfer's acknowledged token. */
+  #pendingTransfer: BarTransfer | null = null;
+  #barSubmission: BarSubmission | null = null;
+  #barRecoveryQueued = false;
+  #barOwnerRetired = false;
 
   constructor(port: SessionPort, makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed)) {
     this.#port = port;
@@ -338,7 +404,9 @@ export class Editor {
     this.#showPlayback({ ...STOPPED, phase: "error", message, loop: this.#transport.loop });
   }
 
-  #inputBlock(action: string): string | null {
+  #inputBlock(action: string, allowRetired = false): string | null {
+    if (this.#barSubmission) return "Check the previous bar action before continuing.";
+    if (this.#barOwnerRetired && !allowRetired) return this.#closedBarsMessage();
     if (this.#state?.typed) return `Press Enter to finish the fret or Escape to cancel it before ${action}.`;
     if (this.#answer) return `Answer the current score question before ${action}.`;
     if (this.#importDecision) return `Check the pending import result before ${action}.`;
@@ -549,7 +617,7 @@ export class Editor {
       current.score.session === session &&
       current.score.revision === revision
     ) {
-      this.#update({ page: { ...current, project: page.project } });
+      this.#update({ page: { ...current, project: page.project, clipboard: page.clipboard ?? null } });
     }
   }
 
@@ -630,6 +698,8 @@ export class Editor {
       this.#answer ||
       this.#state.typed !== "" ||
       this.#importDecision ||
+      this.#barSubmission ||
+      this.#barOwnerRetired ||
       this.#project.prompt
     )
       throw new Error("Finish or cancel the current input before importing a score.");
@@ -704,7 +774,8 @@ export class Editor {
     const blocked =
       this.#projectBlock() ??
       this.#replacementBlock() ??
-      (this.#state?.page.project ? this.#inputBlock("opening another score") : null);
+      (this.#barSubmission ? "Check the previous bar action before opening another score." : null) ??
+      (this.#state?.page.project ? this.#inputBlock("opening another score", true) : null);
     if (blocked || this.#project.prompt) {
       const error = blocked ?? "Decide how to leave the current project first.";
       this.#projectRefusal(error);
@@ -734,6 +805,10 @@ export class Editor {
     if (page.score.session !== this.#state?.page.score.session) this.#importGeneration = 0n;
     this.#lostTargetThrough = 0;
     this.#waitingUndo = null;
+    this.#barConfirmation = null;
+    this.#pendingTransfer = null;
+    this.#barSubmission = null;
+    this.#barOwnerRetired = false;
     const fretted = page.score.parts[0]?.instrument.kind === "fretted";
     this.#set({
       score,
@@ -753,6 +828,16 @@ export class Editor {
 
   /** Answers the open question or runs after all earlier gestures. Resolves like `idle`. */
   perform(gesture: Gesture): Promise<void> {
+    if (gesture.do === "bars") return this.bars(gesture.command);
+    if (gesture.do === "extendBars" || gesture.do === "extendBarsTo" || gesture.do === "selectAllBars") {
+      return this.#extendBars(gesture);
+    }
+    const erasingRange = gesture.do === "eraseDigit" && this.#state?.range ? barTarget(this.#state) : null;
+    if (this.#state?.range && (gesture.do === "delete" || (erasingRange && this.#answer && !this.#state.typed))) {
+      return this.bars("clear");
+    }
+    if (this.#barOwnerRetired) return Promise.resolve();
+    if (this.#barSubmission?.uncertain && !this.#answer) return this.#queueBarRecovery(gesture.do === "confirm");
     if (this.#project.busy) {
       const message = "Wait for the current project action to finish, then try the score input again.";
       if (this.#state?.problem?.message !== message) this.#update({ problem: { kind: "refused", message } });
@@ -772,8 +857,9 @@ export class Editor {
         this.#queued -= 1;
         try {
           if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
+          if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
-          const placed = await this.#perform(gesture, seen, number);
+          const placed = await this.#perform(gesture, seen, number, erasingRange);
           if (click && placed === true) {
             click.placed = true;
             this.#lostTargetThrough = 0;
@@ -852,6 +938,15 @@ export class Editor {
     if (previous?.session !== next.session || previous.revision !== next.revision) {
       this.#invalidateList();
       this.stopPlayback();
+      state = { ...state, range: null, barDecision: null, barNotice: null };
+      this.#barConfirmation = null;
+    } else if (
+      this.#barConfirmation &&
+      (!sameBarTarget(state, this.#barConfirmation.target) ||
+        (state.page.clipboard?.token ?? null) !== this.#barConfirmation.clipboard)
+    ) {
+      state = { ...state, barDecision: null };
+      this.#barConfirmation = null;
     }
     this.#state = state;
     for (const listener of this.#listeners) listener();
@@ -867,21 +962,29 @@ export class Editor {
   }
 
   /** `seen` is what the window said when the key was pressed. Anything newer stays, because nobody has read it. */
-  async #perform(gesture: Gesture, seen: Problem | null, number: number) {
+  async #perform(gesture: Gesture, seen: Problem | null, number: number, erasingRange: BarTarget | null) {
     if (!this.#state) return;
     // The names of another session mean nothing here.
     if (gesture.do === "click" && gesture.click.score.session !== this.#state.page.score.session) return;
     const { problem } = this.#state;
-    if (!problem || problem !== seen) return this.#act(gesture, number);
+    if (!problem || problem !== seen) return this.#act(gesture, number, erasingRange);
     // The message goes together with what the gesture does. The window would show the old caret in between.
     this.#state = { ...this.#state, problem: null };
-    return this.#act(gesture, number).finally(() => this.#update({}));
+    return this.#act(gesture, number, erasingRange).finally(() => this.#update({}));
   }
 
-  async #act(gesture: Gesture, number: number) {
+  async #act(gesture: Gesture, number: number, erasingRange: BarTarget | null) {
     const { typed, page } = this.#now();
     if (gesture.do === "digit") return this.#digit(gesture.digit);
-    if (gesture.do === "cancel") return this.#update({ typed: "" });
+    if (gesture.do === "undo" && this.#waitingUndo && number <= this.#waitingUndo.through) {
+      const expected = this.#waitingUndo.operation;
+      if (!expected || expected !== page.lastOperation) return;
+    }
+    if (gesture.do === "cancel") {
+      if (typed) return this.#update({ typed: "" });
+      if (this.#barConfirmation) return this.#cancelBarDecision();
+      return this.clearRange();
+    }
     if (typed !== "") {
       if (gesture.do === "eraseDigit") return this.#update({ typed: typed.slice(0, -1) });
       if (gesture.do === "undo" || gesture.do === "redo") {
@@ -935,19 +1038,526 @@ export class Editor {
         return this.#rest();
       case "delete":
       case "eraseDigit":
-        return this.#delete();
-      case "undo": {
-        const waiting = this.#waitingUndo;
-        if (waiting && number <= waiting.through && (!waiting.operation || waiting.operation !== page.lastOperation)) {
+        if (erasingRange) {
+          const state = this.#now();
+          if (!sameBarTarget(state, erasingRange)) return this.#barRefusal("clear", STALE_BARS);
+          if (state.barDecision) return this.#barRefusal("clear", "Finish or cancel the current bar confirmation.");
+          await this.#sendBars("clear", erasingRange, null);
           return;
         }
+        // A selection may have been established by an earlier queued gesture.
+        if (this.#now().range) return this.#barRefusal("clear", "Use Clear contents on the current bar selection.");
+        return this.#delete();
+      case "undo":
         await this.#submit({ do: "undo" });
         return;
-      }
       case "redo":
         await this.#submit({ do: "redo" });
         return;
     }
+  }
+
+  // Whole written bars. Local selections hold only names from Rust pages.
+
+  selectBars(anchor: BarPoint, focus: BarPoint, source: ScoreWindow): Promise<void> {
+    return this.#enqueueBars(async () => {
+      const state = this.#now();
+      if (
+        source !== state.page.score ||
+        !listedBar(source, focus) ||
+        !(listedBar(source, anchor) || sameBar(state.range?.anchor, anchor) || sameBar(state.range?.focus, anchor))
+      ) {
+        return this.#barNotice(STALE_BARS);
+      }
+      this.#setRange(anchor, focus);
+    });
+  }
+
+  clearRange(): void {
+    if (this.#barSubmission?.uncertain) return;
+    if (this.#state?.range || this.#state?.barNotice || this.#state?.barDecision) {
+      this.#barConfirmation = null;
+      this.#update({ range: null, barNotice: null, barDecision: null });
+    }
+  }
+
+  /** Navigate only to the actual numbered measure the caller clicked. */
+  goToMeasure(point: BarPoint, source: ScoreWindow): Promise<void> {
+    return this.#enqueueBars(
+      async () => {
+        const before = this.#now();
+        if (source !== before.page.score || !listedBar(source, point)) return this.#barNotice(STALE_BARS);
+        const old = currentStop(before);
+        const caret = before.page.stops.findIndex((stop) => sameBar(stop, point));
+        if (caret < 0) return this.#barNotice(STALE_BARS);
+        if (before.typed && (old.measure !== point.measure || caret !== before.caret)) {
+          if (!(await this.#enterFret(Number(before.typed)))) return;
+        }
+        const state = this.#now();
+        const resolved = state.page.stops.findIndex((stop) => sameBar(stop, point));
+        if (state.page.score.session !== source.session || resolved < 0) return this.#barNotice(STALE_BARS);
+        this.clearRange();
+        this.#update({ caret: resolved });
+        this.#select();
+        return true;
+      },
+      { navigation: true },
+    );
+  }
+
+  #setRange(anchor: BarPoint, focus: BarPoint): void {
+    if (Math.abs(focus.number - anchor.number) >= MAX_BAR_RANGE) {
+      this.#barNotice(`Select up to ${MAX_BAR_RANGE} bars.`);
+      return;
+    }
+    const point = ({ measure, number }: BarPoint): BarPoint => Object.freeze({ measure, number });
+    this.#update({
+      range: Object.freeze({ anchor: point(anchor), focus: point(focus) }),
+      barNotice: null,
+    });
+  }
+
+  #extendBars(gesture: Extract<Gesture, { do: "extendBars" | "extendBarsTo" | "selectAllBars" }>): Promise<void> {
+    return this.#enqueueBars(async () => {
+      const before = this.#now();
+      const { score } = before.page;
+      const all = gesture.do === "selectAllBars";
+      const anchor = before.range?.anchor ?? currentStop(before);
+      const first = all ? 1 : anchor.number;
+      const edge = all || (gesture.do === "extendBarsTo" && gesture.to === "last") ? score.measureCount : 1;
+      const end =
+        gesture.do === "extendBars"
+          ? Math.min(score.measureCount, Math.max(1, (before.range?.focus.number ?? anchor.number) + gesture.by))
+          : edge;
+      if (Math.abs(end - first) >= MAX_BAR_RANGE) return this.#barNotice(`Select up to ${MAX_BAR_RANGE} bars.`);
+
+      const at = (number: number) => score.measures.find((measure) => measure.number === number);
+      const firstPage = all && !at(first) ? await this.#numberedBar(before, first) : null;
+      const start = all ? (at(first) ?? firstPage?.score.measures.find((measure) => measure.number === first)) : anchor;
+      const lastPage = !at(end) ? await this.#numberedBar(before, end) : null;
+      const focus = at(end) ?? lastPage?.score.measures.find((measure) => measure.number === end);
+      if (!start || !focus || !sameAuthority(score, this.#now().page.score)) return this.#barNotice(STALE_BARS);
+      if (lastPage) {
+        this.#show(lastPage);
+        this.#select();
+      }
+      this.#setRange(start, focus);
+    });
+  }
+
+  async #numberedBar(state: EditorState, number: number): Promise<Page | null> {
+    const { score } = state.page;
+    const request = this.#request({ number, onset: "first" }, number);
+    const page = await withinProjectWait(() => this.#port.read(score.session, request), "No score page came.").catch(
+      () => null,
+    );
+    const stop = page?.stops[page.caret];
+    return page &&
+      stop?.number === number &&
+      listedBar(page.score, stop) &&
+      sameAuthority(score, page.score) &&
+      score.measureCount === page.score.measureCount &&
+      page.staff === state.page.staff &&
+      page.voice === state.page.voice
+      ? page
+      : null;
+  }
+
+  bars(command: BarCommand): Promise<void> {
+    const state = this.#state;
+    if (!state) return Promise.resolve();
+    const target = barTarget(state);
+    const paste = command === "paste" || command === "pasteInsert";
+    const dependency = this.#pendingTransfer;
+    const clipboard = state.page.clipboard?.token ?? null;
+    const transfer: BarTransfer | null = command === "copy" || command === "cut" ? { token: null } : null;
+    return this.#enqueueBars(
+      async () => {
+        const current = this.#now();
+        if (paste && dependency && (!dependency.token || dependency.token !== current.page.clipboard?.token)) {
+          return this.#barRefusal(command, "Copy or Cut those bars successfully before pasting.");
+        }
+        if (!sameBarTarget(current, target)) return this.#barRefusal(command, STALE_BARS);
+        if (current.barDecision) return this.#barRefusal(command, "Finish or cancel the current bar confirmation.");
+        if (paste && !(dependency?.token ?? clipboard))
+          return this.#barRefusal(command, "Copy or Cut bars before pasting.");
+        if (paste && (dependency?.token ?? clipboard) !== current.page.clipboard?.token) {
+          return this.#barRefusal(command, "Copied bars changed. Try Paste again.");
+        }
+        if (command === "delete") {
+          if (barCount(target) === current.page.score.measureCount) {
+            return this.#barRefusal(command, "Keep at least one bar in the score.");
+          }
+          this.#confirmBars("delete", target, clipboard, `Delete ${barQuantity(barCount(target))} from the score?`);
+          return;
+        }
+        const token = paste ? (dependency?.token ?? clipboard) : null;
+        const installed = await this.#sendBars(command, target, token);
+        if (transfer) transfer.token = installed;
+      },
+      { command, transfer },
+    );
+  }
+
+  resolveBars(accept: boolean, decision: NonNullable<EditorState["barDecision"]>): Promise<void> {
+    const confirmation = this.#barConfirmation;
+    if (!confirmation || confirmation.decision !== decision) return Promise.resolve();
+    if (!accept) {
+      this.#cancelBarDecision();
+      return Promise.resolve();
+    }
+    return this.#enqueueBars(
+      async () => {
+        const { target, clipboard } = confirmation;
+        const state = this.#now();
+        if (
+          this.#barConfirmation !== confirmation ||
+          !sameBarTarget(state, target) ||
+          (state.page.clipboard?.token ?? null) !== clipboard
+        )
+          return;
+        this.#cancelBarDecision();
+        await this.#sendBars(
+          decision.command,
+          target,
+          decision.command === "paste" ? clipboard : null,
+          decision.command === "paste",
+        );
+      },
+      { command: decision.command },
+    );
+  }
+
+  #confirmBars(command: BarDecision["command"], target: BarTarget, clipboard: string | null, message: string): void {
+    this.#protectWaitingUndo();
+    const decision = Object.freeze({ command, message });
+    this.#barConfirmation = { decision, target, clipboard };
+    this.#update({ barDecision: decision, barNotice: null });
+  }
+
+  #cancelBarDecision(): void {
+    this.#barConfirmation = null;
+    this.#update({ barDecision: null, barNotice: null });
+  }
+
+  #barNotice(message: string): void {
+    this.#update({ barNotice: message });
+  }
+
+  #barRefusal(command: BarCommand | undefined, message: string): void {
+    if (command && command !== "copy") this.#protectWaitingUndo();
+    this.#barNotice(message);
+  }
+
+  #barBlock(navigation: boolean): string | null {
+    if (this.#answer) return "Answer or cancel the current score question first.";
+    if (!navigation && this.#state?.typed) return "Press Enter to finish the fret or Escape to cancel it first.";
+    return (
+      this.#projectBlock() ??
+      (this.#project.prompt ? "Finish the open project decision first." : null) ??
+      (this.#importDecision ? "Check the pending import result first." : null) ??
+      (this.#opening ? "Wait for the score to open." : null)
+    );
+  }
+
+  #enqueueBars(
+    work: () => Promise<unknown>,
+    {
+      navigation = false,
+      transfer = null,
+      command,
+    }: {
+      navigation?: boolean;
+      transfer?: BarTransfer | null;
+      command?: BarCommand;
+    } = {},
+  ): Promise<void> {
+    if (!this.#state || this.#barOwnerRetired) return Promise.resolve();
+    const blocked = this.#barBlock(navigation);
+    if (blocked) {
+      this.#barRefusal(command, blocked);
+      if (command && command !== "copy" && !this.#answer) {
+        void this.#enqueue(async () => this.#protectWaitingUndo()).catch(() => {});
+        return this.idle();
+      }
+      return Promise.resolve();
+    }
+    if (this.#barSubmission?.uncertain) return this.#queueBarRecovery(false);
+    if (transfer) this.#pendingTransfer = transfer;
+    const score = this.#state.page.score;
+    const moves = this.#lostMoves;
+    const click = navigation ? null : this.#pendingClick;
+    const move = navigation ? { placed: false } : null;
+    if (move) this.#pendingClick = move;
+    void this.#enqueue(async () => {
+      try {
+        if (!sameAuthority(score, this.#now().page.score) || moves !== this.#lostMoves || (click && !click.placed)) {
+          return this.#barRefusal(command, STALE_BARS);
+        }
+        const blocked = this.#barBlock(navigation);
+        if (blocked) return this.#barRefusal(command, blocked);
+        if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
+        const placed = await work();
+        if (move && placed === true) {
+          move.placed = true;
+          this.#lostTargetThrough = 0;
+        }
+      } finally {
+        if (move && this.#pendingClick === move) this.#pendingClick = null;
+        if (transfer && this.#pendingTransfer === transfer) this.#pendingTransfer = null;
+      }
+    }).catch(() => {});
+    return this.idle();
+  }
+
+  async #sendBars(
+    command: BarCommand,
+    target: BarTarget,
+    clipboard: string | null,
+    replace = false,
+  ): Promise<string | null> {
+    const { session, revision, from, to } = target;
+    const action: BarAction = {
+      do: "bars",
+      command,
+      from,
+      to,
+      ...(clipboard ? { clipboard } : {}),
+      ...(replace ? { replace } : {}),
+    };
+    const submission: BarSubmission = {
+      intent: { session, expected: revision, operation: newOperation(), action },
+      request:
+        command === "copy"
+          ? this.#request(this.#caretRequest())
+          : this.#request({ number: from.number, onset: "first" }),
+      target,
+      pending: 0,
+      reading: false,
+      uncertain: false,
+      acceptedRevision: null,
+      storageError: null,
+    };
+    this.#barSubmission = submission;
+    this.#barNotice("Applying bar action…");
+    const result = await this.#attemptBars(submission, BAR_ATTEMPTS);
+    if (!result && !submission.acceptedRevision && !submission.storageError) {
+      const retry = await this.#ask({
+        kind: "lost",
+        message:
+          "No bar action answer came. Press Enter to retry the same action, or Escape to check without submitting.",
+      });
+      if (retry !== null) {
+        this.#protectWaitingUndo();
+        this.#lostTargetThrough = this.#lastGesture;
+        return this.#retryBars(submission);
+      }
+    }
+    return this.#takeBarAnswer(submission, result);
+  }
+
+  async #attemptBars(submission: BarSubmission, limit: number): Promise<BarRecovery> {
+    for (let attempt = 0; attempt < limit && submission.pending < MAX_PENDING_BAR_ATTEMPTS; attempt += 1) {
+      try {
+        return await attemptBar(this.#port, submission);
+      } catch (error) {
+        if (error instanceof CallError) return error;
+        submission.uncertain = true;
+        if (submission.acceptedRevision || submission.storageError) return null;
+      }
+    }
+    return null;
+  }
+
+  #queueBarRecovery(retry: boolean): Promise<void> {
+    const submission = this.#barSubmission;
+    if (!submission || this.#barRecoveryQueued || this.#barBlock(false)) return this.idle();
+    this.#barRecoveryQueued = true;
+    void this.#enqueue(async () => {
+      try {
+        if (this.#barSubmission !== submission || this.#barBlock(false)) return;
+        if (retry) await this.#retryBars(submission);
+        else await this.#refreshBars(submission);
+      } finally {
+        this.#barRecoveryQueued = false;
+      }
+    }).catch(() => {});
+    return this.idle();
+  }
+
+  async #retryBars(submission: BarSubmission): Promise<string | null> {
+    await this.#refreshBars(submission);
+    if (this.#barSubmission !== submission) return null;
+    if (submission.pending >= MAX_PENDING_BAR_ATTEMPTS) {
+      this.#barNotice("The original bar requests are still pending. Press Enter to check again.");
+      return null;
+    }
+    this.#barNotice("Checking the same bar action…");
+    return this.#takeBarAnswer(submission, await this.#attemptBars(submission, 1));
+  }
+
+  async #takeBarAnswer(submission: BarSubmission, result: BarRecovery): Promise<string | null> {
+    const { intent, target } = submission;
+    const { command, clipboard, replace } = intent.action;
+    const before = this.#now();
+    if (this.#barSubmission !== submission || !sameAuthority(before.page.score, target)) return null;
+    this.#checkBarStorage(submission);
+
+    if (result === null || result === "malformed" || result instanceof CallError) {
+      return this.#reconcileBars(submission, result instanceof CallError ? result.message : CHECK_BARS);
+    }
+    const { reply, page } = result;
+    // Refusal of the exact request resolves it only once other submits have
+    // settled and neither their receipts nor this page show an acceptance.
+    if (
+      reply.result === "refused" &&
+      page.score.revision === intent.expected &&
+      submission.pending === 0 &&
+      submission.acceptedRevision === null &&
+      page.lastOperation !== intent.operation &&
+      page.clipboard?.token !== intent.operation
+    ) {
+      this.#barSubmission = null;
+      this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
+      if (
+        command === "paste" &&
+        !replace &&
+        reply.refusal.reason === "replaceRequired" &&
+        clipboard &&
+        clipboard === page.clipboard?.token &&
+        sameBarTarget(this.#now(), target)
+      ) {
+        this.#confirmBars(command, target, clipboard, reply.refusal.message);
+      } else {
+        this.#barRefusal(command, reply.refusal.message);
+      }
+      return null;
+    }
+    if (
+      reply.result !== "done" ||
+      reply.operation !== intent.operation ||
+      submission.acceptedRevision !== reply.revision ||
+      reply.revision !== page.score.revision ||
+      (reply.change.kind === "edited" && page.lastOperation !== intent.operation)
+    ) {
+      return this.#reconcileBars(submission, reply.result === "stale" ? STALE_BARS : CHECK_BARS);
+    }
+
+    this.#barSubmission = null;
+    if (command === "copy") {
+      this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
+    } else {
+      this.#show(page);
+      this.clearRange();
+      this.#select();
+    }
+    if (page.lastOperation === intent.operation) this.#waitingUndo = null;
+
+    if (command === "copy" || command === "cut") {
+      const installed = page.clipboard;
+      if (!installed || installed.token !== intent.operation || installed.count !== barCount(target)) {
+        this.#barRefusal(command, "The copied bars changed before this action finished.");
+        return null;
+      }
+      this.#barNotice(`${command === "copy" ? "Copied" : "Cut"} ${barQuantity(installed.count)}.`);
+      return installed.token;
+    }
+    this.#update({ barNotice: null });
+    return null;
+  }
+
+  async #reconcileBars(submission: BarSubmission, message: string): Promise<null> {
+    submission.uncertain = true;
+    this.#protectWaitingUndo();
+    this.#lostTargetThrough = this.#lastGesture;
+    await this.#refreshBars(submission, message);
+    return null;
+  }
+
+  async #refreshBars(submission: BarSubmission, message = CHECK_BARS): Promise<void> {
+    this.#checkBarStorage(submission);
+    const before = this.#now();
+    const { session, revision } = before.page.score;
+    const { intent, acceptedRevision } = submission;
+    if (this.#opening > 0 || session !== intent.session || this.#barSubmission !== submission) return;
+    if (submission.reading) return this.#barNotice(RETRY_BARS);
+    const read = (caret: CaretRequest) =>
+      withinProjectWait(async () => {
+        submission.reading = true;
+        try {
+          return await this.#port.read(session, this.#request(caret));
+        } finally {
+          submission.reading = false;
+        }
+      }, "No score page came.");
+    try {
+      const page = await read(this.#caretRequest()).catch((error: unknown) => {
+        if (error instanceof CallError && error.reason === "unknownName") {
+          return read({ number: currentStop(before).number, onset: "first" });
+        }
+        throw error;
+      });
+      this.#checkBarStorage(submission);
+      if (!verifiedBarPage(page, session, revision)) {
+        this.#barNotice(RETRY_BARS);
+        return;
+      }
+      // A checked read is conclusive only if it fences the old expected revision
+      // or if the same operation is already known to have reached this authority.
+      if (
+        page.score.revision === intent.expected &&
+        page.clipboard?.token !== intent.operation &&
+        !(acceptedRevision && revisionAtLeast(page.score.revision, acceptedRevision))
+      ) {
+        this.#barNotice(RETRY_BARS);
+        return;
+      }
+      this.#barSubmission = null;
+      if (page.score.revision === revision) {
+        this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null }, barNotice: message });
+      } else {
+        this.#show(page);
+        this.#select(before.selected);
+        this.#barNotice(message);
+      }
+    } catch (error) {
+      if (error instanceof CallError && error.reason === "projectUncertain") {
+        submission.storageError = error;
+        this.#checkBarStorage(submission);
+      } else if (
+        error instanceof CallError &&
+        (error.reason === "closedSession" || error.reason === "sessionUnavailable")
+      ) {
+        this.#loseBarAuthority();
+      } else {
+        this.#barNotice(RETRY_BARS);
+      }
+    }
+  }
+
+  #checkBarStorage(submission: BarSubmission): void {
+    if (!submission.storageError) return;
+    this.#barSubmission = null;
+    throw submission.storageError;
+  }
+
+  #closedBarsMessage(): string {
+    return this.#state?.page.project?.dirty
+      ? "This score is no longer available. Restart Too Loud to check project recovery."
+      : "This score is no longer available. Open it again with the score selector. Use Library to reopen a saved project.";
+  }
+
+  #loseBarAuthority(): void {
+    this.stopPlayback();
+    this.#barSubmission = null;
+    this.#barOwnerRetired = true;
+    this.#barConfirmation = null;
+    this.#update({
+      page: { ...this.#now().page, clipboard: null },
+      range: null,
+      barDecision: null,
+      barNotice: this.#closedBarsMessage(),
+    });
   }
 
   // Entry on the TAB.
@@ -1074,6 +1684,7 @@ export class Editor {
   // The caret.
 
   async #moveInTime(by: -1 | 1): Promise<void> {
+    this.clearRange();
     const state = this.#now();
     const caret = state.caret + by;
     if (state.page.stops[caret]) {
@@ -1086,6 +1697,7 @@ export class Editor {
   async #moveToBar(number: number, onset: "first" | "last"): Promise<void> {
     const { page } = this.#now();
     if (number < 1 || number > page.score.measureCount) return;
+    this.clearRange();
     const inBar = page.stops.flatMap((stop, index) => (stop.number === number ? [index] : []));
     const caret = onset === "first" ? inBar[0] : inBar.at(-1);
     if (caret !== undefined) this.#update({ caret });
@@ -1097,6 +1709,7 @@ export class Editor {
   }
 
   #moveLine(by: -1 | 1): void {
+    this.clearRange();
     const state = this.#now();
     if (state.view === "tab") {
       const instrument = state.page.score.parts[0]?.instrument;
@@ -1166,6 +1779,8 @@ export class Editor {
     const { ladder } = currentBar({ ...now, caret });
     this.#update({
       caret,
+      range: null,
+      barNotice: null,
       view: click.view,
       string: click.string ?? now.string,
       place: click.place === null ? now.place : nearestPlace(ladder, click.place),
@@ -1223,7 +1838,11 @@ export class Editor {
     const before = this.#now();
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
-    const request = this.#request(this.#caretRequest());
+    const request = this.#request(
+      action.do === "undo" || action.do === "redo"
+        ? { number: currentStop(before).number, onset: "first" }
+        : this.#caretRequest(),
+    );
     const answer = await this.#reach(() => this.#port.submit(intent, request));
     if (!answer) {
       await this.#refresh(intent.operation, before);
@@ -1231,10 +1850,16 @@ export class Editor {
     }
     const { reply, page } = answer;
     const through = this.#lastGesture;
-    if ((reply.result === "done" && reply.operation !== intent.operation) || !this.#show(page)) {
+    const sameRevisionHistory =
+      (action.do === "undo" || action.do === "redo") && sameAuthority(before.page.score, page.score);
+    if (
+      (reply.result === "done" && reply.operation !== intent.operation) ||
+      (!sameRevisionHistory && !this.#show(page))
+    ) {
       this.#protectWaitingUndo();
       return null;
     }
+    if (sameRevisionHistory) this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
     if (reply.result === "done") {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
@@ -1249,6 +1874,7 @@ export class Editor {
         }
       }
       this.#select(note);
+      if (action.do === "undo" || action.do === "redo") this.clearRange();
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
@@ -1292,7 +1918,15 @@ export class Editor {
     if (this.#opening > 0) return;
     const { session, revision } = before.page.score;
     const waiting = this.#waitingUndo;
-    const page = await this.#port.read(session, this.#request(this.#caretRequest())).catch(() => null);
+    const page = await this.#port
+      .read(session, this.#request(this.#caretRequest()))
+      .catch((error: unknown) =>
+        error instanceof CallError && error.reason === "unknownName"
+          ? this.#port
+              .read(session, this.#request({ number: currentStop(before).number, onset: "first" }))
+              .catch(() => null)
+          : null,
+      );
     if (!page || !this.#show(page)) return;
     if (waiting && page.lastOperation === operation) {
       this.#waitingUndo = { ...waiting, operation };
@@ -1333,6 +1967,114 @@ export class Editor {
     if (bar !== undefined && bar >= first + WINDOW) first = bar - WINDOW / 2;
     return { first, count: WINDOW, step, staff: page.staff, voice: page.voice, caret };
   }
+}
+
+const sameAuthority = (left: Authority, right: Authority): boolean =>
+  left.session === right.session && left.revision === right.revision;
+
+const sameBar = (left: BarPoint | undefined, right: BarPoint): boolean =>
+  left?.measure === right.measure && left.number === right.number;
+
+const listedBar = (score: ScoreWindow, point: BarPoint): boolean =>
+  score.measures.some((measure) => sameBar(measure, point));
+
+function barTarget(state: EditorState): BarTarget {
+  const { session, revision } = state.page.score;
+  const range = state.range ?? null;
+  const stop = currentStop(state);
+  const { anchor, focus } = range ?? { anchor: stop, focus: stop };
+  const [first, last] = anchor.number <= focus.number ? [anchor, focus] : [focus, anchor];
+  const from = { measure: first.measure, number: first.number };
+  const to = { measure: last.measure, number: last.number };
+  return { session, revision, range, from, to };
+}
+
+function sameBarTarget(state: EditorState, target: BarTarget): boolean {
+  const current = barTarget(state);
+  return (
+    sameAuthority(current, target) &&
+    current.range === target.range &&
+    sameBar(current.from, target.from) &&
+    sameBar(current.to, target.to)
+  );
+}
+
+const barCount = ({ from, to }: BarTarget): number => to.number - from.number + 1;
+const barQuantity = (count: number): string => `${count} ${count === 1 ? "bar" : "bars"}`;
+
+function revisionAtLeast(value: string, before: string): boolean {
+  return typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) >= BigInt(before);
+}
+
+function verifiedBarPage(page: Page | undefined, session: Name, revision: string): page is Page {
+  const stop = page?.stops?.[page.caret];
+  const clipboard = page?.clipboard;
+  return (
+    !!stop &&
+    typeof stop.measure === "string" &&
+    Number.isSafeInteger(stop.number) &&
+    typeof stop.onset === "string" &&
+    Array.isArray(page.stops) &&
+    Number.isSafeInteger(page.caret) &&
+    typeof page.staff === "string" &&
+    Number.isSafeInteger(page.voice) &&
+    typeof page.canUndo === "boolean" &&
+    typeof page.canRedo === "boolean" &&
+    (page.lastOperation === null || typeof page.lastOperation === "string") &&
+    page.score?.session === session &&
+    revisionAtLeast(page.score.revision, revision) &&
+    Array.isArray(page.score.measures) &&
+    Array.isArray(page.score.parts) &&
+    page.score.parts.length > 0 &&
+    listedBar(page.score, stop) &&
+    (!clipboard ||
+      (/^[0-9a-f]{32}$/.test(clipboard.token) &&
+        !/^0+$/.test(clipboard.token) &&
+        Number.isSafeInteger(clipboard.count) &&
+        clipboard.count >= 1 &&
+        clipboard.count <= MAX_BAR_RANGE))
+  );
+}
+
+/** Each attempt owns one transport handler, even if its deadline expires first. */
+function attemptBar(port: SessionPort, submission: BarSubmission): Promise<BarAnswer> {
+  const { intent, request } = submission;
+  submission.pending += 1;
+  return withinProjectWait(async () => {
+    try {
+      const answer = await port.submit(intent, request);
+      if (!answer?.reply || !verifiedBarPage(answer.page, intent.session, intent.expected)) return "malformed";
+      const { reply, page } = answer;
+      if (
+        reply.result === "refused" &&
+        typeof reply.refusal?.reason === "string" &&
+        typeof reply.refusal.message === "string" &&
+        Array.isArray(reply.refusal.choices)
+      )
+        return answer;
+      if (reply.result === "stale" && reply.current === page.score.revision) return answer;
+      if (
+        reply.result === "done" &&
+        reply.operation === intent.operation &&
+        revisionAtLeast(reply.revision, intent.expected) &&
+        revisionAtLeast(page.score.revision, reply.revision) &&
+        (reply.change?.kind === "unchanged"
+          ? reply.revision === intent.expected
+          : intent.action.command !== "copy" &&
+            reply.change?.kind === "edited" &&
+            reply.revision === String(BigInt(intent.expected) + 1n))
+      ) {
+        submission.acceptedRevision = reply.revision;
+        return answer;
+      }
+      return "malformed";
+    } catch (error) {
+      if (error instanceof CallError && error.reason === "projectUncertain") submission.storageError = error;
+      throw error;
+    } finally {
+      submission.pending -= 1;
+    }
+  }, "No bar action answer came.");
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

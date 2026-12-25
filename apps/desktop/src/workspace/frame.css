@@ -49,6 +49,10 @@
 }
 
 header.bar {
+  --control-border: transparent;
+  --control-background: transparent;
+  --pressed-background: #454c54;
+  --pressed-border: #5b6671;
   grid-area: toolbar;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -56,6 +60,7 @@ header.bar {
   gap: 8px;
   min-height: 48px;
   padding: 4px 10px;
+  background: linear-gradient(#3a3e43, #303439);
   border-bottom: 1px solid var(--panel-line);
 }
 
@@ -107,9 +112,9 @@ header.bar {
 
 :is(.bar, .document-strip, .editing-palette) :where(button, select) {
   min-height: 24px;
-  border: 1px solid var(--panel-line);
+  border: 1px solid var(--control-border, var(--panel-line));
   border-radius: 3px;
-  background: var(--panel-raised);
+  background: var(--control-background, var(--panel-raised));
   color: inherit;
   font: inherit;
 }
@@ -123,20 +128,20 @@ header.bar {
   white-space: nowrap;
 }
 
-:is(.bar, .document-strip, .editing-palette) :where(button):hover:not(:disabled) {
+:is(.bar, .document-strip, .editing-palette) :where(button:hover:not(:disabled)) {
   background: #525960;
   color: #fff;
 }
 
 :is(.bar, .document-strip, .editing-palette) :where(button)[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: #274c70;
+  border-color: var(--pressed-border, var(--accent));
+  background: var(--pressed-background, #274c70);
   color: #fff;
 }
 
 :is(.bar, .document-strip, .editing-palette) :where(button):disabled {
   border-color: transparent;
-  background: var(--panel);
+  background: var(--control-background, var(--panel));
   color: #858f99;
 }
 
@@ -166,14 +171,19 @@ header.bar {
 
 .transport-tools .play {
   width: 57px;
-  background: #245c91;
-  border-color: #3e78ad;
+  background: #424a52;
+  border-color: #575e66;
   color: #fff;
   font-weight: 650;
 }
 
+.transport-tools .play[aria-label="Stop MIDI preview"] {
+  background: #274c70;
+  border-color: #3e78ad;
+}
+
 .transport-tools .play:hover:not(:disabled) {
-  background: #2f71ad;
+  background: #525960;
 }
 
 .playback-position {
@@ -182,7 +192,7 @@ header.bar {
   padding: 3px 6px 5px;
   border: 1px solid #191d21;
   border-radius: 3px;
-  background: #1d272e;
+  background: #20282d;
   color: #c1cbd2;
   font-size: 11px;
   line-height: 13px;
@@ -485,6 +495,21 @@ header.bar {
   padding: 0;
 }
 
+.project-dialog button {
+  min-height: 26px;
+  padding-inline: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.project-dialog button:focus-visible {
+  outline: 2px solid var(--mark);
+  outline-offset: -2px;
+}
+
 .document-strip :is(.project-decisions, .import-actions) button {
   border-color: var(--rule);
   background: var(--paper);
@@ -509,6 +534,18 @@ header.bar {
 .document-strip :is(.project-decisions, .import-actions) button:hover:not(:disabled) {
   background: var(--mark-soft);
   color: var(--ink);
+}
+
+.bar-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--focus);
+}
+
+.bar-status:empty {
+  position: absolute;
 }
 
 footer.bar {
@@ -563,6 +600,22 @@ footer.bar {
   color: var(--text);
   font: inherit;
   font-weight: 600;
+}
+
+@media (min-width: 691px) and (max-width: 780px) {
+  header.bar {
+    padding-inline: 6px;
+  }
+
+  .window-tools > .tools {
+    margin-inline-start: 4px;
+    padding-inline-start: 4px;
+  }
+
+  .transport {
+    grid-template-columns: minmax(max-content, 1fr) minmax(143px, 0.9fr);
+    gap: 4px;
+  }
 }
 
 @media (max-width: 690px) {

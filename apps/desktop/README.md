@@ -64,6 +64,12 @@ The caret waits on string 1 of the TAB, so start typing.
 
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
+## Edit whole bars
+
+Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
+
+Try the [single-bar example](../../docs/compatibility/sprint1-score-workflows.md#first-playable-example) or see [range controls and shortcuts](../../docs/compatibility/sprint1-score-workflows.md#choose-and-edit-a-range). The clipboard belongs to the current session. It survives Save and expires on reopening the project.
+
 ## Review an imported score
 
 **Import requires Linux.** The current [worker](session/src/import_jobs.rs) returns `importUnavailable` on macOS and other platforms. Build the desktop session and import worker from the repository root before starting the Linux editor. Use the same profile when running the editor and its worker.
@@ -75,7 +81,7 @@ cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline -
 
 Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the scratch score or a clean project and starts a fresh history. Save or close an edited project before replacing it. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
 
-Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See the [S3 support matrix and checks](../../docs/compatibility/s3-import.md) for what can be edited, reviewed or refused.
+Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported one-guitar profile and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 
 ## Play and reopen a guitar score
 

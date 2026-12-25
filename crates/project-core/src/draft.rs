@@ -205,6 +205,13 @@ impl<'a> Draft<'a> {
                 position,
                 value,
             } => self.insert(voice, position, value, None),
+            Command::PlaceEvent {
+                voice,
+                measure,
+                offset,
+                value,
+                ref notes,
+            } => self.place_event(voice, measure, offset, value, notes),
             Command::AddChordTone { event, input } => self.add_tone(event, input),
             Command::ChangeFret {
                 note,

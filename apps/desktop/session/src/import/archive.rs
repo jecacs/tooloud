@@ -24,6 +24,16 @@ pub struct Archive {
 
 impl Archive {
     pub fn read(bytes: &[u8]) -> Result<Self, Issue> {
+        Self::read_profile(bytes, false)
+    }
+
+    /// GP-family ZIP writers can swap the two descriptor sizes. Every other
+    /// directory, extent, decompression and checksum check still applies.
+    pub(super) fn read_gp(bytes: &[u8]) -> Result<Self, Issue> {
+        Self::read_profile(bytes, true)
+    }
+
+    fn read_profile(bytes: &[u8], gp: bool) -> Result<Self, Issue> {
         if bytes.len() > SOURCE_LIMIT {
             return Err(Issue::new(
                 "sourceLimit",
@@ -90,7 +100,7 @@ impl Archive {
             let trailer = bytes
                 .get(member.data.end..next)
                 .ok_or_else(|| invalid("ZIP member data overlaps another entry."))?;
-            member.check_trailer(trailer)?;
+            member.check_trailer(trailer, gp)?;
             next = member.header;
         }
         if next != 0 {
@@ -248,6 +258,7 @@ struct Member {
     crc: u32,
     compression: CompressionMethod,
     descriptor: bool,
+    descriptor_header_matches: bool,
 }
 
 impl Member {
@@ -360,10 +371,17 @@ impl Member {
             crc: file.crc32(),
             compression,
             descriptor: flags & 8 != 0,
+            descriptor_header_matches: [
+                (le32(local, 14), file.crc32()),
+                (le32(local, 18), compressed),
+                (le32(local, 22), length),
+            ]
+            .into_iter()
+            .all(|(local, central)| local == 0 || local == central),
         })
     }
 
-    fn check_trailer(&self, trailer: &[u8]) -> Result<(), Issue> {
+    fn check_trailer(&self, trailer: &[u8], gp: bool) -> Result<(), Issue> {
         if !self.descriptor && trailer.is_empty() {
             return Ok(());
         }
@@ -384,6 +402,9 @@ impl Member {
             return Ok(());
         }
         if crc == self.crc && (uncompressed, compressed) == expected {
+            if gp && self.descriptor_header_matches {
+                return Ok(());
+            }
             return Err(Issue::new(
                 "archiveDescriptorOrder",
                 "A ZIP data descriptor reverses the compressed and uncompressed sizes.",
@@ -655,6 +676,7 @@ mod tests {
             crc: crc32fast::hash(ROOT),
             compression: CompressionMethod::Deflated,
             descriptor: false,
+            descriptor_header_matches: false,
         };
         assert_eq!(member.decode(&compressed).unwrap(), ROOT);
         assert!(member.decode(&compressed[..compressed.len() - 1]).is_err());

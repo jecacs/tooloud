@@ -5,10 +5,12 @@ import { isMac } from "./editor/keys.ts";
 import { Score } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
-import { Projects, SongFeedback, Transport } from "./SongControls.tsx";
+import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
+import { type BarDrawingGate, BarMenus, type MeasureContext } from "./workspace/BarMenus.tsx";
 import { command, option, PaneToggles, Tool, usePanes } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
+import { boundsOf } from "./workspace/MeasureSelection.tsx";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import "./workspace/frame.css";
@@ -48,6 +50,9 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [failure, setFailure] = useState<string | null>(null);
+  const [context, setContext] = useState<MeasureContext | null>(null);
+  const drawingGate = useRef<BarDrawingGate | null>(null);
+  const clearContext = useCallback(() => setContext(null), []);
   const panes = usePanes();
 
   const start = useCallback(() => {
@@ -61,7 +66,13 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   // The size belongs to the window, so its keys work wherever the focus is.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!(isMac ? event.metaKey : event.ctrlKey) || event.altKey) return;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        !(isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) ||
+        event.altKey
+      )
+        return;
       if (event.key === "+" || event.key === "=") setSize(larger);
       else if (event.key === "-") setSize(smaller);
       else if (event.key === "0") setSize(NORMAL_SIZE);
@@ -92,6 +103,13 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             <Icon name="mark" />
             <span className="spoken">Too Loud</span>
           </h1>
+          <BarMenus
+            editor={editor}
+            state={state}
+            context={context}
+            clearContext={clearContext}
+            drawingGate={drawingGate}
+          />
           <PaneToggles {...panes} />
           <fieldset className="tools size" aria-label="Size">
             <Tool label="Smaller" hint={`${command}−`} disabled={size === 0} onUse={() => setSize(smaller)}>
@@ -132,7 +150,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       {state && palette && <Palette editor={editor} state={state} />}
       <main>
         {state && (
-          <Score editor={editor} state={state} scale={(NORMAL_SCALE * percent) / 100} createRenderer={createRenderer} />
+          <Score
+            editor={editor}
+            state={state}
+            scale={(NORMAL_SCALE * percent) / 100}
+            createRenderer={createRenderer}
+            onMeasureContext={setContext}
+            drawingGate={drawingGate}
+          />
         )}
         {failure && !state && (
           <p className="failure" role="alert">
@@ -147,9 +172,54 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       {state && global && <GlobalView editor={editor} state={state} focusScore={focusScore} />}
       <footer className="bar">
         {state && <Position editor={editor} state={state} />}
+        {state && <BarStatus state={state} />}
         {state && <Keys state={state} />}
       </footer>
+      {state?.barDecision && !editor.project().prompt && <BarDecision editor={editor} decision={state.barDecision} />}
     </div>
+  );
+}
+
+function BarStatus({ state }: { readonly state: EditorState }) {
+  const bounds = state.range && boundsOf(state.range);
+  const selection =
+    bounds &&
+    (bounds.first === bounds.last ? `Selected bar ${bounds.first}` : `Selected bars ${bounds.first}–${bounds.last}`);
+  const text = [selection, state.barNotice].filter(Boolean).join(" · ");
+  return (
+    <output className="bar-status" title={text || undefined}>
+      {text}
+    </output>
+  );
+}
+
+function BarDecision({
+  editor,
+  decision,
+}: {
+  readonly editor: Editor;
+  readonly decision: NonNullable<EditorState["barDecision"]>;
+}) {
+  const [shown, setShown] = useState({ decision, generation: 0 });
+  if (shown.decision !== decision) setShown({ decision, generation: shown.generation + 1 });
+  const paste = decision.command === "paste";
+  function resolve(accept: boolean) {
+    void editor.resolveBars(accept, decision);
+  }
+  return (
+    <ProjectDialog
+      key={shown.generation}
+      restoreFocus
+      title={paste ? "Replace bar contents?" : "Delete selected bars?"}
+      cancel={() => resolve(false)}
+      actions={
+        <button type="button" onClick={() => resolve(true)}>
+          {paste ? "Replace contents" : "Delete bars"}
+        </button>
+      }
+    >
+      {decision.message}
+    </ProjectDialog>
   );
 }
 

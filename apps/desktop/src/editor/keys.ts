@@ -4,7 +4,8 @@ import type { Gesture } from "./editor.ts";
 /** Command on a Mac, Control elsewhere. */
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
 
-type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey">;
+type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"> &
+  Partial<Pick<KeyboardEvent, "isComposing" | "repeat">>;
 
 /** Cyrillic, Greek and other layouts keep the letters of the keys, as shortcuts do everywhere. */
 function latin({ key, code }: Key): string {
@@ -28,6 +29,17 @@ export function gestureFor(event: Key, mac = isMac): Gesture | null {
   const { altKey: alt, shiftKey: shift } = event;
   const key = latin(event);
   const command = mac ? event.metaKey : event.ctrlKey;
+  if (event.isComposing || key === "Process") return null;
+  if (
+    mac &&
+    event.ctrlKey &&
+    !command &&
+    !alt &&
+    !shift &&
+    (key === "-" || key === "Subtract" || event.code === "Minus")
+  ) {
+    return event.repeat ? null : { do: "bars", command: "delete" };
+  }
   if (mac ? event.ctrlKey : event.metaKey) return null;
   if (command) {
     if (alt) return null;
@@ -41,13 +53,25 @@ export function gestureFor(event: Key, mac = isMac): Gesture | null {
       case "arrowdown":
         return { do: "view", view: "tab" };
       case "arrowleft":
-        return { do: "bar", by: -1 };
+        return { do: shift ? "extendBars" : "bar", by: -1 };
       case "arrowright":
-        return { do: "bar", by: 1 };
+        return { do: shift ? "extendBars" : "bar", by: 1 };
       case "home":
-        return { do: "goto", bar: 1 };
+        return shift ? { do: "extendBarsTo", to: "first" } : { do: "goto", bar: 1 };
       case "end":
-        return { do: "goto", bar: Number.MAX_SAFE_INTEGER };
+        return shift ? { do: "extendBarsTo", to: "last" } : { do: "goto", bar: Number.MAX_SAFE_INTEGER };
+      case "c":
+        return !shift && !event.repeat ? { do: "bars", command: "copy" } : null;
+      case "x":
+        return !shift && !event.repeat ? { do: "bars", command: "cut" } : null;
+      case "v":
+        return event.repeat ? null : { do: "bars", command: shift ? "pasteInsert" : "paste" };
+      case "d":
+        return !shift && !event.repeat ? { do: "bars", command: "duplicate" } : null;
+      case "a":
+        return !shift && !event.repeat ? { do: "selectAllBars" } : null;
+      case "delete":
+        return !mac && !shift && !event.repeat ? { do: "bars", command: "delete" } : null;
       default:
         return null;
     }
@@ -63,9 +87,9 @@ export function gestureFor(event: Key, mac = isMac): Gesture | null {
   if (/^[a-gA-G]$/.test(key)) return { do: "letter", letter: key.toUpperCase() as Pitch["step"] };
   switch (key) {
     case "ArrowLeft":
-      return { do: "time", by: -1 };
+      return { do: shift ? "extendBars" : "time", by: -1 };
     case "ArrowRight":
-      return { do: "time", by: 1 };
+      return { do: shift ? "extendBars" : "time", by: 1 };
     case "Home":
       return { do: "edge", to: "first" };
     case "End":
@@ -75,9 +99,11 @@ export function gestureFor(event: Key, mac = isMac): Gesture | null {
     case "Escape":
       return { do: "cancel" };
     case "Backspace":
-      return { do: "eraseDigit" };
+      return event.repeat ? null : { do: "eraseDigit" };
     case "Delete":
-      return { do: "delete" };
+      return event.repeat ? null : { do: "delete" };
+    case "Insert":
+      return !mac && !shift && !event.repeat ? { do: "bars", command: "insertBefore" } : null;
     case "r":
     case "R":
       return { do: "rest" };

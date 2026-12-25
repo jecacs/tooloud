@@ -1,5 +1,7 @@
 # S3 score import
 
+This page records the earlier S3 baseline. For the current Linux guitar profile see [GP5 and GPX](import-legacy.md), [GP7 and GP8](import-modern.md) and [editing after acceptance](sprint1-score-workflows.md). Those records supersede the earlier Guitar Pro eligibility and archive examples below.
+
 Local Linux candidate on `s3-score-import`. The S3-R2 corrections build on `e2b47e74f486487173189781e348b0268023f1e5`. S3-R1 followed the original import `e69467941b07eac356248e63a2a8de37eaa0066f` and the editor correction `5d68fd763e88095adb9b48febc77c62952761564`. S3 and the native macOS gate remain open. The editor uses the same Rust project and history for built-in and accepted imported scores.
 
 ## First runnable example

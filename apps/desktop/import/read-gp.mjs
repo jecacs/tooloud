@@ -1,13 +1,13 @@
 // Bounded Rust worker adapter for the pinned alphaTab core. The Rust worker has
-// already identified the format and supplies either a GP5 stream or one checked
-// GPIF payload in a canonical stored ZIP. No file names come from the document.
+// already identifies the format and supplies a GP5 stream or one checked GPIF
+// payload in a canonical filesystem or stored ZIP. The adapter opens no paths.
 import { Environment, io, meta, Settings } from "@coderline/alphatab/core";
 
 const MAX_INPUT = 16 * 1024 * 1024 + 1024;
 const MAX_OUTPUT = 16 * 1024 * 1024;
 const MAX_PROJECTION = 65536;
 
-const IMPORTER = { gp5: "Guitar Pro 3-5", gpif: "Guitar Pro 7-8" };
+const IMPORTER = { gp5: "Guitar Pro 3-5", gpx: "Guitar Pro 6", gpif: "Guitar Pro 7-8" };
 
 class Refusal extends Error {}
 

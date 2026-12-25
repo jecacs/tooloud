@@ -4,8 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use librecompose_project_core::Rational;
 
-use super::super::{Issue, Location, Source, SourceFormat, xml::Node};
-use super::{MAX_PROJECTION, Pitch, Review, problem};
+use super::super::{
+    Issue, Location, Source, SourceFormat,
+    build::{DynamicData, GpQualification},
+    xml::Node,
+};
+use super::modern::BarLayer;
+use super::{MAX_PROJECTION, Pitch, Review, modern, problem};
 
 pub(super) struct Gpif {
     pub tuning: Vec<u8>,
@@ -14,6 +19,45 @@ pub(super) struct Gpif {
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
+}
+
+impl Gpif {
+    pub(super) fn qualification(&self, format: SourceFormat) -> Option<GpQualification> {
+        if !modern::identified(format) || self.capo != 0 || self.tuning != [64, 59, 55, 50, 45, 40]
+        {
+            return None;
+        }
+        let mut tempos = self
+            .bars
+            .iter()
+            .enumerate()
+            .flat_map(|(bar, source)| source.tempos.iter().map(move |tempo| (bar, tempo)));
+        let opening_quarter_bpm = match (tempos.next(), tempos.next()) {
+            (None, None) => None,
+            (Some((0, mark)), None) if mark.ratio == Rational::ZERO => Some(mark.bpm),
+            _ => return None,
+        };
+        let beats = || self.bars.iter().flat_map(|bar| &bar.beats);
+        let dynamics = if let Some(dynamic) = beats().find_map(|beat| beat.dynamic) {
+            let mut count = 0u32;
+            for beat in beats() {
+                match beat.dynamic {
+                    Some(current) if current == dynamic => count += 1,
+                    None if beat.notes.is_empty() => (),
+                    _ => return None,
+                }
+            }
+            Some((dynamic, count))
+        } else {
+            None
+        };
+        Some(GpQualification {
+            format,
+            opening_quarter_bpm,
+            dynamics,
+            final_trailing_gap: false,
+        })
+    }
 }
 
 pub(super) struct Bar {
@@ -29,7 +73,7 @@ pub(super) struct Bar {
 pub(super) struct Beat {
     pub rhythm: Rhythm,
     pub notes: Vec<Note>,
-    pub dynamic: Option<&'static str>,
+    pub dynamic: Option<DynamicData>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,12 +103,23 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
             "Content/score.gpif needs a GPIF root.",
         ));
     }
-    let version = optional(root, "GPVersion")?.map(Node::text);
-    let encoding = optional(root, "Encoding")?
+    let gpx = source.format == SourceFormat::Gp6;
+    let version_node = optional(root, "GPVersion")?;
+    let encoding_node = optional(root, "Encoding")?;
+    let encoding = encoding_node
         .map(|node| optional(node, "EncodingDescription"))
         .transpose()?
-        .flatten()
-        .map(Node::text);
+        .flatten();
+    if version_node.is_some_and(|node| !plain_field(node))
+        || encoding_node.is_some_and(|node| !plain_container(node, &["EncodingDescription"]))
+    {
+        return Err(problem(
+            "gpVersion",
+            "The GPIF declarations must contain plain version and encoding fields.",
+        ));
+    }
+    let version = version_node.map(Node::text);
+    let encoding = encoding.map(Node::text);
     let declared_major = version.and_then(|value| {
         (value.len() <= 24
             && value.split('.').all(|segment| {
@@ -72,13 +127,14 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
             }))
         .then(|| value.split('.').next().unwrap_or_default())
     });
-    if version.is_some() && !matches!(declared_major, Some("7" | "8")) {
+    if version.is_some() && declared_major.is_none() {
         return Err(problem(
             "gpVersion",
             "This file declares an unsupported GPIF version.",
         ));
     }
     let encoded_major = match encoding {
+        Some("GP6") => Some("6"),
         Some("GP7") => Some("7"),
         Some("GP8") => Some("8"),
         Some(_) => {
@@ -95,7 +151,16 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
             "GPIF version and encoding declarations disagree.",
         ));
     }
-    source.format = match declared_major.or(encoded_major) {
+    let major = declared_major.or(encoded_major);
+    if gpx && !matches!(major, Some("6") | None) || !gpx && !matches!(major, Some("7" | "8") | None)
+    {
+        return Err(problem(
+            "gpVersionConflict",
+            "The GPIF declarations disagree with the identified container.",
+        ));
+    }
+    source.format = match major {
+        _ if gpx => SourceFormat::Gp6,
         Some("7") => SourceFormat::Gp7,
         Some("8") => SourceFormat::Gp8,
         _ => SourceFormat::GpFamily,
@@ -104,11 +169,13 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
     Ok(())
 }
 
-pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
+pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Gpif, Issue> {
+    let identified = modern::identified(format);
+    let gpx = format == SourceFormat::Gp6;
     let mut losses = BTreeSet::new();
     let mut review = Review::default();
     let mut let_ring = None;
-    extras(
+    extras_with(
         root,
         &[
             "GPVersion",
@@ -125,13 +192,39 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
         ],
         &mut losses,
         "The GPIF contains score metadata, presentation or assets outside the editable profile.",
+        |field| {
+            if identified && modern::root(field) {
+                modern::omit(
+                    &mut review,
+                    "gpScoreLayout",
+                    "The editor leaves page layout and score presentation metadata behind.",
+                    Location::default(),
+                );
+                true
+            } else {
+                false
+            }
+        },
     );
     let master = required(root, "MasterTrack")?;
-    extras(
+    extras_with(
         master,
         &["Tracks", "Automations", "Anacrusis"],
         &mut losses,
         "The GP master track contains controls outside the notation profile.",
+        |field| {
+            if identified && modern::master(field) {
+                modern::omit(
+                    &mut review,
+                    "gpStaticSound",
+                    "The editor leaves the original guitar preset and static mixer settings behind.",
+                    Location::default(),
+                );
+                true
+            } else {
+                false
+            }
+        },
     );
     let track_id = exactly_one(
         refs(master, "Tracks")?,
@@ -145,12 +238,22 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
         ));
     }
     let track = lookup(&tracks, track_id)?;
-    extras(
+    let track_location = Location {
+        part: 1,
+        ..Location::default()
+    };
+    let staff_location = Location {
+        staff: 1,
+        ..track_location
+    };
+    let program = program(track, &mut losses, &mut review, track_location, format)?;
+    extras_with(
         track,
         &[
             "Name",
             "ShortName",
             "Transpose",
+            "PartSounding",
             "GeneralMidi",
             "MidiConnection",
             "MIDISettings",
@@ -159,11 +262,31 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
         ],
         &mut losses,
         "GP track settings, effects, lyrics or playback state are outside the notation profile.",
+        |field| {
+            if gpx && field.name == "Properties" {
+                return true;
+            }
+            if !identified || !modern::track(field, track, format, program) {
+                return false;
+            }
+            if modern::track_layout(&field.name) {
+                modern::omit(
+                    &mut review,
+                    "gpTrackLayout",
+                    "The editor leaves track layout, display settings and empty lyric slots behind.",
+                    track_location,
+                );
+            } else {
+                modern::omit(
+                    &mut review,
+                    "gpStaticSound",
+                    "The editor leaves the original guitar preset and static mixer settings behind.",
+                    track_location,
+                );
+            }
+            true
+        },
     );
-    let track_location = Location {
-        part: 1,
-        ..Location::default()
-    };
     let mut renamed = false;
     for field in ["Name", "ShortName"] {
         renamed |=
@@ -178,38 +301,72 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
             .at(track_location),
         );
     }
-    let program = program(track, &mut losses, &mut review, track_location)?;
-    let transpose = required(track, "Transpose")?;
-    if integer::<i8>(transpose, "Octave")? != -1 || integer::<i8>(transpose, "Chromatic")? != 0 {
-        return Err(problem(
-            "gpTranspose",
-            "GP guitar needs explicit octave-down written transposition.",
-        ));
+    let transpose = optional(track, "Transpose")?;
+    let part_sounding = optional(track, "PartSounding")?;
+    if transpose.is_none() && !gpx
+        || transpose.is_some_and(|node| !plain_container(node, &["Octave", "Chromatic"]))
+        || part_sounding
+            .is_some_and(|node| !plain_container(node, &["NominalKey", "TranspositionPitch"]))
+        || transpose
+            .map(|node| {
+                Ok::<_, Issue>((
+                    integer::<i8>(node, "Octave")?,
+                    integer::<i8>(node, "Chromatic")?,
+                ))
+            })
+            .transpose()?
+            .is_some_and(|value| value != (-1, 0))
+        || gpx && part_sounding.is_none()
+        || part_sounding
+            .map(|node| {
+                Ok::<_, Issue>((
+                    required(node, "NominalKey")?.text(),
+                    integer::<i8>(node, "TranspositionPitch")?,
+                ))
+            })
+            .transpose()?
+            .is_some_and(|value| value != ("C", -12))
+    {
+        return Err(problem("gpTranspose", "GP guitar needs consistent octave-down written transposition and neutral key transposition.").at(track_location));
     }
-    let staves = required(track, "Staves")?;
-    let staff = exactly_one(
-        staves.children.iter(),
-        "GP guitar needs one declared staff.",
-    )?;
-    if staff.name != "Staff" {
-        return Err(problem("gpStaff", "GP guitar needs one declared staff."));
-    }
-    let properties = required(staff, "Properties")?;
-    let tuning = required(
-        property(properties, "Tuning")?
-            .ok_or_else(|| problem("missingTuning", "GP guitar has no explicit tuning."))?,
-        "Pitches",
-    )?
-    .text()
-    .split_whitespace()
-    .map(str::parse::<u8>)
-    .collect::<Result<Vec<_>, _>>()
-    .map_err(|_| {
-        problem(
-            "invalidTuning",
-            "The GP tuning must name MIDI values for six open strings.",
-        )
-    })?;
+    let properties = if gpx {
+        if optional(track, "Staves")?.is_some() {
+            return Err(problem(
+                "gpStaff",
+                "GP6 staff and track properties must identify one unambiguous guitar.",
+            ));
+        }
+        required(track, "Properties")?
+    } else {
+        let staves = required(track, "Staves")?;
+        let staff = exactly_one(
+            staves.children.iter(),
+            "GP guitar needs one declared staff.",
+        )?;
+        if staff.name != "Staff" {
+            return Err(problem("gpStaff", "GP guitar needs one declared staff."));
+        }
+        extras(
+            staff,
+            &["Properties"],
+            &mut losses,
+            "GP staff markings are outside the editable profile.",
+        );
+        required(staff, "Properties")?
+    };
+    let tuning_field = property(properties, "Tuning")?
+        .ok_or_else(|| problem("missingTuning", "GP guitar has no explicit tuning."))?;
+    let tuning = required(tuning_field, "Pitches")?
+        .text()
+        .split_whitespace()
+        .map(str::parse::<u8>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| {
+            problem(
+                "invalidTuning",
+                "The GP tuning must name MIDI values for six open strings.",
+            )
+        })?;
     if tuning.len() != 6 || tuning.iter().any(|pitch| *pitch > 127) {
         return Err(problem(
             "invalidTuning",
@@ -221,13 +378,51 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
         .map(|node| integer(node, "Fret"))
         .transpose()?
         .unwrap_or(0);
-    if properties
-        .children
-        .iter()
-        .any(|node| !matches!(node.attribute("name"), Some("Tuning" | "CapoFret")))
-    {
-        losses.insert("GP staff properties such as fret count or partial capo are outside the editable profile.");
+    let fret_count = property(properties, "FretCount")?
+        .map(|node| integer(node, "Number"))
+        .transpose()?;
+    let mut property_names = BTreeSet::new();
+    for field in &properties.children {
+        let name = field.attribute("name");
+        if !property_names.insert((field.name.as_str(), name)) {
+            return Err(problem(
+                "gpStructure",
+                "A GP guitar repeats a unique staff property.",
+            )
+            .at(staff_location));
+        }
+        let supported = match name {
+            Some("Tuning") if field.name == "Property" => {
+                !identified || modern::tuning(field, &mut review, staff_location)
+            }
+            Some("CapoFret") if field.name == "Property" => plain_property(field, "Fret"),
+            _ if identified && modern::staff_property(field, fret_count) => {
+                modern::omit(
+                    &mut review,
+                    "gpStaffLayout",
+                    "The editor leaves the source staff and tuning display settings behind.",
+                    staff_location,
+                );
+                true
+            }
+            _ => false,
+        };
+        if !supported {
+            losses.insert("GP staff properties such as fret count or partial capo are outside the editable profile.");
+        }
     }
+    let diagrams = if identified {
+        modern::diagrams(properties)?
+    } else {
+        BTreeSet::new()
+    };
+    let legacy_bank = if gpx {
+        optional(track, "RSE")?
+            .and_then(|rse| rse.child("Bank"))
+            .map(Node::text)
+    } else {
+        None
+    };
     let rhythm_nodes = by_id(required(root, "Rhythms")?, "Rhythm")?;
     let beat_nodes = by_id(required(root, "Beats")?, "Beat")?;
     let note_nodes = by_id(required(root, "Notes")?, "Note")?;
@@ -240,7 +435,13 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
             "The GP score needs between 1 and 1024 master bars.",
         ));
     }
-    let mut tempos = tempos(master, master_bars.children.len(), &mut losses)?;
+    let mut tempos = tempos(
+        master,
+        master_bars.children.len(),
+        &mut losses,
+        &mut review,
+        identified,
+    )?;
     let mut count = 0usize;
     let mut referenced_bars = BTreeSet::new();
     let mut referenced_voices = BTreeSet::new();
@@ -255,11 +456,24 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
                 "The GP master bar list has an unexpected entry.",
             ));
         }
-        extras(
+        let bar_location = Location {
+            measure: index as u16 + 1,
+            ..staff_location
+        };
+        extras_with(
             node,
             &["Key", "Time", "Bars", "Repeat"],
             &mut losses,
             "GP bar markings or navigation beyond ordinary repeats are outside the editable profile.",
+            |field| {
+                layout_metadata(
+                    field,
+                    identified,
+                    BarLayer::Master,
+                    &mut review,
+                    bar_location,
+                )
+            },
         );
         let time = required(node, "Time")?
             .text()
@@ -283,6 +497,29 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
                 ));
             }
         };
+        if identified {
+            extras_with(
+                key,
+                &["AccidentalCount", "Mode"],
+                &mut losses,
+                "GP key settings change accidentals outside the editable profile.",
+                |field| {
+                    let display = field.name == "TransposeAs"
+                        && plain_field(field)
+                        && matches!(field.text(), "Sharps" | "Flats");
+                    if display {
+                        modern::omit(
+                            &mut review,
+                            "gpKeyDisplay",
+                            "The editor leaves the source preference for drawing a transposed key signature behind.",
+                            bar_location,
+                        );
+                    }
+                    display
+                },
+            );
+            let _ = optional(key, "TransposeAs")?;
+        }
         let key = integer(key, "AccidentalCount")?;
         let (repeat_start, repeat_count) = repeat(node)?;
         let bar_id = exactly_one(refs(node, "Bars")?, "A GP master bar needs one staff bar.")?;
@@ -293,11 +530,20 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
             ));
         }
         let bar = lookup(&bar_nodes, bar_id)?;
-        extras(
+        extras_with(
             bar,
             &["Clef", "Voices"],
             &mut losses,
             "GP staff-bar markings are outside the editable profile.",
+            |field| {
+                layout_metadata(
+                    field,
+                    identified,
+                    BarLayer::Staff,
+                    &mut review,
+                    bar_location,
+                )
+            },
         );
         if required(bar, "Clef")?.text() != "G2" {
             return Err(problem("gpClef", "The GP guitar needs a treble clef."));
@@ -343,11 +589,38 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
                 .ok_or_else(|| problem("gpRhythm", "A GP beat is missing its rhythm reference."))?;
             referenced_rhythms.insert(rhythm_id);
             let rhythm = read_rhythm(lookup(&rhythm_nodes, rhythm_id)?, &mut losses)?;
-            extras(
+            extras_with(
                 beat_node,
                 &["Rhythm", "Notes", "Dynamic"],
                 &mut losses,
                 "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.",
+                |field| {
+                    if !identified {
+                        return false;
+                    }
+                    if field.name == "Chord" {
+                        return true;
+                    }
+                    if !modern::beat(field, legacy_bank) {
+                        return false;
+                    }
+                    if matches!(field.name.as_str(), "Bank" | "Properties") {
+                        modern::omit(
+                            &mut review,
+                            "gpStaticSound",
+                            "The editor leaves the original guitar preset and static mixer settings behind.",
+                            location,
+                        );
+                    } else {
+                        modern::omit(
+                            &mut review,
+                            "gpBarLayout",
+                            "The editor leaves source scale, beaming and stem layout behind.",
+                            location,
+                        );
+                    }
+                    true
+                },
             );
             let dynamic = optional(beat_node, "Dynamic")?
                 .map(read_dynamic)
@@ -374,8 +647,36 @@ pub(super) fn check(root: &Node) -> Result<Gpif, Issue> {
                     if optional(note, "LetRing")?.is_some() {
                         let_ring.get_or_insert(location);
                     }
-                    notes.push(read_note(note, &mut losses).map_err(|issue| issue.at(location))?);
+                    let parsed =
+                        read_note(note, &mut losses, gpx).map_err(|issue| issue.at(location))?;
+                    if gpx && parsed.concert.is_none() && parsed.written.is_none() {
+                        modern::omit(
+                            &mut review,
+                            "gpInferredSpelling",
+                            "Written spelling is derived from the GP6 stop and key when the source supplies no separate spelling.",
+                            location,
+                        );
+                    }
+                    notes.push(parsed);
                 }
+            }
+            if identified
+                && let Some(chord) =
+                    optional(beat_node, "Chord").map_err(|issue| issue.at(location))?
+            {
+                if !plain_field(chord) || !diagrams.contains(chord.text()) || notes.is_empty() {
+                    return Err(problem(
+                        "gpChordReference",
+                        "A GP chord diagram needs one resolved ID and independent sounded notes.",
+                    )
+                    .at(location));
+                }
+                modern::omit(
+                    &mut review,
+                    "gpChordDisplay",
+                    "The editor keeps the sounded notes and omits the chord label and diagram artwork.",
+                    location,
+                );
             }
             beats.push(Beat {
                 rhythm,
@@ -432,6 +733,7 @@ fn program(
     losses: &mut BTreeSet<&'static str>,
     review: &mut Review,
     location: Location,
+    format: SourceFormat,
 ) -> Result<u8, Issue> {
     let mut declared = BTreeSet::new();
     let mut nondefault_route = false;
@@ -469,7 +771,9 @@ fn program(
                 "SecondaryChannel",
                 "ForeOneChannelPerString",
             ];
-            let fields = if name == "MidiConnection" {
+            let fields = if name == "MidiConnection"
+                || format == SourceFormat::Gp6 && name == "GeneralMidi"
+            {
                 if let Some(flag) = scalar("ForeOneChannelPerString")? {
                     if !matches!(flag.text(), "true" | "false") {
                         return Err(problem(
@@ -501,7 +805,20 @@ fn program(
             }
         }
         if !plain_sound_metadata(sounds, review, location)? {
-            losses.insert("GP sound definitions beyond one plain MIDI preset are outside the notation profile.");
+            let modern_preset = modern::identified(format)
+                && !sounds.has_attributes()
+                && sounds.text().is_empty()
+                && matches!(sounds.children.as_slice(), [sound] if sound.name == "Sound" && modern::modern_sound(sound));
+            if modern_preset {
+                modern::omit(
+                    review,
+                    "gpStaticSound",
+                    "The editor leaves the original guitar preset and static mixer settings behind.",
+                    location,
+                );
+            } else {
+                losses.insert("GP sound definitions beyond one plain MIDI preset are outside the notation profile.");
+            }
         }
     }
     let Some(program) = declared.first().copied() else {
@@ -603,7 +920,7 @@ fn plain_sound_metadata(
     Ok(true)
 }
 
-fn plain_field(node: &Node) -> bool {
+pub(super) fn plain_field(node: &Node) -> bool {
     node.children.is_empty() && !node.has_attributes()
 }
 
@@ -647,11 +964,17 @@ fn tempos(
     master: &Node,
     count: usize,
     losses: &mut BTreeSet<&'static str>,
+    review: &mut Review,
+    identified: bool,
 ) -> Result<Vec<Vec<Tempo>>, Issue> {
     let mut result: Vec<Vec<Tempo>> = (0..count).map(|_| Vec::new()).collect();
     let Some(automations) = optional(master, "Automations")? else {
         return Ok(result);
     };
+    if identified && (automations.has_attributes() || !automations.text().is_empty()) {
+        losses.insert("GP master automation carries unsupported controls.");
+    }
+    let mut previous = None;
     for node in &automations.children {
         if node.name != "Automation" || required(node, "Type")?.text() != "Tempo" {
             losses.insert("Non-tempo GP master automation is outside the notation profile.");
@@ -660,8 +983,22 @@ fn tempos(
         if optional(node, "Linear")?.is_some_and(|item| item.text() != "false") {
             losses.insert("A GP tempo ramp has no equivalent step-tempo envelope.");
         }
-        if optional(node, "Text")?.is_some_and(|item| !item.text().is_empty())
-            || optional(node, "Visible")?.is_some_and(|item| item.text() != "true")
+        let presentation = optional(node, "Text")?;
+        let visibility = optional(node, "Visible")?;
+        if identified
+            && !plain_container(
+                node,
+                &[
+                    "Type", "Linear", "Bar", "Position", "Value", "Text", "Visible",
+                ],
+            )
+        {
+            losses.insert("A GP tempo automation carries unsupported controls.");
+        }
+        if !identified
+            && (presentation.is_some_and(|item| !item.text().is_empty())
+                || visibility.is_some_and(|item| item.text() != "true"))
+            || identified && visibility.is_some_and(|item| !matches!(item.text(), "false" | "true"))
         {
             losses
                 .insert("GP tempo text and visibility settings are outside the notation profile.");
@@ -673,7 +1010,23 @@ fn tempos(
                 "A GP tempo refers to a nonexistent bar.",
             ));
         };
-        let position = decimal_ratio(required(node, "Position")?.text())?;
+        let location = Location {
+            measure: bar as u16 + 1,
+            ..Location::default()
+        };
+        if identified
+            && (presentation.is_some_and(|field| !field.text().is_empty())
+                || visibility.is_some_and(|field| field.text() == "false"))
+        {
+            modern::omit(
+                review,
+                "gpTempoLabel",
+                "The editor leaves the original tempo label and any hidden-mark setting behind.",
+                location,
+            );
+        }
+        let position = decimal_ratio(required(node, "Position")?.text())
+            .map_err(|issue| issue.at(location))?;
         let mut value = refs(node, "Value")?;
         let bpm = value
             .next()
@@ -685,12 +1038,22 @@ fn tempos(
                 "Only explicit quarter-note GP tempo units are supported.",
             ));
         }
-        if current.iter().any(|tempo| tempo.ratio == position) {
+        let point = (bar, position);
+        if previous == Some(point) {
             return Err(problem(
                 "gpTempo",
                 "Multiple source tempos share one GP bar position.",
-            ));
+            )
+            .at(location));
         }
+        if previous.is_some_and(|last| last > point) {
+            return Err(problem(
+                "gpTempoOrder",
+                "Source tempos must be in chronological order.",
+            )
+            .at(location));
+        }
+        previous = Some(point);
         current.push(Tempo {
             ratio: position,
             bpm,
@@ -759,7 +1122,7 @@ fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhyth
     Ok(Rhythm { base, dots, tuplet })
 }
 
-fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, Issue> {
+fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Result<Note, Issue> {
     if optional(node, "Tie")?.is_some() {
         return Err(problem(
             "gpTie",
@@ -772,7 +1135,9 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
         losses,
         "GP note markings or techniques outside pitches and positions are excluded.",
     );
-    if optional(node, "InstrumentArticulation")?.is_some_and(|node| node.text() != "0") {
+    if optional(node, "InstrumentArticulation")?
+        .is_some_and(|node| !plain_field(node) || node.text() != "0")
+    {
         losses.insert("GP non-default note articulation is outside the editable profile.");
     }
     let properties = required(node, "Properties")?;
@@ -786,6 +1151,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
     }
     let stop = |name| {
         property(properties, name)?
+            .filter(|node| plain_property(node, name))
             .map(|node| integer::<u8>(node, name))
             .transpose()?
             .ok_or_else(|| problem("gpStop", "A GP note is missing its string or fret."))
@@ -796,7 +1162,15 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
         .ok_or_else(|| problem("gpStop", "A GP note lies outside its six strings."))?;
     let fret = stop("Fret")?;
     let midi = property(properties, "Midi")?
-        .map(|node| integer(node, "Number"))
+        .map(|node| {
+            if !plain_property(node, "Number") {
+                return Err(problem(
+                    "gpPitch",
+                    "An encoded GP MIDI value must be a plain number.",
+                ));
+            }
+            integer(node, "Number")
+        })
         .transpose()?;
     let concert = property(properties, "ConcertPitch")?
         .map(read_pitch)
@@ -804,7 +1178,8 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
     let written = property(properties, "TransposedPitch")?
         .map(read_pitch)
         .transpose()?;
-    if concert.is_none() || written.is_none() {
+    if (!gpx || concert.is_some() || written.is_some()) && (concert.is_none() || written.is_none())
+    {
         losses.insert("The GP source omits an explicit written or concert spelling.");
     }
     Ok(Note {
@@ -818,6 +1193,15 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Note, I
 
 fn read_pitch(property: &Node) -> Result<Pitch, Issue> {
     let node = required(property, "Pitch")?;
+    if !property.text().is_empty()
+        || property.children.len() != 1
+        || !plain_container(node, &["Step", "Accidental", "Octave"])
+    {
+        return Err(problem(
+            "gpPitch",
+            "An encoded GP spelling must contain only step, accidental and octave.",
+        ));
+    }
     let step = match required(node, "Step")?.text() {
         "C" => 'C',
         "D" => 'D',
@@ -859,16 +1243,16 @@ fn read_pitch(property: &Node) -> Result<Pitch, Issue> {
     })
 }
 
-fn read_dynamic(node: &Node) -> Result<&'static str, Issue> {
+fn read_dynamic(node: &Node) -> Result<DynamicData, Issue> {
     Ok(match node.text() {
-        "PPP" => "ppp",
-        "PP" => "pp",
-        "P" => "p",
-        "MP" => "mp",
-        "MF" => "mf",
-        "F" => "f",
-        "FF" => "ff",
-        "FFF" => "fff",
+        "PPP" if plain_field(node) => DynamicData::Ppp,
+        "PP" if plain_field(node) => DynamicData::Pp,
+        "P" if plain_field(node) => DynamicData::P,
+        "MP" if plain_field(node) => DynamicData::Mp,
+        "MF" if plain_field(node) => DynamicData::Mf,
+        "F" if plain_field(node) => DynamicData::F,
+        "FF" if plain_field(node) => DynamicData::Ff,
+        "FFF" if plain_field(node) => DynamicData::Fff,
         _ => {
             return Err(problem(
                 "gpDynamic",
@@ -879,16 +1263,62 @@ fn read_dynamic(node: &Node) -> Result<&'static str, Issue> {
 }
 
 fn extras(node: &Node, names: &[&str], losses: &mut BTreeSet<&'static str>, reason: &'static str) {
-    if node
-        .children
-        .iter()
-        .any(|child| !names.contains(&child.name.as_str()))
-    {
-        losses.insert(reason);
+    extras_with(node, names, losses, reason, |_| false);
+}
+
+fn extras_with(
+    node: &Node,
+    names: &[&str],
+    losses: &mut BTreeSet<&'static str>,
+    reason: &'static str,
+    mut recognized: impl FnMut(&Node) -> bool,
+) {
+    for child in &node.children {
+        if !names.contains(&child.name.as_str()) && !recognized(child) {
+            losses.insert(reason);
+        }
     }
 }
 
-fn by_id<'a>(parent: &'a Node, name: &str) -> Result<BTreeMap<&'a str, &'a Node>, Issue> {
+fn plain_container(node: &Node, names: &[&str]) -> bool {
+    let mut seen = BTreeSet::new();
+    !node.has_attributes()
+        && node.text().is_empty()
+        && node.children.iter().all(|field| {
+            plain_field(field)
+                && names.contains(&field.name.as_str())
+                && seen.insert(field.name.as_str())
+        })
+}
+
+fn plain_property(node: &Node, name: &str) -> bool {
+    node.text().is_empty()
+        && matches!(node.children.as_slice(), [field] if field.name == name && plain_field(field))
+}
+
+fn layout_metadata(
+    node: &Node,
+    identified: bool,
+    layer: BarLayer,
+    review: &mut Review,
+    location: Location,
+) -> bool {
+    if !identified || !modern::bar_property(node, layer) {
+        return false;
+    }
+    modern::omit(
+        review,
+        "gpBarLayout",
+        "The editor leaves source scale, beaming and stem layout behind.",
+        location,
+    );
+    true
+}
+
+pub(super) fn by_id<'a>(
+    parent: &'a Node,
+    name: &str,
+) -> Result<BTreeMap<&'a str, &'a Node>, Issue> {
     let mut map = BTreeMap::new();
     for node in &parent.children {
         let id = node
@@ -949,7 +1379,7 @@ fn property<'a>(node: &'a Node, name: &str) -> Result<Option<&'a Node>, Issue> {
     )
 }
 
-fn optional<'a>(node: &'a Node, name: &str) -> Result<Option<&'a Node>, Issue> {
+pub(super) fn optional<'a>(node: &'a Node, name: &str) -> Result<Option<&'a Node>, Issue> {
     unique(node.children.iter().filter(|item| item.name == name))
 }
 

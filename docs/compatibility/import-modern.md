@@ -1,0 +1,28 @@
+# Editable Guitar Pro import
+
+Import reviews the original source before offering replacement. The editable notation profile uses one standard six-string guitar, zero capo, one staff and voice, treble clef with octave-down guitar transposition, and supported ordinary written rhythm. Each scored occurrence supplies its own note and event identities, including occurrences that reuse a source definition. A chord symbol requires a unique diagram reference and independent sounded notes on its beat.
+
+GP7 and GP8 require a checked ZIP directory and the canonical `Content/score.gpif` member. The original source identity covers the complete archive. Its format and any version come from GPIF declarations. The outer `VERSION` member identifies the container. A Guitar Pro data descriptor may reverse its two size fields when both sizes, the member extent, the local header fields, the directory, and decompression and checksum checks agree. MusicXML archives use the strict standard descriptor order. GP6 uses a checked filesystem and legacy guitar transposition fields. Its version can be absent.
+
+The review lists omitted source labels, chord diagrams, page and staff layout, tuning label and spelling preferences, scale and beaming, known inactive preferences, MIDI routing and static guitar preset settings. The editor keeps the independently encoded notes and rests. An explicit opening quarter-note rate from a qualified GP5, GP6, GP7 or GP8 source becomes the exact project playback rate. The printed metronome marking and any source tempo label or visibility preference are omitted. Uniform explicit dynamics remain as staff marks and affect preview. Their printed symbols are omitted. Qualified GP5 can keep a final contiguous unfilled tail as a gap.
+
+Changes in written tempo or dynamics, tempo ramps, active playback preferences, unsupported guitar techniques and unrepresentable markings remain review-only or cause a structural refusal. Contradictions in source position, spelling, instrument or transposition may prevent projection. Chord diagrams cannot supply missing sounded notes. MusicXML and unidentified GP-family scores keep their existing marking policy. An unidentified GP-family score with a chord symbol remains available in review and cannot replace the current score. The [import worker limits](s3-import.md#resource-and-protocol-bounds), [preview scope](song-preview.md#scope-and-limits) and [storage contract](song-storage.md) apply.
+
+## Linux evidence
+
+| Input | Score found | Import and edit checks |
+|---|---|---|
+| GP7 with staff-bar scale | Version 7, 4 bars, 16 note occurrences | Review, accept, edit, preview, Undo/Redo, save, reopen |
+| GP7 with reversed ZIP descriptors | Version 7, 6 bars, 24 note occurrences | Review, accept, edit, preview, Undo/Redo, save, reopen |
+| GP8 with chord diagrams | Version 8.1.0, 2 bars, 10 note occurrences | Review, accept, edit, preview, Undo/Redo, save, reopen |
+| GP8 with chord diagrams and reversed ZIP descriptors | Version 8.1.4, 1 bar, 20 note occurrences | Review, accept, edit, preview, Undo/Redo, save, reopen |
+| GP7 with a tempo label and forte | Version 7, 1 bar, 6 note occurrences | Review, accept, edit, preview, Undo/Redo, save, reopen |
+
+These read-only technical cases were checked in place. The authored source counts, durations, written pitches and stops agreed with the accepted session. Each fret edit kept the other notes and their identities, updated the MIDI preview plan and survived two explicit saves and a checked reopen. An original non-120 quarter-note control confirms that the importer uses the authored value. The automated test fixtures use original notes and rests.
+
+```sh
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --test import_modern --test import_gp --test import
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --release --test import_modern --test import_gp --test import
+```
+
+The [regression tests](../../apps/desktop/session/tests/import_modern.rs) exercise descriptor checks, strict MusicXML behavior, conflicting source facts, diagram resolution, supported and changing dynamics, authored and absent tempo, and edited wire records. The round trips use the supervised worker and Linux stdio session with a disposable project library. Native windows, physical audio and Apple Silicon require separate qualification.

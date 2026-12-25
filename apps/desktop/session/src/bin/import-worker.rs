@@ -48,7 +48,7 @@ fn parse(name: &str) -> Result<(), ()> {
     }
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     let guitar_pro = extension.is_some_and(|candidate| {
-        ["gp", "gp5", "gp7", "gp8"]
+        ["gp", "gp5", "gpx", "gp7", "gp8"]
             .iter()
             .any(|extension| candidate.eq_ignore_ascii_case(extension))
     });

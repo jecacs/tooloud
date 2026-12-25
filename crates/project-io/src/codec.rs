@@ -307,7 +307,7 @@ impl From<Rational> for Fraction {
 }
 
 impl Fraction {
-    fn into_rational(self) -> Result<Rational, Error> {
+    pub(crate) fn into_rational(self) -> Result<Rational, Error> {
         Ok(Rational::new(self.0, self.1)?)
     }
 }
@@ -330,10 +330,10 @@ impl TempoRecord {
 }
 
 macro_rules! wire_enum {
-    ($wire:ident, $domain:ident, $($variant:ident),+ $(,)?) => {
+    ($visibility:vis $wire:ident, $domain:ident, $($variant:ident),+ $(,)?) => {
         #[derive(Clone, Copy, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
-        enum $wire { $($variant),+ }
+        $visibility enum $wire { $($variant),+ }
 
         impl From<$domain> for $wire {
             fn from(value: $domain) -> Self {
@@ -372,7 +372,7 @@ wire_enum!(
     DoubleSharp
 );
 wire_enum!(
-    ClefRecord,
+    pub(crate) ClefRecord,
     Clef,
     Treble,
     Bass,
@@ -382,7 +382,7 @@ wire_enum!(
     BassOctaveDown,
     Percussion
 );
-wire_enum!(Level, Dynamic, Ppp, Pp, P, Mp, Mf, F, Ff, Fff);
+wire_enum!(pub(crate) Level, Dynamic, Ppp, Pp, P, Mp, Mf, F, Ff, Fff);
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Rhythm(Base, u8, Option<(u16, u16)>);
@@ -689,28 +689,60 @@ struct NoteRecord {
 
 impl NoteRecord {
     fn from_note(note: &Note) -> Result<Self, Error> {
-        let sounding = note
-            .sounding()
-            .ok_or(Error::Unsupported("unpitched notes"))?;
+        let NoteContentRecord(sounding, stop, written) = note.content().try_into()?;
         Ok(Self {
             id: Hex(note.id().to_bytes()),
-            sounding: sounding.into(),
-            stop: note.fingering().map(Into::into),
-            written: note.written_override().map(Into::into),
+            sounding,
+            stop,
+            written,
         })
     }
 
     fn into_note(self) -> Result<Note, Error> {
         let id = NoteId::from_bytes(self.id.0)?;
-        let sounding = self.sounding.into_pitch()?;
-        let note = match self.stop {
-            Some(stop) => Note::fretted(id, sounding, stop.into_stop()?),
-            None => Note::pitched(id, sounding),
+        let content = NoteContentRecord(self.sounding, self.stop, self.written).into_content()?;
+        Ok(Note::new(id, content))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct NoteContentRecord(Pitch, Option<Stop>, Option<Pitch>);
+
+impl TryFrom<NoteContent> for NoteContentRecord {
+    type Error = Error;
+
+    fn try_from(content: NoteContent) -> Result<Self, Error> {
+        let (sounding, stop, written) = match content {
+            NoteContent::Fretted(note) => (
+                note.sounding(),
+                Some(note.fingering().into()),
+                note.written_override(),
+            ),
+            NoteContent::Pitched(note) => (note.sounding(), None, note.written_override()),
+            NoteContent::Percussion(_) => return Err(Error::Unsupported("unpitched notes")),
         };
-        match self.written {
-            Some(pitch) => Ok(note.with_written_override(pitch.into_pitch()?)?),
-            None => Ok(note),
-        }
+        Ok(Self(sounding.into(), stop, written.map(Into::into)))
+    }
+}
+
+impl NoteContentRecord {
+    pub(crate) fn into_content(self) -> Result<NoteContent, Error> {
+        let sounding = self.0.into_pitch()?;
+        let written = self.2.map(Pitch::into_pitch).transpose()?;
+        Ok(match self.1 {
+            Some(stop) => {
+                let note = FrettedNote::new(sounding, stop.into_stop()?);
+                NoteContent::Fretted(
+                    written.map_or(note, |pitch| note.with_written_override(pitch)),
+                )
+            }
+            None => {
+                let note = PitchedNote::new(sounding);
+                NoteContent::Pitched(
+                    written.map_or(note, |pitch| note.with_written_override(pitch)),
+                )
+            }
+        })
     }
 }
 

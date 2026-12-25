@@ -292,6 +292,7 @@ impl Grant {
                 | Rejection::UnknownEvent { .. }
                 | Rejection::UnknownNote { .. }
                 | Rejection::NotInserted { .. }
+                | Rejection::NotInsertedMeasure { .. }
                 | Rejection::RestHasNoNotes { .. }
                 | Rejection::MeasureOverflow { .. }
                 | Rejection::Overlap { .. }

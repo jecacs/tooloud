@@ -173,7 +173,7 @@ export function ImportScore({ editor, port, ready, session, revision, managed, f
         ref={input}
         type="file"
         aria-label="Score file"
-        accept=".musicxml,.xml,.mxl,.gp,.gp5,.gp7,.gp8"
+        accept=".musicxml,.xml,.mxl,.gp,.gp5,.gpx,.gp7,.gp8"
         hidden
         onChange={({ currentTarget }) => {
           const file = currentTarget.files?.[0];
@@ -221,6 +221,7 @@ const FORMATS = {
   musicXml: "MusicXML",
   mxl: "MXL",
   gp5: "Guitar Pro 5",
+  gp6: "Guitar Pro 6",
   gp7: "Guitar Pro 7",
   gp8: "Guitar Pro 8",
   gpFamily: "Guitar Pro",

@@ -46,8 +46,26 @@ export type Edit =
   | { readonly do: "deleteNote"; readonly note: Name }
   | { readonly do: "deleteEvent"; readonly event: Name };
 
+export type BarCommand =
+  "copy" | "cut" | "clear" | "paste" | "pasteInsert" | "duplicate" | "insertBefore" | "insertAfter" | "delete";
+
+export interface BarPoint {
+  readonly measure: Name;
+  readonly number: number;
+}
+
 export type Action =
-  { readonly do: "edit"; readonly edits: readonly Edit[] } | { readonly do: "undo" } | { readonly do: "redo" };
+  | { readonly do: "edit"; readonly edits: readonly Edit[] }
+  | { readonly do: "undo" }
+  | { readonly do: "redo" }
+  | {
+      readonly do: "bars";
+      readonly command: BarCommand;
+      readonly from: BarPoint;
+      readonly to: BarPoint;
+      readonly clipboard?: string | null;
+      readonly replace?: boolean;
+    };
 
 export interface Intent {
   readonly session: Name;
@@ -101,6 +119,8 @@ export interface Page {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly project?: ProjectStatus | null;
+  /** Media stays with the score authority. The window receives only its current token and size. */
+  readonly clipboard?: { readonly token: string; readonly count: number } | null;
 }
 
 export interface ProjectStatus {
@@ -173,7 +193,7 @@ export interface ImportLocation {
 export interface ImportReport {
   readonly editable: boolean;
   readonly source: {
-    readonly format: "musicXml" | "mxl" | "gp5" | "gp7" | "gp8" | "gpFamily";
+    readonly format: "musicXml" | "mxl" | "gp5" | "gp6" | "gp7" | "gp8" | "gpFamily";
     readonly version: string | null;
     readonly displayName: string;
     readonly contentId: string;

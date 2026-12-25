@@ -149,6 +149,25 @@ impl Document {
         }
     }
 
+    pub(crate) fn clipboard_operation_used(
+        &mut self,
+        operation: OperationId,
+    ) -> Result<bool, CallError> {
+        let Some(project) = self.managed_mut() else {
+            return Ok(false);
+        };
+        // A lookup is read-only. Either an exact Undo receipt or a conflict
+        // means this identity already belongs to a durable operation.
+        let probe = project
+            .writer
+            .request(operation, librecompose_project_io::Intent::Undo);
+        match project.writer.lookup(&probe) {
+            Ok(found) => Ok(found.is_some()),
+            Err(Error::OperationConflict) => Ok(true),
+            Err(error) => Err(project.write_error(error)),
+        }
+    }
+
     pub(crate) fn managed(&self) -> Option<&Managed> {
         match self {
             Self::Scratch(_) => None,
@@ -497,7 +516,7 @@ impl Host {
         self.can_replace()?;
         let (number, name) = self.next_session()?;
         let current = self.session.as_ref().expect("validated session");
-        if current.accepted.contains_key(&operation)
+        if current.accepted_edit_operation(operation)
             || current.project_operations.contains_key(&operation)
         {
             return Err(conflicting_operation());
@@ -539,6 +558,9 @@ impl Host {
         let session = self.session.as_mut().expect("validated session");
         session.editor.ensure_available()?;
         let revision = session.revision();
+        if session.accepted_edit_operation(operation) {
+            return Err(conflicting_operation());
+        }
         let managed = session.editor.managed_mut().ok_or_else(|| {
             CallError::new(
                 "scratchProject",
@@ -547,9 +569,6 @@ impl Host {
         })?;
         if !discard && managed.writer.is_dirty() {
             return Err(dirty());
-        }
-        if session.accepted.contains_key(&operation) {
-            return Err(conflicting_operation());
         }
         match session.project_operations.entry(operation) {
             Entry::Occupied(entry)
@@ -587,7 +606,7 @@ impl Session {
     ) -> Result<ProjectResult, CallError> {
         self.editor.ensure_available()?;
         let revision = self.revision();
-        if self.accepted.contains_key(&operation) {
+        if self.accepted_edit_operation(operation) {
             return Err(conflicting_operation());
         }
         let attempt =

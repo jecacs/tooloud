@@ -1,0 +1,33 @@
+# Whole-bar editing in the desktop session
+
+Copy, Cut, Clear, Paste, Paste before, Duplicate, Insert Before, Insert After and Delete use the existing desktop score submit call. A range names both ends with their absolute one-based written positions. The session checks both issued names against the exact revision and current grid. The ends may come from separate windows of the same session. Each musical action reaches the existing command service as one edit batch with playability diagnostics. Undo and Redo use the same history as individual note edits.
+
+## Clipboard and identity
+
+Copy stores exact written rhythms, offsets, rests, ordered note contents and time signatures from every voice of the score's single supported part. Paste uses those captured values after the source has changed and the command service assigns fresh measure, event and note IDs where needed. A same-length Paste uses the existing destination measures and requires matching meters. One destination for a longer capture inserts before that measure. Paste before always inserts before the range. Duplicate captures the current selection and inserts the copy after it. Notes and rests make a destination occupied. Replacement requires explicit approval at the current revision, range and token. Cut captures before clearing and publishes its buffer only after the edit succeeds. Clear keeps the current buffer.
+
+A successful Copy returns its original revision with an unchanged outcome. It preserves edit history and the current `lastOperation`. The clipboard token is the accepted Copy or Cut operation ID, and the page exposes only that token and its bar count. Retries return the original historical reply alongside a fresh page with the current clipboard. They preserve any newer capture. Operation IDs are reserved across Copy, musical edits, Save and Discard within the session. A managed Copy also checks the existing durable operation ledger. The clipboard stays in memory across Save, Undo and Redo. Changing session, closing the project or losing the session owner expires it.
+
+## Grid and context
+
+Copy can keep the requested named caret and exact onset. A musical bar edit resolves its first affected or newly inserted bar on the current grid. Delete follows the successor or the final surviving bar. Undo and Redo follow the existing changed-region receipt while it describes the current revision. After a submit, the session resolves the original window origin, count and caret request on the current grid. A restored bar uses its requested onset or numbered edge. A named bar that is still absent uses its last known position at the start of the corresponding surviving bar. An edit still needs valid current targets, or an exact receipt retry.
+
+Paste and clearing leave the destination's staff markings in place. Insertions retain the old measures and their markings, including the old first bar. Deletion restores inherited clefs, written keys and effective staff or voice dynamics at the surviving successor in the same edit. Explicit successor marks take precedence. A constant performance tempo stays with the project. Grid operations that would discard a written tempo or shift position-dependent performance tempo are refused.
+
+## Supported profile and limits
+
+The host supports one pitched or fretted part, ordinary written events and complete metered bars in linear performance order. Scores with audio media, repeat marks, reordered form, ties, grace events or unpitched percussion receive a specific refusal for whole-bar editing. The same applies to selected pickups, incompatible replacement meters and deletion of the last measure. One gesture is limited to 64 bars, 256 commands, 1,024 new measure, event or note IDs and 16 tones per copied chord. The writer also checks the managed envelope, result and snapshot limits. First Save checks the canonical snapshot of a scratch score before adopting it.
+
+An occupied paste returns `replaceRequired`. Other valid-but-disallowed requests return a stable refusal with a corrective message. Broken envelopes use the existing call error path and a wrong expected revision uses the stale reply. A refusal preserves the current music and clipboard. Storage uncertainty stays on the writer's existing fenced path.
+
+## Linux checks
+
+Run from the application root.
+
+```sh
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --test measures
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --release --test measures
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --test song
+```
+
+The measure suite uses the original guitar MusicXML fixture and disposable projects. It checks literal pitches and fret positions, the MIDI plan, identity independence, transaction and retry behavior, clean reopen in a fresh process, bounds, stale names, mixed meters and surviving staff context. Browser and native window interaction have separate qualification gates.

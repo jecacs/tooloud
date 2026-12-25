@@ -550,9 +550,9 @@ mod view;
 mod work;
 
 pub use command::{
-    Action, Command, CommandResult, CopyScope, EventRef, MeasureFormPlacement, NoteInput, NoteRef,
-    PlacementChange, Playability, RegionSpan, Rejection, Request, RetuneAmbiguity, RetuneChoice,
-    RetunePolicy,
+    Action, Command, CommandResult, CopyScope, EventRef, MeasureFormPlacement, MeasureRef,
+    NoteInput, NoteRef, PlacementChange, Playability, RegionSpan, Rejection, Request,
+    RetuneAmbiguity, RetuneChoice, RetunePolicy,
 };
 pub use edit::{EditError, NoteReplacement, WrittenPitchEdit};
 pub use error::{StructureError, ValueError};

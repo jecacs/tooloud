@@ -1,6 +1,9 @@
 //! Bounded Guitar Pro input. The parser worker calls this adapter under its
 //! resource limits, then the desktop rebuilds the same validated Rust score.
 
+mod gp5;
+mod gpx;
+mod modern;
 mod preflight;
 mod projection;
 
@@ -15,7 +18,7 @@ use zip::write::SimpleFileOptions;
 
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
-    archive::Archive, parse_musicxml, xml,
+    archive::Archive, build::GpQualification, parse_musicxml, xml,
 };
 
 const MAX_GPIF: usize = 16 * 1024 * 1024;
@@ -47,9 +50,10 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let parsed = load(&mut source, bytes);
     match parsed {
-        Ok((projection, review)) => {
+        Ok((projection, review, qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             restore_source_locations(&mut candidate, &projection);
+            candidate.gp_qualification = qualification;
             for loss in review.losses {
                 candidate.loss(loss.code, loss.message, loss.location);
             }
@@ -108,7 +112,10 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &projection::
     }
 }
 
-fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Review), Issue> {
+fn load(
+    source: &mut Source,
+    bytes: &[u8],
+) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
     if bytes.len() > SOURCE_LIMIT {
         return Err(problem(
             "sourceLimit",
@@ -118,26 +125,37 @@ fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Re
     if let Some(version) = binary_version(bytes) {
         source.format = SourceFormat::Gp5;
         source.version = Some(version.to_owned());
-        let score = alpha_tab("gp5", bytes)?;
-        let rendered = projection::score_xml(&score, None)?;
+        let mut score = alpha_tab("gp5", bytes)?;
+        let profile = gp5::review(bytes, &score)?;
+        let qualification = if profile.qualified && profile.review.losses.is_empty() {
+            projection::normalize_gp5_tempo(&mut score, profile.opening_quarter_bpm)?;
+            Some(GpQualification {
+                format: SourceFormat::Gp5,
+                opening_quarter_bpm: profile.opening_quarter_bpm,
+                dynamics: None,
+                final_trailing_gap: profile.allow_trailing_gap,
+            })
+        } else {
+            None
+        };
         return Ok((
-            rendered,
-            Review {
-                losses: vec![problem(
-                    "gpProfile",
-                    "GP5 binary spelling, dynamics and effects have partial coverage. Review the headless guitar projection only.",
-                )],
-                ..Review::default()
-            },
+            projection::score_xml(&score, None)?,
+            profile.review,
+            qualification,
         ));
+    }
+    if bytes.starts_with(b"BCFS") || bytes.starts_with(b"BCFZ") {
+        source.format = SourceFormat::Gp6;
+        let (gpif, container, review) = gpx::unpack(bytes)?;
+        return load_gpif(source, &gpif, review, &container);
     }
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err(problem(
             "gpFormat",
-            "Expected a Guitar Pro 5.00/5.10 header or a GP-family ZIP.",
+            "Expected a Guitar Pro 5.00/5.10 header, a GP6 filesystem, or a GP-family ZIP.",
         ));
     }
-    let archive = Archive::read(bytes)?;
+    let archive = Archive::read_gp(bytes)?;
     if archive.get("META-INF/container.xml").is_some() {
         return Err(problem(
             "gpPayloadConflict",
@@ -150,13 +168,8 @@ fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Re
             "A GP-family ZIP needs its VERSION member with container version 7.0.",
         ));
     }
-    let mut extra_entries = false;
     for (name, _) in archive.entries() {
-        let basename = name
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
+        let basename = name.rsplit('/').next().unwrap_or_default();
         if RECOGNIZED
             .iter()
             .any(|entry| basename.eq_ignore_ascii_case(entry))
@@ -169,11 +182,53 @@ fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Re
                 "The archive contains a conflicting GP payload or configuration member.",
             ));
         }
-        extra_entries |= !matches!(name, SCORE_PATH | "Content/" | "VERSION");
     }
     let gpif = archive
         .get(SCORE_PATH)
         .ok_or_else(|| problem("gpPayload", "The GP-family ZIP needs Content/score.gpif."))?;
+    let mut review = Review::default();
+    let raw = checked_gpif(source, gpif)?;
+    let identified = modern::identified(source.format);
+    let mut auxiliary = false;
+    for (name, content) in archive.entries() {
+        if matches!(name, SCORE_PATH | "VERSION") {
+            continue;
+        }
+        if identified && modern::auxiliary(name, content) {
+            auxiliary = true;
+        } else {
+            review.losses.push(problem("gpProfile", "The archive carries auxiliary layout, style or asset files outside the editable GP profile."));
+            break;
+        }
+    }
+    if auxiliary {
+        modern::omit(
+            &mut review,
+            "gpArchiveLayout",
+            "The editor leaves the source layout, style and inactive view preferences behind.",
+            Location::default(),
+        );
+    }
+    let inspected = preflight::check(&raw, source.format)?;
+    let canonical = canonical_zip(gpif)?;
+    drop(raw);
+    drop(archive);
+    finish_gpif(source, inspected, review, "gpif", &canonical)
+}
+
+fn load_gpif(
+    source: &mut Source,
+    gpif: &[u8],
+    review: Review,
+    canonical: &[u8],
+) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
+    let raw = checked_gpif(source, gpif)?;
+    let inspected = preflight::check(&raw, source.format)?;
+    drop(raw);
+    finish_gpif(source, inspected, review, "gpx", canonical)
+}
+
+fn checked_gpif(source: &mut Source, gpif: &[u8]) -> Result<xml::Node, Issue> {
     if gpif.len() > MAX_GPIF {
         return Err(problem(
             "gpifLimit",
@@ -188,19 +243,26 @@ fn load(source: &mut Source, bytes: &[u8]) -> Result<(projection::Projection, Re
         ));
     }
     preflight::version(&raw, source)?;
-    let inspected = preflight::check(&raw)?;
-    // The pinned reader scans local ZIP entries by basename. Supplying this
-    // canonical stored entry makes the bytes it parses identical to preflight.
-    let canonical_zip = canonical_zip(gpif)?;
-    drop(raw);
-    drop(archive);
-    let score = alpha_tab("gpif", &canonical_zip)?;
+    Ok(raw)
+}
+
+fn finish_gpif(
+    source: &Source,
+    inspected: preflight::Gpif,
+    mut review: Review,
+    mode: &'static str,
+    canonical: &[u8],
+) -> Result<(projection::Projection, Review, Option<GpQualification>), Issue> {
+    let score = alpha_tab(mode, canonical)?;
     let rendered = projection::score_xml(&score, Some(&inspected))?;
-    let mut review = inspected.review;
-    if extra_entries {
-        review.losses.push(problem("gpProfile", "The archive carries auxiliary layout, style or asset files outside the editable GP profile."));
-    }
-    Ok((rendered, review))
+    let qualification = if review.losses.is_empty() && inspected.review.losses.is_empty() {
+        inspected.qualification(source.format)
+    } else {
+        None
+    };
+    review.losses.extend(inspected.review.losses);
+    review.warnings.extend(inspected.review.warnings);
+    Ok((rendered, review, qualification))
 }
 
 fn binary_version(bytes: &[u8]) -> Option<&'static str> {
