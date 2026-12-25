@@ -34,6 +34,16 @@ macro_rules! identity {
         pub struct $name(NonZeroU128);
 
         impl $name {
+            /// Returns opaque, fixed-width bytes in big-endian order for storage.
+            pub const fn to_bytes(self) -> [u8; 16] {
+                self.0.get().to_be_bytes()
+            }
+
+            /// Reads the bytes produced by [`Self::to_bytes`], rejecting zero.
+            pub const fn from_bytes(bytes: [u8; 16]) -> Result<Self, ValueError> {
+                Self::new(u128::from_be_bytes(bytes))
+            }
+
             /// Creates an identity from its 128-bit value.
             ///
             /// Returns [`ValueError::NilIdentity`] for zero, which is reserved.
@@ -216,6 +226,11 @@ impl IdentitySequence {
         Self {
             next: largest.checked_add(1).and_then(NonZeroU128::new),
         }
+    }
+
+    /// Returns the largest retired value, including the exhausted sequence.
+    pub(crate) fn watermark(self) -> u128 {
+        self.next.map_or(u128::MAX, |next| next.get() - 1)
     }
 
     /// Issues the next value. Returns `None` when no value is left.

@@ -142,8 +142,9 @@ impl Revision {
 /// One immutable project snapshot.
 ///
 /// A project owns its timeline, so the measure grid exists without a score.
-/// The only way to obtain a project is [`Project::new`] or
-/// [`Project::with_media`], which validate the whole candidate. A project has
+/// Construction through [`Project::new`] or [`Project::with_media`] validates
+/// the whole candidate. [`Project::resume`] additionally checks historical
+/// metadata on an already validated document. A project has
 /// no mutating methods. Cloning is cheap and shares all data with the original.
 ///
 /// A project also carries two records of its history. Its [`Revision`] says
@@ -290,6 +291,27 @@ impl Project {
     /// Returns the same project published at another revision.
     pub(crate) fn with_revision(self, revision: Revision) -> Self {
         Self { revision, ..self }
+    }
+
+    /// Returns the largest retired entity identity as opaque big-endian bytes.
+    ///
+    /// All-ones denotes exhaustion. The adapter stores this separately from
+    /// musical content because entities removed by Undo still retire identities.
+    pub fn identity_watermark(&self) -> [u8; 16] {
+        self.identities.watermark().to_be_bytes()
+    }
+
+    /// Applies checked historical metadata to a validated snapshot.
+    ///
+    /// The caller must establish the lineage and authenticity of historical
+    /// metadata. A stale revision or a watermark below an already retired
+    /// identity (including every live entity) is rejected.
+    pub fn resume(self, revision: Revision, watermark: [u8; 16]) -> Result<Self, StructureError> {
+        let issued = IdentitySequence::after(u128::from_be_bytes(watermark));
+        if revision < self.revision || issued.watermark() < self.identities.watermark() {
+            return Err(StructureError::HistoricalMetadataRegressed);
+        }
+        Ok(self.with_revision(revision).with_identity_sequence(issued))
     }
 
     /// Returns the sequence of identity values still free for new entities.

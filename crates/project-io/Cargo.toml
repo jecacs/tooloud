@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "librecompose-project-io"
+version = "0.1.0-dev"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+librecompose-project-core = { path = "../project-core" }
+rusqlite = { version = "=0.44.0", default-features = false }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"

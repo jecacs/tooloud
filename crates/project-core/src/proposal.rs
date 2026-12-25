@@ -533,6 +533,13 @@ impl Versions {
     /// that part so open cell, tie and marking proposals on that part become
     /// stale (and stay stale after Undo) while disjoint parts stay fresh.
     pub(crate) fn record(&mut self, writes: &[Dependency], revision: Revision) {
+        if writes.contains(&Dependency::Document) {
+            // A whole-state publication also changes the versions of absent
+            // cells. Keep this floor through Undo and Redo.
+            self.opened = revision;
+            self.written.clear();
+            return;
+        }
         for &fact in writes {
             self.written.insert(fact, revision);
             match fact {
