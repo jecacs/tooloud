@@ -355,22 +355,52 @@ fn a_pending_offer_revalidates_current_unverified_bytes_without_republishing_med
     );
 }
 
-#[test]
-fn a_checksummed_receipt_with_inconsistent_observation_is_refused() {
-    let fixture = Fixture::new();
-    let offer = fixture.pending();
-    fixture.store.decide(&offer, 900, Choice::Attach).unwrap();
+fn replace_observation(fixture: &Fixture, edit: impl FnOnce(&mut serde_json::Value)) {
     let path = fixture.dir(fixture.reg.take).join("d-1");
     let record = fs::read(&path).unwrap();
     let mut data: serde_json::Value = serde_json::from_slice(&record[16..]).unwrap();
-    data["observation"]["uncertain_bytes"] = serde_json::json!(1);
+    edit(&mut data["observation"]);
     let payload = serde_json::to_vec(&data).unwrap();
     let mut staged = record[..8].to_vec();
     staged.extend((payload.len() as u32).to_le_bytes());
     staged.extend(crc32fast::hash(&payload).to_le_bytes());
     staged.extend(payload);
     fs::write(path, &staged).unwrap();
+}
+
+#[test]
+fn a_checksummed_receipt_with_inconsistent_observation_is_refused() {
+    let fixture = Fixture::new();
+    let offer = fixture.pending();
+    fixture.store.decide(&offer, 900, Choice::Attach).unwrap();
+    replace_observation(&fixture, |observation| {
+        observation["uncertain_bytes"] = serde_json::json!(1);
+    });
     assert_decision_refused(&fixture, &offer, "inconsistent receipt observation");
+}
+
+#[test]
+fn damage_after_the_verified_prefix_cannot_authorize_an_invented_end() {
+    for closed in [false, true] {
+        let fixture = Fixture::new();
+        let dir = fixture.dir(fixture.reg.take);
+        if !closed {
+            fs::write(dir.join("p-2"), b"torn close").unwrap();
+        }
+        let offer = fixture.pending();
+        fixture.store.decide(&offer, 900, Choice::Attach).unwrap();
+        if closed {
+            fs::write(dir.join("p-3"), b"damage after a real stop").unwrap();
+        }
+        // Neither the interrupted prefix nor the real Stopped record says
+        // that the device ended this take, even at the correct frame.
+        replace_observation(&fixture, |observation| {
+            observation["damaged_at"] = serde_json::Value::Null;
+            observation["status"] =
+                serde_json::json!({"Closed":{"at":256,"reason":"DeviceStopped"}});
+        });
+        assert_decision_refused(&fixture, &offer, "inconsistent receipt observation");
+    }
 }
 
 #[test]
@@ -794,4 +824,38 @@ fn another_lineage_cannot_reconcile_an_attachment() {
         wrong.decide(&offer, 900, Choice::Attach),
         Err(Error::Invalid(_))
     ));
+}
+
+#[test]
+fn a_store_alias_preserves_offer_and_receipt_identity() {
+    let fixture = Fixture::new();
+    let alias = Temp::new();
+    let link = alias.path().join("same-store");
+    std::os::unix::fs::symlink(fixture.temp.path(), &link).unwrap();
+    let other = Store::new(&link, fixture.reg.lineage);
+    let offer = fixture.pending();
+    assert_eq!(
+        other.scan(fixture.reg.take).unwrap(),
+        Scan::Pending(offer.clone())
+    );
+
+    let receipt = other.decide(&offer, 900, Choice::Attach).unwrap();
+    assert_eq!(
+        fixture.reopen().scan(fixture.reg.take).unwrap(),
+        Scan::Resolved(receipt.clone())
+    );
+    assert_eq!(
+        fixture
+            .reopen()
+            .decide(&offer, 900, Choice::Attach)
+            .unwrap(),
+        receipt
+    );
+    let undone = fixture.reopen().undo(&receipt, 901).unwrap();
+    assert_eq!(other.undo(&receipt, 901).unwrap(), undone);
+    assert_eq!(
+        other.scan(fixture.reg.take).unwrap(),
+        Scan::Resolved(undone)
+    );
+    assert_one_recovered(&fixture.dir(fixture.reg.take));
 }

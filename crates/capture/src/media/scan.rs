@@ -67,6 +67,9 @@ pub(crate) fn verify(
 /// inspection so the inspected generation and its dependencies stay stable.
 pub(crate) struct Verified {
     pub(crate) evidence: Evidence,
+    // Preserve the actual end even if damage beyond this prefix makes the
+    // current scan incomplete. A historical receipt must match that end.
+    journal_status: Status,
     chunks: Vec<Audio>,
     file_frames: u64,
     next_device: Option<u64>,
@@ -75,8 +78,17 @@ pub(crate) struct Verified {
 }
 
 impl Verified {
+    pub(crate) fn status_at(&self, damaged_at: Option<u64>) -> Status {
+        if damaged_at.is_some() {
+            Status::Interrupted
+        } else {
+            self.journal_status
+        }
+    }
+
     fn new() -> Self {
         Self {
+            journal_status: Status::Interrupted,
             evidence: Evidence {
                 origin: None,
                 status: Status::Interrupted,
@@ -154,7 +166,7 @@ impl Verified {
         record_path: &Path,
         event: Event,
     ) -> Result<()> {
-        if self.evidence.status != Status::Interrupted {
+        if self.journal_status != Status::Interrupted {
             return Err(Error::Invalid("progress after terminal record"));
         }
         match event {
@@ -188,11 +200,11 @@ impl Verified {
             }
             Event::Closed { at, reason } if self.next_device == Some(at) => {
                 store.reconcile(record_path)?;
-                self.evidence.status = Status::Closed { at, reason };
+                self.journal_status = Status::Closed { at, reason };
             }
             Event::Cancelled if self.evidence.generation == 0 => {
                 store.reconcile(record_path)?;
-                self.evidence.status = Status::Cancelled;
+                self.journal_status = Status::Cancelled;
             }
             _ => return Err(Error::Invalid("invalid capture state transition")),
         }
@@ -330,13 +342,13 @@ pub(crate) fn inspect(store: &Store, reg: &Registration) -> Result<Verified> {
                 Ok(()) => {}
                 Err(error) if damaged(&error) => {
                     verified.evidence.damaged_at = Some(sequence);
-                    verified.evidence.status = Status::Interrupted;
                     break;
                 }
                 Err(error) => return Err(error),
             }
         }
     }
+    verified.evidence.status = verified.status_at(verified.evidence.damaged_at);
     verified.note_tail(reg, inventory.segments)?;
     verified.original_inodes = inventory.inodes;
     Ok(verified)

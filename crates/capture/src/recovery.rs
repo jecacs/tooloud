@@ -28,7 +28,7 @@ pub struct Offer {
     pub registration: Registration,
     /// The journal generation and extent map used to reconstruct the file.
     pub evidence: Evidence,
-    /// A separately published WAV in this fixture store.
+    /// Canonical path of the separately published WAV in this fixture store.
     pub path: PathBuf,
 }
 
@@ -133,24 +133,16 @@ impl ReceiptObservation {
         }
     }
 
-    fn restore(&self, registration: &Registration, evidence: &mut Evidence) -> Result<()> {
+    fn restore(&self, registration: &Registration, capture: &mut media::Verified) -> Result<()> {
         let invalid = || Error::Invalid("inconsistent receipt observation");
-        let last = evidence.extents.last().ok_or_else(invalid)?;
-        // A newly damaged progress record after a verified close can mask
-        // the closed status without changing the verified generation.
-        let compatible_status = self.status == evidence.status
-            || matches!(self.status, Status::Closed { .. }) && evidence.damaged_at.is_some()
-            || matches!(evidence.status, Status::Closed { .. }) && self.damaged_at.is_some();
-        if !compatible_status
-            || self.status == Status::Cancelled
-            || matches!(self.status, Status::Closed { at, .. } if at != last.device.end)
+        if self.status != capture.status_at(self.damaged_at)
             || self
                 .damaged_at
-                .is_some_and(|at| at != evidence.generation || self.status != Status::Interrupted)
+                .is_some_and(|at| at != capture.evidence.generation)
         {
             return Err(invalid());
         }
-
+        let evidence = &mut capture.evidence;
         let verified_frames = evidence
             .extents
             .iter()
@@ -379,8 +371,10 @@ impl Store {
 
     fn reconcile_take(&self, take: u128, may_recover: bool) -> Result<Observed> {
         let registration = self.registration(take)?;
-        let capture = media::inspect(self, &registration)?;
-        let dir = self.directory(take);
+        let mut capture = media::inspect(self, &registration)?;
+        // Different spellings of the same store share the same lock. Issue
+        // one canonical path so the original offer still matches on reopen.
+        let dir = self.directory(take).canonicalize()?;
         let media = MediaRef::new(&registration, &capture.evidence);
         let initial = self.decision(&dir, 1)?;
         let undo = self.decision(&dir, 2)?;
@@ -417,12 +411,11 @@ impl Store {
                 .check(Point::Recovered)
                 .map_err(|_| Error::Unknown("recovered media acknowledgment"))?;
         }
-        let mut evidence = capture.evidence;
         if let Some(observation) = initial
             .as_ref()
             .and_then(|decision| decision.observation.as_ref())
         {
-            observation.restore(&registration, &mut evidence)?;
+            observation.restore(&registration, &mut capture)?;
         }
         for decision in initial.iter().chain(&undo) {
             self.reconcile(&Self::decision_path(&dir, decision.generation))?;
@@ -430,7 +423,7 @@ impl Store {
         Ok(Observed::Verified(Box::new(Reconciled {
             offer: Offer {
                 registration,
-                evidence,
+                evidence: capture.evidence,
                 path,
             },
             initial,
