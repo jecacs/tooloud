@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::CallError;
 
+mod cursor;
+
 const MAX_HOLDS: usize = 16_384;
 const MAX_BARS: usize = 4_096;
 const MAX_SECONDS: u32 = 600;
@@ -32,6 +34,8 @@ pub struct Preview {
     end_frame: u32,
     holds: Vec<Hold>,
     bars: Vec<Bar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<cursor::Cursor>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -190,6 +194,7 @@ pub(crate) fn prepare(
     if bars.iter().any(|bar| bar.start >= bar.end) {
         return Err(timing());
     }
+    let cursor = cursor::build(project, &plan, rate, &bars);
 
     Ok(Preview {
         session: call.session,
@@ -198,6 +203,7 @@ pub(crate) fn prepare(
         end_frame,
         holds,
         bars,
+        cursor,
     })
 }
 

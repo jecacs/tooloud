@@ -225,6 +225,7 @@ impl<'a> Draft<'a> {
                 },
             ),
             Command::SetLetRing { note, enabled } => self.set_let_ring(note, enabled),
+            Command::SetPalmMute { note, enabled } => self.set_palm_mute(note, enabled),
             Command::ChangeWrittenPitch {
                 note,
                 written,

@@ -190,6 +190,45 @@ fn gp6_files_keep_original_source_identity_and_written_notes_rests_and_dynamics(
 }
 
 #[test]
+fn gp6_palm_mute_remains_review_only() {
+    let source = std::str::from_utf8(SCORE).unwrap().replacen(
+        "</Properties></Note>",
+        "<Property name=\"PalmMuted\"><Enable/></Property></Properties></Note>",
+        1,
+    );
+    let parsed = parse(
+        "muted.gpx",
+        &filesystem(&[("score.gpif", source.as_bytes())]),
+    );
+    assert_eq!(parsed.report.source.format, SourceFormat::Gp6);
+    assert!(!parsed.report.editable, "{:?}", parsed.report);
+    let loss = parsed
+        .report
+        .diagnostics
+        .iter()
+        .find(|item| item.code == "gpPalmMute")
+        .unwrap();
+    assert!(loss.review_only_cause);
+    assert_eq!(
+        loss.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 1
+        })
+    );
+    assert!(
+        parsed
+            .project
+            .unwrap()
+            .describe_notes()
+            .all(|note| !note.palm_mute())
+    );
+}
+
+#[test]
 fn gp6_directory_and_compression_refuse_ambiguous_or_incomplete_source() {
     let base = filesystem(&[("score.gpif", SCORE)]);
     let mut samples = Vec::new();
@@ -466,6 +505,10 @@ fn gp5_never_qualifies_lossy_defaults_or_playback_changes() {
     explicit_dynamic[control.note] |= 0x10;
     explicit_dynamic.insert(control.note + 2, 6);
     cases.push((explicit_dynamic, "gpProfile"));
+    let mut palm_mute = control.bytes.clone();
+    palm_mute[control.note] |= 8; // The note has an effect record.
+    palm_mute.splice(control.note + 4..control.note + 4, [0, 2]);
+    cases.push((palm_mute, "gpProfile"));
     for (bytes, code) in cases {
         let parsed = parse("changed.gp5", &bytes);
         assert_eq!(parsed.report.source.content_id, source_id(&bytes));

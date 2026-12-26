@@ -49,6 +49,8 @@ pub enum Edit {
     },
     /// Sets or clears Let ring on an ordinary fretted note.
     SetLetRing { note: NoteId, enabled: bool },
+    /// Sets or clears Palm mute on an ordinary fretted tone.
+    SetPalmMute { note: NoteId, enabled: bool },
     /// Inserts one pitched or fretted note.
     InsertNote {
         voice: VoiceSlot,
@@ -125,6 +127,7 @@ impl From<Edit> for Command {
                 key,
             },
             Edit::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
+            Edit::SetPalmMute { note, enabled } => Self::SetPalmMute { note, enabled },
             Edit::InsertNote {
                 voice,
                 at,
@@ -231,6 +234,7 @@ impl TryFrom<&Command> for Edit {
                 key,
             },
             Command::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
+            Command::SetPalmMute { note, enabled } => Self::SetPalmMute { note, enabled },
             Command::InsertNote {
                 voice,
                 position: at,
@@ -615,6 +619,7 @@ type Slot = (Id, u8);
 enum EditRecord {
     ChangeFret(Id, Stop, i8),
     SetLetRing(Id, bool),
+    SetPalmMute(Id, bool),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
     AddChordTone(Id, Input),
@@ -708,6 +713,7 @@ impl EditRecord {
                 key,
             } => Self::ChangeFret(Hex(note.to_bytes()), fingering.into(), key.fifths()),
             Edit::SetLetRing { note, enabled } => Self::SetLetRing(Hex(note.to_bytes()), enabled),
+            Edit::SetPalmMute { note, enabled } => Self::SetPalmMute(Hex(note.to_bytes()), enabled),
             Edit::InsertRest { voice, at, value } => {
                 Self::InsertRest(slot(voice), at.into(), value.into())
             }
@@ -800,6 +806,10 @@ impl EditRecord {
                 key: KeySignature::new(key)?,
             },
             Self::SetLetRing(note, enabled) => Edit::SetLetRing {
+                note: NoteId::from_bytes(note.0)?,
+                enabled,
+            },
+            Self::SetPalmMute(note, enabled) => Edit::SetPalmMute {
                 note: NoteId::from_bytes(note.0)?,
                 enabled,
             },
@@ -1416,6 +1426,73 @@ mod tests {
     }
 
     #[test]
+    fn palm_mute_compatibility_keeps_earlier_operations_and_receipts() {
+        let note = NoteId::new(9).unwrap();
+        let measure = MeasureRef::Existing(MeasureId::new(5).unwrap());
+        let plain = placed(measure);
+        let mut ringing = plain.clone();
+        let Edit::PlaceEvent { notes, .. } = &mut ringing else {
+            unreachable!()
+        };
+        let NoteContent::Fretted(tone) = notes[0] else {
+            unreachable!()
+        };
+        notes[0] = NoteContent::Fretted(tone.with_let_ring(true));
+        let event = EventId::new(8).unwrap();
+        let placed_ids = vec![
+            Assigned::PlacedEvent(event),
+            Assigned::PlacedTone(event, note),
+        ];
+        let edits = [
+            (plain, placed_ids.clone()),
+            (ringing, placed_ids),
+            (Edit::DeleteNote { note }, vec![]),
+            (
+                Edit::SetLetRing {
+                    note,
+                    enabled: true,
+                },
+                vec![],
+            ),
+        ];
+        // Full envelope and result digests captured before Palm mute support.
+        let placed_result = "82653e053cafaac786c73394f3f5a78ea203a45f948ba160a4fb2f2209afb826";
+        let edited_result = "998e5827c5d33acd4f4c64e13126768057198600089c06fded9bd6c110398160";
+        let prior = [
+            (
+                "398b1fad12c2d711c1f08725b65c1761947fcf2ba8ca6e41cde1d3e3d54701a1",
+                placed_result,
+            ),
+            (
+                "cdafb773655c62b1f6551758ef17f24f0cb72961563d521d498e4e9c300ea8a6",
+                placed_result,
+            ),
+            (
+                "ec6c196c1e779e9183b85191d977f3852d615c87082ab19ea41df58654ddd93c",
+                edited_result,
+            ),
+            (
+                "c4f1b078c77244ebff28566d6f808a7fe7b9ca7fecf4281179e2d21a8e1d964e",
+                edited_result,
+            ),
+        ];
+        let fingerprint = |bytes: &[u8]| serde_json::to_value(Hex(digest(bytes))).unwrap();
+        for ((edit, assigned), (envelope_hash, result_hash)) in edits.into_iter().zip(prior) {
+            let request = request(vec![edit]);
+            let transaction = Transaction {
+                session: request.session,
+                id: TransactionId::new(1).unwrap(),
+            };
+            let effect = Effect::Edited(transaction, assigned);
+            let receipt = Receipt::at(&request, 2, Revision::new(1), effect);
+            let record = Recorded::new(request.to_bytes().unwrap(), &receipt).unwrap();
+            assert_eq!(record.validate().unwrap(), (request, receipt));
+            assert_eq!(fingerprint(&record.envelope), envelope_hash);
+            assert_eq!(fingerprint(&record.result), result_hash);
+        }
+    }
+
+    #[test]
     fn placed_let_ring_flag_has_one_canonical_encoding() {
         let Edit::PlaceEvent {
             voice,
@@ -1469,6 +1546,54 @@ mod tests {
     }
 
     #[test]
+    fn placed_palm_mute_has_one_canonical_encoding() {
+        #[derive(Serialize, Deserialize)]
+        struct LegacyTone(
+            Pitch,
+            Option<Stop>,
+            Option<Pitch>,
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")] bool,
+        );
+
+        let mut edit = placed(MeasureRef::Existing(MeasureId::new(5).unwrap()));
+        let plain_wire =
+            String::from_utf8(request(vec![edit.clone()]).to_bytes().unwrap()).unwrap();
+        let Edit::PlaceEvent { notes, .. } = &mut edit else {
+            unreachable!()
+        };
+        let NoteContent::Fretted(tone) = notes[0] else {
+            unreachable!()
+        };
+        notes[0] = NoteContent::Fretted(tone.with_palm_mute(true));
+        let muted = request(vec![edit]);
+        let wire = String::from_utf8(muted.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
+        let ringing = r#"[["f","sharp",4],[1,2],["g","flat",5],true]"#;
+        let mark = r#"[["f","sharp",4],[1,2],["g","flat",5],"palm_mute"]"#;
+        assert!(plain_wire.contains(plain));
+        assert_eq!(wire, plain_wire.replacen(plain, mark, 1));
+        assert_eq!(Request::from_bytes(wire.as_bytes()).unwrap(), muted);
+        for accepted in [plain, ringing] {
+            let legacy = serde_json::from_str::<LegacyTone>(accepted).unwrap();
+            assert_eq!(serde_json::to_string(&legacy).unwrap(), accepted);
+        }
+        assert!(serde_json::from_str::<LegacyTone>(mark).is_err());
+        for malformed in [
+            r#"[["f","sharp",4],[1,2],["g","flat",5],false]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],null]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"palmMute"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"palm\u005fmute"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],true,"palm_mute"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"palm_mute","palm_mute"]"#,
+            r#"[["f","sharp",4],null,["g","flat",5],"palm_mute"]"#,
+            r#"[["f","sharp",4],["g","flat",5],"palm_mute"]"#,
+        ] {
+            let bad = wire.replacen(mark, malformed, 1);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn set_let_ring_requires_exact_arguments_and_an_edit_receipt() {
         let note = NoteId::new(9).unwrap();
         for enabled in [true, false] {
@@ -1503,6 +1628,76 @@ mod tests {
                         .is_err()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn set_palm_mute_requires_exact_arguments_and_an_edit_receipt() {
+        // The pre-Palm-mute technique operation had a single known tag.
+        #[derive(Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case", deny_unknown_fields)]
+        enum LegacyEdit {
+            SetLetRing(Id, bool),
+        }
+
+        let note = NoteId::new(9).unwrap();
+        for enabled in [true, false] {
+            let request = request(vec![Edit::SetPalmMute { note, enabled }]);
+            let bytes = request.to_bytes().unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            let args = format!(r#"["00000000000000000000000000000009",{enabled}]"#);
+            let command = format!(r#"{{"set_palm_mute":{args}}}"#);
+            assert!(wire.contains(&command));
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+            let earlier = command.replace("set_palm_mute", "set_let_ring");
+            let legacy = serde_json::from_str::<LegacyEdit>(&earlier).unwrap();
+            assert_eq!(serde_json::to_string(&legacy).unwrap(), earlier);
+            assert!(serde_json::from_str::<LegacyEdit>(&command).is_err());
+            for malformed in [
+                r#"["00000000000000000000000000000009"]"#,
+                r#"["00000000000000000000000000000009",null]"#,
+                r#"["00000000000000000000000000000009","true"]"#,
+                r#"["00000000000000000000000000000009",true,false]"#,
+                r#"["00000000000000000000000000000000",true]"#,
+            ] {
+                let bad = wire.replacen(&args, malformed, 1);
+                assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+            }
+            let transaction = Transaction {
+                session: request.session,
+                id: TransactionId::new(1).unwrap(),
+            };
+            let receipt = Receipt::at(
+                &request,
+                2,
+                Revision::new(1),
+                Effect::Edited(transaction, vec![]),
+            );
+            let mut record = Recorded::new(bytes.clone(), &receipt).unwrap();
+            assert_eq!(record.validate().unwrap(), (request.clone(), receipt));
+            for effect in [
+                Effect::Undone(transaction, transaction),
+                Effect::Edited(transaction, vec![Assigned::Rest(EventId::new(10).unwrap())]),
+            ] {
+                let bad = Receipt::at(&request, 2, Revision::new(1), effect);
+                assert!(
+                    Recorded::new(bytes.clone(), &bad)
+                        .unwrap()
+                        .validate()
+                        .is_err()
+                );
+            }
+            record.result.resize(128 * 1024 + 1, b' ');
+            assert!(matches!(
+                record.validate(),
+                Err(Error::Limit("receipt bytes"))
+            ));
+            let mut oversized = bytes;
+            oversized.resize(128 * 1024 + 1, b' ');
+            assert!(matches!(
+                Request::from_bytes(&oversized),
+                Err(Error::Limit("operation envelope bytes"))
+            ));
         }
     }
 

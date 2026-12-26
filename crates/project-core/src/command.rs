@@ -167,6 +167,15 @@ pub enum Command {
         /// Whether the note will carry the marking.
         enabled: bool,
     },
+    /// Sets or clears Palm mute on one ordinary fretted note. The event's
+    /// written duration stays the same. Clear Let ring first if the same note
+    /// carries it. Only accepted in a trusted, local [`Action::Edit`].
+    SetPalmMute {
+        /// The existing note to mark or clear.
+        note: NoteId,
+        /// Whether the note will carry the marking.
+        enabled: bool,
+    },
     /// Changes the written pitch of a note, as a notation edit does.
     ChangeWrittenPitch {
         /// The note to change.
@@ -658,6 +667,11 @@ pub enum CommandResult {
         /// The note.
         note: NoteId,
     },
+    /// Palm mute was assigned on the note.
+    PalmMuteChanged {
+        /// The note.
+        note: NoteId,
+    },
     /// A note was given a written pitch.
     WrittenPitchChanged {
         /// The note.
@@ -975,6 +989,8 @@ pub enum Rejection {
     Note(EditError),
     /// Let ring can only be assigned to an ordinary note.
     LetRingOnGrace(NoteId),
+    /// Palm mute can only be assigned to an ordinary note.
+    PalmMuteOnGrace(NoteId),
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1174,6 +1190,9 @@ impl fmt::Display for Rejection {
             ),
             Self::LetRingOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry Let ring")
+            }
+            Self::PalmMuteOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry Palm mute")
             }
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")

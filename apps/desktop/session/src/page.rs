@@ -379,6 +379,7 @@ fn note_views(
                     fret: fingering.fret().get(),
                 }),
                 let_ring: note.let_ring(),
+                palm_mute: note.palm_mute(),
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };
@@ -439,14 +440,29 @@ fn cells<'a>(
         })
         .collect();
     for gap in project.measure_gaps(slot, measure.id()).unwrap_or_default() {
-        cells.extend(pieces(gap.start.value(), gap.end.value()));
+        let _ = visit_spaces(gap.start.value(), gap.end.value(), |onset, end, value| {
+            cells.push(TimedCell {
+                onset,
+                end,
+                cell: Cell::Space {
+                    onset: onset.to_string(),
+                    value: value.into(),
+                },
+            });
+            Some(())
+        });
     }
     cells.sort_by_key(|cell| cell.onset);
     cells
 }
 
-/// Cuts empty time at every quarter note, so that a blank bar keeps even room.
-fn pieces(start: Rational, end: Rational) -> Vec<TimedCell> {
+/// Cuts empty time at every quarter note so a blank bar keeps even room.
+/// The visitor can stop the split before collecting more cells.
+pub(crate) fn visit_spaces(
+    start: Rational,
+    end: Rational,
+    mut visit: impl FnMut(Rational, Rational, WrittenValue) -> Option<()>,
+) -> Option<()> {
     const VALUES: [NoteValue; 6] = [
         NoteValue::Quarter,
         NoteValue::Eighth,
@@ -455,20 +471,10 @@ fn pieces(start: Rational, end: Rational) -> Vec<TimedCell> {
         NoteValue::SixtyFourth,
         SHORTEST_SPACE,
     ];
-    let space = |onset: Rational, end, value: WrittenValue| TimedCell {
-        onset,
-        end,
-        cell: Cell::Space {
-            onset: onset.to_string(),
-            value: value.into(),
-        },
-    };
-    let mut pieces = Vec::new();
+    let quarter = Rational::new(1, 1).ok()?;
     let mut from = start;
     while from < end {
-        let Some(beat) = Rational::new(1, 1).ok().and_then(|unit| next(from, unit)) else {
-            break;
-        };
+        let beat = next(from, quarter)?;
         let until = beat.min(end);
         let mut at = from;
         for value in VALUES
@@ -479,7 +485,7 @@ fn pieces(start: Rational, end: Rational) -> Vec<TimedCell> {
                 .checked_add(value.length().value())
                 .filter(|after| *after <= until)
             {
-                pieces.push(space(at, after, value));
+                visit(at, after, value)?;
                 at = after;
             }
         }
@@ -489,11 +495,11 @@ fn pieces(start: Rational, end: Rational) -> Vec<TimedCell> {
             let value = space_remainder(at, until).unwrap_or_else(|| {
                 WrittenValue::new(SHORTEST_SPACE, 0).expect("an undotted value is valid")
             });
-            pieces.push(space(at, until, value));
+            visit(at, until, value)?;
         }
         from = until;
     }
-    pieces
+    Some(())
 }
 
 const SHORTEST_SPACE: NoteValue = NoteValue::HundredTwentyEighth;

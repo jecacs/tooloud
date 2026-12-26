@@ -202,6 +202,7 @@ function projectTrack(masterBars, track, index, count) {
                 written: note.displayValue,
                 accidental: note.accidentalMode,
                 letRing: note.isLetRing,
+                palmMute: note.isPalmMute,
               };
             }),
           };

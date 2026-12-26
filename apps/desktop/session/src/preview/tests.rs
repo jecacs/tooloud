@@ -1,15 +1,18 @@
 use librecompose_project_core::{
-    Action, Alteration, Anchor, BarlineEnd, BarlineStart, Clip, ClipId, Command, CommandService,
-    Event, EventId, Fingering, Fret, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment,
-    KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Media, Note, NoteId, NoteValue,
-    OperationId, Part, PartId, PercussionKit, PercussionSound, PercussionSoundId,
-    PerformancePosition, Playability, ProjectId, Rational, RepeatMarker, Request, Score, Source,
-    SourceFrame, SourceId, SourceRange, SpelledPitch, Staff, StaffId, Step, StringNumber,
-    TempoChange, TempoMap, TempoMark, Tie, TimeSignature, Timeline, Track, TrackId, Voice,
-    VoiceNumber, WrittenTempo, WrittenValue,
+    Action, Alteration, Anchor, BarlineEnd, BarlineStart, Capo, Clip, ClipId, Command,
+    CommandService, Event, EventId, Fingering, Fret, GraceEvent, GraceEventId, GraceKind,
+    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Media,
+    Note, NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId, PercussionKit,
+    PercussionSound, PercussionSoundId, PerformancePosition, Playability, ProjectId, Rational,
+    RepeatMarker, Request, Score, Source, SourceFrame, SourceId, SourceRange, SpelledPitch, Staff,
+    StaffId, Step, StringNumber, TempoChange, TempoMap, TempoMark, Tie, TimeSignature, Timeline,
+    Track, TrackId, TupletRatio, Voice, VoiceNumber, WrittenTempo, WrittenValue,
 };
 
 use super::*;
+use crate::Host;
+use crate::protocol::{Page, PageRequest, ScoreChoice};
+use serde_json::{Value, json};
 
 fn bar(number: u128) -> MeasureId {
     MeasureId::new(number).unwrap()
@@ -25,10 +28,12 @@ fn q(n: i64) -> PerformancePosition {
 }
 
 fn at(bar_number: u128, quarter: i64) -> MeasurePosition {
-    MeasurePosition::new(
-        bar(bar_number),
-        LocalOffset::new(q(quarter).quarters()).unwrap(),
-    )
+    fraction_at(bar_number, quarter, 1)
+}
+
+fn fraction_at(bar_number: u128, numerator: i64, denominator: u64) -> MeasurePosition {
+    let offset = LocalOffset::new(Rational::new(numerator, denominator).unwrap()).unwrap();
+    MeasurePosition::new(bar(bar_number), offset)
 }
 
 fn value(note: NoteValue) -> WrittenValue {
@@ -89,6 +94,30 @@ fn intervals(preview: &Preview) -> Vec<(u8, u32, u32)> {
         .collect()
 }
 
+fn open(project: Project, count: usize) -> (Host, Page) {
+    let mut host = Host::default();
+    let page = host
+        .open_project(
+            project,
+            &PageRequest {
+                first: 1,
+                count,
+                step: value(NoteValue::Quarter).into(),
+                staff: None,
+                voice: 1,
+                caret: None,
+            },
+        )
+        .unwrap();
+    (host, page)
+}
+
+fn wire_preview(host: &mut Host, page: &Page, rate: u32) -> String {
+    host.answer(&json!({
+        "call": "preview", "session": page.score.session, "revision": page.score.revision, "rate": rate
+    }).to_string())
+}
+
 #[test]
 fn guitar_xml_fret_edit_undo_and_redo_at_both_output_rates() {
     let fixture = include_bytes!("../../../../../tests/fixtures/import/guitar.musicxml");
@@ -130,7 +159,9 @@ fn guitar_xml_fret_edit_undo_and_redo_at_both_output_rates() {
                 serde_json::json!({
                     "rate": rate, "session": "s1", "revision": before.get().to_string(), "endFrame": end,
                     "holds": [{"key":key, "velocity": 80, "start":0, "end":release}],
-                    "bars": [{"number":1,"start":0,"end":end}]
+                    "bars": [{"number":1,"start":0,"end":end}],
+                    "cursor": [[["0",0,0.0],["1",release,0.25],["2",2*release,0.5],
+                        ["3",3*release,0.75],["4",end,1.0]]]
                 })
             );
         }
@@ -209,39 +240,379 @@ fn explicit_form_and_tempo_place_occurrences_including_rests() {
             ],
         )],
     );
-    let unperformed = part(
+    let silent = part(
         2,
         InstrumentAssignment::piano(),
         &[voice(
             1,
-            [event(3, 1, 0, NoteValue::Quarter, &[pitched(3, Step::E)])],
+            [
+                event(3, 1, 0, NoteValue::Quarter, &[pitched(3, Step::E)]),
+                Event::rest(EventId::new(4).unwrap(), at(2, 0), value(NoteValue::Whole)).unwrap(),
+            ],
         )],
     );
-    let preview = compile(&project(timeline, &[piano, unperformed], &[]), 48_000).unwrap();
-    assert_eq!(
-        intervals(&preview),
-        [(64, 0, 72_000), (64, 264_000, 312_000)]
+    let (mut host, page) = open(project(timeline, &[piano, silent], &[]), 3);
+    for (rate, first_q2, repeated_q2) in [(48_000, 72_000, 312_000), (44_100, 66_150, 286_650)] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        let beat = rate / 2;
+        assert_eq!(
+            reply["holds"],
+            json!([
+                {"key":64,"velocity":80,"start":0,"end":first_q2},
+                {"key":64,"velocity":80,"start":11*beat,"end":repeated_q2},
+            ])
+        );
+        assert_eq!(
+            reply["bars"],
+            json!([
+                {"number":2,"start":0,"end":7*beat},
+                {"number":3,"start":7*beat,"end":11*beat},
+                {"number":2,"start":11*beat,"end":15*beat},
+            ])
+        );
+        assert_eq!(
+            reply["cursor"],
+            json!([
+                [
+                    ["0", 0, 0.0],
+                    ["1", beat, 0.25],
+                    ["2", first_q2, 0.5],
+                    ["3", 5 * beat, 0.75],
+                    ["4", 7 * beat, 1.0]
+                ],
+                [
+                    ["0", 7 * beat, 0.0],
+                    ["1", 8 * beat, 0.25],
+                    ["2", 9 * beat, 0.5],
+                    ["3", 10 * beat, 0.75],
+                    ["4", 11 * beat, 1.0]
+                ],
+                [
+                    ["0", 11 * beat, 0.0],
+                    ["2", repeated_q2, 0.5],
+                    ["3", 14 * beat, 0.75],
+                    ["4", 15 * beat, 1.0]
+                ],
+            ])
+        );
+    }
+}
+
+#[test]
+fn preview_cursor_includes_pickup_cells_from_ties_rests_and_short_spaces() {
+    let meter = TimeSignature::new(4, 4).unwrap();
+    let length = OrdinaryLength::new(Rational::new(3, 2).unwrap()).unwrap();
+    let cut = PerformancePosition::new(Rational::new(1, 4).unwrap());
+    let slow = TempoMark::quarter(q(60).quarters()).unwrap();
+    let map = TempoMap::new([
+        TempoChange::new(q(0), TempoMark::DEFAULT),
+        TempoChange::new(cut, slow),
+    ])
+    .unwrap();
+    let timeline = Timeline::new([
+        Measure::pickup(bar(1), length, meter).unwrap(),
+        Measure::with_time_signature(bar(2), meter),
+    ])
+    .unwrap()
+    .with_tempo(map);
+    let continuation = Event::new(
+        EventId::new(2).unwrap(),
+        fraction_at(1, 1, 2),
+        WrittenValue::with_tuplet(NoteValue::Eighth, 0, TupletRatio::TRIPLET).unwrap(),
+        pitched(2, Step::E),
+    )
+    .unwrap();
+    let rest = Event::rest(
+        EventId::new(3).unwrap(),
+        fraction_at(1, 5, 6),
+        value(NoteValue::ThirtySecond),
+    )
+    .unwrap();
+    let notes = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [
+                event(1, 1, 0, NoteValue::Eighth, &[pitched(1, Step::E)]),
+                continuation,
+                rest,
+            ],
+        )],
     );
-    assert_eq!(
-        preview.bars,
-        [
-            Bar {
-                number: 2,
-                start: 0,
-                end: 168_000
-            },
-            Bar {
-                number: 3,
-                start: 168_000,
-                end: 264_000
-            },
-            Bar {
-                number: 2,
-                start: 264_000,
-                end: 360_000
-            },
-        ]
+    let dotted = WrittenValue::new(NoteValue::Eighth, 1).unwrap();
+    let pickup_rest =
+        WrittenValue::with_tuplet(NoteValue::Half, 0, TupletRatio::new(4, 3).unwrap()).unwrap();
+    let silent = part(
+        2,
+        InstrumentAssignment::piano(),
+        &[
+            voice(
+                1,
+                [Event::rest(EventId::new(6).unwrap(), at(1, 0), pickup_rest).unwrap()],
+            ),
+            voice(
+                2,
+                [
+                    Event::rest(EventId::new(4).unwrap(), at(1, 0), dotted).unwrap(),
+                    Event::rest(EventId::new(5).unwrap(), fraction_at(1, 3, 4), dotted).unwrap(),
+                ],
+            ),
+        ],
     );
+    let tie = Tie::new(NoteId::new(1).unwrap(), NoteId::new(2).unwrap());
+    let (mut host, page) = open(project(timeline, &[notes, silent], &[tie]), 2);
+    let projection = serde_json::to_value(&page).unwrap();
+    let parts = projection["score"]["parts"].as_array().unwrap();
+    let cells = |part: usize, voice: usize| {
+        parts[part]["staves"][0]["bars"][0]["voices"][voice]["cells"]
+            .as_array()
+            .unwrap()
+    };
+    assert_eq!(
+        cells(0, 0)
+            .iter()
+            .map(|cell| cell["onset"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["0", "1/2", "5/6", "23/24", "95/96", "1"]
+    );
+    assert_eq!(cells(1, 1)[1]["onset"], "3/4");
+    for (rate, frames) in [
+        (
+            48_000,
+            [
+                0, 6_000, 18_000, 30_000, 34_000, 40_000, 41_500, 42_000, 66_000,
+            ],
+        ),
+        (
+            44_100,
+            [
+                0, 5_513, 16_538, 27_563, 31_238, 36_750, 38_128, 38_588, 60_638,
+            ],
+        ),
+    ] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        let offsets = [
+            "0", "1/4", "1/2", "3/4", "5/6", "23/24", "95/96", "1", "3/2",
+        ];
+        let fractions = [
+            0.0,
+            1.0 / 6.0,
+            1.0 / 3.0,
+            0.5,
+            5.0 / 9.0,
+            23.0 / 36.0,
+            95.0 / 144.0,
+            2.0 / 3.0,
+            1.0,
+        ];
+        let anchors: Vec<_> = offsets
+            .into_iter()
+            .zip(frames)
+            .zip(fractions)
+            .map(|((offset, frame), fraction)| (offset, frame, fraction))
+            .collect();
+        assert_eq!(reply["cursor"][0], json!(anchors));
+        let end_pickup = frames[8];
+        let end = end_pickup + 4 * rate;
+        assert_eq!(reply["endFrame"], end);
+        assert_eq!(
+            reply["holds"],
+            json!([{"key":64,"velocity":80,"start":0,"end":frames[4]}])
+        );
+        assert_eq!(
+            reply["bars"],
+            json!([
+                {"number":1,"start":0,"end":end_pickup}, {"number":2,"start":end_pickup,"end":end}
+            ])
+        );
+        assert_eq!(
+            reply["cursor"][1],
+            json!([
+                ["0", end_pickup, 0.0],
+                ["1", end_pickup + rate, 0.25],
+                ["2", end_pickup + 2 * rate, 0.5],
+                ["3", end_pickup + 3 * rate, 0.75],
+                ["4", end, 1.0]
+            ])
+        );
+    }
+}
+
+#[test]
+fn preview_omits_cursor_when_an_interior_anchor_rounds_to_the_bar_start() {
+    let cut = PerformancePosition::new(Rational::new(1, 1_000_000).unwrap());
+    let slow = TempoMark::quarter(q(60).quarters()).unwrap();
+    let map = TempoMap::new([
+        TempoChange::new(q(0), TempoMark::DEFAULT),
+        TempoChange::new(cut, slow),
+    ])
+    .unwrap();
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+        )],
+    );
+    let (mut host, page) = open(project(timeline(1).with_tempo(map), &[piano], &[]), 1);
+    for rate in [48_000, 44_100] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        assert_eq!(
+            reply["holds"],
+            json!([{"key":64,"velocity":80,"start":0,"end":rate}])
+        );
+        assert_eq!(reply["bars"], json!([{"number":1,"start":0,"end":4*rate}]));
+        assert!(reply.get("cursor").is_none());
+    }
+}
+
+#[test]
+fn preview_cursor_follows_written_numbers_in_the_existing_256_bar_example() {
+    let score = crate::scores::project(ScoreChoice::LongGuitar).unwrap();
+    let (mut host, page) = open(score, 16);
+    for rate in [48_000u32, 44_100] {
+        let line = wire_preview(&mut host, &page, rate);
+        let response: Value = serde_json::from_str(&line).unwrap();
+        let reply = &response["ok"];
+        let bars = reply["bars"].as_array().unwrap();
+        let cursor = reply["cursor"].as_array().unwrap();
+        assert_eq!((bars.len(), cursor.len()), (256, 256));
+        for (index, (bar, anchors)) in bars.iter().zip(cursor).enumerate() {
+            let start = u32::try_from(index).unwrap() * 2 * rate;
+            let end = start + 2 * rate;
+            assert_eq!(bar, &json!({"number":index+1,"start":start,"end":end}));
+            assert_eq!(anchors[0], json!(["0", start, 0.0]));
+            assert_eq!(
+                anchors.as_array().unwrap().last().unwrap(),
+                &json!(["4", end, 1.0])
+            );
+        }
+        assert_eq!(cursor[0][1], json!(["1/2", rate / 4, 0.125]));
+        assert_eq!(cursor[1][1], json!(["1", 2 * rate + rate / 2, 0.25]));
+        let pairs = cursor
+            .iter()
+            .map(|anchors| anchors.as_array().unwrap().len())
+            .sum::<usize>();
+        assert_eq!(pairs, 1_536);
+        eprintln!(
+            "256-bar example at {rate} Hz: {pairs} anchors, {} cursor bytes, {} reply bytes",
+            serde_json::to_string(cursor).unwrap().len(),
+            line.len()
+        );
+    }
+}
+
+#[test]
+fn preview_cursor_caps_expanded_anchors_even_when_only_one_note_is_written() {
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            (0..127).map(|i| {
+                let position = fraction_at(1, i, 32);
+                let id = EventId::new(u128::try_from(i + 1).unwrap()).unwrap();
+                match i {
+                    0 => Event::new(
+                        id,
+                        position,
+                        value(NoteValue::HundredTwentyEighth),
+                        pitched(1, Step::E),
+                    )
+                    .unwrap(),
+                    126 => Event::rest(id, position, value(NoteValue::SixtyFourth)).unwrap(),
+                    _ => Event::rest(id, position, value(NoteValue::HundredTwentyEighth)).unwrap(),
+                }
+            }),
+        )],
+    );
+    for passes in [256, 257] {
+        let repeated = timeline(1)
+            .with_form(std::iter::repeat_n(bar(1), passes))
+            .unwrap();
+        let score = project(repeated, std::slice::from_ref(&piano), &[]);
+        for rate in [48_000u32, 44_100] {
+            let preview = compile(&score, rate).unwrap();
+            assert_eq!(preview.holds.len(), passes);
+            assert_eq!(preview.bars.len(), passes);
+            let last = u32::try_from(passes - 1).unwrap() * 2 * rate;
+            assert_eq!(
+                preview.bars.last().unwrap(),
+                &Bar {
+                    number: 1,
+                    start: last,
+                    end: last + 2 * rate
+                }
+            );
+            assert_eq!(intervals(&preview)[0], (64, 0, (rate + 32) / 64));
+            let line = serde_json::to_string(&preview).unwrap();
+            if passes == 256 {
+                let cursor = preview.cursor.unwrap();
+                assert!(cursor.iter().all(|anchors| anchors.len() == 128));
+                assert_eq!(
+                    cursor[0][1],
+                    ("1/32".to_string(), (rate + 32) / 64, 1.0 / 128.0)
+                );
+                assert_eq!(cursor[255][127], ("4".to_string(), 512 * rate, 1.0));
+                eprintln!(
+                    "repeated dense bar at {rate} Hz: 32768 anchors, {} cursor bytes, {} preview bytes",
+                    serde_json::to_string(&cursor).unwrap().len(),
+                    line.len()
+                );
+            } else {
+                assert!(
+                    serde_json::from_str::<Value>(&line)
+                        .unwrap()
+                        .get("cursor")
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn preview_cursor_caps_work_for_overlapping_silent_voice_spaces() {
+    let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
+    let pitch = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+    let fingering = Fingering::new(StringNumber::new(1).unwrap(), Fret::new(0));
+    for tracks in [8, 192] {
+        let parts = (1..=tracks)
+            .map(|id| {
+                let note = Note::fretted(NoteId::new(id).unwrap(), pitch, fingering);
+                let events = (id <= 8).then(|| event(id, 1, 0, NoteValue::Quarter, &[note]));
+                part(id, guitar.clone(), &[voice(1, events)])
+            })
+            .collect::<Vec<_>>();
+        let score = project(timeline(256), &parts, &[]);
+        for rate in [48_000, 44_100] {
+            let preview = compile(&score, rate).unwrap();
+            assert_eq!(intervals(&preview), vec![(64, 0, rate / 2); 8]);
+            assert_eq!(preview.bars.len(), 256);
+            let line = serde_json::to_string(&preview).unwrap();
+            if tracks == 8 {
+                let cursor = preview.cursor.unwrap();
+                assert!(cursor.iter().all(|anchors| anchors.len() == 5));
+                eprintln!(
+                    "eight guitars at {rate} Hz: 1280 anchors, {} cursor bytes, {} preview bytes",
+                    serde_json::to_string(&cursor).unwrap().len(),
+                    line.len()
+                );
+            } else {
+                assert!(
+                    serde_json::from_str::<Value>(&line)
+                        .unwrap()
+                        .get("cursor")
+                        .is_none()
+                );
+            }
+        }
+    }
 }
 
 #[test]

@@ -1109,16 +1109,18 @@ pub struct FrettedNote {
     fingering: Fingering,
     written_override: Option<SpelledPitch>,
     let_ring: bool,
+    palm_mute: bool,
 }
 
 impl FrettedNote {
-    /// Creates fretted note content without a written spelling override or Let ring.
+    /// Creates fretted note content with the instrument's written spelling and no technique marks.
     pub const fn new(sounding: SpelledPitch, fingering: Fingering) -> Self {
         Self {
             sounding,
             fingering,
             written_override: None,
             let_ring: false,
+            palm_mute: false,
         }
     }
 
@@ -1131,7 +1133,7 @@ impl FrettedNote {
     }
 
     /// Sets or clears Let ring. Project validation requires an ordinary event
-    /// for a marked note. The event's written duration is independent.
+    /// and rejects a tone that also carries Palm mute.
     pub const fn with_let_ring(self, enabled: bool) -> Self {
         Self {
             let_ring: enabled,
@@ -1142,6 +1144,20 @@ impl FrettedNote {
     /// Returns whether the note carries Let ring.
     pub const fn let_ring(self) -> bool {
         self.let_ring
+    }
+
+    /// Sets or clears Palm mute. Project validation requires an ordinary event
+    /// and rejects a tone that also carries Let ring.
+    pub const fn with_palm_mute(self, enabled: bool) -> Self {
+        Self {
+            palm_mute: enabled,
+            ..self
+        }
+    }
+
+    /// Returns whether the note carries Palm mute.
+    pub const fn palm_mute(self) -> bool {
+        self.palm_mute
     }
 
     /// Changes the stop while retaining the pitch and its written spelling.

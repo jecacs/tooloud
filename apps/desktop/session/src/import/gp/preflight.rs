@@ -6,7 +6,7 @@ use librecompose_project_core::{NoteValue, Rational, TimeSignature, TupletRatio,
 
 use super::super::{
     Issue, Location, Source, SourceFormat,
-    build::{DynamicData, GP_TRACK_LIMIT, GpLetRingTone, GpQualification},
+    build::{DynamicData, GP_TRACK_LIMIT, GpMark, GpMarkedTone, GpQualification},
     gpif_major, modern_gp_major,
     xml::Node,
 };
@@ -28,56 +28,84 @@ pub(super) struct Gpif {
 }
 
 impl Gpif {
-    pub(super) fn qualification(&self, format: SourceFormat) -> Option<GpQualification> {
+    pub(super) fn qualification(
+        &self,
+        format: SourceFormat,
+        part: u16,
+        review: &mut Review,
+    ) -> Option<GpQualification> {
         if !modern::identified(format) || self.capo != 0 || self.tuning != track::STANDARD_TUNING {
             return None;
         }
-        let mut tempos = self
+        let tempos = self
             .bars
             .iter()
             .enumerate()
             .flat_map(|(bar, source)| source.tempos.iter().map(move |tempo| (bar, tempo)));
-        let opening_quarter_bpm = match (tempos.next(), tempos.next()) {
-            (None, None) => None,
-            (Some((0, mark)), None) if mark.ratio == Rational::ZERO => Some(mark.bpm),
-            _ => return None,
-        };
-        let beats = || self.bars.iter().flat_map(|bar| &bar.beats);
-        let dynamics = if let Some(dynamic) = beats().find_map(|beat| beat.dynamic) {
-            let mut count = 0u32;
-            for beat in beats() {
-                match beat.dynamic {
-                    Some(current) if current == dynamic => count += 1,
-                    None if beat.notes.is_empty() => (),
-                    _ => return None,
-                }
-            }
-            Some((dynamic, count))
-        } else {
-            None
-        };
+        let opening_quarter_bpm = opening_tempo(tempos).map_err(|issue| review.losses.push(issue));
+        let dynamics = self
+            .uniform_dynamics(part)
+            .map_err(|issue| review.losses.push(issue));
         Some(GpQualification {
             format,
-            opening_quarter_bpm,
-            dynamics,
+            opening_quarter_bpm: opening_quarter_bpm.ok()?,
+            dynamics: dynamics.ok()?,
             additional_dynamics: Vec::new(),
             final_trailing_gap: false,
-            let_ring: None,
+            marks: None,
         })
     }
 
-    pub(super) fn let_ring_tones(&self, part: u16) -> impl Iterator<Item = GpLetRingTone> + '_ {
+    fn uniform_dynamics(&self, part: u16) -> Result<Option<(DynamicData, u32)>, Issue> {
+        let beats = || {
+            self.bars.iter().enumerate().flat_map(|(bar, source)| {
+                source
+                    .beats
+                    .iter()
+                    .enumerate()
+                    .map(move |(beat, source)| (bar, beat, source))
+            })
+        };
+        let Some(dynamic) = beats().find_map(|(_, _, beat)| beat.dynamic) else {
+            return Ok(None);
+        };
+        let mut count = 0;
+        for (bar, beat, source) in beats() {
+            let message = match source.dynamic {
+                Some(current) if current == dynamic => {
+                    count += 1;
+                    continue;
+                }
+                None if source.notes.is_empty() => continue,
+                None => "A sounding GP beat has no dynamic in a part with explicit dynamics.",
+                Some(_) if source.notes.is_empty() => {
+                    "A GP rest changes the dynamic. Editing requires uniform dynamics within each part."
+                }
+                Some(_) => {
+                    "A GP beat changes the dynamic. Editing requires uniform dynamics within each part."
+                }
+            };
+            return Err(problem("gpDynamic", message).at(Location {
+                part,
+                staff: 1,
+                voice: 1,
+                measure: bar as u16 + 1,
+                element: beat as u32 + 1,
+            }));
+        }
+        Ok(Some((dynamic, count)))
+    }
+
+    pub(super) fn marked_tones(&self, part: u16) -> impl Iterator<Item = GpMarkedTone> + '_ {
         self.bars.iter().enumerate().flat_map(move |(bar, source)| {
             source
                 .beats
                 .iter()
                 .enumerate()
                 .flat_map(move |(beat, source)| {
-                    source
-                        .notes
-                        .iter()
-                        .filter(|note| note.let_ring)
-                        .map(move |note| GpLetRingTone {
+                    source.notes.iter().filter_map(move |note| {
+                        Some(GpMarkedTone {
+                            kind: note.mark?,
                             location: Location {
                                 part,
                                 staff: 1,
@@ -90,6 +118,7 @@ impl Gpif {
                                 fret: note.fret,
                             },
                         })
+                    })
                 })
         })
     }
@@ -154,7 +183,7 @@ pub(super) struct Note {
     pub midi: Option<u8>,
     pub concert: Option<Pitch>,
     pub written: Option<Pitch>,
-    pub let_ring: bool,
+    pub mark: Option<GpMark>,
 }
 
 #[derive(Clone, Copy)]
@@ -375,26 +404,12 @@ fn read_tracks(
         identified,
     )?;
     if multipart {
-        let mut marks = tempos
-            .iter()
-            .enumerate()
-            .flat_map(|(index, bar)| bar.iter().map(move |mark| (index, mark)));
-        match (marks.next(), marks.next()) {
-            (None, None) => {}
-            (Some((0, mark)), None) if mark.ratio == Rational::ZERO => {}
-            (Some(first), second) => {
-                let (index, _) = second.unwrap_or(first);
-                return Err(problem(
-                    "gpTempo",
-                    "A multipart GP score needs one constant opening quarter-note tempo.",
-                )
-                .at(Location {
-                    measure: index as u16 + 1,
-                    ..Location::default()
-                }));
-            }
-            _ => unreachable!("a missing first tempo has no successor"),
-        }
+        opening_tempo(
+            tempos
+                .iter()
+                .enumerate()
+                .flat_map(|(bar, marks)| marks.iter().map(move |mark| (bar, mark))),
+        )?;
     }
     let mut event_reader = events::Reader::new(&graph.beats, format, explicit_modern_version);
     let pickup = optional(master, "Anacrusis")?.is_some();
@@ -736,6 +751,31 @@ fn tempos(
         });
     }
     Ok(result)
+}
+
+fn opening_tempo<'a>(
+    mut marks: impl Iterator<Item = (usize, &'a Tempo)>,
+) -> Result<Option<u16>, Issue> {
+    let Some((bar, first)) = marks.next() else {
+        return Ok(None);
+    };
+    let (bar, message) = if let Some((bar, _)) = marks.next() {
+        (
+            bar,
+            "The GP score has an additional tempo mark. Editing requires one constant opening tempo.",
+        )
+    } else if bar != 0 || first.ratio != Rational::ZERO {
+        (
+            bar,
+            "The GP tempo mark must be at the start of the first bar for editing.",
+        )
+    } else {
+        return Ok(Some(first.bpm));
+    };
+    Err(problem("gpTempo", message).at(Location {
+        measure: bar as u16 + 1,
+        ..Location::default()
+    }))
 }
 
 pub(super) fn decimal_ratio(text: &str) -> Result<Rational, Issue> {

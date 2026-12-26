@@ -63,11 +63,17 @@ fn explicit_gp7_and_gp8_follow_the_master_order() {
             &tracks[1].bars[0].beats[1].notes[0],
         ));
         assert_eq!(
-            tracks[0].qualification(format).unwrap().dynamics,
+            tracks[0]
+                .qualification(format, 1, &mut Review::default())
+                .unwrap()
+                .dynamics,
             Some((DynamicData::P, 1))
         );
         assert_eq!(
-            tracks[1].qualification(format).unwrap().dynamics,
+            tracks[1]
+                .qualification(format, 2, &mut Review::default())
+                .unwrap()
+                .dynamics,
             Some((DynamicData::F, 2))
         );
         for (index, track) in tracks.iter().enumerate() {
@@ -217,11 +223,11 @@ fn written_time_and_master_tempo_are_complete() {
         )
     };
     let tracks = inspect(&source("0"), SourceFormat::Gp7).unwrap();
-    for track in &tracks {
+    for (index, track) in tracks.iter().enumerate() {
         assert_eq!(track.bars[0].tempos[0].bpm, 96);
         assert_eq!(
             track
-                .qualification(SourceFormat::Gp7)
+                .qualification(SourceFormat::Gp7, index as u16 + 1, &mut Review::default())
                 .unwrap()
                 .opening_quarter_bpm,
             Some(96)
@@ -281,10 +287,6 @@ fn expansions_share_the_global_occurrence_budget() {
 fn technique_and_profile_losses_point_to_the_actual_sibling() {
     for (technique, code) in [
         (
-            r#"<Property name="PalmMuted"><Enable/></Property>"#,
-            "gpPalmMute",
-        ),
-        (
             r#"<Property name="Slide"><Flags>1</Flags></Property>"#,
             "gpSlide",
         ),
@@ -334,32 +336,39 @@ fn technique_and_profile_losses_point_to_the_actual_sibling() {
 }
 
 #[test]
-fn explicit_gp7_resolves_let_ring_on_the_marked_tone_in_its_own_part() {
-    let source = gp7().replace(
+fn explicit_gp7_resolves_each_mark_on_the_authored_tone_in_its_part() {
+    let ring = gp7().replace(
         "<Note id=\"1\"><Properties>",
         "<Note id=\"1\"><LetRing/><Properties>",
     );
-    let tracks = inspect(&source, SourceFormat::Gp7).unwrap();
-    assert!(tracks.iter().all(|track| track.review.losses.is_empty()));
-    assert!(!tracks[0].bars[0].beats[0].notes[0].let_ring);
-    let tones = tracks[1].let_ring_tones(2).collect::<Vec<_>>();
-    assert_eq!(tones.len(), 2);
-    for (index, tone) in tones.iter().enumerate() {
-        assert_eq!(
-            tone.location,
-            Location {
-                part: 2,
-                staff: 1,
-                voice: 1,
-                measure: 1,
-                element: index as u32 + 1,
-            }
-        );
-        assert_eq!(tone.stop, Stop { string: 1, fret: 1 });
-        assert!(tracks[1].bars[0].beats[index].notes[0].let_ring);
+    let muted = gp7().replace(
+        "<Note id=\"1\"><Properties>",
+        "<Note id=\"1\"><Properties><Property name=\"PalmMuted\"><Enable/></Property>",
+    );
+    for (source, kind) in [(&ring, GpMark::LetRing), (&muted, GpMark::PalmMute)] {
+        let tracks = inspect(source, SourceFormat::Gp7).unwrap();
+        assert!(tracks.iter().all(|track| track.review.losses.is_empty()));
+        assert_eq!(tracks[0].bars[0].beats[0].notes[0].mark, None);
+        let tones = tracks[1].marked_tones(2).collect::<Vec<_>>();
+        assert_eq!(tones.len(), 2);
+        for (index, tone) in tones.iter().enumerate() {
+            assert_eq!(
+                tone.location,
+                Location {
+                    part: 2,
+                    staff: 1,
+                    voice: 1,
+                    measure: 1,
+                    element: index as u32 + 1,
+                }
+            );
+            assert_eq!(tone.stop, Stop { string: 1, fret: 1 });
+            assert_eq!(tone.kind, kind);
+            assert_eq!(tracks[1].bars[0].beats[index].notes[0].mark, Some(kind));
+        }
     }
 
-    let versionless = source
+    let versionless = ring
         .replace("<GPVersion>7</GPVersion>", "")
         .replace("<Tracks>9 3</Tracks>", "<Tracks>3</Tracks>")
         .replace(&guitar(9, 24), "")
@@ -669,7 +678,7 @@ fn shared_note_diagnostics_use_each_tracks_first_written_occurrence() {
     let source = reused_chord_and_rests(2, "")
         .replace(
             "<Note id=\"0\"><Properties>",
-            "<Note id=\"0\"><Properties><Property name=\"PalmMuted\"><Enable/></Property>",
+            "<Note id=\"0\"><Properties><Property name=\"Slide\"><Flags>1</Flags></Property>",
         )
         .replace(
             "<Voice id=\"1\"><Beats>0 1 1 1",
@@ -678,10 +687,10 @@ fn shared_note_diagnostics_use_each_tracks_first_written_occurrence() {
     let tracks = inspect(&source, SourceFormat::Gp7).unwrap();
     for (index, track) in tracks.iter().enumerate() {
         let [issue] = track.review.losses.as_slice() else {
-            panic!("expected one palm-mute loss, got {:?}", track.review.losses);
+            panic!("expected one slide loss, got {:?}", track.review.losses);
         };
         let ordinal = index as u16 + 1;
-        assert_eq!(issue.code, "gpPalmMute");
+        assert_eq!(issue.code, "gpSlide");
         assert_eq!(
             issue.location,
             Some(Location {

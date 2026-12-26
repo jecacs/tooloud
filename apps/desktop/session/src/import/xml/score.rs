@@ -858,6 +858,7 @@ fn written_note(
             tie_start,
             tie_stop,
             let_ring: false,
+            palm_mute: false,
             location,
         }));
     }
@@ -910,6 +911,7 @@ fn written_note(
         tie_start,
         tie_stop,
         let_ring: false,
+        palm_mute: false,
         location,
     }))
 }

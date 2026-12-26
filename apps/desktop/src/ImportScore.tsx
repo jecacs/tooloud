@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Editor, ImportReplyLost } from "./editor/editor.ts";
 import { reviewScore, uploadScore } from "./session/import.ts";
 import type { ImportLocation, ImportReport, ImportSelection, ImportUpload } from "./session/protocol.ts";
@@ -23,6 +23,7 @@ interface Props {
   readonly revision: string | undefined;
   readonly managed: boolean;
   readonly focusScore: () => void;
+  readonly onPanelChange: (open: boolean) => void;
 }
 
 function retire(job: Job, port: ImportUpload): void {
@@ -32,12 +33,13 @@ function retire(job: Job, port: ImportUpload): void {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function ImportScore({ editor, port, ready, session, revision, managed, focusScore }: Props) {
+export function ImportScore({ editor, port, ready, session, revision, managed, focusScore, onPanelChange }: Props) {
   const [view, setView] = useState<View | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const decline = useRef<HTMLButtonElement>(null);
   const active = useRef<Job | null>(null);
+  const panel = useCallback((section: HTMLElement | null) => onPanelChange(section !== null), [onPanelChange]);
   const phase = view?.state;
   const deciding = phase === "accepting" || phase === "uncertain";
   const review = view && "report" in view ? view.report : null;
@@ -183,6 +185,7 @@ export function ImportScore({ editor, port, ready, session, revision, managed, f
       />
       {(view || notice) && (
         <section
+          ref={panel}
           className="import-review"
           aria-labelledby="import-heading"
           onKeyDown={(event) => {

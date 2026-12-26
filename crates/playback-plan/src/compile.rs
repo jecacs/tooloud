@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use librecompose_project_core::{
-    Dynamic, LocalOffset, MeasurePosition, NoteContent, NoteDescription, PlaybackEvent, StaffId,
-    Timeline, VoiceNumber,
+    Dynamic, LocalOffset, MeasurePosition, NoteContent, NoteDescription, PlaybackEvent, Rational,
+    StaffId, Timeline, VoiceNumber,
 };
 
 use super::*;
@@ -173,14 +173,35 @@ pub(super) fn compile(
                 }
                 // Tied chains already own their release. Validate the original
                 // frame span before applying any articulation to a single attack.
-                if segments.len() == 1
-                    && description.let_ring()
-                    && let Some(&offset) = let_ring.get(&note)
-                {
-                    release = timeline
-                        .position(occurrence, offset)
+                let articulated_release = if segments.len() != 1 {
+                    None
+                } else if description.palm_mute() {
+                    // Set the release in musical time so changes of tempo
+                    // within the note are applied before rounding to frames.
+                    let half = Rational::new(1, 2)
+                        .map_err(|_| Error::Time(TempoError::ArithmeticOverflow))?;
+                    let release = description
+                        .length
+                        .value()
+                        .checked_mul(half)
+                        .and_then(|length| position.checked_add(length))
                         .ok_or(Error::Time(TempoError::ArithmeticOverflow))?;
+                    Some(release)
+                } else if let Some(&offset) = let_ring.get(&note) {
+                    Some(
+                        timeline
+                            .position(occurrence, offset)
+                            .ok_or(Error::Time(TempoError::ArithmeticOverflow))?,
+                    )
+                } else {
+                    None
+                };
+                if let Some(articulated_release) = articulated_release {
+                    release = articulated_release;
                     release_frame = timeline.tempo().frame(release, rate).map_err(Error::Time)?;
+                    if frame >= release_frame {
+                        return Err(Error::NoteRange(id));
+                    }
                 }
                 let attack = description.attack();
                 notes.push(PerformedNote {

@@ -17,11 +17,13 @@ their own holds. The preview leaves the document, revision and history alone.
 
 Rust uses the exact performance form and tempo. Every played occurrence has a
 half-open sample-frame range, including bars of rests and repeated occurrences.
-A tempo change within a bar changes its timing and keeps its bar number. Play
-starts at the first performance occurrence of the chosen bar. Loop repeats that
-occurrence's range. A hold crossing the start restarts once for its remaining
-duration in that range. A hold crossing the loop end releases at the boundary.
-A loop needs a sounding hold in that bar. Without Loop, playback reaches the end
+A tempo change within a bar changes its timing and keeps its bar number. The
+[playhead](score-playhead.md) uses [Rust timing anchors](preview-position.md)
+for each occurrence. Play starts at the first occurrence of the caret bar.
+[Loop](loop-range.md) uses the selected whole bars or the caret bar when
+nothing is selected. A hold crossing the start restarts once for its remaining
+duration. A hold crossing the loop end releases at that boundary. The range
+needs a sounding hold somewhere within it. Without Loop, playback reaches the end
 of the score, including trailing silence. The instrument's envelope has no
 audible sample in a one-frame hold, so the preview refuses a hold that lasts
 one output frame in the selected range, including after a jump or loop cut.

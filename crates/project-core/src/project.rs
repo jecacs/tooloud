@@ -1006,6 +1006,8 @@ pub enum DescribedContent {
         capo: Capo,
         /// Whether the note carries Let ring.
         let_ring: bool,
+        /// Whether the note carries Palm mute.
+        palm_mute: bool,
     },
     /// A note on a non-fretted pitched instrument (piano, clarinet, ...).
     Pitched {
@@ -1063,6 +1065,18 @@ impl NoteDescription {
         matches!(
             self.content,
             DescribedContent::Fretted { let_ring: true, .. }
+        )
+    }
+
+    /// Returns whether this ordinary fretted note carries Palm mute.
+    /// Non-fretted notes return `false`.
+    pub fn palm_mute(&self) -> bool {
+        matches!(
+            self.content,
+            DescribedContent::Fretted {
+                palm_mute: true,
+                ..
+            }
         )
     }
 

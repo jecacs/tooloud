@@ -646,6 +646,10 @@ impl Session {
                 note: self.note(note)?,
                 enabled: *enabled,
             },
+            Edit::SetPalmMute(PalmMuteEdit { note, enabled }) => Command::SetPalmMute {
+                note: self.note(note)?,
+                enabled: *enabled,
+            },
             Edit::ChangeDuration { event, value } => Command::ChangeDuration {
                 event: EventRef::Existing(self.event(event)?),
                 value: written_value(*value)?,

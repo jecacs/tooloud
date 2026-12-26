@@ -1,11 +1,17 @@
-import type { Preview, PreviewBar, PreviewHold } from "./player.ts";
+import type { PlaybackCursor, Preview, PreviewBar, PreviewHold } from "./player.ts";
 
 const LOOKAHEAD_SECONDS = 0.1;
 const LEAD_SECONDS = 0.03;
 const LEVEL_RAMP_SECONDS = 0.015;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
+const MAX_CURSOR_ANCHORS = 32_768;
+// An i64 numerator and u64 denominator with a separating slash.
+const MAX_ONSET_LENGTH = 41;
 const UNDERRUN = "MIDI preview could not schedule audio in time.";
+
+export const MAX_BAR_RANGE = 64;
+export type PreviewLoop = boolean | { readonly throughBar: number };
 
 interface Voice {
   readonly oscillator: OscillatorNode;
@@ -16,6 +22,7 @@ interface Voice {
 interface Position {
   readonly bar: number;
   readonly progress: number;
+  readonly cursor?: PlaybackCursor;
 }
 
 /** One bounded graph and a rolling window on the audio sample clock. */
@@ -27,20 +34,19 @@ export class PreviewTransport {
   private readonly voices = new Set<Voice>();
   private nextHold = 0;
   private passStart: number;
-  private barIndex: number;
 
   constructor(
     private readonly context: BaseAudioContext,
     private readonly bars: readonly PreviewBar[],
-    firstBar: number,
+    private readonly firstBar: number,
     private readonly from: number,
     private readonly length: number,
     private readonly holds: readonly PreviewHold[],
     private readonly looping: boolean,
     polyphony: number,
     level: number,
+    private readonly cursor?: Preview["cursor"],
   ) {
-    this.barIndex = firstBar;
     this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
     this.passStart = this.origin;
     this.bus = context.createGain();
@@ -91,15 +97,24 @@ export class PreviewTransport {
 
     if (!this.looping && elapsed >= this.length) return undefined;
     const frame = this.from + (this.looping ? elapsed % this.length : elapsed);
-    let bar = this.bars[this.barIndex];
-    if (!bar) throw new Error("MIDI preview has no bar at this position.");
-    while (frame >= bar.end) {
-      this.barIndex += 1;
-      const next = this.bars[this.barIndex];
-      if (!next) throw new Error("MIDI preview has no bar at this position.");
-      bar = next;
+    // Absolute bar ends are ordered. Search again after each wrap, independently
+    // of the scheduling cursor, which can already be queuing the next pass.
+    let low = this.firstBar;
+    let high = this.bars.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const at = this.bars[middle];
+      if (at && frame >= at.end) low = middle + 1;
+      else high = middle;
     }
-    return { bar: bar.number, progress: (frame - bar.start) / (bar.end - bar.start) };
+    const bar = this.bars[low];
+    if (!bar || frame < bar.start) throw new Error("MIDI preview has no bar at this position.");
+    const anchors = nowFrame >= this.origin ? this.cursor?.[low] : undefined;
+    return {
+      bar: bar.number,
+      progress: (frame - bar.start) / (bar.end - bar.start),
+      ...(anchors ? { cursor: { occurrence: low, frame, anchors } } : {}),
+    };
   }
 
   dispose(): void {
@@ -162,25 +177,54 @@ export function transportFor(
   context: BaseAudioContext,
   preview: Preview,
   startBar: number,
-  looping: boolean,
+  loop: PreviewLoop,
   level = 1,
 ): PreviewTransport {
   const polyphony = validate(preview, context.sampleRate);
   const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
   const bar = preview.bars[firstBar];
   if (!bar) throw new Error("This bar has no performed occurrence.");
+  const looping = loop !== false;
+  const lastNumber = typeof loop === "object" ? loop.throughBar : startBar;
+  const count = lastNumber - startBar + 1;
+  if (!Number.isSafeInteger(count) || count < 1 || count > MAX_BAR_RANGE) {
+    throw new Error(`Select between 1 and ${MAX_BAR_RANGE} bars to loop.`);
+  }
+  let lastBar = bar;
+  for (let offset = 1; offset < count; offset += 1) {
+    const next = preview.bars[firstBar + offset];
+    if (next?.number !== startBar + offset) {
+      throw new Error(`Bars ${startBar}–${lastNumber} are not consecutive from the first performed bar ${startBar}.`);
+    }
+    lastBar = next;
+  }
   const from = bar.start;
-  const to = looping ? bar.end : preview.endFrame;
+  const to = looping ? lastBar.end : preview.endFrame;
   const holds = preview.holds.flatMap((hold) =>
     hold.end <= from || hold.start >= to
       ? []
       : [{ ...hold, start: Math.max(hold.start, from) - from, end: Math.min(hold.end, to) - from }],
   );
-  if (looping && holds.length === 0) throw new Error("This bar has no sounding notes to loop.");
+  if (looping && holds.length === 0) {
+    throw new Error(
+      count === 1 ? "This bar has no sounding notes to loop." : "These bars have no sounding notes to loop.",
+    );
+  }
   if (holds.some((hold) => hold.end - hold.start === 1)) {
     throw new Error("MIDI preview cannot play a note that lasts only one output frame.");
   }
-  return new PreviewTransport(context, preview.bars, firstBar, from, to - from, holds, looping, polyphony, level);
+  return new PreviewTransport(
+    context,
+    preview.bars,
+    firstBar,
+    from,
+    to - from,
+    holds,
+    looping,
+    polyphony,
+    level,
+    validCursor(preview.cursor, preview.bars),
+  );
 }
 
 function validate(preview: Preview, rate: number): number {
@@ -227,4 +271,47 @@ function validate(preview: Preview, rate: number): number {
   }
   if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
   return polyphony;
+}
+
+/** A malformed or unavailable display map leaves the audio plan intact. */
+function validCursor(cursor: unknown, bars: readonly PreviewBar[]): Preview["cursor"] {
+  if (!Array.isArray(cursor) || cursor.length !== bars.length) return undefined;
+  let remaining = MAX_CURSOR_ANCHORS;
+  for (const [index, bar] of bars.entries()) {
+    const anchors: unknown = cursor[index];
+    if (!Array.isArray(anchors) || anchors.length < 2 || anchors.length > remaining) return undefined;
+    remaining -= anchors.length;
+    let lastFrame = bar.start - 1;
+    let lastFraction = -1;
+    const onsets = new Set<string>();
+    for (const anchor of anchors) {
+      if (!Array.isArray(anchor) || anchor.length !== 3) return undefined;
+      const [onset, frame, fraction] = anchor;
+      if (
+        typeof onset !== "string" ||
+        onset.length === 0 ||
+        onset.length > MAX_ONSET_LENGTH ||
+        onsets.has(onset) ||
+        typeof frame !== "number" ||
+        !Number.isSafeInteger(frame) ||
+        frame <= lastFrame ||
+        frame > bar.end ||
+        typeof fraction !== "number" ||
+        !Number.isFinite(fraction) ||
+        fraction < 0 ||
+        fraction <= lastFraction ||
+        fraction > 1
+      ) {
+        return undefined;
+      }
+      onsets.add(onset);
+      lastFrame = frame;
+      lastFraction = fraction;
+    }
+    const first = anchors[0];
+    if (first[0] !== "0" || first[1] !== bar.start || first[2] !== 0 || lastFrame !== bar.end || lastFraction !== 1) {
+      return undefined;
+    }
+  }
+  return cursor;
 }

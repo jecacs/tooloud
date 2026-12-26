@@ -240,6 +240,7 @@ function buildNote(view: NoteView, instrument: Instrument): model.Note {
     note.string = instrument.strings.length - view.stop.string + 1;
     note.fret = view.stop.fret;
     note.isLetRing = view.letRing === true;
+    note.isPalmMute = view.palmMute === true;
   }
   if (instrument.kind === "percussion") {
     note.percussionArticulation = isGeneralMidiDrum(view.midi) ? view.midi : UNKNOWN_DRUM.id;

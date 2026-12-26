@@ -436,7 +436,7 @@ fn check_beat(input: &mut Input<'_>, beat: &Beat, frets: u8) -> Result<u32, Refu
         }
         plain(
             input.u8()? == 0x20,
-            "GP5 notes with missing frets, dynamics or techniques are review-only.",
+            "A GP5 note must include a fret and use only ordinary-note flags for editing.",
         )?;
         plain(
             input.u8()? == 1,
@@ -541,5 +541,44 @@ impl<'a> Input<'a> {
 
     fn one_of(&mut self, choices: &[&[u8]], detail: &'static str) -> Result<(), Refusal> {
         plain(choices.contains(&self.take(choices[0].len())?), detail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::gp::projection::Note;
+
+    #[test]
+    fn unsupported_note_flags_do_not_guess_a_technique() {
+        let beat = Beat {
+            empty: false,
+            base: 4,
+            dots: 0,
+            tuplet: None,
+            notes: vec![Note {
+                string: 1,
+                fret: 0,
+                sounding: 64,
+                written: 76,
+                accidental: 0,
+                let_ring: false,
+                palm_mute: false,
+            }],
+        };
+        let bytes = [0, 0, 0x40, 0x20, 1, 0, 0, 0, 0];
+        assert_eq!(check_beat(&mut Input(&bytes), &beat, 22).unwrap(), 64);
+
+        let mut bytes = bytes;
+        bytes[3] = 0x30;
+        let failure = check_beat(&mut Input(&bytes), &beat, 22).unwrap_err();
+        let Refusal::Unsupported(issue) = failure else {
+            panic!("Expected a review-only note flag refusal, got {failure:?}");
+        };
+        assert_eq!(issue.code, "gpProfile");
+        assert_eq!(
+            issue.message,
+            "A GP5 note must include a fret and use only ordinary-note flags for editing."
+        );
     }
 }

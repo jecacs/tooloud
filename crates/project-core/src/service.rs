@@ -953,7 +953,9 @@ impl CommandService {
                 if commands.iter().any(|command| {
                     matches!(
                         command,
-                        Command::PlaceEvent { .. } | Command::SetLetRing { .. }
+                        Command::PlaceEvent { .. }
+                            | Command::SetLetRing { .. }
+                            | Command::SetPalmMute { .. }
                     )
                 }) {
                     return Err(CommandError::Denied);

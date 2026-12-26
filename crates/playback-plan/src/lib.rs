@@ -70,8 +70,8 @@ pub struct Segment {
     pub event: EventId,
 }
 
-/// An attack and its complete exact sounding span, including resolved ties
-/// or a Let ring release extension.
+/// An attack and its exact sounding span after resolving ties, Let ring
+/// or Palm mute.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PerformedNote {
     pub part: PartId,

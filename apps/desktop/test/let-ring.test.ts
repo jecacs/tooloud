@@ -6,8 +6,9 @@ import {
   currentStop,
   Editor,
   type Gesture,
-  letRingEdit,
   selectedNote,
+  type TechniqueKind,
+  techniqueEdit,
 } from "../src/editor/editor.ts";
 import type { CaretStop, Edit, Intent, Page, Submitted } from "../src/session/protocol.ts";
 import { type RustPort, startRust } from "./rust.ts";
@@ -33,14 +34,14 @@ async function makeChord(editor: Editor) {
   await editor.perform({ do: "confirm" });
 }
 
-function edit(editor: Editor) {
-  const request = letRingEdit(state(editor));
+function edit(editor: Editor, kind: TechniqueKind = "setLetRing") {
+  const request = techniqueEdit(state(editor), kind);
   if (!request) throw new Error("Missing eligible tone.");
   return request;
 }
 
-function toggle(editor: Editor) {
-  return editor.perform(edit(editor), state(editor).page.score, () => true);
+function toggle(editor: Editor, kind?: TechniqueKind) {
+  return editor.perform(edit(editor, kind), state(editor).page.score, () => true);
 }
 
 function chord(editor: Editor) {
@@ -49,8 +50,9 @@ function chord(editor: Editor) {
   return current.notes.map(({ note, stop, letRing }) => [note, stop?.string, stop?.fret, letRing]);
 }
 
-const submittedLetRing = ({ action }: Intent) =>
-  action.do === "edit" && action.edits.some(({ do: name }) => name === "setLetRing");
+const techniqueKinds = ["setLetRing", "setPalmMute"] as const;
+const submittedTechnique = ({ action }: Intent, kind: TechniqueKind = "setLetRing") =>
+  action.do === "edit" && action.edits.some(({ do: name }) => name === kind);
 
 test("Let ring marks only the selected tone of a newly formed chord", async () => {
   const editor = new Editor(rust);
@@ -100,7 +102,7 @@ test("rapid requests admit one edit and lost acknowledgement retries keep the op
     ...rust,
     submit: async (intent, page) => {
       const answer = await rust.submit(intent, page);
-      if (submittedLetRing(intent)) {
+      if (submittedTechnique(intent)) {
         attempts.push(intent);
         if (attempts.length === 1) throw new Error("lost answer");
       }
@@ -125,7 +127,7 @@ test("a stale acknowledgement refuses the toggle and Enter does not apply it at 
   const editor = new Editor({
     ...rust,
     submit: async (intent, page) => {
-      if (submittedLetRing(intent)) {
+      if (submittedTechnique(intent)) {
         attempts.push(intent);
         if (attempts.length === 1) {
           const note = selectedNote(state(editor))?.note;
@@ -166,12 +168,12 @@ test("a stale acknowledgement refuses the toggle and Enter does not apply it at 
   ]);
 });
 
-test("an unplaced drawing, a drawing retired at dequeue, a pending fret and a range never write a technique", async () => {
+test.each(techniqueKinds)("a retired drawing, pending fret or range never admits %s", async (kind) => {
   const submit = vi.fn(rust.submit);
   const editor = new Editor({ ...rust, submit });
   await makeChord(editor);
   const initial = state(editor);
-  const request = edit(editor);
+  const request = edit(editor, kind);
   submit.mockClear();
 
   await editor.perform(request, initial.page.score);
@@ -185,14 +187,14 @@ test("an unplaced drawing, a drawing retired at dequeue, a pending fret and a ra
   const pending = editor.perform(request, initial.page.score, () => true);
   await Promise.all([digit, pending]);
   expect(state(editor).typed).toBe("1");
-  expect(letRingEdit(state(editor))).toBeNull();
+  expect(techniqueEdit(state(editor), kind)).toBeNull();
   await editor.perform(request, initial.page.score, () => true);
   expect(state(editor).typed).toBe("1");
   await editor.perform({ do: "cancel" });
 
   const bar = currentStop(state(editor));
   await editor.selectBars(bar, bar, state(editor).page.score);
-  expect(letRingEdit(state(editor))).toBeNull();
+  expect(techniqueEdit(state(editor), kind)).toBeNull();
   await editor.perform(request, initial.page.score, () => true);
   expect(submit).not.toHaveBeenCalled();
   expect(chord(editor).map((tone) => tone.slice(1))).toEqual([
@@ -210,7 +212,7 @@ test("an unanswered fingering question is left open by a stale palette gesture",
   await editor.perform({ do: "view", view: "staff" });
   await editor.perform({ do: "letter", letter: "D" });
   expect(state(editor).problem?.kind).toBe("choose");
-  expect(letRingEdit(state(editor))).toBeNull();
+  expect(techniqueEdit(state(editor), "setLetRing")).toBeNull();
   await editor.perform(request, state(editor).page.score, () => true);
   expect(state(editor).problem?.kind).toBe("choose");
   await editor.perform({ do: "cancel" });
@@ -220,7 +222,7 @@ test("an unanswered fingering question is left open by a stale palette gesture",
 test("an empty or pitched score cannot use yesterday's note; activating another guitar affects that track alone", async () => {
   const editor = new Editor(rust);
   await editor.open("guitar");
-  expect(letRingEdit(state(editor))).toBeNull();
+  expect(techniqueEdit(state(editor), "setLetRing")).toBeNull();
 
   await editor.open("guitarDuo");
   const original = edit(editor);
@@ -244,7 +246,7 @@ test("an empty or pitched score cannot use yesterday's note; activating another 
   await editor.perform({ do: "confirm" });
   expect(selectedNote(state(editor))).toMatchObject({ stop: null });
   const pitched = state(editor).page.score;
-  expect(letRingEdit(state(editor))).toBeNull();
+  expect(techniqueEdit(state(editor), "setLetRing")).toBeNull();
   await editor.perform(original, pitched, () => true);
   expect(state(editor).page.score).toBe(pitched);
 });
@@ -284,12 +286,12 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function holdTechnique(intervene: () => readonly Edit[] = () => []) {
+function holdTechnique(intervene: () => readonly Edit[] = () => [], kind: TechniqueKind = "setLetRing") {
   const arrived = deferred<Submitted>();
   const release = deferred<void>();
   let holding = true;
   const submit = vi.fn<RustPort["submit"]>(async (intent, page) => {
-    if (!holding || !submittedLetRing(intent)) return rust.submit(intent, page);
+    if (!holding || !submittedTechnique(intent, kind)) return rust.submit(intent, page);
     holding = false;
     const edits = intervene();
     if (edits.length) {
@@ -311,6 +313,7 @@ function holdTechnique(intervene: () => readonly Edit[] = () => []) {
   const read = vi.fn(rust.read);
   return {
     editor: new Editor({ ...rust, submit, read }),
+    kind,
     submit,
     read,
     arrived: arrived.promise,
@@ -443,27 +446,27 @@ test("a queued click can anchor a surviving tone after stale target loss while U
   expect(selectedNote(state(editor))).toMatchObject({ note: keep, stop: { string: 1, fret: 5 } });
 });
 
-test("the palette observes a held acknowledgement and the queue draining around an unchanged score", async () => {
-  const { editor, arrived, release } = holdTechnique();
+test.each(techniqueKinds)("the palette observes the queue and held %s acknowledgement", async (kind) => {
+  const { editor, arrived, release } = holdTechnique(undefined, kind);
   await editor.open("guitar");
   await editor.perform({ do: "digit", digit: 7 });
   const start = state(editor);
-  const available: boolean[] = [editor.letRingAvailable()];
-  const stop = editor.subscribeLetRingAvailability(() => {
-    const next = editor.letRingAvailable();
+  const available: boolean[] = [editor.techniqueAvailable()];
+  const stop = editor.subscribeTechniqueAvailability(() => {
+    const next = editor.techniqueAvailable();
     if (next !== available.at(-1)) available.push(next);
   });
-  const mark = toggle(editor);
+  const mark = toggle(editor, kind);
   const answer = await arrived;
   expect(state(editor)).toBe(start);
-  expect(editor.letRingAvailable()).toBe(false);
+  expect(editor.techniqueAvailable()).toBe(false);
   release();
   await mark;
   stop();
 
   expect(answer.reply.result).toBe("done");
   expect(available).toEqual([true, false, true]);
-  expect(selectedNote(state(editor))).toMatchObject({ letRing: true });
+  expect(selectedNote(state(editor))).toMatchObject({ [kind === "setLetRing" ? "letRing" : "palmMute"]: true });
 });
 
 test.each([false, true])(
@@ -577,7 +580,7 @@ test.each([1, 2])("a historic mark receipt with a newer page respects the target
   const attempts: Intent[] = [];
   const submit = vi.fn<RustPort["submit"]>(async (intent, page) => {
     const result = await rust.submit(intent, page);
-    if (!submittedLetRing(intent)) return result;
+    if (!submittedTechnique(intent)) return result;
     attempts.push(intent);
     if (attempts.length === 1) {
       expect(result.reply).toMatchObject({ result: "done", revision: "2" });
@@ -626,14 +629,14 @@ test.each([1, 2])("a historic mark receipt with a newer page respects the target
   }
 });
 
-function holdReadAfterLostReplies(move: boolean) {
+function holdReadAfterLostReplies(move: boolean, kind: TechniqueKind) {
   const submitted = deferred<Submitted>();
   const loseFirst = deferred<void>();
   const refreshed = deferred<Page>();
   const deliverRead = deferred<void>();
   const attempts: Intent[] = [];
   const submit = vi.fn<RustPort["submit"]>(async (intent, page) => {
-    if (!submittedLetRing(intent)) return rust.submit(intent, page);
+    if (!submittedTechnique(intent, kind)) return rust.submit(intent, page);
     attempts.push(intent);
     if (attempts.length === 1 && move) {
       const newer = await rust.submit(
@@ -666,19 +669,24 @@ function holdReadAfterLostReplies(move: boolean) {
   return { editor, submit, attempts, submitted, loseFirst, refreshed, deliverRead };
 }
 
-test.each([
-  { name: "target moved", move: true, lateUndo: false },
-  { name: "deliberate Undo after Escape", move: true, lateUndo: true },
-  { name: "target unchanged and the lost operation is last", move: false, lateUndo: false },
-])("Escape reconciles a lost mark with $name", async ({ move, lateUndo }) => {
-  const { editor, submit, attempts, submitted, loseFirst, refreshed, deliverRead } = holdReadAfterLostReplies(move);
+test.each(
+  techniqueKinds.flatMap((kind) => [
+    { kind, name: "target moved", move: true, lateUndo: false },
+    { kind, name: "deliberate Undo after Escape", move: true, lateUndo: true },
+    { kind, name: "target unchanged and the lost operation is last", move: false, lateUndo: false },
+  ]),
+)("Escape reconciles a lost $kind with $name", async ({ kind, move, lateUndo }) => {
+  const { editor, submit, attempts, submitted, loseFirst, refreshed, deliverRead } = holdReadAfterLostReplies(
+    move,
+    kind,
+  );
   await editor.open("guitar");
   await editor.perform({ do: "digit", digit: 7 });
   const original = edit(editor).note;
   const drawn = state(editor).page.score;
   submit.mockClear();
 
-  const mark = toggle(editor);
+  const mark = toggle(editor, kind);
   const first = await submitted.promise;
   const earlyUndo = editor.perform({ do: "undo" });
   loseFirst.resolve();
@@ -699,12 +707,9 @@ test.each([
   expect(attempts[1]).toEqual(attempts[0]);
   expect(attempts[2]).toEqual(attempts[0]);
   const actions = submit.mock.calls.map(([{ action }]) => (action.do === "edit" ? action.edits[0]?.do : action.do));
-  expect(actions).toEqual([
-    "setLetRing",
-    "setLetRing",
-    "setLetRing",
-    ...(move ? (lateUndo ? ["undo"] : []) : ["undo", "changeFret"]),
-  ]);
+  expect(actions).toEqual([kind, kind, kind, ...(move ? (lateUndo ? ["undo"] : []) : ["undo", "changeFret"])]);
+  const cell = currentCell(state(editor));
+  expect(cell.kind === "notes" && cell.notes.some(({ palmMute }) => palmMute)).toBe(false);
   if (move) {
     expect(state(editor)).toMatchObject({ string: 1, noteInputRevision: "2", problem: null });
     expect(state(editor).page.score.revision).toBe(lateUndo ? "3" : "2");
@@ -723,7 +728,7 @@ function clickAt(page: Page, stop: CaretStop, target: Pick<Click, "view" | "stri
 
 async function actBehindStaleClick(held: ReturnType<typeof holdTechnique>, click: Click, dependent: Gesture) {
   const { editor, arrived, release } = held;
-  const mark = toggle(editor);
+  const mark = toggle(editor, held.kind);
   const stale = await arrived;
   const anchored = editor.perform({ do: "click", click });
   const queued = editor.perform(dependent, click.score);
@@ -732,33 +737,39 @@ async function actBehindStaleClick(held: ReturnType<typeof holdTechnique>, click
   expect(stale.reply.result).toBe("stale");
 }
 
-test.each([1, 2, 3])("a positional click on TAB string %i must keep the same occupant", async (string) => {
-  const held = holdTechnique(() => [{ do: "changeFret", note: edit(editor).note, stop: { string: 2, fret: 9 } }]);
-  const { editor, submit } = held;
-  await editor.open("guitar");
-  await editor.perform({ do: "digit", digit: 7 });
-  const original = edit(editor).note;
-  const drawn = state(editor).page;
-  const click = clickAt(drawn, currentStop(state(editor)), { view: "tab", string, place: null, note: null });
-  submit.mockClear();
+test.each(techniqueKinds.flatMap((kind) => [1, 2, 3].map((string) => [kind, string] as const)))(
+  "%s and a positional click on TAB string %i must keep the same occupant",
+  async (kind, string) => {
+    const held = holdTechnique(
+      () => [{ do: "changeFret", note: edit(editor).note, stop: { string: 2, fret: 9 } }],
+      kind,
+    );
+    const { editor, submit } = held;
+    await editor.open("guitar");
+    await editor.perform({ do: "digit", digit: 7 });
+    const original = edit(editor).note;
+    const drawn = state(editor).page;
+    const click = clickAt(drawn, currentStop(state(editor)), { view: "tab", string, place: null, note: null });
+    submit.mockClear();
 
-  await actBehindStaleClick(held, click, { do: "digit", digit: 5 });
+    await actBehindStaleClick(held, click, { do: "digit", digit: 5 });
 
-  expect(chord(editor)).toContainEqual([original, 2, 9, undefined]);
-  if (string === 3) {
-    expect(submit).toHaveBeenCalledTimes(2);
-    expect(state(editor)).toMatchObject({ string: 3, page: { score: { revision: "3" } } });
-    expect(selectedNote(state(editor))).toMatchObject({ stop: { string: 3, fret: 5 } });
-  } else {
-    expect(submit).toHaveBeenCalledTimes(1);
-    expect(state(editor)).toMatchObject({ string: 1, selected: null, page: { score: { revision: "2" } } });
-    expect(chord(editor)).toHaveLength(1);
-    await editor.perform({ do: "digit", digit: 4 }, state(editor).page.score);
-    expect(chord(editor)).toHaveLength(2);
     expect(chord(editor)).toContainEqual([original, 2, 9, undefined]);
-    expect(selectedNote(state(editor))).toMatchObject({ midi: 68, stop: { string: 1, fret: 4 } });
-  }
-});
+    if (string === 3) {
+      expect(submit).toHaveBeenCalledTimes(2);
+      expect(state(editor)).toMatchObject({ string: 3, page: { score: { revision: "3" } } });
+      expect(selectedNote(state(editor))).toMatchObject({ stop: { string: 3, fret: 5 } });
+    } else {
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(state(editor)).toMatchObject({ string: 1, selected: null, page: { score: { revision: "2" } } });
+      expect(chord(editor)).toHaveLength(1);
+      await editor.perform({ do: "digit", digit: 4 }, state(editor).page.score);
+      expect(chord(editor)).toHaveLength(2);
+      expect(chord(editor)).toContainEqual([original, 2, 9, undefined]);
+      expect(selectedNote(state(editor))).toMatchObject({ midi: 68, stop: { string: 1, fret: 4 } });
+    }
+  },
+);
 
 test.each([
   { mode: "removed", other: false, replaced: false, sibling: false, named: false },
@@ -826,8 +837,8 @@ test.each([
   }
 });
 
-test("a named click on the moved staff head must come from the refreshed drawing", async () => {
-  const held = holdTechnique(() => [{ do: "changeFret", note: edit(editor).note, stop: { string: 2, fret: 9 } }]);
+test.each(techniqueKinds)("after stale %s a named click on a moved staff head needs fresh ink", async (kind) => {
+  const held = holdTechnique(() => [{ do: "changeFret", note: edit(editor).note, stop: { string: 2, fret: 9 } }], kind);
   const { editor, submit } = held;
   await editor.open("guitar");
   await editor.perform({ do: "digit", digit: 7 });

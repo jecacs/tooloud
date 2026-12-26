@@ -41,6 +41,7 @@ export type Edit =
   | { readonly do: "addWritten"; readonly event: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeFret"; readonly note: Name; readonly stop: Stop }
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
+  | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
   /** Without a string the note keeps the one it has. */
   | { readonly do: "changePitch"; readonly note: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeDuration"; readonly event: Name; readonly value: WrittenValue }

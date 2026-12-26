@@ -11,7 +11,7 @@
     "document document document" auto
     "palette score inspector" minmax(0, 1fr)
     "overview overview overview" var(--overview)
-    "status status status" 24px
+    "status status status" auto
     / var(--left) minmax(0, 1fr) var(--right);
   height: 100vh;
 }
@@ -556,21 +556,34 @@ header.bar {
 
 .bar-status {
   flex: 0 1 auto;
+  min-width: min-content;
+  padding-block: 3px 4px;
+  color: var(--focus);
+  line-height: 16px;
+}
+
+.bar-action-target,
+.bar-notice {
+  display: block;
+}
+
+.bar-notice {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+footer.bar :is(.current-track, .position-detail) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--focus);
-}
-
-.bar-status:empty {
-  position: absolute;
 }
 
 footer.bar {
   grid-area: status;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
+  min-height: 24px;
   padding: 0 8px;
   border-top: 1px solid var(--panel-line);
   background: var(--panel-deep);
@@ -579,10 +592,17 @@ footer.bar {
 }
 
 .position {
-  flex: 0 0 auto;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  display: grid;
+  flex: 0 1 auto;
+  grid-template-columns: minmax(0, max-content) max-content minmax(0, max-content);
+  align-items: center;
+  column-gap: 4px;
+  min-width: min-content;
+  min-height: 23px;
+}
+
+.position-bar {
+  grid-column: 2;
 }
 
 .current-track {
@@ -606,7 +626,8 @@ footer.bar {
 .keys {
   display: flex;
   flex-wrap: wrap;
-  flex: 1 1 auto;
+  flex: 1 0 0;
+  min-width: 0;
   justify-content: flex-end;
   gap: 0 9px;
   height: 22px;

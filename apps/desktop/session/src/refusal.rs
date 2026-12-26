@@ -63,6 +63,10 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "letRingOnGrace",
             "Let ring can only mark a fretted note with written duration.",
         ),
+        Rejection::PalmMuteOnGrace(_) => refuse(
+            "palmMuteOnGrace",
+            "Palm mute can only mark a fretted note with written duration.",
+        ),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
             "unknownEvent",
@@ -121,6 +125,10 @@ fn edit(error: &EditError) -> Refusal {
         EditError::WrongInstrumentKind => refuse(
             "wrongInstrument",
             "This instrument has no strings and frets, or no pitches.",
+        ),
+        EditError::ConflictingFrettedMarks(_) => refuse(
+            "conflictingFrettedMarks",
+            "Clear the existing Let ring or Palm mute mark before applying the other to this note.",
         ),
         EditError::UnrepresentableSoundingPitch | EditError::UnrepresentableWrittenPitch => refuse(
             "pitchOutOfRange",

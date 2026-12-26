@@ -12,6 +12,7 @@ use librecompose_project_core::{
 };
 
 mod let_ring;
+mod palm_mute;
 
 fn id(n: u128) -> NoteId {
     NoteId::new(n).unwrap()

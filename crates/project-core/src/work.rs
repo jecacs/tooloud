@@ -723,7 +723,8 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::RetunePart { .. }
         | Command::CopyMeasures { .. }
         | Command::PlaceEvent { .. }
-        | Command::SetLetRing { .. } => None,
+        | Command::SetLetRing { .. }
+        | Command::SetPalmMute { .. } => None,
     };
     let (first, second) = match *result {
         CommandResult::ClipAdded { clip, .. } | CommandResult::ClipUnlinked { clip } => {
@@ -738,6 +739,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::ChordToneAdded { .. }
         | CommandResult::FretChanged { .. }
         | CommandResult::LetRingChanged { .. }
+        | CommandResult::PalmMuteChanged { .. }
         | CommandResult::WrittenPitchChanged { .. }
         | CommandResult::DurationChanged { .. }
         | CommandResult::EventDeleted { .. }

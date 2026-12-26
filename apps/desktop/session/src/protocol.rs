@@ -4,10 +4,15 @@
 //! and `packages/notation-adapter/src/contract.ts`. Identities travel as names
 //! and exact times as text, because a JavaScript number holds neither.
 
+use std::fmt;
+
 use librecompose_project_core::{
     Alteration, NoteValue, Rational, SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{
+    DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
+};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A name that one open session issued. See `Names`.
 pub type Name = String;
@@ -230,7 +235,10 @@ pub struct Intent {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(tag = "do", rename_all = "camelCase")]
 pub enum Action {
-    Edit { edits: Vec<Edit> },
+    Edit {
+        #[serde(deserialize_with = "edit_objects")]
+        edits: Vec<Edit>,
+    },
     Bars(BarAction),
     Undo,
     Redo,
@@ -317,6 +325,7 @@ pub enum Edit {
         note: Name,
         enabled: bool,
     },
+    SetPalmMute(PalmMuteEdit),
     ChangeDuration {
         event: Name,
         value: Value,
@@ -327,6 +336,73 @@ pub enum Edit {
     DeleteEvent {
         event: Name,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PalmMuteEdit {
+    pub note: Name,
+    pub enabled: bool,
+}
+
+fn edit_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Edit>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct WireEdit(#[serde(deserialize_with = "edit_object")] Edit);
+
+    Ok(Vec::<WireEdit>::deserialize(deserializer)?
+        .into_iter()
+        .map(|wire| wire.0)
+        .collect())
+}
+
+fn edit_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Edit, D::Error> {
+    struct EditObject;
+
+    impl<'de> Visitor<'de> for EditObject {
+        type Value = Edit;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("an edit object with a string do field")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Edit, M::Error> {
+            Edit::deserialize(MapAccessDeserializer::new(EditFields { map, tag: false }))
+        }
+    }
+
+    deserializer.deserialize_map(EditObject)
+}
+
+// Serde accepts ordinals for internally tagged enums. Read the wire tag as
+// text while leaving the variant's fields and duplicate detection to Edit.
+struct EditFields<M> {
+    map: M,
+    tag: bool,
+}
+
+impl<'de, M: MapAccess<'de>> MapAccess<'de> for EditFields<M> {
+    type Error = M::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, M::Error> {
+        let Some(key) = self.map.next_key::<String>()? else {
+            return Ok(None);
+        };
+        self.tag = key == "do";
+        seed.deserialize(key.into_deserializer()).map(Some)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, M::Error> {
+        if self.tag {
+            let tag = self.map.next_value::<String>()?;
+            seed.deserialize(tag.into_deserializer())
+        } else {
+            self.map.next_value_seed(seed)
+        }
+    }
 }
 
 // The answers.
@@ -490,6 +566,9 @@ pub struct NoteView {
     /// The authored Let ring mark on an ordinary fretted note.
     #[serde(rename = "letRing", skip_serializing_if = "std::ops::Not::not")]
     pub let_ring: bool,
+    /// The authored Palm mute mark on an ordinary fretted note.
+    #[serde(rename = "palmMute", skip_serializing_if = "std::ops::Not::not")]
+    pub palm_mute: bool,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
 }

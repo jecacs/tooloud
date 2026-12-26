@@ -505,6 +505,10 @@ pub enum StructureError {
     },
     /// A grace note carries Let ring, which requires an ordinary event.
     LetRingOnGrace(NoteId),
+    /// A grace note carries Palm mute, which requires an ordinary event.
+    PalmMuteOnGrace(NoteId),
+    /// The same fretted tone carries both Let ring and Palm mute.
+    ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
     DuplicateClefChange {
         /// The staff.
@@ -861,6 +865,15 @@ impl fmt::Display for StructureError {
             ),
             Self::LetRingOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry Let ring")
+            }
+            Self::PalmMuteOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry Palm mute")
+            }
+            Self::ConflictingFrettedMarks(note) => {
+                write!(
+                    formatter,
+                    "note {note:?} cannot carry both Let ring and Palm mute"
+                )
             }
             Self::DuplicateClefChange { staff, position } => write!(
                 formatter,

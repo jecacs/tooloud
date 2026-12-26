@@ -223,6 +223,26 @@ impl Draft<'_> {
         )
     }
 
+    /// Assigns Palm mute to a note in an ordinary event.
+    pub(super) fn set_palm_mute(&mut self, note: NoteId, enabled: bool) -> Result<(), Rejection> {
+        self.change_note(
+            note,
+            CommandResult::PalmMuteChanged { note },
+            |home, _, _, current| {
+                if matches!(home, NoteHome::Grace(_)) {
+                    return Err(Rejection::PalmMuteOnGrace(note));
+                }
+                let NoteContent::Fretted(fretted) = current.content() else {
+                    return Err(Rejection::Note(EditError::WrongInstrumentKind));
+                };
+                Ok(Note::new(
+                    note,
+                    NoteContent::Fretted(fretted.with_palm_mute(enabled)),
+                ))
+            },
+        )
+    }
+
     /// Replaces a note of an ordinary or a grace event with the result of an
     /// edit to it.
     ///
@@ -835,7 +855,9 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             to: note(to),
         },
         // Work stages reject these local edits before binding their commands.
-        Command::PlaceEvent { .. } | Command::SetLetRing { .. } => command.clone(),
+        Command::PlaceEvent { .. } | Command::SetLetRing { .. } | Command::SetPalmMute { .. } => {
+            command.clone()
+        }
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

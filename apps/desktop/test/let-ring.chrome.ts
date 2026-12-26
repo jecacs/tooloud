@@ -247,32 +247,44 @@ async function openSlow() {
   return { window, finish };
 }
 
-test("old note ink and superseded zoom drawing cannot authorize Let ring", async () => {
-  const { window, finish } = await openSlow();
-  await window.change("3");
-  expect(await ring(window).isDisabled()).toBe(true);
-  await finish(1);
-  await checkToggle(window, false);
+test.each(["Let ring", "Palm mute"] as const)(
+  "old note ink and a superseded zoom cannot authorize %s",
+  async (kind) => {
+    const { window, finish } = await openSlow();
+    const control = button(window, kind);
+    const field = kind === "Let ring" ? "letRing" : "palmMute";
+    const label = kind === "Let ring" ? /^LetRing$/ : /^P\.M\.$/;
+    const check = async (pressed: boolean) => {
+      await expect.poll(() => control.isEnabled()).toBe(true);
+      expect(await control.getAttribute("aria-pressed")).toBe(String(pressed));
+    };
+    await window.change("3");
+    expect(await control.isDisabled()).toBe(true);
+    await finish(1);
+    await check(false);
 
-  const changed = await window.change("5");
-  expect((await window.frets()).map(({ text }) => text)).toEqual(["3"]);
-  expect(await ring(window).isDisabled()).toBe(true);
-  await window.press(window.shortcuts.zoomIn);
-  expect(await ring(window).isDisabled()).toBe(true);
-  await finish(2);
-  expect(await ring(window).isDisabled()).toBe(true);
-  await finish(3);
-  await checkToggle(window, false);
-  expect((await window.frets()).map(({ text }) => text)).toEqual(["5"]);
+    const changed = await window.change("5");
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["3"]);
+    expect(await control.isDisabled()).toBe(true);
+    await window.press(window.shortcuts.zoomIn);
+    expect(await control.isDisabled()).toBe(true);
+    await finish(2);
+    expect(await control.isDisabled()).toBe(true);
+    await finish(3);
+    await check(false);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["5"]);
 
-  const marked = await changeRing(window);
-  expect(tones(marked)?.[0]).toMatchObject({ note: tones(changed.page)?.[0]?.note, letRing: true });
-  expect(await ring(window).isDisabled()).toBe(true);
-  await finish(4);
-  await checkToggle(window, true);
-  expect(await effect(window).count()).toBe(1);
-  expect(window.complaints).toEqual([]);
-});
+    const marked = await call<Submitted>(window, "submit", () => control.click());
+    expect(marked.reply.result).toBe("done");
+    await window.settle();
+    expect(tones(marked.page)?.[0]).toMatchObject({ note: tones(changed.page)?.[0]?.note, [field]: true });
+    expect(await control.isDisabled()).toBe(true);
+    await finish(4);
+    await check(true);
+    expect(await window.page.locator(".drawing svg text").filter({ hasText: label }).count()).toBe(1);
+    expect(window.complaints).toEqual([]);
+  },
+);
 
 function gate() {
   let open!: () => void;

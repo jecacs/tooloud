@@ -19,7 +19,7 @@ use zip::write::SimpleFileOptions;
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
     archive::Archive,
-    build::{GP_TRACK_LIMIT, GpLetRing, GpQualification},
+    build::{GP_TRACK_LIMIT, GpMark, GpMarks, GpQualification},
     parse_musicxml, xml,
 };
 
@@ -101,7 +101,7 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                         return;
                     };
                     note.location.element = child.source_beat;
-                    if let Some(stop) = child.let_ring.take() {
+                    if let Some((kind, stop)) = child.mark.take() {
                         if event.grace.is_some()
                             || note.tie_start
                             || note.tie_stop
@@ -111,13 +111,13 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                         {
                             let location = note.location;
                             candidate.fatal(
-                                "gpLetRing",
-                                "A verified GP Let ring tone lost its ordinary fretted position during validation.",
+                                "gpMarkProof",
+                                "A marked GP tone lost its ordinary fretted position during validation.",
                                 Some(location),
                             );
                             return;
                         }
-                        note.let_ring = true;
+                        (note.let_ring, note.palm_mute) = kind.flags();
                     }
                 }
             }
@@ -125,8 +125,8 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
     }
     if projection.has_unmatched_marks() {
         candidate.fatal(
-            "gpLetRing",
-            "A verified GP Let ring tone was lost during validation.",
+            "gpMarkProof",
+            "A marked GP tone was lost during validation.",
             None,
         );
         return;
@@ -178,13 +178,13 @@ fn load(
                 dynamics: None,
                 final_trailing_gap: profile.allow_trailing_gap,
                 additional_dynamics: Vec::new(),
-                let_ring: None,
+                marks: None,
             })
         } else {
             None
         };
         return Ok((
-            projection::score_xml(&[score], None, projection::RingProjection::Legacy)?,
+            projection::score_xml(&[score], None, projection::MarkProjection::Legacy)?,
             qualification,
         ));
     }
@@ -325,46 +325,83 @@ fn finish_gpif(
         review.warnings.append(&mut track.review.warnings);
     }
     let scores = alpha_tab(mode, canonical)?;
-    let mut qualification = if review.losses.is_empty() {
-        qualify_tracks(source.format, &inspected)
-    } else {
-        None
-    };
-    let mut ring = projection::RingProjection::Legacy;
+    // Keep an independent source loss ahead of qualification diagnostics.
+    let mut qualification =
+        qualify_tracks(source.format, &inspected, review).filter(|_| review.losses.is_empty());
+    let mut marks = projection::MarkProjection::Legacy;
     if let Some(version) = source.modern_gp_version() {
-        ring = projection::RingProjection::Compare;
-        let mut tones = inspected
-            .iter()
-            .enumerate()
-            .flat_map(|(part, track)| track.let_ring_tones(part as u16 + 1))
-            .peekable();
-        if let Some(first) = tones.peek() {
-            if let Some(proof) = &mut qualification {
-                proof.let_ring = Some(GpLetRing {
+        marks = projection::MarkProjection::Compare;
+        // The resolver keeps this structure for review. Its display losses
+        // supply the reason the score cannot be opened for editing.
+        let structural_review = inspected.first().is_some_and(|track| {
+            track.pickup
+                || track
+                    .bars
+                    .iter()
+                    .any(|bar| bar.repeat_start || bar.repeat_count != 0)
+        });
+        if structural_review {
+            qualification = None;
+        }
+        let tones = || {
+            inspected
+                .iter()
+                .enumerate()
+                .flat_map(|(part, track)| track.marked_tones(part as u16 + 1))
+        };
+        if let Some(proof) = &mut qualification {
+            let tones: Vec<_> = tones().collect();
+            if !tones.is_empty() {
+                proof.marks = Some(GpMarks {
                     version: version.to_owned(),
-                    tones: tones.collect(),
+                    tones,
                 });
-                ring = projection::RingProjection::Preserve;
-            } else {
-                review.losses.push(
-                    problem(
-                        "gpLetRing",
-                        "Let ring requires a qualified Guitar Pro 7 or 8 score.",
-                    )
-                    .at(first.location),
-                );
+                marks = projection::MarkProjection::Preserve;
+            }
+        } else {
+            for kind in [GpMark::LetRing, GpMark::PalmMute] {
+                if let Some(first) = tones().find(|tone| tone.kind == kind) {
+                    let (code, name) = kind.diagnostic();
+                    if structural_review {
+                        review.warnings.push(
+                            problem(code, format!("The review projection omits the source's {name} marks in scores with pickups or repeats."))
+                                .at(first.location),
+                        );
+                    } else {
+                        let message = match kind {
+                            GpMark::LetRing => {
+                                "Let ring requires a qualified Guitar Pro 7 or 8 score."
+                            }
+                            GpMark::PalmMute => {
+                                "Palm mute requires a qualified Guitar Pro 7 or 8 score."
+                            }
+                        };
+                        review
+                            .losses
+                            .push(problem(code, message).at(first.location));
+                    }
+                }
             }
         }
     }
-    let rendered = projection::score_xml(&scores, Some(&inspected), ring)?;
+    let rendered = projection::score_xml(&scores, Some(&inspected), marks)?;
     Ok((rendered, qualification))
 }
 
-fn qualify_tracks(format: SourceFormat, tracks: &[preflight::Gpif]) -> Option<GpQualification> {
-    let (first, rest) = tracks.split_first()?;
-    let mut proof = first.qualification(format)?;
-    for track in rest {
-        let next = track.qualification(format)?;
+fn qualify_tracks(
+    format: SourceFormat,
+    tracks: &[preflight::Gpif],
+    review: &mut Review,
+) -> Option<GpQualification> {
+    let proofs: Vec<_> = tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| track.qualification(format, index as u16 + 1, review))
+        .collect();
+    let mut proofs = proofs.into_iter();
+    let mut proof = proofs.next()??;
+    for next in proofs {
+        let next = next?;
         if next.opening_quarter_bpm != proof.opening_quarter_bpm || next.final_trailing_gap {
             return None;
         }

@@ -63,6 +63,12 @@ pub(in crate::import) struct Bar {
     pub repeat_end: Option<u8>,
 }
 
+impl Bar {
+    fn has_pickup_or_repeat(&self) -> bool {
+        self.pickup || self.repeat_start || self.repeat_end.is_some()
+    }
+}
+
 #[derive(Debug, Default, Deserialize, Serialize)]
 pub(in crate::import) struct PartData {
     pub staves: Vec<StaffData>,
@@ -172,6 +178,7 @@ pub(in crate::import) struct GraceData {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct NoteData {
     pub written: Option<Pitch>,
     pub stop: Option<Stop>,
@@ -180,7 +187,15 @@ pub(in crate::import) struct NoteData {
     pub tie_stop: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub let_ring: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub palm_mute: bool,
     pub location: Location,
+}
+
+impl NoteData {
+    fn marked(&self) -> bool {
+        self.let_ring || self.palm_mute
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -194,54 +209,111 @@ pub(in crate::import) struct TempoData {
 /// Independent inventory of marked source tones for one explicit GP version.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::import) struct GpLetRing {
+pub(in crate::import) struct GpMarks {
     pub version: String,
-    pub tones: Vec<GpLetRingTone>,
+    pub tones: Vec<GpMarkedTone>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::import) struct GpLetRingTone {
+pub(in crate::import) struct GpMarkedTone {
+    pub kind: GpMark,
     pub location: Location,
     pub stop: Stop,
 }
 
-impl GpLetRing {
-    fn fits<'a>(
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::import) enum GpMark {
+    LetRing,
+    PalmMute,
+}
+
+impl GpMark {
+    pub fn flags(self) -> (bool, bool) {
+        (self == Self::LetRing, self == Self::PalmMute)
+    }
+
+    pub fn diagnostic(self) -> (&'static str, &'static str) {
+        match self {
+            Self::LetRing => ("gpLetRing", "let ring"),
+            Self::PalmMute => ("gpPalmMute", "palm mute"),
+        }
+    }
+}
+
+impl GpMarks {
+    fn first_location(&self, kind: GpMark) -> Option<Location> {
+        self.tones
+            .iter()
+            .find_map(|tone| (tone.kind == kind).then_some(tone.location))
+    }
+
+    fn check<'a>(
         &self,
         source: &super::Source,
-        notes: impl Iterator<Item = (Option<GraceData>, &'a NoteData)>,
-    ) -> bool {
+        notes: impl Iterator<Item = (Option<GraceData>, &'a NoteData)> + Clone,
+    ) -> Result<(), Issue> {
         if source.modern_gp_version() != Some(self.version.as_str())
             || self.tones.is_empty()
             || self.tones.len() > MAX_PROJECTION
         {
-            return false;
+            return Err(mark_proof_issue(None));
         }
+        let occurrence = |location| {
+            notes
+                .clone()
+                .any(|(_, note)| note.location == location)
+                .then_some(location)
+        };
         let mut expected = HashMap::with_capacity(self.tones.len());
         for tone in &self.tones {
             if expected
-                .insert((tone.location, tone.stop.string), tone.stop.fret)
+                .insert(
+                    (tone.location, tone.stop.string),
+                    (tone.stop.fret, tone.kind),
+                )
                 .is_some()
             {
-                return false;
+                return Err(mark_proof_issue(occurrence(tone.location)));
             }
         }
-        for (grace, note) in notes.filter(|(_, note)| note.let_ring) {
-            let Some(stop) = note.stop else {
-                return false;
-            };
+        for (grace, note) in notes.clone().filter(|(_, note)| note.marked()) {
+            let mismatch = || mark_proof_issue(Some(note.location));
+            let stop = note.stop.ok_or_else(mismatch)?;
             if grace.is_some()
                 || note.tie_start
                 || note.tie_stop
                 || note.written.is_none()
                 || note.sound.is_some()
-                || expected.remove(&(note.location, stop.string)) != Some(stop.fret)
+                || !expected
+                    .remove(&(note.location, stop.string))
+                    .is_some_and(|(fret, kind)| {
+                        fret == stop.fret && kind.flags() == (note.let_ring, note.palm_mute)
+                    })
             {
-                return false;
+                return Err(mismatch());
             }
         }
-        expected.is_empty()
+        if let Some(extra) = self
+            .tones
+            .iter()
+            .find(|tone| expected.contains_key(&(tone.location, tone.stop.string)))
+        {
+            return Err(mark_proof_issue(occurrence(extra.location)));
+        }
+        Ok(())
+    }
+}
+
+fn mark_proof_issue(location: Option<Location>) -> Issue {
+    let issue = Issue::new(
+        "gpMarkProof",
+        "The worker's guitar note marks require matching source proof and a qualified GP7 or GP8 projection.",
+    );
+    match location {
+        Some(location) => issue.at(location),
+        None => issue,
     }
 }
 
@@ -257,13 +329,13 @@ pub(in crate::import) struct GpQualification {
     pub additional_dynamics: Vec<Option<(DynamicData, u32)>>,
     pub final_trailing_gap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub let_ring: Option<GpLetRing>,
+    pub marks: Option<GpMarks>,
 }
 
 impl GpQualification {
-    fn fits(&self, data: &ScoreData, candidate: &Candidate) -> bool {
+    fn check(&self, data: &ScoreData, candidate: &Candidate) -> Result<(), Option<Location>> {
         let [first, additional @ ..] = data.parts.as_slice() else {
-            return false;
+            return Err(None);
         };
         let multipart = !additional.is_empty();
         let source = candidate.source();
@@ -275,7 +347,7 @@ impl GpQualification {
                     || !matches!(self.format, SourceFormat::Gp7 | SourceFormat::Gp8)
                     || source.version.is_none()))
         {
-            return false;
+            return Err(None);
         }
         let source_matches = match self.format {
             SourceFormat::Gp5 => {
@@ -299,12 +371,9 @@ impl GpQualification {
         if !source_matches
             || data.bars.is_empty()
             || data.bars.len() > BAR_LIMIT
-            || data
-                .bars
-                .iter()
-                .any(|bar| bar.pickup || bar.repeat_start || bar.repeat_end.is_some())
+            || data.bars.iter().any(Bar::has_pickup_or_repeat)
         {
-            return false;
+            return Err(None);
         }
         let tempo_matches = match (self.opening_quarter_bpm, data.tempos.as_slice()) {
             (None, []) => true,
@@ -321,20 +390,22 @@ impl GpQualification {
             }
             _ => false,
         };
-        tempo_matches
-            && (!multipart || Self::shared_keys_match(first, additional, data.bars.len()))
-            && Self::track_fits(
-                first,
-                self.dynamics,
-                (multipart || self.let_ring.is_some()).then_some(1),
-            )
-            && additional
-                .iter()
-                .zip(&self.additional_dynamics)
-                .enumerate()
-                .all(|(index, (part, dynamics))| {
-                    Self::track_fits(part, *dynamics, Some(index as u16 + 2))
-                })
+        if !tempo_matches
+            || multipart && !Self::shared_keys_match(first, additional, data.bars.len())
+        {
+            return Err(None);
+        }
+        Self::check_track(
+            first,
+            self.dynamics,
+            (multipart || self.marks.is_some()).then_some(1),
+        )?;
+        for (index, (part, dynamics)) in
+            additional.iter().zip(&self.additional_dynamics).enumerate()
+        {
+            Self::check_track(part, *dynamics, Some(index as u16 + 2))?;
+        }
+        Ok(())
     }
 
     fn shared_keys_match(first: &PartData, additional: &[PartData], bars: usize) -> bool {
@@ -355,16 +426,16 @@ impl GpQualification {
                 .all(|part| matches!(part.staves.as_slice(), [other] if other.keys == staff.keys))
     }
 
-    fn track_fits(
+    fn check_track(
         part: &PartData,
         dynamics: Option<(DynamicData, u32)>,
         part_ordinal: Option<u16>,
-    ) -> bool {
+    ) -> Result<(), Option<Location>> {
         let [staff] = part.staves.as_slice() else {
-            return false;
+            return Err(None);
         };
         let Some(events) = staff.voices.get(&1) else {
-            return false;
+            return Err(None);
         };
         if staff.voices.len() != 1
             || part.capo != 0
@@ -387,24 +458,29 @@ impl GpQualification {
                     })
             })
         {
-            return false;
+            return Err(None);
         }
-        part_ordinal.is_none_or(|part| Self::locations_match(events, part))
-            && Self::dynamics_match(dynamics, staff, events)
+        if let Some(part) = part_ordinal {
+            Self::check_locations(events, part)?;
+        }
+        if !Self::dynamics_match(dynamics, staff, events) {
+            return Err(None);
+        }
+        Ok(())
     }
 
-    fn locations_match(events: &[EventData], part: u16) -> bool {
+    fn check_locations(events: &[EventData], part: u16) -> Result<(), Option<Location>> {
         // GP projection emits beats in written order, including written rests.
         // A shared note or beat definition still has a fresh source occurrence.
         let mut previous = None;
         let mut beat = 0;
         for event in events {
             let Ok(onset) = event.onset.checked() else {
-                return false;
+                return Err(None);
             };
             let position = (event.bar, onset);
             if previous.is_some_and(|last| position <= last) {
-                return false;
+                return Err(None);
             }
             if previous.is_none_or(|(bar, _)| event.bar != bar) {
                 beat = 0;
@@ -412,7 +488,7 @@ impl GpQualification {
             beat += 1;
             previous = Some(position);
             let Some(measure) = event.bar.checked_add(1) else {
-                return false;
+                return Err(None);
             };
             let expected = Location {
                 part,
@@ -422,10 +498,10 @@ impl GpQualification {
                 element: beat,
             };
             if event.notes.iter().any(|note| note.location != expected) {
-                return false;
+                return Err(Some(expected));
             }
         }
-        true
+        Ok(())
     }
 
     fn dynamics_match(
@@ -489,6 +565,14 @@ impl GpQualification {
 struct DeferredGpDisplay {
     tempo: Option<Location>,
     dynamics: Vec<Location>,
+}
+
+fn part_display(candidate: &mut Candidate) {
+    candidate.loss(
+        "partDisplay",
+        "Editing more than one part requires a qualified Guitar Pro 7 or 8 score.",
+        None,
+    );
 }
 
 fn tempo_display(candidate: &mut Candidate, location: Location) {
@@ -733,7 +817,9 @@ fn make_note(
             Note::new(
                 id,
                 NoteContent::Fretted(
-                    FrettedNote::new(sounding, fingering).with_let_ring(data.let_ring),
+                    FrettedNote::new(sounding, fingering)
+                        .with_let_ring(data.let_ring)
+                        .with_palm_mute(data.palm_mute),
                 ),
             )
         }
@@ -1021,7 +1107,7 @@ pub(in crate::import) fn project(
     let qualification = candidate.gp_qualification.take();
     let marked_proof = qualification
         .as_ref()
-        .and_then(|proof| proof.let_ring.as_ref());
+        .and_then(|proof| proof.marks.as_ref());
     let notes = || {
         data.parts
             .iter()
@@ -1029,33 +1115,28 @@ pub(in crate::import) fn project(
             .flat_map(|staff| staff.voices.values().flatten())
             .flat_map(|event| event.notes.iter().map(|note| (event.grace, note)))
     };
-    let mark_location = notes().find_map(|(_, note)| note.let_ring.then_some(note.location));
-    let marks_match = marked_proof.map_or(mark_location.is_none(), |proof| {
-        proof.fits(candidate.source(), notes())
-    });
-    let qualification = qualification
-        .as_ref()
-        .filter(|proof| proof.fits(&data, candidate));
-    let unsupported_mark = || {
-        let issue = Issue::new(
-            "gpLetRingProof",
-            "The worker's Let ring marks require matching source proof and an editable GP7 or GP8 score.",
-        );
-        match mark_location {
-            Some(location) => issue.at(location),
-            None => issue,
-        }
+    // Check derived coordinates before using note locations in proof errors.
+    let qualification = match qualification.as_ref() {
+        Some(proof) => match proof.check(&data, candidate) {
+            Ok(()) => Some(proof),
+            Err(location) if marked_proof.is_some() => return Err(mark_proof_issue(location)),
+            Err(_) => None,
+        },
+        None => None,
     };
-    if !marks_match || marked_proof.is_some() && qualification.is_none() {
-        return Err(unsupported_mark());
+    if let Some(proof) = marked_proof {
+        proof.check(candidate.source(), notes())?;
+    } else if notes().any(|(_, note)| note.marked()) {
+        return Err(mark_proof_issue(None));
     }
     let multipart = data.parts.len() > 1;
-    if multipart && qualification.is_none() {
-        candidate.loss(
-            "partDisplay",
-            "Editing more than one part requires a qualified Guitar Pro 7 or 8 score.",
-            None,
-        );
+    let needs_part_display = multipart && qualification.is_none();
+    // Give the located pickup or repeat refusal priority over the part fallback.
+    let defer_part_display = needs_part_display
+        && candidate.source().modern_gp_version().is_some()
+        && data.bars.iter().any(Bar::has_pickup_or_repeat);
+    if needs_part_display && !defer_part_display {
+        part_display(candidate);
     }
     let tail_measure = qualification
         .as_ref()
@@ -1066,6 +1147,9 @@ pub(in crate::import) fn project(
         qualification.is_some_and(|proof| !proof.final_trailing_gap || tail_measure.is_some());
     let mut deferred = DeferredGpDisplay::default();
     let timeline = timeline(&data, candidate, qualified.then_some(&mut deferred))?;
+    if defer_part_display {
+        part_display(candidate);
+    }
     let mut parts = Vec::new();
     let mut alloc = Allocation::default();
     for (part_index, part) in data.parts.into_iter().enumerate() {
@@ -1162,6 +1246,13 @@ pub(in crate::import) fn project(
         .iter()
         .map(|association| (association.note, association.location))
         .collect();
+    let measure_numbers: HashMap<_, _> = project
+        .timeline()
+        .measures()
+        .iter()
+        .enumerate()
+        .map(|(index, measure)| (measure.id(), index as u16 + 1))
+        .collect();
     let mut tail = None;
     for diagnostic in project.diagnostics() {
         use librecompose_project_core::Diagnostic::*;
@@ -1196,8 +1287,12 @@ pub(in crate::import) fn project(
                 });
                 continue;
             }
-            IncompleteMeasure { .. } | IncompleteVoice { .. } => {
-                incomplete_rhythm(candidate, None);
+            IncompleteMeasure { measure, .. } | IncompleteVoice { measure, .. } => {
+                let location = measure_numbers.get(&measure).map(|&number| Location {
+                    measure: number,
+                    ..Location::default()
+                });
+                incomplete_rhythm(candidate, location);
                 continue;
             }
         };
@@ -1249,16 +1344,26 @@ pub(in crate::import) fn project(
             incomplete_rhythm(candidate, tail);
         }
     }
-    if let Some(proof) = marked_proof {
-        if !candidate.report.editable {
-            return Err(unsupported_mark());
+    if let Some(proof) = marked_proof.filter(|_| candidate.report.editable) {
+        for (kind, capability, code, message) in [
+            (
+                GpMark::LetRing,
+                "letRing",
+                "gpLetRingPreview",
+                "Let ring is retained on the marked notes. Preview can extend it only within the performed bar, up to a same-string attack or silence.",
+            ),
+            (
+                GpMark::PalmMute,
+                "palmMute",
+                "gpPalmMutePreview",
+                "Palm mute is retained on the marked notes. Preview shortens the sounded note to approximate damping with the same guitar sound.",
+            ),
+        ] {
+            if let Some(location) = proof.first_location(kind) {
+                candidate.report.capabilities.push(capability.into());
+                candidate.warning(code, message, Some(location));
+            }
         }
-        candidate.report.capabilities.push("letRing".into());
-        candidate.warning(
-            "gpLetRingPreview",
-            "Let ring is retained on the marked notes. Preview can extend it only within the performed bar, up to a same-string attack or silence.",
-            proof.tones.first().map(|tone| tone.location),
-        );
     }
     Ok((project, alloc.associations))
 }

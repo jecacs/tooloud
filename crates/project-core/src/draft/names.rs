@@ -28,7 +28,9 @@ impl Draft<'_> {
         let edits_cell = |cell: Option<Cell>| cell.is_some_and(|cell| edits(music(cell)));
         match *command {
             // These operations require a trusted local edit.
-            Command::PlaceEvent { .. } | Command::SetLetRing { .. } => false,
+            Command::PlaceEvent { .. }
+            | Command::SetLetRing { .. }
+            | Command::SetPalmMute { .. } => false,
             Command::InsertNote {
                 voice, position, ..
             }

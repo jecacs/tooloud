@@ -139,6 +139,9 @@ fn fretted_note_facts(
     id: NoteId,
     note: FrettedNote,
 ) -> Result<NoteFacts, StructureError> {
+    if note.let_ring() && note.palm_mute() {
+        return Err(StructureError::ConflictingFrettedMarks(id));
+    }
     let sounding = note.sounding();
     let fingering = note.fingering();
     let stopped = instrument.stopped_pitch_number(fingering).ok_or(
@@ -174,6 +177,7 @@ fn fretted_note_facts(
             fingering,
             capo: instrument.capo(),
             let_ring: note.let_ring(),
+            palm_mute: note.palm_mute(),
         },
         diagnostics,
     })
@@ -778,8 +782,13 @@ impl<'a> Validator<'a> {
                 return Err(StructureError::DuplicateNote(note.id()));
             }
             self.saw(note.id());
-            if matches!(note.content(), NoteContent::Fretted(fretted) if fretted.let_ring()) {
-                return Err(StructureError::LetRingOnGrace(note.id()));
+            if let NoteContent::Fretted(fretted) = note.content() {
+                if fretted.let_ring() {
+                    return Err(StructureError::LetRingOnGrace(note.id()));
+                }
+                if fretted.palm_mute() {
+                    return Err(StructureError::PalmMuteOnGrace(note.id()));
+                }
             }
             let facts = note_facts(part, instrument, note)?;
             self.diagnostics.extend(facts.diagnostics);

@@ -1,0 +1,8 @@
+.marks > .playing-measure {
+  background: rgb(0 132 108 / 8%);
+}
+
+.marks > .score-playhead {
+  border-left: 2px solid #007b68;
+  pointer-events: none;
+}

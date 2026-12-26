@@ -70,6 +70,8 @@ pub enum EditError {
     /// The operation does not apply to this instrument family (for example,
     /// asking for a fret edit on piano, or a written pitch on percussion).
     WrongInstrumentKind,
+    /// The same fretted tone would carry both Let ring and Palm mute.
+    ConflictingFrettedMarks(NoteId),
     /// The instrument does not have the requested string.
     StringNotOnInstrument {
         /// The requested string.
@@ -107,6 +109,10 @@ impl fmt::Display for EditError {
             Self::UnknownNote(note) => write!(formatter, "the project has no note {note:?}"),
             Self::WrongInstrumentKind => formatter
                 .write_str("the requested edit does not apply to this part's instrument kind"),
+            Self::ConflictingFrettedMarks(note) => write!(
+                formatter,
+                "note {note:?} cannot carry both Let ring and Palm mute. Clear the existing mark first."
+            ),
             Self::StringNotOnInstrument {
                 string,
                 string_count,
@@ -272,10 +278,11 @@ pub(crate) fn refretted(
     };
     let stopped = stopped_midi(fretted, fingering)?;
     if stopped == entry.sounding().midi() {
-        Ok(restrung(current, fingering))
-    } else {
-        spelled_fretted(current.id(), stopped, fingering, key, entry.let_ring())
+        return Ok(restrung(current, fingering));
     }
+    let sounding = spell_stopped_pitch(stopped, key)?;
+    let fretted = entry.with_stop_at_pitch(sounding, fingering);
+    Ok(Note::new(current.id(), NoteContent::Fretted(fretted)))
 }
 
 /// Returns a new fretted note that sounds the pitch its stop gives, spelled by
@@ -290,7 +297,8 @@ pub(crate) fn fretted(
         return Err(EditError::WrongInstrumentKind);
     };
     let stopped = stopped_midi(fretted, fingering)?;
-    spelled_fretted(id, stopped, fingering, key, false)
+    let sounding = spell_stopped_pitch(stopped, key)?;
+    Ok(Note::fretted(id, sounding, fingering))
 }
 
 /// Returns what a notation edit of `current` to `written` produces.
@@ -458,7 +466,9 @@ pub(crate) fn retune_note_preserve_frets(
             .ok()
             .filter(|midi| *midi <= 127)
             .ok_or(EditError::UnrepresentableSoundingPitch)?;
-        spelled_fretted(current.id(), midi, fingering, key, entry.let_ring())?
+        let sounding = spell_stopped_pitch(midi, key)?;
+        let fretted = entry.with_stop_at_pitch(sounding, fingering);
+        Note::new(current.id(), NoteContent::Fretted(fretted))
     };
     Ok(updated)
 }
@@ -601,20 +611,10 @@ fn stopped_midi(instrument: &FrettedInstrument, fingering: Fingering) -> Result<
         .ok_or(EditError::UnrepresentableSoundingPitch)
 }
 
-/// Spells a stopped pitch through the key as a fretted note without an
-/// override.
-fn spelled_fretted(
-    id: NoteId,
-    midi: u8,
-    fingering: Fingering,
-    key: KeySignature,
-    let_ring: bool,
-) -> Result<Note, EditError> {
-    let sounding = key
-        .spell(midi)
-        .ok_or(EditError::UnrepresentableSoundingPitch)?;
-    let fretted = FrettedNote::new(sounding, fingering).with_let_ring(let_ring);
-    Ok(Note::new(id, NoteContent::Fretted(fretted)))
+/// Spells a stopped pitch in the concert key.
+fn spell_stopped_pitch(midi: u8, key: KeySignature) -> Result<SpelledPitch, EditError> {
+    key.spell(midi)
+        .ok_or(EditError::UnrepresentableSoundingPitch)
 }
 
 /// Finds the stop on a chosen string for a requested written pitch.
@@ -717,6 +717,7 @@ fn edit_error(error: StructureError) -> EditError {
             string_count,
         },
         StructureError::NoteInstrumentMismatch { .. } => EditError::WrongInstrumentKind,
+        StructureError::ConflictingFrettedMarks(note) => EditError::ConflictingFrettedMarks(note),
         StructureError::UnknownPercussionSound { sound, .. } => {
             EditError::UnknownPercussionSound(sound)
         }

@@ -606,6 +606,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Same pitch on string below",
       "Delete note or rest",
       "Let ring",
+      "Palm mute",
       "Next beat",
       "Next measure",
     ].map(button),
@@ -654,6 +655,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   await window.press("r");
   expect(await window.text()).toContain("rest");
   expect(await button("Let ring").isDisabled()).toBe(true);
+  expect(await button("Palm mute").isDisabled()).toBe(true);
   await button("Delete note or rest").focus();
   await window.press("Tab");
   expect(await button("Next beat").evaluate((control) => control === document.activeElement)).toBe(true);

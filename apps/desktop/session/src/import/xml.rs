@@ -26,6 +26,10 @@ impl Node {
         !self.attributes.is_empty()
     }
 
+    pub(super) fn has_only_attribute(&self, name: &str) -> bool {
+        matches!(self.attributes.as_slice(), [(key, _)] if key == name)
+    }
+
     pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()

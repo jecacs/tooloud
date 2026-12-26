@@ -201,6 +201,7 @@ fn expected_g1() -> NoteDescription {
             fingering: Fingering::new(string(1), Fret::OPEN),
             capo: Capo::NONE,
             let_ring: false,
+            palm_mute: false,
         },
         diagnostics: Vec::new(),
     }

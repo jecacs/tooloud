@@ -13,6 +13,7 @@ import type {
   WrittenValue,
 } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
+import { MAX_BAR_RANGE } from "../playback/transport.ts";
 import { startScore } from "../session/import.ts";
 import { CallError } from "../session/port.ts";
 import type {
@@ -70,7 +71,17 @@ interface BarDecision {
 }
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
-type LetRingEdit = Extract<Edit, { do: "setLetRing" }>;
+export const TECHNIQUES = {
+  setLetRing: "Let ring",
+  setPalmMute: "Palm mute",
+} as const;
+
+export type TechniqueKind = keyof typeof TECHNIQUES;
+type TechniqueEdit = Extract<Edit, { do: TechniqueKind }>;
+
+export function isTechnique(edit: Gesture | Edit): edit is TechniqueEdit {
+  return edit.do === "setLetRing" || edit.do === "setPalmMute";
+}
 
 interface AdmittedWindow {
   readonly session: Name;
@@ -159,7 +170,7 @@ export interface Click {
 /** One gesture of the musician. */
 export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
-  | LetRingEdit
+  | TechniqueEdit
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
@@ -179,6 +190,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "confirm",
   "addTone",
   "setLetRing",
+  "setPalmMute",
   "eraseDigit",
   "delete",
   "rest",
@@ -190,9 +202,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "base",
 ]);
 
-const MAX_BAR_RANGE = 64;
 const STALE_BARS = "The score or bar selection changed. Select the bars again.";
-const STALE_LET_RING = "The score changed. Select the tone on the current score and try Let ring again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
 const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
 const BAR_ATTEMPTS = 3;
@@ -219,6 +229,7 @@ interface PreviewLevel {
 
 interface Transport extends PlaybackState {
   readonly loop: boolean;
+  readonly loopTarget?: BarTarget;
 }
 
 type RecoveryOffer = Extract<ProjectResult, { kind: "recovery" }>;
@@ -264,7 +275,7 @@ export class ImportReplyLost extends Error {
 export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
-  readonly #letRingQueueListeners = new Set<() => void>();
+  readonly #techniqueQueueListeners = new Set<() => void>();
   readonly #playbackListeners = new Set<() => void>();
   readonly #levelListeners = new Set<() => void>();
   readonly #makePlayer: MakePlayer;
@@ -317,16 +328,22 @@ export class Editor {
 
   state = (): EditorState | null => this.#state;
 
-  subscribeLetRingAvailability = (listener: () => void): (() => void) => {
+  subscribeTechniqueAvailability = (listener: () => void): (() => void) => {
     const unsubscribe = this.subscribe(listener);
-    this.#letRingQueueListeners.add(listener);
+    this.#techniqueQueueListeners.add(listener);
     return () => {
       unsubscribe();
-      this.#letRingQueueListeners.delete(listener);
+      this.#techniqueQueueListeners.delete(listener);
     };
   };
 
-  letRingAvailable = (): boolean => this.#availableLetRing() !== null;
+  techniqueAvailable = (): boolean =>
+    !!this.#state &&
+    !this.#opening &&
+    !this.#inputBlock("editing a technique") &&
+    !this.#projectBlock() &&
+    !this.#project.prompt &&
+    techniqueTarget(this.#state) !== null;
 
   project = (): ProjectFlow => this.#project;
 
@@ -409,21 +426,25 @@ export class Editor {
       this.#playbackError(blocked);
       return Promise.resolve();
     }
-    const { session, revision } = state.page.score;
     const { loop } = this.#transport;
+    const target = loop ? barTarget(state) : null;
+    const { session, revision } = target ?? state.page.score;
+    const startBar = target?.from.number ?? currentStop(state).number;
+    const mode = target && target.to.number !== startBar ? { throughBar: target.to.number } : loop;
     const owner: { player?: PreviewPlayer } = {};
     this.#playback = owner;
     try {
       const player = this.#makePlayer(port.preview.bind(port), (update) => {
         const current = this.#state?.page.score;
         if (this.#playback === owner && current?.session === session && current.revision === revision) {
-          this.#showPlayback({ ...update, loop: this.#transport.loop });
+          const active = update.phase === "starting" || update.phase === "playing";
+          this.#showPlayback({ ...update, loop, ...(active && target ? { loopTarget: target } : {}) });
         }
       });
       owner.player = player;
       const gain = this.#previewGain();
       if (gain !== 1) player.setLevel?.(gain);
-      return player.play(session, revision, currentStop(state).number, loop).catch((error: unknown) => {
+      return player.play(session, revision, startBar, mode).catch((error: unknown) => {
         if (this.#playback === owner) this.#playbackError(messageOf(error));
       });
     } catch (error) {
@@ -869,19 +890,8 @@ export class Editor {
   }
 
   /** Checks the note and queue before the palette gives focus back to the score. */
-  canSetLetRing(gesture: LetRingEdit): boolean {
-    const available = this.#availableLetRing();
-    return available?.note === gesture.note && available.enabled === gesture.enabled;
-  }
-
-  #availableLetRing(): LetRingEdit | null {
-    return this.#state &&
-      !this.#opening &&
-      !this.#inputBlock("using Let ring") &&
-      !this.#projectBlock() &&
-      !this.#project.prompt
-      ? letRingEdit(this.#state)
-      : null;
+  canSetTechnique(gesture: TechniqueEdit): boolean {
+    return !!this.#state && this.techniqueAvailable() && matchesTechnique(this.#state, gesture);
   }
 
   /** Answers the open question or queues a gesture. A supplied painted window binds note input. */
@@ -890,13 +900,13 @@ export class Editor {
     admittedWindow?: ScoreWindow,
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
-    const letRingSource = gesture.do === "setLetRing" ? this.#state : null;
+    const techniqueSource = isTechnique(gesture) ? this.#state : null;
     if (
-      gesture.do === "setLetRing" &&
-      (!letRingSource ||
-        admittedWindow !== letRingSource.page.score ||
-        !this.canSetLetRing(gesture) ||
-        !stillPlaced?.(letRingSource))
+      isTechnique(gesture) &&
+      (!techniqueSource ||
+        admittedWindow !== techniqueSource.page.score ||
+        !this.canSetTechnique(gesture) ||
+        !stillPlaced?.(techniqueSource))
     ) {
       return Promise.resolve();
     }
@@ -955,17 +965,17 @@ export class Editor {
           ) {
             return;
           }
-          if (gesture.do === "setLetRing") {
+          if (isTechnique(gesture)) {
             const target = this.#state;
             if (
-              !letRingSource ||
+              !techniqueSource ||
               !target ||
-              !sameAuthority(letRingSource.page.score, target.page.score) ||
-              letRingSource.page.staff !== target.page.staff ||
-              letRingSource.page.voice !== target.page.voice ||
-              letRingSource.view !== target.view ||
+              !sameAuthority(techniqueSource.page.score, target.page.score) ||
+              techniqueSource.page.staff !== target.page.staff ||
+              techniqueSource.page.voice !== target.page.voice ||
+              techniqueSource.view !== target.view ||
               this.#barBlock(false) ||
-              !matchesLetRing(target, gesture) ||
+              !matchesTechnique(target, gesture) ||
               !stillPlaced?.(target)
             ) {
               return;
@@ -1005,7 +1015,7 @@ export class Editor {
     const done = this.#queue.then(work).finally(() => {
       this.#pending -= 1;
       if (this.#pending === 0) {
-        for (const listener of this.#letRingQueueListeners) listener();
+        for (const listener of this.#techniqueQueueListeners) listener();
       }
     });
     this.#queue = done.catch((error: unknown) => {
@@ -1014,7 +1024,7 @@ export class Editor {
       else if (this.#state) this.#update({ problem: { kind: "refused", message: messageOf(error) } });
     });
     if (wasIdle) {
-      for (const listener of this.#letRingQueueListeners) listener();
+      for (const listener of this.#techniqueQueueListeners) listener();
     }
     return done;
   }
@@ -1180,6 +1190,7 @@ export class Editor {
       case "addTone":
         return this.#writePlace("add");
       case "setLetRing":
+      case "setPalmMute":
         await this.#submit({ do: "edit", edits: [gesture] });
         return;
       case "letter":
@@ -2089,7 +2100,7 @@ export class Editor {
 
   async #submit(action: Action): Promise<Reply | null> {
     const before = this.#now();
-    const technique = action.do === "edit" ? action.edits.find((edit) => edit.do === "setLetRing") : undefined;
+    const technique = action.do === "edit" ? action.edits.find(isTechnique) : undefined;
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     const request = this.#request(
@@ -2104,7 +2115,7 @@ export class Editor {
     }
     const { reply, page } = answer;
     const through = this.#lastGesture;
-    const lostTone = technique !== undefined && lostLetRingTarget(before, page, technique.note);
+    const lostTone = technique !== undefined && lostTechniqueTarget(before, page, technique.note);
     if (lostTone) this.#lostTargetThrough = through;
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     const history = action.do === "undo" || action.do === "redo";
@@ -2153,7 +2164,8 @@ export class Editor {
       if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
     } else {
       this.#protectWaitingUndo();
-      this.#update({ problem: { kind: "refused", message: STALE_LET_RING } });
+      const message = `The score changed. Select the tone on the current score and try ${TECHNIQUES[technique.do]} again.`;
+      this.#update({ problem: { kind: "refused", message } });
     }
     return reply;
   }
@@ -2187,7 +2199,7 @@ export class Editor {
   }
 
   /** Looks once whether an action that was given up had arrived after all. */
-  async #refresh(operation: string, before: EditorState, technique?: LetRingEdit): Promise<void> {
+  async #refresh(operation: string, before: EditorState, technique?: TechniqueEdit): Promise<void> {
     if (this.#opening > 0) return;
     const { session, revision } = before.page.score;
     const waiting = this.#waitingUndo;
@@ -2201,7 +2213,7 @@ export class Editor {
           : null,
       );
     if (!page) return;
-    const lostTone = technique !== undefined && lostLetRingTarget(before, page, technique.note);
+    const lostTone = technique !== undefined && lostTechniqueTarget(before, page, technique.note);
     // Publishing the new page fences writes admitted during the read too. Undo still uses the cutoff from Escape.
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     if (!this.#show(page, page.caret, inputFence)) return;
@@ -2454,15 +2466,15 @@ function navigationPage(
   return found === page.caret && (placed.event !== null || placed.onset === onset);
 }
 
-function barTarget(state: EditorState): BarTarget {
+export function barTarget(state: EditorState): BarTarget {
   const { session, revision } = state.page.score;
   const range = state.range ?? null;
   const stop = currentStop(state);
   const { anchor, focus } = range ?? { anchor: stop, focus: stop };
   const [first, last] = anchor.number <= focus.number ? [anchor, focus] : [focus, anchor];
-  const from = { measure: first.measure, number: first.number };
-  const to = { measure: last.measure, number: last.number };
-  return { session, revision, range, from, to };
+  const from = Object.freeze({ measure: first.measure, number: first.number });
+  const to = Object.freeze({ measure: last.measure, number: last.number });
+  return Object.freeze({ session, revision, range, from, to });
 }
 
 function sameBarTarget(state: EditorState, target: BarTarget): boolean {
@@ -2614,7 +2626,7 @@ function hasTarget(cell: Cell, note: Name | null, event: Name | null): boolean {
   return cell.kind === "space" ? event === null : cell.event === event;
 }
 
-function lostLetRingTarget(before: EditorState, page: Page, note: Name): boolean {
+function lostTechniqueTarget(before: EditorState, page: Page, note: Name): boolean {
   const { session, revision } = before.page.score;
   if (
     page.score.session !== session ||
@@ -2745,8 +2757,8 @@ export function selectedNote(state: EditorState): NoteView | null {
   return cell.notes.find((note) => note.note === state.selected) ?? null;
 }
 
-/** Captures the selected fretted tone and its next value from one Rust projection. */
-export function letRingEdit(state: EditorState): LetRingEdit | null {
+/** Finds the selected fretted tone when the editor can accept a technique gesture. */
+export function techniqueTarget(state: EditorState): NoteView | null {
   if (
     state.typed ||
     state.range ||
@@ -2757,12 +2769,26 @@ export function letRingEdit(state: EditorState): LetRingEdit | null {
     return null;
   }
   const note = selectedNote(state);
-  return note?.stop ? { do: "setLetRing", note: note.note, enabled: note.letRing !== true } : null;
+  return note?.stop ? note : null;
 }
 
-function matchesLetRing(state: EditorState, edit: LetRingEdit): boolean {
-  const selected = letRingEdit(state);
-  return selected?.note === edit.note && selected.enabled === edit.enabled;
+export function markedTechnique(note: NoteView | null): TechniqueKind | null {
+  if (!note?.stop) return null;
+  if (note.letRing) return "setLetRing";
+  return note.palmMute ? "setPalmMute" : null;
+}
+
+/** A tone with an active mark must clear it explicitly before applying the other. */
+export function techniqueEdit(state: EditorState, kind: TechniqueKind): TechniqueEdit | null {
+  const note = techniqueTarget(state);
+  if (!note) return null;
+  const mark = markedTechnique(note);
+  return mark === null || mark === kind ? { do: kind, note: note.note, enabled: mark === null } : null;
+}
+
+function matchesTechnique(state: EditorState, edit: TechniqueEdit): boolean {
+  const selected = techniqueEdit(state, edit.do);
+  return selected?.do === edit.do && selected.note === edit.note && selected.enabled === edit.enabled;
 }
 
 /** The staff position uses a note's written spelling when the cursor is on that selected note. */

@@ -42,12 +42,14 @@ import {
   type Editor,
   type EditorState,
   type Gesture,
-  letRingEdit,
+  isTechnique,
   revisionAtLeast,
   SHEET_WRITES,
   selectedNote,
+  techniqueTarget,
 } from "./editor.ts";
 import { gestureFor } from "./keys.ts";
+import { Playhead } from "./Playhead.tsx";
 import { describe, pitchText } from "./words.ts";
 
 const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
@@ -213,7 +215,7 @@ interface Props {
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
-  readonly onLetRingReady: (state: EditorState | null) => void;
+  readonly onTechniqueReady: (state: EditorState | null) => void;
   readonly navigationPending: () => boolean;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
@@ -234,7 +236,7 @@ export function Score({
   onMeasureContext,
   drawingGate,
   inputGate,
-  onLetRingReady,
+  onTechniqueReady,
   navigationPending,
   performInScore,
   goToBar,
@@ -321,7 +323,7 @@ export function Score({
   const question = state.problem !== null && state.problem.kind !== "refused";
   const showSeparateMessage = !music && (question || failure !== null);
 
-  const letRingPlaced = useCallback(
+  const techniquePlaced = useCallback(
     (target: EditorState, selected: string) => {
       if (
         !current ||
@@ -355,7 +357,7 @@ export function Score({
     (target, gesture, noteOnly) => {
       if (noteOnly && (marked.range || target.range)) return false;
       if (gesture.do === "cancel") return true;
-      if (gesture.do === "setLetRing") return !navigationPending() && letRingPlaced(target, gesture.note);
+      if (isTechnique(gesture)) return !navigationPending() && techniquePlaced(target, gesture.note);
       const problem = target.problem;
       if (
         problem &&
@@ -373,7 +375,7 @@ export function Score({
           placementOf(target.page.score, activeTrack(target).part.part) === key,
       );
     },
-    [key, letRingPlaced, marked.range, navigationPending, shown, stage],
+    [key, techniquePlaced, marked.range, navigationPending, shown, stage],
   );
   useLayoutEffect(() => {
     inputGate.current = readyForInput;
@@ -383,9 +385,9 @@ export function Score({
   }, [inputGate, readyForInput]);
 
   useLayoutEffect(() => {
-    const edit = letRingEdit(state);
-    onLetRingReady(edit && letRingPlaced(state, edit.note) ? state : null);
-  }, [letRingPlaced, onLetRingReady, state]);
+    const target = techniqueTarget(state);
+    onTechniqueReady(target && techniquePlaced(state, target.note) ? state : null);
+  }, [techniquePlaced, onTechniqueReady, state]);
 
   // Controls and shortcuts belong to the same visible score and measure target.
   const readyForBars = useCallback<BarDrawingGate>(
@@ -585,6 +587,24 @@ export function Score({
             <div ref={around} className="around" style={at(marks.around)} />
             {marked.range && (
               <MeasureSelection score={shown.score} geometry={shown.layout.geometry} range={marked.range} />
+            )}
+            {current && !failure && (
+              <Playhead
+                editor={editor}
+                shown={current}
+                staff={state.page.staff}
+                voice={state.page.voice}
+                isCurrent={() => {
+                  const live = editor.state()?.page;
+                  return (
+                    !navigationPending() &&
+                    stage?.shown === current &&
+                    live?.score === score &&
+                    live.staff === state.page.staff &&
+                    live.voice === state.page.voice
+                  );
+                }}
+              />
             )}
             <div className="guide" style={at(marks.guide)} />
             {boxes("warning", marks.warnings)}

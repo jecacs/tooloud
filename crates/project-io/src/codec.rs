@@ -688,27 +688,35 @@ struct NoteRecord {
     #[serde(
         default,
         skip_serializing_if = "std::ops::Not::not",
-        deserialize_with = "present_let_ring"
+        deserialize_with = "present_true"
     )]
     let_ring: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "present_true"
+    )]
+    palm_mute: bool,
 }
 
 impl NoteRecord {
     fn from_note(note: &Note) -> Result<Self, Error> {
-        let NoteContentRecord(sounding, stop, written, let_ring) = note.content().try_into()?;
+        let NoteContentRecord(sounding, stop, written, mark) = note.content().try_into()?;
         Ok(Self {
             id: Hex(note.id().to_bytes()),
             sounding,
             stop,
             written,
-            let_ring,
+            let_ring: mark == Some(NoteMark::LetRing),
+            palm_mute: mark == Some(NoteMark::PalmMute),
         })
     }
 
     fn into_note(self) -> Result<Note, Error> {
         let id = NoteId::from_bytes(self.id.0)?;
-        let content = NoteContentRecord(self.sounding, self.stop, self.written, self.let_ring)
-            .into_content()?;
+        let mark = NoteMark::from_flags(self.let_ring, self.palm_mute)?;
+        let content =
+            NoteContentRecord(self.sounding, self.stop, self.written, mark).into_content()?;
         Ok(Note::new(id, content))
     }
 }
@@ -720,17 +728,73 @@ pub(crate) struct NoteContentRecord(
     Option<Pitch>,
     #[serde(
         default,
-        skip_serializing_if = "std::ops::Not::not",
-        deserialize_with = "present_let_ring"
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "NoteMark::present"
     )]
-    bool,
+    Option<NoteMark>,
 );
 
-fn present_let_ring<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+fn present_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     if bool::deserialize(deserializer)? {
         Ok(true)
     } else {
-        Err(de::Error::custom("omit the Let ring flag when false"))
+        Err(de::Error::custom("omit the note mark when false"))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteMark {
+    LetRing,
+    PalmMute,
+}
+
+impl NoteMark {
+    fn from_flags(let_ring: bool, palm_mute: bool) -> Result<Option<Self>, Error> {
+        Ok(match (let_ring, palm_mute) {
+            (false, false) => None,
+            (true, false) => Some(Self::LetRing),
+            (false, true) => Some(Self::PalmMute),
+            (true, true) => return Err(Error::Invalid("conflicting note marks")),
+        })
+    }
+
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        struct MarkVisitor;
+
+        impl Visitor<'_> for MarkVisitor {
+            type Value = Option<NoteMark>;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(r#"true for Let ring or "palm_mute" for Palm mute"#)
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                if value {
+                    Ok(Some(NoteMark::LetRing))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Bool(value), &self))
+                }
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "palm_mute" {
+                    Ok(Some(NoteMark::PalmMute))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        deserializer.deserialize_any(MarkVisitor)
+    }
+}
+
+impl Serialize for NoteMark {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::LetRing => serializer.serialize_bool(true),
+            Self::PalmMute => serializer.serialize_str("palm_mute"),
+        }
     }
 }
 
@@ -738,22 +802,17 @@ impl TryFrom<NoteContent> for NoteContentRecord {
     type Error = Error;
 
     fn try_from(content: NoteContent) -> Result<Self, Error> {
-        let (sounding, stop, written, let_ring) = match content {
+        let (sounding, stop, written, mark) = match content {
             NoteContent::Fretted(note) => (
                 note.sounding(),
                 Some(note.fingering().into()),
                 note.written_override(),
-                note.let_ring(),
+                NoteMark::from_flags(note.let_ring(), note.palm_mute())?,
             ),
-            NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), false),
+            NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), None),
             NoteContent::Percussion(_) => return Err(Error::Unsupported("unpitched notes")),
         };
-        Ok(Self(
-            sounding.into(),
-            stop,
-            written.map(Into::into),
-            let_ring,
-        ))
+        Ok(Self(sounding.into(), stop, written.map(Into::into), mark))
     }
 }
 
@@ -763,13 +822,26 @@ impl NoteContentRecord {
         let written = self.2.map(Pitch::into_pitch).transpose()?;
         Ok(match self.1 {
             Some(stop) => {
-                let note = FrettedNote::new(sounding, stop.into_stop()?).with_let_ring(self.3);
+                let note = FrettedNote::new(sounding, stop.into_stop()?);
+                let note = match self.3 {
+                    None => note,
+                    Some(NoteMark::LetRing) => note.with_let_ring(true),
+                    Some(NoteMark::PalmMute) => note.with_palm_mute(true),
+                };
                 NoteContent::Fretted(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
                 )
             }
-            None if self.3 => return Err(Error::Invalid("Let ring without a fret stop")),
             None => {
+                match self.3 {
+                    None => (),
+                    Some(NoteMark::LetRing) => {
+                        return Err(Error::Invalid("Let ring without a fret stop"));
+                    }
+                    Some(NoteMark::PalmMute) => {
+                        return Err(Error::Invalid("Palm mute without a fret stop"));
+                    }
+                }
                 let note = PitchedNote::new(sounding);
                 NoteContent::Pitched(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
@@ -890,6 +962,12 @@ mod tests {
     #[test]
     fn snapshot_let_ring_flag_is_optional_and_strict() {
         let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        // Full format-1 payload digests captured before Palm mute support.
+        let fingerprint = |snapshot: &Snapshot| serde_json::to_value(Hex(snapshot.digest)).unwrap();
+        assert_eq!(
+            fingerprint(&legacy),
+            "0456586cc6e38676c919a8988ca822bb7f09f7b629814212ffeea651ebd4235d"
+        );
         let wire = std::str::from_utf8(&legacy.payload).unwrap();
         let note = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
         assert!(wire.contains(note));
@@ -909,6 +987,10 @@ mod tests {
         };
         let marked_wire = with_fields(r#""let_ring":true"#);
         let restored = load(&marked_wire).unwrap();
+        assert_eq!(
+            fingerprint(&restored),
+            "c160c48af466b9ac53db34c6ba7ac9be4f5f6463ce2c517423501903361c73cc"
+        );
         assert_eq!(restored.payload.as_ref(), marked_wire.as_bytes());
         assert!(
             restored
@@ -937,5 +1019,79 @@ mod tests {
                 Err(Error::Invalid("Let ring without a fret stop"))
             ));
         }
+    }
+
+    #[test]
+    fn snapshot_palm_mute_flag_is_optional_and_strict() {
+        // The format-1 note object shape understood by a Let ring reader.
+        #[derive(Serialize, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyNote {
+            id: Id,
+            sounding: Pitch,
+            stop: Option<Stop>,
+            written: Option<Pitch>,
+            #[serde(
+                default,
+                skip_serializing_if = "std::ops::Not::not",
+                deserialize_with = "present_true"
+            )]
+            let_ring: bool,
+        }
+
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
+        assert!(wire.contains(plain));
+        let note = |fields: &str| format!("{},{fields}}}", &plain[..plain.len() - 1]);
+        let mark = note(r#""palm_mute":true"#);
+        for accepted in [plain, &note(r#""let_ring":true"#)] {
+            let old = serde_json::from_str::<LegacyNote>(accepted).unwrap();
+            assert_eq!(serde_json::to_string(&old).unwrap(), accepted);
+        }
+        assert!(serde_json::from_str::<LegacyNote>(&mark).is_err());
+
+        let load = |replacement: &str| {
+            let changed = wire.replacen(plain, replacement, 1);
+            Snapshot::load(changed.as_bytes().to_vec(), digest(changed.as_bytes()))
+        };
+        let restored = load(&mark).unwrap();
+        assert_eq!(
+            restored.payload.as_ref(),
+            wire.replacen(plain, &mark, 1).as_bytes()
+        );
+        let tone = restored.project.describe_note(fixture::g1()).unwrap();
+        assert!(tone.palm_mute());
+        assert!(!tone.let_ring());
+        for fields in [
+            r#""palm_mute":false"#,
+            r#""palm_mute":null"#,
+            r#""palm_mute":"true""#,
+            r#""palm_mute":1"#,
+            r#""palm_mute":true,"palm_mute":true"#,
+            r#""palm_mute":true,"unknown":true"#,
+        ] {
+            assert!(
+                matches!(load(&note(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        assert!(matches!(
+            load(&note(r#""let_ring":true,"palm_mute":true"#)),
+            Err(Error::Invalid("conflicting note marks"))
+        ));
+        for stop in [r#""stop":null,"#, ""] {
+            let without_stop = mark.replacen(r#""stop":[1,0],"#, stop, 1);
+            assert!(matches!(
+                load(&without_stop),
+                Err(Error::Invalid("Palm mute without a fret stop"))
+            ));
+        }
+        let mut oversized = restored.payload.to_vec();
+        oversized.resize(8 * 1024 * 1024 + 1, b' ');
+        assert!(matches!(
+            Snapshot::load(oversized, [0; 32]),
+            Err(Error::Limit("snapshot bytes"))
+        ));
     }
 }

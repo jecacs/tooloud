@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
+import { barTarget, currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
@@ -15,7 +15,15 @@ export function Transport({
   readonly state: EditorState | null;
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
-  const { phase, bar, progress, loop } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
+  const { phase, bar, progress, loop, loopTarget } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
+  const target = loopTarget ?? (state ? barTarget(state) : null);
+  const multipleBars = target && target.from.number !== target.to.number;
+  const loopBars = target && (multipleBars ? `${target.from.number}–${target.to.number}` : `${target.from.number}`);
+  const loopLabel = multipleBars ? "Loop bars" : "Loop bar";
+  const loopSource = target?.range ? "selected " : "";
+  const loopHint = target
+    ? `repeat ${loopSource}${multipleBars ? "bars" : "bar"} ${loopBars} across all tracks`
+    : "repeat across all tracks";
   const active = phase === "playing" || phase === "starting";
   const caret = state ? currentStop(state) : null;
   const position = caret?.number;
@@ -58,8 +66,8 @@ export function Transport({
           <Icon name="next" />
         </Tool>
         <Tool
-          label="Loop bar"
-          hint="repeat the selected bar"
+          label={loopLabel}
+          hint={loopHint}
           pressed={loop}
           disabled={!state || active}
           onUse={() => editor.toggleLoop()}
@@ -74,7 +82,9 @@ export function Transport({
               {source}
             </strong>
           )}
-          <span>{allTracks ? "MIDI · All tracks" : "MIDI preview"}</span>
+          <span>
+            {loop && loopBars ? `Loop ${loopBars} · All tracks` : allTracks ? "MIDI · All tracks" : "MIDI preview"}
+          </span>
         </div>
         <div className="preview-line">
           <span className="preview-tempo">{tempoLabel}</span>

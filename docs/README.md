@@ -4,6 +4,8 @@ Start at the [current checkpoint](development.md#current-checkpoint). The produc
 
 Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
 
+For the local practice editor, follow [the visible bar target](compatibility/bar-action-scope.md), [range playback](compatibility/loop-range.md), [position anchors](compatibility/preview-position.md) and [linked playhead](compatibility/score-playhead.md). Trace Palm mute through [import](compatibility/palm-mute-import.md), [core](compatibility/palm-mute-core.md), [session](compatibility/palm-mute-session.md), [window](compatibility/palm-mute-window.md), [storage](compatibility/palm-mute-storage.md) and [preview](compatibility/palm-mute-playback.md).
+
 ## Which document answers which question?
 
 | Question | Authority | Update when |

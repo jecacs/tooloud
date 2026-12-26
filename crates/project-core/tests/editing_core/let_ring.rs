@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn guitar_with(ornaments: Vec<GraceEvent>) -> Part {
+pub(super) fn guitar_with(ornaments: Vec<GraceEvent>) -> Part {
     let chord = stopped(
         1,
         at(1, 1, 2),
@@ -18,7 +18,7 @@ fn guitar_with(ornaments: Vec<GraceEvent>) -> Part {
     .unwrap()
 }
 
-fn passage() -> Project {
+pub(super) fn passage() -> Project {
     project(
         Timeline::new(plain_bars(2)).unwrap(),
         vec![guitar_with(vec![])],
@@ -66,7 +66,7 @@ fn let_ring_changes_only_the_chosen_note_of_a_chord() {
     assert!(committed.placement.is_empty());
 }
 
-fn ring(note: u128, enabled: bool) -> Command {
+pub(super) fn ring(note: u128, enabled: bool) -> Command {
     Command::SetLetRing {
         note: note_id(note),
         enabled,

@@ -4,7 +4,7 @@ Choose **Import score…**, review [guitar.musicxml](../../tests/fixtures/import
 
 ## MIDI preview
 
-**Play** auditions the committed score from the current written bar. The **Bar** field moves the editing caret to the bar where the next Play starts. **Loop** repeats the selected bar. **Stop** cancels preparation or playback. The bar number and progress meter follow the performance clock through rests and leave the editing caret where the musician put it. Space controls playback while the score has focus.
+**Play** auditions the committed score from the current written bar. The **Bar** field moves the editing caret. [Loop](loop-range.md) repeats the selected range, falling back to the caret bar. The [playhead](score-playhead.md) follows playback over the current drawing. **Stop** cancels preparation or playback. The bar number and progress meter follow the performance clock through rests and leave the editing caret where the musician put it. Space controls playback while the score has focus.
 
 Resolve a waiting fret, string choice or import decision before starting. An edit that changes the revision, a score replacement or Close stops the audition. Missing output and unsupported or silent scores show an error. MIDI preview uses a built-in provisional instrument driven by the [Rust performance timeline](song-preview.md). It does not open the project's sound configuration or external MIDI devices.
 

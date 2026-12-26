@@ -236,6 +236,7 @@ fn expected_g1() -> NoteDescription {
             fingering: fingering(1, 0),
             capo: Capo::NONE,
             let_ring: false,
+            palm_mute: false,
         },
         diagnostics: Vec::new(),
     }
@@ -252,6 +253,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             fingering: fingering(1, fret),
             capo: Capo::NONE,
             let_ring: false,
+            palm_mute: false,
         },
         ..expected_g1()
     }

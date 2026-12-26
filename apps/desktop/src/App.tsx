@@ -1,6 +1,14 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { currentBar, currentStop, type Editor, type EditorState, type Gesture, isFretted } from "./editor/editor.ts";
+import {
+  currentBar,
+  currentStop,
+  type Editor,
+  type EditorState,
+  type Gesture,
+  isFretted,
+  isTechnique,
+} from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import { Score, type ScoreInputGate } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
@@ -73,13 +81,14 @@ interface AppProps {
 
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
-  const letRingAvailable = useSyncExternalStore(editor.subscribeLetRingAvailability, editor.letRingAvailable);
+  const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
   const inputGate = useRef<ScoreInputGate | null>(null);
-  const [letRingReady, setLetRingReady] = useState<EditorState | null>(null);
+  const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
+  const [importPanelOpen, setImportPanelOpen] = useState(false);
   const clearContext = useCallback(() => setContext(null), []);
   const panes = usePanes();
   const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
@@ -194,9 +203,9 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const allTracks = trackCount > 1;
   const onPaletteInput = (gesture: Gesture) => {
     const live = editor.state();
-    if (gesture.do === "setLetRing") {
+    if (isTechnique(gesture)) {
       const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
-      if (!live || letRingReady !== live || !editor.canSetLetRing(gesture) || !placed(live)) return;
+      if (!live || techniqueReady !== live || !editor.canSetTechnique(gesture) || !placed(live)) return;
       void editor.perform(gesture, live.page.score, placed);
       focusScore();
       return;
@@ -264,12 +273,17 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         </div>
         <Transport editor={editor} state={state} onNavigate={navigate} />
       </header>
-      <DocumentStrip editor={editor} state={state} activateTrack={!inspector && !global ? activateTrack : undefined} />
+      <DocumentStrip
+        editor={editor}
+        state={state}
+        activateTrack={!inspector && !global ? activateTrack : undefined}
+        onImportPanelChange={setImportPanelOpen}
+      />
       {state && palette && (
         <Palette
           editor={editor}
           state={state}
-          letRingReady={letRingAvailable && letRingReady === state}
+          techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
           onUse={onPaletteInput}
         />
       )}
@@ -283,7 +297,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             onMeasureContext={setContext}
             drawingGate={drawingGate}
             inputGate={inputGate}
-            onLetRingReady={setLetRingReady}
+            onTechniqueReady={setTechniqueReady}
             navigationPending={navigationPending}
             performInScore={performInScore}
             goToBar={goToBar}
@@ -320,16 +334,18 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   );
 }
 
-function BarStatus({ state }: { readonly state: EditorState }) {
+export function BarStatus({ state }: { readonly state: EditorState }) {
   const bounds = state.range && boundsOf(state.range);
-  const selection =
-    bounds &&
-    (bounds.first === bounds.last ? `Selected bar ${bounds.first}` : `Selected bars ${bounds.first}–${bounds.last}`);
-  const scope = selection && state.page.score.parts.length > 1 ? "All tracks" : "";
-  const text = [selection, scope, state.barNotice].filter(Boolean).join(" · ");
+  const target = !bounds
+    ? `Current bar ${currentStop(state).number}`
+    : bounds.first === bounds.last
+      ? `Selected bar ${bounds.first}`
+      : `Selected bars ${bounds.first}–${bounds.last}`;
+  const scope = state.page.score.parts.length > 1 ? "All tracks" : "1 track";
   return (
-    <output className="bar-status" title={text || undefined}>
-      {text}
+    <output className="bar-status" aria-label="Bar action scope">
+      <span className="bar-action-target">{`Bar actions · ${target} · ${scope}`}</span>
+      {state.barNotice && <span className="bar-notice">{state.barNotice}</span>}
     </output>
   );
 }
@@ -374,10 +390,12 @@ function DocumentStrip({
   editor,
   state,
   activateTrack,
+  onImportPanelChange,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly activateTrack: ActivateTrack | undefined;
+  readonly onImportPanelChange: (open: boolean) => void;
 }) {
   const byPointer = useRef(false);
   const project = state?.page.project;
@@ -431,6 +449,7 @@ function DocumentStrip({
           revision={state?.page.score.revision}
           managed={Boolean(project)}
           focusScore={focusScore}
+          onPanelChange={onImportPanelChange}
         />
       )}
       <Projects editor={editor} project={project} ready={state !== null} focusScore={focusScore} />
@@ -453,19 +472,22 @@ function Position({ goToBar, state }: { goToBar: (bar: number) => Promise<void>;
         focusScore();
       }}
     >
-      {state.page.score.parts.length > 1 && <span className="current-track">{activeTrackName(state)} · </span>}
-      <label>
-        Bar{" "}
-        <input
-          key={`${state.page.score.session}:${number}`}
-          name="bar"
-          defaultValue={number}
-          inputMode="numeric"
-          size={3}
-          autoComplete="off"
-        />
-      </label>{" "}
-      of {state.page.score.measureCount}, {describe(state)}
+      {state.page.score.parts.length > 1 && <span className="current-track">{activeTrackName(state)} ·</span>}
+      <div className="position-bar">
+        <label>
+          Bar{" "}
+          <input
+            key={`${state.page.score.session}:${number}`}
+            name="bar"
+            defaultValue={number}
+            inputMode="numeric"
+            size={3}
+            autoComplete="off"
+          />
+        </label>{" "}
+        of {state.page.score.measureCount},
+      </div>
+      <span className="position-detail">{describe(state)}</span>
     </form>
   );
 }

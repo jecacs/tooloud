@@ -18,6 +18,7 @@ mod let_ring;
 mod markings;
 mod note_edits;
 mod note_rules;
+mod palm_mute;
 mod provisional_identities;
 mod rebased_approvals;
 mod structural_deletion;

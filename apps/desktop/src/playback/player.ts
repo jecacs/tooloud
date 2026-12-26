@@ -1,4 +1,4 @@
-import { type PreviewTransport, transportFor } from "./transport.ts";
+import { type PreviewLoop, type PreviewTransport, transportFor } from "./transport.ts";
 
 export interface PreviewCall {
   readonly session: string;
@@ -19,10 +19,20 @@ export interface PreviewBar {
   readonly end: number;
 }
 
+/** A Rust-issued local offset, its absolute score frame, and its display fraction. */
+export type PreviewAnchor = readonly [onset: string, frame: number, fraction: number];
+
 export interface Preview extends PreviewCall {
   readonly endFrame: number;
   readonly holds: readonly PreviewHold[];
   readonly bars: readonly PreviewBar[];
+  readonly cursor?: readonly (readonly PreviewAnchor[])[];
+}
+
+export interface PlaybackCursor {
+  readonly occurrence: number;
+  readonly frame: number;
+  readonly anchors: readonly PreviewAnchor[];
 }
 
 export interface PlaybackState {
@@ -30,6 +40,7 @@ export interface PlaybackState {
   readonly bar: number | null;
   readonly progress: number;
   readonly message: string | null;
+  readonly cursor?: PlaybackCursor;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -70,7 +81,7 @@ export class Player {
     }
   }
 
-  async play(session: string, revision: string, startBar: number, loopBar: boolean): Promise<void> {
+  async play(session: string, revision: string, startBar: number, loopBar: PreviewLoop): Promise<void> {
     if (this.disposed) return;
     this.release();
     let output: Output | undefined;

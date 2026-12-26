@@ -1,5 +1,15 @@
-.palette-grid .palette-let-ring {
-  grid-column: span 2;
+.palette-techniques {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.palette-techniques p {
+  grid-column: 1 / -1;
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
 }
 
 .inspector,

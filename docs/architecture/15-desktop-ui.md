@@ -2,6 +2,22 @@
 
 [Architecture](README.md) · [Editor plan](../plan/editor.md) · [Renderer decision](../development.md#decisions-and-failure-responses)
 
+## Repeating a passage in the local editor
+
+The [scope indicator](../compatibility/bar-action-scope.md) identifies the target of an edit. The preview captures its own [loop target](../compatibility/loop-range.md) once at Play. The active sheet and TAB use the same presentation time. Playing a passage does not change the document, focus, selection or history.
+
+```mermaid
+flowchart LR
+    Selection["Written bar selection or caret"] --> Range["Frozen performed range"]
+    Plan["Rust plan and occurrence anchors"] --> Range
+    Clock["Preview sample clock"] --> Frame["Current frame within the range"]
+    Range --> Frame
+    Frame --> Line["Linked staff and TAB playhead"]
+    Layout["Current layout and active part"] --> Line
+```
+
+The [Rust map](../compatibility/preview-position.md) separates performed frames from coordinates used for interpolation. [The overlay](../compatibility/score-playhead.md) uses the currently installed geometry. A missing map leaves the bar indicator available. Playback does not require the sheet to initiate a new layout on each tick.
+
 ## Workspace and background work
 
 **Proposed** · [S2](../compatibility/s2-desktop-editor.md) opens the first window, a Tauri shell with a TypeScript editor for the score. S5 joins the editor, arrangement, studio controls and proposal review.

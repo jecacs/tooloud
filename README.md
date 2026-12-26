@@ -14,6 +14,8 @@ Try [the two-guitar exercise](apps/desktop/README.md#edit-two-guitars) to edit o
 
 [Let ring](apps/desktop/README.md#let-a-string-ring) can extend the sound of one guitar string while the following notes are played on other strings. The written rhythm stays intact. A marked project needs a [compatible reader](docs/compatibility/let-ring-storage.md#record-compatibility).
 
+[Practise selected bars](apps/desktop/README.md#practise-a-passage) while the playhead follows notation and TAB. [Palm mute](apps/desktop/README.md#mute-a-single-string) shortens an individual tone in MIDI preview. Another string in the chord can keep ringing.
+
 ## What you should be able to ask
 
 | Musician's request | Planned result |

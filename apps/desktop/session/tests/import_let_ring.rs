@@ -113,7 +113,7 @@ fn refused(wire: Json) {
     let result = prepare(wire);
     assert!(!result.report.editable, "{:?}", result.report);
     assert!(result.project.is_none(), "{:?}", result.report);
-    diagnostic(&result, "gpLetRingProof");
+    diagnostic(&result, "gpMarkProof");
 }
 
 #[test]
@@ -341,23 +341,20 @@ fn reconstruction_requires_symmetric_scoped_proof_and_an_ordinary_fretted_note()
         (format!("{note}/tie_stop"), json!(true)),
         (format!("{note}/sound"), json!(0)),
         (format!("{note}/written"), Json::Null),
-        ("/gp_qualification/let_ring/tones".to_owned(), json!([])),
+        ("/gp_qualification/marks/tones".to_owned(), json!([])),
         (
-            "/gp_qualification/let_ring/tones/0/location/part".to_owned(),
+            "/gp_qualification/marks/tones/0/location/part".to_owned(),
             json!(2),
         ),
         (
-            "/gp_qualification/let_ring/tones/0/location/measure".to_owned(),
+            "/gp_qualification/marks/tones/0/location/measure".to_owned(),
             json!(2),
         ),
         (
-            "/gp_qualification/let_ring/tones/0/stop/string".to_owned(),
+            "/gp_qualification/marks/tones/0/stop/string".to_owned(),
             json!(6),
         ),
-        (
-            "/gp_qualification/let_ring/version".to_owned(),
-            json!("8.1"),
-        ),
+        ("/gp_qualification/marks/version".to_owned(), json!("8.1")),
         ("/report/source/version".to_owned(), Json::Null),
         ("/report/source/version".to_owned(), json!("7.2")),
         ("/report/source/format".to_owned(), json!("mxl")),
@@ -371,7 +368,7 @@ fn reconstruction_requires_symmetric_scoped_proof_and_an_ordinary_fretted_note()
         refused(changed);
     }
 
-    for field in ["gp_qualification", "let_ring"] {
+    for field in ["gp_qualification", "marks"] {
         let mut changed = wire.clone();
         if field == "gp_qualification" {
             changed.as_object_mut().unwrap().remove(field);
@@ -403,14 +400,14 @@ fn reconstruction_requires_symmetric_scoped_proof_and_an_ordinary_fretted_note()
     refused(moved);
 
     let mut duplicated = wire.clone();
-    let proof = duplicated["gp_qualification"]["let_ring"]["tones"]
+    let proof = duplicated["gp_qualification"]["marks"]["tones"]
         .as_array_mut()
         .unwrap();
     proof.push(proof[0].clone());
     refused(duplicated);
 
     let mut old_schema = wire;
-    old_schema["schema"] = json!(1);
+    old_schema["schema"] = json!(2);
     let result = prepare(old_schema);
     assert!(result.project.is_none());
     diagnostic(&result, "invalidCandidate");
@@ -427,34 +424,37 @@ fn xml_and_mxl_never_gain_a_gp_mark() {
         ])
     };
     let mxl = compressed(GUITAR);
-    let extension = GUITAR.replace("</technical>", "<LetRing/></technical>");
-    let mxl_extension = compressed(&extension);
-    for (name, input, bad) in [
-        ("plain.musicxml", GUITAR.as_bytes(), false),
-        ("plain.mxl", mxl.as_slice(), false),
-        ("extension.musicxml", extension.as_bytes(), true),
-        ("extension.mxl", mxl_extension.as_slice(), true),
-    ] {
-        let mut wire = worker(name, input);
+    for (name, input) in [("plain.musicxml", GUITAR.as_bytes()), ("plain.mxl", &mxl)] {
+        let wire = worker(name, input);
         let result = prepare(wire.clone());
-        assert_eq!(result.report.editable, !bad, "{:?}", result.report);
-        if bad {
-            assert!(result.project.is_none(), "{:?}", result.report);
-        } else {
-            assert!(
-                result
-                    .project
-                    .unwrap()
-                    .describe_notes()
-                    .all(|note| !note.let_ring())
-            );
-            let note = wire
-                .pointer_mut(FIRST_CHORD)
+        assert!(result.report.editable, "{:?}", result.report);
+        assert!(
+            result
+                .project
                 .unwrap()
-                .as_array_mut()
-                .unwrap();
-            note[0]["let_ring"] = json!(true);
-            refused(wire);
+                .describe_notes()
+                .all(|note| !note.let_ring() && !note.palm_mute())
+        );
+        for field in ["let_ring", "palm_mute"] {
+            let mut forged = wire.clone();
+            forged.pointer_mut(FIRST_CHORD).unwrap()[0][field] = json!(true);
+            refused(forged);
+        }
+    }
+
+    for mark in [
+        "<LetRing/>",
+        r#"<Property name="PalmMuted"><Enable/></Property>"#,
+    ] {
+        let extension = GUITAR.replace("</technical>", &format!("{mark}</technical>"));
+        let mxl_extension = compressed(&extension);
+        for (name, input) in [
+            ("extension.musicxml", extension.as_bytes()),
+            ("extension.mxl", &mxl_extension),
+        ] {
+            let result = prepare(worker(name, input));
+            assert!(!result.report.editable, "{:?}", result.report);
+            assert!(result.project.is_none(), "{:?}", result.report);
         }
     }
 }

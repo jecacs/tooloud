@@ -124,14 +124,22 @@ impl<'a> Reachability<'a> {
             }
             let node = lookup(&definitions.bars, id)?;
             let mut voices = refs(node, "Voices")?;
-            let voice_id = voices
-                .next()
-                .filter(|id| *id != "-1")
-                .ok_or_else(|| problem("gpVoice", "GP guitar needs voice 1 in every bar."))?;
-            if voices.any(|id| id != "-1") || !self.voices.insert(voice_id) {
+            let voice_id = voices.next().filter(|id| *id != "-1").ok_or_else(|| {
+                problem(
+                    "gpVoice",
+                    "A GP staff bar has no first voice. Voice 1 needs explicit notes or rests.",
+                )
+            })?;
+            if voices.any(|id| id != "-1") {
                 return Err(problem(
                     "gpVoice",
-                    "The GP score needs one independent voice per bar.",
+                    "A GP staff bar has an additional voice. Editing requires one voice per staff bar.",
+                ));
+            }
+            if !self.voices.insert(voice_id) {
+                return Err(problem(
+                    "gpVoice",
+                    "A GP staff bar reuses the first voice of another staff bar.",
                 ));
             }
             let voice = lookup(&definitions.voices, voice_id)?;

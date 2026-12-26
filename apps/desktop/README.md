@@ -81,6 +81,20 @@ Select the high E again. Turn **Let ring** off, play the passage, then Undo and 
 
 Try changing the fret, duplicating the bar and clearing the mark in the copy. The original keeps its own mark. Save, close and reopen to check both bars. Use this version or a newer compatible build to read [projects and history containing this technique](../../docs/compatibility/let-ring-storage.md#record-compatibility).
 
+## Practise a passage
+
+1. Open **Guitar riff, 256 bars**. Leave the editing caret in bar 1. In **Global view**, click bar number 2 and Shift-click number 3. Check the target in the footer. Whole-bar edits such as Cut affect all tracks, including any part hidden from the sheet.
+2. Enable **Loop bars** and start MIDI preview. Watch the line cross the staff and TAB and return to bar 2. Selecting another passage while listening leaves the current loop intact. Stop and start again to hear the new selection.
+3. Without a selection, Loop repeats the caret bar. With Loop off, Play starts at the caret and continues through the performance. A loop can span up to 64 consecutive written bars. If a repeat interrupts that order from the first performed occurrence, choose a shorter range.
+
+The [loop rules](../../docs/compatibility/loop-range.md) explain overlapping notes, rests and the two ends of the passage. The [playhead](../../docs/compatibility/score-playhead.md) follows the preview clock on the visible sheet. The editing caret stays independent.
+
+## Mute a single string
+
+Import the [Let ring exercise](../../tests/fixtures/import/let-ring/ring.gp) on Linux. Click the lower open E in the first TAB chord. Choose **Palm mute** in the editing palette. Check the selected note in the inspector. The high E keeps its Let ring mark. Clear one mark before applying the other to the same tone.
+
+At 120 quarter notes per minute, the low E now sounds for 0.25 seconds in MIDI preview. The high E rings for one second. The written quarter notes have not changed. The preview approximates damping with a shorter hold on its existing instrument. Try Undo and Redo, duplicate the bar, change only the copy, then Save and reopen. Keep a [compatible reader](../../docs/compatibility/palm-mute-storage.md) for projects containing new records.
+
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
@@ -104,7 +118,7 @@ Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `
 
 The import walkthrough runs on Linux. For a manual control, start with the empty guitar and type `0` on string 1 before step 2. Manual entry, MIDI preview and project storage still need native Apple Silicon qualification.
 
-1. In the Linux native editor, open the [one-bar guitar example](../../tests/fixtures/import/guitar.musicxml) through import review. Play starts at the selected bar. Expect one E4 and three beats of rest. Loop bar repeats the bar. Stop ends preview.
+1. In the Linux native editor, open the [one-bar guitar example](../../tests/fixtures/import/guitar.musicxml) through import review. With Loop off, Play starts at the caret bar. Expect one E4 and three beats of rest. Loop bar repeats the bar. Stop ends preview.
 2. Select fret 0 on string 1. Type `2` and press `Enter`. The staff shows F♯5 and the [MIDI preview](../../docs/compatibility/song-preview.md) sounds F♯4. This lightweight instrument works locally with a functioning output. Full project instruments and effects remain separate work.
 3. Press **Save** and note the assigned project number. Undo and Redo remain available in the same session. Each new explicit Save retains a version. After restarting Too Loud, choose the saved number from the project library. Play should now reproduce F♯4 with fresh session history.
 4. To leave an edited project, choose **Close project** and decide whether to save, discard or cancel. If the editor exits unexpectedly, the next open can offer the unsaved work separately. A recovery decision concerns the working copy. Earlier saved versions remain on disk.

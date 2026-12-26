@@ -114,10 +114,15 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         };
         let rhythm = *rhythm;
         losses.extend(rhythm_losses.iter().copied());
-        if let Some(properties) = optional(beat_node, "Properties")?
-            && properties.children.iter().any(beat_vibrato)
-        {
-            technique(review, "gpVibrato", "vibrato", location);
+        if let Some(properties) = optional(beat_node, "Properties")? {
+            for property in &properties.children {
+                if beat_vibrato(property) {
+                    technique(review, "gpVibrato", "vibrato", location);
+                }
+                if identified && let Some(message) = named_beat_effect(property) {
+                    track.losses.entry(message).or_insert(location);
+                }
+            }
         }
         extras_with(
             beat_node,
@@ -239,8 +244,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             }
         };
         losses.extend(checked.losses.iter().copied());
-        if checked.value.let_ring && !self.explicit_modern_version {
-            technique(review, "gpLetRing", "let ring", location);
+        if let Some(mark) = checked.value.mark.filter(|_| !self.explicit_modern_version) {
+            let (code, name) = mark.diagnostic();
+            technique(review, code, name, location);
         }
         for &(code, name) in &checked.techniques {
             technique(review, code, name, location);
@@ -287,7 +293,6 @@ fn note_property_technique(node: &Node) -> Option<(&'static str, &'static str)> 
         return None;
     }
     match node.attribute("name")? {
-        "PalmMuted" if enabled(node) => Some(("gpPalmMute", "palm mute")),
         "Slide"
             if plain_property(node, "Flags")
                 && node.children[0]
@@ -329,6 +334,20 @@ fn beat_vibrato(node: &Node) -> bool {
         && node.attribute("name") == Some("VibratoWTremBar")
         && plain_property(node, "Strength")
         && matches!(node.children[0].text(), "Slight" | "Wide")
+}
+
+fn named_beat_effect(node: &Node) -> Option<&'static str> {
+    if node.name != "Property"
+        || !plain_property(node, "Direction")
+        || !matches!(node.children[0].text(), "Up" | "Down")
+    {
+        return None;
+    }
+    match node.attribute("name")? {
+        "Brush" => Some("GP beat brush strokes are outside the editable profile."),
+        "PickStroke" => Some("GP beat pick stroke directions are outside the editable profile."),
+        _ => None,
+    }
 }
 
 fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhythm, Issue> {
@@ -405,11 +424,36 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         losses.insert("GP non-default note articulation is outside the editable profile.");
     }
     let properties = required(node, "Properties")?;
+    let palm_mute = property(properties, "PalmMuted")?;
+    if node.attribute("PalmMuted").is_some()
+        || palm_mute.is_some_and(|property| {
+            !property.has_only_attribute("name")
+                || !enabled(property)
+                || !properties.text().is_empty()
+        })
+    {
+        return Err(problem(
+            "gpPalmMute",
+            "A GP PalmMuted note property needs one empty Enable field and only its name attribute.",
+        ));
+    }
+    let mark = match (let_ring.is_some(), palm_mute.is_some()) {
+        (true, true) => {
+            return Err(problem(
+                "gpMarkConflict",
+                "A GP note cannot carry both Let ring and Palm mute.",
+            ));
+        }
+        (true, false) => Some(GpMark::LetRing),
+        (false, true) => Some(GpMark::PalmMute),
+        (false, false) => None,
+    };
     if properties.children.iter().any(|node| {
         !matches!(
             node.attribute("name"),
             Some("String" | "Fret" | "Midi" | "ConcertPitch" | "TransposedPitch")
-        ) && note_property_technique(node).is_none()
+        ) && !palm_mute.is_some_and(|property| std::ptr::eq(node, property))
+            && note_property_technique(node).is_none()
     }) {
         losses.insert("GP note properties outside source pitch and fingering are excluded.");
     }
@@ -452,7 +496,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         midi,
         concert,
         written,
-        let_ring: let_ring.is_some(),
+        mark,
     })
 }
 
