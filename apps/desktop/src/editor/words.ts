@@ -1,5 +1,5 @@
 import type { NoteBase, NoteView, Pitch, WrittenValue } from "@too-loud/notation-adapter";
-import { currentCell, currentStop, type EditorState, pitchAtCaret, selectedNote } from "./editor.ts";
+import { currentCell, currentStop, type EditorState, isTriplet, pitchAtCaret, selectedNote } from "./editor.ts";
 
 const SIGNS: Readonly<Record<number, string>> = { [-2]: "𝄫", [-1]: "♭", 0: "", 1: "♯", 2: "𝄪" };
 
@@ -16,8 +16,14 @@ export const BASE_NAMES: Readonly<Record<NoteBase, string>> = {
   hundredTwentyEighth: "128th",
 };
 
-const valueText = ({ base, dots }: WrittenValue): string =>
-  `${dots > 0 ? "dotted " : ""}${BASE_NAMES[base].toLowerCase()}`;
+const DOT_NAMES = ["", "dotted ", "double-dotted ", "triple-dotted ", "quadruple-dotted "];
+
+export function valueText(value: WrittenValue): string {
+  const { base, dots, tuplet } = value;
+  const length = `${DOT_NAMES[dots] ?? ""}${BASE_NAMES[base].toLowerCase()}`;
+  if (!tuplet) return length;
+  return isTriplet(value) ? `${length} triplet` : `${length} ${tuplet.actual}:${tuplet.normal} tuplet`;
+}
 
 /** Says where in its bar the caret is and what is there, for the eye and for screen readers. */
 export function describe(state: EditorState): string {
@@ -33,7 +39,8 @@ function contentText(state: EditorState): string {
   if (cell.kind === "rest") return `${valueText(cell.value)} rest`;
   const note = selectedNote(state);
   if (note) return `${noteText(note)}, ${valueText(cell.value)}`;
-  return cell.notes.length === 1 ? "a note on another string" : "notes on other strings";
+  const tones = cell.notes.length === 1 ? "a note on another string" : "notes on other strings";
+  return `${tones}, ${valueText(cell.value)}`;
 }
 
 function noteText({ written, sounding, stop, percussion, articulation }: NoteView): string {

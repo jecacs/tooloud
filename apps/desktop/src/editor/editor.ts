@@ -47,7 +47,21 @@ import { PlaybackFollow } from "./follow.ts";
 export const WINDOW = 16;
 
 /** The input durations, from long to short. */
-export const BASES: readonly NoteBase[] = ["whole", "half", "quarter", "eighth", "sixteenth", "thirtySecond"];
+export const BASES = [
+  "whole",
+  "half",
+  "quarter",
+  "eighth",
+  "sixteenth",
+  "thirtySecond",
+  "sixtyFourth",
+  "hundredTwentyEighth",
+] as const satisfies readonly NoteBase[];
+
+const TRIPLET = { actual: 3, normal: 2 } as const;
+
+export const isTriplet = ({ tuplet }: WrittenValue): boolean =>
+  tuplet?.actual === TRIPLET.actual && tuplet.normal === TRIPLET.normal;
 
 /** Something that the musician has to decide. Whatever is typed meanwhile waits for it. */
 type Question =
@@ -215,13 +229,14 @@ export type Gesture =
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
   | { readonly do: "selectAllBars" }
-  | { readonly do: "confirm" | "addTone" | "cancel" | "eraseDigit" | "delete" | "rest" | "dot" | "undo" | "redo" }
+  | { readonly do: "confirm" | "addTone" | "cancel" | "eraseDigit" | "delete" | "rest" | "triplet" | "undo" | "redo" }
   | { readonly do: "time" | "bar" | "line" | "string" | "semitone" | "length"; readonly by: -1 | 1 }
   | { readonly do: "edge"; readonly to: "first" | "last" }
   | { readonly do: "goto"; readonly bar: number }
   | { readonly do: "view"; readonly view: View }
   | { readonly do: "letter"; readonly letter: Pitch["step"] }
   | { readonly do: "base"; readonly base: NoteBase }
+  | { readonly do: "dot"; readonly dots?: 1 | 2 }
   | { readonly do: "choose"; readonly index: number }
   | { readonly do: "click"; readonly click: Click };
 
@@ -236,6 +251,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "delete",
   "rest",
   "dot",
+  "triplet",
   "string",
   "semitone",
   "length",
@@ -1526,7 +1542,15 @@ export class Editor {
       }
       case "dot": {
         const value = currentValue(this.#now());
-        return this.#setValue({ ...value, dots: value.dots === 0 ? 1 : 0 });
+        const dots = gesture.dots ?? 1;
+        return this.#setValue({ ...value, dots: value.dots === dots ? 0 : dots });
+      }
+      case "triplet": {
+        const value = currentValue(this.#now());
+        const triplet = isTriplet(value);
+        // A gesture queued at an earlier caret can reach a different written ratio.
+        if (value.tuplet && !triplet) return;
+        return this.#setValue({ ...value, tuplet: triplet ? null : TRIPLET });
       }
       case "rest":
         return this.#rest();
@@ -2623,7 +2647,6 @@ function matchesAdmittedWindow(admitted: AdmittedWindow, page: Page): boolean {
 }
 
 const EXACT_ONSET = /^(0|[1-9]\d{0,18})(\/[1-9]\d{0,19})?$/;
-const CARET_BASES: readonly NoteBase[] = [...BASES, "sixtyFourth", "hundredTwentyEighth"];
 type Fraction = readonly [numerator: bigint, denominator: bigint];
 
 function fraction(exact: Exact): Fraction {
@@ -2636,7 +2659,7 @@ const compare = ([a, b]: Fraction, [c, d]: Fraction): bigint => a * d - c * b;
 /** The written value expresses a length in quarters. This is used only to check a page. */
 function writtenLength({ base, dots, tuplet }: WrittenValue): Fraction {
   const dotted = (1n << BigInt(dots + 1)) - 1n;
-  const unit = 1n << BigInt(CARET_BASES.indexOf(base) + dots);
+  const unit = 1n << BigInt(BASES.indexOf(base) + dots);
   return [4n * dotted * BigInt(tuplet?.normal ?? 1), unit * BigInt(tuplet?.actual ?? 1)];
 }
 

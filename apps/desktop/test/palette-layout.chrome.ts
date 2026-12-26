@@ -10,7 +10,7 @@ beforeAll(async () => {
 });
 afterAll(() => desk?.end());
 
-const lengths = ["Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Dotted", "Rest"];
+const lengths = ["Whole", "Half", "Quarter", "Eighth", "Sixteenth", "Thirty-second", "Sixty-fourth", "Rest"];
 const paletteOf = (window: EditorWindow) => window.page.getByRole("complementary", { name: "Editing palette" });
 
 async function checkWideRhythm(rhythm: Locator) {
@@ -40,6 +40,19 @@ async function checkWideRhythm(rhythm: Locator) {
     expect(position.height, lengths[index]).toBeGreaterThanOrEqual(24);
     expect(position.hit, lengths[index]).toBe(true);
     right = position.x + position.width;
+  }
+  const second = ["Dotted", "Double-dotted", "Triplet", "128th"];
+  let secondRow: number | undefined;
+  for (const [index, name] of second.entries()) {
+    const tool = rhythm.getByRole("button", { name, exact: true });
+    expect(await tool.isEnabled(), name).toBe(true);
+    const box = await tool.boundingBox();
+    const above = positions[index];
+    if (!box || !above) throw new Error(`Missing rhythm position for ${name}.`);
+    expect(box.x, name).toBeCloseTo(above.x);
+    expect(box.y, name).toBeGreaterThanOrEqual(above.y + above.height);
+    secondRow ??= box.y;
+    expect(box.y, name).toBe(secondRow);
   }
 }
 

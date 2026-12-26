@@ -74,9 +74,25 @@ Read the [project compatibility notes](../../docs/compatibility/song-information
 
 ## Use the editing palette
 
-On a wide window the first rhythm row places six written lengths, the dot and the rest in eight columns. Narrower palettes wrap into shorter rows. Scroll within the palette to reach lower groups. Point at a symbol for its name. Keyboard Tab moves only through available actions.
+On a wide window the first rhythm row places seven written lengths from whole to sixty-fourth and the rest in eight columns. The next row has both dot controls, Triplet and the 128th note. Narrower palettes wrap into shorter rows. Scroll within the palette to reach lower groups. Point at a symbol for its name. Keyboard Tab moves only through available actions.
 
 The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
+
+## Enter an eighth-note triplet
+
+Open a blank guitar bar. In **Rhythm**, choose **Eighth** and then **Triplet**. Focus the sheet, enter fret **3**, press **Right**, enter **5**, press **Right**, enter **7** and press **Right** again. The caret reaches beat 2. Three equal notes have filled one quarter. Toggle **Triplet** again for regular eighths.
+
+In empty time the controls set the next input step. On an existing note, chord or rest they change the duration of that event. A chord keeps its pitches and fingerings. A longer value that would overlap the next event is refused. Undo reverses an accepted change in one step.
+
+| Control | Effect |
+|---|---|
+| A note from Whole through 128th | Choose a base and clear its dots and tuplet ratio. |
+| Longer or shorter, also `+` or `-` | Step through the eight bases, retaining the modifiers. |
+| Dotted, also `.` | Use one dot. Press again to clear it. |
+| Double-dotted | Use two dots instead of one. Press again to clear both. |
+| Triplet | Fit three of this value in the time of two. Toggle off to return to the ordinary value. |
+
+A double-dotted eighth lasts seven eighths of a quarter. A sixty-fourth and a 128th last one sixteenth and one thirty-second of a quarter respectively. A triplet applies to the current value only. Enter each member separately. Other tuplet ratios and automatic regrouping remain outside this control. The [rhythm checks](test/rhythm-tools.chrome.ts) follow exact positions, a marked chord, copying and saved versions. Existing import restrictions still apply. The session keeps exact rhythmic fractions. The drawing uses integer ticks internally, so spacing for very short mixed values can be approximate. Use the caret for the exact position.
 
 ## Follow the preview display
 

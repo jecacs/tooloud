@@ -10,6 +10,7 @@ interface ToolProps {
   readonly hint?: string;
   readonly pressed?: boolean;
   readonly disabled?: boolean;
+  readonly disabledReason?: string;
   readonly id?: string;
   readonly className?: string;
   readonly onUse: () => void;
@@ -17,7 +18,9 @@ interface ToolProps {
 }
 
 /** Pointer actions keep the current focus. Keyboard actions retain native button focus. */
-export function Tool({ label, hint, pressed, disabled, id, className, onUse, children }: ToolProps) {
+export function Tool({ label, hint, pressed, disabled, disabledReason, id, className, onUse, children }: ToolProps) {
+  const reason = disabled ? disabledReason : undefined;
+  const title = hint ? `${label} (${hint})` : label;
   return (
     <button
       type="button"
@@ -25,7 +28,8 @@ export function Tool({ label, hint, pressed, disabled, id, className, onUse, chi
       className={className}
       aria-label={label}
       aria-pressed={pressed}
-      title={hint ? `${label} (${hint})` : label}
+      aria-description={reason}
+      title={reason ? `${label} · ${reason}` : title}
       disabled={disabled}
       onPointerDown={(event) => event.preventDefault()}
       onClick={onUse}

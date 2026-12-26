@@ -57,11 +57,19 @@ export function Icon({ name }: { readonly name: IconName }) {
   );
 }
 
-const FLAGS: Partial<Record<NoteBase, number>> = { eighth: 1, sixteenth: 2, thirtySecond: 3 };
+const FLAGS: Partial<Record<NoteBase, number>> = {
+  eighth: 1,
+  sixteenth: 2,
+  thirtySecond: 3,
+  sixtyFourth: 4,
+  hundredTwentyEighth: 5,
+};
 
 /** A plain note, drawn here so that the buttons need no font. */
-export function NoteIcon({ base, dotted = false }: { readonly base: NoteBase; readonly dotted?: boolean }) {
+export function NoteIcon({ base }: { readonly base: NoteBase }) {
   const open = base === "whole" || base === "half";
+  const flags = FLAGS[base] ?? 0;
+  const spacing = flags > 3 ? 2.7 : 4;
   return (
     <svg viewBox="0 0 20 26" width="16" height="20" aria-hidden="true" focusable="false">
       <ellipse
@@ -75,17 +83,16 @@ export function NoteIcon({ base, dotted = false }: { readonly base: NoteBase; re
         strokeWidth="1.8"
       />
       {base !== "whole" && <path d="M12.6 18.6V2.5" stroke="currentColor" strokeWidth="1.7" />}
-      {Array.from({ length: FLAGS[base] ?? 0 }, (_, flag) => (
+      {Array.from({ length: flags }, (_, flag) => (
         <path
           // biome-ignore lint/suspicious/noArrayIndexKey: the flags never change places
           key={flag}
-          d={`M12.6 ${2.6 + flag * 4}c.4 3 4.8 3.4 4.2 7.6`}
+          d={`M12.6 ${2.6 + flag * spacing}c.4 3 4.8 3.4 4.2 7.6`}
           fill="none"
           stroke="currentColor"
           strokeWidth="1.8"
         />
       ))}
-      {dotted && <circle cx="17" cy="20" r="1.7" fill="currentColor" />}
     </svg>
   );
 }

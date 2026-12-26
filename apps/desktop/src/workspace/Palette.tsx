@@ -1,3 +1,4 @@
+import type { NoteBase } from "@too-loud/notation-adapter";
 import type { ReactNode } from "react";
 import {
   BASES,
@@ -8,6 +9,7 @@ import {
   type Editor,
   type EditorState,
   type Gesture,
+  isTriplet,
   markedTechnique,
   pitchAtCaret,
   selectedNote,
@@ -15,7 +17,7 @@ import {
   type TechniqueKind,
   techniqueEdit,
 } from "../editor/editor.ts";
-import { BASE_NAMES } from "../editor/words.ts";
+import { BASE_NAMES, valueText } from "../editor/words.ts";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
 import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
@@ -45,9 +47,6 @@ const measureTools: readonly PlannedTool[] = [
 ];
 
 const rhythmTools: readonly PlannedTool[] = [
-  ["Sixty-fourth", "shortNote"],
-  ["Double-dotted", "doubleDot"],
-  ["Tuplet", "tuplet"],
   ["Tie", "tie"],
   ["Natural", "natural"],
   ["Fermata", "fermata"],
@@ -133,6 +132,11 @@ export function Palette({
   };
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
+  const triplet = isTriplet(value);
+  const rhythmAvailability = (reason?: string) => {
+    const disabledReason = editingBlocked ? "The score position is unavailable for editing" : reason;
+    return disabledReason ? { disabled: true, disabledReason } : { disabled: false };
+  };
   const cell = currentCell(state);
   const note = selectedNote(state);
   const mark = markedTechnique(note);
@@ -259,6 +263,18 @@ export function Palette({
       </Tool>
     ));
 
+  const baseTool = (base: NoteBase) => (
+    <Tool
+      key={base}
+      label={BASE_NAMES[base]}
+      pressed={value.base === base}
+      {...rhythmAvailability()}
+      onUse={perform({ do: "base", base })}
+    >
+      <NoteIcon base={base} />
+    </Tool>
+  );
+
   return (
     <aside className="editing-palette palette-content" aria-label="Editing palette">
       <div className="palette-section">
@@ -331,30 +347,60 @@ export function Palette({
       </div>
       <div className="palette-section">
         <h2>Rhythm</h2>
-        <fieldset className="palette-grid" aria-label="Note length" disabled={editingBlocked}>
-          {BASES.map((base) => (
-            <Tool
-              key={base}
-              label={BASE_NAMES[base]}
-              pressed={value.base === base}
-              onUse={perform({ do: "base", base })}
-            >
-              <NoteIcon base={base} />
-            </Tool>
-          ))}
-          <Tool label="Dotted" hint="." pressed={value.dots > 0} onUse={perform({ do: "dot" })}>
-            <NoteIcon base="quarter" dotted />
-          </Tool>
-          <Tool label="Rest" hint="R" disabled={!pending && cell.kind === "rest"} onUse={perform({ do: "rest" })}>
+        <fieldset
+          className="palette-grid"
+          aria-label="Note length"
+          aria-description={`Current length: ${valueText(value)}`}
+          disabled={editingBlocked}
+        >
+          {BASES.slice(0, -1).map(baseTool)}
+          <Tool
+            label="Rest"
+            hint="R"
+            pressed={cell.kind === "rest"}
+            {...rhythmAvailability(!pending && cell.kind === "rest" ? "There is already a rest here" : undefined)}
+            onUse={perform({ do: "rest" })}
+          >
             <Icon name="rest" />
           </Tool>
-          <Tool label="Longer note length" hint="+" disabled={duration <= 0} onUse={perform({ do: "length", by: 1 })}>
+          <Tool
+            label="Dotted"
+            hint="."
+            pressed={value.dots === 1}
+            {...rhythmAvailability()}
+            onUse={perform({ do: "dot" })}
+          >
+            <PaletteGlyph name="dot" />
+          </Tool>
+          <Tool
+            label="Double-dotted"
+            pressed={value.dots === 2}
+            {...rhythmAvailability()}
+            onUse={perform({ do: "dot", dots: 2 })}
+          >
+            <PaletteGlyph name="doubleDot" />
+          </Tool>
+          <Tool
+            label="Triplet"
+            pressed={triplet}
+            {...rhythmAvailability(value.tuplet && !triplet ? "This value has a different tuplet ratio" : undefined)}
+            onUse={perform({ do: "triplet" })}
+          >
+            <PaletteGlyph name="triplet" />
+          </Tool>
+          {baseTool("hundredTwentyEighth")}
+          <Tool
+            label="Longer note length"
+            hint="+"
+            {...rhythmAvailability(duration === 0 ? "Whole is the longest base length" : undefined)}
+            onUse={perform({ do: "length", by: 1 })}
+          >
             <Icon name="plus" />
           </Tool>
           <Tool
             label="Shorter note length"
             hint="−"
-            disabled={duration < 0 || duration === BASES.length - 1}
+            {...rhythmAvailability(duration === BASES.length - 1 ? "128th is the shortest base length" : undefined)}
             onUse={perform({ do: "length", by: -1 })}
           >
             <Icon name="minus" />

@@ -14,9 +14,9 @@ const strokes = {
   repeatEnd: "M17 4v16m-4-16v16M7 9h.5M7 15h.5",
   ending: "M4 18V6h16M8 10l2-1v7m-2 0h4",
   coda: "M4 12h16M12 4v16m6-8a6 6 0 1 1-12 0 6 6 0 1 1 12 0",
-  shortNote: "M10 19V3c0 3 5 2 5 5m-5-2c0 3 5 2 5 5m-5-2c0 3 5 2 5 5m-5-2c0 3 5 2 5 5m-5 2c-4-2-8 1-5 3 3 1 5-1 5-3",
-  doubleDot: "M5 12h1m11 0h1",
-  tuplet: "M3 12V8h4m10 0h4v4m-11-4h4l-2 3c4 0 2 5-2 4",
+  dot: "M11.5 12h1",
+  doubleDot: "M7 12h1m8 0h1",
+  triplet: "M2.5 14V9h5m9 0h5v5M10 6h4l-2.5 3c3-.5 3.8 3.8.9 4.2-.9.1-1.6-.2-2.2-.8",
   tie: "M4 13c4 6 12 6 16 0M5 9h3m8 0h3",
   natural: "M8 4v13l7-2v5m0-14v6l-7 2",
   fermata: "M3 15a9 9 0 0 1 18 0m-9-1h.5",
@@ -56,7 +56,7 @@ export function PaletteGlyph({ name }: { readonly name: PaletteGlyphName }) {
         d={strokes[name]}
         fill="none"
         stroke="currentColor"
-        strokeWidth={name === "staccato" || name === "doubleDot" ? 3 : 1.65}
+        strokeWidth={name === "staccato" || name === "dot" || name === "doubleDot" ? 3 : 1.65}
         strokeLinecap="round"
         strokeLinejoin="round"
       />
