@@ -1,6 +1,6 @@
 # Dry capture and checked writer progress
 
-[Architecture](README.md) · [Capture plan](../plan/audio.md#a5) · [Native boundary](../adr/0003-foundations.md#native-boundary)
+[Architecture](README.md) · [Capture plan](../plan/audio.md#a5) · [Native boundary](../adr/0003-foundations.md#native-boundary) · [Device periods](../adr/0007-device-period-handoff.md)
 
 ## Admit selected input before optional DSP
 
@@ -23,7 +23,22 @@ flowchart TD
 
 Registration includes take and source identity, channels, format, source offsets, project position and latency correction, including for an unsaved project. The callback uses prepared memory. File work stays on the writer thread. Measure graph compensation separately from hardware placement correction and apply each once.
 
-Dry-frame continuity and audible monitoring continuity require separate evidence. A thread in the plugin process cannot establish survival of a plugin crash. Live capture depends on A4, P1 and G3, with G2 also required on macOS.
+**Implemented** in [A2a](../compatibility/a2a-dry-first-handoff.md): the way from the numbered inputs through the copy and the bounded queue to the reader of the queue. A synthetic device feeds the consumer used by the A5a writer.
+
+- Control arms a take with an identity and a selection of inputs. Before the first sample the reader learns the identity, the device epoch and its rate, the inputs and the first frame.
+- Every frame arrives once, in order, with its number and its bits unchanged, or it lies in a gap whose first frame and length the reader can state. A period is admitted whole or not at all.
+- Each read returns at most 4,096 frames regardless of the number of selected inputs.
+- A stop, a device that stops and a lease that control no longer renews each end the take with a reason of its own. A period ending exactly at the unextended lease bound belongs to the take and closes it. A period crossing the bound stays out. The end arrives also when the queue is full. The next take waits until the reader has released the one before.
+
+### A5a writer
+
+The [generated-input checkpoint and commands](../../crates/capture/README.md) exercise this path through the real A2a consumer. See [measurements and limits](../compatibility/a5a-checked-writer.md). The store resolves its existing root when the handle is created. One stable lock in that directory protects registration before arm, the writer through finalization and the [later scanner](13-storage-and-recovery.md#a5a-test-store) in turn.
+
+The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer synchronizes each range of complete interleaved frames and its segment directory entry before publishing a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
+
+Cancellation before the first period produces no consumer event. The recorder owns the original A2a callback and lends access to its period method. Device closure therefore returns the callback to its own control endpoint before signaling quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.
+
+Dry-frame continuity and audible monitoring continuity require separate evidence. A2a [measures both](../compatibility/a2a-dry-first-handoff.md#the-fault-run-and-the-long-run) for a synthetic effect: the take is whole, and the monitor is silent while there is no worker that answers. A thread in the plugin process cannot establish survival of a plugin crash. Live capture depends on A4, P1 and G3, with G2 also required on macOS.
 
 ## Hands-free recording
 
@@ -77,6 +92,6 @@ stateDiagram-v2
     Released --> Reconcile
 ```
 
-Track attempted, confirmed and unconfirmed extents separately. Preserve prior audio and uncertain tails after failure. Segment rollover and partial channel frames require explicit validation. On loss of desktop control, finish the active take within the defined shutdown window.
+Track attempted, confirmed and unconfirmed extents separately. Preserve prior audio and uncertain tails after failure. Segment rollover and partial channel frames require explicit validation. On loss of desktop control, finish the active take within the defined shutdown window. The lease of A2a bounds the admission of input for that case.
 
 [Storage and recovery](13-storage-and-recovery.md) covers validation into new media, all-registration reconciliation, closed but unattached takes and atomic attachment receipts. A restarted desktop must not repair or reopen media while the previous writer still owns it. Process-exit tests and power-loss qualification establish different guarantees.

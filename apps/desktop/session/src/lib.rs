@@ -650,6 +650,15 @@ impl Session {
                 note: self.note(note)?,
                 enabled: *enabled,
             },
+            Edit::SetArticulation(ArticulationEdit {
+                note,
+                articulation,
+                enabled,
+            }) => Command::SetArticulation {
+                note: self.note(note)?,
+                articulation: (*articulation).into(),
+                enabled: *enabled,
+            },
             Edit::ChangeDuration { event, value } => Command::ChangeDuration {
                 event: EventRef::Existing(self.event(event)?),
                 value: written_value(*value)?,

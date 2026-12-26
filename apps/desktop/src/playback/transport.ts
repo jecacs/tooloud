@@ -3,6 +3,7 @@ import type { PlaybackCursor, Preview, PreviewBar, PreviewHold } from "./player.
 const LOOKAHEAD_SECONDS = 0.1;
 const LEAD_SECONDS = 0.03;
 const LEVEL_RAMP_SECONDS = 0.015;
+const DEAD_STROKE_MILLISECONDS = 60;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
 const MAX_CURSOR_ANCHORS = 32_768;
@@ -14,7 +15,7 @@ export const MAX_BAR_RANGE = 64;
 export type PreviewLoop = boolean | { readonly throughBar: number };
 
 interface Voice {
-  readonly oscillator: OscillatorNode;
+  readonly source: AudioScheduledSourceNode;
   readonly envelope: GainNode;
   readonly endFrame: number;
 }
@@ -32,6 +33,7 @@ export class PreviewTransport {
   private readonly normalizedGain: number;
   private levelRamp: { from: number; to: number; start: number };
   private readonly voices = new Set<Voice>();
+  private stroke: AudioBuffer | undefined;
   private nextHold = 0;
   private passStart: number;
 
@@ -54,7 +56,12 @@ export class PreviewTransport {
     const gain = this.normalizedGain * level;
     this.bus.gain.value = gain;
     this.levelRamp = { from: gain, to: gain, start: context.currentTime };
-    this.bus.connect(context.destination);
+    try {
+      this.bus.connect(context.destination);
+    } catch (error) {
+      this.bus.disconnect();
+      throw error;
+    }
   }
 
   setLevel(level: number): void {
@@ -120,8 +127,11 @@ export class PreviewTransport {
   dispose(): void {
     this.bus.disconnect();
     for (const voice of this.voices) {
-      voice.oscillator.stop();
-      this.forget(voice);
+      try {
+        voice.source.stop();
+      } finally {
+        this.forget(voice);
+      }
     }
   }
 
@@ -131,6 +141,11 @@ export class PreviewTransport {
 
   private sound(hold: PreviewHold, startFrame: number, endFrame: number): void {
     const { sampleRate } = this.context;
+    let stroke: AudioBuffer | undefined;
+    if (hold.dead === true) {
+      this.stroke ??= deadStroke(this.context);
+      stroke = this.stroke;
+    }
     const start = startFrame / sampleRate;
     const end = endFrame / sampleRate;
     const length = end - start;
@@ -139,38 +154,70 @@ export class PreviewTransport {
     const release = Math.min(0.018, length / 4);
     const decay = Math.min(0.075, (length - attack - release) / 2);
 
-    const oscillator = this.context.createOscillator();
-    oscillator.type = "triangle";
-    oscillator.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
-    const envelope = this.context.createGain();
-    envelope.gain.setValueAtTime(0, start);
-    envelope.gain.linearRampToValueAtTime(peak, start + attack);
-    envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
-    envelope.gain.setValueAtTime(peak * 0.3, end - release);
-    envelope.gain.linearRampToValueAtTime(0, end);
-    const voice = { oscillator, envelope, endFrame };
-    oscillator.onended = () => this.forget(voice);
-    this.voices.add(voice);
-
+    const source = stroke ? this.context.createBufferSource() : this.context.createOscillator();
+    let envelope: GainNode | undefined;
+    let started = false;
     try {
-      oscillator.connect(envelope);
+      if ("frequency" in source) {
+        source.type = "triangle";
+        source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
+      } else {
+        source.buffer = stroke ?? null;
+      }
+      envelope = this.context.createGain();
+      envelope.gain.setValueAtTime(0, start);
+      envelope.gain.linearRampToValueAtTime(peak, start + attack);
+      envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
+      envelope.gain.setValueAtTime(peak * 0.3, end - release);
+      envelope.gain.linearRampToValueAtTime(0, end);
+      source.connect(envelope);
       envelope.connect(this.bus);
       // The audio clock may advance while this voice is being set up.
       if (this.context.currentTime > start) throw new Error(UNDERRUN);
-      oscillator.start(start);
+      source.start(start);
+      started = true;
+      source.stop(end);
+      const voice = { source, envelope, endFrame };
+      source.onended = () => this.forget(voice);
+      this.voices.add(voice);
     } catch (error) {
-      this.forget(voice);
+      try {
+        if (started) source.stop();
+      } finally {
+        source.disconnect();
+        envelope?.disconnect();
+      }
       throw error;
     }
-    oscillator.stop(end);
   }
 
   private forget(voice: Voice): void {
     if (!this.voices.delete(voice)) return;
-    voice.oscillator.onended = null;
-    voice.oscillator.disconnect();
+    voice.source.onended = null;
+    voice.source.disconnect();
     voice.envelope.disconnect();
   }
+}
+
+function deadStrokeFrames(rate: number): number {
+  return Math.floor((rate * DEAD_STROKE_MILLISECONDS) / 1000);
+}
+
+// One mono buffer per output. Each Dead attack starts its own source from the
+// beginning of this decaying, deterministic noise burst at the actual output rate.
+function deadStroke(context: BaseAudioContext): AudioBuffer {
+  const { sampleRate } = context;
+  const buffer = context.createBuffer(1, deadStrokeFrames(sampleRate), sampleRate);
+  const samples = buffer.getChannelData(0);
+  let seed = 0x9e3779b9;
+  for (let frame = 0; frame < samples.length; frame += 1) {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    const noise = (seed >>> 0) / 0x80000000 - 1;
+    samples[frame] = noise * (1 - frame / samples.length) ** 3;
+  }
+  return buffer;
 }
 
 export function transportFor(
@@ -180,7 +227,7 @@ export function transportFor(
   loop: PreviewLoop,
   level = 1,
 ): PreviewTransport {
-  const polyphony = validate(preview, context.sampleRate);
+  const { holds: effectiveHolds, polyphony } = validate(preview, context.sampleRate);
   const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
   const bar = preview.bars[firstBar];
   if (!bar) throw new Error("This bar has no performed occurrence.");
@@ -200,7 +247,7 @@ export function transportFor(
   }
   const from = bar.start;
   const to = looping ? lastBar.end : preview.endFrame;
-  const holds = preview.holds.flatMap((hold) =>
+  const holds = effectiveHolds.flatMap((hold) =>
     hold.end <= from || hold.start >= to
       ? []
       : [{ ...hold, start: Math.max(hold.start, from) - from, end: Math.min(hold.end, to) - from }],
@@ -227,7 +274,7 @@ export function transportFor(
   );
 }
 
-function validate(preview: Preview, rate: number): number {
+function validate(preview: Preview, rate: number): { holds: PreviewHold[]; polyphony: number } {
   const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max;
@@ -249,15 +296,13 @@ function validate(preview: Preview, rate: number): number {
   }
   if (end !== preview.endFrame) throw invalid();
 
-  // Release before attack at a shared frame. Normalize for this score's
-  // maximum possible number of simultaneous voices, including duplicate keys
-  // from different parts.
-  const ends = preview.holds.map((hold) => hold.end).sort((a, b) => a - b);
-  let polyphony = 0;
-  let released = 0;
+  // Validate raw intervals before capping Dead at its original attack. Slicing
+  // and normalization both use this audible interval.
+  const strokeFrames = deadStrokeFrames(rate);
   let priorStart = 0;
-  for (const [index, hold] of preview.holds.entries()) {
+  const holds = preview.holds.map((hold) => {
     if (
+      ("dead" in hold && hold.dead !== true) ||
       !integer(hold.key, 0, 127) ||
       !integer(hold.velocity, 1, 127) ||
       !integer(hold.start, priorStart, preview.endFrame) ||
@@ -265,12 +310,22 @@ function validate(preview: Preview, rate: number): number {
     ) {
       throw invalid();
     }
+    priorStart = hold.start;
+    return hold.dead === true ? { ...hold, end: Math.min(hold.end, hold.start + strokeFrames) } : hold;
+  });
+
+  // Release before attack at a shared frame. Normalize for this score's
+  // maximum possible number of simultaneous voices, including duplicate keys
+  // from different parts.
+  const ends = holds.map((hold) => hold.end).sort((a, b) => a - b);
+  let polyphony = 0;
+  let released = 0;
+  for (const [index, hold] of holds.entries()) {
     while ((ends[released] ?? Number.POSITIVE_INFINITY) <= hold.start) released += 1;
     polyphony = Math.max(polyphony, index + 1 - released);
-    priorStart = hold.start;
   }
   if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
-  return polyphony;
+  return { holds, polyphony };
 }
 
 /** A malformed or unavailable display map leaves the audio plan intact. */

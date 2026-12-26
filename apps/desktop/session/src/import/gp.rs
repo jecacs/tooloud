@@ -19,7 +19,7 @@ use zip::write::SimpleFileOptions;
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
     archive::Archive,
-    build::{GP_TRACK_LIMIT, GpMark, GpMarks, GpQualification},
+    build::{GP_TRACK_LIMIT, GpBlankSuffix, GpMark, GpMarks, GpQualification, GpWrittenOccurrence},
     parse_musicxml, xml,
 };
 
@@ -55,6 +55,12 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
         Ok((mut projection, qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             restore_source_locations(&mut candidate, &mut projection);
+            if qualification
+                .as_ref()
+                .is_some_and(|proof| proof.blank_suffix.is_some())
+            {
+                candidate.report.capabilities.push("gpBlankSuffix".into());
+            }
             candidate.gp_qualification = qualification;
             candidate
         }
@@ -101,12 +107,16 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                         return;
                     };
                     note.location.element = child.source_beat;
-                    if let Some((kind, stop)) = child.mark.take() {
+                    if let Some((kind, stop, written_midi)) = child.mark.take() {
                         if event.grace.is_some()
                             || note.tie_start
                             || note.tie_stop
                             || note.stop != Some(stop)
-                            || note.written.is_none()
+                            || note
+                                .written
+                                .and_then(crate::Pitch::spelled)
+                                .map(SpelledPitch::midi)
+                                != Some(written_midi)
                             || note.sound.is_some()
                         {
                             let location = note.location;
@@ -117,7 +127,7 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                             );
                             return;
                         }
-                        (note.let_ring, note.palm_mute) = kind.flags();
+                        note.mark = Some(kind);
                     }
                 }
             }
@@ -179,6 +189,7 @@ fn load(
                 final_trailing_gap: profile.allow_trailing_gap,
                 additional_dynamics: Vec::new(),
                 marks: None,
+                blank_suffix: None,
             })
         } else {
             None
@@ -328,9 +339,10 @@ fn finish_gpif(
     // Keep an independent source loss ahead of qualification diagnostics.
     let mut qualification =
         qualify_tracks(source.format, &inspected, review).filter(|_| review.losses.is_empty());
-    let mut marks = projection::MarkProjection::Legacy;
-    if let Some(version) = source.modern_gp_version() {
-        marks = projection::MarkProjection::Compare;
+    let mut marks = projection::MarkProjection::Compare;
+    let explicit_modern = source.modern_gp_version().is_some();
+    let gpx = source.format == SourceFormat::Gp6;
+    if explicit_modern || gpx {
         // The resolver keeps this structure for review. Its display losses
         // supply the reason the score cannot be opened for editing.
         let structural_review = inspected.first().is_some_and(|track| {
@@ -340,26 +352,28 @@ fn finish_gpif(
                     .iter()
                     .any(|bar| bar.repeat_start || bar.repeat_count != 0)
         });
-        if structural_review {
-            qualification = None;
-        }
         let tones = || {
             inspected
                 .iter()
                 .enumerate()
                 .flat_map(|(part, track)| track.marked_tones(part as u16 + 1))
+                .filter(|tone| !gpx || tone.kind == GpMark::Dead)
         };
+        if structural_review && (explicit_modern || tones().next().is_some()) {
+            qualification = None;
+        }
         if let Some(proof) = &mut qualification {
             let tones: Vec<_> = tones().collect();
             if !tones.is_empty() {
                 proof.marks = Some(GpMarks {
-                    version: version.to_owned(),
+                    format: source.format,
+                    version: source.version.clone(),
                     tones,
                 });
                 marks = projection::MarkProjection::Preserve;
             }
         } else {
-            for kind in [GpMark::LetRing, GpMark::PalmMute] {
+            for kind in GpMark::ALL {
                 if let Some(first) = tones().find(|tone| tone.kind == kind) {
                     let (code, name) = kind.diagnostic();
                     if structural_review {
@@ -368,13 +382,10 @@ fn finish_gpif(
                                 .at(first.location),
                         );
                     } else {
-                        let message = match kind {
-                            GpMark::LetRing => {
-                                "Let ring requires a qualified Guitar Pro 7 or 8 score."
-                            }
-                            GpMark::PalmMute => {
-                                "Palm mute requires a qualified Guitar Pro 7 or 8 score."
-                            }
+                        let message = if kind == GpMark::Dead {
+                            "Dead notes require a qualified Guitar Pro 6 filesystem or an explicitly identified Guitar Pro 7 or 8 score.".into()
+                        } else {
+                            format!("The {name} mark requires a qualified Guitar Pro 7 or 8 score.")
                         };
                         review
                             .losses
@@ -383,6 +394,53 @@ fn finish_gpif(
                 }
             }
         }
+    }
+    if let Some(first) = inspected[0].bars.iter().position(|bar| bar.blank) {
+        let (Some(proof), Some(version)) = (&mut qualification, source.modern_gp_version()) else {
+            if !review.losses.is_empty() {
+                // Refuse the blank-bearing file and retain any independent reason.
+                return Err(review.losses.remove(0));
+            }
+            return Err(problem(
+                "gpVoice",
+                "The source's blank bars require an ordinary qualified GP7 or GP8 score.",
+            )
+            .at(Location {
+                part: 1,
+                staff: 1,
+                measure: first as u16 + 1,
+                ..Location::default()
+            }));
+        };
+        let written_parts = inspected
+            .iter()
+            .map(|track| {
+                track.bars[..first]
+                    .iter()
+                    .map(|bar| {
+                        bar.beats
+                            .iter()
+                            .map(|beat| {
+                                let (value, _) = beat.rhythm.written_value()?;
+                                Ok(GpWrittenOccurrence {
+                                    length: value.length().value().into(),
+                                    tones: beat.notes.len(),
+                                })
+                            })
+                            .collect::<Result<Vec<_>, Issue>>()
+                    })
+                    .collect::<Result<Vec<_>, Issue>>()
+            })
+            .collect::<Result<Vec<_>, Issue>>()?;
+        let bars = &inspected[0].bars;
+        proof.blank_suffix = Some(GpBlankSuffix {
+            version: version.to_owned(),
+            content_id: source.content_id.clone(),
+            first_measure: first as u16 + 1,
+            measure_count: (bars.len() - first) as u16,
+            meters: bars.iter().map(|bar| bar.meter).collect(),
+            written_parts,
+        });
     }
     let rendered = projection::score_xml(&scores, Some(&inspected), marks)?;
     Ok((rendered, qualification))

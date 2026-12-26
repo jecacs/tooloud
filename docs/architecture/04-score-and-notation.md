@@ -9,9 +9,9 @@
 ```mermaid
 flowchart TB
     G["Source note g1"] --> V["Read-only musical projections"]
-    G --> A["Per-tone Palm mute or Let ring"]
+    G --> A["Optional technique on this string"]
     A --> V
-    A --> D["Performed release before hold merging"]
+    A --> D["Attack, release and pitched or unpitched output"]
     V --> N["Notation E5"]
     V --> T["TAB string 1, fret 0"]
     V --> P["Playback MIDI 64"]
@@ -24,7 +24,7 @@ On standard guitar with capo 0, `g1` stores spelled sounding E4 and the chosen s
 
 A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement as a preview without publishing it. In M0.3 a command carries the edit as typed intent with the project identity, expected revision and key, and the command path recomputes the replacement on the authoritative snapshot. A preview alone establishes neither authority nor freshness. Both views refresh from the acknowledged snapshot. Their hit-test geometry belongs to one drawing of one revision, so a resize cannot change musical identity or make an obsolete rectangle current. See [the desktop page](15-desktop-ui.md#which-note-did-the-musician-click).
 
-An ordinary guitar tone can carry [Palm mute](../compatibility/palm-mute-core.md) or [Let ring](../compatibility/let-ring-core.md). A chord can contain both on different strings. A single tone cannot carry both. The [plan compiler](../compatibility/palm-mute-playback.md) determines the release for each performed note before combining overlapping holds. The written duration and fingering stay on the original tone.
+A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-core.md), [Let ring](../compatibility/let-ring-core.md) and [five articulations](../compatibility/fretted-articulation-core.md). Each string in a chord has its own choice. The [plan compiler](../compatibility/articulation-playback.md) determines emphasis and release per tone. It keeps Dead strokes separate from overlapping pitched holds. The written duration and fingering stay on the original tone.
 
 ## Invalid structure and conflicting fingering differ
 

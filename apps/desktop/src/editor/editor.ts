@@ -2,6 +2,7 @@ import type {
   BarView,
   Cell,
   Exact,
+  FrettedArticulation,
   Name,
   NoteBase,
   NoteView,
@@ -38,6 +39,8 @@ import type {
   Submitted,
 } from "../session/protocol.ts";
 
+import { PlaybackFollow } from "./follow.ts";
+
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
 
@@ -71,16 +74,25 @@ interface BarDecision {
 }
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
+type TechniqueEdit = Extract<Edit, { do: "setLetRing" | "setPalmMute" | "setArticulation" }>;
+export type TechniqueKind = Exclude<TechniqueEdit["do"], "setArticulation"> | FrettedArticulation;
+
 export const TECHNIQUES = {
   setLetRing: "Let ring",
   setPalmMute: "Palm mute",
-} as const;
-
-export type TechniqueKind = keyof typeof TECHNIQUES;
-type TechniqueEdit = Extract<Edit, { do: TechniqueKind }>;
+  dead: "Dead note",
+  staccato: "Staccato",
+  accent: "Accent",
+  heavyAccent: "Heavy accent",
+  tenuto: "Tenuto",
+} as const satisfies Record<TechniqueKind, string>;
 
 export function isTechnique(edit: Gesture | Edit): edit is TechniqueEdit {
-  return edit.do === "setLetRing" || edit.do === "setPalmMute";
+  return edit.do === "setLetRing" || edit.do === "setPalmMute" || edit.do === "setArticulation";
+}
+
+function techniqueKind(edit: TechniqueEdit): TechniqueKind {
+  return edit.do === "setArticulation" ? edit.articulation : edit.do;
 }
 
 interface AdmittedWindow {
@@ -191,6 +203,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "addTone",
   "setLetRing",
   "setPalmMute",
+  "setArticulation",
   "eraseDigit",
   "delete",
   "rest",
@@ -275,12 +288,16 @@ export class ImportReplyLost extends Error {
 export class Editor {
   readonly #port: SessionPort;
   readonly #listeners = new Set<() => void>();
-  readonly #techniqueQueueListeners = new Set<() => void>();
+  readonly #queueAvailabilityListeners = new Set<() => void>();
   readonly #playbackListeners = new Set<() => void>();
   readonly #levelListeners = new Set<() => void>();
   readonly #makePlayer: MakePlayer;
   #transport: Transport = { ...STOPPED, loop: false };
-  #playback: { player?: PreviewPlayer } | null = null;
+  #playback: { readonly id: number; player?: PreviewPlayer } | null = null;
+  #nextPlay = 0;
+  readonly #follow: PlaybackFollow;
+  #draftVisible: ((target: EditorState) => boolean) | null = null;
+  #previewDraft = false;
   #level: PreviewLevel = { volume: 100, muted: false };
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
@@ -318,6 +335,7 @@ export class Editor {
 
   constructor(port: SessionPort, makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed)) {
     this.#port = port;
+    this.#follow = new PlaybackFollow(port, WINDOW);
     this.#makePlayer = makePlayer;
   }
 
@@ -328,14 +346,27 @@ export class Editor {
 
   state = (): EditorState | null => this.#state;
 
-  subscribeTechniqueAvailability = (listener: () => void): (() => void) => {
+  #subscribeInputAvailability = (listener: () => void): (() => void) => {
     const unsubscribe = this.subscribe(listener);
-    this.#techniqueQueueListeners.add(listener);
+    this.#queueAvailabilityListeners.add(listener);
     return () => {
       unsubscribe();
-      this.#techniqueQueueListeners.delete(listener);
+      this.#queueAvailabilityListeners.delete(listener);
     };
   };
+
+  subscribeTechniqueAvailability = this.#subscribeInputAvailability;
+
+  subscribeFollowAvailability = this.#subscribeInputAvailability;
+
+  followAvailable = (): boolean =>
+    !!this.#state &&
+    !this.#opening &&
+    !this.#inputBlock("following playback") &&
+    !this.#projectBlock() &&
+    !this.#project.prompt &&
+    !this.#state.barDecision &&
+    (!this.#state.problem || this.#state.problem.kind === "refused");
 
   techniqueAvailable = (): boolean =>
     !!this.#state &&
@@ -349,6 +380,7 @@ export class Editor {
 
   #showProject(change: Partial<ProjectFlow>): void {
     this.#project = { ...this.#project, ...change };
+    this.#suspendBlockedFollow();
     for (const listener of this.#listeners) listener();
   }
 
@@ -358,6 +390,50 @@ export class Editor {
   };
 
   playback = (): Transport => this.#transport;
+
+  subscribeFollow = (listener: () => void): (() => void) => this.#follow.subscribe(listener);
+
+  follow = () => this.#follow.snapshot();
+
+  setFollowing(enabled: boolean): void {
+    if (enabled && !this.followAvailable()) return;
+    if (this.#follow.setEnabled(enabled) && enabled) this.#updateFollow();
+  }
+
+  #suspendBlockedFollow(): void {
+    if (this.#follow.snapshot()?.enabled && !this.followAvailable()) this.#follow.setEnabled(false);
+  }
+
+  /** The sheet supplies the live drawing that can authorize a buffered fret during preview. */
+  bindDraftVisibility(visible: (target: EditorState) => boolean): () => void {
+    this.#draftVisible = visible;
+    return () => {
+      if (this.#draftVisible === visible) this.#draftVisible = null;
+    };
+  }
+
+  #guardsDraft(): boolean {
+    return this.#follow.snapshot() !== null && this.#draftVisible !== null;
+  }
+
+  #canEnterDraft(target: EditorState, guardDraft: boolean): boolean {
+    return !(guardDraft || this.#previewDraft) || this.#draftVisible?.(target) === true;
+  }
+
+  failFollowPage(id: number, message: string): void {
+    this.#follow.fail(id, message);
+  }
+
+  #updateFollow(): void {
+    const { phase, bar, loopTarget } = this.#transport;
+    const active = phase === "playing" || phase === "starting";
+    this.#follow.update(
+      active ? (this.#playback?.id ?? null) : null,
+      this.#state,
+      phase === "playing" ? bar : null,
+      loopTarget ? [loopTarget.from, loopTarget.to] : [],
+    );
+  }
 
   subscribeLevel = (listener: () => void): (() => void) => {
     this.#levelListeners.add(listener);
@@ -394,7 +470,9 @@ export class Editor {
       this.#invalidateList();
       this.#clearReadyProjectFeedback();
     }
+    const previous = this.#transport;
     this.#transport = state;
+    if (previous.phase !== state.phase || previous.bar !== state.bar) this.#updateFollow();
     for (const listener of this.#playbackListeners) listener();
   }
 
@@ -431,7 +509,7 @@ export class Editor {
     const { session, revision } = target ?? state.page.score;
     const startBar = target?.from.number ?? currentStop(state).number;
     const mode = target && target.to.number !== startBar ? { throughBar: target.to.number } : loop;
-    const owner: { player?: PreviewPlayer } = {};
+    const owner: { id: number; player?: PreviewPlayer } = { id: ++this.#nextPlay };
     this.#playback = owner;
     try {
       const player = this.#makePlayer(port.preview.bind(port), (update) => {
@@ -943,6 +1021,7 @@ export class Editor {
             }
           : null;
       const moves = this.#lostMoves;
+      const guardDraft = this.#guardsDraft();
       const click = gesture.do === "click" ? { placed: false } : null;
       if (click) this.#pendingClick = click;
       const anchor = this.#pendingClick;
@@ -981,7 +1060,7 @@ export class Editor {
               return;
             }
           }
-          const placed = await this.#perform(gesture, seen, number, erasingRange, admitted, paintedPage);
+          const placed = await this.#perform(gesture, seen, number, erasingRange, admitted, paintedPage, guardDraft);
           if (click && placed === true) {
             click.placed = true;
             this.#lostTargetThrough = 0;
@@ -1012,10 +1091,11 @@ export class Editor {
   #enqueue(work: () => Promise<void>, showProblem = true): Promise<void> {
     const wasIdle = this.#pending === 0;
     this.#pending += 1;
+    this.#suspendBlockedFollow();
     const done = this.#queue.then(work).finally(() => {
       this.#pending -= 1;
       if (this.#pending === 0) {
-        for (const listener of this.#techniqueQueueListeners) listener();
+        for (const listener of this.#queueAvailabilityListeners) listener();
       }
     });
     this.#queue = done.catch((error: unknown) => {
@@ -1024,7 +1104,7 @@ export class Editor {
       else if (this.#state) this.#update({ problem: { kind: "refused", message: messageOf(error) } });
     });
     if (wasIdle) {
-      for (const listener of this.#techniqueQueueListeners) listener();
+      for (const listener of this.#queueAvailabilityListeners) listener();
     }
     return done;
   }
@@ -1089,6 +1169,9 @@ export class Editor {
       this.#presentation = Symbol();
     }
     this.#state = state;
+    if (!state.typed) this.#previewDraft = false;
+    this.#suspendBlockedFollow();
+    if (previousPage !== state.page) this.#updateFollow();
     for (const listener of this.#listeners) listener();
   }
 
@@ -1109,6 +1192,7 @@ export class Editor {
     erasingRange: BarTarget | null,
     admitted: AdmittedWindow | null,
     paintedPage: Page | undefined,
+    guardDraft: boolean,
   ) {
     const state = this.#state;
     if (!state) return;
@@ -1139,15 +1223,19 @@ export class Editor {
         return;
       }
     }
-    if (!problem || problem !== seen) return this.#act(gesture, number, erasingRange);
+    if (!problem || problem !== seen) return this.#act(gesture, number, erasingRange, guardDraft);
     // The message goes together with what the gesture does. The window would show the old caret in between.
     this.#state = { ...state, problem: null };
-    return this.#act(gesture, number, erasingRange).finally(() => this.#update({}));
+    return this.#act(gesture, number, erasingRange, guardDraft).finally(() => this.#update({}));
   }
 
-  async #act(gesture: Gesture, number: number, erasingRange: BarTarget | null) {
-    const { typed, page } = this.#now();
-    if (gesture.do === "digit") return this.#digit(gesture.digit);
+  async #act(gesture: Gesture, number: number, erasingRange: BarTarget | null, guardDraft: boolean) {
+    const before = this.#now();
+    const { typed, page } = before;
+    if (gesture.do === "digit") {
+      if (typed && !this.#canEnterDraft(before, guardDraft)) return;
+      return this.#digit(gesture.digit, guardDraft);
+    }
     if (gesture.do === "undo" && this.#waitingUndo && number <= this.#waitingUndo.through) {
       const expected = this.#waitingUndo.operation;
       if (!expected || expected !== page.lastOperation) return;
@@ -1164,7 +1252,9 @@ export class Editor {
         this.#update({ typed: "" });
         if (gesture.do === "undo") return;
       } else {
-        // Every other key first enters the digits that are waiting.
+        // Every other key first enters the digits that are waiting. During preview,
+        // the queued command needs the old fret target to still be on screen.
+        if (!this.#canEnterDraft(before, guardDraft)) return;
         await this.#enterFret(Number(typed));
         if (gesture.do === "confirm") return;
         if (gesture.do !== "click" && number <= this.#lostTargetThrough) return;
@@ -1191,6 +1281,7 @@ export class Editor {
         return this.#writePlace("add");
       case "setLetRing":
       case "setPalmMute":
+      case "setArticulation":
         await this.#submit({ do: "edit", edits: [gesture] });
         return;
       case "letter":
@@ -1274,6 +1365,7 @@ export class Editor {
     const move = { placed: false };
     this.#pendingClick = move;
     const moves = this.#lostMoves;
+    const guardDraft = this.#guardsDraft();
     const blocked = this.#barBlock(true);
     const valid = source === page.score && (!bar || listedBar(source, bar)) && partForStaff(source, target);
     if (blocked || !valid) this.#barNotice(blocked ?? STALE_BARS);
@@ -1300,7 +1392,7 @@ export class Editor {
             this.#barNotice(waiting ?? STALE_BARS);
             return;
           }
-          move.placed = await this.#navigate(before, target, bar, () => interrupted);
+          move.placed = await this.#navigate(before, target, bar, () => interrupted, guardDraft);
           if (move.placed) this.#lostTargetThrough = 0;
         } finally {
           if (this.#pendingClick === move) this.#pendingClick = null;
@@ -1320,6 +1412,7 @@ export class Editor {
     staff: Name,
     bar: BarPoint | undefined,
     interrupted: () => boolean,
+    guardDraft: boolean,
   ): Promise<boolean> {
     const old = currentStop(before);
     const point = bar ?? old;
@@ -1328,6 +1421,7 @@ export class Editor {
     if (!switching && !bar) return true;
     const first = (page: Page) => page.stops.findIndex((stop) => sameBar(stop, point));
     if (before.typed && (switching || (bar && first(before.page) !== before.caret))) {
+      if (!this.#canEnterDraft(before, guardDraft)) return false;
       if (!(await this.#enterFret(Number(before.typed)))) return false;
     }
 
@@ -1831,7 +1925,7 @@ export class Editor {
   // Entry on the TAB.
 
   /** One digit waits only while a second one could still name a fret. */
-  async #digit(digit: number): Promise<void> {
+  async #digit(digit: number, guardDraft: boolean): Promise<void> {
     const { typed, page, view } = this.#now();
     const instrument = activePart(page)?.instrument;
     if (instrument?.kind !== "fretted") return;
@@ -1839,6 +1933,8 @@ export class Editor {
     const digits = typed + digit;
     const highest = instrument.highestFret - instrument.capo;
     if (typed === "" && digit > 0 && digit * 10 <= highest) {
+      // A fret started during preview still needs visible ink if the run ends before it is entered.
+      this.#previewDraft = guardDraft;
       return this.#update({ typed: digits });
     }
     await this.#enterFret(Number(digits));
@@ -2164,7 +2260,7 @@ export class Editor {
       if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
     } else {
       this.#protectWaitingUndo();
-      const message = `The score changed. Select the tone on the current score and try ${TECHNIQUES[technique.do]} again.`;
+      const message = `The score changed. Select the tone on the current score and try ${TECHNIQUES[techniqueKind(technique)]} again.`;
       this.#update({ problem: { kind: "refused", message } });
     }
     return reply;
@@ -2775,19 +2871,25 @@ export function techniqueTarget(state: EditorState): NoteView | null {
 export function markedTechnique(note: NoteView | null): TechniqueKind | null {
   if (!note?.stop) return null;
   if (note.letRing) return "setLetRing";
-  return note.palmMute ? "setPalmMute" : null;
+  if (note.palmMute) return "setPalmMute";
+  return note.articulation ?? null;
 }
 
-/** A tone with an active mark must clear it explicitly before applying the other. */
+/** A tone with an active mark must clear it explicitly before applying another. */
 export function techniqueEdit(state: EditorState, kind: TechniqueKind): TechniqueEdit | null {
   const note = techniqueTarget(state);
   if (!note) return null;
   const mark = markedTechnique(note);
-  return mark === null || mark === kind ? { do: kind, note: note.note, enabled: mark === null } : null;
+  if (mark !== null && mark !== kind) return null;
+
+  const target = { note: note.note, enabled: mark === null };
+  return kind === "setLetRing" || kind === "setPalmMute"
+    ? { do: kind, ...target }
+    : { do: "setArticulation", articulation: kind, ...target };
 }
 
 function matchesTechnique(state: EditorState, edit: TechniqueEdit): boolean {
-  const selected = techniqueEdit(state, edit.do);
+  const selected = techniqueEdit(state, techniqueKind(edit));
   return selected?.do === edit.do && selected.note === edit.note && selected.enabled === edit.enabled;
 }
 

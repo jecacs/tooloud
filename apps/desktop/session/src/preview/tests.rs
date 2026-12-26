@@ -187,6 +187,164 @@ fn guitar_xml_fret_edit_undo_and_redo_at_both_output_rates() {
 }
 
 #[test]
+fn preview_serializes_a_dead_unison_beside_the_ringing_tone_and_preserves_accents() {
+    use librecompose_project_core::{FrettedArticulation, FrettedNote, NoteContent};
+
+    let pitch = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+    let tone = |id, string, fret, articulation| {
+        let fingering = Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret));
+        Note::new(
+            NoteId::new(id).unwrap(),
+            NoteContent::Fretted(
+                FrettedNote::new(pitch, fingering).with_articulation(articulation),
+            ),
+        )
+    };
+    let guitar = |mark| {
+        part(
+            1,
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            &[voice(
+                1,
+                [
+                    event(
+                        1,
+                        1,
+                        0,
+                        NoteValue::Quarter,
+                        &[tone(1, 1, 0, None), tone(2, 2, 5, mark)],
+                    ),
+                    event(
+                        2,
+                        1,
+                        1,
+                        NoteValue::Quarter,
+                        &[tone(3, 1, 0, Some(FrettedArticulation::Accent))],
+                    ),
+                    event(
+                        3,
+                        1,
+                        2,
+                        NoteValue::Quarter,
+                        &[tone(4, 1, 0, Some(FrettedArticulation::HeavyAccent))],
+                    ),
+                ],
+            )],
+        )
+    };
+
+    for (rate, beat, stroke) in [(44_100, 22_050, 2_646), (48_000, 24_000, 2_880)] {
+        for mark in [None, Some(FrettedArticulation::Dead)] {
+            let (mut host, page) = open(project(timeline(1), &[guitar(mark)], &[]), 1);
+            let response: Value =
+                serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+            let reply = &response["ok"];
+            let mut expected = vec![json!({"key":64,"velocity":80,"start":0,"end":beat})];
+            if mark.is_some() {
+                expected.push(json!({"key":64,"velocity":80,"start":0,"end":stroke,"dead":true}));
+            }
+            expected.extend([
+                json!({"key":64,"velocity":96,"start":beat,"end":2 * beat}),
+                json!({"key":64,"velocity":112,"start":2 * beat,"end":3 * beat}),
+            ]);
+            assert_eq!(reply["holds"], json!(expected));
+            assert_eq!(reply["cursor"][0][1], json!(["1", beat, 0.25]));
+        }
+    }
+}
+
+fn slow_stroke(pitched_count: usize, onset_divisor: u32, beat: u32) -> Project {
+    use librecompose_project_core::{FrettedArticulation, FrettedNote, NoteContent};
+
+    let pitch = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+    let open_e = Fingering::new(StringNumber::new(1).unwrap(), Fret::OPEN);
+    let dead = Note::new(
+        NoteId::new(1).unwrap(),
+        NoteContent::Fretted(
+            FrettedNote::new(pitch, open_e).with_articulation(Some(FrettedArticulation::Dead)),
+        ),
+    );
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[voice(
+            1,
+            [event(1, 1, beat.into(), NoteValue::Quarter, &[dead])],
+        )],
+    );
+    let pitches = (1..=7).flat_map(|octave| {
+        use Alteration::{Natural, Sharp};
+        use Step::{A, B, C, D, E, F, G};
+
+        [
+            (C, Natural),
+            (C, Sharp),
+            (D, Natural),
+            (D, Sharp),
+            (E, Natural),
+            (F, Natural),
+            (F, Sharp),
+            (G, Natural),
+            (A, Natural),
+            (B, Natural),
+        ]
+        .map(move |(step, alteration)| SpelledPitch::new(step, alteration, octave).unwrap())
+    });
+    let chord = Event::chord(
+        EventId::new(2).unwrap(),
+        fraction_at(1, i64::from(beat * onset_divisor + 1), onset_divisor.into()),
+        value(NoteValue::Quarter),
+        pitches
+            .take(pitched_count)
+            .enumerate()
+            .map(|(index, pitch)| Note::pitched(NoteId::new(index as u128 + 2).unwrap(), pitch)),
+    )
+    .unwrap();
+    let piano = part(2, InstrumentAssignment::piano(), &[voice(1, [chord])]);
+    let tempo = TempoMap::constant(TempoMark::quarter(q(60).quarters()).unwrap());
+    project(timeline(1).with_tempo(tempo), &[guitar, piano], &[])
+}
+
+#[test]
+fn preview_serializes_the_actual_slow_dead_release_and_keeps_pitched_timing() {
+    for (rate, stroke_end, before, after) in
+        [(44_100, 2_646, 1_838, 3_675), (48_000, 2_880, 2_000, 4_000)]
+    {
+        for (onset_divisor, onset) in [(24, before), (12, after)] {
+            let score = slow_stroke(1, onset_divisor, 1);
+            let preview = compile(&score, rate).unwrap();
+            let wire = serde_json::to_value(preview).unwrap();
+            assert_eq!(wire["endFrame"], 4 * rate);
+            assert_eq!(wire["bars"], json!([{"number":1,"start":0,"end":4 * rate}]));
+            assert_eq!(
+                wire["holds"],
+                json!([
+                    {"key":64,"velocity":80,"start":rate,"end":rate + stroke_end,"dead":true},
+                    {"key":24,"velocity":80,"start":rate + onset,"end":2 * rate + onset},
+                ])
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_checks_voice_limit_against_the_audible_dead_interval() {
+    for rate in [44_100, 48_000] {
+        assert_eq!(
+            compile(&slow_stroke(63, 24, 0), rate).unwrap().holds.len(),
+            64
+        );
+        let overlap = compile(&slow_stroke(64, 24, 0), rate).unwrap_err();
+        assert_eq!(overlap.reason, "previewLimit");
+        assert!(overlap.message.contains("64 simultaneous voices"));
+        assert_eq!(
+            compile(&slow_stroke(64, 12, 0), rate).unwrap().holds.len(),
+            65
+        );
+    }
+}
+
+#[test]
 fn chord_overlap_and_realized_tie_share_only_the_intended_holds() {
     use NoteValue::{Quarter, Whole};
     let piano = part(
@@ -757,6 +915,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
                 velocity: 80,
                 start: 0,
                 end: 100,
+                dead: false,
             })
             .collect::<Vec<_>>()
     };
@@ -766,6 +925,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         velocity: 80,
         start: 100,
         end: 200,
+        dead: false,
     });
     check_polyphony(&adjacent).unwrap();
     assert!(

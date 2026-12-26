@@ -4,7 +4,9 @@
 
 ## Current workspace
 
-**Implemented** · The workspace has two Cargo members. [librecompose-project-core](../../crates/project-core/src/lib.rs) owns the project. [librecompose-ai-studio](../../crates/ai-studio/src/lib.rs) is the application service for delegated work and uses the core's public API alone. This diagram shows the call surface available to their tests and examples.
+**Implemented** · The root Cargo workspace has six members. The audio host uses the safe handoff and consumes a playback plan derived from the project core. The studio service uses the same core through its public API.
+
+**The project.** [librecompose-project-core](../../crates/project-core/src/lib.rs) owns the project. [librecompose-ai-studio](../../crates/ai-studio/src/lib.rs) is the application service for delegated work and uses the core's public API alone. This diagram shows the call surface available to their tests and examples.
 
 ```mermaid
 flowchart LR
@@ -30,7 +32,27 @@ flowchart LR
     Block --> Local["Block offset"]
 ```
 
-Neither library has third-party Cargo dependencies. The core knows nothing of the studio. It learns of a run only as a grant. The studio starts no thread and has no timer, device, file or network access: its caller hands it a clock and reports what a worker did.
+**The device period.** [librecompose-audio-handoff](../../crates/audio-handoff/src/lib.rs) holds the rules between the callback of an audio device, the recorder and an effect that may fail. [librecompose-audio-handoff-process](../../crates/audio-handoff-process/src/lib.rs) puts the effect into a process of its own and holds the handoff’s `unsafe` code. [ADR 0007](../adr/0007-device-period-handoff.md) records why.
+
+```mermaid
+flowchart LR
+    Device["Synthetic device"] --> Callback["Callback: one call for each period"]
+    Callback --> Capture["Capture queue: dry frames, gaps, lease"]
+    Capture --> Consumer["Capture consumer"]
+    Consumer --> Writer["Standalone A5a fixture writer"]
+    Callback --> Exchange["Exchange: one offer, one deadline"]
+    Exchange --> Region["Region of atomic words"]
+    Worker["Worker: A3 controlled processor chain"] --> Region
+    Host["Audio host: A1a score controller"] --> Worker
+    Host --> Plan["Playback plan"]
+    Plan --> Core["Project core"]
+    Control["Control: takes, generations, hang rule"] --> Capture
+    Control --> Exchange
+    Process["audio-handoff-process: mapped region, worker process, proof of its end"] --> Region
+    Process --> Control
+```
+
+The root workspace has no third-party Cargo dependencies. The core learns of a run through its grant. The studio uses its caller’s clock and worker reports, with no thread, device, file or network access of its own. The [capture fixture](../../crates/capture/README.md) and [project writer](../../crates/project-io/Cargo.toml) build with separate lockfiles.
 
 The core's [edit draft](../../crates/project-core/src/draft.rs) is one type in private modules: one for each family of commands, one that finishes every batch and, since AI1, [one](../../crates/project-core/src/draft/names.rs) that reads off what a command names before it runs. The [split evidence](../compatibility/editing-core-split.md#responsibilities) lists the modules as the split left them.
 
@@ -38,18 +60,20 @@ Measure-relative offsets have no frame conversion. The unsigned absolute-time co
 
 ## Desktop beside the workspace
 
-**Implemented** for [S2](../compatibility/s2-desktop-editor.md) · The desktop has its own packages and lock files, so the checks of the core need neither Node nor a web view. An arrow means that the caller knows the contract at the arrowhead.
+**Implemented** for [S2 and later local editor checkpoints](../development.md#current-checkpoint) · The desktop has its own packages and lockfiles. It uses a local Web Audio preview and the project writer. The headless Rust host and capture fixture run independently. An arrow means that the caller knows the contract at the arrowhead.
 
 ```mermaid
 flowchart LR
     Editor["apps/desktop/src: caret, selection, gestures"] --> Contract["Projection and geometry records"]
-    Editor --> Calls["Three calls: open, read, submit"]
+    Editor --> Calls["Open, read, submit, preview, project and six import operations"]
     Adapter["packages/notation-adapter: drawing, places, hit test"] --> Contract
     Adapter --> Renderer["alphaTab"]
     Native["apps/desktop/src-tauri: native window"] --> Calls
     Browser["Development server"] --> Calls
     Calls --> Session["apps/desktop/session: one open score"]
     Session --> Core["project-core"]
+    Session --> Plan["playback-plan"]
+    Session --> Storage["project-io"]
 ```
 
 - The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService`. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.

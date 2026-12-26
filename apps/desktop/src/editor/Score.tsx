@@ -24,11 +24,11 @@ import {
   type PointerEvent,
   type RefObject,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 import type { BarPoint } from "../session/protocol.ts";
@@ -48,8 +48,11 @@ import {
   selectedNote,
   techniqueTarget,
 } from "./editor.ts";
+import { FollowDrawing } from "./FollowDrawing.tsx";
+import type { FollowPage } from "./follow.ts";
+import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
 import { gestureFor } from "./keys.ts";
-import { Playhead } from "./Playhead.tsx";
+import { type FollowInk, Playhead } from "./Playhead.tsx";
 import { describe, pitchText } from "./words.ts";
 
 const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
@@ -215,11 +218,29 @@ interface Props {
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
+  readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
   readonly onTechniqueReady: (state: EditorState | null) => void;
+  readonly onEditingBlocked: (blocked: boolean) => void;
+  readonly onBarActionsBlocked: (blocked: boolean) => void;
   readonly navigationPending: () => boolean;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
 }
+
+interface ScrollPlace {
+  readonly left: number;
+  readonly top: number;
+}
+
+const scrollPlace = (element: HTMLElement): ScrollPlace => ({ left: element.scrollLeft, top: element.scrollTop });
+
+const navigates = (gesture: Gesture): boolean =>
+  gesture.do === "time" ||
+  gesture.do === "bar" ||
+  gesture.do === "edge" ||
+  gesture.do === "goto" ||
+  gesture.do === "line" ||
+  gesture.do === "view";
 
 interface Installed {
   readonly request: LayoutRequest;
@@ -236,7 +257,10 @@ export function Score({
   onMeasureContext,
   drawingGate,
   inputGate,
+  revealHiddenDraft,
   onTechniqueReady,
+  onEditingBlocked,
+  onBarActionsBlocked,
   navigationPending,
   performInScore,
   goToBar,
@@ -247,6 +271,21 @@ export function Score({
   const caret = useRef<HTMLDivElement>(null);
   const message = useRef<HTMLDivElement>(null);
   const contextTicket = useRef(0);
+  const admittedKeys = useRef(new Set<string>());
+  const temporaryFocus = useRef<HTMLElement | null>(null);
+  const follow = useSyncExternalStore(editor.subscribeFollow, editor.follow);
+  const previousOwner = useRef(follow?.owner);
+  const pausedRef = useRef<{ page: FollowPage; ticket: ReturnType<Editor["follow"]> } | null>(null);
+  const [paused, setPaused] = useState<typeof pausedRef.current>(null);
+  const parked = paused?.ticket === follow ? paused.page : null;
+  const playbackPage = follow?.page ?? parked;
+  const away = playbackPage !== null;
+  const saved = useRef<{ owner: number; shown: Shown | null; width: number; height: number; at: ScrollPlace } | null>(
+    null,
+  );
+  const moved = useRef<ScrollPlace | null>(null);
+  const browse = useRef<{ shown: Shown | null; caretX: number; caretY: number } | null>(null);
+  const blockClick = useRef(false);
   const [stage, setStage] = useState<Stage | null>(null);
   const [installed, setInstalled] = useState<Installed | null>(null);
   const [width, setWidth] = useState(0);
@@ -310,6 +349,47 @@ export function Score({
     };
   }, [stage, request, placement]);
 
+  useLayoutEffect(() => {
+    const forget = (event: globalThis.KeyboardEvent) => {
+      if (event.type === "keyup" || !event.repeat || event.target !== sheet.current) {
+        admittedKeys.current.delete(event.code || event.key);
+      }
+    };
+    const focus = (event: FocusEvent) => {
+      const target = event.target;
+      if (target !== sheet.current) admittedKeys.current.clear();
+      temporaryFocus.current =
+        target instanceof HTMLElement && target.hasAttribute("data-score-temporary") && sheet.current?.contains(target)
+          ? target
+          : null;
+    };
+    const outside = (event: globalThis.PointerEvent) => {
+      if (!event.defaultPrevented && (!(event.target instanceof Node) || !sheet.current?.contains(event.target))) {
+        temporaryFocus.current = null;
+      }
+    };
+    window.addEventListener("keydown", forget, true);
+    window.addEventListener("keyup", forget, true);
+    document.addEventListener("focusin", focus, true);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      window.removeEventListener("keydown", forget, true);
+      window.removeEventListener("keyup", forget, true);
+      document.removeEventListener("focusin", focus, true);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const control = temporaryFocus.current;
+    if (!control || (control.isConnected && !control.closest("[inert]"))) return;
+    temporaryFocus.current = null;
+    const active = document.activeElement;
+    if (document.hasFocus() && (active === control || active === document.body)) {
+      sheet.current?.focus({ preventScroll: true });
+    }
+  });
+
   // Stage owns the pixels. A completion can only supply marks while its drawing is still on the page.
   const shown = installed?.placement === placement && stage?.shown === installed.shown ? installed.shown : null;
   const current = installed?.request === request ? shown : null;
@@ -323,9 +403,68 @@ export function Score({
   const question = state.problem !== null && state.problem.kind !== "refused";
   const showSeparateMessage = !music && (question || failure !== null);
 
+  const caretVisible = useCallback(() => {
+    const outer = sheet.current;
+    const mark = caret.current;
+    if (!outer || !mark) return false;
+    const client = sheetClient(outer);
+    const box = mark.getBoundingClientRect();
+    return (
+      box.width > 0 &&
+      box.height > 0 &&
+      box.left >= client.x - 1 &&
+      box.right <= client.x + client.width + 1 &&
+      box.top >= client.y - 1 &&
+      box.bottom <= client.y + client.height + 1
+    );
+  }, []);
+
+  const targetHidden = useCallback(() => {
+    const liveFollow = editor.follow();
+    if (away || liveFollow?.page) return true;
+    return liveFollow !== null && (!current || !caretVisible());
+  }, [editor, away, current, caretVisible]);
+
+  const barTargetHidden = useCallback(
+    (target: EditorState) => {
+      const liveFollow = editor.follow();
+      if (away || liveFollow?.page) return true;
+      if (!liveFollow) return false;
+      const { range } = target;
+      if (!range) return targetHidden();
+      const outer = sheet.current;
+      const inner = host.current;
+      if (!outer || !inner || !current || stage?.shown !== current || inner.clientWidth !== request.width) return true;
+      const visible = sheetClient(outer);
+      const origin = inner.getBoundingClientRect();
+      const selected = new Set(
+        current.score.measures.filter(({ number }) => containsBar(range, number)).map(({ measure }) => measure),
+      );
+      return !current.layout.geometry.lines.some(
+        ({ staff, measure, left, right, top, count, gap }) =>
+          staff === target.page.staff &&
+          selected.has(measure) &&
+          origin.left + right > visible.x &&
+          origin.left + left < visible.x + visible.width &&
+          origin.top + top + (count - 0.5) * gap > visible.y &&
+          origin.top + top - gap / 2 < visible.y + visible.height,
+      );
+    },
+    [away, current, editor, request.width, stage, targetHidden],
+  );
+
+  const [editingBlocked, setEditingBlocked] = useState(false);
+  const syncEditing = useCallback(() => {
+    const blocked = targetHidden();
+    setEditingBlocked(blocked);
+    onEditingBlocked(blocked);
+    onBarActionsBlocked(barTargetHidden(state));
+  }, [targetHidden, onEditingBlocked, onBarActionsBlocked, barTargetHidden, state]);
+
   const techniquePlaced = useCallback(
     (target: EditorState, selected: string) => {
       if (
+        targetHidden() ||
         !current ||
         stage?.shown !== current ||
         host.current?.clientWidth !== request.width ||
@@ -350,13 +489,14 @@ export function Score({
         )
       );
     },
-    [current, drawing, request.width, stage],
+    [current, drawing, request.width, stage, targetHidden],
   );
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
+      if (targetHidden()) return navigates(gesture) && !target.typed && !question && !navigationPending();
+      if (gesture.do === "undo" || gesture.do === "redo" || gesture.do === "cancel") return true;
       if (noteOnly && (marked.range || target.range)) return false;
-      if (gesture.do === "cancel") return true;
       if (isTechnique(gesture)) return !navigationPending() && techniquePlaced(target, gesture.note);
       const problem = target.problem;
       if (
@@ -375,7 +515,7 @@ export function Score({
           placementOf(target.page.score, activeTrack(target).part.part) === key,
       );
     },
-    [key, techniquePlaced, marked.range, navigationPending, shown, stage],
+    [key, techniquePlaced, marked.range, navigationPending, question, shown, stage, targetHidden],
   );
   useLayoutEffect(() => {
     inputGate.current = readyForInput;
@@ -386,25 +526,54 @@ export function Score({
 
   useLayoutEffect(() => {
     const target = techniqueTarget(state);
-    onTechniqueReady(target && techniquePlaced(state, target.note) ? state : null);
-  }, [techniquePlaced, onTechniqueReady, state]);
+    onTechniqueReady(target && !editingBlocked && techniquePlaced(state, target.note) ? state : null);
+  }, [techniquePlaced, onTechniqueReady, state, editingBlocked]);
 
-  // Controls and shortcuts belong to the same visible score and measure target.
+  const acknowledgesDrawing = useCallback(
+    (target: EditorState) =>
+      !away &&
+      !editor.follow()?.page &&
+      current !== null &&
+      stage?.shown === current &&
+      host.current?.clientWidth === request.width &&
+      drawingOf(target.page.score, activeTrack(target).part.part) === drawing,
+    [away, current, drawing, editor, request.width, stage],
+  );
+
+  const drawingAccepts = useCallback(
+    (target: EditorState) => !navigationPending() && acknowledgesDrawing(target),
+    [acknowledgesDrawing, navigationPending],
+  );
+
+  useLayoutEffect(
+    () =>
+      editor.bindDraftVisibility((target) => {
+        if (!acknowledgesDrawing(target) || !caretVisible()) return false;
+        const stop = currentStop(target);
+        const painted = currentStop(marked);
+        return (
+          target.page.staff === marked.page.staff &&
+          target.page.voice === marked.page.voice &&
+          target.view === marked.view &&
+          target.string === marked.string &&
+          target.place === marked.place &&
+          target.selected === marked.selected &&
+          stop.measure === painted.measure &&
+          stop.onset === painted.onset
+        );
+      }),
+    [editor, acknowledgesDrawing, caretVisible, marked],
+  );
+
+  // Keyboard and toolbar operations act on the acknowledged caret or at least one visible bar of a deliberate range.
   const readyForBars = useCallback<BarDrawingGate>(
     (target) => {
-      const ready = Boolean(
-        !navigationPending() &&
-          current &&
-          stage?.shown === current &&
-          host.current?.clientWidth === request.width &&
-          target &&
-          drawingOf(target.page.score, activeTrack(target).part.part) === drawing &&
-          sameBarTarget(state, target),
-      );
+      if (!target || barTargetHidden(target)) return false;
+      const ready = drawingAccepts(target) && Boolean(sameBarTarget(state, target));
       if (!ready) setBarWait(true);
       return ready;
     },
-    [current, drawing, navigationPending, request.width, stage, state],
+    [barTargetHidden, drawingAccepts, state],
   );
 
   useLayoutEffect(() => {
@@ -414,20 +583,170 @@ export function Score({
     };
   }, [drawingGate, readyForBars]);
 
-  const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: what moves or changes has to stay in sight
-  useEffect(() => {
-    // The last one wins where the window has no room for all. That is the caret, unless there is a question or a
-    // refusal, or the message stands apart from the music.
+  const rememberEditing = () => {
+    const outer = sheet.current;
+    if (!outer || !follow?.enabled || saved.current) return;
+    saved.current = { owner: follow.owner, shown, width, height: outer.clientHeight, at: scrollPlace(outer) };
+  };
+
+  function showCaret() {
+    // The caret wins when there is too little space, unless a decision needs an answer.
     const last = state.problem || showSeparateMessage ? [caret, message] : [message, caret];
     for (const mark of [around, ...last]) mark.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [caretX, caretY, shown, height, state.problem, state.waiting, showSeparateMessage]);
+  }
+
+  const { x: caretX, y: caretY } = marks?.caret ?? { x: 0, y: 0 };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reshow the caret when its ink, viewport or message changed
+  useLayoutEffect(() => {
+    const outer = sheet.current;
+    const previous = saved.current;
+    const manual = browse.current;
+    const owner = follow?.owner ?? previousOwner.current;
+    const revealDraft = previousOwner.current !== undefined && !follow && !!state.typed && !caretVisible();
+    previousOwner.current = follow?.owner;
+    const stillBrowsing = manual?.shown === shown && manual.caretX === caretX && manual.caretY === caretY;
+    if (paused && paused.ticket !== follow) {
+      pausedRef.current = null;
+      setPaused(null);
+    }
+    if (follow?.enabled && previous && previous.owner !== follow.owner) saved.current = null;
+    if (!away && (!follow?.enabled || (previous && previous.owner !== follow.owner))) {
+      saved.current = null;
+      if (revealDraft) {
+        browse.current = null;
+        showCaret();
+      } else if (!stillBrowsing) {
+        // The editable viewport is back in the DOM before ResizeObserver reports its height.
+        if (
+          previous &&
+          outer &&
+          previous.owner === owner &&
+          current &&
+          previous.shown === current &&
+          previous.width === host.current?.clientWidth &&
+          previous.height === outer.clientHeight
+        ) {
+          clipScroll(outer, previous.at.left, previous.at.top);
+          if (!(state.typed ? caretVisible() : caretInSight())) showCaret();
+        } else {
+          showCaret();
+        }
+      }
+    }
+    if (!stillBrowsing || follow?.enabled) browse.current = null;
+    if (follow?.enabled && outer) {
+      rememberEditing();
+      // Hiding one drawing can clamp the scroll position before a scroll event is delivered.
+      moved.current = scrollPlace(outer);
+    }
+    syncEditing();
+  }, [
+    caretX,
+    caretY,
+    shown,
+    width,
+    height,
+    state.problem,
+    state.waiting,
+    state.range,
+    showSeparateMessage,
+    follow,
+    away,
+    paused,
+  ]);
+
+  function caretInSight() {
+    const mark = caret.current;
+    const outer = sheet.current;
+    if (!mark || !outer) return false;
+    const box = mark.getBoundingClientRect();
+    const client = sheetClient(outer);
+    return (
+      box.bottom > client.y &&
+      box.top < client.y + client.height &&
+      box.right > client.x &&
+      box.left < client.x + client.width
+    );
+  }
+
+  function reveal(ink: FollowInk, origin: HTMLElement) {
+    const outer = sheet.current;
+    const liveFollow = editor.follow();
+    if (!outer || !follow?.enabled || liveFollow?.owner !== follow.owner || !liveFollow.enabled || navigationPending())
+      return;
+    if (saved.current && saved.current.owner !== follow.owner) return;
+    rememberEditing();
+    const client = sheetClient(outer);
+    const at = origin.getBoundingClientRect();
+    const horizontal = ink.system.width <= client.width ? ink.system : ink.bar;
+    const x = revealOffset(
+      at.left + horizontal.x,
+      at.left + horizontal.x + horizontal.width,
+      client.x,
+      client.width,
+      ink.x === undefined ? undefined : at.left + ink.x,
+    );
+    const top = at.top + ink.bar.y;
+    const bottom = top + ink.bar.height;
+    const y =
+      ink.bar.height > client.height && state.view === "tab"
+        ? bottom - client.y - client.height
+        : revealOffset(top, bottom, client.y, client.height);
+    if (x || y) {
+      clipScroll(outer, outer.scrollLeft + x, outer.scrollTop + y);
+      moved.current = scrollPlace(outer);
+      syncEditing();
+    }
+  }
+
+  function takeOverScroll() {
+    if (!follow?.enabled || editor.follow() !== follow) return;
+    if (!away) browse.current = { shown, caretX, caretY };
+    editor.setFollowing(false);
+    if (playbackPage?.score && sheet.current?.querySelector(".playback-drawing > div")) {
+      const reading = { page: playbackPage, ticket: editor.follow() };
+      pausedRef.current = reading;
+      setPaused(reading);
+    }
+  }
+
+  function returnToEditing(focus = false) {
+    editor.setFollowing(false);
+    pausedRef.current = null;
+    setPaused(null);
+    browse.current = null;
+    if (focus) sheet.current?.focus({ preventScroll: true });
+    if (!away && !saved.current) showCaret();
+  }
+
+  useLayoutEffect(() => {
+    revealHiddenDraft.current = () => {
+      if (!editor.state()?.typed || !targetHidden()) return false;
+      returnToEditing(true);
+      return true;
+    };
+    return () => {
+      revealHiddenDraft.current = null;
+    };
+  });
+
+  const isPlaybackPage = useCallback(
+    (page: FollowPage) =>
+      !navigationPending() &&
+      (editor.follow()?.page === page ||
+        (editor.follow() === pausedRef.current?.ticket && pausedRef.current?.page === page)),
+    [editor, navigationPending],
+  );
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.key === "Process") return;
     contextTicket.current += 1;
     const live = editor.state();
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !event.repeat && current) {
+      if (targetHidden()) {
+        event.preventDefault();
+        return;
+      }
       event.preventDefault();
       const position = caret.current?.getBoundingClientRect();
       if (position) {
@@ -438,7 +757,21 @@ export function Score({
     const gesture = gestureFor({ ...event, repeat: false });
     if (gesture) {
       event.preventDefault();
+      const press = event.code || event.key;
+      if (event.repeat && !admittedKeys.current.has(press)) return;
+      const reject = () => admittedKeys.current.delete(press);
+      if (gesture.do === "cancel" && (away || (follow && targetHidden()))) {
+        reject();
+        if (!event.repeat) returnToEditing();
+        return;
+      }
       if (gesture.do === "undo" || gesture.do === "redo") {
+        if (!live || !readyForInput(live, gesture)) {
+          reject();
+          return;
+        }
+        admittedKeys.current.add(press);
+        if (follow?.enabled) editor.setFollowing(false);
         if (barWait) setBarWait(false);
         void editor.perform(gesture);
         return;
@@ -453,14 +786,29 @@ export function Score({
       if (
         event.repeat &&
         (bars || deletes || gesture.do === "cancel" || gesture.do === "confirm" || gesture.do === "addTone")
-      )
+      ) {
+        reject();
         return;
-      if (bars && !readyForBars(live)) return;
+      }
+      if (bars && !readyForBars(live)) {
+        reject();
+        return;
+      }
       // These moves use the queued caret, including while its next window is being loaded or drawn.
       const navigation =
         live?.page.score.session === score.session &&
         (gesture.do === "bar" || gesture.do === "time" || gesture.do === "edge" || gesture.do === "goto");
-      if (!live || (!navigation && !readyForInput(live, gesture))) return;
+      const hidden = !bars && targetHidden();
+      if (!live || (!bars && (!navigation || hidden) && !readyForInput(live, gesture))) {
+        reject();
+        return;
+      }
+      admittedKeys.current.add(press);
+      if (hidden) returnToEditing();
+      else if (follow?.enabled) {
+        browse.current = { shown, caretX, caretY };
+        editor.setFollowing(false);
+      }
       if (barWait) setBarWait(false);
       void performInScore(gesture, live);
     } else if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
@@ -474,13 +822,10 @@ export function Score({
     const live = editor.state();
     // The width can change before ResizeObserver has reported it to React.
     if (
-      navigationPending() ||
       !live ||
-      drawingOf(live.page.score, activeTrack(live).part.part) !== drawing ||
+      !drawingAccepts(live) ||
       !current ||
-      stage?.shown !== current ||
       !inner ||
-      inner.clientWidth !== request.width ||
       !(event.target instanceof Element) ||
       !inner.parentElement?.contains(event.target) ||
       event.target.closest(".message")
@@ -492,9 +837,21 @@ export function Score({
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     contextTicket.current += 1;
+    blockClick.current = away;
+    if (away) {
+      // A hit on playback ink has no editing target, even when it reveals the edit page.
+      if (event.pointerType === "touch") return;
+      event.preventDefault();
+      returnToEditing(true);
+      return;
+    }
     if (event.button !== 0) return;
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
+    if (follow?.enabled) {
+      browse.current = { shown: pointer.shown, caretX, caretY };
+      editor.setFollowing(false);
+    }
     const { shown, live, x, y } = pointer;
     const geometry = shown.layout.geometry;
     const hit = clickAt(shown, live, x, y);
@@ -519,33 +876,76 @@ export function Score({
     if (hit) void editor.perform({ do: "click", click: hit });
   };
 
-  function openMeasureContext(point: BarPoint, source: ScoreWindow, from: HTMLElement, x: number, y: number) {
+  function openMeasureContext(
+    point: BarPoint,
+    source: ScoreWindow,
+    from: HTMLElement,
+    x: number,
+    y: number,
+    ink?: { x: number; y: number },
+  ) {
     const ticket = ++contextTicket.current;
     const before = editor.state();
-    if (!before || chooserOpen(editor, before) || !readyForBars(before) || before.page.score !== source) return;
+    const matchesDrawing = (target: EditorState | null): target is EditorState =>
+      target !== null &&
+      target.page.score === source &&
+      target.page.staff === before?.page.staff &&
+      contextTicket.current === ticket &&
+      drawingAccepts(target);
+
+    const visiblePoint = () => {
+      if (!ink || !sheet.current || !host.current) return false;
+      const client = sheetClient(sheet.current);
+      const origin = host.current.getBoundingClientRect();
+      const left = origin.left + ink.x;
+      const top = origin.top + ink.y;
+      return left >= client.x && left < client.x + client.width && top >= client.y && top < client.y + client.height;
+    };
+
+    if (
+      !matchesDrawing(before) ||
+      chooserOpen(editor, before) ||
+      !(ink ? visiblePoint() : readyForBars(before)) ||
+      !current?.score.measures.some(({ number, measure }) => number === point.number && measure === point.measure)
+    ) {
+      return;
+    }
+
+    if (follow?.enabled) {
+      browse.current = { shown, caretX, caretY };
+      editor.setFollowing(false);
+    }
+    const drawingGate = (target: EditorState | null) =>
+      matchesDrawing(target) && visiblePoint() && !!target.range && containsBar(target.range, point.number);
+    const open = (target: EditorState) =>
+      onMeasureContext({ state: target, from, x, y, ...(ink ? { drawingGate } : {}) });
+
     if (before.range && containsBar(before.range, point.number)) {
-      onMeasureContext({ state: before, from, x, y });
+      open(before);
       return;
     }
     void editor.selectBars(point, point, source).then(() => {
       const live = editor.state();
       if (
-        contextTicket.current !== ticket ||
+        !matchesDrawing(live) ||
         chooserOpen(editor, live) ||
-        navigationPending() ||
-        live?.page.score !== source ||
-        live.page.staff !== before.page.staff ||
-        stage?.shown !== current ||
-        host.current?.clientWidth !== request.width ||
+        (ink && !visiblePoint()) ||
         live.range?.anchor.measure !== point.measure ||
         live.range.focus.measure !== point.measure
-      )
+      ) {
         return;
-      onMeasureContext({ state: live, from, x, y });
+      }
+      open(live);
     });
   }
 
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    if (away || blockClick.current) {
+      event.preventDefault();
+      blockClick.current = false;
+      if (away) returnToEditing(true);
+      return;
+    }
     if (event.target instanceof Element && host.current?.parentElement?.contains(event.target)) event.preventDefault();
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
@@ -553,7 +953,7 @@ export function Score({
     const hit = clickAt(shown, live, x, y) ?? linesAt(shown.layout.geometry, x, y);
     const point = shown.score.measures.find(({ measure }) => measure === hit?.measure);
     if (!point) return;
-    openMeasureContext(point, live.page.score, event.currentTarget, event.clientX, event.clientY);
+    openMeasureContext(point, live.page.score, event.currentTarget, event.clientX, event.clientY, { x, y });
   };
 
   const first = score.measures[0]?.number ?? 1;
@@ -571,77 +971,141 @@ export function Score({
       tabIndex={0}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
+      onClickCapture={(event) => {
+        if (!blockClick.current || event.detail === 0) return;
+        blockClick.current = false;
+        event.preventDefault();
+        event.stopPropagation();
+        if (away) returnToEditing(true);
+      }}
       onContextMenu={onContextMenu}
+      onWheel={takeOverScroll}
+      onTouchMove={takeOverScroll}
+      onScroll={(event) => {
+        const { scrollLeft, scrollTop } = event.currentTarget;
+        const expected = moved.current;
+        moved.current = null;
+        if (
+          follow?.enabled &&
+          host.current?.clientWidth === width &&
+          event.currentTarget.clientHeight === height &&
+          (!expected || expected.left !== scrollLeft || expected.top !== scrollTop)
+        ) {
+          takeOverScroll();
+        }
+        syncEditing();
+      }}
+      data-following={follow?.enabled || undefined}
     >
-      {first > 1 && <MoreBars label="Earlier bars" onUse={() => void goToBar(first - 1)} />}
-      {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
-      {barWait && !state.problem && (
-        <p className="bar-drawing-wait" role="status">
-          Wait for the score drawing before using bar commands.
-        </p>
-      )}
-      <div className="page">
-        <div ref={host} className="drawing" aria-hidden="true" style={shown ? undefined : { visibility: "hidden" }} />
-        {shown && marks && (
-          <div className="marks" aria-hidden="true">
-            <div ref={around} className="around" style={at(marks.around)} />
-            {marked.range && (
-              <MeasureSelection score={shown.score} geometry={shown.layout.geometry} range={marked.range} />
-            )}
-            {current && !failure && (
-              <Playhead
-                editor={editor}
-                shown={current}
-                staff={state.page.staff}
-                voice={state.page.voice}
-                isCurrent={() => {
-                  const live = editor.state()?.page;
-                  return (
-                    !navigationPending() &&
-                    stage?.shown === current &&
-                    live?.score === score &&
-                    live.staff === state.page.staff &&
-                    live.voice === state.page.voice
-                  );
-                }}
-              />
-            )}
-            <div className="guide" style={at(marks.guide)} />
-            {boxes("warning", marks.warnings)}
-            {boxes("selection", marks.selection)}
-            {current && marks.offer && (
-              <div className="offer" style={{ ...at(marks.offer.box), fontSize: marks.offer.box.height * 0.95 }}>
-                {marks.offer.fret}
-              </div>
-            )}
-            <div
-              ref={caret}
-              className={typed ? "caret typing" : "caret"}
-              style={{ ...at(marks.caret), fontSize: marks.caret.height * 0.95 }}
+      {(away || (follow && !follow.enabled && editingBlocked) || follow?.message) && (
+        <div className="follow-notice">
+          <span role="status">
+            {follow?.message ??
+              (away ? (playbackPage?.score ? "Playback view · Read only" : "Loading playback page…") : "")}
+          </span>
+          {(away || editingBlocked) && (
+            <button
+              type="button"
+              data-score-temporary=""
+              onPointerDown={(event) => {
+                blockClick.current = false;
+                event.stopPropagation();
+              }}
+              onClick={() => returnToEditing(true)}
             >
-              {typed}
-            </div>
-          </div>
+              Return to editing
+            </button>
+          )}
+        </div>
+      )}
+      <div className="editable-score" inert={away}>
+        {first > 1 && <MoreBars label="Earlier bars" onUse={() => void goToBar(first - 1)} />}
+        {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
+        {barWait && !state.problem && (
+          <p className="bar-drawing-wait" role="status">
+            Wait for the score drawing before using bar commands.
+          </p>
         )}
-        {music && (
-          <Message box={message} editor={editor} state={state} guide={music.guide} width={music.messageWidth} />
+        <div className="page">
+          <div ref={host} className="drawing" aria-hidden="true" style={shown ? undefined : { visibility: "hidden" }} />
+          {shown && marks && (
+            <div className="marks" aria-hidden="true">
+              <div ref={around} className="around" style={at(marks.around)} />
+              {marked.range && (
+                <MeasureSelection score={shown.score} geometry={shown.layout.geometry} range={marked.range} />
+              )}
+              {current && !failure && (
+                <Playhead
+                  editor={editor}
+                  shown={current}
+                  staff={state.page.staff}
+                  voice={state.page.voice}
+                  isCurrent={() => {
+                    const live = editor.state()?.page;
+                    return (
+                      !away &&
+                      !editor.follow()?.page &&
+                      !navigationPending() &&
+                      stage?.shown === current &&
+                      host.current?.clientWidth === request.width &&
+                      live?.score === score &&
+                      live.staff === state.page.staff &&
+                      live.voice === state.page.voice
+                    );
+                  }}
+                  onReveal={(ink) => {
+                    if (host.current) reveal(ink, host.current);
+                  }}
+                />
+              )}
+              <div className="guide" style={at(marks.guide)} />
+              {boxes("warning", marks.warnings)}
+              {boxes("selection", marks.selection)}
+              {current && marks.offer && (
+                <div className="offer" style={{ ...at(marks.offer.box), fontSize: marks.offer.box.height * 0.95 }}>
+                  {marks.offer.fret}
+                </div>
+              )}
+              <div
+                ref={caret}
+                className={typed ? "caret typing" : "caret"}
+                style={{ ...at(marks.caret), fontSize: marks.caret.height * 0.95 }}
+              >
+                {typed}
+              </div>
+            </div>
+          )}
+          {music && (
+            <Message box={message} editor={editor} state={state} guide={music.guide} width={music.messageWidth} />
+          )}
+        </div>
+        {last < score.measureCount && <MoreBars label="Later bars" onUse={() => void goToBar(last + 1)} />}
+        {failure && (
+          <p className="failure" role="alert">
+            The score could not be drawn. {failure}{" "}
+            <button
+              type="button"
+              onClick={() => {
+                sheet.current?.focus();
+                setAttempt((previous) => previous + 1);
+              }}
+            >
+              Try again
+            </button>
+          </p>
         )}
       </div>
-      {last < score.measureCount && <MoreBars label="Later bars" onUse={() => void goToBar(last + 1)} />}
-      {failure && (
-        <p className="failure" role="alert">
-          The score could not be drawn. {failure}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              sheet.current?.focus();
-              setAttempt((previous) => previous + 1);
-            }}
-          >
-            Try again
-          </button>
-        </p>
-      )}
+      <FollowDrawing
+        editor={editor}
+        page={playbackPage}
+        width={width}
+        scale={scale}
+        staff={state.page.staff}
+        voice={state.page.voice}
+        createRenderer={createRenderer}
+        isActive={isPlaybackPage}
+        onReveal={reveal}
+      />
       <p id="caret-text" className="spoken" aria-live="polite">
         {spoken}
       </p>
@@ -655,10 +1119,11 @@ function MoreBars({ label, onUse }: { label: string; onUse: () => void }) {
     <button
       type="button"
       className="more"
+      data-score-temporary=""
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         onUse();
-        event.currentTarget.closest<HTMLElement>(".sheet")?.focus();
+        event.currentTarget.closest<HTMLElement>(".sheet")?.focus({ preventScroll: true });
       }}
     >
       {label}

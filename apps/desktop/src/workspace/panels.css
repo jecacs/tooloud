@@ -622,3 +622,13 @@
 .global-view :is(.overview-number, .overview-bar)[data-drag] {
   background: color-mix(in srgb, var(--accent) 35%, var(--panel));
 }
+
+.palette-grid .palette-techniques > button {
+  min-height: 26px;
+  padding: 2px 3px;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.15;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

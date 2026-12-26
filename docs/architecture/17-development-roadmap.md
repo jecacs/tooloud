@@ -42,7 +42,7 @@ flowchart TB
 
 ## Keep the audio and storage paths independent
 
-**Accepted** · A3 establishes the dispatch contract early. P1 uses the registration agreement from A5a, so storage can proceed before live A5.
+**Accepted** · A3 establishes the dispatch contract early. P1 uses the registration agreement from A5a, so storage can proceed before live A5. Linux component evidence covers [A2a](../compatibility/a2a-dry-first-handoff.md#architecture-follow-up), [A3](../compatibility/a3-linear-dispatch.md), [A1a](../compatibility/a1-score-plan.md), [A5a](../compatibility/a5a-checked-writer.md) and [P1a](../compatibility/p1-saved-score.md). The monitoring choice D-01 and real plugin hosting in A2b remain open.
 
 ```mermaid
 flowchart TB

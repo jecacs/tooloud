@@ -8,6 +8,7 @@
 //! the identities that the service issues are read from its receipts, because
 //! new identities are opaque.
 
+mod articulation;
 mod clips;
 mod copies;
 mod grace_notes;

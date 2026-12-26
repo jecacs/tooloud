@@ -44,6 +44,10 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         track: &mut Track<'source>,
         bar_location: Location,
     ) -> Result<Vec<Beat>, Issue> {
+        let Some(voice) = bar.voice else {
+            // The graph already checked the complete shape and identity.
+            return Ok(Vec::new());
+        };
         let mut losses = BTreeSet::new();
         let review = &mut track.guitar.review;
         let identified = modern::identified(self.format);
@@ -58,7 +62,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             return Err(problem("gpClef", "The GP guitar needs a treble clef."));
         }
         extras(
-            bar.voice,
+            voice,
             &["Beats"],
             &mut losses,
             "GP voice markings are outside the editable profile.",
@@ -66,7 +70,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
 
         let sources = self.beats;
         let mut beats = Vec::new();
-        for (index, id) in refs(bar.voice, "Beats")?.enumerate() {
+        for (index, id) in refs(voice, "Beats")?.enumerate() {
             if let Some(beat) = track.checked_beats.get(id) {
                 beats.push(beat.clone());
                 continue;
@@ -244,7 +248,10 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             }
         };
         losses.extend(checked.losses.iter().copied());
-        if let Some(mark) = checked.value.mark.filter(|_| !self.explicit_modern_version) {
+        if let Some(mark) = checked.value.mark.filter(|mark| {
+            !(self.explicit_modern_version
+                || self.format == SourceFormat::Gp6 && *mark == GpMark::Dead)
+        }) {
             let (code, name) = mark.diagnostic();
             technique(review, code, name, location);
         }
@@ -413,7 +420,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
     }
     extras_with(
         node,
-        &["Properties", "InstrumentArticulation", "LetRing"],
+        &["Properties", "InstrumentArticulation", "LetRing", "Accent"],
         losses,
         "GP note markings or techniques outside pitches and positions are excluded.",
         note_vibrato,
@@ -424,36 +431,77 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         losses.insert("GP non-default note articulation is outside the editable profile.");
     }
     let properties = required(node, "Properties")?;
-    let palm_mute = property(properties, "PalmMuted")?;
-    if node.attribute("PalmMuted").is_some()
-        || palm_mute.is_some_and(|property| {
-            !property.has_only_attribute("name")
-                || !enabled(property)
-                || !properties.text().is_empty()
-        })
-    {
-        return Err(problem(
-            "gpPalmMute",
-            "A GP PalmMuted note property needs one empty Enable field and only its name attribute.",
-        ));
-    }
-    let mark = match (let_ring.is_some(), palm_mute.is_some()) {
-        (true, true) => {
+    let enabled_mark = |name, code| {
+        let property = property(properties, name)?;
+        if node.attribute(name).is_some()
+            || property.is_some_and(|property| {
+                !property.has_only_attribute("name")
+                    || !enabled(property)
+                    || !properties.text().is_empty()
+            })
+        {
             return Err(problem(
-                "gpMarkConflict",
-                "A GP note cannot carry both Let ring and Palm mute.",
+                code,
+                format!(
+                    "A GP {name} note property needs one empty Enable field and only its name attribute."
+                ),
             ));
         }
-        (true, false) => Some(GpMark::LetRing),
-        (false, true) => Some(GpMark::PalmMute),
-        (false, false) => None,
+        Ok(property.is_some())
     };
+    let palm_mute = enabled_mark("PalmMuted", "gpPalmMute")?;
+    let dead = enabled_mark("Muted", "gpDead")?;
+    let invalid_accent = || {
+        problem(
+            "gpAccent",
+            "A GP Accent note field needs exactly one plain value: 1, 4, 8 or 16.",
+        )
+    };
+    if node.attribute("Accent").is_some() {
+        return Err(invalid_accent());
+    }
+    let accent = optional(node, "Accent")?
+        .map(|field| match (plain_field(field), field.text()) {
+            (true, "1") => Ok(GpMark::Staccato),
+            (true, "4") => Ok(GpMark::HeavyAccent),
+            (true, "8") => Ok(GpMark::Accent),
+            (true, "16") => Ok(GpMark::Tenuto),
+            _ => Err(invalid_accent()),
+        })
+        .transpose()?;
+    let mut marks = [
+        let_ring.map(|_| GpMark::LetRing),
+        palm_mute.then_some(GpMark::PalmMute),
+        dead.then_some(GpMark::Dead),
+        accent,
+    ]
+    .into_iter()
+    .flatten();
+    let mark = marks.next();
+    if let (Some(first), Some(conflict)) = (mark, marks.next()) {
+        return Err(problem(
+            "gpMarkConflict",
+            format!(
+                "A GP note cannot carry both {} and {}.",
+                first.diagnostic().1,
+                conflict.diagnostic().1
+            ),
+        ));
+    }
     if properties.children.iter().any(|node| {
-        !matches!(
-            node.attribute("name"),
-            Some("String" | "Fret" | "Midi" | "ConcertPitch" | "TransposedPitch")
-        ) && !palm_mute.is_some_and(|property| std::ptr::eq(node, property))
-            && note_property_technique(node).is_none()
+        node.name != "Property"
+            || !(matches!(
+                node.attribute("name"),
+                Some(
+                    "String"
+                        | "Fret"
+                        | "Midi"
+                        | "ConcertPitch"
+                        | "TransposedPitch"
+                        | "PalmMuted"
+                        | "Muted"
+                )
+            ) || note_property_technique(node).is_some())
     }) {
         losses.insert("GP note properties outside source pitch and fingering are excluded.");
     }

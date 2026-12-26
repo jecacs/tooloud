@@ -70,8 +70,7 @@ pub struct Segment {
     pub event: EventId,
 }
 
-/// An attack and its exact sounding span after resolving ties, Let ring
-/// or Palm mute.
+/// An attack and its exact sounding span after resolving ties and articulations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PerformedNote {
     pub part: PartId,
@@ -79,6 +78,8 @@ pub struct PerformedNote {
     pub percussion: Option<PercussionSoundId>,
     pub route: Route,
     pub key: u8,
+    /// An unpitched fretted stroke. The key still describes the original stop.
+    pub dead: bool,
     pub velocity: u8,
     pub start: PerformancePosition,
     pub end: PerformancePosition,
@@ -87,13 +88,15 @@ pub struct PerformedNote {
     pub segments: Vec<Segment>,
 }
 
-/// One key-down interval. Contributor indices refer to [`ScorePlan::notes`].
+/// One prepared attack interval. Contributor indices refer to [`ScorePlan::notes`].
 /// The first contributor supplies the velocity and the attack.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hold {
     pub contributors: Vec<usize>,
     pub route: Route,
     pub key: u8,
+    /// An unpitched fretted stroke with exactly one contributor and its original key.
+    pub dead: bool,
     pub velocity: u8,
     pub start: PerformancePosition,
     pub end: PerformancePosition,

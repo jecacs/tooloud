@@ -53,6 +53,7 @@ impl Gpif {
             additional_dynamics: Vec::new(),
             final_trailing_gap: false,
             marks: None,
+            blank_suffix: None,
         })
     }
 
@@ -117,6 +118,10 @@ impl Gpif {
                                 string: note.string,
                                 fret: note.fret,
                             },
+                            written_midi: u16::from(self.tuning[usize::from(note.string) - 1])
+                                + u16::from(self.capo)
+                                + u16::from(note.fret)
+                                + 12,
                         })
                     })
                 })
@@ -130,6 +135,7 @@ pub(super) struct Bar {
     pub minor: bool,
     pub repeat_start: bool,
     pub repeat_count: u8,
+    pub blank: bool,
     pub beats: Vec<Beat>,
     pub tempos: Vec<Tempo>,
 }
@@ -385,11 +391,12 @@ fn read_tracks(
             "The GP score needs between 1 and 1024 master bars.",
         ));
     }
-    let graph = references::Graph::read(root, &master_bars.children, count)?;
+    let graph =
+        references::Graph::read(root, &master_bars.children, count, explicit_modern_version)?;
     if graph.has_orphans {
         let message =
             "The GPIF contains unreferenced score definitions outside the projected score.";
-        if multipart {
+        if multipart || graph.blank_start.is_some() {
             return Err(problem("gpReference", message));
         }
         losses.insert(message);
@@ -413,6 +420,12 @@ fn read_tracks(
     }
     let mut event_reader = events::Reader::new(&graph.beats, format, explicit_modern_version);
     let pickup = optional(master, "Anacrusis")?.is_some();
+    if let Some(first) = graph.blank_start
+        && pickup
+    {
+        return Err(references::missing_first_voice().at(first));
+    }
+    let mut sounded = vec![false; count];
     for track in &mut tracks {
         track.guitar.pickup = pickup;
         track.guitar.bars.reserve(master_bars.children.len());
@@ -430,6 +443,14 @@ fn read_tracks(
         };
         let master_bar = read_master_bar(node, measure, identified, &mut losses, &mut review)
             .map_err(|issue| located(issue, measure))?;
+        let blank = staff_bars[0].voice.is_none();
+        if blank && !plain_blank_master(node)? {
+            return Err(problem(
+                "gpProfile",
+                "A blank GP measure carries controls outside the ordinary master bar profile.",
+            )
+            .at(measure));
+        }
         let mut bar_length = None;
         for (part, (track, staff_bar)) in tracks.iter_mut().zip(staff_bars).enumerate() {
             let location = Location {
@@ -440,7 +461,10 @@ fn read_tracks(
             let beats = event_reader
                 .read(&staff_bar, track, location)
                 .map_err(|issue| located(issue, location))?;
-            if multipart {
+            if blank && !sounded[part] {
+                return Err(references::missing_first_voice().at(location));
+            }
+            if !blank && (multipart || graph.blank_start.is_some()) {
                 let length = complete_bar(&beats, master_bar.meter, pickup && index == 0)
                     .map_err(|issue| issue.at(location))?;
                 if bar_length
@@ -454,12 +478,14 @@ fn read_tracks(
                     .at(location));
                 }
             }
+            sounded[part] |= beats.iter().any(|beat| !beat.notes.is_empty());
             track.guitar.bars.push(Bar {
                 meter: master_bar.meter,
                 key: master_bar.key,
                 minor: master_bar.minor,
                 repeat_start: master_bar.repeat_start,
                 repeat_count: master_bar.repeat_count,
+                blank,
                 beats,
                 tempos: tempos.clone(),
             });
@@ -488,6 +514,15 @@ fn read_tracks(
             track.guitar
         })
         .collect())
+}
+
+fn plain_blank_master(node: &Node) -> Result<bool, Issue> {
+    let time = required(node, "Time")?;
+    let key = required(node, "Key")?;
+    Ok(!node.has_attributes()
+        && node.text().is_empty()
+        && plain_field(time)
+        && plain_container(key, &["AccidentalCount", "Mode", "TransposeAs"]))
 }
 
 fn complete_bar(beats: &[Beat], meter: [u8; 2], pickup: bool) -> Result<Rational, Issue> {

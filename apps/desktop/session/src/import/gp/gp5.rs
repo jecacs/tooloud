@@ -454,6 +454,7 @@ fn check_beat(input: &mut Input<'_>, beat: &Beat, frets: u8) -> Result<u32, Refu
                 && note.sounding == open + fret
                 && note.written == open + fret + 12
                 && note.accidental == 0
+                && note.matches_mark(None)
         }))?;
     }
     agrees(projected.next().is_none())?;
@@ -564,6 +565,9 @@ mod tests {
                 accidental: 0,
                 let_ring: false,
                 palm_mute: false,
+                dead: false,
+                staccato: false,
+                accentuated: 0,
             }],
         };
         let bytes = [0, 0, 0x40, 0x20, 1, 0, 0, 0, 0];

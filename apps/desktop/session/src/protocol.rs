@@ -7,7 +7,8 @@
 use std::fmt;
 
 use librecompose_project_core::{
-    Alteration, NoteValue, Rational, SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
+    Alteration, FrettedArticulation, NoteValue, Rational, SpelledPitch, Step, TupletRatio,
+    ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
@@ -326,6 +327,7 @@ pub enum Edit {
         enabled: bool,
     },
     SetPalmMute(PalmMuteEdit),
+    SetArticulation(ArticulationEdit),
     ChangeDuration {
         event: Name,
         value: Value,
@@ -343,6 +345,54 @@ pub enum Edit {
 pub struct PalmMuteEdit {
     pub note: Name,
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ArticulationEdit {
+    pub note: Name,
+    #[serde(deserialize_with = "articulation_tag")]
+    pub articulation: Articulation,
+    pub enabled: bool,
+}
+
+/// An authored articulation of an ordinary fretted tone.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Articulation {
+    Dead,
+    Staccato,
+    Accent,
+    HeavyAccent,
+    Tenuto,
+}
+
+impl From<FrettedArticulation> for Articulation {
+    fn from(articulation: FrettedArticulation) -> Self {
+        match articulation {
+            FrettedArticulation::Dead => Self::Dead,
+            FrettedArticulation::Staccato => Self::Staccato,
+            FrettedArticulation::Accent => Self::Accent,
+            FrettedArticulation::HeavyAccent => Self::HeavyAccent,
+            FrettedArticulation::Tenuto => Self::Tenuto,
+        }
+    }
+}
+
+impl From<Articulation> for FrettedArticulation {
+    fn from(articulation: Articulation) -> Self {
+        match articulation {
+            Articulation::Dead => Self::Dead,
+            Articulation::Staccato => Self::Staccato,
+            Articulation::Accent => Self::Accent,
+            Articulation::HeavyAccent => Self::HeavyAccent,
+            Articulation::Tenuto => Self::Tenuto,
+        }
+    }
+}
+
+fn articulation_tag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Articulation, D::Error> {
+    Articulation::deserialize(String::deserialize(deserializer)?.into_deserializer())
 }
 
 fn edit_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Edit>, D::Error> {
@@ -569,6 +619,9 @@ pub struct NoteView {
     /// The authored Palm mute mark on an ordinary fretted note.
     #[serde(rename = "palmMute", skip_serializing_if = "std::ops::Not::not")]
     pub palm_mute: bool,
+    /// A named articulation of this ordinary fretted note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub articulation: Option<Articulation>,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
 }

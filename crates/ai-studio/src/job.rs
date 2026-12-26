@@ -26,7 +26,7 @@ pub enum JobState {
     Finished,
     /// The worker gave up.
     Failed,
-    /// The studio stopped it: its run ended or was narrowed. Whatever the
+    /// The studio stopped it: its run ended, was narrowed or the studio closed. Whatever the
     /// worker reports later is refused.
     Stopped,
 }
@@ -153,5 +153,11 @@ impl Job {
         }
         self.state = state;
         true
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.end(JobState::Stopped);
     }
 }

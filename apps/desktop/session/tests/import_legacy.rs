@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::Host;
 use librecompose_desktop_session::import::{Candidate, Location, Prepared, SourceFormat};
-use librecompose_project_core::{Dynamic, Rational};
+use librecompose_project_core::{Dynamic, FrettedArticulation, Rational};
 use librecompose_project_io::Writer;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,14 @@ const SCORE: &[u8] = include_bytes!("../../../../tests/fixtures/import/legacy/op
 const SECTOR: usize = 4096;
 
 fn parse(name: &str, bytes: &[u8]) -> Prepared {
+    prepare(worker(name, bytes))
+}
+
+fn prepare(wire: Value) -> Prepared {
+    serde_json::from_value::<Candidate>(wire).unwrap().prepare()
+}
+
+fn worker(name: &str, bytes: &[u8]) -> Value {
     let mut child = Command::new("/usr/bin/prlimit")
         .args(["--as=1073741824", "--cpu=8", "--"])
         .arg(env!("CARGO_BIN_EXE_import-worker"))
@@ -29,9 +37,7 @@ fn parse(name: &str, bytes: &[u8]) -> Prepared {
     child.stdin.take().unwrap().write_all(bytes).unwrap();
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
-    serde_json::from_slice::<Candidate>(&result.stdout)
-        .unwrap()
-        .prepare()
+    serde_json::from_slice(&result.stdout).unwrap()
 }
 
 fn word(bytes: &mut [u8], offset: usize, n: usize) {
@@ -186,6 +192,125 @@ fn gp6_files_keep_original_source_identity_and_written_notes_rests_and_dynamics(
         assert_eq!(events.len(), 2);
         assert!(events[1].is_rest());
         assert_eq!(events[1].length().value(), Rational::new(3, 1).unwrap());
+    }
+}
+
+#[test]
+fn gp6_dead_keeps_the_stop_and_exact_optional_version() {
+    const MARKS: &str = "/gp_qualification/marks";
+    const CHORD: &str = "/score/parts/0/staves/0/voices/1/0/notes";
+    let source = std::str::from_utf8(SCORE).unwrap().replacen(
+        "</Properties></Note>",
+        r#"<Property name="Muted"><Enable/></Property></Properties></Note>"#,
+        1,
+    );
+    for version in [None, Some("6.1.4")] {
+        let source = source.replace(
+            "<GPIF>",
+            &version.map_or("<GPIF>".into(), |version| {
+                format!("<GPIF><GPVersion>{version}</GPVersion>")
+            }),
+        );
+        let fs = filesystem(&[("score.gpif", source.as_bytes())]);
+        for input in [&fs, &compressed(&fs, &[])] {
+            let wire = worker("dead.gpx", input);
+            let parsed = prepare(wire.clone());
+            assert!(parsed.report.editable, "{:?}", parsed.report);
+            assert_eq!(parsed.report.source.format, SourceFormat::Gp6);
+            assert_eq!(parsed.report.source.version.as_deref(), version);
+            assert_eq!(parsed.report.source.content_id, source_id(input));
+            let proof = wire.pointer(MARKS).unwrap();
+            assert_eq!(proof["format"], "gp6");
+            assert_eq!(proof["version"], json!(version));
+            assert_eq!(proof["tones"][0]["kind"], "dead");
+            diagnostic(&parsed, "gpDeadPreview");
+            let project = parsed.project.unwrap();
+            let notes: Vec<_> = project.describe_notes().collect();
+            assert_eq!(notes.len(), 2);
+            assert_ne!(notes[0].note, notes[1].note);
+            assert_eq!(notes[0].midi(), Some(64));
+            assert_eq!(notes[0].fingering().unwrap().string().get(), 1);
+            assert_eq!(notes[0].fingering().unwrap().fret().get(), 0);
+            assert_eq!(notes[0].articulation(), Some(FrettedArticulation::Dead));
+            assert_eq!(notes[1].articulation(), None);
+
+            for (pointer, value) in [
+                (format!("{MARKS}/format"), json!("gp8")),
+                (format!("{MARKS}/version"), json!("6.1")),
+                (format!("{CHORD}/0/mark"), Value::Null),
+            ] {
+                let mut forged = wire.clone();
+                *forged.pointer_mut(&pointer).unwrap() = value;
+                let refused = prepare(forged);
+                assert!(refused.project.is_none());
+                assert!(refused.associations.is_empty());
+                diagnostic(&refused, "gpMarkProof");
+            }
+            for kind in [
+                "letRing",
+                "palmMute",
+                "accent",
+                "heavyAccent",
+                "staccato",
+                "tenuto",
+            ] {
+                let mut forged = wire.clone();
+                forged.pointer_mut(MARKS).unwrap()["tones"][0]["kind"] = json!(kind);
+                forged.pointer_mut(CHORD).unwrap()[0]["mark"] = json!(kind);
+                let refused = prepare(forged);
+                assert!(refused.project.is_none());
+                diagnostic(&refused, "gpMarkProof");
+            }
+        }
+    }
+}
+
+#[test]
+fn gp6_dead_refuses_a_mismatched_version_and_more_than_one_track() {
+    let source = std::str::from_utf8(SCORE).unwrap().replacen(
+        "</Properties></Note>",
+        r#"<Property name="Muted"><Enable/></Property></Properties></Note>"#,
+        1,
+    );
+    let wrong_version = source.replace("<GPIF>", "<GPIF><GPVersion>7.0</GPVersion>");
+    let extra_track = source.replace("<Tracks>0</Tracks>", "<Tracks>0 1</Tracks>");
+    for (xml, issue) in [
+        (wrong_version, "gpVersionConflict"),
+        (extra_track, "gpTrack"),
+    ] {
+        let parsed = parse(
+            "ineligible.gpx",
+            &filesystem(&[("score.gpif", xml.as_bytes())]),
+        );
+        assert_eq!(parsed.report.source.format, SourceFormat::Gp6);
+        assert!(parsed.project.is_none());
+        diagnostic(&parsed, issue);
+    }
+}
+
+#[test]
+fn gp6_other_canonical_note_marks_remain_outside_the_qualified_profile() {
+    for (mark, code) in [
+        ("<LetRing/>", "gpLetRing"),
+        ("<Accent>1</Accent>", "gpStaccato"),
+        ("<Accent>4</Accent>", "gpHeavyAccent"),
+        ("<Accent>8</Accent>", "gpAccent"),
+        ("<Accent>16</Accent>", "gpTenuto"),
+    ] {
+        let source = std::str::from_utf8(SCORE).unwrap().replacen(
+            "</Properties></Note>",
+            &format!("</Properties>{mark}</Note>"),
+            1,
+        );
+        let parsed = parse(
+            "unsupported.gpx",
+            &filesystem(&[("score.gpif", source.as_bytes())]),
+        );
+        assert!(!parsed.report.editable, "{mark}");
+        diagnostic(&parsed, code);
+        assert!(parsed.project.unwrap().describe_notes().all(|note| {
+            note.articulation().is_none() && !note.let_ring() && !note.palm_mute()
+        }));
     }
 }
 
@@ -584,6 +709,48 @@ impl Drop for LibraryDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn refusing_a_conflicting_gp6_mark_leaves_the_scratch_session_unchanged() {
+    let source = std::str::from_utf8(SCORE).unwrap().replacen(
+        "</Properties></Note>",
+        r#"<Property name="Muted"><Enable/></Property></Properties><Accent>1</Accent></Note>"#,
+        1,
+    );
+    let input = filesystem(&[("score.gpif", source.as_bytes())]);
+    let request = json!({
+        "first":1, "count":1, "step":{"base":"quarter","dots":0,"tuplet":null},
+        "staff":null, "voice":1, "caret":null,
+    });
+    let mut host = Host::default();
+    let scratch = call(
+        &mut host,
+        json!({"call":"open", "score":"guitar", "page":request}),
+    );
+    let token = start(&mut host, &scratch, "conflict.gpx", &input);
+    let report = review(&mut host, &token);
+    assert_eq!(report["editable"], false);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["code"] == "gpMarkConflict")
+    );
+    let refused = answer(
+        &mut host,
+        json!({
+            "call":"importAccept", "token":token, "operation":operation(1),
+        }),
+    );
+    assert!(refused.get("error").is_some(), "{refused}");
+    let after = call(
+        &mut host,
+        json!({"call":"read", "session":scratch["score"]["session"], "page":request}),
+    );
+    assert_eq!(after["score"], scratch["score"]);
+    assert!(host.imported_source().is_none());
 }
 
 #[test]

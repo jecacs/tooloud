@@ -4,16 +4,18 @@ Start at the [current checkpoint](development.md#current-checkpoint). The produc
 
 Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
 
+Start with [Follow playback](compatibility/playback-follow.md) or [one chord in the editor](../apps/desktop/README.md#shape-one-note-in-a-chord). Trace a fretted articulation through [import](compatibility/articulation-import.md), [score rules](compatibility/fretted-articulation-core.md), [session](compatibility/articulation-session.md), [controls](compatibility/articulation-window.md), [drawing](compatibility/articulation-rendering.md), [plan](compatibility/articulation-playback.md), [sound](compatibility/articulation-sound.md) and [storage](compatibility/articulation-storage.md). For empty endings see [blank measures](compatibility/gp-blank-bars.md).
+
 For the local practice editor, follow [the visible bar target](compatibility/bar-action-scope.md), [range playback](compatibility/loop-range.md), [position anchors](compatibility/preview-position.md) and [linked playhead](compatibility/score-playhead.md). Trace Palm mute through [import](compatibility/palm-mute-import.md), [core](compatibility/palm-mute-core.md), [session](compatibility/palm-mute-session.md), [window](compatibility/palm-mute-window.md), [storage](compatibility/palm-mute-storage.md) and [preview](compatibility/palm-mute-playback.md).
 
 ## Which document answers which question?
 
 | Question | Authority | Update when |
 |---|---|---|
-| What works in this checkout? | Source and tests of the [project core](../crates/project-core/src/lib.rs), the [studio service](../crates/ai-studio/src/lib.rs) and the [desktop editor](../apps/desktop/README.md) plus dated verification evidence | Behavior or tested environment changes |
+| What works in this checkout? | The [project core](../crates/project-core/src/lib.rs), [studio service](../crates/ai-studio/src/lib.rs), [desktop editor](../apps/desktop/README.md) and [headless audio components](architecture/02-module-dependencies.md#current-workspace). See the [dated evidence](compatibility/). | Behavior or tested environment changes |
 | What should I work on next? | [Development plan](development.md) | Starting, pausing, blocking or verifying work |
 | Which platform takes priority? | [Platform priority](development.md#platform-priority) and [ADR 0006](adr/0006-platform-priority.md) | Platform priorities or acceptance criteria change |
-| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control and [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery | A decision changes, with reason and replacement tests |
+| What must the implementation preserve? | [ADR 0003](adr/0003-foundations.md) for the foundation, [ADR 0004](adr/0004-ai-studio.md) for studio control, [ADR 0005](adr/0005-project-history.md) for session history, saved versions and recovery and [ADR 0007](adr/0007-device-period-handoff.md) for the handoff of a device period | A decision changes, with reason and replacement tests |
 | How can musicians and developers use the work? | [Source license](../LICENSE) and [third-party notices](../THIRD-PARTY-NOTICES.md) | Terms, ownership or included material change |
 | How should I write and review the code? | [Code quality guide](code-quality.md) | A recurring defect or measured constraint changes the engineering practice |
 | What proves this package works? | The package specification below and the [shared example](development.md#shared-musical-example) | Acceptance criteria or interfaces change |
@@ -50,5 +52,8 @@ IDs stay stable when work moves earlier. For example, A3 establishes the dispatc
 | 19 December | [Final findings](research/final-audit.md), [working foundation](adr/0003-foundations.md) and [reproduction](research/probes/final-checks.md). The starting point for implementation. |
 | 20 December | [Studio control](adr/0004-ai-studio.md), [delivery order](development.md#ai-studio-delivery) and [source terms](../LICENSE). These supersede earlier scope and licensing assumptions. |
 | 20 December | [D-07 decision](adr/0005-project-history.md) and [M0.3 prompt](../LIBRECOMPOSE_START_EN.md#next-development-session). Session Undo/Redo, saved versions and recovery have distinct lifetimes. |
+| 23 December | [ADR 0007](adr/0007-device-period-handoff.md) and [the A2a evidence](compatibility/a2a-dry-first-handoff.md). How a take survives an effect that fails, with a synthetic device on Linux. |
+| 23 December | [AI1 grant and shutdown follow-up](compatibility/ai1-bounded-work.md#follow-up-on-narrowing-and-shutdown). Rechecks at selection, audition and approval, plus job termination. |
+| 25 December | [A3 dispatch](compatibility/a3-linear-dispatch.md), [A1a playback](compatibility/a1-score-plan.md), [A5a capture](compatibility/a5a-checked-writer.md) and [P1a history](compatibility/p1-saved-score.md). Linux component evidence for generated inputs and local project custody. |
 
 The [audit index](research/audit-index.md) maps public evidence to complete reports in the local archive. The historical reports preserve their original paths. Some links point into the original machine, audit scratch directories or upstream checkouts. Use the relative links in this index to navigate a standalone copy. The [reference pins](research/probes/README.md) identify optional inputs for repeating individual probes. Research commands can have special prerequisites. Read the relevant procedure before running one.

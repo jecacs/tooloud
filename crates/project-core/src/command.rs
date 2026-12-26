@@ -11,13 +11,13 @@
 use std::fmt;
 
 use crate::{
-    Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedInstrument,
-    GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset, MeasureId,
-    MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId, OrdinaryLength,
-    PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId, RepeatMarker, ReviewId,
-    Revision, SessionId, SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber,
-    StructureError, TempoError, TempoMark, TimeSignature, TrackId, TransactionId, ValueError,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedArticulation,
+    FrettedInstrument, GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset,
+    MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId,
+    OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId,
+    RepeatMarker, ReviewId, Revision, SessionId, SourceFrame, SourceId, SourceRange, SpelledPitch,
+    StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId,
+    TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -168,12 +168,24 @@ pub enum Command {
         enabled: bool,
     },
     /// Sets or clears Palm mute on one ordinary fretted note. The event's
-    /// written duration stays the same. Clear Let ring first if the same note
-    /// carries it. Only accepted in a trusted, local [`Action::Edit`].
+    /// written duration stays the same. Clear any other mark first. Only
+    /// accepted in a trusted, local [`Action::Edit`].
     SetPalmMute {
         /// The existing note to mark or clear.
         note: NoteId,
         /// Whether the note will carry the marking.
+        enabled: bool,
+    },
+    /// Sets or clears one articulation on an ordinary fretted note. Clear
+    /// any existing mark before enabling a different one. The underlying
+    /// pitch, stop and rhythm are retained. Only accepted in a trusted, local
+    /// [`Action::Edit`].
+    SetArticulation {
+        /// The existing note to mark or clear.
+        note: NoteId,
+        /// The articulation to set or clear.
+        articulation: FrettedArticulation,
+        /// Whether the named articulation should be present.
         enabled: bool,
     },
     /// Changes the written pitch of a note, as a notation edit does.
@@ -672,6 +684,11 @@ pub enum CommandResult {
         /// The note.
         note: NoteId,
     },
+    /// The note's articulation was set or cleared.
+    ArticulationChanged {
+        /// The note.
+        note: NoteId,
+    },
     /// A note was given a written pitch.
     WrittenPitchChanged {
         /// The note.
@@ -991,6 +1008,8 @@ pub enum Rejection {
     LetRingOnGrace(NoteId),
     /// Palm mute can only be assigned to an ordinary note.
     PalmMuteOnGrace(NoteId),
+    /// The named articulation applies only to ordinary fretted notes.
+    ArticulationOnGrace(NoteId),
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1193,6 +1212,12 @@ impl fmt::Display for Rejection {
             }
             Self::PalmMuteOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry Palm mute")
+            }
+            Self::ArticulationOnGrace(note) => {
+                write!(
+                    formatter,
+                    "grace note {note:?} cannot carry a fretted articulation"
+                )
             }
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")

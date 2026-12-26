@@ -30,6 +30,8 @@ export interface MeasureContext {
   readonly from: HTMLElement;
   readonly x: number;
   readonly y: number;
+  /** A pointer context can act on its verified visible selection while the old caret is out of sight. */
+  readonly drawingGate?: BarDrawingGate;
 }
 
 type Menu = { readonly kind: Title | "Measure"; readonly from: HTMLElement; readonly x: number; readonly y: number };
@@ -53,12 +55,14 @@ export function BarMenus({
   context,
   clearContext,
   drawingGate,
+  editingBlocked = false,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly context: MeasureContext | null;
   readonly clearContext: () => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
+  readonly editingBlocked?: boolean;
 }) {
   const [toolbar, setToolbar] = useState<{ source: EditorState; menu: Menu; bottom: boolean } | null>(null);
   const [active, setActive] = useState(0);
@@ -68,7 +72,9 @@ export function BarMenus({
     ? { source: context.state, menu: { kind: "Measure", from: context.from, x: context.x, y: context.y } as const }
     : toolbar;
   const source = opened?.source;
-  const menu = opened && sameBarTarget(opened.source, state) && !chooserOpen(editor, state) ? opened.menu : null;
+  const canUse = context?.drawingGate ? context.drawingGate(state) : !editingBlocked;
+  const menu =
+    canUse && opened && sameBarTarget(opened.source, state) && !chooserOpen(editor, state) ? opened.menu : null;
   const items = menu?.kind === "Edit" ? EDIT : menu?.kind === "Bar" ? BAR : [...EDIT, ...BAR];
   const itemCount = items.length;
   const bottom = !context && Boolean(toolbar?.bottom);
@@ -142,9 +148,13 @@ export function BarMenus({
 
   function use(command: BarCommand) {
     const live = editor.state();
-    const current = source && sameBarTarget(source, live) && !chooserOpen(editor, live) && drawingGate.current?.(live);
+    const gate = context?.drawingGate ?? drawingGate.current;
+    const current = source && sameBarTarget(source, live) && !chooserOpen(editor, live) && gate?.(live);
     close(true);
-    if (current) void editor.bars(command);
+    if (current) {
+      editor.setFollowing(false);
+      void editor.bars(command);
+    }
   }
 
   function menuKey(event: KeyboardEvent<HTMLDivElement>) {
@@ -202,7 +212,7 @@ export function BarMenus({
             aria-haspopup="menu"
             aria-expanded={menu?.kind === title}
             aria-controls={menu?.kind === title ? "score-commands" : undefined}
-            disabled={!state}
+            disabled={!state || editingBlocked}
             onClick={(event) => {
               if (menu?.kind === title) close(true);
               else openTitle(title, event.currentTarget);

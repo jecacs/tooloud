@@ -252,6 +252,7 @@ fn expected_g1() -> NoteDescription {
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         diagnostics: Vec::new(),
     }
@@ -269,6 +270,7 @@ fn g1_at_fret_two() -> NoteDescription {
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         ..expected_g1()
     }
@@ -560,6 +562,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         ..expected_g1()
     }
@@ -586,6 +589,7 @@ fn b3_on_beat_two(event: EventId, note: NoteId) -> NoteDescription {
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         ..expected_g1()
     }
@@ -2674,6 +2678,7 @@ mod history {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -2693,6 +2698,7 @@ mod history {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -2705,6 +2711,7 @@ mod history {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..c_sharp.clone()
         };
@@ -3086,6 +3093,7 @@ mod batches {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -3542,6 +3550,7 @@ mod events {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -3641,6 +3650,7 @@ mod events {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -3792,6 +3802,7 @@ mod events {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -4031,6 +4042,7 @@ mod shared_example {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..chord_e4.clone()
         };
@@ -4175,6 +4187,7 @@ mod written_pitch {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };
@@ -4286,6 +4299,7 @@ mod written_pitch {
                 capo: Capo::NONE,
                 let_ring: false,
                 palm_mute: false,
+                articulation: None,
             },
             ..expected_g1()
         };

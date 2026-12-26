@@ -175,7 +175,7 @@ fn explicit_gp7_and_gp8_keep_only_the_authored_chord_tone() {
         .as_array_mut()
         .unwrap()
     {
-        dropped |= note.as_object_mut().unwrap().remove("let_ring") == Some(json!(true));
+        dropped |= note.as_object_mut().unwrap().remove("mark") == Some(json!("letRing"));
     }
     assert!(dropped);
     assert_eq!(
@@ -329,12 +329,12 @@ fn reconstruction_requires_symmetric_scoped_proof_and_an_ordinary_fretted_note()
         .as_array()
         .unwrap()
         .iter()
-        .position(|note| note["let_ring"] == true)
+        .position(|note| note["mark"] == "letRing")
         .unwrap();
     let note = format!("{FIRST_CHORD}/{marked}");
     let other = format!("{FIRST_CHORD}/{}", 1 - marked);
     for (field, value) in [
-        (format!("{note}/let_ring"), json!(false)),
+        (format!("{note}/mark"), Json::Null),
         (format!("{note}/location/element"), json!(2)),
         (format!("{note}/stop"), Json::Null),
         (format!("{note}/tie_start"), json!(true)),
@@ -387,16 +387,16 @@ fn reconstruction_requires_symmetric_scoped_proof_and_an_ordinary_fretted_note()
         .unwrap()
         .as_object_mut()
         .unwrap()
-        .remove("let_ring");
+        .remove("mark");
     refused(dropped);
 
     let mut inserted = wire.clone();
-    inserted.pointer_mut(&other).unwrap()["let_ring"] = json!(true);
+    inserted.pointer_mut(&other).unwrap()["mark"] = json!("letRing");
     refused(inserted);
 
     let mut moved = wire.clone();
-    moved.pointer_mut(&note).unwrap()["let_ring"] = json!(false);
-    moved.pointer_mut(&other).unwrap()["let_ring"] = json!(true);
+    moved.pointer_mut(&note).unwrap()["mark"] = Json::Null;
+    moved.pointer_mut(&other).unwrap()["mark"] = json!("letRing");
     refused(moved);
 
     let mut duplicated = wire.clone();
@@ -435,9 +435,17 @@ fn xml_and_mxl_never_gain_a_gp_mark() {
                 .describe_notes()
                 .all(|note| !note.let_ring() && !note.palm_mute())
         );
-        for field in ["let_ring", "palm_mute"] {
+        for mark in [
+            "letRing",
+            "palmMute",
+            "dead",
+            "staccato",
+            "accent",
+            "heavyAccent",
+            "tenuto",
+        ] {
             let mut forged = wire.clone();
-            forged.pointer_mut(FIRST_CHORD).unwrap()[0][field] = json!(true);
+            forged.pointer_mut(FIRST_CHORD).unwrap()[0]["mark"] = json!(mark);
             refused(forged);
         }
     }

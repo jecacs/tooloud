@@ -12,7 +12,15 @@
  * {"error":{"reason":"...","message":"..."}} when the call itself is wrong, for
  * example because its session is closed.
  */
-import type { Exact, Name, Pitch, ScoreWindow, Stop, WrittenValue } from "@too-loud/notation-adapter";
+import type {
+  Exact,
+  FrettedArticulation,
+  Name,
+  Pitch,
+  ScoreWindow,
+  Stop,
+  WrittenValue,
+} from "@too-loud/notation-adapter";
 import type { Preview, PreviewCall } from "../playback/player.ts";
 
 /** The scores that the session can open. All of them are original examples. */
@@ -42,6 +50,12 @@ export type Edit =
   | { readonly do: "changeFret"; readonly note: Name; readonly stop: Stop }
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
+  | {
+      readonly do: "setArticulation";
+      readonly note: Name;
+      readonly articulation: FrettedArticulation;
+      readonly enabled: boolean;
+    }
   /** Without a string the note keeps the one it has. */
   | { readonly do: "changePitch"; readonly note: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeDuration"; readonly event: Name; readonly value: WrittenValue }

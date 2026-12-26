@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) use changes::{Finished, transplant_score};
+pub(crate) use names::{Access, Named};
 pub(crate) use notes::bound;
 
 use crate::edit::{Rewritten, percussion_note, refretted, rewritten, rewritten_on};
@@ -62,6 +63,9 @@ pub(crate) struct Draft<'a> {
     has_score: bool,
     parts: Vec<Part>,
     ties: Vec<Tie>,
+    /// Built on the first attempt to set Dead. Counts include both directions,
+    /// since a note can participate in more than one tie.
+    tie_endpoints: Option<HashMap<NoteId, usize>>,
     measures: Measures,
     /// Edited ordinary event lists by stable `VoiceSlot`.
     voices: HashMap<VoiceSlot, Vec<Event>>,
@@ -126,6 +130,7 @@ impl<'a> Draft<'a> {
             has_score: base_score_present,
             parts: base_parts.to_vec(),
             ties: base_ties.to_vec(),
+            tie_endpoints: None,
             measures,
             voices: HashMap::new(),
             grace_voices: HashMap::new(),
@@ -226,6 +231,11 @@ impl<'a> Draft<'a> {
             ),
             Command::SetLetRing { note, enabled } => self.set_let_ring(note, enabled),
             Command::SetPalmMute { note, enabled } => self.set_palm_mute(note, enabled),
+            Command::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            } => self.set_articulation(note, articulation, enabled),
             Command::ChangeWrittenPitch {
                 note,
                 written,
@@ -459,8 +469,38 @@ impl<'a> Draft<'a> {
             return;
         }
         let dead: HashSet<NoteId> = deleted_notes.iter().copied().collect();
-        self.ties
-            .retain(|tie| !dead.contains(&tie.from()) && !dead.contains(&tie.to()));
+        let endpoints = &mut self.tie_endpoints;
+        self.ties.retain(|&tie| {
+            let keep = !dead.contains(&tie.from()) && !dead.contains(&tie.to());
+            if !keep {
+                forget_tie(endpoints, tie);
+            }
+            keep
+        });
+    }
+
+    fn has_tie(&mut self, note: NoteId) -> bool {
+        self.tie_endpoints
+            .get_or_insert_with(|| {
+                let mut endpoints = HashMap::new();
+                for &tie in &self.ties {
+                    remember_tie(&mut endpoints, tie);
+                }
+                endpoints
+            })
+            .contains_key(&note)
+    }
+
+    fn push_tie(&mut self, tie: Tie) {
+        if let Some(endpoints) = &mut self.tie_endpoints {
+            remember_tie(endpoints, tie);
+        }
+        self.ties.push(tie);
+    }
+
+    fn remove_tie_at(&mut self, position: usize) {
+        let tie = self.ties.remove(position);
+        forget_tie(&mut self.tie_endpoints, tie);
     }
 
     fn index(&mut self) -> &Index {
@@ -579,6 +619,25 @@ fn build_measures(timeline: &Timeline) -> Measures {
 
 fn issue<I: IdentityValue>(identities: &mut IdentitySequence) -> Result<I, Rejection> {
     identities.issue().ok_or(Rejection::IdentitiesExhausted)
+}
+
+fn remember_tie(endpoints: &mut HashMap<NoteId, usize>, tie: Tie) {
+    for note in [tie.from(), tie.to()] {
+        *endpoints.entry(note).or_default() += 1;
+    }
+}
+
+fn forget_tie(endpoints: &mut Option<HashMap<NoteId, usize>>, tie: Tie) {
+    if let Some(endpoints) = endpoints {
+        for note in [tie.from(), tie.to()] {
+            if let std::collections::hash_map::Entry::Occupied(mut count) = endpoints.entry(note) {
+                *count.get_mut() -= 1;
+                if *count.get() == 0 {
+                    count.remove();
+                }
+            }
+        }
+    }
 }
 
 fn invalid_tie(error: StructureError) -> Rejection {

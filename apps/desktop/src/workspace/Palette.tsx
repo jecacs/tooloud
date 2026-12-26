@@ -11,11 +11,22 @@ import {
   pitchAtCaret,
   selectedNote,
   TECHNIQUES,
+  type TechniqueKind,
   techniqueEdit,
 } from "../editor/editor.ts";
 import { BASE_NAMES } from "../editor/words.ts";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
+
+const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
+
+const techniqueSymbols: Readonly<Partial<Record<TechniqueKind, string>>> = {
+  dead: "×",
+  staccato: "•",
+  accent: ">",
+  heavyAccent: "^",
+  tenuto: "–",
+};
 
 interface Action {
   readonly label: string;
@@ -30,11 +41,13 @@ export function Palette({
   editor,
   state,
   techniqueReady = false,
+  editingBlocked = false,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
   readonly editor: Editor;
   readonly state: EditorState;
   readonly techniqueReady?: boolean;
+  readonly editingBlocked?: boolean;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
   const perform = (gesture: Gesture) => () => {
@@ -197,7 +210,7 @@ export function Palette({
       </div>
       <div className="palette-section">
         <h2>Rhythm</h2>
-        <fieldset className="palette-grid" aria-label="Note length">
+        <fieldset className="palette-grid" aria-label="Note length" disabled={editingBlocked}>
           {BASES.map((base) => (
             <Tool
               key={base}
@@ -232,11 +245,12 @@ export function Palette({
         <fieldset
           className="palette-grid"
           aria-label="Edit notes"
+          disabled={editingBlocked}
           aria-describedby={mark ? "technique-help" : undefined}
         >
           {tools(edit)}
           <div className="palette-techniques">
-            {(["setLetRing", "setPalmMute"] as const).map((kind) => {
+            {techniqueKinds.map((kind) => {
               const gesture = techniqueEdit(state, kind);
               return (
                 <Tool
@@ -248,16 +262,12 @@ export function Palette({
                     if (gesture) perform(gesture)();
                   }}
                 >
-                  {TECHNIQUES[kind]}
+                  {techniqueSymbols[kind] && <span aria-hidden="true">{techniqueSymbols[kind]}</span>}
+                  <span>{TECHNIQUES[kind]}</span>
                 </Tool>
               );
             })}
-            {mark && (
-              <p id="technique-help">
-                Clear {TECHNIQUES[mark]} before applying{" "}
-                {TECHNIQUES[mark === "setLetRing" ? "setPalmMute" : "setLetRing"]}.
-              </p>
-            )}
+            {mark && <p id="technique-help">Clear {TECHNIQUES[mark]} to switch techniques.</p>}
           </div>
         </fieldset>
       </div>

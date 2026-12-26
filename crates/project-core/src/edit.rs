@@ -70,7 +70,7 @@ pub enum EditError {
     /// The operation does not apply to this instrument family (for example,
     /// asking for a fret edit on piano, or a written pitch on percussion).
     WrongInstrumentKind,
-    /// The same fretted tone would carry both Let ring and Palm mute.
+    /// The same fretted tone would carry more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// The instrument does not have the requested string.
     StringNotOnInstrument {
@@ -111,7 +111,7 @@ impl fmt::Display for EditError {
                 .write_str("the requested edit does not apply to this part's instrument kind"),
             Self::ConflictingFrettedMarks(note) => write!(
                 formatter,
-                "note {note:?} cannot carry both Let ring and Palm mute. Clear the existing mark first."
+                "fretted note {note:?} can carry only one mark. Clear the existing mark first."
             ),
             Self::StringNotOnInstrument {
                 string,

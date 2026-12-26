@@ -38,6 +38,8 @@ pub(super) struct Bar {
     pub(super) repeat_start: bool,
     pub(super) repeat_count: u8,
     pub(super) tempo: Vec<(u16, f64)>,
+    #[serde(default)]
+    pub(super) empty_placeholder: bool,
     pub(super) beats: Vec<Beat>,
 }
 
@@ -61,6 +63,25 @@ pub(super) struct Note {
     pub(super) accidental: u8,
     pub(super) let_ring: bool,
     pub(super) palm_mute: bool,
+    pub(super) dead: bool,
+    pub(super) staccato: bool,
+    pub(super) accentuated: u8,
+}
+
+impl Note {
+    pub(super) fn matches_mark(&self, mark: Option<GpMark>) -> bool {
+        self.let_ring == (mark == Some(GpMark::LetRing))
+            && self.palm_mute == (mark == Some(GpMark::PalmMute))
+            && self.dead == (mark == Some(GpMark::Dead))
+            && self.staccato == (mark == Some(GpMark::Staccato))
+            && self.accentuated
+                == match mark {
+                    Some(GpMark::Accent) => 1,
+                    Some(GpMark::HeavyAccent) => 2,
+                    Some(GpMark::Tenuto) => 3,
+                    _ => 0,
+                }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,7 +101,7 @@ pub(super) struct Projection {
 #[derive(Default)]
 pub(super) struct Child {
     pub source_beat: u32,
-    pub mark: Option<(GpMark, Stop)>,
+    pub mark: Option<(GpMark, Stop, u8)>,
 }
 
 impl Projection {
@@ -222,11 +243,28 @@ fn measure(
     source: Option<&SourceBar>,
     marks: MarkProjection,
 ) -> Result<(Vec<Child>, Rational), Issue> {
+    let beats = if source.is_some_and(|source| source.blank) {
+        if !bar.empty_placeholder
+            || !matches!(bar.beats.as_slice(), [beat] if beat.empty
+                && beat.rhythm() == (Rhythm { base: 4, dots: 0, tuplet: None })
+                && beat.notes.is_empty())
+        {
+            return Err(problem(
+                "gpReaderDisagrees",
+                "The pinned GP reader did not return one plain placeholder for the blank source bar.",
+            ));
+        }
+        // The placeholder was counted by both bounded projection passes.
+        // Emit an attributes-only measure and keep its nominal grid position.
+        &[]
+    } else {
+        &bar.beats[..]
+    };
     if source.is_some_and(|source| {
         source.meter != bar.meter
             || source.key != bar.key
             || source.minor != bar.minor
-            || source.beats.len() != bar.beats.len()
+            || source.beats.len() != beats.len()
             || (source.repeat_start, source.repeat_count) != (bar.repeat_start, bar.repeat_count)
     }) {
         return Err(disagrees());
@@ -234,8 +272,7 @@ fn measure(
     let meter = TimeSignature::new(bar.meter[0], bar.meter[1])
         .map_err(|error| problem("gpMeter", error.to_string()))?;
     let key = KeySignature::new(bar.key).map_err(|error| problem("gpKey", error.to_string()))?;
-    let values = bar
-        .beats
+    let values = beats
         .iter()
         .enumerate()
         .map(|(index, beat)| {
@@ -334,7 +371,7 @@ fn measure(
             tempo.bpm
         );
     }
-    for (beat_index, (beat, (value, name))) in bar.beats.iter().zip(values).enumerate() {
+    for (beat_index, (beat, (value, name))) in beats.iter().zip(values).enumerate() {
         let beat_ordinal = beat_index as u32 + 1;
         let location = Location {
             element: beat_ordinal,
@@ -369,10 +406,7 @@ fn measure(
         // A chord can be reordered by the reader. Each physical string
         // selects exactly one independent source tone in this beat.
         let marked_chord = marks != MarkProjection::Legacy
-            && (beat
-                .notes
-                .iter()
-                .any(|note| note.let_ring || note.palm_mute)
+            && (beat.notes.iter().any(|note| !note.matches_mark(None))
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
         let mut source_by_string = [None; 6];
         if marked_chord && let Some(raw) = raw {
@@ -411,13 +445,11 @@ fn measure(
                 written_note(score, key, note, source_note).map_err(|issue| issue.at(location))?;
             let mark = source_note.and_then(|tone| tone.mark);
             if marks != MarkProjection::Legacy
-                && (source_note.is_none()
-                    || mark.map_or((false, false), GpMark::flags)
-                        != (note.let_ring, note.palm_mute))
+                && (source_note.is_none() || !note.matches_mark(mark))
             {
                 return Err(problem(
                     "gpReaderDisagrees",
-                    "The pinned GP reader changed a Let ring or Palm mute mark on a source tone.",
+                    "The pinned GP reader changed a mark on a source tone.",
                 )
                 .at(location));
             }
@@ -432,6 +464,7 @@ fn measure(
                                 string: note.string,
                                 fret: note.fret,
                             },
+                            note.written,
                         )
                     }),
             });
@@ -724,15 +757,17 @@ mod tests {
     ));
 
     fn reader_note(string: u8, sounding: u8, mark: Option<GpMark>) -> Note {
-        let (let_ring, palm_mute) = mark.map_or((false, false), GpMark::flags);
         Note {
             string,
             fret: 0,
             sounding,
             written: sounding + 12,
             accidental: 0,
-            let_ring,
-            palm_mute,
+            let_ring: mark == Some(GpMark::LetRing),
+            palm_mute: mark == Some(GpMark::PalmMute),
+            dead: false,
+            staccato: false,
+            accentuated: 0,
         }
     }
 
@@ -766,6 +801,7 @@ mod tests {
                 repeat_start: false,
                 repeat_count: 0,
                 tempo: vec![(120, 0.0)],
+                empty_placeholder: false,
                 beats: vec![
                     quarter(vec![
                         reader_note(1, 64, Some(GpMark::LetRing)),
@@ -791,13 +827,13 @@ mod tests {
         assert_eq!(high.source_beat, 1);
         assert_eq!(
             high.mark,
-            Some((GpMark::LetRing, Stop { string: 1, fret: 0 }))
+            Some((GpMark::LetRing, Stop { string: 1, fret: 0 }, 76))
         );
         let low = projected.source_child(location(3)).unwrap();
         assert_eq!(low.source_beat, 1);
         assert_eq!(
             low.mark,
-            Some((GpMark::PalmMute, Stop { string: 6, fret: 0 }))
+            Some((GpMark::PalmMute, Stop { string: 6, fret: 0 }, 52))
         );
 
         for (high, low) in [
@@ -828,24 +864,106 @@ mod tests {
     }
 
     #[test]
-    fn gp_reader_envelope_needs_both_boolean_marks_even_on_an_unmarked_tone() {
-        let wire = serde_json::json!({
-            "string": 6, "fret": 0, "sounding": 40, "written": 52, "accidental": 0
-        });
-        for field in ["letRing", "palmMute"] {
-            let mut missing = wire.clone();
-            missing[field] = serde_json::json!(false);
-            assert!(serde_json::from_value::<Note>(missing).is_err());
+    fn projection_refuses_lost_dead_and_gained_marks_on_plain_tones() {
+        let zip = Archive::read_gp(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/fixtures/import/articulation/mixed.gp"
+        )))
+        .unwrap();
+        let gp8 = xml::read_tree(zip.get("Content/score.gpif").unwrap()).unwrap();
+        let mut gp6 = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../tests/fixtures/import/legacy/open-e.gpif"
+        ))
+        .to_owned();
+        let low_properties_end = gp6.rfind("</Properties></Note>").unwrap();
+        gp6.insert_str(
+            low_properties_end,
+            r#"<Property name="Muted"><Enable/></Property>"#,
+        );
+        let gp6 = xml::read_tree(gp6.as_bytes()).unwrap();
+        for (format, tree) in [(SourceFormat::Gp8, gp8), (SourceFormat::Gp6, gp6)] {
+            let source = preflight::check(&tree, format).unwrap();
+            let mut high = reader_note(1, 64, None);
+            let mut low = reader_note(6, 40, None);
+            low.dead = true;
+            let modern = format == SourceFormat::Gp8;
+            high.accentuated = if modern { 2 } else { 0 };
+            let mut beats = vec![quarter(vec![high, low])];
+            if modern {
+                beats.extend([
+                    quarter(vec![reader_note(2, 59, None)]),
+                    quarter(vec![reader_note(1, 64, None)]),
+                    quarter(Vec::new()),
+                ]);
+            } else {
+                beats.push(Beat {
+                    base: 2,
+                    dots: 1,
+                    ..quarter(Vec::new())
+                });
+            }
+            let mut scores = [Score {
+                tuning: vec![64, 59, 55, 50, 45, 40],
+                capo: 0,
+                program: 24,
+                bars: vec![Bar {
+                    meter: [4, 4],
+                    pickup: false,
+                    key: i8::from(modern),
+                    minor: false,
+                    repeat_start: false,
+                    repeat_count: 0,
+                    tempo: vec![(if modern { 120 } else { 90 }, 0.0)],
+                    empty_placeholder: false,
+                    beats,
+                }],
+            }];
+            assert!(score_xml(&scores, Some(&source), MarkProjection::Preserve).is_ok());
+            let chord = &mut scores[0].bars[0].beats[0].notes;
+            chord[1].dead = false;
+            let lost = score_xml(&scores, Some(&source), MarkProjection::Preserve)
+                .err()
+                .unwrap();
+            assert_eq!(lost.code, "gpReaderDisagrees");
+            assert_eq!(lost.location.unwrap().element, 1);
+
+            let beats = &mut scores[0].bars[0].beats;
+            beats[0].notes[1].dead = true;
+            let (beat, plain) = if modern {
+                (1, &mut beats[1].notes[0])
+            } else {
+                (0, &mut beats[0].notes[0])
+            };
+            plain.staccato = true;
+            let extra = score_xml(&scores, Some(&source), MarkProjection::Preserve)
+                .err()
+                .unwrap();
+            assert_eq!(extra.code, "gpReaderDisagrees");
+            assert_eq!(extra.location.unwrap().element, beat + 1);
         }
-        let mut complete = wire;
-        complete["letRing"] = serde_json::json!(false);
-        complete["palmMute"] = serde_json::json!(false);
-        let parsed = serde_json::from_value::<Note>(complete.clone()).unwrap();
-        assert!(!parsed.let_ring && !parsed.palm_mute);
-        for field in ["letRing", "palmMute"] {
-            let mut malformed = complete.clone();
-            malformed[field] = serde_json::json!("false");
-            assert!(serde_json::from_value::<Note>(malformed).is_err());
+    }
+
+    #[test]
+    fn gp_reader_envelope_requires_all_mark_fields_on_every_tone() {
+        let plain = serde_json::json!({
+            "string": 6, "fret": 0, "sounding": 40, "written": 52, "accidental": 0,
+            "letRing": false, "palmMute": false, "dead": false, "staccato": false,
+            "accentuated": 0,
+        });
+        let mut dead = plain.clone();
+        dead["dead"] = serde_json::json!(true);
+        for complete in [plain, dead] {
+            let parsed = serde_json::from_value::<Note>(complete.clone()).unwrap();
+            assert!(parsed.matches_mark(parsed.dead.then_some(GpMark::Dead)));
+            for field in ["letRing", "palmMute", "dead", "staccato", "accentuated"] {
+                let mut missing = complete.clone();
+                missing.as_object_mut().unwrap().remove(field);
+                assert!(serde_json::from_value::<Note>(missing).is_err());
+                let mut malformed = complete.clone();
+                malformed[field] = serde_json::json!("false");
+                assert!(serde_json::from_value::<Note>(malformed).is_err());
+            }
         }
     }
 }

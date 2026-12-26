@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use super::{Checked, CommandError, CommandService, build, check};
 use crate::draft::{Draft, bound};
 use crate::proposal::State;
-use crate::scope::{Grant, Granted};
+use crate::scope::{Admitted, Grant, Granted};
 use crate::work::{Footprint, Staged};
 use crate::{
     Change, ChangeId, Command, CommandResult, Dependency, Effect, GrantId, Playability, Project,
@@ -90,11 +90,11 @@ impl CommandService {
     /// was published since the base stays as it is, as long as it left every
     /// fact alone that the selected changes read.
     ///
-    /// Prerequisites and facts are checked first. Then each change has to
-    /// give the results it gave in the version, and together they may write
-    /// only facts that they wrote there: whatever a command depends on
-    /// without a record of it, a selection never changes music that no
-    /// selected change touched.
+    /// Prerequisites, grant targets and facts are checked first. Then each
+    /// change has to give the results it gave in the version, and together
+    /// they may write only facts that they wrote there: whatever a command
+    /// depends on without a record of it, a selection never changes music
+    /// that no selected change touched.
     ///
     /// # Errors
     ///
@@ -112,6 +112,12 @@ impl CommandService {
     ) -> Result<ProposalId, WorkError> {
         let version = self.live_version(work, expected)?;
         let chosen = version.chosen(changes)?;
+        let selection = Selection {
+            work,
+            revision: expected,
+            changes: chosen.iter().map(|change| change.id()).collect(),
+        };
+        self.check_selected_targets(version.grant(), &selection)?;
         // The facts are compared with the base they were read from, before
         // the changes meet the current project.
         let reads = chosen.iter().flat_map(|change| &change.effect().reads);
@@ -143,11 +149,6 @@ impl CommandService {
             });
         }
         let checked = check(&self.snapshot, finished, version.playability())?;
-        let selection = Selection {
-            work,
-            revision: expected,
-            changes: chosen.iter().map(|change| change.id()).collect(),
-        };
         let (pending, issued) = self.pending(
             Some(version.grant()),
             Some(selection),
@@ -243,7 +244,8 @@ impl CommandService {
             .candidate()
             .clone()
             .with_identity_sequence(self.snapshot.identity_sequence());
-        self.live_grant(grant)?
+        let admitted = self
+            .live_grant(grant)?
             .admits(&start, commands)
             .map_err(|command| WorkError::OutOfScope { command })?;
         let (checked, issued) = build(&start, commands, playability);
@@ -251,7 +253,7 @@ impl CommandService {
         if checked?.candidate.is_none() {
             return Ok(expected);
         }
-        let (staged, candidate) = self.split(grant, start, commands)?;
+        let (staged, candidate) = self.split(grant, start, commands, admitted)?;
         let mut issued = self.issued;
         let mut changes = Vec::with_capacity(staged.len());
         for change in staged {
@@ -302,15 +304,23 @@ impl CommandService {
         grant: GrantId,
         start: Project,
         commands: &[Command],
+        admitted: Vec<Admitted>,
     ) -> Result<(Vec<Staged>, Project), CommandError> {
         let mut before = start;
         let mut staged = Vec::new();
         // What every command did so far, for references between them.
         let mut results: Vec<CommandResult> = Vec::with_capacity(commands.len());
         let mut next = 0;
+        let mut admitted = admitted.into_iter();
         while next < commands.len() {
-            let (change, after) =
-                self.next_change(grant, &before, commands, &mut next, &mut results)?;
+            let (change, after) = self.next_change(
+                grant,
+                &before,
+                commands,
+                &mut next,
+                &mut results,
+                &mut admitted,
+            )?;
             staged.push(change);
             before = after;
         }
@@ -332,6 +342,7 @@ impl CommandService {
         commands: &[Command],
         next: &mut usize,
         results: &mut Vec<CommandResult>,
+        admitted: &mut impl Iterator<Item = Admitted>,
     ) -> Result<(Staged, Project), CommandError> {
         let first = *next;
         let identities = before.identity_sequence();
@@ -373,6 +384,7 @@ impl CommandService {
             self.within(grant, before, &after, &effect.writes, &effect.occurrences)?;
             let footprint = Footprint::of(before, &after, &open, &finished, &effect);
             let change = Staged {
+                admitted: admitted.by_ref().take(open.len()).collect(),
                 commands: open,
                 results: finished.results,
                 effect,
@@ -381,6 +393,28 @@ impl CommandService {
             };
             return Ok((change, after));
         }
+    }
+
+    /// Checks the original admission targets of exactly the selected changes.
+    /// Their requirements are stable even if the version was edited again.
+    pub(super) fn check_selected_targets(
+        &self,
+        grant: GrantId,
+        selection: &Selection,
+    ) -> Result<(), CommandError> {
+        let version = self.work(selection.work).ok_or(CommandError::Denied)?;
+        let held = self.live_grant(grant)?;
+        for &id in &selection.changes {
+            let change = version.change(id).ok_or(CommandError::Denied)?;
+            if let Some(dependency) = change
+                .admitted
+                .iter()
+                .find_map(|named| held.uncovered_admission(named))
+            {
+                return Err(CommandError::OutOfScope { grant, dependency });
+            }
+        }
+        Ok(())
     }
 
     /// Returns the facts whose versions changed after a revision, each once,

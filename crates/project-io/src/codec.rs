@@ -697,6 +697,12 @@ struct NoteRecord {
         deserialize_with = "present_true"
     )]
     palm_mute: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "ArticulationRecord::present"
+    )]
+    articulation: Option<ArticulationRecord>,
 }
 
 impl NoteRecord {
@@ -709,12 +715,16 @@ impl NoteRecord {
             written,
             let_ring: mark == Some(NoteMark::LetRing),
             palm_mute: mark == Some(NoteMark::PalmMute),
+            articulation: match mark {
+                Some(NoteMark::Articulation(kind)) => Some(kind),
+                _ => None,
+            },
         })
     }
 
     fn into_note(self) -> Result<Note, Error> {
         let id = NoteId::from_bytes(self.id.0)?;
-        let mark = NoteMark::from_flags(self.let_ring, self.palm_mute)?;
+        let mark = NoteMark::from_flags(self.let_ring, self.palm_mute, self.articulation)?;
         let content =
             NoteContentRecord(self.sounding, self.stop, self.written, mark).into_content()?;
         Ok(Note::new(id, content))
@@ -742,19 +752,44 @@ fn present_true<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::E
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ArticulationRecord(#[serde(with = "ArticulationKind")] pub FrettedArticulation);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "FrettedArticulation", rename_all = "snake_case")]
+enum ArticulationKind {
+    Dead,
+    Staccato,
+    Accent,
+    HeavyAccent,
+    Tenuto,
+}
+
+impl ArticulationRecord {
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoteMark {
     LetRing,
     PalmMute,
+    Articulation(ArticulationRecord),
 }
 
 impl NoteMark {
-    fn from_flags(let_ring: bool, palm_mute: bool) -> Result<Option<Self>, Error> {
-        Ok(match (let_ring, palm_mute) {
-            (false, false) => None,
-            (true, false) => Some(Self::LetRing),
-            (false, true) => Some(Self::PalmMute),
-            (true, true) => return Err(Error::Invalid("conflicting note marks")),
+    fn from_flags(
+        let_ring: bool,
+        palm_mute: bool,
+        articulation: Option<ArticulationRecord>,
+    ) -> Result<Option<Self>, Error> {
+        Ok(match (let_ring, palm_mute, articulation) {
+            (false, false, kind) => kind.map(Self::Articulation),
+            (true, false, None) => Some(Self::LetRing),
+            (false, true, None) => Some(Self::PalmMute),
+            _ => return Err(Error::Invalid("conflicting note marks")),
         })
     }
 
@@ -765,7 +800,7 @@ impl NoteMark {
             type Value = Option<NoteMark>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(r#"true for Let ring or "palm_mute" for Palm mute"#)
+                formatter.write_str("true for Let ring or a known fretted mark string")
             }
 
             fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
@@ -780,7 +815,8 @@ impl NoteMark {
                 if value == "palm_mute" {
                     Ok(Some(NoteMark::PalmMute))
                 } else {
-                    Err(E::invalid_value(de::Unexpected::Str(value), &self))
+                    ArticulationRecord::deserialize(de::value::StrDeserializer::new(value))
+                        .map(|kind| Some(NoteMark::Articulation(kind)))
                 }
             }
         }
@@ -794,6 +830,7 @@ impl Serialize for NoteMark {
         match self {
             Self::LetRing => serializer.serialize_bool(true),
             Self::PalmMute => serializer.serialize_str("palm_mute"),
+            Self::Articulation(kind) => kind.serialize(serializer),
         }
     }
 }
@@ -807,7 +844,11 @@ impl TryFrom<NoteContent> for NoteContentRecord {
                 note.sounding(),
                 Some(note.fingering().into()),
                 note.written_override(),
-                NoteMark::from_flags(note.let_ring(), note.palm_mute())?,
+                NoteMark::from_flags(
+                    note.let_ring(),
+                    note.palm_mute(),
+                    note.articulation().map(ArticulationRecord),
+                )?,
             ),
             NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), None),
             NoteContent::Percussion(_) => return Err(Error::Unsupported("unpitched notes")),
@@ -827,6 +868,7 @@ impl NoteContentRecord {
                     None => note,
                     Some(NoteMark::LetRing) => note.with_let_ring(true),
                     Some(NoteMark::PalmMute) => note.with_palm_mute(true),
+                    Some(NoteMark::Articulation(kind)) => note.with_articulation(Some(kind.0)),
                 };
                 NoteContent::Fretted(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
@@ -840,6 +882,9 @@ impl NoteContentRecord {
                     }
                     Some(NoteMark::PalmMute) => {
                         return Err(Error::Invalid("Palm mute without a fret stop"));
+                    }
+                    Some(NoteMark::Articulation(_)) => {
+                        return Err(Error::Invalid("articulation without a fret stop"));
                     }
                 }
                 let note = PitchedNote::new(sounding);
@@ -1056,6 +1101,11 @@ mod tests {
             Snapshot::load(changed.as_bytes().to_vec(), digest(changed.as_bytes()))
         };
         let restored = load(&mark).unwrap();
+        // Full format-1 payload fingerprint from the Palm mute writer.
+        assert_eq!(
+            serde_json::to_value(Hex(restored.digest)).unwrap(),
+            "4df367fef843e0a5c144fdbb474002a5ec8d4cb454dda6fa5909bc19c0c75f07"
+        );
         assert_eq!(
             restored.payload.as_ref(),
             wire.replacen(plain, &mark, 1).as_bytes()
@@ -1092,6 +1142,76 @@ mod tests {
         assert!(matches!(
             Snapshot::load(oversized, [0; 32]),
             Err(Error::Limit("snapshot bytes"))
+        ));
+    }
+
+    #[test]
+    fn snapshot_articulation_has_one_canonical_string() {
+        use FrettedArticulation::{Accent, Dead, HeavyAccent, Staccato, Tenuto};
+
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
+        assert!(wire.contains(plain));
+        let marked = |fields: &str| format!("{},{fields}}}", &plain[..plain.len() - 1]);
+        let load = |replacement: &str| {
+            let changed = wire.replacen(plain, replacement, 1);
+            Snapshot::load(changed.as_bytes().to_vec(), digest(changed.as_bytes()))
+        };
+        for (kind, name) in [
+            (Dead, "dead"),
+            (Staccato, "staccato"),
+            (Accent, "accent"),
+            (HeavyAccent, "heavy_accent"),
+            (Tenuto, "tenuto"),
+        ] {
+            let mark = marked(&format!(r#""articulation":"{name}""#));
+            let restored = load(&mark).unwrap();
+            assert_eq!(
+                restored.payload.as_ref(),
+                wire.replacen(plain, &mark, 1).as_bytes()
+            );
+            let tone = restored.project.describe_note(fixture::g1()).unwrap();
+            assert_eq!(tone.articulation(), Some(kind));
+            assert!(!tone.let_ring());
+            assert!(!tone.palm_mute());
+        }
+        for fields in [
+            r#""articulation":null"#,
+            r#""articulation":true"#,
+            r#""articulation":0"#,
+            r#""articulation":[]"#,
+            r#""articulation":"dead,accent""#,
+            r#""articulation":"palm_mute""#,
+            r#""articulation":"heavyAccent""#,
+            r#""articulation":"dead","articulation":"accent""#,
+            r#""articulation":"dead","unknown":true"#,
+        ] {
+            assert!(
+                matches!(load(&marked(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        for fields in [
+            r#""let_ring":true,"articulation":"dead""#,
+            r#""palm_mute":true,"articulation":"dead""#,
+            r#""let_ring":true,"palm_mute":true,"articulation":"dead""#,
+        ] {
+            assert!(matches!(
+                load(&marked(fields)),
+                Err(Error::Invalid("conflicting note marks"))
+            ));
+        }
+        for stop in [r#""stop":null,"#, ""] {
+            let no_stop = marked(r#""articulation":"dead""#).replacen(r#""stop":[1,0],"#, stop, 1);
+            assert!(matches!(
+                load(&no_stop),
+                Err(Error::Invalid("articulation without a fret stop"))
+            ));
+        }
+        assert!(matches!(
+            load(&marked(r#""articulation":"heavy\u005faccent""#)),
+            Err(Error::Invalid("noncanonical snapshot"))
         ));
     }
 }

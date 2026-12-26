@@ -83,6 +83,7 @@ export function GlobalView({
   }
 
   function selectRange(anchor: BarPoint, focus: BarPoint, source: ScoreWindow) {
+    editor.setFollowing(false);
     const previous = editor.state()?.range;
     const origin = document.activeElement;
     void editor.selectBars(anchor, focus, source).then(() => {
@@ -194,6 +195,7 @@ export function GlobalView({
     ) {
       event.preventDefault();
       if (event.repeat) return;
+      editor.setFollowing(false);
       if ((gesture.do === "extendBars" || gesture.do === "extendBarsTo") && !state.range && point.number !== active) {
         void editor.selectBars(point, point, score).then(() => {
           const live = editor.state();
@@ -443,7 +445,7 @@ function PlaybackLabel({
   return (
     <span className="overview-playing-label">
       Playing {bar}
-      {bar < first || bar > last ? " · off-page" : ""}
+      {bar < first || bar > last ? " · outside the score map page" : ""}
     </span>
   );
 }

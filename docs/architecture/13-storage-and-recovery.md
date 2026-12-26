@@ -28,7 +28,7 @@ flowchart TB
     stop --> destination[Offer Save As]
 ```
 
-Undo and Redo belong to the current session in the one Rust command service. Save clears neither stack, including Save after Undo. Normal reopen and recovery each start with both stacks empty. M0.3 implements only the in-memory service. P1 selects the storage backend and format without persisting an executable Undo/Redo stack.
+Undo and Redo belong to the current session in the one Rust command service. Save clears neither stack, including Save after Undo. Normal reopen and recovery each start with both stacks empty. M0.3 established the in-memory service. The [P1a writer](../compatibility/p1-saved-score.md) uses provisional SQLite storage for supported scores. P1 still owns the durable format and keeps the executable Undo/Redo stack in memory.
 
 Every confirmed explicit Save retains a permanent immutable version of the snapshot that finished saving. Newer edits remain unsaved. Restoring a version is one undoable change through the common command service at a newer working revision and preserves all saved versions. A later explicit Save retains the restored work as another saved version. Desktop review exposes change diffs. Comparable sound audition depends on P2's qualified document, media, mix and plugin-state evidence and [A6](../plan/audio.md#a6) rendering. Missing or stale sound evidence remains visible and cannot establish equivalent sound.
 
@@ -90,3 +90,13 @@ flowchart TB
 ```
 
 Registration is durable before input is admitted. Take ID, project lineage and source identity connect capture to project dispositions. A crash after closure but before attachment leaves an offer to reconcile. A crash after the attachment commit returns its existing receipt. Undo preserves an unplaced disposition so reopening cannot silently reinsert the clip. Recovery never repairs an actively owned take or deletes original media.
+
+### A5a test store
+
+The [standalone capture crate and commands](../../crates/capture/README.md) exercise the [writer](10-recording-pipeline.md#a5a-writer) and this reconciliation boundary on generated data. The [evidence](../compatibility/a5a-checked-writer.md) covers process exit and injected I/O failures. P1 still owns project storage.
+
+Under the same exclusive lock, scan every registration regardless of closure. Validate identity, ordered ranges and file contents, then re-establish synchronization of surviving publications before confirming them. A staged record alone cannot advance the generation. A visible record whose publication was never acknowledged needs this reconciliation too. Progress after a verified terminal record is damage, and the terminal remains part of the verified prefix. With no verified frames the scanner reports that outcome explicitly.
+
+The scanner preserves originals and publishes a distinct recovered WAV for the verified prefix. First publication requires room for the staging directory and the linked WAV to coexist after an interruption. If two links survive, the other link must be the same take's staged WAV. A scan can reuse existing verified media at the directory limit.
+
+An offer names this generation, source and recovered file. Recheck it under custody at decision time. One record commits attachment, explicit unplacement or discard together with its receipt. Undo adds a newer unplaced disposition. Each generation has reserved room for its record and staging names. A new operation needs a readable decision namespace across the lineage. Returning the previous receipt on an exact retry leaves the newer state intact. This fixture has no session history or saved-version writer.

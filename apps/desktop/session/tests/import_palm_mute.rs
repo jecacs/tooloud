@@ -87,7 +87,7 @@ fn diagnostic<'a>(result: &'a Prepared, code: &str) -> &'a Diagnostic {
 
 fn assert_mixed_chord(input: &[u8], format: SourceFormat, version: &str) {
     let wire = worker(input);
-    assert_eq!(wire["schema"], 3);
+    assert_eq!(wire["schema"], 5);
     let result = prepare(wire);
     assert!(result.report.editable, "{:?}", result.report);
     assert_eq!(result.report.source.format, format);
@@ -375,13 +375,13 @@ fn host_checks_kind_location_and_stop_against_exact_palm_mute_occurrences() {
     let palm = gpif(MIXED).replace(RING, "");
     let wire = worker(&package(&palm));
     assert!(prepare(wire.clone()).report.editable);
-    let index = palm_index(&wire, FIRST_CHORD, "palm_mute", &json!(true));
+    let index = palm_index(&wire, FIRST_CHORD, "mark", &json!("palmMute"));
     let note = format!("{FIRST_CHORD}/{index}");
     let other = format!("{FIRST_CHORD}/{}", 1 - index);
     let proof = format!("{PROOF_TONES}/0");
     assert_eq!(wire.pointer(&format!("{proof}/kind")).unwrap(), "palmMute");
     for (path, value) in [
-        (format!("{note}/palm_mute"), json!(false)),
+        (format!("{note}/mark"), Json::Null),
         (format!("{note}/stop/fret"), json!(1)),
         (format!("{note}/location/element"), json!(2)),
         (format!("{proof}/kind"), json!("letRing")),
@@ -400,16 +400,21 @@ fn host_checks_kind_location_and_stop_against_exact_palm_mute_occurrences() {
     }
 
     let mut changed_kind = wire.clone();
-    changed_kind.pointer_mut(&note).unwrap()["palm_mute"] = json!(false);
-    changed_kind.pointer_mut(&note).unwrap()["let_ring"] = json!(true);
+    changed_kind.pointer_mut(&note).unwrap()["mark"] = json!("letRing");
     refused(changed_kind);
 
     let mut dual = wire.clone();
     dual.pointer_mut(&note).unwrap()["let_ring"] = json!(true);
-    refused(dual);
+    assert!(serde_json::from_value::<Candidate>(dual).is_err());
+    let duplicate_mark = wire.to_string().replacen(
+        r#""mark":"palmMute""#,
+        r#""mark":"palmMute","mark":"letRing""#,
+        1,
+    );
+    assert!(serde_json::from_str::<Candidate>(&duplicate_mark).is_err());
 
     let mut extra_note = wire.clone();
-    extra_note.pointer_mut(&other).unwrap()["palm_mute"] = json!(true);
+    extra_note.pointer_mut(&other).unwrap()["mark"] = json!("palmMute");
     refused(extra_note);
 
     let mut wrong_beat = wire.clone();
@@ -583,7 +588,7 @@ fn pickup_keeps_an_independent_profile_loss_first() {
 fn candidate_refuses_unknown_note_fields_in_an_ordinary_envelope() {
     let ordinary = gpif(MIXED).replace(PALM, "").replace(RING, "");
     let wire = worker(&package(&ordinary));
-    assert_eq!(wire["schema"], 3);
+    assert_eq!(wire["schema"], 5);
     assert!(prepare(wire.clone()).report.editable);
     for key in ["palmMute", "future_note_mark"] {
         let mut changed = wire.clone();

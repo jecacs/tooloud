@@ -7,10 +7,10 @@ use crate::identity::IdentitySequence;
 use crate::score::{GraceNoteInContext, NoteInContext, TieEnd, TieShape};
 use crate::validation::{note_facts, validate};
 use crate::{
-    Capo, Clef, Dynamic, EventId, Fingering, GraceEventId, GraceKind, KeySignature, LocalOffset,
-    MeasureGap, MeasureId, MeasurePosition, Media, NoteId, Occurrence, OrdinaryLength, PartId,
-    PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId, StructureError, Timeline,
-    VoiceSlot, WrittenValue,
+    Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, GraceEventId, GraceKind,
+    KeySignature, LocalOffset, MeasureGap, MeasureId, MeasurePosition, Media, NoteId, Occurrence,
+    OrdinaryLength, PartId, PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId,
+    StructureError, Timeline, VoiceSlot, WrittenValue,
 };
 
 /// A playability or mapping finding about musical data that is valid and kept
@@ -1008,6 +1008,8 @@ pub enum DescribedContent {
         let_ring: bool,
         /// Whether the note carries Palm mute.
         palm_mute: bool,
+        /// The articulation of the tone, if any.
+        articulation: Option<FrettedArticulation>,
     },
     /// A note on a non-fretted pitched instrument (piano, clarinet, ...).
     Pitched {
@@ -1078,6 +1080,14 @@ impl NoteDescription {
                 ..
             }
         )
+    }
+
+    /// Returns the articulation of this ordinary fretted note, if any.
+    pub fn articulation(&self) -> Option<FrettedArticulation> {
+        match self.content {
+            DescribedContent::Fretted { articulation, .. } => articulation,
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
     }
 
     /// Returns the spelled sounding pitch, or `None` for unpitched percussion.

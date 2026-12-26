@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use librecompose_project_core::{
-    Dynamic, LocalOffset, MeasurePosition, NoteContent, NoteDescription, PlaybackEvent, Rational,
-    StaffId, Timeline, VoiceNumber,
+    Dynamic, FrettedArticulation, LocalOffset, MeasurePosition, NoteContent, NoteDescription,
+    PlaybackEvent, Rational, StaffId, Timeline, VoiceNumber,
 };
 
 use super::*;
@@ -171,38 +171,47 @@ pub(super) fn compile(
                 {
                     return Err(Error::NoteRange(id));
                 }
-                // Tied chains already own their release. Validate the original
-                // frame span before applying any articulation to a single attack.
-                let articulated_release = if segments.len() != 1 {
-                    None
-                } else if description.palm_mute() {
-                    // Set the release in musical time so changes of tempo
-                    // within the note are applied before rounding to frames.
-                    let half = Rational::new(1, 2)
-                        .map_err(|_| Error::Time(TempoError::ArithmeticOverflow))?;
-                    let release = description
-                        .length
-                        .value()
-                        .checked_mul(half)
-                        .and_then(|length| position.checked_add(length))
-                        .ok_or(Error::Time(TempoError::ArithmeticOverflow))?;
-                    Some(release)
-                } else if let Some(&offset) = let_ring.get(&note) {
-                    Some(
-                        timeline
-                            .position(occurrence, offset)
-                            .ok_or(Error::Time(TempoError::ArithmeticOverflow))?,
-                    )
-                } else {
-                    None
-                };
-                if let Some(articulated_release) = articulated_release {
-                    release = articulated_release;
-                    release_frame = timeline.tempo().frame(release, rate).map_err(Error::Time)?;
-                    if frame >= release_frame {
-                        return Err(Error::NoteRange(id));
+                let articulation = description.articulation();
+                let dead = articulation == Some(FrettedArticulation::Dead);
+                // Tied chains keep their full release. For a single note, set the
+                // release in musical time before mapping it through the tempo map.
+                if segments.len() == 1 {
+                    let overflow = || Error::Time(TempoError::ArithmeticOverflow);
+                    let length = description.length.value();
+                    let shortened_length = if dead {
+                        let cap = Rational::new(1, 8).map_err(|_| overflow())?;
+                        (length > cap).then_some(cap)
+                    } else if description.palm_mute()
+                        || articulation == Some(FrettedArticulation::Staccato)
+                    {
+                        let half = Rational::new(1, 2).map_err(|_| overflow())?;
+                        Some(length.checked_mul(half).ok_or_else(overflow)?)
+                    } else {
+                        None
+                    };
+                    let articulated_release = if let Some(length) = shortened_length {
+                        Some(position.checked_add(length).ok_or_else(overflow)?)
+                    } else if let Some(&offset) = let_ring.get(&note) {
+                        Some(timeline.position(occurrence, offset).ok_or_else(overflow)?)
+                    } else {
+                        None
+                    };
+                    if let Some(articulated_release) = articulated_release {
+                        release = articulated_release;
+                        release_frame =
+                            timeline.tempo().frame(release, rate).map_err(Error::Time)?;
+                        if frame >= release_frame {
+                            return Err(Error::NoteRange(id));
+                        }
                     }
                 }
+                let emphasis = match articulation {
+                    Some(FrettedArticulation::Accent) => 16,
+                    Some(FrettedArticulation::HeavyAccent) => 32,
+                    Some(FrettedArticulation::Tenuto) => 4,
+                    _ => 0,
+                };
+                let velocity = dynamics.velocity(description.voice, description.position);
                 let attack = description.attack();
                 notes.push(PerformedNote {
                     part: description.part,
@@ -210,7 +219,8 @@ pub(super) fn compile(
                     percussion: attack.percussion_sound(),
                     route: part_routes[&description.part],
                     key: attack.midi().ok_or(Error::UnmappedPercussion(id))?,
-                    velocity: dynamics.velocity(description.voice, description.position),
+                    dead,
+                    velocity: velocity.saturating_add(emphasis).min(127),
                     start: position,
                     end: release,
                     first_frame: frame,
@@ -464,7 +474,8 @@ fn holds(notes: &[PerformedNote], diagnostics: &mut Vec<Diagnostic>) -> Vec<Hold
     let mut latest = BTreeMap::<(Route, u8), usize>::new();
     for (index, note) in notes.iter().enumerate() {
         let key = (note.route, note.key);
-        if let Some(&held) = latest.get(&key)
+        if !note.dead
+            && let Some(&held) = latest.get(&key)
             && note.start < holds[held].end
         {
             let hold = &mut holds[held];
@@ -478,11 +489,14 @@ fn holds(notes: &[PerformedNote], diagnostics: &mut Vec<Diagnostic>) -> Vec<Hold
                 hold.end_frame = note.end_frame;
             }
         } else {
-            latest.insert(key, holds.len());
+            if !note.dead {
+                latest.insert(key, holds.len());
+            }
             holds.push(Hold {
                 contributors: vec![index],
                 route: note.route,
                 key: note.key,
+                dead: note.dead,
                 velocity: note.velocity,
                 start: note.start,
                 end: note.end,

@@ -6,3 +6,61 @@
   border-left: 2px solid #007b68;
   pointer-events: none;
 }
+
+.sheet[data-following] {
+  overflow-anchor: none;
+}
+
+.editable-score[inert] {
+  height: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+
+.playback-drawing {
+  position: relative;
+  user-select: none;
+}
+
+.follow-notice {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  height: 0;
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.sheet:has(> .playback-page:not([hidden])) {
+  --follow-notice-height: 2.5rem;
+  height: calc(100% - 8px - var(--follow-notice-height));
+  margin-top: calc(8px + var(--follow-notice-height));
+}
+
+/* The positioned main holds the notice above the passive sheet's scroll clip. */
+.sheet:has(> .playback-page:not([hidden])) > .follow-notice {
+  position: absolute;
+  inset: 8px 12px auto;
+  height: var(--follow-notice-height);
+  align-items: center;
+  padding-inline: var(--paper-side-padding);
+  background: var(--paper);
+}
+
+.follow-notice span:not(:empty),
+.follow-notice button {
+  padding: 3px 6px;
+  border: 1px solid var(--mark);
+  border-radius: 3px;
+  color: #17212b;
+  background: var(--paper);
+  font-size: 12px;
+}
+
+.follow-notice button {
+  pointer-events: auto;
+}

@@ -247,44 +247,43 @@ async function openSlow() {
   return { window, finish };
 }
 
-test.each(["Let ring", "Palm mute"] as const)(
-  "old note ink and a superseded zoom cannot authorize %s",
-  async (kind) => {
-    const { window, finish } = await openSlow();
-    const control = button(window, kind);
-    const field = kind === "Let ring" ? "letRing" : "palmMute";
-    const label = kind === "Let ring" ? /^LetRing$/ : /^P\.M\.$/;
-    const check = async (pressed: boolean) => {
-      await expect.poll(() => control.isEnabled()).toBe(true);
-      expect(await control.getAttribute("aria-pressed")).toBe(String(pressed));
-    };
-    await window.change("3");
-    expect(await control.isDisabled()).toBe(true);
-    await finish(1);
-    await check(false);
+test.each([
+  ["Let ring", { letRing: true }, /^LetRing$/],
+  ["Palm mute", { palmMute: true }, /^P\.M\.$/],
+  ["Dead note", { articulation: "dead" }, /^\uE0AA$/],
+] as const)("old note ink and a superseded zoom cannot authorize %s", async (kind, technique, label) => {
+  const { window, finish } = await openSlow();
+  const control = button(window, kind);
+  const check = async (pressed: boolean) => {
+    await expect.poll(() => control.isEnabled()).toBe(true);
+    expect(await control.getAttribute("aria-pressed")).toBe(String(pressed));
+  };
+  await window.change("3");
+  expect(await control.isDisabled()).toBe(true);
+  await finish(1);
+  await check(false);
 
-    const changed = await window.change("5");
-    expect((await window.frets()).map(({ text }) => text)).toEqual(["3"]);
-    expect(await control.isDisabled()).toBe(true);
-    await window.press(window.shortcuts.zoomIn);
-    expect(await control.isDisabled()).toBe(true);
-    await finish(2);
-    expect(await control.isDisabled()).toBe(true);
-    await finish(3);
-    await check(false);
-    expect((await window.frets()).map(({ text }) => text)).toEqual(["5"]);
+  const changed = await window.change("5");
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["3"]);
+  expect(await control.isDisabled()).toBe(true);
+  await window.press(window.shortcuts.zoomIn);
+  expect(await control.isDisabled()).toBe(true);
+  await finish(2);
+  expect(await control.isDisabled()).toBe(true);
+  await finish(3);
+  await check(false);
+  expect((await window.frets()).map(({ text }) => text)).toEqual(["5"]);
 
-    const marked = await call<Submitted>(window, "submit", () => control.click());
-    expect(marked.reply.result).toBe("done");
-    await window.settle();
-    expect(tones(marked.page)?.[0]).toMatchObject({ note: tones(changed.page)?.[0]?.note, [field]: true });
-    expect(await control.isDisabled()).toBe(true);
-    await finish(4);
-    await check(true);
-    expect(await window.page.locator(".drawing svg text").filter({ hasText: label }).count()).toBe(1);
-    expect(window.complaints).toEqual([]);
-  },
-);
+  const marked = await call<Submitted>(window, "submit", () => control.click());
+  expect(marked.reply.result).toBe("done");
+  await window.settle();
+  expect(tones(marked.page)?.[0]).toMatchObject({ note: tones(changed.page)?.[0]?.note, ...technique });
+  expect(await control.isDisabled()).toBe(true);
+  await finish(4);
+  await check(true);
+  expect(await window.page.locator(".drawing svg text").filter({ hasText: label }).count()).toBe(1);
+  expect(window.complaints).toEqual([]);
+});
 
 function gate() {
   let open!: () => void;

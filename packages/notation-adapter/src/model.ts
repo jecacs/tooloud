@@ -241,6 +241,23 @@ function buildNote(view: NoteView, instrument: Instrument): model.Note {
     note.fret = view.stop.fret;
     note.isLetRing = view.letRing === true;
     note.isPalmMute = view.palmMute === true;
+    switch (view.articulation) {
+      case "dead":
+        note.isDead = true;
+        break;
+      case "staccato":
+        note.isStaccato = true;
+        break;
+      case "accent":
+        note.accentuated = model.AccentuationType.Normal;
+        break;
+      case "heavyAccent":
+        note.accentuated = model.AccentuationType.Heavy;
+        break;
+      case "tenuto":
+        note.accentuated = model.AccentuationType.Tenuto;
+        break;
+    }
   }
   if (instrument.kind === "percussion") {
     note.percussionArticulation = isGeneralMidiDrum(view.midi) ? view.midi : UNKNOWN_DRUM.id;

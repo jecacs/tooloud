@@ -237,6 +237,7 @@ fn expected_g1() -> NoteDescription {
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         diagnostics: Vec::new(),
     }
@@ -254,6 +255,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             capo: Capo::NONE,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         },
         ..expected_g1()
     }

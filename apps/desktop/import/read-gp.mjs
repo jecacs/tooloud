@@ -132,10 +132,60 @@ function project(score, mode) {
     events += amount;
     insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.", location);
   };
-  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count));
+  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count, mode));
 }
 
-function projectTrack(masterBars, track, index, count) {
+// A voice added by ModelUtils.appendPlaceholderVoice is marked empty, but
+// exposes a quarter-length rest through the reader model. Require the exact
+// empty shape before identifying it as a possible source-verified blank bar.
+function isBlankPlaceholder(bar, master, voice) {
+  const [beat] = voice.beats;
+  return (
+    bar.isEmpty &&
+    bar.isRestOnly &&
+    bar.voices.length === 1 &&
+    bar.simileMark === 0 &&
+    bar.sustainPedals.length === 0 &&
+    bar.barLineLeft === 0 &&
+    bar.barLineRight === 0 &&
+    !master.isAnacrusis &&
+    !master.isRepeatStart &&
+    !master.isRepeatEnd &&
+    master.alternateEndings === 0 &&
+    !master.isFreeTime &&
+    master.tripletFeel === 0 &&
+    !master.isSectionStart &&
+    master.tempoAutomations.length === 0 &&
+    !master.syncPoints?.length &&
+    !master.fermata?.size &&
+    !master.directions?.size &&
+    voice.isEmpty &&
+    voice.beats.length === 1 &&
+    beat.index === 0 &&
+    beat.voice === voice &&
+    beat.isEmpty &&
+    beat.isRest &&
+    beat.duration === 4 &&
+    beat.dots === 0 &&
+    beat.tupletNumerator === -1 &&
+    beat.tupletDenominator === -1 &&
+    beat.graceType === 0 &&
+    beat.notes.length === 0 &&
+    beat.automations.length === 0 &&
+    // Beat.finish inherits these summary flags from previous beats. They do
+    // not add a note to this placeholder or authorize a release across bars.
+    beat.isLetRing === (beat.previousBeat?.isLetRing ?? false) &&
+    beat.isPalmMute === (beat.previousBeat?.isPalmMute ?? false) &&
+    !beat.deadSlapped &&
+    !beat.slashed &&
+    !beat.isContinuedWhammy &&
+    !beat.hasWhammyBar &&
+    beat.vibrato === 0 &&
+    beat.fermata === null
+  );
+}
+
+function projectTrack(masterBars, track, index, count, mode) {
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(track.index === index, "The GP reader changed the track order.", part);
   insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
@@ -180,6 +230,7 @@ function projectTrack(masterBars, track, index, count) {
         repeatStart: master.isRepeatStart,
         repeatCount: master.repeatCount,
         tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
+        emptyPlaceholder: mode === "gpif" && isBlankPlaceholder(bar, master, voice) ? true : undefined,
         beats: voice.beats.map((beat, index) => {
           const location = { ...measure, voice: 1, element: index + 1 };
           count(1 + beat.notes.length, location);
@@ -203,6 +254,9 @@ function projectTrack(masterBars, track, index, count) {
                 accidental: note.accidentalMode,
                 letRing: note.isLetRing,
                 palmMute: note.isPalmMute,
+                dead: note.isDead,
+                staccato: note.isStaccato,
+                accentuated: note.accentuated,
               };
             }),
           };

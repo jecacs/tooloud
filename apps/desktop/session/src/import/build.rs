@@ -4,19 +4,19 @@ use std::collections::{BTreeMap, HashMap};
 
 use librecompose_project_core::{
     BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
-    Fingering, Fret, FrettedNote, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment,
-    KeyChange, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteContent,
-    NoteId, OrdinaryLength, Part, PartId, PercussionKit, PercussionSound, PercussionSoundId,
-    Project, ProjectId, Rational, RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId,
-    StringNumber, TempoMap, TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, Voice,
-    VoiceNumber, WrittenTempo, WrittenValue,
+    Fingering, Fret, FrettedArticulation, FrettedNote, GraceEvent, GraceEventId, GraceKind,
+    InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure, MeasureId,
+    MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId, PercussionKit,
+    PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount, RepeatMarker,
+    Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie, TimeSignature,
+    Timeline, Transposition, Tuning, Voice, VoiceNumber, WrittenTempo, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{Base, Pitch, Stop, Value};
 
 use super::{
-    Association, Candidate, Issue, Location, NOTE_LIMIT, SourceFormat, gp::MAX_PROJECTION,
+    Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat, gp::MAX_PROJECTION,
     gpif_major,
 };
 
@@ -185,17 +185,9 @@ pub(in crate::import) struct NoteData {
     pub sound: Option<u16>,
     pub tie_start: bool,
     pub tie_stop: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub let_ring: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub palm_mute: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<GpMark>,
     pub location: Location,
-}
-
-impl NoteData {
-    fn marked(&self) -> bool {
-        self.let_ring || self.palm_mute
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -206,11 +198,12 @@ pub(in crate::import) struct TempoData {
     pub per_minute: Fraction,
 }
 
-/// Independent inventory of marked source tones for one explicit GP version.
+/// Independent inventory of marked tones in the checked GP source.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::import) struct GpMarks {
-    pub version: String,
+    pub format: SourceFormat,
+    pub version: Option<String>,
     pub tones: Vec<GpMarkedTone>,
 }
 
@@ -220,6 +213,7 @@ pub(in crate::import) struct GpMarkedTone {
     pub kind: GpMark,
     pub location: Location,
     pub stop: Stop,
+    pub written_midi: u16,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -227,17 +221,84 @@ pub(in crate::import) struct GpMarkedTone {
 pub(in crate::import) enum GpMark {
     LetRing,
     PalmMute,
+    Dead,
+    Staccato,
+    Accent,
+    HeavyAccent,
+    Tenuto,
 }
 
 impl GpMark {
-    pub fn flags(self) -> (bool, bool) {
-        (self == Self::LetRing, self == Self::PalmMute)
+    pub const ALL: [Self; 7] = [
+        Self::LetRing,
+        Self::PalmMute,
+        Self::Dead,
+        Self::Staccato,
+        Self::Accent,
+        Self::HeavyAccent,
+        Self::Tenuto,
+    ];
+
+    fn articulation(self) -> Option<FrettedArticulation> {
+        match self {
+            Self::LetRing | Self::PalmMute => None,
+            Self::Dead => Some(FrettedArticulation::Dead),
+            Self::Staccato => Some(FrettedArticulation::Staccato),
+            Self::Accent => Some(FrettedArticulation::Accent),
+            Self::HeavyAccent => Some(FrettedArticulation::HeavyAccent),
+            Self::Tenuto => Some(FrettedArticulation::Tenuto),
+        }
     }
 
     pub fn diagnostic(self) -> (&'static str, &'static str) {
         match self {
             Self::LetRing => ("gpLetRing", "let ring"),
             Self::PalmMute => ("gpPalmMute", "palm mute"),
+            Self::Dead => ("gpDead", "dead note"),
+            Self::Staccato => ("gpStaccato", "staccato"),
+            Self::Accent => ("gpAccent", "accent"),
+            Self::HeavyAccent => ("gpHeavyAccent", "heavy accent"),
+            Self::Tenuto => ("gpTenuto", "tenuto"),
+        }
+    }
+
+    fn preview_disclosure(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::LetRing => (
+                "letRing",
+                "gpLetRingPreview",
+                "Let ring is retained on the marked notes. Preview can extend it only within the performed bar, up to a same-string attack or silence.",
+            ),
+            Self::PalmMute => (
+                "palmMute",
+                "gpPalmMutePreview",
+                "Palm mute is retained on the marked notes. Preview shortens the sounded note to approximate damping with the same guitar sound.",
+            ),
+            Self::Dead => (
+                "dead",
+                "gpDeadPreview",
+                "Dead notes retain their pitch and fret for editing. Preview uses a short muted stroke.",
+            ),
+            Self::Staccato => (
+                "staccato",
+                "gpStaccatoPreview",
+                "Staccato is retained on the marked notes. Preview shortens the performed hold.",
+            ),
+            Self::Accent => (
+                "accent",
+                "gpAccentPreview",
+                "Accent is retained on the marked notes. Preview emphasizes their attacks.",
+            ),
+            Self::HeavyAccent => (
+                "heavyAccent",
+                "gpHeavyAccentPreview",
+                "Heavy accent is retained on the marked notes. Preview applies a stronger attack emphasis than an accent.",
+            ),
+            Self::Tenuto => (
+                "tenuto",
+                "gpTenutoPreview",
+                "Tenuto is retained on the marked notes. Preview keeps the full hold and adds gentle attack emphasis.",
+            ),
         }
     }
 }
@@ -254,7 +315,14 @@ impl GpMarks {
         source: &super::Source,
         notes: impl Iterator<Item = (Option<GraceData>, &'a NoteData)> + Clone,
     ) -> Result<(), Issue> {
-        if source.modern_gp_version() != Some(self.version.as_str())
+        let supported = match self.format {
+            SourceFormat::Gp7 | SourceFormat::Gp8 => source.modern_gp_version().is_some(),
+            SourceFormat::Gp6 => self.tones.iter().all(|tone| tone.kind == GpMark::Dead),
+            _ => false,
+        };
+        if self.format != source.format
+            || self.version != source.version
+            || !supported
             || self.tones.is_empty()
             || self.tones.len() > MAX_PROJECTION
         {
@@ -271,26 +339,26 @@ impl GpMarks {
             if expected
                 .insert(
                     (tone.location, tone.stop.string),
-                    (tone.stop.fret, tone.kind),
+                    (tone.stop.fret, tone.written_midi, tone.kind),
                 )
                 .is_some()
             {
                 return Err(mark_proof_issue(occurrence(tone.location)));
             }
         }
-        for (grace, note) in notes.clone().filter(|(_, note)| note.marked()) {
+        for (grace, note, mark) in notes
+            .clone()
+            .filter_map(|(grace, note)| Some((grace, note, note.mark?)))
+        {
             let mismatch = || mark_proof_issue(Some(note.location));
             let stop = note.stop.ok_or_else(mismatch)?;
+            let pitch = note.written.and_then(Pitch::spelled).ok_or_else(mismatch)?;
             if grace.is_some()
                 || note.tie_start
                 || note.tie_stop
-                || note.written.is_none()
                 || note.sound.is_some()
-                || !expected
-                    .remove(&(note.location, stop.string))
-                    .is_some_and(|(fret, kind)| {
-                        fret == stop.fret && kind.flags() == (note.let_ring, note.palm_mute)
-                    })
+                || expected.remove(&(note.location, stop.string))
+                    != Some((stop.fret, u16::from(pitch.midi()), mark))
             {
                 return Err(mismatch());
             }
@@ -309,7 +377,127 @@ impl GpMarks {
 fn mark_proof_issue(location: Option<Location>) -> Issue {
     let issue = Issue::new(
         "gpMarkProof",
-        "The worker's guitar note marks require matching source proof and a qualified GP7 or GP8 projection.",
+        "The worker's guitar note marks require matching source proof and a qualified Guitar Pro projection.",
+    );
+    match location {
+        Some(location) => issue.at(location),
+        None => issue,
+    }
+}
+
+/// Independent inventory of the GPIF grid and its written prefix. Indices
+/// and counts are measured before the reader supplies any placeholder beats.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpBlankSuffix {
+    pub version: String,
+    pub content_id: String,
+    pub first_measure: u16,
+    pub measure_count: u16,
+    pub meters: Vec<[u8; 2]>,
+    pub written_parts: Vec<Vec<Vec<GpWrittenOccurrence>>>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpWrittenOccurrence {
+    pub length: Fraction,
+    pub tones: usize,
+}
+
+impl GpBlankSuffix {
+    fn check(&self, data: &ScoreData, source: &Source) -> Result<usize, Issue> {
+        let start = usize::from(self.first_measure.saturating_sub(1));
+        let count = usize::from(self.measure_count);
+        if source.modern_gp_version() != Some(self.version.as_str())
+            || source.content_id != self.content_id
+            || start == 0
+            || count == 0
+            || start + count != data.bars.len()
+            || self.meters.len() != data.bars.len()
+            || self.written_parts.len() != data.parts.len()
+            || data.parts.len() > GP_TRACK_LIMIT
+            || data.bars.len() > BAR_LIMIT
+        {
+            return Err(blank_proof_issue(None));
+        }
+        for (index, (bar, &[beats, beat_type])) in data.bars.iter().zip(&self.meters).enumerate() {
+            if bar.has_pickup_or_repeat()
+                || [bar.beats, bar.beat_type] != [beats, beat_type]
+                || bar.number != (index + 1).to_string()
+                || !TimeSignature::new(beats, beat_type)
+                    .is_ok_and(|meter| Fraction::from(meter.nominal_length().value()) == bar.length)
+            {
+                return Err(blank_proof_issue(Some(Location {
+                    measure: index as u16 + 1,
+                    ..Location::default()
+                })));
+            }
+        }
+        let mut occurrences = count * data.parts.len();
+        for (index, (part, measures)) in data.parts.iter().zip(&self.written_parts).enumerate() {
+            let at = Location {
+                part: index as u16 + 1,
+                staff: 1,
+                voice: 1,
+                ..Location::default()
+            };
+            let [staff] = part.staves.as_slice() else {
+                return Err(blank_proof_issue(Some(at)));
+            };
+            let Some(events) = staff.voices.get(&1) else {
+                return Err(blank_proof_issue(Some(at)));
+            };
+            if staff.voices.len() != 1 || measures.len() != start {
+                return Err(blank_proof_issue(Some(at)));
+            }
+            let mut events = events.iter();
+            let mut sounded = false;
+            for (index, (measure, bar)) in measures.iter().zip(&data.bars).enumerate() {
+                let at = Location {
+                    measure: index as u16 + 1,
+                    ..at
+                };
+                let invalid = || blank_proof_issue(Some(at));
+                let mut end = Rational::ZERO;
+                for beat in measure {
+                    let event = events.next().ok_or_else(invalid)?;
+                    if usize::from(event.bar) != index
+                        || event.grace.is_some()
+                        || event.onset != end.into()
+                        || event.length != beat.length
+                        || event.notes.len() != beat.tones
+                    {
+                        return Err(invalid());
+                    }
+                    sounded |= beat.tones > 0;
+                    occurrences += 1 + event.notes.len();
+                    if occurrences > MAX_PROJECTION {
+                        return Err(invalid());
+                    }
+                    end = end
+                        .checked_add(beat.length.checked()?)
+                        .ok_or_else(invalid)?;
+                }
+                if bar.length != end.into() {
+                    return Err(invalid());
+                }
+            }
+            if events.next().is_some() || !sounded {
+                return Err(blank_proof_issue(Some(Location {
+                    measure: self.first_measure,
+                    ..at
+                })));
+            }
+        }
+        Ok(start)
+    }
+}
+
+fn blank_proof_issue(location: Option<Location>) -> Issue {
+    let issue = Issue::new(
+        "gpBlankProof",
+        "Blank GP measures require matching source proof, complete written music before them and zero events in their span.",
     );
     match location {
         Some(location) => issue.at(location),
@@ -330,6 +518,8 @@ pub(in crate::import) struct GpQualification {
     pub final_trailing_gap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<GpMarks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank_suffix: Option<GpBlankSuffix>,
 }
 
 impl GpQualification {
@@ -391,14 +581,15 @@ impl GpQualification {
             _ => false,
         };
         if !tempo_matches
-            || multipart && !Self::shared_keys_match(first, additional, data.bars.len())
+            || (multipart || self.blank_suffix.is_some())
+                && !Self::shared_keys_match(first, additional, data.bars.len())
         {
             return Err(None);
         }
         Self::check_track(
             first,
             self.dynamics,
-            (multipart || self.marks.is_some()).then_some(1),
+            (multipart || self.marks.is_some() || self.blank_suffix.is_some()).then_some(1),
         )?;
         for (index, (part, dynamics)) in
             additional.iter().zip(&self.additional_dynamics).enumerate()
@@ -818,8 +1009,9 @@ fn make_note(
                 id,
                 NoteContent::Fretted(
                     FrettedNote::new(sounding, fingering)
-                        .with_let_ring(data.let_ring)
-                        .with_palm_mute(data.palm_mute),
+                        .with_let_ring(data.mark == Some(GpMark::LetRing))
+                        .with_palm_mute(data.mark == Some(GpMark::PalmMute))
+                        .with_articulation(data.mark.and_then(GpMark::articulation)),
                 ),
             )
         }
@@ -1105,6 +1297,21 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let blank_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.blank_suffix.as_ref());
+    let claims_blanks = candidate
+        .report
+        .capabilities
+        .iter()
+        .any(|name| name == "gpBlankSuffix");
+    if claims_blanks != blank_proof.is_some() {
+        return Err(blank_proof_issue(None));
+    }
+    let blank_start = blank_proof
+        .map(|proof| proof.check(&data, candidate.source()))
+        .transpose()?;
+    let explicit_modern = candidate.source().modern_gp_version().is_some();
     let marked_proof = qualification
         .as_ref()
         .and_then(|proof| proof.marks.as_ref());
@@ -1119,6 +1326,7 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if blank_start.is_some() => return Err(blank_proof_issue(location)),
             Err(location) if marked_proof.is_some() => return Err(mark_proof_issue(location)),
             Err(_) => None,
         },
@@ -1126,7 +1334,7 @@ pub(in crate::import) fn project(
     };
     if let Some(proof) = marked_proof {
         proof.check(candidate.source(), notes())?;
-    } else if notes().any(|(_, note)| note.marked()) {
+    } else if notes().any(|(_, note)| note.mark.is_some()) {
         return Err(mark_proof_issue(None));
     }
     let multipart = data.parts.len() > 1;
@@ -1196,18 +1404,20 @@ pub(in crate::import) fn project(
                     *slot = true;
                 }
             }
-            for (index, _) in occupied
-                .iter()
-                .enumerate()
-                .filter(|&(_, occupied)| !occupied)
-            {
+            for (index, _) in occupied.iter().enumerate().filter(|&(index, occupied)| {
+                !occupied && blank_start.is_none_or(|start| index < start)
+            }) {
+                let location = Location {
+                    measure: index as u16 + 1,
+                    ..Location::default()
+                };
+                if explicit_modern && candidate.report.editable {
+                    return Err(blank_proof_issue(Some(location)));
+                }
                 candidate.loss(
                     "emptyMeasure",
                     "Every editable measure needs explicit notes or written rests.",
-                    Some(Location {
-                        measure: index as u16 + 1,
-                        ..Location::default()
-                    }),
+                    Some(location),
                 );
             }
         }
@@ -1344,22 +1554,28 @@ pub(in crate::import) fn project(
             incomplete_rhythm(candidate, tail);
         }
     }
+    if let Some(proof) = blank_proof {
+        let measures = if proof.measure_count == 1 {
+            "measure"
+        } else {
+            "measures"
+        };
+        candidate.warning(
+            "gpBlankSuffix",
+            format!(
+                "The score ends with {} blank {measures} on every guitar part, starting at measure {}.",
+                proof.measure_count, proof.first_measure
+            ),
+            Some(Location {
+                measure: proof.first_measure,
+                ..Location::default()
+            }),
+        );
+    }
     if let Some(proof) = marked_proof.filter(|_| candidate.report.editable) {
-        for (kind, capability, code, message) in [
-            (
-                GpMark::LetRing,
-                "letRing",
-                "gpLetRingPreview",
-                "Let ring is retained on the marked notes. Preview can extend it only within the performed bar, up to a same-string attack or silence.",
-            ),
-            (
-                GpMark::PalmMute,
-                "palmMute",
-                "gpPalmMutePreview",
-                "Palm mute is retained on the marked notes. Preview shortens the sounded note to approximate damping with the same guitar sound.",
-            ),
-        ] {
+        for kind in GpMark::ALL {
             if let Some(location) = proof.first_location(kind) {
+                let (capability, code, message) = kind.preview_disclosure();
                 candidate.report.capabilities.push(capability.into());
                 candidate.warning(code, message, Some(location));
             }

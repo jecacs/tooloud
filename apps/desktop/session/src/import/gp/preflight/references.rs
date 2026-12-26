@@ -12,7 +12,7 @@ struct Definitions<'a> {
 
 pub(super) struct StaffBar<'a> {
     pub node: &'a Node,
-    pub voice: &'a Node,
+    pub voice: Option<&'a Node>,
 }
 
 pub(super) struct BeatSource<'a> {
@@ -25,6 +25,7 @@ pub(super) struct Graph<'a> {
     pub beats: BTreeMap<&'a str, BeatSource<'a>>,
     pub measures: Vec<Vec<StaffBar<'a>>>,
     pub has_orphans: bool,
+    pub blank_start: Option<Location>,
 }
 
 impl<'a> Graph<'a> {
@@ -32,6 +33,7 @@ impl<'a> Graph<'a> {
         root: &'a Node,
         master_bars: &'a [Node],
         track_count: usize,
+        allow_blank_suffix: bool,
     ) -> Result<Self, Issue> {
         let definitions = Definitions {
             bars: by_id(required(root, "Bars")?, "Bar")?,
@@ -42,6 +44,7 @@ impl<'a> Graph<'a> {
         };
         let mut used = Reachability::default();
         let mut measures = Vec::with_capacity(master_bars.len());
+        let mut blank_start = None;
         for (measure, master_bar) in master_bars.iter().enumerate() {
             if master_bar.name != "MasterBar" {
                 return Err(problem(
@@ -64,7 +67,13 @@ impl<'a> Graph<'a> {
                     staff: 1,
                     ..location
                 };
-                let bar = used.read_bar(&definitions, id, location, track_count > 1)?;
+                let bar = used.read_bar(
+                    &definitions,
+                    id,
+                    location,
+                    track_count > 1,
+                    allow_blank_suffix && location.measure > 1,
+                )?;
                 measure.push(bar);
             }
             if measure.len() != track_count {
@@ -74,6 +83,22 @@ impl<'a> Graph<'a> {
                     ..location
                 };
                 return Err(bar_count().at(location));
+            }
+            let first_blank = measure.iter().position(|bar| bar.voice.is_none());
+            match (blank_start, first_blank) {
+                (Some(first), None) => return Err(missing_first_voice().at(first)),
+                (_, Some(part)) => {
+                    let first = Location {
+                        part: part as u16 + 1,
+                        staff: 1,
+                        ..location
+                    };
+                    if part != 0 || measure.iter().any(|bar| bar.voice.is_some()) {
+                        return Err(missing_first_voice().at(blank_start.unwrap_or(first)));
+                    }
+                    blank_start.get_or_insert(first);
+                }
+                (None, None) => {}
             }
             measures.push(measure);
         }
@@ -86,6 +111,7 @@ impl<'a> Graph<'a> {
             beats: used.beats,
             measures,
             has_orphans,
+            blank_start,
         })
     }
 }
@@ -94,6 +120,13 @@ fn bar_count() -> Issue {
     problem(
         "gpStructure",
         "A GP master bar needs exactly one staff bar for each declared track.",
+    )
+}
+
+pub(super) fn missing_first_voice() -> Issue {
+    problem(
+        "gpVoice",
+        "A GP staff bar has no first voice. Voice 1 needs explicit notes or rests.",
     )
 }
 
@@ -114,6 +147,7 @@ impl<'a> Reachability<'a> {
         id: &'a str,
         location: Location,
         multipart: bool,
+        allow_blank: bool,
     ) -> Result<StaffBar<'a>, Issue> {
         let result = (|| {
             if !self.bars.insert(id) {
@@ -124,12 +158,15 @@ impl<'a> Reachability<'a> {
             }
             let node = lookup(&definitions.bars, id)?;
             let mut voices = refs(node, "Voices")?;
-            let voice_id = voices.next().filter(|id| *id != "-1").ok_or_else(|| {
-                problem(
-                    "gpVoice",
-                    "A GP staff bar has no first voice. Voice 1 needs explicit notes or rests.",
-                )
-            })?;
+            let first = voices.next().filter(|id| *id != "-1");
+            let Some(voice_id) = first else {
+                if allow_blank && plain_blank_bar(node)? {
+                    // The pinned reader emits one placeholder beat for this bar.
+                    self.count_occurrences(1)?;
+                    return Ok(StaffBar { node, voice: None });
+                }
+                return Err(missing_first_voice());
+            };
             if voices.any(|id| id != "-1") {
                 return Err(problem(
                     "gpVoice",
@@ -159,7 +196,10 @@ impl<'a> Reachability<'a> {
                 self.read_beat(definitions, id)
                     .map_err(|issue| issue.at(beat_location))?;
             }
-            Ok(StaffBar { node, voice })
+            Ok(StaffBar {
+                node,
+                voice: Some(voice),
+            })
         })();
         result.map_err(|issue| located(issue, location))
     }
@@ -215,4 +255,12 @@ impl<'a> Reachability<'a> {
         }
         Ok(())
     }
+}
+
+fn plain_blank_bar(node: &Node) -> Result<bool, Issue> {
+    Ok(node.has_only_attribute("id")
+        && node.text().is_empty()
+        && node.children.len() == 2
+        && optional(node, "Clef")?.is_some_and(|clef| plain_field(clef) && clef.text() == "G2")
+        && refs(node, "Voices")?.eq(["-1"; 4]))
 }

@@ -25,8 +25,9 @@
 //! target where a command would only remove or describe it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use crate::draft::Draft;
+use crate::draft::{Access, Draft, Named};
 use crate::proposal::parts_by_staff;
 use crate::{
     Command, CommandError, Dependency, MeasureId, Occurrence, PartId, Project, Rejection, StaffId,
@@ -239,19 +240,93 @@ impl Grant {
         work.is_none_or(|work| work.read.covers(layout, fact))
     }
 
-    /// Checks everything a batch for `snapshot` names before any of it runs.
-    /// Returns the index of the first command that names something else than
-    /// the grant covers.
-    pub(crate) fn admits(&self, snapshot: &Project, commands: &[Command]) -> Result<(), usize> {
+    /// Checks and records everything a stage names before any command runs.
+    /// The record uses the stage's starting layout and excludes references to
+    /// earlier commands in the same batch.
+    pub(crate) fn admits(
+        &self,
+        snapshot: &Project,
+        commands: &[Command],
+    ) -> Result<Vec<Admitted>, usize> {
         let layout = self.layout(snapshot);
         let mut draft = Draft::new(snapshot);
-        let edits = |fact| self.edit.covers(&layout, fact);
-        let reads = |fact| self.reads(&layout, fact);
-        let added = |fact| layout.adds(fact);
-        let outside = commands
+        let mut required = Vec::with_capacity(commands.len());
+        for (index, command) in commands.iter().enumerate() {
+            let mut names = Vec::new();
+            let allows = |named| {
+                let allowed = self.uncovered_name(&layout, &named, false).is_none();
+                names.push(named);
+                allowed
+            };
+            if !draft.names_only(command, allows) {
+                return Err(index);
+            }
+            required.push(names);
+        }
+        let places = Arc::new(layout.places.named_by(required.iter().flatten()));
+        Ok(required
+            .into_iter()
+            .map(|names| Admitted {
+                places: places.clone(),
+                names,
+                scope_count: self.edit.0.len(),
+            })
+            .collect())
+    }
+
+    /// The first target of an admitted command that narrowing took away.
+    pub(crate) fn uncovered_admission(&self, admitted: &Admitted) -> Option<Dependency> {
+        if self.edit.0.len() == admitted.scope_count {
+            return None;
+        }
+        let layout = Layout {
+            places: admitted.places.clone(),
+            held: self.work.as_ref().map(|work| &work.held),
+        };
+        admitted
+            .names
             .iter()
-            .position(|command| !draft.names_only(command, edits, reads, added));
-        outside.map_or(Ok(()), Err)
+            .find_map(|named| self.uncovered_name(&layout, named, false))
+    }
+
+    fn uncovered_name(
+        &self,
+        layout: &Layout<'_>,
+        named: &Named,
+        explaining: bool,
+    ) -> Option<Dependency> {
+        let covers = |access, fact| {
+            let added = matches!(access, Access::Describe | Access::Remove) && layout.adds(fact);
+            added
+                || if explaining || matches!(access, Access::Read | Access::Describe) {
+                    self.reads(layout, fact)
+                } else {
+                    self.edit.covers(layout, fact)
+                }
+        };
+        match named {
+            Named::Fact(access, fact) => (!covers(*access, *fact)).then_some(*fact),
+            Named::Cells {
+                access,
+                voices,
+                measures,
+            } => {
+                let cells = voices.iter().flat_map(|&voice| {
+                    measures
+                        .iter()
+                        .map(move |&measure| Dependency::Cell { voice, measure })
+                });
+                cells.into_iter().find(|&fact| !covers(*access, fact))
+            }
+            Named::Source(tracks) => {
+                let mut facts = tracks.iter().copied().map(Dependency::Track);
+                if facts.clone().any(|fact| covers(Access::Read, fact)) {
+                    None
+                } else {
+                    Some(facts.next().unwrap_or(Dependency::Document))
+                }
+            }
+        }
     }
 
     /// Whether the holder may learn why a batch for `snapshot`, the candidate
@@ -269,13 +344,15 @@ impl Grant {
         let layout = self.layout(snapshot);
         let mut draft = Draft::new(snapshot);
         let reads = |fact| self.reads(&layout, fact);
-        let added = |fact| layout.adds(fact);
-        let mut readable = |command: &Command| draft.names_only(command, reads, reads, added);
+        let can_explain = |named| self.uncovered_name(&layout, &named, true).is_none();
+        let mut readable = |command: &Command| draft.names_only(command, can_explain);
         let reason = match reason {
             CommandError::OutOfScope { dependency, .. } => reads(*dependency),
             CommandError::Rejected { reason, .. } => match *reason {
                 Rejection::LinkedOccurrence { clip, .. } => readable(&Command::UnlinkClip { clip }),
-                Rejection::LetRingOnGrace(_) | Rejection::PalmMuteOnGrace(_) => false,
+                Rejection::LetRingOnGrace(_)
+                | Rejection::PalmMuteOnGrace(_)
+                | Rejection::ArticulationOnGrace(_) => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {
                     let mut measures = snapshot.timeline().measures().iter();
@@ -408,11 +485,89 @@ impl Cover {
     }
 }
 
+/// The named targets of one admitted command and the part and occurrence
+/// context they were admitted in. Changes of one stage share that context.
+#[derive(Clone, Debug)]
+pub(crate) struct Admitted {
+    places: Arc<Places>,
+    names: Vec<Named>,
+    scope_count: usize,
+}
+
+/// The parts of staves and the sounding passes of measures.
+#[derive(Debug, Default)]
+struct Places {
+    parts: HashMap<StaffId, PartId>,
+    sounding: HashMap<MeasureId, Sounding>,
+}
+
+#[derive(Debug)]
+enum Sounding {
+    Listed(Vec<Occurrence>),
+    /// Admission uses all passes of the granted snapshot and the candidate
+    /// at the start of the stage. Their union has no gaps in pass numbers.
+    Through(u32),
+}
+
+impl Places {
+    /// Keeps only the layout of the staves and measures that admission asked
+    /// about. No score, event or media data is needed again.
+    fn named_by<'a>(&self, names: impl Iterator<Item = &'a Named>) -> Self {
+        let mut places = Self::default();
+        for named in names {
+            match named {
+                Named::Cells {
+                    voices, measures, ..
+                } => {
+                    for voice in voices {
+                        places.keep_staff(self, voice.staff());
+                    }
+                    for &measure in measures {
+                        places.keep_measure(self, measure);
+                    }
+                }
+                Named::Fact(_, Dependency::Cell { voice, measure }) => {
+                    places.keep_staff(self, voice.staff());
+                    places.keep_measure(self, *measure);
+                }
+                Named::Fact(
+                    _,
+                    Dependency::Tie {
+                        voice,
+                        from_measure,
+                        to_measure,
+                    },
+                ) => {
+                    places.keep_staff(self, voice.staff());
+                    places.keep_measure(self, *from_measure);
+                    places.keep_measure(self, *to_measure);
+                }
+                Named::Fact(..) | Named::Source(_) => {}
+            }
+        }
+        places
+    }
+
+    fn keep_staff(&mut self, from: &Self, staff: StaffId) {
+        if let Some(&part) = from.parts.get(&staff) {
+            self.parts.insert(staff, part);
+        }
+    }
+
+    fn keep_measure(&mut self, from: &Self, measure: MeasureId) {
+        if let Some(Sounding::Listed(passes)) = from.sounding.get(&measure) {
+            self.sounding.entry(measure).or_insert_with(|| {
+                let last = passes.iter().map(|pass| pass.pass()).max().unwrap_or(0);
+                Sounding::Through(last)
+            });
+        }
+    }
+}
+
 /// Where the staves of a snapshot belong and its measures sound, and what the
 /// snapshot of a grant of work versions held.
 pub(crate) struct Layout<'a> {
-    parts: HashMap<StaffId, PartId>,
-    sounding: HashMap<MeasureId, Vec<Occurrence>>,
+    places: Arc<Places>,
     held: Option<&'a Held>,
 }
 
@@ -430,9 +585,15 @@ impl<'a> Layout<'a> {
                 .push(occurrence);
         }
         let staves = snapshots.into_iter().flat_map(parts_by_staff);
-        Self {
+        let places = Places {
             parts: staves.map(|(staff, part)| (staff, part.id())).collect(),
-            sounding,
+            sounding: sounding
+                .into_iter()
+                .map(|(measure, passes)| (measure, Sounding::Listed(passes)))
+                .collect(),
+        };
+        Self {
+            places: Arc::new(places),
             held,
         }
     }
@@ -552,18 +713,21 @@ impl Scope {
     }
 
     fn covers_measure(&self, layout: &Layout<'_>, staff: StaffId, measure: MeasureId) -> bool {
-        let Some(&part) = layout.parts.get(&staff) else {
+        let Some(&part) = layout.places.parts.get(&staff) else {
             return false;
         };
         let by_measure = self.measures.contains(&(part, measure));
         // An occurrence target never covers a measure that does not sound, or
         // that did not when a grant of work versions was issued.
-        let listed = |sounding: &Vec<Occurrence>| {
-            let mut passes = sounding.iter();
-            passes.all(|&occurrence| self.occurrences.contains(&(part, occurrence)))
+        let covered = |occurrence| self.occurrences.contains(&(part, occurrence));
+        let all_passes = |sounding: &Sounding| match sounding {
+            Sounding::Listed(passes) => passes.iter().copied().all(covered),
+            Sounding::Through(last) => {
+                (1..=*last).all(|pass| Occurrence::new(measure, pass).is_ok_and(covered))
+            }
         };
-        let sounding = layout.sounding.get(&measure);
-        let by_occurrence = !layout.silent(measure) && sounding.is_some_and(listed);
+        let sounding = layout.places.sounding.get(&measure);
+        let by_occurrence = !layout.silent(measure) && sounding.is_some_and(all_passes);
         by_measure || by_occurrence
     }
 }

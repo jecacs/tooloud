@@ -16,7 +16,7 @@ pub const DETAIL_LIMIT: usize = 100;
 const DEPTH_LIMIT: usize = 64;
 const ELEMENT_LIMIT: usize = 250_000;
 const NOTE_LIMIT: usize = 65_536;
-const SCHEMA: u8 = 3;
+const SCHEMA: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

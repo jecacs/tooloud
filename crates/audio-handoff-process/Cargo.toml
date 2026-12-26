@@ -1,0 +1,37 @@
+[package]
+name = "librecompose-audio-handoff-process"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+# What the tests start as a worker. It has no tests of its own.
+[[bin]]
+name = "synthetic-worker"
+test = false
+
+# It links only with whole-program optimization, and only if it proves its point.
+[[example]]
+name = "cannot_panic"
+required-features = ["panic-proof"]
+
+[features]
+panic-proof = []
+
+[dependencies]
+librecompose-audio-handoff = { path = "../audio-handoff" }
+
+[dev-dependencies]
+librecompose-audio-host = { path = "../../native/audio-host" }
+librecompose-project-core = { path = "../project-core" }
+
+# The workspace forbids `unsafe`, and a member cannot relax a lint that is
+# forbidden. This crate holds all the `unsafe` code of the handoff, so it has a
+# table of its own.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "deny"
+undocumented_unsafe_blocks = "deny"

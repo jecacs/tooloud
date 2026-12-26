@@ -35,6 +35,8 @@ export interface Stop {
   readonly fret: number;
 }
 
+export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto";
+
 export interface NoteView {
   readonly note: Name;
   /** What the staff shows. Null for percussion. */
@@ -47,6 +49,8 @@ export interface NoteView {
   /** The selected technique of this fretted tone. An absent value means off. */
   readonly letRing?: boolean;
   readonly palmMute?: boolean;
+  /** The articulation of this fretted tone. An absent value means off. */
+  readonly articulation?: FrettedArticulation;
   /** The name of the drum sound. Null for pitched notes. */
   readonly percussion: string | null;
   /** Playability findings in plain words. The music stays as it is. */

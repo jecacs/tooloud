@@ -1,6 +1,6 @@
 # Follow MIDI preview on the score
 
-While MIDI preview plays, a green vertical line and a light bar tint show where the audio clock is in the visible notation and TAB. The sheet keeps its editing caret, selection and viewport. The header and Global view continue to report the currently playing bar, including when it lies beyond the current sheet.
+While MIDI preview plays, a green vertical line and a light bar tint show where the audio clock is in the visible notation and TAB. The sheet keeps its editing caret and selection. [Follow playback](playback-follow.md) can scroll the sheet and show another page read-only. The header and Global view continue to report the currently playing bar, including when it lies beyond the current sheet.
 
 ## Timing and layout
 

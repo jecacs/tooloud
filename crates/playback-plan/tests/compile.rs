@@ -11,6 +11,7 @@ use librecompose_project_core::{
     WrittenValue,
 };
 
+mod articulation;
 mod let_ring;
 mod palm_mute;
 

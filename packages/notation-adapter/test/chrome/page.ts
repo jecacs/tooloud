@@ -13,10 +13,10 @@ async function show(score: ScoreWindow, width: number, scale: number): Promise<L
   return shown.layout;
 }
 
-/** Noteheads, or the numbers that alphaTab centers on a tab line. */
-const HEAD = /^[\uE0A2-\uE0A9]$/;
+/** Noteheads, or the labels that alphaTab centers on a tab line. */
+const HEAD = /^[\uE0A2-\uE0AA]$/;
 const isNote = (text: SVGTextElement) =>
-  HEAD.test(text.textContent) || (/^\d+$/.test(text.textContent) && text.style.dominantBaseline === "middle");
+  HEAD.test(text.textContent) || (/^(?:\d+|x)$/.test(text.textContent) && text.style.dominantBaseline === "middle");
 
 /** Where the page puts the origin of a text. */
 function originOf(text: SVGTextElement): DOMPoint {

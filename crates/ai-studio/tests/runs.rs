@@ -1789,6 +1789,10 @@ mod endings {
                 measure: bar(3),
             },
         };
+        assert_eq!(
+            desk.studio.audition(proposal, state.sound, frames(1)),
+            Err(Refusal::from(outside.clone()))
+        );
         assert_eq!(desk.publish(proposal), Err(outside));
         assert_eq!(desk.state(), before);
 
@@ -1858,6 +1862,218 @@ mod endings {
         let new = desk.ticket(job);
         desk.studio.deliver(&new, Delivery::Rendered).unwrap();
         assert_eq!(desk.studio.job(old.job()), Some(JobState::Stopped));
+    }
+}
+
+mod narrowing {
+    use super::*;
+    use librecompose_project_core::CopyScope;
+
+    fn copy_guitar() -> Command {
+        Command::CopyMeasures {
+            source: vec![bar(1)],
+            target_start: bar(2),
+            scope: CopyScope::Parts(vec![part(GUITAR)]),
+        }
+    }
+
+    fn copy_rights() -> Permissions {
+        Permissions {
+            music: WorkScope {
+                read: vec![only(GUITAR, 1), only(GUITAR, 2), only(BASS, 3)],
+                edit: vec![only(GUITAR, 2), only(BASS, 3)],
+            },
+            ..every_right()
+        }
+    }
+
+    fn revoke_source(desk: &mut Desk, key: RunKey) -> RunKey {
+        let mut restricted = copy_rights();
+        restricted.music.read.remove(0);
+        desk.studio.narrow(key.run, &restricted).unwrap()
+    }
+
+    #[test]
+    fn losing_the_copy_source_blocks_a_new_stage_and_selection() {
+        let mut desk = Desk::new();
+        let key = desk.start(copy_rights(), AMPLE);
+        let (from, changes) = desk.open(key, vec![copy_guitar(), bass_c2()]);
+        let key = revoke_source(&mut desk, key);
+        let before = desk.state();
+        assert_eq!(
+            desk.ask(
+                key,
+                RunAction::Stage {
+                    on: from,
+                    commands: vec![copy_guitar()]
+                }
+            ),
+            Err(Refusal::from(WorkError::OutOfScope { command: 0 }))
+        );
+        assert_eq!(
+            desk.ask(
+                key,
+                RunAction::Propose {
+                    from,
+                    changes: changes.clone()
+                }
+            ),
+            Err(Refusal::from(WorkError::Withheld))
+        );
+        assert_eq!(
+            desk.studio.select(from, &changes),
+            Err(Refusal::from(WorkError::from(CommandError::OutOfScope {
+                grant: desk.studio.service().work(from.version).unwrap().grant(),
+                dependency: Dependency::Cell {
+                    voice: slot(GUITAR_STAFF),
+                    measure: bar(1)
+                },
+            })))
+        );
+        assert_eq!(desk.state(), before);
+        assert_eq!(desk.revision(), Revision::new(0));
+        assert_eq!(desk.status(key).versions, [from]);
+
+        // The authorized bass change can still be selected on its own.
+        let selected = proposed(desk.ask(
+            key,
+            RunAction::Propose {
+                from,
+                changes: vec![changes[1]],
+            },
+        ));
+        assert_eq!(desk.publish(selected).unwrap().revision, Revision::new(1));
+        let bass = bass_line(desk.project());
+        assert_eq!(bass.len(), 1);
+        assert_eq!((bass[0].1, bass[0].2), (at(3, 0), 36));
+        assert_eq!(
+            desk.project()
+                .describe_notes()
+                .filter(|n| n.part == part(GUITAR))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn fresh_approval_cannot_publish_an_existing_proposal_after_losing_the_copy_source() {
+        let first_job = {
+            let mut control = Desk::new();
+            let key = control.start(copy_rights(), AMPLE);
+            let (from, changes) = control.open(key, vec![copy_guitar(), bass_c2()]);
+            let proposal = control.studio.select(from, &changes).unwrap();
+            control
+                .studio
+                .audition(proposal, from.sound, frames(1))
+                .unwrap()
+        };
+        let mut desk = Desk::new();
+        let key = desk.start(copy_rights(), AMPLE);
+        let (from, changes) = desk.open(key, vec![copy_guitar(), bass_c2()]);
+        let proposal = proposed(desk.ask(key, RunAction::Propose { from, changes }));
+        let original_review = desk.review(proposal);
+        let grant = desk
+            .studio
+            .service()
+            .proposal(proposal)
+            .unwrap()
+            .grant()
+            .unwrap();
+        revoke_source(&mut desk, key);
+        let before = desk.state();
+        assert_eq!(
+            desk.submit(Action::Approve {
+                proposal,
+                review: original_review
+            }),
+            Err(CommandError::ReviewRevoked(original_review))
+        );
+        let outside = CommandError::OutOfScope {
+            grant,
+            dependency: Dependency::Cell {
+                voice: slot(GUITAR_STAFF),
+                measure: bar(1),
+            },
+        };
+        assert_eq!(
+            desk.studio.audition(proposal, from.sound, frames(1)),
+            Err(Refusal::from(outside.clone()))
+        );
+        assert_eq!(desk.studio.job(first_job), None);
+        assert_eq!(desk.publish(proposal), Err(outside));
+        assert_eq!(desk.state(), before);
+        assert_eq!(desk.revision(), Revision::new(0));
+        assert!(
+            desk.studio
+                .service()
+                .proposal(proposal)
+                .unwrap()
+                .candidate()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dropping_the_studio_stops_pending_jobs_and_keeps_completed_tickets_finished() {
+        let mut desk = Desk::new();
+        let key = desk.start(every_right(), LIMITS);
+        let (from, changes) = desk.open(key, vec![g1_to(2)]);
+        let job = desk.render(key, from, 1).unwrap();
+        let completed = desk.ticket(job);
+        desk.studio.deliver(&completed, Delivery::Rendered).unwrap();
+
+        let proposal = desk.studio.select(from, &changes).unwrap();
+        let audition = desk
+            .studio
+            .audition(proposal, from.sound, frames(1))
+            .unwrap();
+        let trusted = desk.ticket(audition);
+        let job = desk.render(key, from, 1).unwrap();
+        let caller = desk.ticket(job);
+        assert!(!trusted.is_stopped());
+        assert!(!caller.is_stopped());
+
+        drop(desk);
+        assert!(!completed.is_stopped());
+        assert!(trusted.is_stopped());
+        assert!(caller.is_stopped());
+    }
+
+    #[test]
+    fn losing_the_caller_render_right_leaves_no_jobs_available_and_preserves_audition() {
+        let mut desk = Desk::new();
+        let key = desk.start(every_right(), LIMITS);
+        let (from, changes) = desk.open(key, vec![g1_to(2)]);
+        let job = desk.render(key, from, 48_000).unwrap();
+        let ticket = desk.ticket(job);
+        let restricted = Permissions {
+            render: false,
+            ..every_right()
+        };
+        let initially_restricted = desk.start(restricted.clone(), LIMITS);
+        assert_eq!(desk.status(initially_restricted).left.jobs, 0);
+
+        let key = desk.studio.narrow(key.run, &restricted).unwrap();
+        assert!(ticket.is_stopped());
+        assert_eq!(
+            desk.render(key, from, 1),
+            Err(Refusal::Denied(Right::Render))
+        );
+        assert_eq!(desk.status(key).left.jobs, 0);
+        assert_eq!(desk.status(key).left.frames, 48_000);
+
+        let proposal = desk.studio.select(from, &changes).unwrap();
+        let audition = desk
+            .studio
+            .audition(proposal, from.sound, frames(1))
+            .unwrap();
+        let ticket = desk.ticket(audition);
+        desk.studio.deliver(&ticket, Delivery::Rendered).unwrap();
+        let review = desk.studio.review(proposal, Evidence::Audition).unwrap();
+        let approved = desk.submit(Action::Approve { proposal, review }).unwrap();
+        assert_eq!(approved.revision, Revision::new(1));
+        assert_eq!(midi(desk.project(), G1), 66);
+        assert_eq!(desk.undo_stack(), [approved.transaction().unwrap()]);
     }
 }
 

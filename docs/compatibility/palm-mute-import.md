@@ -12,9 +12,9 @@ Other import restrictions still apply. The score remains ineligible when a writt
 
 A pickup or written repeat remains available for review with its original structure. The review identifies the display restriction and discloses the omission of the affected marks from that projection. When an incomplete measure is found during reconstruction, the review retains the verified marks and identifies the underfilled measure. Both kinds of structural restriction block opening the score for editing.
 
-The bounded worker compares both note flags with the pinned reader and matches marked chords by source string, fret and pitch. It carries the verified mark and stop together through the generated MusicXML note child. Chord members share the source beat location by the time the worker returns the candidate.
+The bounded worker compares the note marks with the pinned reader and matches marked chords by source string, fret and pitch. It carries the verified mark and stop together through the generated MusicXML note child. Chord members share the source beat location by the time the worker returns the candidate.
 
-The temporary schema 3 envelope includes one inventory of marked occurrences. Each entry contains the kind, part, staff, measure, voice, beat, string and fret. The session requires that the projected marked notes match the inventory in both directions, including each note's location in the reconstructed score. It rejects unknown note fields, duplicate or inconsistent proof entries and earlier envelope schemas. The source comparison remains the worker's responsibility. The inventory is used only during import.
+The temporary schema 5 envelope includes one [inventory of marked occurrences](articulation-import.md#reader-agreement-and-reconstruction). Each entry contains the kind, written MIDI pitch, part, staff, measure, voice, beat, string and fret. The session requires that the projected marked notes match the inventory in both directions, including each note's location in the reconstructed score. It rejects unknown note fields, duplicate or inconsistent proof entries and earlier envelope schemas. The source comparison remains the worker's responsibility. The inventory is used only during import.
 
 ## Original exercise and checks
 

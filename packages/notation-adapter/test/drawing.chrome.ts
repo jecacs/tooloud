@@ -2,7 +2,8 @@ import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { Box, Layout, ScoreWindow } from "../src/contract.ts";
+import type { Box, FrettedArticulation, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
+import { noteAt } from "../src/index.ts";
 import type {} from "./chrome/page.ts";
 import { alternating, blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
 
@@ -162,13 +163,13 @@ const meets = (one: Box, other: Box) =>
   one.y < other.y + other.height &&
   other.y < one.y + one.height;
 
-/** The frets of all notes, by the name of the note. */
-const fretsOf = ({ parts }: ScoreWindow): Map<string, number | undefined> => {
+/** The original tones, by their names. */
+const notesOf = ({ parts }: ScoreWindow): Map<string, NoteView> => {
   const cells = parts.flatMap(({ staves }) =>
     staves.flatMap(({ bars }) => bars.flatMap(({ voices }) => voices.flatMap(({ cells }) => cells))),
   );
   const tones = cells.flatMap((cell) => (cell.kind === "notes" ? cell.notes : []));
-  return new Map(tones.map(({ note, stop }) => [note, stop?.fret]));
+  return new Map(tones.map((tone) => [tone.note, tone]));
 };
 
 /** Shows a score and photographs each head and each fret number on its own. */
@@ -190,33 +191,41 @@ async function paint(score: ScoreWindow, scale: number, width = 980 * scale) {
 
 /** Compares every box with the ink of its note, and leaves no ink without a box. */
 function expectInkInBoxes(score: ScoreWindow, layout: Layout, painted: { text: string; box: Box }[], scale: number) {
-  const frets = fretsOf(score);
+  const tones = notesOf(score);
   const unused = new Set(painted);
-  for (const { note, view, box } of layout.geometry.notes) {
+  for (const { note, event, view, box } of layout.geometry.notes) {
+    const tone = tones.get(note);
     const distance = ({ box: ink }: { box: Box }) =>
       Math.hypot(ink.x + ink.width / 2 - box.x - box.width / 2, ink.y + ink.height / 2 - box.y - box.height / 2);
     const [nearest] = [...unused].sort((a, b) => distance(a) - distance(b));
     if (!nearest) throw new Error(`Nothing is painted for ${note} in the ${view}.`);
     unused.delete(nearest);
-    const { left, right, top, bottom } = inside(box, nearest.box);
+    const margins = inside(box, nearest.box);
+    const { left, right, top, bottom } = margins;
     const where = `${note} in the ${view}`;
     if (view === "staff") {
       // A head fills its box. One pixel of the screenshot is half a pixel here.
       for (const edge of [left, right, top, bottom]) expect(Math.abs(edge), where).toBeLessThan(0.6);
+      if (tone?.articulation === "dead") expect(nearest.text, where).toBe("\uE0AA");
     } else {
-      // A number has air around it. alphaTab paints it a little above its line.
-      expect(nearest.text, where).toBe(String(frets.get(note)));
-      for (const edge of [left, right, top, bottom]) expect(edge, where).toBeGreaterThan(0);
+      // A label has air around it. alphaTab paints it a little above its line.
+      expect(nearest.text, where).toBe(tone?.articulation === "dead" ? "x" : String(tone?.stop?.fret));
+      for (const [edge, distance] of Object.entries(margins)) expect(distance, `${where}, ${edge}`).toBeGreaterThan(0);
       expect(Math.abs(left - right) / 2, where).toBeLessThan(0.6);
       expect(Math.abs(top - bottom) / 2, where).toBeLessThan(1.6 * scale);
     }
+    if (tone?.articulation) {
+      const ink = nearest.box;
+      const hit = noteAt(layout.geometry, ink.x + ink.width / 2, ink.y + ink.height / 2);
+      expect(hit, where).toMatchObject({ note, event, view });
+    }
   }
-  // Every head and every number belongs to a note.
+  // Every head and every label belongs to a note.
   expect([...unused]).toEqual([]);
-  // No number covers another one.
-  const numbers = painted.filter(({ text }) => /^\d+$/.test(text));
-  for (const [index, { text, box }] of numbers.entries()) {
-    const covered = numbers.slice(index + 1).filter((other) => meets(box, other.box));
+  // No TAB label covers another one.
+  const labels = painted.filter(({ text }) => /^(?:\d+|x)$/.test(text));
+  for (const [index, { text, box }] of labels.entries()) {
+    const covered = labels.slice(index + 1).filter((other) => meets(box, other.box));
     expect(covered, `under ${text}`).toEqual([]);
   }
 }
@@ -226,6 +235,36 @@ describe.each(Object.entries(SCORES))("%s", (name, sketch) => {
     const { layout, painted } = await paint({ ...sketch, session: `${name} at ${scale}` }, scale);
     expectInkInBoxes(sketch, layout, painted, scale);
   });
+});
+
+const marked = (articulation: FrettedArticulation, name: string, written: string, string: number, fret: number) => ({
+  ...fretted(name, written, string, fret),
+  articulation,
+});
+
+test.each([0.75, 1, 2])("paints dead-note heads and labels and four staff articulations at scale %s", async (scale) => {
+  const score = guitar(
+    [
+      notes("single", "0", quarter, marked("dead", "solo", "A5", 1, 5)),
+      notes("chord", "1", quarter, marked("dead", "chord x", "G5", 1, 3), fretted("sibling", "B4", 2, 0)),
+      notes("mixed", "2", quarter, marked("dead", "mixed x", "E5", 1, 0), fretted("mixed 12", "E6", 1, 12)),
+      notes("pair", "3", quarter, marked("dead", "first x", "E5", 1, 0), marked("dead", "second x", "E6", 1, 12)),
+    ],
+    [
+      notes("staccato", "0", quarter, marked("staccato", "dot", "A4", 3, 2)),
+      notes("accent", "1", quarter, marked("accent", "wedge", "D5", 2, 3)),
+      notes("heavy accent", "2", quarter, marked("heavyAccent", "marcato", "B5", 1, 7)),
+      notes("tenuto", "3", quarter, marked("tenuto", "dash", "C5", 2, 1)),
+    ],
+  );
+  const { layout, painted } = await paint({ ...score, session: `articulations at ${scale}` }, scale);
+  expectInkInBoxes(score, layout, painted, scale);
+  expect(painted.filter(({ text }) => text === "\uE0AA")).toHaveLength(5);
+  expect(painted.filter(({ text }) => text === "x")).toHaveLength(5);
+  const signs = await page.locator("#host svg g.at text").allTextContents();
+  for (const kind of [/^[\uE4A2\uE4A3]$/, /^[\uE4A0\uE4A1]$/, /^[\uE4AC\uE4AD]$/, /^[\uE4A4\uE4A5]$/]) {
+    expect(signs.filter((sign) => kind.test(sign))).toHaveLength(1);
+  }
 });
 
 test("a bar wider than the page is painted in full", async () => {

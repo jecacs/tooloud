@@ -11,6 +11,7 @@ export interface PreviewHold {
   readonly velocity: number;
   readonly start: number;
   readonly end: number;
+  readonly dead?: true;
 }
 
 export interface PreviewBar {

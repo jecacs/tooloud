@@ -271,7 +271,7 @@ fn expansions_share_the_global_occurrence_budget() {
         let root = crate::import::xml::read_tree(xml.as_bytes()).unwrap();
         let masters = &root.child("MasterBars").unwrap().children;
         DEFINITION_READS.with(|reads| reads.set([0; 4]));
-        let result = references::Graph::read(&root, masters, 2);
+        let result = references::Graph::read(&root, masters, 2, false);
         assert_eq!(DEFINITION_READS.with(std::cell::Cell::get), [1, 0, 0, 0]);
         if expected {
             let issue = result.err().expect("too many combined occurrences");

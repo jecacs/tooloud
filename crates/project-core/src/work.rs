@@ -51,6 +51,7 @@ use std::fmt;
 
 use crate::draft::{Cell, Finished};
 use crate::identity::{IdentitySequence, IdentityValue};
+use crate::scope::Admitted;
 use crate::{
     ChangeId, ClipId, Command, CommandError, CommandResult, Dependency, Effect, Event, GraceEvent,
     GrantId, LocalOffset, MeasureId, NoteId, PartId, PerformancePosition, Playability, Project,
@@ -187,6 +188,7 @@ impl WorkVersion {
                 effect: change.effect,
                 requires,
                 identities: change.identities,
+                admitted: change.admitted,
             });
         }
         self.candidate = candidate;
@@ -284,6 +286,7 @@ pub struct Change {
     requires: Vec<ChangeId>,
     /// Where the identities of its new entities start.
     identities: IdentitySequence,
+    pub(crate) admitted: Vec<Admitted>,
 }
 
 impl Change {
@@ -333,6 +336,7 @@ pub(crate) struct Staged {
     pub(crate) effect: Effect,
     pub(crate) identities: IdentitySequence,
     pub(crate) footprint: Footprint,
+    pub(crate) admitted: Vec<Admitted>,
 }
 
 /// The changes of a work version that a [`Proposal`](crate::Proposal) holds.
@@ -724,7 +728,8 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::CopyMeasures { .. }
         | Command::PlaceEvent { .. }
         | Command::SetLetRing { .. }
-        | Command::SetPalmMute { .. } => None,
+        | Command::SetPalmMute { .. }
+        | Command::SetArticulation { .. } => None,
     };
     let (first, second) = match *result {
         CommandResult::ClipAdded { clip, .. } | CommandResult::ClipUnlinked { clip } => {
@@ -740,6 +745,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::FretChanged { .. }
         | CommandResult::LetRingChanged { .. }
         | CommandResult::PalmMuteChanged { .. }
+        | CommandResult::ArticulationChanged { .. }
         | CommandResult::WrittenPitchChanged { .. }
         | CommandResult::DurationChanged { .. }
         | CommandResult::EventDeleted { .. }

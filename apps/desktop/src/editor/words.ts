@@ -36,9 +36,10 @@ function contentText(state: EditorState): string {
   return cell.notes.length === 1 ? "a note on another string" : "notes on other strings";
 }
 
-function noteText({ written, sounding, stop, percussion }: NoteView): string {
+function noteText({ written, sounding, stop, percussion, articulation }: NoteView): string {
   const words = [percussion ?? (written ? pitchText(written) : "note")];
-  if (sounding) words.push(`sounds ${pitchText(sounding)}`);
+  if (articulation === "dead") words.push("unpitched stroke");
+  else if (sounding) words.push(`sounds ${pitchText(sounding)}`);
   if (stop) words.push(`string ${stop.string} fret ${stop.fret}`);
   return words.join(", ");
 }

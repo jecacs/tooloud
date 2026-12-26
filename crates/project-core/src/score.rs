@@ -371,6 +371,33 @@ impl Tie {
     pub const fn to(self) -> NoteId {
         self.to
     }
+
+    /// Checks the sounding compatibility of two endpoints before either is tied.
+    pub(crate) fn check_pitches(self, from: TiePitch, to: TiePitch) -> Result<(), StructureError> {
+        match (from, to) {
+            (TiePitch::Dead, _) => Err(StructureError::DeadTie(self.from)),
+            (_, TiePitch::Dead) => Err(StructureError::DeadTie(self.to)),
+            (TiePitch::Percussion, _) | (_, TiePitch::Percussion) => {
+                Err(StructureError::PercussionTie {
+                    from: self.from,
+                    to: self.to,
+                })
+            }
+            (TiePitch::Pitched(from), TiePitch::Pitched(to)) if from == to => Ok(()),
+            (TiePitch::Pitched(_), TiePitch::Pitched(_)) => Err(StructureError::TiePitchMismatch {
+                from: self.from,
+                to: self.to,
+            }),
+        }
+    }
+}
+
+/// The kind of sound that a tie would need to sustain.
+#[derive(Clone, Copy)]
+pub(crate) enum TiePitch {
+    Pitched(u8),
+    Percussion,
+    Dead,
 }
 
 /// Where one note of a tie sits: its measure, the length that measure holds,
@@ -450,7 +477,8 @@ impl Score {
     ///
     /// Returns [`StructureError::TooManyTies`] for more than
     /// [`MAX_TIES`](Self::MAX_TIES) ties. Tie compatibility (existence, voice,
-    /// pitch equivalence, adjacency and non-ambiguity) is validated when the
+    /// pitch equivalence, absence of Dead endpoints, adjacency and
+    /// non-ambiguity) is validated when the
     /// [`Project`](crate::Project) is built.
     pub fn with_ties(self, ties: impl IntoIterator<Item = Tie>) -> Result<Self, StructureError> {
         let ties = bounded(ties, Self::MAX_TIES).ok_or(StructureError::TooManyTies)?;
@@ -1102,6 +1130,21 @@ impl Event {
     }
 }
 
+/// An articulation on one ordinary fretted tone.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FrettedArticulation {
+    /// A dead note. Its written pitch and stop are retained for editing.
+    Dead,
+    /// A staccato mark.
+    Staccato,
+    /// An accent mark.
+    Accent,
+    /// A heavy accent mark.
+    HeavyAccent,
+    /// A tenuto mark.
+    Tenuto,
+}
+
 /// Content of a note on a fretted instrument.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FrettedNote {
@@ -1110,6 +1153,7 @@ pub struct FrettedNote {
     written_override: Option<SpelledPitch>,
     let_ring: bool,
     palm_mute: bool,
+    articulation: Option<FrettedArticulation>,
 }
 
 impl FrettedNote {
@@ -1121,6 +1165,7 @@ impl FrettedNote {
             written_override: None,
             let_ring: false,
             palm_mute: false,
+            articulation: None,
         }
     }
 
@@ -1133,7 +1178,7 @@ impl FrettedNote {
     }
 
     /// Sets or clears Let ring. Project validation requires an ordinary event
-    /// and rejects a tone that also carries Palm mute.
+    /// with at most one mark.
     pub const fn with_let_ring(self, enabled: bool) -> Self {
         Self {
             let_ring: enabled,
@@ -1147,7 +1192,7 @@ impl FrettedNote {
     }
 
     /// Sets or clears Palm mute. Project validation requires an ordinary event
-    /// and rejects a tone that also carries Let ring.
+    /// with at most one mark.
     pub const fn with_palm_mute(self, enabled: bool) -> Self {
         Self {
             palm_mute: enabled,
@@ -1158,6 +1203,20 @@ impl FrettedNote {
     /// Returns whether the note carries Palm mute.
     pub const fn palm_mute(self) -> bool {
         self.palm_mute
+    }
+
+    /// Sets or clears the articulation in raw note content. Project validation
+    /// requires an ordinary event with at most one mark and rejects tied Dead notes.
+    pub const fn with_articulation(self, articulation: Option<FrettedArticulation>) -> Self {
+        Self {
+            articulation,
+            ..self
+        }
+    }
+
+    /// Returns the note's articulation, if any.
+    pub const fn articulation(self) -> Option<FrettedArticulation> {
+        self.articulation
     }
 
     /// Changes the stop while retaining the pitch and its written spelling.
@@ -1355,6 +1414,18 @@ impl Note {
             NoteContent::Fretted(note) => note.written_override(),
             NoteContent::Pitched(note) => note.written_override(),
             NoteContent::Percussion(_) => None,
+        }
+    }
+
+    /// Returns this note's sounding category for tie validation.
+    pub(crate) fn tie_pitch(&self) -> TiePitch {
+        match self.content {
+            NoteContent::Fretted(note) => match note.articulation() {
+                Some(FrettedArticulation::Dead) => TiePitch::Dead,
+                _ => TiePitch::Pitched(note.sounding().midi()),
+            },
+            NoteContent::Pitched(note) => TiePitch::Pitched(note.sounding().midi()),
+            NoteContent::Percussion(_) => TiePitch::Percussion,
         }
     }
 

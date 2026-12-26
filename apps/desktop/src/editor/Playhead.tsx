@@ -1,5 +1,5 @@
 import type { Box, CellBox, LinesBox, Shown } from "@too-loud/notation-adapter";
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { PreviewAnchor } from "../playback/player.ts";
 import { playingBar } from "../workspace/overview.ts";
 import type { Editor } from "./editor.ts";
@@ -125,24 +125,52 @@ export function playheadX(points: readonly PaintedAnchor[], frame: number): numb
   return start.x + ((frame - start.frame) / (end.frame - start.frame)) * (end.x - start.x);
 }
 
+export interface FollowInk {
+  readonly bar: Box;
+  readonly system: Box;
+  readonly x: number | undefined;
+}
+
+function followInk(shown: Shown, number: number | null, staff: string, bar: Box): Omit<FollowInk, "x"> {
+  const measure = shown.score.measures.find((head) => head.number === number)?.measure;
+  const lines = shown.layout.geometry.lines;
+  const own = lines.find((line) => line.staff === staff && line.measure === measure && line.view === "staff");
+  if (!own) return { bar, system: bar };
+  const tab = lines.find((line) => line.staff === staff && line.measure === measure && line.view === "tab");
+  const y = tab && validLines(tab) ? Math.min(bar.y, tab.top - tab.gap / 2) : bar.y;
+  const bottom = tab && validLines(tab) ? Math.max(bar.y + bar.height, bottomOf(tab)) : bar.y + bar.height;
+  const span = { ...bar, y, height: bottom - y };
+  const sameRow = lines.filter(
+    (line) => line.staff === staff && line.view === "staff" && line.top === own.top && validLines(line),
+  );
+  const x = Math.min(bar.x, ...sameRow.map(({ left }) => left));
+  const right = Math.max(bar.x + bar.width, ...sameRow.map(({ right }) => right));
+  return { bar: span, system: { ...span, x, width: right - x } };
+}
+
 interface Props {
   readonly editor: Editor;
   readonly shown: Shown;
   readonly staff: string;
   readonly voice: number;
   readonly isCurrent: () => boolean;
+  readonly onReveal?: (ink: FollowInk) => void;
 }
 
-export function Playhead({ editor, shown, staff, voice, isCurrent }: Props) {
+export function Playhead({ editor, shown, staff, voice, isCurrent, onReveal }: Props) {
   const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
   const number = playingBar(playback);
   const bar = useMemo(() => playingMeasure(shown, number, staff, voice), [shown, number, staff, voice]);
   const anchors = playback.cursor?.anchors;
   const points = useMemo(() => (bar && anchors ? paintedAnchors(bar.cells, anchors) : []), [bar, anchors]);
+  const ink = useMemo(() => bar && followInk(shown, number, staff, bar.box), [bar, shown, number, staff]);
+  const x = playback.cursor ? playheadX(points, playback.cursor.frame) : undefined;
+  useLayoutEffect(() => {
+    if (ink && onReveal && isCurrent()) onReveal({ ...ink, x });
+  }, [ink, x, isCurrent, onReveal]);
   if (!bar || !isCurrent()) return null;
 
   const { box } = bar;
-  const x = playback.cursor ? playheadX(points, playback.cursor.frame) : undefined;
   return (
     <>
       <div

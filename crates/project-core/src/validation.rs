@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::exact::Fraction;
 use crate::identity::IdentityValue;
-use crate::score::{TieEnd, TieShape};
+use crate::score::{TieEnd, TiePitch, TieShape};
 use crate::{
     DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, FrettedNote, GraceEvent,
     GraceEventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note,
@@ -139,7 +139,10 @@ fn fretted_note_facts(
     id: NoteId,
     note: FrettedNote,
 ) -> Result<NoteFacts, StructureError> {
-    if note.let_ring() && note.palm_mute() {
+    let marks = u8::from(note.let_ring())
+        + u8::from(note.palm_mute())
+        + u8::from(note.articulation().is_some());
+    if marks > 1 {
         return Err(StructureError::ConflictingFrettedMarks(id));
     }
     let sounding = note.sounding();
@@ -178,6 +181,7 @@ fn fretted_note_facts(
             capo: instrument.capo(),
             let_ring: note.let_ring(),
             palm_mute: note.palm_mute(),
+            articulation: note.articulation(),
         },
         diagnostics,
     })
@@ -263,7 +267,7 @@ struct TieNoteInfo {
     measure_length: OrdinaryLength,
     onset: LocalOffset,
     end: LocalOffset,
-    midi: Option<u8>,
+    pitch: TiePitch,
 }
 
 impl TieNoteInfo {
@@ -731,7 +735,7 @@ impl<'a> Validator<'a> {
                     measure_length: measure.actual_length(),
                     onset: event.position().offset(),
                     end: event.end(),
-                    midi: note.sounding().map(SpelledPitch::midi),
+                    pitch: note.tie_pitch(),
                 });
             }
             if let Some(fingering) = note.fingering() {
@@ -788,6 +792,9 @@ impl<'a> Validator<'a> {
                 }
                 if fretted.palm_mute() {
                     return Err(StructureError::PalmMuteOnGrace(note.id()));
+                }
+                if fretted.articulation().is_some() {
+                    return Err(StructureError::ArticulationOnGrace(note.id()));
                 }
             }
             let facts = note_facts(part, instrument, note)?;
@@ -865,12 +872,7 @@ impl<'a> Validator<'a> {
             if from_info.voice != to_info.voice {
                 return Err(StructureError::CrossVoiceTie { from, to });
             }
-            let (Some(from_midi), Some(to_midi)) = (from_info.midi, to_info.midi) else {
-                return Err(StructureError::PercussionTie { from, to });
-            };
-            if from_midi != to_midi {
-                return Err(StructureError::TiePitchMismatch { from, to });
-            }
+            tie.check_pitches(from_info.pitch, to_info.pitch)?;
             if !seen_exact.insert((from, to)) {
                 return Err(StructureError::DuplicateTie { from, to });
             }

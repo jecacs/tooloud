@@ -13,9 +13,9 @@ use librecompose_project_core::{
 
 use crate::names::Names;
 use crate::protocol::{
-    BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, Edge, Instrument, LadderStep,
-    MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView, Pitch, ScoreWindow,
-    StaffView, Stop, VoiceView, exact,
+    Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, Edge, Instrument,
+    LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView, Pitch,
+    ScoreWindow, StaffView, Stop, VoiceView, exact,
 };
 
 /// A cell with its place in time.
@@ -380,6 +380,7 @@ fn note_views(
                 }),
                 let_ring: note.let_ring(),
                 palm_mute: note.palm_mute(),
+                articulation: note.articulation().map(Articulation::from),
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };

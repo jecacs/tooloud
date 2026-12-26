@@ -183,6 +183,7 @@ export function Inspector({
 function Track({ facts }: { readonly facts: InspectorFacts }) {
   const { note, tuning } = facts;
   const mark = markedTechnique(note);
+  const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
   return (
     <>
       <div className="inspector-identity">
@@ -229,7 +230,7 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
           <Fact label="At caret">{facts.content}</Fact>
           {note?.percussion && <Fact label="Sound">{note.percussion}</Fact>}
           {note?.written && <Fact label="Written">{pitchText(note.written)}</Fact>}
-          {note?.sounding && <Fact label="Sounding">{pitchText(note.sounding)}</Fact>}
+          {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {mark && <Fact label="Technique">{TECHNIQUES[mark]}</Fact>}
           {facts.caretPitch && facts.caretPitch !== (note?.written && pitchText(note.written)) && (

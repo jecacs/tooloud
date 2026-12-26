@@ -507,7 +507,9 @@ pub enum StructureError {
     LetRingOnGrace(NoteId),
     /// A grace note carries Palm mute, which requires an ordinary event.
     PalmMuteOnGrace(NoteId),
-    /// The same fretted tone carries both Let ring and Palm mute.
+    /// A grace note carries an articulation that requires an ordinary event.
+    ArticulationOnGrace(NoteId),
+    /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
     DuplicateClefChange {
@@ -608,6 +610,8 @@ pub enum StructureError {
         /// The destination note.
         to: NoteId,
     },
+    /// An endpoint of a tie carries the Dead articulation.
+    DeadTie(NoteId),
     /// A tie involves an unpitched percussion note.
     PercussionTie {
         /// The source note.
@@ -869,11 +873,14 @@ impl fmt::Display for StructureError {
             Self::PalmMuteOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry Palm mute")
             }
-            Self::ConflictingFrettedMarks(note) => {
+            Self::ArticulationOnGrace(note) => {
                 write!(
                     formatter,
-                    "note {note:?} cannot carry both Let ring and Palm mute"
+                    "grace note {note:?} cannot carry a fretted articulation"
                 )
+            }
+            Self::ConflictingFrettedMarks(note) => {
+                write!(formatter, "fretted note {note:?} can carry only one mark")
             }
             Self::DuplicateClefChange { staff, position } => write!(
                 formatter,
@@ -946,6 +953,7 @@ impl fmt::Display for StructureError {
                 formatter,
                 "tie from {from:?} to {to:?} crosses between voices"
             ),
+            Self::DeadTie(note) => write!(formatter, "dead note {note:?} cannot be tied"),
             Self::PercussionTie { from, to } => write!(
                 formatter,
                 "tie from {from:?} to {to:?} involves unpitched percussion"

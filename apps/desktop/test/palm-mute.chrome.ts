@@ -75,8 +75,7 @@ async function checkControls(window: Window, active: "Palm mute" | "Let ring" | 
     expect(await inspector(window).getByText(name, { exact: true }).count()).toBe(active === name ? 1 : 0);
   }
   if (active) {
-    const other = active === "Palm mute" ? "Let ring" : "Palm mute";
-    expect(await window.page.getByText(`Clear ${active} before applying ${other}.`, { exact: true }).isVisible()).toBe(
+    expect(await window.page.getByText(`Clear ${active} to switch techniques.`, { exact: true }).isVisible()).toBe(
       true,
     );
   }
@@ -153,7 +152,8 @@ test("an open import panel natively disables both techniques until it closes", a
     await chooser.setFiles(file);
   };
   const checkBlocked = async () => {
-    for (const control of [ring(window), mute(window)]) {
+    for (const label of ["Let ring", "Palm mute", "Dead note", "Staccato", "Accent", "Heavy accent", "Tenuto"]) {
+      const control = button(window, label);
       await expect.poll(() => control.evaluate((button) => (button as HTMLButtonElement).disabled)).toBe(true);
       expect(await control.getAttribute("aria-pressed")).toBe("false");
       await control.evaluate((button) => (button as HTMLButtonElement).click());

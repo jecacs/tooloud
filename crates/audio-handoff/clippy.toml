@@ -1,0 +1,65 @@
+# R1: nothing here may run on the device thread, or in a worker that holds a
+# period. The lints that read these lists are denied in src/lib.rs.
+#
+# The lists name what is likely to slip in. They cannot be complete, and they
+# are no proof.
+
+disallowed-types = [
+    # They block.
+    "std::sync::Mutex",
+    "std::sync::RwLock",
+    "std::sync::Condvar",
+    "std::sync::Barrier",
+    "std::sync::Once",
+    "std::sync::OnceLock",
+    "std::sync::LazyLock",
+    "std::sync::mpsc::Sender",
+    "std::sync::mpsc::SyncSender",
+    "std::sync::mpsc::Receiver",
+    # They panic when they are used twice at once.
+    "std::cell::RefCell",
+    "std::cell::LazyCell",
+    # They open or write files and streams.
+    "std::fs::File",
+    "std::fs::OpenOptions",
+    "std::io::Stdin",
+    "std::io::Stdout",
+    "std::io::Stderr",
+    "std::process::Command",
+]
+
+disallowed-methods = [
+    "std::fs::read",
+    "std::fs::read_to_string",
+    "std::fs::write",
+    "std::io::stdin",
+    "std::io::stdout",
+    "std::io::stderr",
+    "std::thread::sleep",
+    "std::thread::park",
+    "std::thread::park_timeout",
+    "std::thread::spawn",
+    "std::process::exit",
+    "std::process::abort",
+    # They panic if a length or an index is wrong.
+    "slice::copy_from_slice",
+    "slice::clone_from_slice",
+    "slice::copy_within",
+    "slice::split_at",
+    "slice::split_at_mut",
+    "slice::swap",
+    "std::vec::Vec::remove",
+    "std::vec::Vec::swap_remove",
+    "std::vec::Vec::insert",
+    "std::vec::Vec::drain",
+    "std::vec::Vec::split_off",
+]
+
+disallowed-macros = [
+    "std::assert",
+    "std::assert_eq",
+    "std::assert_ne",
+    "std::debug_assert",
+    "std::debug_assert_eq",
+    "std::debug_assert_ne",
+]

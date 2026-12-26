@@ -4,7 +4,7 @@
 
 ## Repeating a passage in the local editor
 
-The [scope indicator](../compatibility/bar-action-scope.md) identifies the target of an edit. The preview captures its own [loop target](../compatibility/loop-range.md) once at Play. The active sheet and TAB use the same presentation time. Playing a passage does not change the document, focus, selection or history.
+The [scope indicator](../compatibility/bar-action-scope.md) identifies the target of an edit. The preview captures its own [loop target](../compatibility/loop-range.md) once at Play. The active sheet and TAB use the same presentation time. Playing a passage preserves the document, editing caret, selection and history. [Follow playback](../compatibility/playback-follow.md) uses a read-only page when the music moves beyond the editing page. Its first click returns to editing. Only current editable ink can identify an edit target.
 
 ```mermaid
 flowchart LR
@@ -13,7 +13,9 @@ flowchart LR
     Clock["Preview sample clock"] --> Frame["Current frame within the range"]
     Range --> Frame
     Frame --> Line["Linked staff and TAB playhead"]
-    Layout["Current layout and active part"] --> Line
+    Frame --> Demand["Playing bar, revision and active staff"]
+    Demand --> Layout["Editing drawing or read-only playback drawing"]
+    Layout --> Line
 ```
 
 The [Rust map](../compatibility/preview-position.md) separates performed frames from coordinates used for interpolation. [The overlay](../compatibility/score-playhead.md) uses the currently installed geometry. A missing map leaves the bar indicator available. Playback does not require the sheet to initiate a new layout on each tick.

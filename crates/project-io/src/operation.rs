@@ -3,8 +3,8 @@
 use crate::{
     Error,
     codec::{
-        ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord, Pitch, Position, Rhythm,
-        Stop, digest, encode,
+        ArticulationRecord, ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord,
+        Pitch, Position, Rhythm, Stop, digest, encode,
     },
 };
 use librecompose_project_core::*;
@@ -51,6 +51,12 @@ pub enum Edit {
     SetLetRing { note: NoteId, enabled: bool },
     /// Sets or clears Palm mute on an ordinary fretted tone.
     SetPalmMute { note: NoteId, enabled: bool },
+    /// Sets or clears the named articulation on an ordinary fretted tone.
+    SetArticulation {
+        note: NoteId,
+        articulation: FrettedArticulation,
+        enabled: bool,
+    },
     /// Inserts one pitched or fretted note.
     InsertNote {
         voice: VoiceSlot,
@@ -128,6 +134,15 @@ impl From<Edit> for Command {
             },
             Edit::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
             Edit::SetPalmMute { note, enabled } => Self::SetPalmMute { note, enabled },
+            Edit::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            } => Self::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            },
             Edit::InsertNote {
                 voice,
                 at,
@@ -235,6 +250,15 @@ impl TryFrom<&Command> for Edit {
             },
             Command::SetLetRing { note, enabled } => Self::SetLetRing { note, enabled },
             Command::SetPalmMute { note, enabled } => Self::SetPalmMute { note, enabled },
+            Command::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            } => Self::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            },
             Command::InsertNote {
                 voice,
                 position: at,
@@ -620,6 +644,7 @@ enum EditRecord {
     ChangeFret(Id, Stop, i8),
     SetLetRing(Id, bool),
     SetPalmMute(Id, bool),
+    SetArticulation(Id, ArticulationRecord, bool),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
     AddChordTone(Id, Input),
@@ -714,6 +739,15 @@ impl EditRecord {
             } => Self::ChangeFret(Hex(note.to_bytes()), fingering.into(), key.fifths()),
             Edit::SetLetRing { note, enabled } => Self::SetLetRing(Hex(note.to_bytes()), enabled),
             Edit::SetPalmMute { note, enabled } => Self::SetPalmMute(Hex(note.to_bytes()), enabled),
+            Edit::SetArticulation {
+                note,
+                articulation,
+                enabled,
+            } => Self::SetArticulation(
+                Hex(note.to_bytes()),
+                ArticulationRecord(articulation),
+                enabled,
+            ),
             Edit::InsertRest { voice, at, value } => {
                 Self::InsertRest(slot(voice), at.into(), value.into())
             }
@@ -811,6 +845,11 @@ impl EditRecord {
             },
             Self::SetPalmMute(note, enabled) => Edit::SetPalmMute {
                 note: NoteId::from_bytes(note.0)?,
+                enabled,
+            },
+            Self::SetArticulation(note, articulation, enabled) => Edit::SetArticulation {
+                note: NoteId::from_bytes(note.0)?,
+                articulation: articulation.0,
                 enabled,
             },
             Self::InsertNote(voice, at, value, input) => Edit::InsertNote {
@@ -1567,6 +1606,10 @@ mod tests {
         notes[0] = NoteContent::Fretted(tone.with_palm_mute(true));
         let muted = request(vec![edit]);
         let wire = String::from_utf8(muted.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(Hex(digest(wire.as_bytes()))).unwrap(),
+            "6629034a279d5af2b1046935ff049d8b4845d3250217d802466f48fc45e47556"
+        );
         let plain = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
         let ringing = r#"[["f","sharp",4],[1,2],["g","flat",5],true]"#;
         let mark = r#"[["f","sharp",4],[1,2],["g","flat",5],"palm_mute"]"#;
@@ -1590,6 +1633,103 @@ mod tests {
         ] {
             let bad = wire.replacen(mark, malformed, 1);
             assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn placed_articulation_has_one_canonical_fourth_field() {
+        let mut edit = placed(MeasureRef::Existing(MeasureId::new(5).unwrap()));
+        let plain = request(vec![edit.clone()]).to_bytes().unwrap();
+        let plain_wire = std::str::from_utf8(&plain).unwrap();
+        let Edit::PlaceEvent { notes, .. } = &mut edit else {
+            unreachable!()
+        };
+        let NoteContent::Fretted(tone) = notes[0] else {
+            unreachable!()
+        };
+        notes[0] =
+            NoteContent::Fretted(tone.with_articulation(Some(FrettedArticulation::HeavyAccent)));
+        let placement = request(vec![edit]);
+        let bytes = placement.to_bytes().unwrap();
+        let wire = std::str::from_utf8(&bytes).unwrap();
+        let unmarked = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
+        let marked = r#"[["f","sharp",4],[1,2],["g","flat",5],"heavy_accent"]"#;
+        assert!(plain_wire.contains(unmarked));
+        assert_eq!(wire, plain_wire.replacen(unmarked, marked, 1));
+        assert_eq!(Request::from_bytes(&bytes).unwrap(), placement);
+        for malformed in [
+            r#"[["f","sharp",4],[1,2],["g","flat",5],null]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],false]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"heavyAccent"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"heavy\u005faccent"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],["heavy_accent","palm_mute"]]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],true,"heavy_accent"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"palm_mute","heavy_accent"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"dead","heavy_accent"]"#,
+            r#"[["f","sharp",4],null,["g","flat",5],"heavy_accent"]"#,
+            r#"[["f","sharp",4],["g","flat",5],"heavy_accent"]"#,
+        ] {
+            let bad = wire.replacen(marked, malformed, 1);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_articulation_requires_exact_arguments_and_an_edit_receipt() {
+        let note = NoteId::new(9).unwrap();
+        for enabled in [true, false] {
+            let request = request(vec![Edit::SetArticulation {
+                note,
+                articulation: FrettedArticulation::HeavyAccent,
+                enabled,
+            }]);
+            let bytes = request.to_bytes().unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            let args = format!(r#"["00000000000000000000000000000009","heavy_accent",{enabled}]"#);
+            assert!(wire.contains(&format!(r#""set_articulation":{args}"#)));
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+            for malformed in [
+                r#"["00000000000000000000000000000009","heavy_accent"]"#,
+                r#"["00000000000000000000000000000009",null,true]"#,
+                r#"["00000000000000000000000000000009","palm_mute",true]"#,
+                r#"["00000000000000000000000000000009","heavy\u005faccent",true]"#,
+                r#"["00000000000000000000000000000009","heavy_accent",null]"#,
+                r#"["00000000000000000000000000000009","heavy_accent","true"]"#,
+                r#"["00000000000000000000000000000009","heavy_accent",true,false]"#,
+                r#"["00000000000000000000000000000000","heavy_accent",true]"#,
+            ] {
+                let bad = wire.replacen(&args, malformed, 1);
+                assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+            }
+            let transaction = Transaction {
+                session: request.session,
+                id: TransactionId::new(1).unwrap(),
+            };
+            let receipt = Receipt::at(
+                &request,
+                2,
+                Revision::new(1),
+                Effect::Edited(transaction, vec![]),
+            );
+            assert_eq!(
+                Recorded::new(bytes.clone(), &receipt)
+                    .unwrap()
+                    .validate()
+                    .unwrap(),
+                (request.clone(), receipt)
+            );
+            for effect in [
+                Effect::Undone(transaction, transaction),
+                Effect::Edited(transaction, vec![Assigned::Rest(EventId::new(10).unwrap())]),
+            ] {
+                let bad = Receipt::at(&request, 2, Revision::new(1), effect);
+                assert!(
+                    Recorded::new(bytes.clone(), &bad)
+                        .unwrap()
+                        .validate()
+                        .is_err()
+                );
+            }
         }
     }
 
@@ -1674,6 +1814,17 @@ mod tests {
                 Effect::Edited(transaction, vec![]),
             );
             let mut record = Recorded::new(bytes.clone(), &receipt).unwrap();
+            let fingerprint = |bytes: &[u8]| serde_json::to_value(Hex(digest(bytes))).unwrap();
+            let envelope_hash = if enabled {
+                "bdbcdb949a5d93b3ab1c40f560af1ce5bf74e9df51506027477ebee75c67db82"
+            } else {
+                "e3cf3bf747cb3a2da7b264a021cc224ff4d22da0ccf4b06dba48c6ca26b282b9"
+            };
+            assert_eq!(fingerprint(&record.envelope), envelope_hash);
+            assert_eq!(
+                fingerprint(&record.result),
+                "998e5827c5d33acd4f4c64e13126768057198600089c06fded9bd6c110398160"
+            );
             assert_eq!(record.validate().unwrap(), (request.clone(), receipt));
             for effect in [
                 Effect::Undone(transaction, transaction),

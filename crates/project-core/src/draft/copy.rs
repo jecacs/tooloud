@@ -374,7 +374,9 @@ impl Draft<'_> {
         }
         self.remove_ties_for(&overwritten_notes);
         // Copied ties join freshly issued notes, so none of them exists yet.
-        self.ties.extend(reconnected_ties);
+        for tie in reconnected_ties {
+            self.push_tie(tie);
+        }
         self.index = None;
         self.results.push(CommandResult::MeasuresCopied {
             target_measures: target_ids,

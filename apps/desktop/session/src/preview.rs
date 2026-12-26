@@ -17,6 +17,7 @@ const MAX_BARS: usize = 4_096;
 const MAX_SECONDS: u32 = 600;
 const MAX_VOICES: usize = 64;
 const MAX_PARTS: usize = 32;
+const DEAD_STROKE_MILLISECONDS: u32 = 60;
 
 #[derive(Debug, Deserialize)]
 pub struct PreviewCall {
@@ -44,6 +45,8 @@ struct Hold {
     velocity: u8,
     start: u32,
     end: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dead: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -159,15 +162,24 @@ pub(crate) fn prepare(
     if plan.holds().len() > MAX_HOLDS {
         return Err(limit("16,384 note holds"));
     }
+    // The local noise burst can finish before the score plan's musical release.
+    let stroke_frames = rate.hertz() * DEAD_STROKE_MILLISECONDS / 1_000;
     let holds = plan
         .holds()
         .iter()
         .map(|hold| {
+            let start = frame(hold.first_frame)?;
+            let end = frame(hold.end_frame)?;
             Ok(Hold {
                 key: hold.key,
                 velocity: hold.velocity,
-                start: frame(hold.first_frame)?,
-                end: frame(hold.end_frame)?,
+                start,
+                end: if hold.dead {
+                    end.min(start + stroke_frames)
+                } else {
+                    end
+                },
+                dead: hold.dead,
             })
         })
         .collect::<Result<Vec<_>, CallError>>()?;

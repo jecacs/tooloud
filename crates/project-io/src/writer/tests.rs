@@ -1,6 +1,6 @@
 use std::{path::Path, process::Command};
 
-use librecompose_project_core::{Revision, TimeSignature};
+use librecompose_project_core::{FrettedArticulation, Revision, TimeSignature};
 use rusqlite::{Connection, OpenFlags};
 
 use super::*;
@@ -31,6 +31,14 @@ fn interrupted_writer_child() {
     }
     let request = match endpoint.as_str() {
         "edit" => writer.request(fixture::op(100), fixture::fret(3)),
+        "articulation" => writer.request(
+            fixture::op(100),
+            Intent::Edit(vec![crate::Edit::SetArticulation {
+                note: fixture::g1(),
+                articulation: FrettedArticulation::Dead,
+                enabled: true,
+            }]),
+        ),
         "measure" => writer.request(
             fixture::op(100),
             Intent::Edit(vec![crate::Edit::InsertMeasure {
@@ -57,7 +65,7 @@ fn interrupted_writer_child() {
     };
     fault::at(point, Fault::Exit(exit));
     match endpoint.as_str() {
-        "edit" => {
+        "edit" | "articulation" => {
             writer.submit(&request).unwrap();
         }
         "measure" => {
@@ -79,7 +87,7 @@ fn interrupted_writer_child() {
 
 #[test]
 fn process_exit_around_edit_save_and_discard_commits() {
-    for endpoint in ["edit", "measure", "save", "discard"] {
+    for endpoint in ["edit", "articulation", "measure", "save", "discard"] {
         for phase in ["before", "after"] {
             let project = TempProject::new().unwrap();
             let fixture = Fixture::shared(120);
@@ -93,7 +101,7 @@ fn process_exit_around_edit_save_and_discard_commits() {
             let version = fixture::save(&mut writer, 1);
             let saved = writer.version(version).unwrap();
             let unsaved = writer.request(fixture::op(2), fixture::fret(2));
-            let edit = matches!(endpoint, "edit" | "measure");
+            let edit = matches!(endpoint, "edit" | "articulation" | "measure");
             if !edit {
                 writer.submit(&unsaved).unwrap();
             }
@@ -163,6 +171,20 @@ fn process_exit_around_edit_save_and_discard_commits() {
                         let work = writer.recovery_snapshot(&offer).unwrap();
                         assert_eq!(work.revision(), Revision::new(1));
                         assert_eq!(work.describe_note(fixture::g1()).unwrap().midi(), Some(67));
+                    }
+                    "articulation" => {
+                        assert_eq!(writer.submit(&request).unwrap(), receipt);
+                        assert!(matches!(receipt.effect, Effect::Edited(_, ids) if ids.is_empty()));
+                        let offer = writer.recovery_offer().unwrap();
+                        let work = writer.recovery_snapshot(&offer).unwrap();
+                        let note = work.describe_note(fixture::g1()).unwrap();
+                        let original = saved.project.describe_note(fixture::g1()).unwrap();
+                        assert_eq!(work.revision(), Revision::new(1));
+                        assert_eq!(note.articulation(), Some(FrettedArticulation::Dead));
+                        assert_eq!(original.articulation(), None);
+                        assert_eq!(note.event, original.event);
+                        assert_eq!(note.fingering(), original.fingering());
+                        assert_eq!(note.sounding(), original.sounding());
                     }
                     "measure" => {
                         assert_eq!(writer.submit(&request).unwrap(), receipt);
@@ -253,6 +275,8 @@ fn process_exit_around_edit_save_and_discard_commits() {
                         writer.submit_editor(request.to_core().unwrap()),
                         Err(Error::UnknownOutcome)
                     ));
+                }
+                if matches!(endpoint, "measure" | "articulation") {
                     assert_eq!(writer.current(), Some(&saved.project));
                 }
             }

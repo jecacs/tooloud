@@ -3,7 +3,7 @@
 //! The core decides. This module gives each reason a stable word, which the
 //! window can test, and a sentence, which the musician can read.
 
-use librecompose_project_core::{CommandError, EditError, Rejection};
+use librecompose_project_core::{CommandError, EditError, Rejection, StructureError};
 
 use crate::protocol::{Refusal, Stop};
 
@@ -67,6 +67,16 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "palmMuteOnGrace",
             "Palm mute can only mark a fretted note with written duration.",
         ),
+        Rejection::ArticulationOnGrace(_) => refuse(
+            "articulationOnGrace",
+            "Choose a fretted note with written duration for this articulation.",
+        ),
+        Rejection::InvalidTie(error) if matches!(error.as_ref(), StructureError::DeadTie(_)) => {
+            refuse(
+                "deadTie",
+                "A Dead note cannot be tied. Remove the tie before applying Dead.",
+            )
+        }
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
             "unknownEvent",
@@ -128,7 +138,7 @@ fn edit(error: &EditError) -> Refusal {
         ),
         EditError::ConflictingFrettedMarks(_) => refuse(
             "conflictingFrettedMarks",
-            "Clear the existing Let ring or Palm mute mark before applying the other to this note.",
+            "Clear the existing mark from this note before applying another.",
         ),
         EditError::UnrepresentableSoundingPitch | EditError::UnrepresentableWrittenPitch => refuse(
             "pitchOutOfRange",
@@ -136,5 +146,26 @@ fn edit(error: &EditError) -> Refusal {
         ),
         EditError::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         _ => refuse("notAccepted", "The score did not accept this change."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use librecompose_project_core::NoteId;
+
+    use super::*;
+
+    #[test]
+    fn articulation_refusals_describe_an_ineligible_grace_or_tie() {
+        let note = NoteId::new(1).unwrap();
+        let grace = rejection(&Rejection::ArticulationOnGrace(note));
+        assert_eq!(grace.reason, "articulationOnGrace");
+        assert!(grace.message.contains("written duration"));
+
+        let tied = rejection(&Rejection::InvalidTie(Box::new(StructureError::DeadTie(
+            note,
+        ))));
+        assert_eq!(tied.reason, "deadTie");
+        assert!(tied.message.contains("Remove the tie"));
     }
 }

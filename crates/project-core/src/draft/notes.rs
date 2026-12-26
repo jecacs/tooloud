@@ -8,14 +8,14 @@ use crate::edit::{
     written_note,
 };
 use crate::identity::IdentitySequence;
-use crate::score::{TieEnd, TieShape};
+use crate::score::{TieEnd, TiePitch, TieShape};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
-    GraceEvent, GraceEventId, GraceKind, InstrumentAssignment, LocalOffset, MeasurePosition,
-    MeasureRef, Note, NoteContent, NoteId, NoteInput, NoteRef, Part, PartId, Rejection, Score,
-    SpelledPitch, StaffId, StringNumber, StructureError, Tie, ValueError, Voice, VoiceSlot,
-    WrittenValue,
+    FrettedArticulation, FrettedNote, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment,
+    LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent, NoteId, NoteInput, NoteRef, Part,
+    PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber, StructureError, Tie, ValueError,
+    Voice, VoiceSlot, WrittenValue,
 };
 
 impl Draft<'_> {
@@ -205,42 +205,65 @@ impl Draft<'_> {
 
     /// Assigns Let ring to a note in an ordinary event.
     pub(super) fn set_let_ring(&mut self, note: NoteId, enabled: bool) -> Result<(), Rejection> {
-        self.change_note(
+        self.change_fretted_mark(
             note,
             CommandResult::LetRingChanged { note },
-            |home, _, _, current| {
-                if matches!(home, NoteHome::Grace(_)) {
-                    return Err(Rejection::LetRingOnGrace(note));
-                }
-                let NoteContent::Fretted(fretted) = current.content() else {
-                    return Err(Rejection::Note(EditError::WrongInstrumentKind));
-                };
-                Ok(Note::new(
-                    note,
-                    NoteContent::Fretted(fretted.with_let_ring(enabled)),
-                ))
-            },
+            Rejection::LetRingOnGrace(note),
+            |fretted| Ok(fretted.with_let_ring(enabled)),
         )
     }
 
     /// Assigns Palm mute to a note in an ordinary event.
     pub(super) fn set_palm_mute(&mut self, note: NoteId, enabled: bool) -> Result<(), Rejection> {
-        self.change_note(
+        self.change_fretted_mark(
             note,
             CommandResult::PalmMuteChanged { note },
-            |home, _, _, current| {
-                if matches!(home, NoteHome::Grace(_)) {
-                    return Err(Rejection::PalmMuteOnGrace(note));
-                }
-                let NoteContent::Fretted(fretted) = current.content() else {
-                    return Err(Rejection::Note(EditError::WrongInstrumentKind));
+            Rejection::PalmMuteOnGrace(note),
+            |fretted| Ok(fretted.with_palm_mute(enabled)),
+        )
+    }
+
+    /// Enables or clears the named articulation without replacing another mark.
+    pub(super) fn set_articulation(
+        &mut self,
+        note: NoteId,
+        articulation: FrettedArticulation,
+        enabled: bool,
+    ) -> Result<(), Rejection> {
+        self.change_fretted_mark(
+            note,
+            CommandResult::ArticulationChanged { note },
+            Rejection::ArticulationOnGrace(note),
+            |fretted| {
+                let next = match (enabled, fretted.articulation()) {
+                    (true, Some(current)) if current != articulation => {
+                        return Err(Rejection::Note(EditError::ConflictingFrettedMarks(note)));
+                    }
+                    (true, _) => Some(articulation),
+                    (false, Some(current)) if current == articulation => None,
+                    (false, current) => current,
                 };
-                Ok(Note::new(
-                    note,
-                    NoteContent::Fretted(fretted.with_palm_mute(enabled)),
-                ))
+                Ok(fretted.with_articulation(next))
             },
         )
+    }
+
+    fn change_fretted_mark(
+        &mut self,
+        note: NoteId,
+        result: CommandResult,
+        on_grace: Rejection,
+        change: impl FnOnce(FrettedNote) -> Result<FrettedNote, Rejection>,
+    ) -> Result<(), Rejection> {
+        self.change_note(note, result, |home, _, _, current| {
+            if matches!(home, NoteHome::Grace(_)) {
+                return Err(on_grace);
+            }
+            let NoteContent::Fretted(fretted) = current.content() else {
+                return Err(Rejection::Note(EditError::WrongInstrumentKind));
+            };
+            Ok(Note::new(note, NoteContent::Fretted(change(fretted)?)))
+        })
     }
 
     /// Replaces a note of an ordinary or a grace event with the result of an
@@ -303,6 +326,9 @@ impl Draft<'_> {
         )
         .map_err(Rejection::Note)?;
         let changed = note != current;
+        if changed && matches!(note.tie_pitch(), TiePitch::Dead) && self.has_tie(id) {
+            return Err(invalid_tie(StructureError::DeadTie(id)));
+        }
         let measure = match home {
             NoteHome::Ordinary(event_id) => {
                 let &(_, time) = self
@@ -570,23 +596,19 @@ impl Draft<'_> {
         if from == to {
             return Err(invalid_tie(StructureError::SelfTie(from)));
         }
-        let (from_slot, from_end, from_midi) = self
+        let (from_slot, from_end, from_pitch) = self
             .ordinary_note_info(from)
             .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
-        let (to_slot, to_end, to_midi) = self
+        let (to_slot, to_end, to_pitch) = self
             .ordinary_note_info(to)
             .ok_or(invalid_tie(StructureError::UnknownTieNote(to)))?;
         let (from_m, to_m) = (from_end.measure, to_end.measure);
         if from_slot != to_slot {
             return Err(invalid_tie(StructureError::CrossVoiceTie { from, to }));
         }
-        let (Some(fm), Some(tm)) = (from_midi, to_midi) else {
-            return Err(invalid_tie(StructureError::PercussionTie { from, to }));
-        };
-        if fm != tm {
-            return Err(invalid_tie(StructureError::TiePitchMismatch { from, to }));
-        }
         let tie = Tie::new(from, to);
+        tie.check_pitches(from_pitch, to_pitch)
+            .map_err(invalid_tie)?;
         if self.ties.contains(&tie) {
             return Err(invalid_tie(StructureError::DuplicateTie { from, to }));
         }
@@ -637,7 +659,7 @@ impl Draft<'_> {
             from_measure: from_m,
             to_measure: to_m,
         });
-        self.ties.push(tie);
+        self.push_tie(tie);
         self.results.push(CommandResult::TieAdded { from, to });
         Ok(())
     }
@@ -664,7 +686,7 @@ impl Draft<'_> {
                 to_measure: to_end.measure,
             });
         }
-        self.ties.remove(pos);
+        self.remove_tie_at(pos);
         self.results.push(CommandResult::TieRemoved { from, to });
         Ok(())
     }
@@ -735,9 +757,9 @@ impl Draft<'_> {
     }
 
     /// Returns the voice of an ordinary note, where it sits for the tie
-    /// rule, and its sounding MIDI number, or `None` for a grace note or an
+    /// rule, and its sounding category, or `None` for a grace note or an
     /// unknown one.
-    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, Option<u8>)> {
+    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, TiePitch)> {
         let home = *self.index().notes.get(&note_id)?;
         let NoteHome::Ordinary(event_id) = home else {
             return None;
@@ -755,7 +777,7 @@ impl Draft<'_> {
                 onset: event.position().offset(),
                 end: event.end(),
             },
-            note.sounding().map(SpelledPitch::midi),
+            note.tie_pitch(),
         ))
     }
 
@@ -855,9 +877,10 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             to: note(to),
         },
         // Work stages reject these local edits before binding their commands.
-        Command::PlaceEvent { .. } | Command::SetLetRing { .. } | Command::SetPalmMute { .. } => {
-            command.clone()
-        }
+        Command::PlaceEvent { .. }
+        | Command::SetLetRing { .. }
+        | Command::SetPalmMute { .. }
+        | Command::SetArticulation { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

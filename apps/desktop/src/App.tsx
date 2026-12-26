@@ -87,6 +87,9 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
   const inputGate = useRef<ScoreInputGate | null>(null);
+  const revealHiddenDraft = useRef<(() => boolean) | null>(null);
+  const [editingBlocked, setEditingBlocked] = useState(false);
+  const [barActionsBlocked, setBarActionsBlocked] = useState(false);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
   const [importPanelOpen, setImportPanelOpen] = useState(false);
   const clearContext = useCallback(() => setContext(null), []);
@@ -103,12 +106,17 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     }
   };
 
-  const navigate = (gesture: Gesture) =>
-    duringNavigation(async () => {
+  const navigate = async (gesture: Gesture, onReveal?: () => void) => {
+    if (revealHiddenDraft.current?.()) {
+      onReveal?.();
+      return;
+    }
+    await duringNavigation(async () => {
       const awaitingAnswer = () => {
         const problem = editor.state()?.problem;
         return Boolean(problem && problem.kind !== "refused");
       };
+      editor.setFollowing(false);
       await editor.perform(gesture);
       // The gesture queue can report idle while it is parked at a question.
       while (awaitingAnswer()) {
@@ -122,10 +130,11 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         await editor.idle();
       }
     });
+  };
 
   const performInScore = (gesture: Gesture, live: EditorState): Promise<void> =>
     leavesWindow(live, gesture) ? navigate(gesture) : editor.perform(gesture, live.page.score);
-  const goToBar = (bar: number) => navigate({ do: "goto", bar });
+  const goToBar = (bar: number, onReveal?: () => void) => navigate({ do: "goto", bar }, onReveal);
 
   useEffect(() => {
     const changed = () => {
@@ -141,6 +150,8 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   }, []);
 
   const activateTrack: ActivateTrack = (staff, state, point) => {
+    if (revealHiddenDraft.current?.()) return;
+    editor.setFollowing(false);
     const source = state.page.score;
     const clock = activation.current;
     const origin = document.activeElement;
@@ -201,6 +212,12 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const { palette, inspector, global, overlay } = panes.layout;
   const trackCount = state?.page.score.parts.length ?? 0;
   const allTracks = trackCount > 1;
+  const history = (gesture: "undo" | "redo") => {
+    const live = editor.state();
+    if (!live || !inputGate.current?.(live, { do: gesture })) return;
+    editor.setFollowing(false);
+    void editor.perform({ do: gesture });
+  };
   const onPaletteInput = (gesture: Gesture) => {
     const live = editor.state();
     if (isTechnique(gesture)) {
@@ -211,6 +228,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       return;
     }
     if (live && state?.page.staff === live.page.staff && inputGate.current?.(live, gesture, gesture.do === "delete")) {
+      editor.setFollowing(false);
       void performInScore(gesture, live);
     }
   };
@@ -236,6 +254,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             context={context}
             clearContext={clearContext}
             drawingGate={drawingGate}
+            editingBlocked={barActionsBlocked}
           />
           <PaneToggles {...panes} />
           <fieldset className="tools size" aria-label="Size">
@@ -256,16 +275,19 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             <Tool
               label="Undo"
               hint={`${command}Z`}
-              disabled={!state?.page.canUndo && !state?.typed && (!state?.problem || state.problem.kind === "refused")}
-              onUse={() => void editor.perform({ do: "undo" })}
+              disabled={
+                editingBlocked ||
+                (!state?.page.canUndo && !state?.typed && (!state?.problem || state.problem.kind === "refused"))
+              }
+              onUse={() => history("undo")}
             >
               <Icon name="undo" />
             </Tool>
             <Tool
               label="Redo"
               hint={isMac ? "⇧⌘Z" : "Ctrl+Y"}
-              disabled={!state?.page.canRedo}
-              onUse={() => void editor.perform({ do: "redo" })}
+              disabled={editingBlocked || !state?.page.canRedo}
+              onUse={() => history("redo")}
             >
               <Icon name="redo" />
             </Tool>
@@ -284,6 +306,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           state={state}
           techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
+          editingBlocked={editingBlocked}
           onUse={onPaletteInput}
         />
       )}
@@ -297,7 +320,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             onMeasureContext={setContext}
             drawingGate={drawingGate}
             inputGate={inputGate}
+            revealHiddenDraft={revealHiddenDraft}
             onTechniqueReady={setTechniqueReady}
+            onEditingBlocked={setEditingBlocked}
+            onBarActionsBlocked={setBarActionsBlocked}
             navigationPending={navigationPending}
             performInScore={performInScore}
             goToBar={goToBar}
@@ -460,15 +486,22 @@ function DocumentStrip({
 }
 
 /** Shows where the caret is. Another bar number moves it there. */
-function Position({ goToBar, state }: { goToBar: (bar: number) => Promise<void>; state: EditorState }) {
+function Position({
+  goToBar,
+  state,
+}: {
+  goToBar: (bar: number, onReveal?: () => void) => Promise<void>;
+  state: EditorState;
+}) {
   const { number } = currentStop(state);
   return (
     <form
       className="position"
       onSubmit={(event) => {
         event.preventDefault();
-        const bar = Number(new FormData(event.currentTarget).get("bar")?.toString().trim() || Number.NaN);
-        if (Number.isInteger(bar)) void goToBar(bar);
+        const form = event.currentTarget;
+        const bar = Number(new FormData(form).get("bar")?.toString().trim() || Number.NaN);
+        if (Number.isInteger(bar)) void goToBar(bar, () => form.reset());
         focusScore();
       }}
     >

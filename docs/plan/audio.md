@@ -1,8 +1,8 @@
 # Native audio, recording and rendering
 
-[Development plan](../development.md) · All packages below are planned. See [process placement](../architecture/08-processes-and-threads.md), [audio blocks](../architecture/09-audio-engine.md), [recording](../architecture/10-recording-pipeline.md) and [VST3](../architecture/11-plugin-hosting.md). Proposed module paths become build targets only when their first implementation needs them. Record exact source revisions, settings, commands and observed failures with each package.
+[Development plan](../development.md) · [A2a](#a2), [A3](#a3), [A1a](#a1) and [A5a](#a5) have synthetic or headless results on Linux. See [process placement](../architecture/08-processes-and-threads.md), [audio blocks](../architecture/09-audio-engine.md), [recording](../architecture/10-recording-pipeline.md) and [VST3](../architecture/11-plugin-hosting.md). Proposed module paths become build targets only when their first implementation needs them. Record exact source revisions, settings, commands and observed failures with each package.
 
-Apply the [native checks in ADR 0002](../adr/0002-architecture-check.md#engine-ownership-and-callbacks) at the named steps. Use [ADR 0003](../adr/0003-foundations.md#native-boundary) for current ownership. A3 fixes the dispatch contract early. Real hardware and plugin qualification follows separately at G1.
+Apply the [native checks in ADR 0002](../adr/0002-architecture-check.md#engine-ownership-and-callbacks) at the named steps. Use [ADR 0003](../adr/0003-foundations.md#native-boundary) for current ownership and [ADR 0007](../adr/0007-device-period-handoff.md) for the handoff of a device period. A3 fixes the dispatch contract early. Real hardware and plugin qualification follows separately at G1.
 
 ## A1
 
@@ -10,7 +10,7 @@ Apply the [native checks in ADR 0002](../adr/0002-architecture-check.md#engine-o
 
 Prerequisites are M0.5, S1 and the A3 dispatch contract.
 
-Proposed ownership covers `crates/playback-plan`, `crates/playback-runtime` and their original fixtures. Consume immutable project projections without introducing another editable score.
+[A1a](../compatibility/a1-score-plan.md) uses `crates/playback-plan` and the score adapter in `native/audio-host`. It compiles immutable project projections and exercises stopped playback with a synthetic runtime. A separate `crates/playback-runtime` remains a proposed location if native integration needs it. Keep the score editable through the project core.
 
 1. Expand supported repeats into bounded performance occurrences. Compile tempo segments, ties, dynamics, sustain, percussion mappings and basic instrument profiles. Preserve source IDs and occurrence IDs. Include per-track clip segments, bounded disk read-ahead, rate conversion and an underrun policy. Prepare replaceable ranges with a generation and one invalidation rule for tempo/repeat changes.
 2. Convert absolute musical positions to frames at the negotiated sample rate with one final rounding. Dispatch through half-open blocks and split at prepared capacity, tempo, meter and navigation boundaries. Supply a fresh playhead for each subblock. Verify the [600-frame control](../research/probes/README.md#juce-graph).
@@ -23,13 +23,15 @@ Pass when identical inputs generate identical plans, guitar views produce one at
 
 **Run an isolated VST3 helper with a supervised lifecycle.**
 
-**A2a** starts with a synthetic plan. Copy numbered dry input to a bounded queue before DSP. The device callback never invokes plugins. Use generation and sequence tags, a deadline, and a defined fallback for missing, stale or non-finite output. Bound outstanding buffers and never reuse a slot while a late worker owns it. A DSP thread tests the interface. Use separate processes to qualify crash continuity. Include a bounded finalization policy on loss of desktop control, without indefinite unattended recording.
+**A2a** is the handoff of one device period, with a synthetic device, effect and plan. It copies numbered dry input to a bounded queue before DSP. The device callback never invokes plugins. A generation and a number name each offer, a deadline bounds the wait, and silence stands for missing, stale or non-finite output. The buffers are bounded, and no slot is used again while a late worker owns it. A lease ends a take that nobody controls any more.
 
-Check [JUCE licensing](../../THIRD-PARTY-NOTICES.md#juce-before-integration) before incorporating JUCE into a product target. The A2a handoff can use an independent synthetic processor.
+**State** · Reviewed and [corrected locally](../compatibility/a2a-dry-first-handoff.md#architecture-follow-up) on Linux x86_64. The monitoring decision remains with the owner. The [evidence](../compatibility/a2a-dry-first-handoff.md) covers scripted time, a worker on a thread and a worker in another process that gets killed. [ADR 0007](../adr/0007-device-period-handoff.md) records the decisions. `crates/audio-handoff` holds the rules in safe Rust. `crates/audio-handoff-process` maps the shared memory, starts and reaps a worker process and holds all `unsafe` code. Two things stand in for the product: a mapped file for the shared memory, and polling for the wake-up. [D-01](../development.md#decisions-and-failure-responses) stays open.
+
+Check [JUCE licensing](../../THIRD-PARTY-NOTICES.md#juce-before-integration) before incorporating JUCE into a product target.
 
 **A2b** adds the scanner, test plugin and real host checks below. Prioritize a reproducible native arm64 build of the helper and scanner and the host checks on Apple Silicon. Linux x86_64 builds and runtime checks can proceed in parallel or when a Mac is unavailable. Exercise an intentionally failing processor before real instruments. Test with a C linker and separately provisioned CMake and Ninja outside the IDE.
 
-Proposed ownership covers `native/audio-host`, a Rust control harness and `crates/ipc-protocol` when needed. Pin the native dependency and build configuration after the first successful build.
+The input handoff belongs to `crates/audio-handoff`, for a worker on a thread and in a process alike. Proposed ownership of A2b covers `native/audio-host`, which calls that contract through an adapter, a Rust control harness with the real supervisor, and `crates/ipc-protocol` when needed. Pin the native dependency and build configuration after the first successful build.
 
 1. Build helper startup, capability negotiation, shutdown and supervision. Define bounded framing, partial reads, malformed requests, EOF and request deadlines. Separate protocol traffic from plugin stdout.
 2. Track session, document, graph, plan, instance and audio-state revisions. Reject incompatible activation. Keep plugin preparation, editors, state capture and retirement on the required owning thread, with processing quiescent for lifecycle changes.
@@ -42,7 +44,9 @@ Pass when deterministic processor output matches the event table, repeated stop/
 
 **Qualify one minimal executor interface before binding the plan or file format.**
 
-Needs the A2a synthetic exchange only. Use deterministic fixtures for future A1 and P1 data.
+The [Linux A3 fixture](../compatibility/a3-linear-dispatch.md) defines the Rust dispatch contract. [A1a](../compatibility/a1-score-plan.md) supplies a compiler and stopped-state score controller. [P1a](../compatibility/p1-saved-score.md) covers provisional document storage. Restoring persisted native sound state, real plugin hosting and hardware qualification remain open.
+
+Needs the A2a synthetic exchange only. Its [worker's side](../compatibility/a2a-dry-first-handoff.md#the-interfaces-for-the-next-packages) is where the executor stands. Events and the playhead reach it with the plan or as an extension of the offer under a new version of the layout. Use deterministic fixtures to extend the A1 plan and its connection to persisted P1 state.
 
 Use a disposable harness under `native/audio-host`. Keep the initial executor linear. A derived Tracktion Edit is excluded. Compare low-level schedulers separately before M2.3 if measured loads justify one.
 
@@ -71,9 +75,9 @@ Pass when boundary event tests remain sample-correct across callback sizes, synt
 
 **Capture and recover a dry take with checked progress.**
 
-**A5a** can start now with a generator and disposable files. **A5 live** needs A4 and P1. Prioritize live capture on Apple Silicon with CoreAudio. Before relying on capture, qualify the journal by G3 and verify native permissions on the target platform (G2 on macOS).
+[A5a](../compatibility/a5a-checked-writer.md) uses a generator and disposable files in the [standalone capture workspace](../../crates/capture/README.md). **A5 live** needs A4 and P1. Prioritize live capture on Apple Silicon with CoreAudio. Before relying on capture, qualify the journal by G3 and verify native permissions on the target platform (G2 on macOS).
 
-Own the bounded input handoff in `native/audio-host` and the checked media writer and journal in a Rust capture module. Keep A5a independent of P1 through an explicit registration and disposition contract. Recovery must wait until the writer has relinquished the take, including when a new desktop opens the same project.
+The bounded input handoff is in `crates/audio-handoff`, and the writer stands at its [consumer](../compatibility/a2a-dry-first-handoff.md#the-interfaces-for-the-next-packages). The checked media writer and journal belong to `crates/capture`. Keep A5a independent of P1 through an explicit registration and disposition contract. Recovery must wait until the writer has relinquished the take, including when a new desktop opens the same project.
 
 1. Durably register take identity, channels, format, source offsets, project position and latency correction before admitting input, including in an unsaved project. Test interruption before the first progress checkpoint. Copy dry inputs before optional DSP into preallocated bounded buffers.
 2. Drain on a writer thread. Use complete channel frames, bounded segments and checked file descriptors. Separate attempted, confirmed and unconfirmed extents. A stalled or zero-progress write must never spin forever. Check write counts, errors, synchronization and close. Advance durable checkpoints only after confirmation and record discontinuities explicitly.

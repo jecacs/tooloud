@@ -87,6 +87,8 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 2. Enable **Loop bars** and start MIDI preview. Watch the line cross the staff and TAB and return to bar 2. Selecting another passage while listening leaves the current loop intact. Stop and start again to hear the new selection.
 3. Without a selection, Loop repeats the caret bar. With Loop off, Play starts at the caret and continues through the performance. A loop can span up to 64 consecutive written bars. If a repeat interrupts that order from the first performed occurrence, choose a shorter range.
 
+To try a page change, stop, clear the range and go to bar 16 of **Guitar riff, 256 bars**. Leave Loop off. Start Play and watch bar 17 appear. The [read-only playback view](../../docs/compatibility/playback-follow.md) leaves the editing caret in place. Scroll to take control of the view. Choose **Follow playback** to resume or **Return to editing** to go back to your edit page. Stop also brings the editor back.
+
 The [loop rules](../../docs/compatibility/loop-range.md) explain overlapping notes, rests and the two ends of the passage. The [playhead](../../docs/compatibility/score-playhead.md) follows the preview clock on the visible sheet. The editing caret stays independent.
 
 ## Mute a single string
@@ -94,6 +96,12 @@ The [loop rules](../../docs/compatibility/loop-range.md) explain overlapping not
 Import the [Let ring exercise](../../tests/fixtures/import/let-ring/ring.gp) on Linux. Click the lower open E in the first TAB chord. Choose **Palm mute** in the editing palette. Check the selected note in the inspector. The high E keeps its Let ring mark. Clear one mark before applying the other to the same tone.
 
 At 120 quarter notes per minute, the low E now sounds for 0.25 seconds in MIDI preview. The high E rings for one second. The written quarter notes have not changed. The preview approximates damping with a shorter hold on its existing instrument. Try Undo and Redo, duplicate the bar, change only the copy, then Save and reopen. Keep a [compatible reader](../../docs/compatibility/palm-mute-storage.md) for projects containing new records.
+
+## Shape one note in a chord
+
+On Linux, import the [two-string exercise](../../tests/fixtures/import/articulation/mixed.gp) and accept the reviewed score. Click the **x** on string 6. The inspector identifies a **Dead note**. Its original fret is still there. Clear **Dead note** to show the open string and hear its pitch. The upper E keeps its **Heavy accent**.
+
+Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
 
 ## Edit whole bars
 

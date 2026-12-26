@@ -1,12 +1,12 @@
 # Project storage and MCP delivery
 
-[Development plan](../development.md) · All work below is planned. Use [ADR 0003](../adr/0003-foundations.md#commands-and-durable-identity) for project authority, [ADR 0004](../adr/0004-ai-studio.md) for bounded tasks and live actions and [ADR 0005](../adr/0005-project-history.md) for session history, saved versions and recovery. Trace [approval](../architecture/07-ai-and-mcp.md), [storage](../architecture/13-storage-and-recovery.md) and [data access](../architecture/16-security-boundaries.md) separately. Add modules when their first checks need them.
+[Development plan](../development.md) · [P1a](../compatibility/p1-saved-score.md) is verified for its Linux fixture scope. The rest of P1 and the other packages below remain open. Use [ADR 0003](../adr/0003-foundations.md#commands-and-durable-identity) for project authority, [ADR 0004](../adr/0004-ai-studio.md) for bounded tasks and live actions and [ADR 0005](../adr/0005-project-history.md) for session history, saved versions and recovery. Trace [approval](../architecture/07-ai-and-mcp.md), [storage](../architecture/13-storage-and-recovery.md) and [data access](../architecture/16-security-boundaries.md) separately. Add modules when their first checks need them.
 
 ## P1
 
 **Outcome — a project directory preserves immutable saved versions, recoverable work, media identity and committed operations.**
 
-Prerequisites are M0.5, S1, the A3 description and A5a registration contract. Rust owns snapshots in `crates/project-core`. Proposed disk adapters live in `crates/project-io`, with original fixtures in `tests/fixtures/project`. Coordinate the take journal contract with A5. Apply [ADR 0002](../adr/0002-architecture-check.md#project-ownership-and-disclosure) throughout P1 and both bridge packages.
+Prerequisites are M0.5, S1, the A3 description and A5a registration contract. Rust owns snapshots in `crates/project-core`. The standalone P1a adapter and its original fixtures live in [crates/project-io](../../crates/project-io/Cargo.toml). Coordinate the take journal contract with A5. Apply [ADR 0002](../adr/0002-architecture-check.md#project-ownership-and-disclosure) throughout P1 and both bridge packages.
 
 M0.3 remains an in-memory command service. P1 owns storage and format decisions. Keep session Undo/Redo in that service, permanent saved versions in storage and crash recovery separate under the same writer. Save clears neither Undo nor Redo. Normal reopen and recovery start with both stacks empty.
 

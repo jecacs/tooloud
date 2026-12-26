@@ -10,6 +10,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "librecompose-audio-handoff"
+version = "0.1.0-dev"
+
+[[package]]
+name = "librecompose-audio-handoff-process"
+version = "0.1.0-dev"
+dependencies = [
+ "librecompose-audio-handoff",
+ "librecompose-audio-host",
+ "librecompose-project-core",
+]
+
+[[package]]
+name = "librecompose-audio-host"
+version = "0.1.0-dev"
+dependencies = [
+ "librecompose-audio-handoff",
+ "librecompose-audio-handoff-process",
+ "librecompose-playback-plan",
+ "librecompose-project-core",
+]
+
+[[package]]
 name = "librecompose-playback-plan"
 version = "0.1.0-dev"
 dependencies = [

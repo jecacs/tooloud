@@ -16,6 +16,8 @@ export function Transport({
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
   const { phase, bar, progress, loop, loopTarget } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
+  const following = useSyncExternalStore(editor.subscribeFollow, () => editor.follow()?.enabled ?? false);
+  const canFollow = useSyncExternalStore(editor.subscribeFollowAvailability, editor.followAvailable);
   const target = loopTarget ?? (state ? barTarget(state) : null);
   const multipleBars = target && target.from.number !== target.to.number;
   const loopBars = target && (multipleBars ? `${target.from.number}–${target.to.number}` : `${target.from.number}`);
@@ -73,6 +75,15 @@ export function Transport({
           onUse={() => editor.toggleLoop()}
         >
           <Icon name="loop" />
+        </Tool>
+        <Tool
+          label="Follow playback"
+          hint={following ? "Pause following and return to editing" : "Resume following the playing bar"}
+          pressed={following}
+          disabled={!active || (!following && !canFollow)}
+          onUse={() => editor.setFollowing(!editor.follow()?.enabled)}
+        >
+          <span aria-hidden="true">◎</span>
         </Tool>
       </fieldset>
       <div className="playback-position">
