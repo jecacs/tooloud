@@ -2,7 +2,18 @@ import { afterAll, describe, expect, test } from "vitest";
 import type { CellBox, Geometry, Layout, LinesBox, NoteBox } from "../src/contract.ts";
 import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, roomOf, stringAt } from "../src/index.ts";
 import { linesOf, middleOf } from "./drawing.ts";
-import { alternating, blank, GUITAR, guitar, note as named, notes, scoreWindow, space, value } from "./scores.ts";
+import {
+  alternating,
+  blank,
+  GUITAR,
+  guitar,
+  note as named,
+  notes,
+  pitch,
+  scoreWindow,
+  space,
+  value,
+} from "./scores.ts";
 
 // Two bars of a guitar: the staff lies from 100 to 140, the tab from 200 to 265.
 const staff: LinesBox = { staff: "g", measure: "m1", view: "staff", left: 50, right: 250, top: 100, gap: 10, count: 5 };
@@ -40,6 +51,25 @@ const geometry: Geometry = {
   notes: [note("G4", "staff", 94, 125), note("B4", "staff", 94, 115), note("G4", "tab", 94, 221)],
 };
 
+const electricStrings = [
+  ...GUITAR.strings,
+  { string: 7, open: pitch("B1"), midi: 35 },
+  { string: 8, open: pitch("F#1"), midi: 30 },
+  { string: 9, open: pitch("C#1"), midi: 25 },
+];
+
+const electric = (count: number) => ({
+  ...GUITAR,
+  electricGuitar: true,
+  strings: electricStrings.slice(0, count),
+});
+
+const lowPositions = [
+  { count: 7, place: -10, written: "B2" },
+  { count: 8, place: -13, written: "F#2" },
+  { count: 9, place: -16, written: "C#2" },
+] as const;
+
 describe("linesAt", () => {
   test.each([0.75, 1, 1.25, 1.5625, 2, 2.5])(
     "leaves blank low ledger positions above TAB at scale %s",
@@ -72,6 +102,91 @@ describe("linesAt", () => {
       }
     },
   );
+
+  describe.each([0.75, 1, 1.25, 1.5625, 2, 2.5])("electric guitar at scale %s", (scale) => {
+    test.each(lowPositions)("leaves $written and the outer strings clickable on $count strings", async (preset) => {
+      const renderer = createAlphaTabRenderer();
+      const score = scoreWindow(electric(preset.count), [
+        { name: "electric", clef: "trebleOctaveDown", key: 1, bars: [[blank()]] },
+      ]);
+      try {
+        const layout = await renderer.layout({ score, width: 900, scale });
+        const { geometry } = layout;
+        const staff = linesOf(layout, "m1", "staff", "electric");
+        const tab = linesOf(layout, "m1", "tab", "electric");
+        const x = (staff.left + staff.right) / 2;
+        const bottom = staff.top + (staff.count - 1) * staff.gap;
+        expect(tab.count).toBe(preset.count);
+        for (const { place, written } of lowPositions.slice(0, preset.count - 6).reverse()) {
+          const center = bottom - (place * staff.gap) / 2;
+          for (const offset of [-0.24, 0, 0.24]) {
+            const y = center + offset * staff.gap;
+            expect(linesAt(geometry, x, y)?.view, `${written} at ${offset} on ${preset.count} strings`).toBe("staff");
+            expect(placeAt(staff, y)).toBe(place);
+          }
+        }
+        for (const string of [1, preset.count]) {
+          for (const offset of [-0.49, 0, 0.49]) {
+            const y = tab.top + (string - 1 + offset) * tab.gap;
+            expect(linesAt(geometry, x, y)).toBe(tab);
+            expect(stringAt(tab, y)).toBe(string);
+          }
+        }
+      } finally {
+        renderer.dispose();
+      }
+    });
+
+    test.each(lowPositions)(
+      "links $written on string $count and leaves nearby lines to their own bars",
+      async (preset) => {
+        const renderer = createAlphaTabRenderer();
+        const empty = Array.from({ length: 12 }, () => [blank()]);
+        const quarter = value("quarter");
+        const open = named("open", preset.written, { string: preset.count, fret: 0 });
+        const played = [notes("bass", "0", quarter, open), ...blank().slice(1)];
+        const score = scoreWindow(electric(preset.count), [
+          { name: "above", clef: "trebleOctaveDown", key: 1, bars: empty },
+          { name: "electric", clef: "trebleOctaveDown", key: 1, bars: [...empty.slice(0, -1), [played]] },
+        ]);
+        try {
+          const layout = await renderer.layout({ score, width: 900, scale });
+          const { geometry } = layout;
+          const staff = linesOf(layout, "m12", "staff", "electric");
+          const tab = linesOf(layout, "m12", "tab", "electric");
+          const head = middleOf(layout, "open", "staff");
+          const fret = middleOf(layout, "open", "tab");
+          expect(placeAt(staff, head.y)).toBe(preset.place);
+          expect(stringAt(tab, fret.y)).toBe(preset.count);
+          expect(noteAt(geometry, head.x, head.y)).toMatchObject({ note: "open", event: "bass", view: "staff" });
+          expect(noteAt(geometry, fret.x, fret.y)).toMatchObject({ note: "open", event: "bass", view: "tab" });
+
+          const emptyBeat = geometry.cells.find(
+            ({ staff, measure, onset }) => staff === "electric" && measure === "m12" && onset === "1",
+          );
+          if (!emptyBeat) throw new Error("Missing the empty beat.");
+          expect(noteAt(geometry, emptyBeat.x, head.y)).toBeNull();
+          expect(meaningOf(layout, emptyBeat.x, head.y)).toEqual(["electric", "m12", preset.place]);
+
+          // The first and last strings stay clickable on both staves and across system boundaries.
+          const x = emptyBeat.x;
+          const tabs = geometry.lines.filter(({ view, left, right }) => view === "tab" && left <= x && x < right);
+          expect(tabs.length).toBeGreaterThanOrEqual(4);
+          for (const lines of tabs) {
+            expect(lines.count).toBe(preset.count);
+            for (const string of [1, preset.count]) {
+              for (const offset of [-0.49, 0, 0.49]) {
+                const y = lines.top + (string - 1 + offset) * lines.gap;
+                expect(meaningOf(layout, x, y)).toEqual([lines.staff, lines.measure, `string ${string}`]);
+              }
+            }
+          }
+        } finally {
+          renderer.dispose();
+        }
+      },
+    );
+  });
 
   test.each([
     ["inside the staff", 120, 120, staff],

@@ -2,7 +2,7 @@ import { LayoutMode, model, rendering, Settings } from "@coderline/alphatab/core
 import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
-import { buildDrawing } from "./model.ts";
+import { buildDrawing, extraLedgerSpaces } from "./model.ts";
 
 export { loadNotationFonts } from "./fonts.ts";
 
@@ -23,9 +23,11 @@ export function createAlphaTabRenderer(): Renderer {
 function layOut({ score, width, scale }: LayoutRequest): Layout {
   const settings = createSettings(scale);
   if (score.parts.some(({ instrument }) => instrument.kind === "fretted")) {
-    // Leave room for guitar ledger positions through E3 above the hit area of string 1.
+    // The usual E3 allowance leaves room above the hit area of string 1.
+    // Extend it through the additional open bass strings of an electric preset.
     const engraving = settings.display.resources.engravingSettings;
-    engraving.staffContentPadding += engraving.oneStaffSpace;
+    const extra = Math.max(...score.parts.map(({ instrument }) => extraLedgerSpaces(instrument)));
+    engraving.staffContentPadding += (1 + extra) * engraving.oneStaffSpace;
   }
   const drawing = buildDrawing(score, settings);
   settings.display.barCount = drawing.barCount;

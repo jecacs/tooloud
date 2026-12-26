@@ -23,6 +23,10 @@ pub type Name = String;
 #[serde(rename_all = "camelCase")]
 pub enum ScoreChoice {
     Guitar,
+    ElectricGuitar6,
+    ElectricGuitar7,
+    ElectricGuitar8,
+    ElectricGuitar9,
     GuitarDuo,
     LongGuitar,
     Piano,
@@ -657,6 +661,8 @@ pub enum Instrument {
         strings: Vec<OpenString>,
         capo: u8,
         highest_fret: u8,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        electric_guitar: bool,
     },
     Pitched,
     Percussion,

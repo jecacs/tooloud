@@ -27,7 +27,17 @@ import type { Preview, PreviewCall } from "../playback/player.ts";
 import type { Overview, OverviewCall } from "./overview.ts";
 
 /** The scores that the session can open. All of them are original examples. */
-export type ScoreChoice = "guitar" | "guitarDuo" | "longGuitar" | "piano" | "percussion" | "clarinet";
+export type ScoreChoice =
+  | "guitar"
+  | "electricGuitar6"
+  | "electricGuitar7"
+  | "electricGuitar8"
+  | "electricGuitar9"
+  | "guitarDuo"
+  | "longGuitar"
+  | "piano"
+  | "percussion"
+  | "clarinet";
 
 export interface Place {
   readonly staff: Name;

@@ -107,6 +107,8 @@ export interface StaffView {
 export type Instrument =
   | {
       readonly kind: "fretted";
+      /** Present for an instrument explicitly declared as an electric guitar. */
+      readonly electricGuitar?: boolean;
       /** String 1 first. The pitches sound without the capo. */
       readonly strings: readonly { readonly string: number; readonly open: Pitch; readonly midi: number }[];
       readonly capo: number;
@@ -185,6 +187,8 @@ export interface LinesBox {
   /** The distance between two lines. */
   readonly gap: number;
   readonly count: number;
+  /** Lower edge of the reserved ledger area, in the same coordinates as top. */
+  readonly lowestLedger?: number;
 }
 
 export interface Geometry {

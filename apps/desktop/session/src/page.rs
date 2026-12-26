@@ -772,6 +772,7 @@ fn instrument(assignment: &InstrumentAssignment) -> Instrument {
                 .collect(),
             capo: fretted.capo().fret(),
             highest_fret: fretted.highest_fret().get(),
+            electric_guitar: fretted.is_electric_guitar(),
         },
         InstrumentAssignment::Pitched(_) => Instrument::Pitched,
         InstrumentAssignment::Percussion(_) => Instrument::Percussion,

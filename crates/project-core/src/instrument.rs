@@ -229,14 +229,18 @@ const STANDARD_GUITAR_HIGHEST_FRET: Fret = Fret::new(22);
 /// The highest fret of [`FrettedInstrument::standard_bass`].
 const STANDARD_BASS_HIGHEST_FRET: Fret = Fret::new(20);
 
+/// The supported maximum for an explicitly electric guitar.
+pub(crate) const MAX_ELECTRIC_GUITAR_STRINGS: usize = 9;
+
 /// A fretted string instrument: its tuning, fretboard range, capo and written
-/// transposition.
+/// transposition, with an explicit identity for electric guitars.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrettedInstrument {
     tuning: Tuning,
     highest_fret: Fret,
     capo: Capo,
     transposition: Transposition,
+    electric_guitar: bool,
 }
 
 impl FrettedInstrument {
@@ -259,7 +263,33 @@ impl FrettedInstrument {
             highest_fret,
             capo,
             transposition,
+            electric_guitar: false,
         })
+    }
+
+    /// Creates an electric guitar with explicit tuning, highest physical
+    /// fret, capo and written transposition.
+    ///
+    /// Returns [`ValueError::TooManyElectricGuitarStrings`] for a tuning
+    /// with more than nine strings. The usual capo validation also applies.
+    pub fn electric_guitar(
+        tuning: Tuning,
+        highest_fret: Fret,
+        capo: Capo,
+        transposition: Transposition,
+    ) -> Result<Self, ValueError> {
+        let count = tuning.open_strings().len();
+        if count > MAX_ELECTRIC_GUITAR_STRINGS {
+            return Err(ValueError::TooManyElectricGuitarStrings(count));
+        }
+        let mut instrument = Self::new(tuning, highest_fret, capo, transposition)?;
+        instrument.electric_guitar = true;
+        Ok(instrument)
+    }
+
+    /// Reports whether this instrument was assigned as an electric guitar.
+    pub fn is_electric_guitar(&self) -> bool {
+        self.electric_guitar
     }
 
     /// A guitar-family instrument written an octave above its sounding pitch.

@@ -18,6 +18,7 @@ import { FretRows } from "./rows.ts";
 export interface DrawnBar {
   readonly staff: StaffView;
   readonly bar: BarView;
+  readonly extraLedgerSpaces: number;
   /** By voice, then by cell, in the order of the bar view. */
   readonly beats: readonly (readonly model.Beat[])[];
 }
@@ -102,6 +103,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   }
 
   for (const part of window.parts) {
+    const extraLedger = extraLedgerSpaces(part.instrument);
     const track = new model.Track();
     track.percussionArticulations = [UNKNOWN_DRUM];
     score.addTrack(track);
@@ -145,7 +147,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
         // Nor can it draw a bar without voices.
         if (view.voices.length === 0) bar.addVoice(blankVoice());
         for (const shared of sharedStrings(view, beats)) rows.add(shared);
-        bars.set(bar, { staff: staffView, bar: view, beats });
+        bars.set(bar, { staff: staffView, bar: view, beats, extraLedgerSpaces: extraLedger });
       }
     }
   }
@@ -153,6 +155,12 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
   return { score, barCount, bars, notes, rows };
+}
+
+/** The additional bass strings of the electric presets each descend three diatonic places. */
+export function extraLedgerSpaces(instrument: Instrument): number {
+  if (instrument.kind !== "fretted" || !instrument.electricGuitar) return 0;
+  return Math.max(0, Math.min(9, instrument.strings.length) - 6) * 1.5;
 }
 
 function dynamicsByVoice(marks: BarView["dynamics"]): Map<number | null, Map<Exact, DynamicLevel>> | undefined {

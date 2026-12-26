@@ -8,6 +8,7 @@
 
 use std::fmt;
 
+use crate::instrument::MAX_ELECTRIC_GUITAR_STRINGS;
 use crate::{
     Alteration, Capo, Clef, ClipId, EventId, Fret, GraceEventId, KeySignature, LocalOffset,
     MeasureId, MeasurePosition, NoteId, Occurrence, OrdinaryLength, PartId, PercussionSoundId,
@@ -62,6 +63,8 @@ pub enum ValueError {
     /// the length and the total fits in a `usize`, and a lower bound
     /// otherwise.
     TooManyStrings(StringCount),
+    /// An electric guitar tuning has more than nine strings.
+    TooManyElectricGuitarStrings(usize),
     /// A key signature has more than seven sharps or flats.
     KeySignatureOutOfRange(i8),
     /// A capo clamps a fret above the highest fret of the instrument.
@@ -193,6 +196,10 @@ impl fmt::Display for ValueError {
                 formatter,
                 "a tuning holds at most {} strings, got {count}",
                 u8::MAX
+            ),
+            Self::TooManyElectricGuitarStrings(count) => write!(
+                formatter,
+                "an electric guitar holds at most {MAX_ELECTRIC_GUITAR_STRINGS} strings, got {count}"
             ),
             Self::KeySignatureOutOfRange(fifths) => write!(
                 formatter,

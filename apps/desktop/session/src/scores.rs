@@ -5,11 +5,11 @@
 
 use librecompose_project_core::{
     Action, Capo, Clef, ClefChange, Command, CommandService, EventRef, Fingering, Fret,
-    InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure, MeasureId,
-    MeasurePosition, NoteInput, NoteValue, OperationId, Part, PartId, PercussionKit,
+    FrettedInstrument, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
+    MeasureId, MeasurePosition, NoteInput, NoteValue, OperationId, Part, PartId, PercussionKit,
     PercussionSound, PercussionSoundId, Playability, Project, ProjectId, Rational, Request, Score,
-    SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, TimeSignature, Timeline, Voice,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    SessionId, SpelledPitch, Staff, StaffId, Step, StringNumber, TimeSignature, Timeline,
+    Transposition, Tuning, Voice, VoiceNumber, VoiceSlot, WrittenValue,
 };
 use librecompose_project_core::{Alteration, StructureError, ValueError};
 
@@ -44,6 +44,10 @@ pub(crate) type Built<T> = Result<T, Broken>;
 pub(crate) fn project(choice: ScoreChoice) -> Result<Project, CallError> {
     match choice {
         ScoreChoice::Guitar => guitar(8, 1, false),
+        ScoreChoice::ElectricGuitar6 => electric_guitar(6),
+        ScoreChoice::ElectricGuitar7 => electric_guitar(7),
+        ScoreChoice::ElectricGuitar8 => electric_guitar(8),
+        ScoreChoice::ElectricGuitar9 => electric_guitar(9),
         ScoreChoice::GuitarDuo => guitar_duo(),
         ScoreChoice::LongGuitar => guitar(256, 1, true),
         ScoreChoice::Piano => piano(),
@@ -55,6 +59,35 @@ pub(crate) fn project(choice: ScoreChoice) -> Result<Project, CallError> {
 
 pub(crate) fn no_sharps_or_flats() -> KeySignature {
     KeySignature::new(0).expect("a key without sharps or flats exists")
+}
+
+fn electric_guitar(strings: usize) -> Built<Project> {
+    let standard = Tuning::standard_guitar();
+    let low_strings = [
+        pitch(Step::B, 0, 1)?,
+        pitch(Step::F, 1, 1)?,
+        pitch(Step::C, 1, 1)?,
+    ];
+    let tuning = Tuning::new(
+        standard
+            .open_strings()
+            .iter()
+            .copied()
+            .chain(low_strings)
+            .take(strings),
+    )?;
+    let instrument = FrettedInstrument::electric_guitar(
+        tuning,
+        Fret::new(22),
+        Capo::NONE,
+        Transposition::OCTAVE_DOWN,
+    )?;
+    let key = KeySignature::new(1)?;
+    blank(
+        8,
+        InstrumentAssignment::Fretted(instrument),
+        &[(Clef::TrebleOctaveDown, Some(key))],
+    )
 }
 
 /// A standard six-string guitar in 4/4, with 22 frets and no capo. The key has

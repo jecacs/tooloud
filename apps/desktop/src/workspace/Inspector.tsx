@@ -79,7 +79,7 @@ export function inspectorFacts(state: EditorState) {
   const meter = page.score.measures.find((bar) => bar.measure === measure)?.meter;
   return {
     instrumentKind: instrument.kind,
-    instrumentLabel: trackName(instrument, state, partIndex),
+    instrumentLabel: trackName(instrument, state, partIndex, "full"),
     trackNumber: partIndex + 1,
     trackCount: page.score.parts.length,
     staffNumber: staffIndex + 1,

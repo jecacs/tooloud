@@ -29,12 +29,16 @@ import "./workspace/frame.css";
 
 const SCORES = [
   { choice: "guitar", title: "Guitar, 8 empty bars", tab: "Guitar" },
+  { choice: "electricGuitar6", title: "Electric guitar, 6 strings", tab: "Electric 6" },
+  { choice: "electricGuitar7", title: "Electric guitar, 7 strings", tab: "Electric 7" },
+  { choice: "electricGuitar8", title: "Electric guitar, 8 strings", tab: "Electric 8" },
+  { choice: "electricGuitar9", title: "Electric guitar, 9 strings", tab: "Electric 9" },
   { choice: "longGuitar", title: "Guitar riff, 256 bars", tab: "Guitar riff" },
   { choice: "guitarDuo", title: "Guitar duo, 20 bars", tab: "Guitar duo" },
   { choice: "piano", title: "Piano", tab: "Piano" },
   { choice: "percussion", title: "Drums", tab: "Drums" },
   { choice: "clarinet", title: "Clarinet in B♭", tab: "Clarinet in B♭" },
-] as const;
+] as const satisfies readonly { readonly choice: ScoreChoice; readonly title: string; readonly tab: string }[];
 
 /** Sizes of the score in percent. 100 is easy to read from a normal distance. */
 const SIZES = [60, 80, 100, 125, 160, 200];

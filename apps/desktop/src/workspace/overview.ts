@@ -46,10 +46,14 @@ export function barOverview({ parts, measures }: ScoreWindow): readonly Overview
   });
 }
 
-/** Only the supplied examples carry a known instrument identity in this window. */
-export function instrumentName(instrument: Instrument, score: EditorState["score"]): string {
+/** The projection identifies electric guitars. The older examples use their existing labels. */
+function instrumentName(instrument: Instrument, score: EditorState["score"], label: "compact" | "full"): string {
   switch (instrument.kind) {
     case "fretted":
+      if (instrument.electricGuitar) {
+        const count = instrument.strings.length;
+        return label === "compact" ? `Electric ${count}` : `Electric guitar, ${count} strings`;
+      }
       return score === "guitar" || score === "longGuitar" || score === "guitarDuo" ? "Guitar" : "Fretted instrument";
     case "pitched":
       if (score === "piano") return "Piano";
@@ -68,10 +72,18 @@ export function activeTrack(state: EditorState): { readonly part: PartView; read
   return { part, index };
 }
 
-export function trackName(instrument: Instrument, state: EditorState, index: number): string {
-  if (state.page.score.parts.length === 1) return instrumentName(instrument, state.score);
-  const name = instrument.kind === "fretted" ? "Guitar" : instrumentName(instrument, state.score);
-  return `${name} ${index + 1}`;
+export function trackName(
+  instrument: Instrument,
+  state: EditorState,
+  index: number,
+  label: "compact" | "full" = "compact",
+): string {
+  const multiple = state.page.score.parts.length > 1;
+  const name =
+    multiple && instrument.kind === "fretted" && !instrument.electricGuitar
+      ? "Guitar"
+      : instrumentName(instrument, state.score, label);
+  return multiple ? `${name} ${index + 1}` : name;
 }
 
 export function activeTrackName(state: EditorState): string {

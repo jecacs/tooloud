@@ -160,6 +160,21 @@ The caret waits on string 1 of the TAB, so start typing.
 
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
+## Start an electric guitar score
+
+Choose **Electric guitar, 9 strings** under **Open a score**. Each electric guitar preset opens eight blank bars in 4/4 with one sharp, 22 frets and no capo. The ordinary six-string guitar remains the starting score.
+
+| Preset | Open strings in sounding order, string 1 first |
+|---|---|
+| Electric 6 | E4 B3 G3 D3 A2 E2 |
+| Electric 7 | E4 B3 G3 D3 A2 E2 B1 |
+| Electric 8 | E4 B3 G3 D3 A2 E2 B1 F♯1 |
+| Electric 9 | E4 B3 G3 D3 A2 E2 B1 F♯1 C♯1 |
+
+Click the bottom TAB line and enter **0**. The ninth string sounds C♯1 and appears as C♯2 on the staff. Select the same tone from either view. To try two ways of playing F♯1, enter an open note on string 8 and press **Alt+↓** to move it to fret 5 on string 9. Undo returns it to string 8. The Track inspector shows the tuning. Save and reopen to keep the instrument and fingering.
+
+The nine-string limit applies to instruments explicitly marked as electric guitars. The [project codec](../../crates/project-io/src/codec.rs) keeps the existing representation for generic fretted instruments and writes a distinct electric guitar variant. Older builds can refuse these new projects. This local score choice uses the existing preview sound. It does not retune an existing part or extend the [guitar import profile](../../docs/compatibility/import-modern.md).
+
 ## Edit two guitars
 
 For a [wide workspace check](../../docs/compatibility/score-workspace.md#wide-and-compact-windows), set the score to 125%, open all three panes and select **Song**. Switch to **Track** to follow the selected note. Hiding and restoring the palette should leave the same note selected on both staves.

@@ -59,15 +59,24 @@ function linesOf(drawn: DrawnBar, bounds: rendering.BarBounds, view: View, setti
   const { oneStaffSpace, tabLineSpacing, staffLineThickness } = settings.display.resources.engravingSettings;
   const { scale } = settings.display;
   const { x, y, w } = bounds.realBounds;
+  const top = y - (staffLineThickness / 2) * scale;
+  const gap = (view === "staff" ? oneStaffSpace : tabLineSpacing) * scale;
+  const count = view === "staff" ? bounds.bar.staff.standardNotationLineCount : bounds.bar.staff.tuning.length;
+  // E3 lies 3.5 spaces below the staff. Another quarter of a gap covers its lower half-space.
+  const lowestLedger =
+    view === "staff" && drawn.extraLedgerSpaces > 0
+      ? { lowestLedger: top + (count - 1 + 3.75 + drawn.extraLedgerSpaces) * gap }
+      : {};
   return {
     staff: drawn.staff.staff,
     measure: drawn.bar.measure,
     view,
     left: x,
     right: x + w,
-    top: y - (staffLineThickness / 2) * scale,
-    gap: (view === "staff" ? oneStaffSpace : tabLineSpacing) * scale,
-    count: view === "staff" ? bounds.bar.staff.standardNotationLineCount : bounds.bar.staff.tuning.length,
+    top,
+    gap,
+    count,
+    ...lowestLedger,
   };
 }
 

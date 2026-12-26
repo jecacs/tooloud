@@ -548,12 +548,21 @@ struct PartRecord {
 impl PartRecord {
     fn from_part(part: &Part) -> Result<Self, Error> {
         let instrument = match part.instrument() {
-            InstrumentAssignment::Fretted(frets) => Instrument::Fretted {
-                tuning: List::map_from(frets.tuning().open_strings(), |pitch| Ok((*pitch).into()))?,
-                highest: frets.highest_fret().get(),
-                capo: frets.capo().fret(),
-                transpose: transpose(frets.transposition()),
-            },
+            InstrumentAssignment::Fretted(frets) => {
+                let record = FrettedRecord {
+                    tuning: List::map_from(frets.tuning().open_strings(), |pitch| {
+                        Ok((*pitch).into())
+                    })?,
+                    highest: frets.highest_fret().get(),
+                    capo: frets.capo().fret(),
+                    transpose: transpose(frets.transposition()),
+                };
+                if frets.is_electric_guitar() {
+                    Instrument::ElectricGuitar(record)
+                } else {
+                    Instrument::Fretted(record)
+                }
+            }
             InstrumentAssignment::Pitched(pitched) => {
                 Instrument::Pitched(transpose(pitched.transposition()))
             }
@@ -569,18 +578,27 @@ impl PartRecord {
     }
 
     fn into_part(self) -> Result<Part, Error> {
+        let electric_guitar = matches!(self.instrument, Instrument::ElectricGuitar(_));
         let instrument = match self.instrument {
-            Instrument::Fretted {
-                tuning,
-                highest,
-                capo,
-                transpose: (diatonic, chromatic),
-            } => InstrumentAssignment::fretted_instrument(
-                Tuning::new(tuning.unpack(Pitch::into_pitch)?)?,
-                Fret::new(highest),
-                Capo::at_fret(capo),
-                Transposition::new(diatonic, chromatic),
-            )?,
+            Instrument::Fretted(frets) | Instrument::ElectricGuitar(frets) => {
+                let FrettedRecord {
+                    tuning,
+                    highest,
+                    capo,
+                    transpose: (diatonic, chromatic),
+                } = frets;
+                let construct = if electric_guitar {
+                    FrettedInstrument::electric_guitar
+                } else {
+                    FrettedInstrument::new
+                };
+                InstrumentAssignment::Fretted(construct(
+                    Tuning::new(tuning.unpack(Pitch::into_pitch)?)?,
+                    Fret::new(highest),
+                    Capo::at_fret(capo),
+                    Transposition::new(diatonic, chromatic),
+                )?)
+            }
             Instrument::Pitched((diatonic, chromatic)) => {
                 InstrumentAssignment::pitched_instrument(Transposition::new(diatonic, chromatic))
             }
@@ -600,13 +618,18 @@ fn transpose(value: Transposition) -> (i8, i8) {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Instrument {
-    Fretted {
-        tuning: List<Pitch, 255>,
-        highest: u8,
-        capo: u8,
-        transpose: (i8, i8),
-    },
+    Fretted(FrettedRecord),
+    ElectricGuitar(FrettedRecord),
     Pitched((i8, i8)),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrettedRecord {
+    tuning: List<Pitch, 255>,
+    highest: u8,
+    capo: u8,
+    transpose: (i8, i8),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1051,6 +1074,57 @@ impl ClipRecord {
 mod tests {
     use super::*;
     use crate::fixture;
+
+    #[test]
+    fn snapshot_electric_guitar_identity_and_limits_are_strict() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        assert_eq!(
+            serde_json::to_value(Hex(legacy.digest)).unwrap(),
+            "0456586cc6e38676c919a8988ca822bb7f09f7b629814212ffeea651ebd4235d"
+        );
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let load = |wire: &str| Snapshot::load(wire.as_bytes().to_vec(), digest(wire.as_bytes()));
+        assert_eq!(load(wire).unwrap().payload, legacy.payload);
+        let end = r#"["e","natural",2]],"highest":22"#;
+        assert!(wire.contains(end));
+        let nine = wire.replacen(
+            end,
+            r#"["e","natural",2],["b","natural",1],["f","sharp",1],["c","sharp",1]],"highest":22"#,
+            1,
+        );
+        let ten = nine.replacen(
+            r#"["c","sharp",1]],"highest":22"#,
+            r#"["c","sharp",1],["a","natural",0]],"highest":22"#,
+            1,
+        );
+        let electric = |wire: &str| {
+            wire.replacen(
+                r#""fretted":{"tuning":"#,
+                r#""electric_guitar":{"tuning":"#,
+                1,
+            )
+        };
+        let frets = |snapshot: Snapshot| {
+            snapshot.project.score().unwrap().parts()[0]
+                .instrument()
+                .fretted()
+                .unwrap()
+                .clone()
+        };
+        let electric_nine = frets(load(&electric(&nine)).unwrap());
+        let generic_nine = frets(load(&nine).unwrap());
+        let generic_ten = frets(load(&ten).unwrap());
+        assert!(electric_nine.is_electric_guitar());
+        assert_eq!(electric_nine.tuning(), generic_nine.tuning());
+        assert_eq!(electric_nine.tuning().open_strings().len(), 9);
+        assert!(!generic_nine.is_electric_guitar());
+        assert!(!generic_ten.is_electric_guitar());
+        assert_eq!(generic_ten.tuning().open_strings().len(), 10);
+        assert!(matches!(
+            load(&electric(&ten)),
+            Err(Error::Value(ValueError::TooManyElectricGuitarStrings(10)))
+        ));
+    }
 
     #[test]
     fn snapshot_let_ring_flag_is_optional_and_strict() {

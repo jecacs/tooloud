@@ -14,7 +14,10 @@ export function linesAt(geometry: Geometry, x: number, y: number): LinesBox | nu
   const inReach = geometry.lines
     .filter(({ left, right }) => x >= left && x < right)
     .map((lines) => ({ lines, distance: distanceTo(geometry, lines, y) }))
-    .filter(({ lines, distance }) => distance <= REACH * lines.gap)
+    .filter(({ lines, distance }) => {
+      const bottom = lines.top + (lines.count - 1) * lines.gap;
+      return distance <= REACH * lines.gap || (y >= bottom && y <= (lines.lowestLedger ?? bottom));
+    })
     .sort((one, other) => one.distance - other.distance)
     .map(({ lines }) => lines);
   const string = inReach.find((lines) => stringAt(lines, y) !== null);
