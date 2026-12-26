@@ -172,16 +172,25 @@ header.bar {
 }
 
 .transport {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 198px);
-  justify-content: center;
-  align-items: center;
-  gap: 8px;
   min-width: 0;
 }
 
-.transport-tools {
-  justify-self: center;
+.transport .transport-tools {
+  display: block;
+}
+
+.preview-toolbar {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 298px) max-content;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+
+.preview-navigation,
+.preview-practice {
+  display: flex;
+  align-items: center;
   gap: 3px;
 }
 
@@ -212,37 +221,105 @@ header.bar {
 .playback-position {
   position: relative;
   min-width: 0;
-  padding: 3px 6px 5px;
+  overflow: hidden;
+  padding: 2px 6px 4px 8px;
   border: 1px solid var(--panel-line);
+  border-inline-start: 2px solid var(--track);
   border-radius: var(--control-radius);
   background: var(--panel-inset);
-  color: var(--muted);
+  color: var(--text);
   font-size: var(--detail-size);
-  line-height: 13px;
+  line-height: 14px;
   font-variant-numeric: tabular-nums;
 }
 
 .preview-line {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 5px;
+  white-space: nowrap;
+}
+
+.preview-heading {
+  margin-bottom: 1px;
+  border-bottom: 1px solid var(--panel-rule);
+}
+
+.preview-source,
+.preview-scope,
+.preview-tempo,
+.playback-bar {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .preview-source {
-  overflow: hidden;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--chrome-size);
 }
 
-.preview-line > :last-child {
+.preview-scope {
+  flex-shrink: 2;
+  color: var(--muted);
+}
+
+.preview-scope::before {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-inline-end: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+  vertical-align: 0.1em;
+}
+
+.preview-scope[data-phase="playing"]::before {
+  background: var(--track);
+}
+
+.preview-scope[data-phase="starting"]::before {
+  border: 1px solid currentColor;
+  background: transparent;
+}
+
+.preview-scope[data-phase="error"]::before {
+  background: var(--active-voice);
+}
+
+.preview-location,
+.preview-coordinates {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-weight: 650;
+}
+
+.preview-scope-short,
+.preview-loop-short {
+  display: none;
+}
+
+.preview-length,
+.preview-tempo {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.preview-tempo {
+  flex-shrink: 3;
+}
+
+.preview-time,
+.preview-meter {
   flex: none;
 }
 
-.preview-tempo,
-.playback-bar {
-  color: var(--text);
-  white-space: nowrap;
+.preview-meter {
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid var(--panel-rule);
 }
 
 .playback-position progress {
@@ -744,9 +821,80 @@ footer.bar {
     padding-inline-start: 4px;
   }
 
-  .transport {
-    grid-template-columns: max-content minmax(0, 198px);
+  .preview-toolbar {
     gap: 4px;
+  }
+}
+
+@media (max-width: 850px) {
+  .playback-position {
+    padding: 0 4px 2px 5px;
+    line-height: 11px;
+  }
+
+  .preview-heading {
+    margin-bottom: 1px;
+    border-bottom: 0;
+  }
+
+  .preview-source {
+    font-size: inherit;
+  }
+
+  .preview-scope::before,
+  .preview-time,
+  .preview-tempo {
+    display: none;
+  }
+
+  /* Keep the complete scope available to assistive technology. */
+  .preview-scope-full {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .preview-scope-short {
+    display: inline;
+  }
+
+  .preview-details {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-rows: repeat(2, 11px);
+    gap: 0 4px;
+  }
+
+  .preview-location {
+    display: contents;
+  }
+
+  .preview-coordinates {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .preview-length {
+    grid-area: 2 / 1;
+  }
+
+  .preview-loop-short {
+    grid-area: 2 / 2;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .preview-loop-short svg {
+    width: 10px;
+    height: 10px;
+  }
+
+  .preview-meter {
+    grid-area: 2 / 3;
+    padding-inline-start: 4px;
   }
 }
 
@@ -756,12 +904,9 @@ footer.bar {
     gap: 3px;
   }
 
-  .transport-tools {
-    justify-self: start;
-  }
-
-  .transport {
+  .preview-toolbar {
     justify-content: start;
+    gap: 4px;
   }
 }
 
@@ -785,8 +930,12 @@ footer.bar {
 }
 
 @media (max-width: 390px) {
-  .transport {
-    grid-template-columns: minmax(0, 1fr);
+  .preview-toolbar {
+    grid-template-columns: max-content max-content;
     gap: 3px;
+  }
+
+  .playback-position {
+    grid-area: 2 / 1 / 3 / -1;
   }
 }

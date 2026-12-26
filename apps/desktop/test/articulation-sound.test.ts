@@ -261,6 +261,7 @@ test("clips a Dead stroke at loop entry and the exclusive edge and schedules ano
     cursor: {
       occurrence: 1,
       frame: 4800,
+      timing: { rate: 48_000, endFrame: 14_400 },
       anchors: [
         ["0", 4800, 0],
         ["4", 9600, 1],

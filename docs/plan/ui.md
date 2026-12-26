@@ -55,6 +55,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **03b** Give the active document a tab with title, dirty state, Save, Close and a context menu. Preserve access to examples, import review and the library. Support keyboard access to hover actions. Keep a track selector when both the inspector and overview are hidden. Before enabling Close for edited scratch scores, prove Save, Discard and Cancel. A failed or uncertain save must leave the document available for recovery.
 - **03c** Multiple live tabs require a separate [session](../../apps/desktop/session/src/lib.rs) and [project lifecycle](../../apps/desktop/session/src/project.rs) change. Today opening replaces the single session. Proposed behavior gives each open project one writer, history, caret and pending work. Reopening its ID selects the existing tab. Stop preview on switch. Exercise A → B → A at equal revision numbers with a late read, import and Save reply. No reply may affect the wrong tab. Test overflow, keyboard switching and cancellation of a multi-tab close.
 
+**Linux checkpoint.** [Follow the preview display](../../apps/desktop/README.md#follow-the-preview-display). Document lifetimes, additional transport tools and independent tabs remain open.
+
 ### UI-04
 
 **Editing palette.** Own [Palette.tsx](../../apps/desktop/src/workspace/Palette.tsx), [Icons.tsx](../../apps/desktop/src/workspace/Icons.tsx) and palette styles. Route existing actions through the [editor queue](../../apps/desktop/src/editor/editor.ts).

@@ -68,6 +68,12 @@ On a wide window the first rhythm row places six written lengths, the dot and th
 
 The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
 
+## Follow the preview display
+
+The display shows the active instrument, the current bar and the total written length. At rest it shows the editing beat. During playback the bar follows the performed occurrence, even if the editing caret stays elsewhere. The meter comes from the displayed bar when available. A dash means that the meter is unavailable. A score with changing tempo is labeled variable.
+
+On a wide display the time reading uses the same sample clock as the playhead. It gives elapsed time in the full performance and total duration. Starting later in the score and wrapping a loop use that same timeline. The reading disappears on Stop or if a valid timing map is missing. In a compact window the display favors the instrument, position, scope and meter. The [display tests](test/transport-display.chrome.ts) exercise both supported test rates, loop boundaries, narrow windows and interrupted playback.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.

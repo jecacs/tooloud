@@ -1,10 +1,23 @@
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { barTarget, currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
+import type { PlaybackCursor } from "./playback/player.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
-import { activeTrackName } from "./workspace/overview.ts";
+import { activeTrack, playingBar, trackName } from "./workspace/overview.ts";
+
+function previewTime(cursor: PlaybackCursor | undefined): string | undefined {
+  if (!cursor?.timing) return undefined;
+  const { rate, endFrame } = cursor.timing;
+  const format = (frame: number) => {
+    const tenths = Math.floor((frame * 10) / rate);
+    const minutes = String(Math.floor(tenths / 600)).padStart(2, "0");
+    const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, "0");
+    return `${minutes}:${seconds}.${tenths % 10}`;
+  };
+  return `${format(cursor.frame)} / ${format(endFrame)}`;
+}
 
 export function Transport({
   editor,
@@ -15,8 +28,10 @@ export function Transport({
   readonly state: EditorState | null;
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
-  const { phase, bar, progress, loop, loopTarget } = useSyncExternalStore(editor.subscribePlayback, editor.playback);
-  const following = useSyncExternalStore(editor.subscribeFollow, () => editor.follow()?.enabled ?? false);
+  const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
+  const { phase, cursor, progress, loop, loopTarget } = playback;
+  const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
+  const following = follow?.enabled ?? false;
   const canFollow = useSyncExternalStore(editor.subscribeFollowAvailability, editor.followAvailable);
   const target = loopTarget ?? (state ? barTarget(state) : null);
   const multipleBars = target && target.from.number !== target.to.number;
@@ -32,80 +47,148 @@ export function Transport({
   const previous = !position || position === 1;
   const first = previous && !state?.caret;
   const last = !state || position === state.page.score.measureCount;
-  const source = state ? activeTrackName(state) : null;
-  const allTracks = Boolean(state && state.page.score.parts.length > 1);
+  const score = state?.page.score;
+  const track = state ? activeTrack(state) : null;
+  const source = state && track ? trackName(track.part.instrument, state, track.index) : null;
+  const allTracks = (score?.parts.length ?? 0) > 1;
+  const loopScope = loop && loopBars ? loopBars : null;
+  const scope = loopScope ? `Loop ${loopScope} · All tracks` : allTracks ? "MIDI · All tracks" : "MIDI preview";
+  const bar = playingBar(playback);
+  const followScore = follow?.page?.score;
+  const followedBar =
+    bar !== null && followScore && followScore.session === score?.session && followScore.revision === score?.revision
+      ? followScore.measures.find(({ number }) => number === bar)
+      : undefined;
+  const displayedBar = active ? bar : position;
+  const meter = (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
+  const meterLabel =
+    meter === undefined ? "Meter unavailable" : meter === null ? "Unmetered" : `${meter.beats}/${meter.unit}`;
   const tempo = state?.page.constantQuarterTempo;
   const tempoLabel = tempo === undefined ? "Tempo unavailable" : tempo === null ? "Variable tempo" : `♩ = ${tempo}`;
+  const time = phase === "playing" ? previewTime(cursor) : undefined;
   return (
     <section className="transport" aria-label={allTracks ? "MIDI preview, all tracks" : "MIDI preview"}>
       <fieldset className="tools transport-tools" aria-label="Preview and bar navigation">
-        <Tool
-          label="First bar"
-          hint={`${command}Home`}
-          disabled={first}
-          onUse={() => void onNavigate({ do: "goto", bar: 1 })}
-        >
-          <Icon name="first" />
-        </Tool>
-        <Tool
-          label="Previous bar"
-          hint={`${command}←`}
-          disabled={previous}
-          onUse={() => void onNavigate({ do: "bar", by: -1 })}
-        >
-          <Icon name="previous" />
-        </Tool>
-        <Tool
-          className="play"
-          label={active ? "Stop MIDI preview" : "Play MIDI preview"}
-          hint="Space when the score has focus"
-          disabled={!state}
-          onUse={() => editor.togglePlayback()}
-        >
-          <Icon name={active ? "stop" : "play"} />
-        </Tool>
-        <Tool label="Next bar" hint={`${command}→`} disabled={last} onUse={() => void onNavigate({ do: "bar", by: 1 })}>
-          <Icon name="next" />
-        </Tool>
-        <Tool
-          label={loopLabel}
-          hint={loopHint}
-          pressed={loop}
-          disabled={!state || active}
-          onUse={() => editor.toggleLoop()}
-        >
-          <Icon name="loop" />
-        </Tool>
-        <Tool
-          label="Follow playback"
-          hint={following ? "Pause following and return to editing" : "Resume following the playing bar"}
-          pressed={following}
-          disabled={!active || (!following && !canFollow)}
-          onUse={() => editor.setFollowing(!editor.follow()?.enabled)}
-        >
-          <span aria-hidden="true">◎</span>
-        </Tool>
-      </fieldset>
-      <div className="playback-position">
-        <div className="preview-line">
-          {source && (
-            <strong className="preview-source" title={source}>
-              {source}
-            </strong>
-          )}
-          <span>
-            {loop && loopBars ? `Loop ${loopBars} · All tracks` : allTracks ? "MIDI · All tracks" : "MIDI preview"}
-          </span>
-        </div>
-        <div className="preview-line">
-          <span className="preview-tempo">{tempoLabel}</span>
-          <div className="playback-bar">
-            {phase === "starting" ? "Starting…" : `Bar ${bar ?? position ?? "—"}`}
-            {allTracks && !active && caret && <span> · Beat {caret.beat}</span>}
+        <div className="preview-toolbar">
+          <div className="preview-navigation">
+            <Tool
+              label="First bar"
+              hint={`${command}Home`}
+              disabled={first}
+              onUse={() => void onNavigate({ do: "goto", bar: 1 })}
+            >
+              <Icon name="first" />
+            </Tool>
+            <Tool
+              label="Previous bar"
+              hint={`${command}←`}
+              disabled={previous}
+              onUse={() => void onNavigate({ do: "bar", by: -1 })}
+            >
+              <Icon name="previous" />
+            </Tool>
+            <Tool
+              className="play"
+              label={active ? "Stop MIDI preview" : "Play MIDI preview"}
+              hint="Space when the score has focus"
+              disabled={!state}
+              onUse={() => editor.togglePlayback()}
+            >
+              <Icon name={active ? "stop" : "play"} />
+            </Tool>
+            <Tool
+              label="Next bar"
+              hint={`${command}→`}
+              disabled={last}
+              onUse={() => void onNavigate({ do: "bar", by: 1 })}
+            >
+              <Icon name="next" />
+            </Tool>
+          </div>
+          {/* biome-ignore lint/a11y/useSemanticElements: Groups passive readout values. */}
+          <div
+            className="playback-position"
+            role="group"
+            aria-label="Preview display"
+            data-track={track && track.index + 1}
+          >
+            <div className="preview-line preview-heading">
+              <strong className="preview-source" title={source ?? undefined}>
+                {source ?? "No score"}
+              </strong>
+              <span className="preview-scope" data-phase={phase} title={scope}>
+                <span className="spoken">
+                  {phase === "playing" ? "Playing. " : phase === "error" ? "Preview error. " : ""}
+                </span>
+                <span className="preview-scope-full">{scope}</span>
+                <span className="preview-scope-short" aria-hidden="true">
+                  {allTracks || loopScope ? "All tracks" : "MIDI"}
+                </span>
+              </span>
+            </div>
+            <div className="preview-line preview-details">
+              <div className="preview-location">
+                <div className="preview-coordinates">
+                  <div className="playback-bar">
+                    {phase === "starting" ? "Starting…" : `Bar ${displayedBar ?? "—"}`}
+                    {allTracks && !active && caret && <span> · Beat {caret.beat}</span>}
+                  </div>
+                  {!allTracks && !active && caret && (
+                    <span className="preview-beat">
+                      <span aria-hidden="true">· </span>
+                      <span>Beat {caret.beat}</span>
+                    </span>
+                  )}
+                </div>
+                {score && phase !== "starting" && <span className="preview-length">of {score.measureCount}</span>}
+              </div>
+              {loopScope && (
+                <span className="preview-loop-short" aria-hidden="true" title={scope}>
+                  <Icon name="loop" />
+                  {loopScope}
+                </span>
+              )}
+              {time && (
+                <span className="preview-time">
+                  <span className="spoken">Elapsed and total preview time </span>
+                  <span>{time}</span>
+                </span>
+              )}
+              <span className="preview-tempo">{tempoLabel}</span>
+              <span className="preview-meter" title={meter === undefined ? meterLabel : `Meter ${meterLabel}`}>
+                <span className="spoken">{meter === undefined ? meterLabel : "Meter "}</span>
+                <span aria-hidden={meter === undefined ? true : undefined}>
+                  {meter === undefined ? "—" : meterLabel}
+                </span>
+              </span>
+            </div>
+            <progress aria-label="Preview bar progress" max={1} value={progress} />
+          </div>
+          <div className="preview-practice">
+            <Tool
+              label={loopLabel}
+              hint={loopHint}
+              pressed={loop}
+              disabled={!state || active}
+              onUse={() => editor.toggleLoop()}
+            >
+              <Icon name="loop" />
+            </Tool>
+            <Tool
+              label="Follow playback"
+              hint={following ? "Pause following and return to editing" : "Resume following the playing bar"}
+              pressed={following}
+              disabled={!active || (!following && !canFollow)}
+              onUse={() => editor.setFollowing(!editor.follow()?.enabled)}
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false">
+                <path d="M4.5 9V5h4m7 0h4v4m0 6v4h-4m-7 0h-4v-4" fill="none" stroke="currentColor" strokeWidth="1.7" />
+                <circle cx="12" cy="12" r="2.25" fill="currentColor" />
+              </svg>
+            </Tool>
           </div>
         </div>
-        <progress aria-label="Preview bar progress" max={1} value={progress} />
-      </div>
+      </fieldset>
     </section>
   );
 }

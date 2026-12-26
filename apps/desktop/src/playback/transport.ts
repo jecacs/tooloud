@@ -47,6 +47,7 @@ export class PreviewTransport {
     private readonly looping: boolean,
     polyphony: number,
     level: number,
+    private readonly endFrame: number,
     private readonly cursor?: Preview["cursor"],
   ) {
     this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
@@ -120,7 +121,16 @@ export class PreviewTransport {
     return {
       bar: bar.number,
       progress: (frame - bar.start) / (bar.end - bar.start),
-      ...(anchors ? { cursor: { occurrence: low, frame, anchors } } : {}),
+      ...(anchors
+        ? {
+            cursor: {
+              occurrence: low,
+              frame,
+              anchors,
+              timing: { rate: this.context.sampleRate, endFrame: this.endFrame },
+            },
+          }
+        : {}),
     };
   }
 
@@ -270,6 +280,7 @@ export function transportFor(
     looping,
     polyphony,
     level,
+    preview.endFrame,
     validCursor(preview.cursor, preview.bars),
   );
 }

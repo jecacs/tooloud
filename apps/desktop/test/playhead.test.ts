@@ -236,11 +236,21 @@ test.each([48_000, 44_100])("the same printed chord column is reached in both pa
     expect(second?.progress).toBe(1 / 2);
     expect(first).toMatchObject({
       bar: 2,
-      cursor: { occurrence: 0, frame: preview.cursor[0][2][1], anchors: preview.cursor[0] },
+      cursor: {
+        occurrence: 0,
+        frame: rate * 1.5,
+        anchors: preview.cursor[0],
+        timing: { rate, endFrame: rate * 7.5 },
+      },
     });
     expect(second).toMatchObject({
       bar: 2,
-      cursor: { occurrence: 2, frame: preview.cursor[2][1][1], anchors: preview.cursor[2] },
+      cursor: {
+        occurrence: 2,
+        frame: rate * 6.5,
+        anchors: preview.cursor[2],
+        timing: { rate, endFrame: rate * 7.5 },
+      },
     });
     expect(xFrom(drawing, first)).toBe(130);
     expect(xFrom(drawing, second)).toBe(130);
@@ -258,7 +268,12 @@ test.each([48_000, 44_100])("uses a tempo cut within a printed cell at %i Hz", (
   withTransport(preview, false, (at) => {
     expect(at(0)).toEqual({ bar: 2, progress: 0 });
     expect(at(lead - 1)).toEqual({ bar: 2, progress: 0 });
-    expect(xFrom(drawing, at(lead))).toBe(40);
+    const opening = at(lead);
+    expect(opening).toMatchObject({
+      bar: 2,
+      cursor: { occurrence: 0, frame: 0, timing: { rate, endFrame: rate * 7.5 } },
+    });
+    expect(xFrom(drawing, opening)).toBe(40);
     expect(xFrom(drawing, at(lead + cut / 2))).toBe(62.5);
     expect(xFrom(drawing, at(lead + cut))).toBe(85);
     expect(xFrom(drawing, at(lead + cut * 2))).toBe(107.5);

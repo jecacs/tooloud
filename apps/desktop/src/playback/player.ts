@@ -34,6 +34,8 @@ export interface PlaybackCursor {
   readonly occurrence: number;
   readonly frame: number;
   readonly anchors: readonly PreviewAnchor[];
+  /** Display timing is available only with an approved occurrence map. */
+  readonly timing?: { readonly rate: number; readonly endFrame: number };
 }
 
 export interface PlaybackState {

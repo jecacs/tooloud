@@ -160,7 +160,7 @@ The [desktop UI plan](plan/ui.md) breaks down the editor work within [S2, S4 and
 | --- | --- | --- | --- | --- |
 | [UI-01](plan/ui.md#ui-01) | P0 | [Verified on Linux](compatibility/score-workspace.md#wide-and-compact-windows) | Wide and compact frame, pane controls and linked editing | Keep the UI-08 checks and qualify macOS separately |
 | [UI-02](plan/ui.md#ui-02) | P0 | Planned | Navigate a zoomed sheet without losing the selected tone | After UI-01, agree on the viewport and zoom behavior with UI-03 |
-| [UI-03](plan/ui.md#ui-03) | P0 | Planned | Centered transport and usable document tab | After UI-01. Multiple tabs require independent session and writer lifetimes |
+| [UI-03](plan/ui.md#ui-03) | P0 | In progress · 03a display on Linux | [Follow the preview display](../apps/desktop/README.md#follow-the-preview-display) | Document lifetimes, additional transport tools and independent tabs remain open. |
 | [UI-04](plan/ui.md#ui-04) | P0 | In progress · 04a on Linux | [Use the editing palette](../apps/desktop/README.md#use-the-editing-palette) | Editing the disabled families needs separate musical commands. Voice, lyrics and automation remain open. |
 | [UI-05](plan/ui.md#ui-05) | P0 | In progress · 05a on Linux | [Inspect the score and track](../apps/desktop/README.md#inspect-the-score-and-track) | Editing metadata, tuning changes and mastering need their owning services. |
 | [UI-06](plan/ui.md#ui-06) | P0 | In progress · 06a on Linux | [Read the track map](../apps/desktop/README.md#read-the-track-map) | Whole-score summaries, section data and independent track mixing remain open. |
@@ -359,6 +359,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-26 | UI-05a · Linux | [Inspect the score and track](../apps/desktop/README.md#inspect-the-score-and-track) | Editing metadata, tuning changes and mastering need their owning services. |
 | 2026-12-26 | UI-06a · Linux | [Read the track map](../apps/desktop/README.md#read-the-track-map) | Whole-score summaries, section data and independent track mixing remain open. |
 | 2026-12-26 | UI-04a · Linux | [Use the editing palette](../apps/desktop/README.md#use-the-editing-palette) | Editing the disabled families needs separate musical commands. Voice, lyrics and automation remain open. |
+| 2026-12-26 | UI-03a · Linux | [Follow the preview display](../apps/desktop/README.md#follow-the-preview-display) | Document lifetimes, additional transport tools and independent tabs remain open. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

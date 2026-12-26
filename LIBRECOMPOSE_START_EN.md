@@ -108,7 +108,7 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-The [desktop work queue](docs/development.md#desktop-ui-work-queue) tracks each window change separately. Start with the [two-guitar frame](docs/compatibility/score-workspace.md#wide-and-compact-windows) and repeat the [UI-08 checks](docs/plan/ui.md#ui-08) for every affected workflow. [UI-05a](apps/desktop/README.md#inspect-the-score-and-track). [UI-06a](apps/desktop/README.md#read-the-track-map). [UI-04a](apps/desktop/README.md#use-the-editing-palette).
+The [desktop work queue](docs/development.md#desktop-ui-work-queue) tracks each window change separately. Start with the [two-guitar frame](docs/compatibility/score-workspace.md#wide-and-compact-windows) and repeat the [UI-08 checks](docs/plan/ui.md#ui-08) for every affected workflow. [UI-05a](apps/desktop/README.md#inspect-the-score-and-track). [UI-06a](apps/desktop/README.md#read-the-track-map). [UI-04a](apps/desktop/README.md#use-the-editing-palette). [UI-03a](apps/desktop/README.md#follow-the-preview-display).
 
 This checkout includes the [score workspace](docs/compatibility/score-workspace.md). The visible track and measure data come from the Rust projection. Continue with the [workspace walkthrough](apps/desktop/README.md#score-workspace) and preserve the separate Song, import, native window and platform qualification gates.
 
