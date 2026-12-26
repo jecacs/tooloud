@@ -1,5 +1,5 @@
 import { type LayoutRequest, type Renderer, type Shown, Stage } from "@too-loud/notation-adapter";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactElement, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Editor } from "./editor.ts";
 import { FOLLOW_WAIT_MS, type FollowPage } from "./follow.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
@@ -7,6 +7,7 @@ import { type FollowInk, Playhead } from "./Playhead.tsx";
 interface Props {
   readonly editor: Editor;
   readonly page: FollowPage | null;
+  readonly heading: ReactElement;
   readonly width: number;
   readonly scale: number;
   readonly staff: string;
@@ -22,7 +23,18 @@ interface Drawn {
 }
 
 /** Disposable, read-only ink. An older engraving can never expose its DOM. */
-export function FollowDrawing({ editor, page, width, scale, staff, voice, createRenderer, isActive, onReveal }: Props) {
+export function FollowDrawing({
+  editor,
+  page,
+  heading,
+  width,
+  scale,
+  staff,
+  voice,
+  createRenderer,
+  isActive,
+  onReveal,
+}: Props) {
   const host = useRef<HTMLDivElement>(null);
   const stage = useRef<Stage | null>(null);
   const queued = useRef<(() => void) | null>(null);
@@ -101,22 +113,25 @@ export function FollowDrawing({ editor, page, width, scale, staff, voice, create
 
   const shown = drawn?.request === request && stage.current?.shown === drawn?.shown ? drawn?.shown : null;
   return (
-    <div className="page playback-page" hidden={!page} aria-hidden="true">
-      <div ref={host} className="playback-drawing" style={shown ? undefined : { visibility: "hidden" }} />
-      {page && request && shown && (
-        <div className="marks">
-          <Playhead
-            editor={editor}
-            shown={shown}
-            staff={staff}
-            voice={voice}
-            isCurrent={() => stage.current?.shown === shown && isActive(page) && host.current?.clientWidth === width}
-            onReveal={(ink) => {
-              if (host.current) onReveal(ink, host.current);
-            }}
-          />
-        </div>
-      )}
-    </div>
+    <>
+      {shown?.score.measures[0]?.number === 1 && heading}
+      <div className="page playback-page" hidden={!page} aria-hidden="true">
+        <div ref={host} className="playback-drawing" style={shown ? undefined : { visibility: "hidden" }} />
+        {page && request && shown && (
+          <div className="marks">
+            <Playhead
+              editor={editor}
+              shown={shown}
+              staff={staff}
+              voice={voice}
+              isCurrent={() => stage.current?.shown === shown && isActive(page) && host.current?.clientWidth === width}
+              onReveal={(ink) => {
+                if (host.current) onReveal(ink, host.current);
+              }}
+            />
+          </div>
+        )}
+      </div>
+    </>
   );
 }

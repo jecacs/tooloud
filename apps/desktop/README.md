@@ -80,6 +80,12 @@ The sheet starts in flowing mode. The **Fixed page width** button next to **Larg
 
 Open **Guitar riff, 256 bars**, zoom to 125%, turn on **Fixed page width** and scroll the sheet across and down. Click the same tone on the staff and in TAB, then hide the inspector. The bar layout stays in place. Use the same switch to fit the available space again. The [page tests](test/page-width.chrome.ts) check linked selection, an unfinished fret and late drawings across changes of width.
 
+## Read the start of the score
+
+Open **Guitar duo, 20 bars** and switch between the guitars in **Global view**. Look just above bar 1 for the active track, its open strings and the quarter-note tempo. The strings follow the instrument order, starting at string 1. A capo appears only when fitted. An instrument without strings has no tuning line.
+
+Zoom to 125%, switch to fixed page width and pan. The heading travels with the paper. Click the same note on the staff and in TAB. The [heading checks](test/score-heading.chrome.ts) cover the first window and the move to bar 17, where the heading drops out. Return to bar 1 to see it again.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.

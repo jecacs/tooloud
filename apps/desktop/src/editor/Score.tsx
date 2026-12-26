@@ -34,7 +34,7 @@ import { flushSync } from "react-dom";
 import type { BarPoint } from "../session/protocol.ts";
 import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
 import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
-import { activeTrack } from "../workspace/overview.ts";
+import { activeTrack, trackName } from "../workspace/overview.ts";
 import {
   type Click,
   currentBar,
@@ -53,6 +53,7 @@ import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
 import { gestureFor } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
+import { ScoreHeading, type ScoreMetadata } from "./ScoreHeading.tsx";
 import { describe, pitchText } from "./words.ts";
 
 const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
@@ -215,6 +216,7 @@ interface Props {
   readonly state: EditorState;
   readonly scale: number;
   readonly fixedPageWidth: number | null;
+  readonly metadata?: ScoreMetadata | undefined;
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
@@ -234,6 +236,7 @@ interface ScrollPlace {
 }
 
 const scrollPlace = (element: HTMLElement): ScrollPlace => ({ left: element.scrollLeft, top: element.scrollTop });
+const onHeading = (target: EventTarget | null) => target instanceof Element && target.closest(".score-heading");
 
 const navigates = (gesture: Gesture): boolean =>
   gesture.do === "time" ||
@@ -255,6 +258,7 @@ export function Score({
   state,
   scale,
   fixedPageWidth,
+  metadata,
   createRenderer,
   onMeasureContext,
   drawingGate,
@@ -303,7 +307,7 @@ export function Score({
   const [barWait, setBarWait] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { score } = state.page;
-  const { part } = activeTrack(state);
+  const { part, index } = activeTrack(state);
   const key = placementOf(score, part.part);
   // Returning to a track or bar window starts a new presentation, even at the same revision.
   const placement = useMemo(() => ({ key }), [key]);
@@ -858,6 +862,7 @@ export function Score({
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (onHeading(event.target)) return;
     contextTicket.current += 1;
     blockClick.current = away;
     if (away) {
@@ -962,6 +967,10 @@ export function Score({
   }
 
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
+    if (onHeading(event.target)) {
+      event.preventDefault();
+      return;
+    }
     if (away || blockClick.current) {
       event.preventDefault();
       blockClick.current = false;
@@ -981,6 +990,15 @@ export function Score({
   const first = score.measures[0]?.number ?? 1;
   const last = first + score.measures.length - 1;
   const spoken = `Bar ${currentStop(state).number}, ${describe(state)}`;
+  const heading = (
+    <ScoreHeading
+      track={trackName(part.instrument, state, index)}
+      instrument={part.instrument}
+      tempo={state.page.constantQuarterTempo}
+      scale={scale}
+      metadata={metadata}
+    />
+  );
   return (
     <div
       ref={sheet}
@@ -996,7 +1014,7 @@ export function Score({
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onClickCapture={(event) => {
-        if (!blockClick.current || event.detail === 0) return;
+        if (!blockClick.current || event.detail === 0 || onHeading(event.target)) return;
         blockClick.current = false;
         event.preventDefault();
         event.stopPropagation();
@@ -1051,6 +1069,8 @@ export function Score({
             Wait for the score drawing before using bar commands.
           </p>
         )}
+        {/* The accepted page supplies its heading while the drawing is still being prepared. */}
+        {!away && score.measures[0]?.number === 1 && heading}
         <div className="page">
           <div ref={host} className="drawing" aria-hidden="true" style={shown ? undefined : { visibility: "hidden" }} />
           {shown && marks && (
@@ -1123,6 +1143,7 @@ export function Score({
       <FollowDrawing
         editor={editor}
         page={playbackPage}
+        heading={heading}
         width={width}
         scale={scale}
         staff={state.page.staff}

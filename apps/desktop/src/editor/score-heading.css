@@ -1,0 +1,57 @@
+.score-heading {
+  /* Match the neighboring .page while keeping the heading outside the drawing origin. */
+  width: var(--fixed-page-width, auto);
+  max-width: var(--fixed-page-width, 1400px);
+  margin-inline: auto;
+  padding-inline: 12px;
+  color: var(--ink);
+  font-size: calc(12px * var(--score-heading-scale));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.score-heading :is(h1, p) {
+  margin: 0;
+}
+
+.score-heading-credits {
+  display: grid;
+  gap: 0.5em;
+  padding-block: 0.55em 1.2em;
+  white-space: break-spaces;
+}
+
+.score-heading-title {
+  font-size: 2.85em;
+  font-weight: 750;
+  /* Leave room for taller fallback glyphs in a mixed-script title. */
+  line-height: 1.3;
+  text-align: center;
+}
+
+.score-heading-artist {
+  font-size: 1.25em;
+  text-align: center;
+}
+
+.score-heading-author {
+  font-size: 1.08em;
+  text-align: right;
+}
+
+.score-heading-track {
+  font-size: 1.2em;
+  font-weight: 650;
+}
+
+.score-heading-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25em;
+  color: #474c54;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-heading-facts > span {
+  min-width: 0;
+}

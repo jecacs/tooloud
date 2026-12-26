@@ -109,6 +109,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **07a** Lay out paper, margins, system spacing, track labels, tuning, tempo, rehearsal marks and bar numbers using available score data. Keep standard notation above aligned TAB. Test a blank score, dense chords, accidentals and ledger lines at each zoom. Use a layout fixture for a long title until the metadata edit is available. Keep note hit areas, the playhead and the credit clear of headers.
 - **07b** Show title and credits from the same accepted fields as the inspector. Verify long and missing values on the first and later pages. Confirm identical pitch and bar identity after changing display mode. Treat printing and pagination as separate output checks under the [renderer decision](../adr/0008-editor-renderer.md).
 
+**Linux checkpoint.** [Read the start of the score](../../apps/desktop/README.md#read-the-start-of-the-score). The first system identifies the active track, fretted tuning and available tempo. The heading follows the visible window in both layout modes. The renderer still owns spacing within the staff and the numbers above systems. Rehearsal labels need section data. Authored credits follow UI-05b.
+
 ### UI-08
 
 **Verification from the first change.** Extend the [mounted harness](../../apps/desktop/test/chrome.ts) alongside each delivery. Keep expected rectangles and musical values independent of production constants. A screenshot measures placement. Drive the corresponding gesture and inspect the Rust result to establish behavior.
