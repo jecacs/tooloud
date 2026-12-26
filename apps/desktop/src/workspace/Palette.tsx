@@ -18,6 +18,7 @@ import {
   techniqueEdit,
 } from "../editor/editor.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
+import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
 import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
@@ -113,12 +114,16 @@ export function Palette({
   editor,
   state,
   techniqueReady = false,
+  dynamicAttackReady = false,
+  dynamicBarReady = false,
   editingBlocked = false,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
   readonly editor: Editor;
   readonly state: EditorState;
   readonly techniqueReady?: boolean;
+  readonly dynamicAttackReady?: boolean;
+  readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
@@ -417,21 +422,13 @@ export function Palette({
           aria-describedby={mark ? "technique-help" : undefined}
         >
           {tools(edit)}
-          <fieldset className="palette-dynamics" aria-label="Dynamics">
-            {(
-              [
-                ["Pianississimo", "ppp"],
-                ["Pianissimo", "pp"],
-                ["Piano", "p"],
-                ["Mezzo-piano", "mp"],
-                ["Mezzo-forte", "mf"],
-                ["Forte", "f"],
-                ["Fortissimo", "ff"],
-                ["Fortississimo", "fff"],
-              ] as const
-            ).map(([label, symbol]) =>
-              unavailable(label, "Dynamic markings are unavailable", <span className="palette-type">{symbol}</span>),
-            )}
+          <DynamicTools
+            editor={editor}
+            state={state}
+            attackReady={dynamicAttackReady}
+            barReady={dynamicBarReady}
+            onUse={onUse}
+          >
             {unavailable(
               "Crescendo",
               "Hairpins are unavailable",
@@ -444,7 +441,7 @@ export function Palette({
               <PaletteGlyph name="diminuendo" />,
               "palette-wide-symbol",
             )}
-          </fieldset>
+          </DynamicTools>
           <fieldset className="palette-techniques" aria-labelledby="technique-heading">
             <h3 id="technique-heading">Playing techniques</h3>
             {techniqueKinds.map((kind) => {

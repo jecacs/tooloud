@@ -96,6 +96,16 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [editingBlocked, setEditingBlocked] = useState(false);
   const [barActionsBlocked, setBarActionsBlocked] = useState(false);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
+  const [dynamicReady, setDynamicReady] = useState<{ state: EditorState; attack: boolean; bar: boolean } | null>(null);
+  const onDynamicReady = useCallback((state: EditorState, attack: boolean, bar: boolean) => {
+    setDynamicReady((previous) =>
+      previous?.state === state && previous.attack === attack && previous.bar === bar
+        ? previous
+        : attack || bar
+          ? { state, attack, bar }
+          : null,
+    );
+  }, []);
   const [importPanelOpen, setImportPanelOpen] = useState(false);
   const clearContext = useCallback(() => setContext(null), []);
   const panes = usePanes();
@@ -236,6 +246,23 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   };
   const onPaletteInput = (gesture: Gesture) => {
     const live = editor.state();
+    if (gesture.do === "dynamic") {
+      const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
+      if (
+        !live ||
+        live !== state ||
+        importPanelOpen ||
+        dynamicReady?.state !== live ||
+        !(gesture.note === null ? dynamicReady.bar : dynamicReady.attack) ||
+        !editor.dynamicAvailable() ||
+        !placed(live)
+      ) {
+        return;
+      }
+      void editor.perform(gesture, live.page.score, placed);
+      focusScore();
+      return;
+    }
     if (isTechnique(gesture)) {
       const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
       if (!live || techniqueReady !== live || !editor.canSetTechnique(gesture) || !placed(live)) return;
@@ -335,6 +362,8 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           state={state}
           techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
+          dynamicAttackReady={dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
+          dynamicBarReady={dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked}
           onUse={onPaletteInput}
         />
@@ -352,6 +381,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
             onTechniqueReady={setTechniqueReady}
+            onDynamicReady={onDynamicReady}
             onEditingBlocked={setEditingBlocked}
             onBarActionsBlocked={setBarActionsBlocked}
             navigationPending={navigationPending}

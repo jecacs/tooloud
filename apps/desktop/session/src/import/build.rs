@@ -1532,7 +1532,7 @@ pub(in crate::import) fn project(
         for location in deferred.dynamics {
             candidate.warning(
                 "gpDynamicsAppearance",
-                "The uniform written dynamics are kept for playback. The editor leaves their printed symbols behind.",
+                "The uniform written dynamics are kept for playback and shown at note or chord attacks. Their original placement and appearance may differ.",
                 Some(location),
             );
         }

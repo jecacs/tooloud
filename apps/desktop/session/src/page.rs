@@ -13,9 +13,9 @@ use librecompose_project_core::{
 
 use crate::names::Names;
 use crate::protocol::{
-    Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, Edge, Instrument,
-    LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView, Pitch,
-    ScoreWindow, StaffView, Stop, VoiceView, exact,
+    Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark, Edge,
+    Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView,
+    Pitch, ScoreWindow, StaffView, Stop, VoiceView, exact,
 };
 
 /// A cell with its place in time.
@@ -234,12 +234,27 @@ pub(crate) fn page(
     } = *wish;
     let measures = project.timeline().measures();
     let window = &measures[first..first + count];
-    let notes = note_views(project, names, window);
+    let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
+    let notes = note_views(project, names, &window_ids);
     let mut stops = Vec::new();
     let mut parts = Vec::new();
     for part in project.score().map_or(&[][..], |score| score.parts()) {
         let mut staves = Vec::new();
         for source in part.staves() {
+            let mut dynamics = HashMap::<MeasureId, Vec<DynamicMark>>::new();
+            for mark in source.dynamics() {
+                let position = mark.position();
+                if window_ids.contains(&position.measure()) {
+                    dynamics
+                        .entry(position.measure())
+                        .or_default()
+                        .push(DynamicMark {
+                            onset: position.offset().value().to_string(),
+                            voice: mark.voice_scope().map(VoiceNumber::get),
+                            level: mark.dynamic(),
+                        });
+                }
+            }
             let mut bars = Vec::new();
             for (offset, measure) in window.iter().enumerate() {
                 let mut voices = Vec::new();
@@ -272,7 +287,15 @@ pub(crate) fn page(
                         cells: cells.into_iter().map(|timed| timed.cell).collect(),
                     });
                 }
-                bars.push(bar_view(project, names, part, source.id(), measure, voices));
+                bars.push(bar_view(
+                    project,
+                    names,
+                    part,
+                    source.id(),
+                    measure,
+                    voices,
+                    dynamics.remove(&measure.id()).unwrap_or_default(),
+                ));
             }
             staves.push(StaffView {
                 staff: names.staves.name(source.id()),
@@ -357,9 +380,8 @@ fn resolve(stops: &[CaretStop], number: usize, wanted: Wanted) -> Option<usize> 
 fn note_views(
     project: &Project,
     names: &mut Names,
-    window: &[Measure],
+    window: &HashSet<MeasureId>,
 ) -> HashMap<NoteId, NoteView> {
-    let window: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
     let mut findings: HashMap<NoteId, Vec<String>> = HashMap::new();
     for diagnostic in project.diagnostics() {
         for note in diagnostic.notes() {
@@ -632,6 +654,7 @@ fn bar_view(
     staff: StaffId,
     measure: &Measure,
     voices: Vec<VoiceView>,
+    dynamics: Vec<DynamicMark>,
 ) -> BarView {
     let start = MeasurePosition::new(measure.id(), LocalOffset::ZERO);
     let instrument = part.instrument();
@@ -655,6 +678,7 @@ fn bar_view(
         written_key: key.map_or(0, KeySignature::fifths),
         ladder: ladder(instrument, clef, key),
         voices,
+        dynamics,
     }
 }
 

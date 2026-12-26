@@ -1,5 +1,17 @@
 import { model, type Settings } from "@coderline/alphatab/core";
-import type { BarView, Cell, Clef, Instrument, NoteBase, NoteView, Pitch, ScoreWindow, StaffView } from "./contract.ts";
+import type {
+  BarView,
+  Cell,
+  Clef,
+  DynamicLevel,
+  Exact,
+  Instrument,
+  NoteBase,
+  NoteView,
+  Pitch,
+  ScoreWindow,
+  StaffView,
+} from "./contract.ts";
 import { FretRows } from "./rows.ts";
 
 /** One bar of one staff, with the alphaTab beat that stands for each cell. */
@@ -100,12 +112,25 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
         const bar = new SharedBar();
         staff.addBar(bar);
         dressBar(bar, view, window, index);
+        const dynamics = dynamicsByVoice(view.dynamics);
+        const staffDynamics = dynamics?.get(null);
         const beats = view.voices.map((voiceView) => {
           const voice = new RoomyVoice();
           bar.addVoice(voice);
+          const voiceDynamics = dynamics?.get(voiceView.voice);
           const built = voiceView.cells.map((cell) => {
             const beat = buildBeat(cell, part.instrument, notes);
             voice.addBeat(beat);
+            if (dynamics && !beat.isRest) {
+              const voiceLevel = voiceDynamics?.get(cell.onset);
+              const level = voiceLevel ?? staffDynamics?.get(cell.onset);
+              if (level !== undefined) {
+                beat.dynamics = DYNAMICS[level];
+                beat.showDynamics = true;
+                // A staff-wide glyph belongs to just one eligible attack across the voices.
+                if (voiceLevel === undefined) staffDynamics?.delete(cell.onset);
+              }
+            }
             if (cell.kind === "space" && cell.value.tuplet) {
               // alphaTab truncates to MIDI ticks. A shorter gap still needs a column.
               beat.updateDurations();
@@ -128,6 +153,17 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
   return { score, barCount, bars, notes, rows };
+}
+
+function dynamicsByVoice(marks: BarView["dynamics"]): Map<number | null, Map<Exact, DynamicLevel>> | undefined {
+  if (!marks?.length) return;
+  const scopes = new Map<number | null, Map<Exact, DynamicLevel>>();
+  for (const { onset, voice, level } of marks) {
+    const onsets = scopes.get(voice) ?? new Map<Exact, DynamicLevel>();
+    onsets.set(onset, level);
+    scopes.set(voice, onsets);
+  }
+  return scopes;
 }
 
 /** Finds the notes of a bar, in any of its voices, that begin on one string at one time. */
@@ -175,7 +211,7 @@ function keepNotesOnTheBeat(bars: Iterable<DrawnBar>): void {
 }
 
 function quiet(stylesheet: model.RenderStylesheet): void {
-  stylesheet.hideDynamics = true;
+  stylesheet.hideDynamics = false;
   stylesheet.globalDisplayTuning = false;
   stylesheet.singleTrackTrackNamePolicy = model.TrackNamePolicy.Hidden;
   stylesheet.multiTrackTrackNamePolicy = model.TrackNamePolicy.Hidden;
@@ -216,6 +252,8 @@ function buildBeat(
   notes: Map<model.Note, { view: NoteView; event: string }>,
 ): model.Beat {
   const beat = new model.Beat();
+  // Leaving this unset lets alphaTab infer a glyph at the first note of a window.
+  beat.showDynamics = false;
   beat.duration = DURATIONS[cell.value.base];
   beat.dots = cell.value.dots;
   if (cell.value.tuplet) {
@@ -273,6 +311,7 @@ function isGeneralMidiDrum(midi: number | null): midi is number {
 function emptyBeat(): model.Beat {
   const beat = new model.Beat();
   beat.isEmpty = true;
+  beat.showDynamics = false;
   return beat;
 }
 
@@ -311,6 +350,17 @@ const DURATIONS: Readonly<Record<NoteBase, model.Duration>> = {
   thirtySecond: model.Duration.ThirtySecond,
   sixtyFourth: model.Duration.SixtyFourth,
   hundredTwentyEighth: model.Duration.OneHundredTwentyEighth,
+};
+
+const DYNAMICS: Readonly<Record<DynamicLevel, model.DynamicValue>> = {
+  ppp: model.DynamicValue.PPP,
+  pp: model.DynamicValue.PP,
+  p: model.DynamicValue.P,
+  mp: model.DynamicValue.MP,
+  mf: model.DynamicValue.MF,
+  f: model.DynamicValue.F,
+  ff: model.DynamicValue.FF,
+  fff: model.DynamicValue.FFF,
 };
 
 const CLEFS: Readonly<Record<Clef, readonly [model.Clef, model.Ottavia]>> = {

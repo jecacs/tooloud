@@ -101,6 +101,17 @@ On a wide window the first rhythm row places seven written lengths from whole to
 
 The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
 
+## Write a dynamic
+
+Open **Guitar duo, 20 bars**. Select the first open E on Guitar 2 in TAB or on the staff. In **Notes**, choose **ppp**. Play the opening and listen for the quieter second guitar. Change its mark to **fff** and play again. Press **fff** once more to remove the mark. Undo restores it in one step.
+
+- Each of the eight buttons writes a mark on the current staff at the selected attack. A chord has one mark for all its tones. Button selection indicates an explicit mark at that position. Choose a level again on the next attack to print the same sign twice.
+- A mark also affects later attacks until a new one takes over. The default playback level is **mf**. Changing the [preview mixer](#mix-the-preview) leaves the written dynamics alone.
+- Finish a pending fret and clear any bar selection before writing. Writing or removing a mark requires a single voice on the staff. A voice-specific mark makes that position read-only, including any staff mark there.
+- Copy and Paste carry the musical events. Staff markings stay at their written positions. If you delete a note, replace it with a rest or clear a measure, the marking can remain. Open that bar and find the position in the palette. Use the remove button beside an editable mark.
+
+Save the project to keep the written dynamics. Read the [storage and playback notes](../../docs/compatibility/written-dynamics.md) before switching to an older build.
+
 ## Enter an eighth-note triplet
 
 Open a blank guitar bar. In **Rhythm**, choose **Eighth** and then **Triplet**. Focus the sheet, enter fret **3**, press **Right**, enter **5**, press **Right**, enter **7** and press **Right** again. The caret reaches beat 2. Three equal notes have filled one quarter. Toggle **Triplet** again for regular eighths.

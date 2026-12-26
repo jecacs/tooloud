@@ -699,8 +699,11 @@ fn insert_and_delete_move_the_shared_grid_and_inherit_every_staff_context() {
         measure(&deleted, 1)["measure"],
         measure(&scored, 2)["measure"]
     );
-    for track in 0..2 {
-        assert_eq!(bar(&deleted, track, 1), bar(&scored, track, 2));
+    for (track, level) in [(0, "p"), (1, "ff")] {
+        assert!(bar(&scored, track, 2).get("dynamics").is_none());
+        let mut successor = bar(&scored, track, 2).clone();
+        successor["dynamics"] = json!([{"onset":"0","voice":null,"level":level}]);
+        assert_eq!(bar(&deleted, track, 1), &successor);
     }
     velocity(&mut wire, &deleted, 0);
 

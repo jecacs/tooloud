@@ -35,13 +35,16 @@ import type { BarPoint } from "../session/protocol.ts";
 import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
 import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
 import { activeTrack, trackName } from "../workspace/overview.ts";
+import type { DynamicGesture } from "./dynamics.ts";
 import {
   type Click,
   currentBar,
   currentStop,
+  dynamicGesture,
   type Editor,
   type EditorState,
   type Gesture,
+  hasRemovableBarDynamic,
   isTechnique,
   revisionAtLeast,
   SHEET_WRITES,
@@ -221,6 +224,7 @@ interface Props {
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
+  readonly onDynamicReady: (state: EditorState, attack: boolean, bar: boolean) => void;
   readonly onTechniqueReady: (state: EditorState | null) => void;
   readonly onEditingBlocked: (blocked: boolean) => void;
   readonly onBarActionsBlocked: (blocked: boolean) => void;
@@ -262,6 +266,7 @@ export function Score({
   drawingGate,
   inputGate,
   revealHiddenDraft,
+  onDynamicReady,
   onTechniqueReady,
   onEditingBlocked,
   onBarActionsBlocked,
@@ -475,43 +480,85 @@ export function Score({
     onBarActionsBlocked(barTargetHidden(state));
   }, [targetHidden, onEditingBlocked, onBarActionsBlocked, barTargetHidden, state]);
 
-  const techniquePlaced = useCallback(
+  const acknowledgesDrawing = useCallback(
+    (target: EditorState) =>
+      !away &&
+      !editor.follow()?.page &&
+      current !== null &&
+      stage?.shown === current &&
+      host.current?.clientWidth === request.width &&
+      drawingOf(target.page.score, activeTrack(target).part.part) === drawing,
+    [away, current, drawing, editor, request.width, stage],
+  );
+
+  const toneInk = useCallback(
     (target: EditorState, selected: string) => {
-      if (
-        targetHidden() ||
-        !current ||
-        stage?.shown !== current ||
-        host.current?.clientWidth !== request.width ||
-        drawingOf(target.page.score, activeTrack(target).part.part) !== drawing
-      ) {
-        return false;
-      }
+      if (!current || !acknowledgesDrawing(target) || targetHidden()) return undefined;
       const { measure, cell, event } = currentStop(target);
       const { cells, notes } = current.layout.geometry;
-      return (
-        cells.some(
+      if (
+        !cells.some(
           (box) =>
             box.staff === target.page.staff &&
             box.voice === target.page.voice &&
             box.measure === measure &&
             box.index === cell &&
             box.event === event,
-        ) &&
-        notes.some(
-          ({ note, view, event: home, box }) =>
-            note === selected && view === target.view && home === event && box.width > 0 && box.height > 0,
         )
+      ) {
+        return undefined;
+      }
+      return notes.find(
+        ({ note, view, event: home, box }) =>
+          note === selected && view === target.view && home === event && box.width > 0 && box.height > 0,
+      )?.box;
+    },
+    [acknowledgesDrawing, current, targetHidden],
+  );
+
+  const dynamicPlaced = useCallback(
+    (target: EditorState, note: DynamicGesture["note"]) => {
+      const outer = sheet.current;
+      const inner = host.current;
+      if (!outer || !inner || !current || targetHidden() || !acknowledgesDrawing(target)) return false;
+      const client = sheetClient(outer);
+      const origin = inner.getBoundingClientRect();
+      const visible = (box: Box) =>
+        origin.x + box.x + box.width > client.x &&
+        origin.x + box.x < client.x + client.width &&
+        origin.y + box.y + box.height > client.y &&
+        origin.y + box.y < client.y + client.height;
+      if (note !== null) {
+        const ink = toneInk(target, note);
+        return ink !== undefined && visible(ink);
+      }
+      const { measure } = currentStop(target);
+      return current.layout.geometry.lines.some(
+        ({ staff, measure: own, left, right, top, count, gap }) =>
+          staff === target.page.staff &&
+          own === measure &&
+          visible({ x: left, y: top - gap / 2, width: right - left, height: count * gap }),
       );
     },
-    [current, drawing, request.width, stage, targetHidden],
+    [acknowledgesDrawing, current, targetHidden, toneInk],
   );
+
+  const syncDynamics = useCallback(() => {
+    const attack = dynamicGesture(state, "mf");
+    onDynamicReady(
+      state,
+      attack !== null && dynamicPlaced(state, attack.note),
+      hasRemovableBarDynamic(state) && dynamicPlaced(state, null),
+    );
+  }, [dynamicPlaced, onDynamicReady, state]);
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
       if (targetHidden()) return navigates(gesture) && !target.typed && !question && !navigationPending();
       if (gesture.do === "undo" || gesture.do === "redo" || gesture.do === "cancel") return true;
       if (noteOnly && (marked.range || target.range)) return false;
-      if (isTechnique(gesture)) return !navigationPending() && techniquePlaced(target, gesture.note);
+      if (isTechnique(gesture)) return !navigationPending() && !!toneInk(target, gesture.note);
+      if (gesture.do === "dynamic") return !navigationPending() && dynamicPlaced(target, gesture.note);
       const problem = target.problem;
       if (
         problem &&
@@ -529,7 +576,7 @@ export function Score({
           placementOf(target.page.score, activeTrack(target).part.part) === key,
       );
     },
-    [key, techniquePlaced, marked.range, navigationPending, question, shown, stage, targetHidden],
+    [key, toneInk, marked.range, navigationPending, question, shown, stage, targetHidden, dynamicPlaced],
   );
   useLayoutEffect(() => {
     inputGate.current = readyForInput;
@@ -540,19 +587,8 @@ export function Score({
 
   useLayoutEffect(() => {
     const target = techniqueTarget(state);
-    onTechniqueReady(target && !editingBlocked && techniquePlaced(state, target.note) ? state : null);
-  }, [techniquePlaced, onTechniqueReady, state, editingBlocked]);
-
-  const acknowledgesDrawing = useCallback(
-    (target: EditorState) =>
-      !away &&
-      !editor.follow()?.page &&
-      current !== null &&
-      stage?.shown === current &&
-      host.current?.clientWidth === request.width &&
-      drawingOf(target.page.score, activeTrack(target).part.part) === drawing,
-    [away, current, drawing, editor, request.width, stage],
-  );
+    onTechniqueReady(target && !editingBlocked && toneInk(state, target.note) ? state : null);
+  }, [toneInk, onTechniqueReady, state, editingBlocked]);
 
   const drawingAccepts = useCallback(
     (target: EditorState) => !navigationPending() && acknowledgesDrawing(target),
@@ -678,6 +714,9 @@ export function Score({
     away,
     paused,
   ]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a viewport resize can change visibility without settling a new drawing
+  useLayoutEffect(syncDynamics, [height, room, syncDynamics]);
 
   function caretInSight() {
     const mark = caret.current;
@@ -1035,6 +1074,7 @@ export function Score({
           takeOverScroll();
         }
         syncEditing();
+        syncDynamics();
       }}
       data-following={follow?.enabled || undefined}
     >

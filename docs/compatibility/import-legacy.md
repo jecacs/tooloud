@@ -19,8 +19,8 @@ styles. When the GPIF carries a consistent version declaration, the importer
 reports it. Otherwise the BCFS or BCFZ format identifies Guitar Pro 6.
 
 An eligible GP6 score plays its explicit opening quarter-note tempo and
-uniform dynamics. The review discloses omitted printed tempo and dynamic
-symbols. Unsupported effects and incompatible musical changes block editing.
+uniform dynamics. The editor recreates supported dynamic signs at note
+attacks. The review discloses omitted tempo engraving and presentation differences. Unsupported effects and incompatible musical changes block editing.
 
 ## Guitar Pro 5
 

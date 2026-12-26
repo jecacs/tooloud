@@ -72,6 +72,16 @@ export type Cell =
 
 export type Clef = "treble" | "bass" | "alto" | "tenor" | "trebleOctaveDown" | "bassOctaveDown" | "percussion";
 
+export type DynamicLevel = "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff";
+
+/** A dynamic written at an exact position in this bar. */
+export interface DynamicMark {
+  readonly onset: Exact;
+  /** Null for a staff-wide mark. */
+  readonly voice: number | null;
+  readonly level: DynamicLevel;
+}
+
 /** One bar of one staff. */
 export interface BarView {
   readonly measure: Name;
@@ -84,6 +94,8 @@ export interface BarView {
    */
   readonly ladder: readonly { readonly place: number; readonly pitch: Pitch }[];
   readonly voices: readonly { readonly voice: number; readonly cells: readonly Cell[] }[];
+  /** Explicit marks, including marks without a note attack. Absent when unmarked. */
+  readonly dynamics?: readonly DynamicMark[];
 }
 
 export interface StaffView {

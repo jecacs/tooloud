@@ -14,6 +14,7 @@
  * example because its session is closed.
  */
 import type {
+  DynamicLevel,
   Exact,
   FrettedArticulation,
   Name,
@@ -67,6 +68,8 @@ export type Edit =
       readonly articulation: FrettedArticulation;
       readonly enabled: boolean;
     }
+  | ({ readonly do: "setDynamic"; readonly level: DynamicLevel } & Pick<Place, "staff" | "measure" | "onset">)
+  | ({ readonly do: "removeDynamic" } & Pick<Place, "staff" | "measure" | "onset">)
   /** Without a string the note keeps the one it has. */
   | { readonly do: "changePitch"; readonly note: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeDuration"; readonly event: Name; readonly value: WrittenValue }

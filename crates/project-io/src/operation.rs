@@ -120,6 +120,12 @@ pub enum Edit {
         voice: Option<VoiceNumber>,
         dynamic: Dynamic,
     },
+    /// Removes the dynamic at the given position and staff or voice scope.
+    RemoveDynamic {
+        staff: StaffId,
+        position: MeasurePosition,
+        voice: Option<VoiceNumber>,
+    },
 }
 
 impl From<Edit> for Command {
@@ -232,6 +238,15 @@ impl From<Edit> for Command {
                 position,
                 voice,
                 dynamic,
+            },
+            Edit::RemoveDynamic {
+                staff,
+                position,
+                voice,
+            } => Self::RemoveDynamic {
+                staff,
+                position,
+                voice,
             },
         }
     }
@@ -356,6 +371,15 @@ impl TryFrom<&Command> for Edit {
                 position,
                 voice,
                 dynamic,
+            },
+            Command::RemoveDynamic {
+                staff,
+                position,
+                voice,
+            } => Self::RemoveDynamic {
+                staff,
+                position,
+                voice,
             },
             _ => return Err(Error::Unsupported("editor command")),
         })
@@ -671,6 +695,7 @@ enum EditRecord {
     SetClef(Id, Position, ClefRecord),
     SetWrittenKey(Id, Id, i8),
     SetDynamic(Id, Position, Option<u8>, Level),
+    RemoveDynamic(Id, Position, Option<u8>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -831,6 +856,15 @@ impl EditRecord {
                 voice.map(VoiceNumber::get),
                 dynamic.into(),
             ),
+            Edit::RemoveDynamic {
+                staff,
+                position,
+                voice,
+            } => Self::RemoveDynamic(
+                Hex(staff.to_bytes()),
+                position.into(),
+                voice.map(VoiceNumber::get),
+            ),
         })
     }
 
@@ -926,6 +960,11 @@ impl EditRecord {
                 position: position.into_position()?,
                 voice: voice.map(VoiceNumber::new).transpose()?,
                 dynamic: dynamic.into(),
+            },
+            Self::RemoveDynamic(staff, position, voice) => Edit::RemoveDynamic {
+                staff: StaffId::from_bytes(staff.0)?,
+                position: position.into_position()?,
+                voice: voice.map(VoiceNumber::new).transpose()?,
             },
         })
     }

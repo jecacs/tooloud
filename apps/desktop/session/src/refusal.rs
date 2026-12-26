@@ -86,6 +86,21 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             refuse("unknownMeasure", "Select a bar in the current score.")
         }
         Rejection::LastMeasure(_) => refuse("lastBar", "Leave at least one bar in the score."),
+        Rejection::UnknownStaff(_) => {
+            refuse("unknownStaff", "Select a staff in the current score.")
+        }
+        Rejection::MissingMarking => refuse(
+            "missingMarking",
+            "There is no written mark at this position.",
+        ),
+        Rejection::InvalidMarking(error)
+            if matches!(error.as_ref(), StructureError::TooManyDynamics(_)) =>
+        {
+            refuse(
+                "staffDynamicLimit",
+                "This staff has reached its limit for written dynamics.",
+            )
+        }
         Rejection::InvalidMarking(_) => refuse(
             "invalidBarContext",
             "The resulting staff markings could not be preserved. Choose a different range.",

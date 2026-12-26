@@ -24,11 +24,11 @@ mod scores;
 use std::collections::HashMap;
 
 use librecompose_project_core::{
-    Action as CoreAction, Command, CommandError, CommandResult, CommandService, EditError, Event,
-    EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId, MeasurePosition,
-    NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan, Rejection,
-    Request, Revision, SessionId, SongMetadata, StaffId, StringNumber, VoiceNumber, VoiceSlot,
-    WrittenValue,
+    Action as CoreAction, Command, CommandError, CommandResult, CommandService, Dynamic, EditError,
+    Event, EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId,
+    MeasurePosition, NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt,
+    RegionSpan, Rejection, Request, Revision, SessionId, SongMetadata, StaffId, StringNumber,
+    VoiceNumber, VoiceSlot, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -447,6 +447,17 @@ impl Session {
                             return Ok((Reply::Refused { refusal }, None));
                         }
                         Err(librecompose_project_io::Error::Limit(_))
+                            if matches!(&intent.action, Action::Edit { edits }
+                                if edits.iter().any(Edit::is_dynamic)) =>
+                        {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "dynamicStorageLimit",
+                                "This edit exceeds a local project limit. Remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
+                        Err(librecompose_project_io::Error::Limit(_))
                             if matches!(intent.action, Action::Bars(_)) =>
                         {
                             self.editor.ensure_available()?;
@@ -577,6 +588,12 @@ impl Session {
                 .map_err(Refused::Action);
             }
             Action::Edit { edits } => {
+                if edits.len() > 1 && edits.iter().any(Edit::is_dynamic) {
+                    return Err(Refused::Action(refuse(
+                        "mixedDynamicEdits",
+                        "Apply a dynamic marking in a separate edit.",
+                    )));
+                }
                 if edits.len() > 1
                     && edits
                         .iter()
@@ -727,7 +744,86 @@ impl Session {
                     ))
                 })?,
             },
+            Edit::SetDynamic(SetDynamicEdit { staff, measure, onset, level }) => {
+                self.dynamic_command(staff, measure, *onset, Some(*level))?
+            }
+            Edit::RemoveDynamic(RemoveDynamicEdit { staff, measure, onset }) => {
+                self.dynamic_command(staff, measure, *onset, None)?
+            }
         })
+    }
+
+    fn dynamic_command(
+        &self,
+        staff_name: &str,
+        measure_name: &str,
+        onset: LocalOffset,
+        level: Option<Dynamic>,
+    ) -> Result<Command, Refused> {
+        let staff = self
+            .names
+            .staves
+            .find(staff_name)
+            .ok_or_else(|| unknown(staff_name))?;
+        let measure = self
+            .names
+            .measures
+            .find(measure_name)
+            .ok_or_else(|| unknown(measure_name))?;
+        let project = self.snapshot();
+        let source = project
+            .score()
+            .into_iter()
+            .flat_map(|score| score.parts())
+            .flat_map(|part| part.staves())
+            .find(|source| source.id() == staff)
+            .ok_or_else(|| Refused::Action(rejection(&Rejection::UnknownStaff(staff))))?;
+        if project.timeline().measure(measure).is_none() {
+            return Err(Refused::Action(rejection(&Rejection::UnknownMeasure(
+                measure,
+            ))));
+        }
+        let [voice] = source.voices() else {
+            return Err(Refused::Action(refuse(
+                "dynamicSingleVoice",
+                "Dynamics can be edited only on a staff with one voice.",
+            )));
+        };
+        let position = MeasurePosition::new(measure, onset);
+        if source
+            .dynamics()
+            .iter()
+            .any(|mark| mark.position() == position && mark.voice_scope().is_some())
+        {
+            return Err(Refused::Action(refuse(
+                "dynamicVoiceOverride",
+                "There is a voice-specific dynamic at this position.",
+            )));
+        }
+        if let Some(dynamic) = level {
+            if !voice
+                .events()
+                .iter()
+                .any(|event| event.position() == position && !event.is_rest())
+            {
+                return Err(Refused::Action(refuse(
+                    "dynamicRequiresAttack",
+                    "Choose the start of a note or chord to set a dynamic.",
+                )));
+            }
+            Ok(Command::SetDynamic {
+                staff,
+                position,
+                voice: None,
+                dynamic,
+            })
+        } else {
+            Ok(Command::RemoveDynamic {
+                staff,
+                position,
+                voice: None,
+            })
+        }
     }
 
     fn place(&self, place: &Place) -> Result<(VoiceSlot, MeasurePosition), CallError> {

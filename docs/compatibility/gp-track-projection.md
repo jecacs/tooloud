@@ -17,8 +17,9 @@ preview.
 - The editable profile requires complete ordinary written bars with independent
   notes or rests. A shared opening quarter-note tempo may be supplied. An omitted
   opening tempo uses the existing 120 BPM playback default. Uniform dynamics may
-  differ between guitars. The review discloses omitted printed tempo and dynamic
-  symbols when their performance is preserved.
+  differ between guitars. The review reports omitted source tempo markings and
+  possible changes to the appearance of [written dynamics](written-dynamics.md).
+  Signs appear at matching note or chord attacks.
 - Parts use their one-based order for the guitar labels. Review lists omitted
   source names, layout, eligible static presets and display settings. When the
   part view configuration identifies slash display, the review names the affected

@@ -1,6 +1,8 @@
 import type {
   BarView,
   Cell,
+  DynamicLevel,
+  DynamicMark,
   Exact,
   FrettedArticulation,
   Name,
@@ -43,6 +45,7 @@ import {
   type Submitted,
 } from "../session/protocol.ts";
 
+import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
 import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
@@ -229,6 +232,7 @@ export interface Click {
 export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
   | TechniqueEdit
+  | DynamicGesture
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
@@ -251,6 +255,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "setLetRing",
   "setPalmMute",
   "setArticulation",
+  "dynamic",
   "eraseDigit",
   "delete",
   "rest",
@@ -412,6 +417,8 @@ export class Editor {
 
   subscribeTechniqueAvailability = this.#subscribeInputAvailability;
 
+  subscribeDynamicAvailability = this.#subscribeInputAvailability;
+
   subscribeFollowAvailability = this.#subscribeInputAvailability;
 
   followAvailable = (): boolean =>
@@ -430,6 +437,13 @@ export class Editor {
     !this.#projectBlock() &&
     !this.#project.prompt &&
     techniqueTarget(this.#state) !== null;
+
+  dynamicAvailable = (): boolean =>
+    !!this.#state &&
+    !this.#opening &&
+    !this.#inputBlock("editing a dynamic") &&
+    !this.#projectBlock() &&
+    !this.#project.prompt;
 
   subscribeSongInformationAvailability = (listener: () => void): (() => void) => {
     const input = this.#subscribeInputAvailability(listener);
@@ -1240,6 +1254,17 @@ export class Editor {
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
     const techniqueSource = isTechnique(gesture) ? this.#state : null;
+    const dynamicSource = gesture.do === "dynamic" ? this.#state : null;
+    if (
+      gesture.do === "dynamic" &&
+      (!dynamicSource ||
+        admittedWindow !== dynamicSource.page.score ||
+        !this.dynamicAvailable() ||
+        !matchesDynamic(dynamicSource, gesture) ||
+        !stillPlaced?.(dynamicSource))
+    ) {
+      return Promise.resolve();
+    }
     if (
       isTechnique(gesture) &&
       (!techniqueSource ||
@@ -1304,6 +1329,19 @@ export class Editor {
             !revisionAtLeast(paintedRevision, noteInputRevision)
           ) {
             return;
+          }
+          if (gesture.do === "dynamic") {
+            // A palette choice belongs to the exact selection and revision that admitted it.
+            const target = this.#state;
+            if (
+              !target ||
+              target !== dynamicSource ||
+              this.#barBlock(false) ||
+              !matchesDynamic(target, gesture) ||
+              !stillPlaced?.(target)
+            ) {
+              return;
+            }
           }
           if (isTechnique(gesture)) {
             const target = this.#state;
@@ -1546,7 +1584,8 @@ export class Editor {
       case "setLetRing":
       case "setPalmMute":
       case "setArticulation":
-        await this.#submit({ do: "edit", edits: [gesture] });
+      case "dynamic":
+        await this.#submit({ do: "edit", edits: [gesture.do === "dynamic" ? gesture.edit : gesture] });
         return;
       case "letter":
         return this.#letter(gesture.letter);
@@ -2512,18 +2551,21 @@ export class Editor {
   async #submit(action: Action): Promise<Reply | null> {
     const before = this.#now();
     const technique = action.do === "edit" ? action.edits.find(isTechnique) : undefined;
+    const dynamic =
+      action.do === "edit" && action.edits.some((edit) => edit.do === "setDynamic" || edit.do === "removeDynamic");
+    const anchoredNote = technique?.note ?? (dynamic ? before.selected : null);
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     // A musical history step follows its changed region in Rust. Song information has no region.
     const request = this.#request(this.#caretRequest());
     const answer = await this.#reach(() => this.#port.submit(intent, request));
     if (!answer) {
-      await this.#refresh(intent.operation, before, technique);
+      await this.#refresh(intent.operation, before, anchoredNote);
       return null;
     }
     const { reply, page } = answer;
     const through = this.#lastGesture;
-    const lostTone = technique !== undefined && lostTechniqueTarget(before, page, technique.note);
+    const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     if (lostTone) this.#lostTargetThrough = through;
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     const history = action.do === "undo" || action.do === "redo";
@@ -2541,7 +2583,7 @@ export class Editor {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
       if (lostTone) return reply;
-      const created = reply.change.kind === "edited" ? reply.change : null;
+      const created = !dynamic && reply.change.kind === "edited" ? reply.change : null;
       const restored =
         history &&
         !sameRevisionHistory &&
@@ -2567,6 +2609,10 @@ export class Editor {
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
+    } else if (dynamic) {
+      this.#protectWaitingUndo();
+      const message = "The score changed. Choose the dynamic again on the current score.";
+      this.#update({ problem: { kind: "refused", message } });
     } else if (!technique) {
       const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
       if ((await this.#ask({ kind: "stale", message })) !== null) return this.#submit(action);
@@ -2607,7 +2653,7 @@ export class Editor {
   }
 
   /** Looks once whether an action that was given up had arrived after all. */
-  async #refresh(operation: string, before: EditorState, technique?: TechniqueEdit): Promise<void> {
+  async #refresh(operation: string, before: EditorState, anchoredNote: Name | null): Promise<void> {
     if (this.#opening > 0) return;
     const { session, revision } = before.page.score;
     const waiting = this.#waitingUndo;
@@ -2621,13 +2667,13 @@ export class Editor {
           : null,
       );
     if (!page) return;
-    const lostTone = technique !== undefined && lostTechniqueTarget(before, page, technique.note);
+    const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     // Publishing the new page fences writes admitted during the read too. Undo still uses the cutoff from Escape.
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
     if (!this.#show(page, page.caret, inputFence)) return;
     if (waiting && page.lastOperation === operation) {
       this.#waitingUndo = { ...waiting, operation };
-    } else if (!technique && waiting && page.score.revision !== revision) {
+    } else if (anchoredNote === null && waiting && page.score.revision !== revision) {
       const { event } = currentStop(before);
       if (!hasTarget(currentCell(this.#now()), before.selected, event)) this.#lostTargetThrough = waiting.through;
     }
@@ -3200,7 +3246,7 @@ function hasTarget(cell: Cell, note: Name | null, event: Name | null): boolean {
   return cell.kind === "space" ? event === null : cell.event === event;
 }
 
-function lostTechniqueTarget(before: EditorState, page: Page, note: Name): boolean {
+function lostNoteTarget(before: EditorState, page: Page, note: Name): boolean {
   const { session, revision } = before.page.score;
   if (
     page.score.session !== session ||
@@ -3221,10 +3267,18 @@ function lostTechniqueTarget(before: EditorState, page: Page, note: Name): boole
   ) {
     return true;
   }
-  return !sameFrettedTone(
-    currentCell(before),
-    cellIn(page.score, page.staff, page.voice, stop.measure, stop.cell),
-    note,
+  const previous = currentCell(before);
+  const current = cellIn(page.score, page.staff, page.voice, stop.measure, stop.cell);
+  if (previous.kind !== "notes" || current?.kind !== "notes" || current.event !== previous.event) return true;
+  const previousTone = previous.notes.find((tone) => tone.note === note);
+  if (previousTone?.stop) return !sameFrettedTone(previous, current, note);
+  const written = previousTone?.written;
+  const target = current.notes.find((tone) => tone.note === note)?.written;
+  return (
+    !written ||
+    written.step !== target?.step ||
+    written.octave !== target.octave ||
+    written.alteration !== target.alteration
   );
 }
 
@@ -3331,6 +3385,71 @@ export function selectedNote(state: EditorState): NoteView | null {
   return cell.notes.find((note) => note.note === state.selected) ?? null;
 }
 
+function dynamicBlocked(state: EditorState) {
+  return state.typed || state.range || state.barDecision || (state.problem && state.problem.kind !== "refused");
+}
+
+export function dynamicAttack(state: EditorState) {
+  const { staff } = state.page;
+  const { measure, onset, event } = currentStop(state);
+  const cell = currentCell(state);
+  if (cell.kind !== "notes" || cell.onset !== onset || cell.event !== event) return null;
+  const note = cell.notes.find((tone) => tone.note === state.selected);
+  if (!note || (!note.stop && !note.written)) return null;
+  const bar = currentBar(state);
+  const { staffMarks, voiceOverrides } = dynamicsInBar(bar);
+  return {
+    note: note.note,
+    position: { staff, measure, onset },
+    level: staffMarks.get(onset)?.level,
+    editable: bar.voices.length === 1 && !voiceOverrides.has(onset),
+  };
+}
+
+export function dynamicGesture(state: EditorState, level: DynamicLevel): DynamicGesture | null {
+  const attack = dynamicAttack(state);
+  if (!attack?.editable || dynamicBlocked(state)) return null;
+  const { note, position } = attack;
+  return {
+    do: "dynamic",
+    note,
+    edit: attack.level === level ? { do: "removeDynamic", ...position } : { do: "setDynamic", ...position, level },
+  };
+}
+
+export function hasRemovableBarDynamic(state: EditorState): boolean {
+  return !dynamicBlocked(state) && dynamicsInBar(currentBar(state)).removable.size > 0;
+}
+
+export function removeBarDynamic(state: EditorState, mark: DynamicMark): DynamicGesture | null {
+  if (mark.voice !== null || dynamicBlocked(state)) return null;
+  const bar = currentBar(state);
+  const { staffMarks, removable } = dynamicsInBar(bar);
+  const { onset } = mark;
+  if (staffMarks.get(onset) !== mark || !removable.has(onset)) return null;
+  return {
+    do: "dynamic",
+    note: null,
+    edit: { do: "removeDynamic", staff: state.page.staff, measure: bar.measure, onset },
+  };
+}
+
+function matchesDynamic(state: EditorState, gesture: DynamicGesture): boolean {
+  const { edit, note } = gesture;
+  if (dynamicBlocked(state) || state.page.staff !== edit.staff) return false;
+  const bar = currentBar(state);
+  if (bar.measure !== edit.measure || bar.voices.length !== 1) return false;
+  if (note === null) {
+    return edit.do === "removeDynamic" && dynamicsInBar(bar).removable.has(edit.onset);
+  }
+  const attack = dynamicAttack(state);
+  return (
+    !!attack?.editable &&
+    attack.note === note &&
+    attack.position.onset === edit.onset &&
+    (edit.do === "setDynamic" ? attack.level !== edit.level : attack.level !== undefined)
+  );
+}
 /** Finds the selected fretted tone when the editor can accept a technique gesture. */
 export function techniqueTarget(state: EditorState): NoteView | null {
   if (

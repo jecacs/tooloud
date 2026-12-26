@@ -126,6 +126,36 @@ test("the wide duo has eight usable rhythm positions in one row at 125 percent",
     expect(await rhythm.getByRole("button", { name: "Eighth", exact: true }).getAttribute("aria-pressed")).toBe(
       "false",
     );
+    await window.click((await window.frets())[0]);
+    const dynamics = palette.getByRole("group", { name: "Dynamics", exact: true });
+    const dynamicNames = [
+      "Pianississimo",
+      "Pianissimo",
+      "Piano",
+      "Mezzo-piano",
+      "Mezzo-forte",
+      "Forte",
+      "Fortissimo",
+      "Fortississimo",
+    ];
+    let dynamicRow: number | undefined;
+    for (const [index, name] of dynamicNames.entries()) {
+      const control = dynamics.getByRole("button", { name, exact: true });
+      const rhythmName = lengths[index];
+      if (!rhythmName) throw new Error(`Missing reference position for ${name}.`);
+      const above = await rhythm.getByRole("button", { name: rhythmName, exact: true }).boundingBox();
+      const position = await control.boundingBox();
+      if (!above || !position) throw new Error(`Missing palette position for ${name}.`);
+      expect(await control.isEnabled(), name).toBe(true);
+      expect(position.x, name).toBeCloseTo(above.x);
+      expect(position.width, name).toBeCloseTo(above.width);
+      expect(position.height, name).toBe(above.height);
+      dynamicRow ??= position.y;
+      expect(position.y, name).toBe(dynamicRow);
+    }
+    for (const name of ["Crescendo", "Diminuendo"]) {
+      expect(await dynamics.getByRole("button", { name, exact: true }).isDisabled(), name).toBe(true);
+    }
     expect(window.complaints).toEqual([]);
   } finally {
     await page.close();

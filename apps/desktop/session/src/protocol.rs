@@ -7,8 +7,8 @@
 use std::fmt;
 
 use librecompose_project_core::{
-    Alteration, FrettedArticulation, NoteValue, Rational, SongMetadata, SpelledPitch, Step,
-    TupletRatio, ValueError, WrittenValue,
+    Alteration, Dynamic, FrettedArticulation, LocalOffset, NoteValue, Rational, SongMetadata,
+    SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
@@ -349,6 +349,59 @@ pub enum Edit {
         event: Name,
     },
     SetSongMetadata(SongMetadataFields),
+    SetDynamic(SetDynamicEdit),
+    RemoveDynamic(RemoveDynamicEdit),
+}
+
+impl Edit {
+    pub(crate) fn is_dynamic(&self) -> bool {
+        matches!(self, Self::SetDynamic(_) | Self::RemoveDynamic(_))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetDynamicEdit {
+    pub staff: Name,
+    pub measure: Name,
+    #[serde(deserialize_with = "dynamic_onset")]
+    pub onset: LocalOffset,
+    #[serde(deserialize_with = "dynamic_level")]
+    pub level: Dynamic,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveDynamicEdit {
+    pub staff: Name,
+    pub measure: Name,
+    #[serde(deserialize_with = "dynamic_onset")]
+    pub onset: LocalOffset,
+}
+
+fn dynamic_onset<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LocalOffset, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    exact(&text)
+        .filter(|value| value.to_string() == text)
+        .and_then(|value| LocalOffset::new(value).ok())
+        .ok_or_else(|| serde::de::Error::custom("expected a canonical nonnegative exact onset"))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Dynamic", rename_all = "lowercase")]
+enum DynamicLevel {
+    Ppp,
+    Pp,
+    P,
+    Mp,
+    Mf,
+    F,
+    Ff,
+    Fff,
+}
+
+fn dynamic_level<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Dynamic, D::Error> {
+    DynamicLevel::deserialize(String::deserialize(deserializer)?.into_deserializer())
 }
 
 /// The three authored credit fields. Empty strings represent absent credits.
@@ -642,6 +695,18 @@ pub struct BarView {
     pub written_key: i8,
     pub ladder: Vec<LadderStep>,
     pub voices: Vec<VoiceView>,
+    /// Explicit marks in written order, including positions without an attack.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dynamics: Vec<DynamicMark>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DynamicMark {
+    pub onset: String,
+    /// None means the mark applies to the staff.
+    pub voice: Option<u8>,
+    #[serde(with = "DynamicLevel")]
+    pub level: Dynamic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
