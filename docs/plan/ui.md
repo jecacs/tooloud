@@ -47,6 +47,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **02b** Separate manual zoom from fitting to width. In a fixed page layout, toggling a pane changes the visible part of the page and retains the chosen zoom. In a flowing screen layout it may redistribute measures. Preserve the musical anchor through either change. Qualify vertical, horizontal, grid and continuous page arrangements, then vertical and horizontal screen views separately. Keep the current bounded projection until each mode has a measured loading and disposal strategy.
 - Preserve [playback follow](../compatibility/playback-follow.md). Cross bars 16–17 twice in a muted loop. Scroll the read-only page and use Return or Stop. Restore the deliberately offset edit viewport and focus when geometry still matches. After reflow reveal the same caret. Keep the renderer credit clear at rest and during scrolling. A hidden pending fret must become visible before navigation can commit it.
 
+**Linux checkpoint.** [Pan a fixed page](../../apps/desktop/README.md#pan-a-fixed-page). Fixed and flowing layouts are available. Other page arrangements and printing remain open.
+
 ### UI-03
 
 **Transport and documents.** Own [SongControls.tsx](../../apps/desktop/src/SongControls.tsx) and the toolbar and document portions of [App.tsx](../../apps/desktop/src/App.tsx).

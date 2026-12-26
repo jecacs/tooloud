@@ -38,6 +38,7 @@ const SCORES = [
 const SIZES = [60, 80, 100, 125, 160, 200];
 const NORMAL_SIZE = 2;
 const NORMAL_SCALE = 1.25;
+const FIXED_PAGE_WIDTH = 1280;
 const larger = (size: number) => Math.min(size + 1, SIZES.length - 1);
 const smaller = (size: number) => Math.max(size - 1, 0);
 
@@ -83,6 +84,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const [size, setSize] = useState(NORMAL_SIZE);
+  const [fixedPage, setFixedPage] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
@@ -270,6 +272,18 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             >
               <Icon name="plus" />
             </Tool>
+            <Tool label="Fixed page width" pressed={fixedPage} onUse={() => setFixedPage((fixed) => !fixed)}>
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false">
+                <path
+                  d="M5 3.5h11l3 3v14H5zM16 3.5v3h3M8 13h8m-8-2v4m8-4v4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </Tool>
           </fieldset>
           <fieldset className="tools history" aria-label="History">
             <Tool
@@ -316,6 +330,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             editor={editor}
             state={state}
             scale={(NORMAL_SCALE * percent) / 100}
+            fixedPageWidth={fixedPage ? (FIXED_PAGE_WIDTH * percent) / 100 : null}
             createRenderer={createRenderer}
             onMeasureContext={setContext}
             drawingGate={drawingGate}

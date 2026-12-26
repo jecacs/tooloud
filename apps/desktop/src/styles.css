@@ -77,8 +77,20 @@ main {
 
 .page {
   position: relative;
-  max-width: 1400px;
+  width: var(--fixed-page-width, auto);
+  max-width: var(--fixed-page-width, 1400px);
   margin: 0 auto;
+}
+
+/* Extend the scrollable paper past the rendered ink, including any dense bar overhang. */
+.sheet[data-fixed-page] :is(.drawing, .playback-drawing) > div::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 100%;
+  inline-size: var(--paper-side-padding);
+  block-size: 1px;
+  pointer-events: none;
 }
 
 .drawing {

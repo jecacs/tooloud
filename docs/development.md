@@ -4,7 +4,7 @@
 
 ## Current checkpoint
 
-**26 December 2026 · Desktop editor.** The [wide and compact frame](compatibility/score-workspace.md#wide-and-compact-windows) retains the linked guitar edit at 125%. See the [work queue](#desktop-ui-work-queue) for delivered increments, remaining commands and their dependencies. Repeat [UI-08](plan/ui.md#ui-08) with each change. Native Mac qualification remains open.
+**26 December 2026 · Desktop editor.** The [wide and compact frame](compatibility/score-workspace.md#wide-and-compact-windows) retains the linked guitar edit at 125%. Try [panning the fixed-width sheet](../apps/desktop/README.md#pan-a-fixed-page) or [following playback](../apps/desktop/README.md#follow-the-preview-display). See the [work queue](#desktop-ui-work-queue) for delivered increments, remaining commands and their dependencies. Repeat [UI-08](plan/ui.md#ui-08) with each change. Native Mac qualification remains open.
 
 **26 December 2026 · Integrated Linux editor, audio and storage.** Start with [bar 16 into bar 17](compatibility/playback-follow.md), then [edit and reopen one chord](../apps/desktop/README.md#shape-one-note-in-a-chord). The score, TAB and preview read one revision. The editor supports [five more fretted marks](compatibility/fretted-articulation-core.md), [qualified GP import](compatibility/articulation-import.md) and [blank final measures](compatibility/gp-blank-bars.md). Keep the import worker, session and window together. Older project readers can refuse a [marked version or recent edit](compatibility/articulation-storage.md#record-compatibility).
 
@@ -159,15 +159,15 @@ The [desktop UI plan](plan/ui.md) breaks down the editor work within [S2, S4 and
 | ID | Priority | State | First outcome | Start and dependencies |
 | --- | --- | --- | --- | --- |
 | [UI-01](plan/ui.md#ui-01) | P0 | [Verified on Linux](compatibility/score-workspace.md#wide-and-compact-windows) | Wide and compact frame, pane controls and linked editing | Keep the UI-08 checks and qualify macOS separately |
-| [UI-02](plan/ui.md#ui-02) | P0 | Planned | Navigate a zoomed sheet without losing the selected tone | After UI-01, agree on the viewport and zoom behavior with UI-03 |
+| [UI-02](plan/ui.md#ui-02) | P0 | In progress · 02a and fixed width on Linux | [Pan a fixed page](../apps/desktop/README.md#pan-a-fixed-page) | Fixed and flowing layouts are available. Other page arrangements and printing remain open. |
 | [UI-03](plan/ui.md#ui-03) | P0 | In progress · 03a display on Linux | [Follow the preview display](../apps/desktop/README.md#follow-the-preview-display) | Document lifetimes, additional transport tools and independent tabs remain open. |
 | [UI-04](plan/ui.md#ui-04) | P0 | In progress · 04a on Linux | [Use the editing palette](../apps/desktop/README.md#use-the-editing-palette) | Editing the disabled families needs separate musical commands. Voice, lyrics and automation remain open. |
 | [UI-05](plan/ui.md#ui-05) | P0 | In progress · 05a on Linux | [Inspect the score and track](../apps/desktop/README.md#inspect-the-score-and-track) | Editing metadata, tuning changes and mastering need their owning services. |
 | [UI-06](plan/ui.md#ui-06) | P0 | In progress · 06a on Linux | [Read the track map](../apps/desktop/README.md#read-the-track-map) | Whole-score summaries, section data and independent track mixing remain open. |
-| [UI-07](plan/ui.md#ui-07) | P1 | Planned | Legible score page with correct musical anchors | After UI-02 establishes page geometry. Credits use UI-05 metadata |
-| [UI-08](plan/ui.md#ui-08) | P0 | In progress | [Frame checks](compatibility/score-workspace.md#reproduction-and-qualification) with UI-01 | Extend to each affected workflow before delivery |
+| [UI-07](plan/ui.md#ui-07) | P1 | Planned | Legible score page with correct musical anchors | Start page spacing on the fixed layout. Credits use UI-05 metadata |
+| [UI-08](plan/ui.md#ui-08) | P0 | In progress | [Frame checks](compatibility/score-workspace.md#reproduction-and-qualification) with UI-01 and [linked editor workflows](../apps/desktop/README.md#score-workspace) | Extend to each affected workflow before delivery |
 
-**Parallel work.** With the UI-01 frame in place, UI-02 through UI-06 can proceed on separate files. The integrator owns changes in shared `App.tsx`, shared styles, icon definitions, keyboard routing and test helpers. Agree on those edits before splitting work. Give each command or protocol change a single owner and integrate it before dependent actions become available. UI-07 follows the sheet geometry work. Run UI-08 throughout.
+**Parallel work.** The first UI-02 through UI-06 increments share the UI-01 frame. Further changes can proceed on separate files. The integrator owns changes in shared `App.tsx`, shared styles, icon definitions, keyboard routing and test helpers. Agree on those edits before splitting work. Give each command or protocol change a single owner and integrate it before dependent actions become available. UI-07 follows the sheet geometry work. Run UI-08 throughout.
 
 **Delivery.** Start each task on current main. Review and deliver each completed change under the [project delivery rule](../AGENTS.md#deliver-completed-features) as soon as its checks pass. Preserve other work when main advances and repeat affected checks. Record the delivered revision, evidence and next unfinished action here. A missing Mac check stays open for that platform while portable work continues.
 
@@ -360,6 +360,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-26 | UI-06a · Linux | [Read the track map](../apps/desktop/README.md#read-the-track-map) | Whole-score summaries, section data and independent track mixing remain open. |
 | 2026-12-26 | UI-04a · Linux | [Use the editing palette](../apps/desktop/README.md#use-the-editing-palette) | Editing the disabled families needs separate musical commands. Voice, lyrics and automation remain open. |
 | 2026-12-26 | UI-03a · Linux | [Follow the preview display](../apps/desktop/README.md#follow-the-preview-display) | Document lifetimes, additional transport tools and independent tabs remain open. |
+| 2026-12-26 | UI-02a · Linux | [Pan a fixed page](../apps/desktop/README.md#pan-a-fixed-page) | Fixed and flowing layouts are available. Other page arrangements and printing remain open. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

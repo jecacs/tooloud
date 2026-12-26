@@ -579,7 +579,17 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     page.locator("body"),
   ];
   const backToScore = [
-    ...["Edit", "Bar", "Editing palette", "Global view", "Inspector", "Smaller", "Larger", "Undo"].map(button),
+    ...[
+      "Edit",
+      "Bar",
+      "Editing palette",
+      "Global view",
+      "Inspector",
+      "Smaller",
+      "Larger",
+      "Fixed page width",
+      "Undo",
+    ].map(button),
     ...["Play MIDI preview", "Next bar", "Loop bar"].map((name) =>
       transport.getByRole("button", { name, exact: true }),
     ),

@@ -214,6 +214,7 @@ interface Props {
   readonly editor: Editor;
   readonly state: EditorState;
   readonly scale: number;
+  readonly fixedPageWidth: number | null;
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
@@ -253,6 +254,7 @@ export function Score({
   editor,
   state,
   scale,
+  fixedPageWidth,
   createRenderer,
   onMeasureContext,
   drawingGate,
@@ -266,6 +268,7 @@ export function Score({
   goToBar,
 }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
+  const editable = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const around = useRef<HTMLDivElement>(null);
   const caret = useRef<HTMLDivElement>(null);
@@ -280,15 +283,21 @@ export function Score({
   const parked = paused?.ticket === follow ? paused.page : null;
   const playbackPage = follow?.page ?? parked;
   const away = playbackPage !== null;
-  const saved = useRef<{ owner: number; shown: Shown | null; width: number; height: number; at: ScrollPlace } | null>(
-    null,
-  );
+  const saved = useRef<{
+    owner: number;
+    shown: Shown | null;
+    width: number;
+    viewportWidth: number;
+    height: number;
+    at: ScrollPlace;
+  } | null>(null);
   const moved = useRef<ScrollPlace | null>(null);
   const browse = useRef<{ shown: Shown | null; caretX: number; caretY: number } | null>(null);
   const blockClick = useRef(false);
   const [stage, setStage] = useState<Stage | null>(null);
   const [installed, setInstalled] = useState<Installed | null>(null);
   const [width, setWidth] = useState(0);
+  const [viewportWidth, setViewportWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [failure, setFailure] = useState<string | null>(null);
   const [barWait, setBarWait] = useState(false);
@@ -304,15 +313,17 @@ export function Score({
     () => ({ score: scoreForTrack(score, part), width, scale }),
     [drawing, width, scale, attempt],
   );
+  const room = Math.min(width, viewportWidth);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the sheet keeps its first renderer
   useLayoutEffect(() => {
-    const [outer, inner] = [sheet.current, host.current];
-    if (!outer || !inner) return;
+    const [outer, viewport, inner] = [sheet.current, editable.current, host.current];
+    if (!outer || !viewport || !inner) return;
     const created = new Stage(inner, createRenderer());
     setStage(created);
     const observer = new ResizeObserver(() => {
       setWidth(inner.clientWidth);
+      setViewportWidth(viewport.clientWidth);
       setHeight(outer.clientHeight);
     });
     observer.observe(outer);
@@ -327,7 +338,8 @@ export function Score({
   useLayoutEffect(() => {
     // Zoom, resize and retries can retire the layout without changing the score.
     contextTicket.current += 1;
-    if (!stage || request.width === 0) return;
+    // At fixed zoom, CSS can size the paper before the observer reports the new width.
+    if (!stage || request.width === 0 || host.current?.clientWidth !== request.width) return;
     let active = true;
     stage.show(request).then(
       (result) => {
@@ -397,7 +409,7 @@ export function Score({
   const [settled, setSettled] = useState(state);
   if (current && settled !== state) setSettled(state);
   const marked = current ? state : settled;
-  const marks = shown && marksOf(shown.layout.geometry, marked, width);
+  const marks = shown && marksOf(shown.layout.geometry, marked, room);
   const typed = current ? state.typed : "";
   const music = current && marks;
   const question = state.problem !== null && state.problem.kind !== "refused";
@@ -585,8 +597,16 @@ export function Score({
 
   const rememberEditing = () => {
     const outer = sheet.current;
-    if (!outer || !follow?.enabled || saved.current) return;
-    saved.current = { owner: follow.owner, shown, width, height: outer.clientHeight, at: scrollPlace(outer) };
+    const viewport = editable.current;
+    if (!outer || !viewport || !follow?.enabled || saved.current) return;
+    saved.current = {
+      owner: follow.owner,
+      shown,
+      width,
+      viewportWidth: viewport.clientWidth,
+      height: outer.clientHeight,
+      at: scrollPlace(outer),
+    };
   };
 
   function showCaret() {
@@ -624,6 +644,7 @@ export function Score({
           current &&
           previous.shown === current &&
           previous.width === host.current?.clientWidth &&
+          previous.viewportWidth === editable.current?.clientWidth &&
           previous.height === outer.clientHeight
         ) {
           clipScroll(outer, previous.at.left, previous.at.top);
@@ -645,6 +666,7 @@ export function Score({
     caretY,
     shown,
     width,
+    room,
     height,
     state.problem,
     state.waiting,
@@ -967,6 +989,8 @@ export function Score({
       aria-label="Score"
       aria-describedby="caret-text"
       aria-activedescendant={state.problem?.kind === "choose" ? "picked" : undefined}
+      data-fixed-page={fixedPageWidth !== null || undefined}
+      style={fixedPageWidth === null ? undefined : ({ "--fixed-page-width": `${fixedPageWidth}px` } as CSSProperties)}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the score is the editor
       tabIndex={0}
       onKeyDown={onKeyDown}
@@ -988,6 +1012,7 @@ export function Score({
         if (
           follow?.enabled &&
           host.current?.clientWidth === width &&
+          editable.current?.clientWidth === viewportWidth &&
           event.currentTarget.clientHeight === height &&
           (!expected || expected.left !== scrollLeft || expected.top !== scrollTop)
         ) {
@@ -1018,7 +1043,7 @@ export function Score({
           )}
         </div>
       )}
-      <div className="editable-score" inert={away}>
+      <div ref={editable} className="editable-score" inert={away}>
         {first > 1 && <MoreBars label="Earlier bars" onUse={() => void goToBar(first - 1)} />}
         {showSeparateMessage && <Message box={message} editor={editor} state={state} guide={null} width={width} />}
         {barWait && !state.problem && (

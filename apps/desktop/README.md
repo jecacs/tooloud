@@ -74,6 +74,12 @@ The display shows the active instrument, the current bar and the total written l
 
 On a wide display the time reading uses the same sample clock as the playhead. It gives elapsed time in the full performance and total duration. Starting later in the score and wrapping a loop use that same timeline. The reading disappears on Stop or if a valid timing map is missing. In a compact window the display favors the instrument, position, scope and meter. The [display tests](test/transport-display.chrome.ts) exercise both supported test rates, loop boundaries, narrow windows and interrupted playback.
 
+## Pan a fixed page
+
+The sheet starts in flowing mode. The **Fixed page width** button next to **Larger** keeps a fixed engraving width while the surrounding panes open or close. It belongs to this window. It does not change the score or add an Undo step. The width is 1280 CSS pixels at 100%, 1600 at 125% and 2560 at 200%. Dense measures may need additional space.
+
+Open **Guitar riff, 256 bars**, zoom to 125%, turn on **Fixed page width** and scroll the sheet across and down. Click the same tone on the staff and in TAB, then hide the inspector. The bar layout stays in place. Use the same switch to fit the available space again. The [page tests](test/page-width.chrome.ts) check linked selection, an unfinished fret and late drawings across changes of width.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.
