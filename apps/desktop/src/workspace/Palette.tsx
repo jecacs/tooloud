@@ -1,5 +1,5 @@
 import type { NoteBase } from "@too-loud/notation-adapter";
-import type { ReactNode } from "react";
+import { type ReactNode, useSyncExternalStore } from "react";
 import {
   BASES,
   currentBar,
@@ -64,9 +64,6 @@ const playingTools: readonly PlannedTool[] = [
 ];
 
 const notationTools: readonly PlannedTool[] = [
-  ["Chord diagram", "diagram"],
-  ["Scale diagram", "scale"],
-  ["Section marker", "section"],
   ["Timer", "clock"],
   ["Stem up", "stemUp"],
   ["Stem down", "stemDown"],
@@ -101,6 +98,21 @@ function planned(tools: readonly PlannedTool[], reason: string) {
   return tools.map(([label, glyph]) => unavailable(label, reason, <PaletteGlyph name={glyph} />));
 }
 
+function SectionMarkerTool({ editor, onEdit }: { readonly editor: Editor; readonly onEdit: (() => void) | undefined }) {
+  // Queue availability can change between published score states. Only this button needs that update.
+  const available = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.sectionAvailable);
+  return (
+    <Tool
+      label="Section marker"
+      disabled={!available || !onEdit}
+      disabledReason="Finish the current action and place the caret in a bar"
+      onUse={() => onEdit?.()}
+    >
+      <PaletteGlyph name="section" />
+    </Tool>
+  );
+}
+
 interface Action {
   readonly label: string;
   readonly key: string;
@@ -118,6 +130,7 @@ export function Palette({
   dynamicAttackReady = false,
   dynamicBarReady = false,
   editingBlocked = false,
+  onEditSection,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
   readonly editor: Editor;
@@ -127,6 +140,7 @@ export function Palette({
   readonly dynamicAttackReady?: boolean;
   readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
+  readonly onEditSection?: () => void;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
   const perform = (gesture: Gesture) => () => {
@@ -498,6 +512,9 @@ export function Palette({
       <div className="palette-section">
         <h2>Notation</h2>
         <fieldset className="palette-grid" aria-label="Annotations and notation">
+          {unavailable("Chord diagram", "This score annotation is unavailable", <PaletteGlyph name="diagram" />)}
+          {unavailable("Scale diagram", "This score annotation is unavailable", <PaletteGlyph name="scale" />)}
+          <SectionMarkerTool editor={editor} onEdit={onEditSection} />
           {planned(notationTools, "This score annotation is unavailable")}
           {unavailable("Score text", "Score text placement is unavailable", <span className="palette-type">Txt</span>)}
         </fieldset>

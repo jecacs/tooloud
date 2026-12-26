@@ -669,6 +669,7 @@ fn shared_place(fact: Dependency) -> Option<Place> {
         | Dependency::Tempo
         | Dependency::Track(_)
         | Dependency::SongMetadata
+        | Dependency::SectionLabels
         | Dependency::Document => None,
     }
 }
@@ -731,7 +732,8 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
-        | Command::SetSongMetadata { .. } => None,
+        | Command::SetSongMetadata { .. }
+        | Command::SetSection { .. } => None,
     };
     let (first, second) = match *result {
         CommandResult::ClipAdded { clip, .. } | CommandResult::ClipUnlinked { clip } => {
@@ -781,7 +783,8 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::MeasureLengthChanged { .. }
         | CommandResult::MeasureDeleted { .. }
         | CommandResult::MeasuresCopied { .. }
-        | CommandResult::SongMetadataSet => (None, None),
+        | CommandResult::SongMetadataSet
+        | CommandResult::SectionSet { .. } => (None, None),
     };
     named.into_iter().chain(first).chain(second).collect()
 }

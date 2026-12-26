@@ -21,6 +21,8 @@ use crate::{
 pub enum ValueError {
     /// A song credit is too long or contains surrounding whitespace or forbidden characters.
     InvalidSongMetadata,
+    /// A rehearsal label is empty, too long or contains forbidden characters.
+    InvalidSectionLabel,
     /// Identity value zero is reserved as the nil identity.
     NilIdentity,
     /// A fraction had a zero denominator.
@@ -144,6 +146,7 @@ pub enum ValueError {
 impl fmt::Display for ValueError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSectionLabel => formatter.write_str("invalid section label"),
             Self::InvalidSongMetadata => formatter.write_str(
                 "song credits must be single lines of at most 160 characters without surrounding whitespace or forbidden characters",
             ),
@@ -479,6 +482,12 @@ pub enum StructureError {
     /// A timeline would hold more repeat markers than
     /// [`Timeline::MAX_OCCURRENCES`](crate::Timeline::MAX_OCCURRENCES).
     TooManyRepeatMarkers,
+    /// Section labels exceed the maximum size of the written grid.
+    TooManySectionLabels,
+    /// A section label names a measure outside the written grid.
+    UnknownSectionMeasure(MeasureId),
+    /// A measure has more than one section label.
+    DuplicateSectionLabel(MeasureId),
     /// Two grace events share an identity.
     DuplicateGraceEvent(GraceEventId),
     /// Two grace events in one voice share the same position and sequence slot.
@@ -842,6 +851,13 @@ impl fmt::Display for StructureError {
                 "a timeline holds at most {} written tempo marks",
                 crate::Timeline::MAX_WRITTEN_TEMPOS
             ),
+            Self::TooManySectionLabels => formatter.write_str("too many section labels"),
+            Self::UnknownSectionMeasure(measure) => {
+                write!(formatter, "section label for unknown measure {measure:?}")
+            }
+            Self::DuplicateSectionLabel(measure) => {
+                write!(formatter, "multiple section labels for measure {measure:?}")
+            }
             Self::TooManyRepeatMarkers => write!(
                 formatter,
                 "a timeline holds at most {} repeat markers",

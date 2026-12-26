@@ -1,4 +1,4 @@
-import { LayoutMode, model, rendering, Settings } from "@coderline/alphatab/core";
+import { LayoutMode, model, NotationElement, type platform, rendering, Settings } from "@coderline/alphatab/core";
 import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
@@ -37,7 +37,12 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   try {
     renderer.width = width;
     if (!renderer.canvas) throw new Error("alphaTab has no canvas.");
-    drawing.rows.printOn(renderer.canvas, scale);
+    const resources = settings.display.resources;
+    drawing.rows.printOn(renderer.canvas, resources.tablatureFont, scale);
+    const markerFont = resources.elementFonts.get(NotationElement.EffectMarker);
+    if (markerFont && score.measures.some(({ section }) => section)) {
+      fitSectionLabels(renderer.canvas, markerFont, width, scale);
+    }
     const overhang = keepSignsApart(renderer, scale);
     const pieces: Layout["pieces"][number][] = [];
     const systems = new Map<number, number>();
@@ -61,6 +66,42 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   } finally {
     renderer.destroy();
   }
+}
+
+/** Let alphaTab place the effect above the music and use its SVG text escaping. */
+function fitSectionLabels(canvas: platform.ICanvas, font: model.Font, pageWidth: number, scale: number): void {
+  const maxWidth = 10 * font.size;
+  const pageRight = (pageWidth - PADDING) / scale;
+  const context = globalThis.document?.createElement("canvas").getContext("2d");
+  if (context) context.font = font.toCssString(scale);
+  const measure = canvas.measureText.bind(canvas);
+  const print = canvas.fillText.bind(canvas);
+
+  const widthOf = (text: string): number => {
+    const metrics = context?.measureText(text);
+    return metrics ? Math.max(metrics.width, metrics.actualBoundingBoxRight) / scale : measure(text).width;
+  };
+  const fit = (text: string, width: number): string => {
+    if (widthOf(text) <= width) return text;
+    const ellipsis = "…";
+    if (widthOf(ellipsis) > width) return "";
+    const letters = [...text];
+    do {
+      letters.pop();
+      text = letters.join("") + ellipsis;
+    } while (widthOf(text) > width);
+    return text;
+  };
+
+  canvas.measureText = (text) => {
+    const size = measure(text);
+    // Give the effect band the width of the ink for collision and attribution placement.
+    return canvas.font === font ? { width: widthOf(fit(text, maxWidth)), height: size.height } : size;
+  };
+  canvas.fillText = (text, x, y) => {
+    const visible = canvas.font === font ? fit(text, Math.min(maxWidth, pageRight - x)) : text;
+    print(visible, x, y);
+  };
 }
 
 /** What alphaTab knows about the width of a bar, in its own units. Its types leave this out. */

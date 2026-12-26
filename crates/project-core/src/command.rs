@@ -15,9 +15,9 @@ use crate::{
     FrettedInstrument, GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset,
     MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId,
     OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId,
-    RepeatMarker, ReviewId, Revision, SessionId, SongMetadata, SourceFrame, SourceId, SourceRange,
-    SpelledPitch, StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature,
-    TrackId, TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
+    RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata, SourceFrame, SourceId,
+    SourceRange, SpelledPitch, StaffId, StringNumber, StructureError, TempoError, TempoMark,
+    TimeSignature, TrackId, TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -109,6 +109,13 @@ pub enum Command {
     SetSongMetadata {
         /// The complete set of credits, including empty fields.
         metadata: SongMetadata,
+    },
+    /// Sets or clears a rehearsal label in a trusted local edit.
+    SetSection {
+        /// The existing written measure.
+        measure: MeasureId,
+        /// The complete label, or absence to clear it.
+        label: Option<SectionLabel>,
     },
     /// Inserts a new event with one note into a voice. The service issues the
     /// event and note identities.
@@ -478,9 +485,9 @@ pub enum Command {
         kind: MeasureKind,
     },
     /// Deletes a measure from the grid and form, removing all events, grace
-    /// events, ties, staff markings, repeat markers and written tempos attached
-    /// to it. Refuses if it is the last measure, empties the form, or breaks
-    /// any clip's [`OccurrenceLink`](crate::OccurrenceLink).
+    /// events, ties, staff markings, repeat markers, written tempos and the
+    /// section label attached to it. Refuses if it is the last measure,
+    /// empties the form, or breaks any clip's [`OccurrenceLink`](crate::OccurrenceLink).
     DeleteMeasure {
         /// The measure to delete.
         measure: MeasureId,
@@ -657,6 +664,11 @@ impl Command {
 pub enum CommandResult {
     /// The batch assigned the song credits.
     SongMetadataSet,
+    /// The batch assigned or cleared a rehearsal label.
+    SectionSet {
+        /// The written measure holding the label.
+        measure: MeasureId,
+    },
     /// A note was inserted as a new event.
     NoteInserted {
         /// The new event.

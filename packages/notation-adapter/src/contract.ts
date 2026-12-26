@@ -133,6 +133,7 @@ export interface MeasureHead {
   /** The bar number, counted from 1 in the whole score. */
   readonly number: number;
   readonly meter: { readonly beats: number; readonly unit: number } | null;
+  readonly section?: string;
 }
 
 /** A run of measures at one revision. */

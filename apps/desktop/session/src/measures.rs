@@ -573,7 +573,11 @@ impl CapturedBar {
     }
 }
 
-fn endpoint(grid: &[Measure], names: &Names, endpoint: &BarEndpoint) -> Result<usize, Refusal> {
+pub(crate) fn endpoint(
+    grid: &[Measure],
+    names: &Names,
+    endpoint: &BarEndpoint,
+) -> Result<usize, Refusal> {
     let index = endpoint
         .number
         .checked_sub(1)

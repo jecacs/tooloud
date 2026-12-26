@@ -42,6 +42,7 @@ impl Draft<'_> {
         match *command {
             // These operations require a trusted local edit.
             Command::SetSongMetadata { .. }
+            | Command::SetSection { .. }
             | Command::PlaceEvent { .. }
             | Command::SetLetRing { .. }
             | Command::SetPalmMute { .. }

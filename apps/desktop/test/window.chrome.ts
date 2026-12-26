@@ -655,6 +655,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Accent",
       "Heavy accent",
       "Tenuto",
+      "Section marker",
       "Next beat",
       "Next measure",
     ].map(button),
@@ -708,6 +709,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     expect(await button(label).isDisabled()).toBe(true);
   }
   await button("Delete note or rest").focus();
+  await window.press("Tab");
+  expect(await button("Section marker").evaluate((control) => control === document.activeElement)).toBe(true);
   await window.press("Tab");
   expect(await button("Next beat").evaluate((control) => control === document.activeElement)).toBe(true);
   expect(window.complaints).toEqual([]);

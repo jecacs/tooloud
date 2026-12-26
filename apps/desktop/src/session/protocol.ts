@@ -54,9 +54,11 @@ export interface SongMetadata {
 
 export const EMPTY_SONG_METADATA: SongMetadata = { title: "", artist: "", author: "" };
 
-/** One project edit. Song information is submitted on its own. */
+/** One project edit. Song information and section markers are submitted on their own. */
 export type Edit =
   | ({ readonly do: "setSongMetadata" } & SongMetadata)
+  /** An empty label explicitly removes the mark from this written bar. */
+  | { readonly do: "setSection"; readonly at: BarPoint; readonly label: string }
   | { readonly do: "insertFret"; readonly at: Place; readonly value: WrittenValue; readonly stop: Stop }
   | {
       readonly do: "insertWritten";

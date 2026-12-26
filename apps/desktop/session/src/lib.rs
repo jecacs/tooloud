@@ -28,8 +28,8 @@ use librecompose_project_core::{
     Action as CoreAction, Command, CommandError, CommandResult, CommandService, Dynamic, EditError,
     Event, EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId,
     MeasurePosition, NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt,
-    RegionSpan, Rejection, Request, Revision, SessionId, SongMetadata, StaffId, StringNumber,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    RegionSpan, Rejection, Request, Revision, SectionLabel, SessionId, SongMetadata, StaffId,
+    StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -451,6 +451,17 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit("record bytes"))
+                            if matches!(&request.action, CoreAction::Edit { commands, .. }
+                                if matches!(commands.as_slice(), [Command::SetSection { .. }])) =>
+                        {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "sectionStorageLimit",
+                                "This label would exceed the local project snapshot limit.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::Limit(_))
                             if matches!(&intent.action, Action::Edit { edits }
                                 if edits.iter().any(Edit::is_dynamic)) =>
@@ -615,6 +626,12 @@ impl Session {
                         "Apply the song credits in a separate edit.",
                     )));
                 }
+                if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::SetSection(_))) {
+                    return Err(Refused::Action(refuse(
+                        "mixedSectionEdits",
+                        "Apply a section label in a separate edit.",
+                    )));
+                }
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
                     commands.push(self.command(edit, &commands, wish)?);
@@ -758,6 +775,24 @@ impl Session {
                     ))
                 })?,
             },
+            Edit::SetSection(SectionEdit { at, label }) => {
+                let grid = self.snapshot().timeline().measures();
+                let index = measures::endpoint(grid, &self.names, at).map_err(Refused::Action)?;
+                let label = if label.is_empty() {
+                    None
+                } else {
+                    Some(SectionLabel::new(label).map_err(|_| {
+                        Refused::Action(refuse(
+                            "badSectionLabel",
+                            format!(
+                                "A section label must fit on one line of up to {} characters, without leading or trailing whitespace, control characters or text-direction controls.",
+                                SectionLabel::MAX_SCALARS
+                            ),
+                        ))
+                    })?)
+                };
+                Command::SetSection { measure: grid[index].id(), label }
+            }
             Edit::SetDynamic(SetDynamicEdit { staff, measure, onset, level }) => {
                 self.dynamic_command(staff, measure, *onset, Some(*level))?
             }

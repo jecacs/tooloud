@@ -8,6 +8,11 @@
   color: var(--muted);
 }
 
+.global-view .whole-score-map[data-active-section] {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+
 .whole-score-range {
   flex: none;
   white-space: nowrap;
@@ -75,6 +80,7 @@
 }
 
 .whole-score-divider,
+.whole-score-sections,
 .whole-score-window,
 .whole-score-selection,
 .whole-score-caret,
@@ -87,6 +93,11 @@
 .whole-score-divider {
   stroke: var(--panel-inset);
   stroke-width: 0.7;
+}
+
+.whole-score-sections {
+  stroke: var(--focus);
+  stroke-width: 1.25;
 }
 
 .whole-score-window {
@@ -155,7 +166,20 @@
   pointer-events: none;
 }
 
-.whole-score-map:not(:has(.whole-score-lanes:is(:hover, :focus-visible))) .whole-score-location {
+.whole-score-map[data-active-section] .whole-score-location {
+  position: static;
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 1px 0;
+  border: 0;
+  background: transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.whole-score-map:not([data-active-section]):not(:has(.whole-score-lanes:is(:hover, :focus-visible)))
+  .whole-score-location {
   clip-path: inset(50%);
 }
 

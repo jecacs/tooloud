@@ -8,6 +8,7 @@ import {
   type Gesture,
   isFretted,
   isTechnique,
+  type SectionDraft,
   type SongInformationDraft,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
@@ -23,6 +24,7 @@ import { boundsOf } from "./workspace/MeasureSelection.tsx";
 import { activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
+import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
 import "./workspace/frame.css";
@@ -91,6 +93,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
+  const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [fixedPage, setFixedPage] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -127,7 +130,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     }
   };
 
-  const restoreFromSongInformation = useCallback(() => {
+  const restoreFromTextDraft = useCallback(() => {
     const current = editor.state();
     if (current && !chooserOpen(editor, current)) focusScore();
   }, [editor]);
@@ -136,6 +139,22 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     if (songInformationDisabled || navigationPending() || chooserOpen(editor, editor.state())) return;
     const draft = editor.beginSongInformation();
     if (draft) setSongDraft(draft);
+  };
+
+  const sectionBlocked = songInformationDisabled || barActionsBlocked;
+  const editSection = () => {
+    const live = editor.state();
+    if (
+      sectionBlocked ||
+      !live ||
+      live !== state ||
+      !editor.sectionAvailable() ||
+      chooserOpen(editor, live) ||
+      !drawingGate.current?.(live)
+    )
+      return;
+    const draft = editor.beginSection(live);
+    if (draft) setSectionDraft(draft);
   };
 
   const navigate = async (gesture: Gesture, onReveal?: () => void) => {
@@ -376,7 +395,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         state={state}
         activateTrack={!inspector && !global ? activateTrack : undefined}
         onImportPanelChange={setImportPanelOpen}
-        draftingSongInformation={songDraft !== null}
+        draftingText={songDraft !== null || sectionDraft !== null}
       />
       {state && palette && (
         <Palette
@@ -387,6 +406,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           dynamicAttackReady={dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
           dynamicBarReady={dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked}
+          {...(!sectionBlocked && { onEditSection: editSection })}
           onUse={onPaletteInput}
         />
       )}
@@ -455,7 +475,15 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           basis={songDraft}
           onClose={() => setSongDraft(null)}
-          restoreFocus={restoreFromSongInformation}
+          restoreFocus={restoreFromTextDraft}
+        />
+      )}
+      {sectionDraft && (
+        <SectionDialog
+          editor={editor}
+          basis={sectionDraft}
+          onClose={() => setSectionDraft(null)}
+          restoreFocus={restoreFromTextDraft}
         />
       )}
       {state?.barDecision && !editor.project().prompt && (
@@ -522,13 +550,13 @@ function DocumentStrip({
   state,
   activateTrack,
   onImportPanelChange,
-  draftingSongInformation,
+  draftingText,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly activateTrack: ActivateTrack | undefined;
   readonly onImportPanelChange: (open: boolean) => void;
-  readonly draftingSongInformation: boolean;
+  readonly draftingText: boolean;
 }) {
   const byPointer = useRef(false);
   const project = state?.page.project;
@@ -591,7 +619,7 @@ function DocumentStrip({
         project={project}
         ready={state !== null}
         focusScore={focusScore}
-        draftingSongInformation={draftingSongInformation}
+        draftingText={draftingText}
       />
       {state && activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
       <SongFeedback editor={editor} />

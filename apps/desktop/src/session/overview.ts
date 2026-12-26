@@ -12,9 +12,11 @@ export interface Overview {
   readonly session: Name;
   readonly revision: string;
   readonly measureCount: number;
-  readonly measures: readonly BarPoint[];
+  readonly measures: readonly OverviewMeasure[];
   readonly parts: readonly OverviewPart[];
 }
+
+export type OverviewMeasure = BarPoint & { readonly section?: string };
 
 export interface OverviewPart {
   readonly part: Name;

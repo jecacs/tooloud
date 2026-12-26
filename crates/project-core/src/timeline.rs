@@ -17,12 +17,12 @@ use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
 use std::sync::Arc;
 
-use crate::media::bounded;
 use crate::{
     LocalOffset, MeasureId, MeasureKind, MeasurePosition, OrdinaryLength, PerformancePosition,
     Rational, StructureError, TempoChange, TempoError, TempoMap, TempoMark, TimeSignature,
     ValueError,
 };
+use crate::{media::bounded, project::valid_single_line};
 
 /// One measure of the grid, identified independently of its index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,6 +120,40 @@ impl Measure {
     /// Returns whether this measure is an explicit pickup measure.
     pub const fn is_pickup(&self) -> bool {
         matches!(self.kind, MeasureKind::Pickup)
+    }
+}
+
+/// A nonempty rehearsal label at the start of a written measure.
+#[derive(Clone, Eq, PartialEq)]
+pub struct SectionLabel(Arc<str>);
+
+impl SectionLabel {
+    /// The greatest number of Unicode scalar values in one label.
+    pub const MAX_SCALARS: usize = 32;
+
+    /// Preserves the supplied text after validating it as one line.
+    ///
+    /// Rejects empty labels, surrounding whitespace, control characters,
+    /// line and paragraph separators, and directional embeddings, overrides
+    /// and isolates. An absent label is represented separately.
+    pub fn new(text: &str) -> Result<Self, ValueError> {
+        if text.is_empty() || !valid_single_line(text, Self::MAX_SCALARS) {
+            return Err(ValueError::InvalidSectionLabel);
+        }
+        Ok(Self(text.into()))
+    }
+
+    /// Returns the authored label.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SectionLabel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SectionLabel")
+            .finish_non_exhaustive()
     }
 }
 
@@ -352,11 +386,10 @@ impl fmt::Debug for Form {
     }
 }
 
-/// The grid, form and tempo map of a project.
+/// The grid, form, tempo map and written section labels of a project.
 ///
-/// Cloning a timeline is cheap: its lists are shared, never copied. Two
-/// timelines are equal when their grid, form and tempo changes are, so a
-/// changed tempo or form is a change of the music.
+/// Clones share their immutable collections. Equality includes authored
+/// sections, which do not affect playback.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Timeline {
     measures: Arc<[Measure]>,
@@ -367,6 +400,7 @@ pub struct Timeline {
     tempo: TempoMap,
     repeat_markers: Arc<[RepeatMarker]>,
     written_tempos: Arc<[WrittenTempo]>,
+    sections: Arc<HashMap<MeasureId, SectionLabel>>,
 }
 
 impl Timeline {
@@ -417,6 +451,7 @@ impl Timeline {
             tempo: TempoMap::default(),
             repeat_markers: Arc::from([]),
             written_tempos: Arc::from([]),
+            sections: Arc::default(),
         })
     }
 
@@ -537,6 +572,61 @@ impl Timeline {
         })
     }
 
+    /// Replaces the section labels, retaining at most one per written measure.
+    ///
+    /// Rejects duplicate or unknown measures and limits input to
+    /// [the maximum size of the grid](Self::MAX_OCCURRENCES).
+    pub fn with_section_labels(
+        self,
+        labels: impl IntoIterator<Item = (MeasureId, SectionLabel)>,
+    ) -> Result<Self, StructureError> {
+        let labels = labels.into_iter();
+        if labels.size_hint().0 > Self::MAX_OCCURRENCES {
+            return Err(StructureError::TooManySectionLabels);
+        }
+        let mut sections = HashMap::new();
+        let mut written = None;
+        for (index, (measure, label)) in labels.enumerate() {
+            if index == Self::MAX_OCCURRENCES {
+                return Err(StructureError::TooManySectionLabels);
+            }
+            let written = written.get_or_insert_with(|| {
+                self.measures
+                    .iter()
+                    .map(Measure::id)
+                    .collect::<HashSet<_>>()
+            });
+            if !written.contains(&measure) {
+                return Err(StructureError::UnknownSectionMeasure(measure));
+            }
+            if sections.insert(measure, label).is_some() {
+                return Err(StructureError::DuplicateSectionLabel(measure));
+            }
+        }
+        Ok(Self {
+            sections: Arc::new(sections),
+            ..self
+        })
+    }
+
+    /// Returns the label at the start of this written measure, if any.
+    pub fn section_label(&self, measure: MeasureId) -> Option<&SectionLabel> {
+        self.sections.get(&measure)
+    }
+
+    /// Sets or clears a label after the draft has checked the target measure.
+    pub(crate) fn set_section(&mut self, measure: MeasureId, label: Option<&SectionLabel>) {
+        if self.section_label(measure) == label {
+            return;
+        }
+        let sections = Arc::make_mut(&mut self.sections);
+        if let Some(label) = label {
+            sections.insert(measure, label.clone());
+        } else {
+            sections.remove(&measure);
+        }
+    }
+
     /// Returns the ordinary repeat markers in written measure order.
     pub fn repeat_markers(&self) -> &[RepeatMarker] {
         &self.repeat_markers
@@ -638,7 +728,7 @@ impl Timeline {
 
     /// Rebuilds the timeline with updated measures and form while preserving
     /// its tempo map and filtering/keeping valid repeat markers and written
-    /// tempos.
+    /// tempos. Section labels follow surviving measure identities.
     pub(crate) fn with_measures_and_form(
         &self,
         measures: Vec<Measure>,
@@ -646,11 +736,23 @@ impl Timeline {
         repeat_markers: Vec<RepeatMarker>,
         written_tempos: Vec<WrittenTempo>,
     ) -> Result<Self, StructureError> {
-        let timeline = Timeline::new(measures)?
+        let mut timeline = Timeline::new(measures)?
             .with_form(order)?
             .with_tempo(self.tempo.clone())
             .with_repeat_markers(repeat_markers)?
             .with_written_tempos(written_tempos)?;
+        if !self.sections.is_empty() {
+            timeline.sections = Arc::new(
+                timeline
+                    .measures
+                    .iter()
+                    .filter_map(|measure| {
+                        let id = measure.id();
+                        self.section_label(id).map(|label| (id, label.clone()))
+                    })
+                    .collect(),
+            );
+        }
         Ok(timeline)
     }
 

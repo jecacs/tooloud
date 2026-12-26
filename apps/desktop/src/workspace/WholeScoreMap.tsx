@@ -11,7 +11,13 @@ import {
   useSyncExternalStore,
 } from "react";
 import { currentStop } from "../editor/editor.ts";
-import { type OverviewChannel, type OverviewPart, type OverviewState, overviewWidth } from "../session/overview.ts";
+import {
+  type OverviewChannel,
+  type OverviewMeasure,
+  type OverviewPart,
+  type OverviewState,
+  overviewWidth,
+} from "../session/overview.ts";
 import { activeTrack, describeActivity, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
 import { ignoreRepeatedActivation, trackStaff } from "./TrackButtons.tsx";
@@ -94,6 +100,8 @@ function Timeline({
   const inspected = currentCell(hover) ?? cursor;
   const inspectedPart = score.parts[inspected.track];
   const activity = data?.parts[inspected.track]?.bars[inspected.bar - start];
+  const section = data?.measures[inspected.bar - start]?.section;
+  const activeSection = data?.measures[active.bar - start]?.section;
   const status = failed ? "Whole-score activity unavailable" : "Loading whole-score activity…";
   const instruction = useId();
   const location = useId();
@@ -155,7 +163,7 @@ function Timeline({
       part.staves.map((staff) => staff.staff),
       staff,
     );
-    if (target) activateTrack(target, state, point);
+    if (target) activateTrack(target, state, { measure: point.measure, number: point.number });
   }
 
   function hit({ clientX, clientY }: Pick<PointerLocation, "clientX" | "clientY">): Cell | null {
@@ -245,7 +253,7 @@ function Timeline({
 
   const height = score.parts.length * LANE;
   return (
-    <div className="whole-score-map">
+    <div className="whole-score-map" data-active-section={activeSection !== undefined || undefined}>
       <span className="whole-score-range" title={`Whole-score bars ${start} to ${end}`}>
         {start === end ? start : `${start}–${end}`}
       </span>
@@ -282,6 +290,7 @@ function Timeline({
             onFocus={(event) => {
               if (event.currentTarget.matches(":focus-visible")) reveal(cursor.track);
             }}
+            onBlur={() => setFocus(null)}
             onKeyDown={key}
             onPointerDown={pointerDown}
             onPointerMove={pointerMove}
@@ -300,7 +309,7 @@ function Timeline({
             >
               {data && (
                 <>
-                  <ActivityLanes parts={data.parts} count={count} />
+                  <ActivityLanes parts={data.parts} measures={data.measures} />
                   <BarSpan
                     from={first}
                     to={last}
@@ -353,6 +362,11 @@ function Timeline({
       </span>
       <output className="whole-score-location" id={location} aria-label="Whole-score location">
         {inspectedPart && `${trackName(inspectedPart.instrument, state, inspected.track)} · Bar ${inspected.bar} · `}
+        {section !== undefined && (
+          <>
+            Section <bdi>{section}</bdi> ·{" "}
+          </>
+        )}
         {activity ? describeActivity(activity) : status}
       </output>
     </div>
@@ -386,12 +400,14 @@ function PageButton({
 
 const ActivityLanes = memo(function ActivityLanes({
   parts,
-  count,
+  measures,
 }: {
   readonly parts: readonly OverviewPart[];
-  readonly count: number;
+  readonly measures: readonly OverviewMeasure[];
 }) {
   const dividers = useId();
+  const count = measures.length;
+  const ticks = measures.map(({ section }, bar) => (section === undefined ? "" : `M${bar + 0.5} 0v5`)).join("");
   return (
     <>
       <defs>
@@ -414,6 +430,7 @@ const ActivityLanes = memo(function ActivityLanes({
             <path className="whole-score-notes" d={pitched} />
             <path className="whole-score-strokes" d={strokes} />
             <path className="whole-score-rests" d={rests} />
+            {ticks && <path className="whole-score-sections" d={ticks} />}
           </g>
         );
       })}

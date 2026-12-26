@@ -599,8 +599,8 @@ pub use tempo::{
     TempoMark,
 };
 pub use timeline::{
-    BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, Timeline,
-    WrittenTempo,
+    BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, SectionLabel,
+    Timeline, WrittenTempo,
 };
 pub use view::{GridView, PartView, StaffView, View, VoiceView};
 pub use work::{Change, Selection, WorkError, WorkRevision, WorkVersion};

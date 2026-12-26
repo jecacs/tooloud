@@ -344,6 +344,15 @@ impl Draft<'_> {
         let grid_changed = self.timeline.measures() != self.base_timeline.measures()
             || self.timeline.repeat_markers() != self.base_timeline.repeat_markers()
             || self.timeline.written_tempos() != self.base_timeline.written_tempos();
+        // Deleting a bar also deletes its label under the existing grid
+        // change. Only direct assignments of surviving labels write this fact.
+        let sections_changed = self.results.iter().any(|result| {
+            let CommandResult::SectionSet { measure } = *result else {
+                return false;
+            };
+            self.measures.contains_key(&measure)
+                && self.timeline.section_label(measure) != self.base_timeline.section_label(measure)
+        });
         let timeline = (self.timeline != *self.base_timeline).then_some(self.timeline);
         let media = (self.media != *self.base_media).then_some(self.media);
 
@@ -362,7 +371,8 @@ impl Draft<'_> {
             )
             .chain(structure_changed.then_some(Dependency::ScoreStructure))
             .chain(added_parts.into_iter().map(Dependency::PartStructure))
-            .chain(song_metadata.is_some().then_some(Dependency::SongMetadata));
+            .chain(song_metadata.is_some().then_some(Dependency::SongMetadata))
+            .chain(sections_changed.then_some(Dependency::SectionLabels));
         let writes = writes_of(&region, &placement, facts);
 
         // Past the budget the batch reads the whole document, which covers

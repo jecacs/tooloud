@@ -4,7 +4,7 @@ use crate::{
     Error,
     codec::{
         ArticulationRecord, ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord,
-        Pitch, Position, Rhythm, SongMetadataRecord, Stop, digest, encode,
+        Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop, digest, encode,
     },
 };
 use librecompose_project_core::*;
@@ -43,6 +43,11 @@ pub struct VersionId {
 pub enum Edit {
     /// Replaces the title, artist and music credit, including an explicit clear.
     SetSongMetadata { metadata: SongMetadata },
+    /// Sets or clears the rehearsal label of an existing written measure.
+    SetSection {
+        measure: MeasureId,
+        label: Option<SectionLabel>,
+    },
     /// Moves a note to the chosen stop and spells it in the concert key.
     ChangeFret {
         note: NoteId,
@@ -136,6 +141,7 @@ impl From<Edit> for Command {
     fn from(edit: Edit) -> Self {
         match edit {
             Edit::SetSongMetadata { metadata } => Self::SetSongMetadata { metadata },
+            Edit::SetSection { measure, label } => Self::SetSection { measure, label },
             Edit::ChangeFret {
                 note,
                 fingering,
@@ -265,6 +271,10 @@ impl TryFrom<&Command> for Edit {
         Ok(match *command {
             Command::SetSongMetadata { ref metadata } => Self::SetSongMetadata {
                 metadata: metadata.clone(),
+            },
+            Command::SetSection { measure, ref label } => Self::SetSection {
+                measure,
+                label: label.clone(),
             },
             Command::ChangeFret {
                 note,
@@ -680,6 +690,8 @@ type Slot = (Id, u8);
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum EditRecord {
     SetSongMetadata(#[serde(deserialize_with = "SongMetadataRecord::read")] SongMetadataRecord),
+    SetSection(Id, SectionLabelRecord),
+    ClearSection(Id),
     ChangeFret(Id, Stop, i8),
     SetLetRing(Id, bool),
     SetPalmMute(Id, bool),
@@ -803,6 +815,10 @@ impl EditRecord {
         let slot = |voice: VoiceSlot| (Hex(voice.staff().to_bytes()), voice.voice().get());
         Ok(match edit {
             Edit::SetSongMetadata { metadata } => Self::SetSongMetadata((&metadata).into()),
+            Edit::SetSection { measure, label } => match label {
+                Some(label) => Self::SetSection(Hex(measure.to_bytes()), SectionLabelRecord(label)),
+                None => Self::ClearSection(Hex(measure.to_bytes())),
+            },
             Edit::ChangeFret {
                 note,
                 fingering,
@@ -920,6 +936,14 @@ impl EditRecord {
         Ok(match self {
             Self::SetSongMetadata(metadata) => Edit::SetSongMetadata {
                 metadata: metadata.into_metadata()?,
+            },
+            Self::SetSection(measure, SectionLabelRecord(label)) => Edit::SetSection {
+                measure: MeasureId::from_bytes(measure.0)?,
+                label: Some(label),
+            },
+            Self::ClearSection(measure) => Edit::SetSection {
+                measure: MeasureId::from_bytes(measure.0)?,
+                label: None,
             },
             Self::ChangeFret(note, stop, key) => Edit::ChangeFret {
                 note: NoteId::from_bytes(note.0)?,

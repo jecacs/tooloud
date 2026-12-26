@@ -18,7 +18,8 @@ pub(crate) fn read(
     first: usize,
     count: usize,
 ) -> Result<Overview, CallError> {
-    let measures = project.timeline().measures();
+    let timeline = project.timeline();
+    let measures = timeline.measures();
     if !(1..=measures.len()).contains(&first) || !(1..=MAX_MEASURES).contains(&count) {
         return Err(CallError::new(
             "overviewRange",
@@ -82,6 +83,9 @@ pub(crate) fn read(
             .map(|(offset, measure)| OverviewMeasure {
                 number: first + offset,
                 measure: names.measures.name(measure.id()),
+                section: timeline
+                    .section_label(measure.id())
+                    .map(|label| label.as_str().to_owned()),
             })
             .collect(),
         parts,

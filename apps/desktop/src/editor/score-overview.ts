@@ -9,6 +9,7 @@ import {
 } from "../session/overview.ts";
 import type { BarPoint, SessionPort } from "../session/protocol.ts";
 import { barOverview } from "../workspace/overview.ts";
+import { sectionLabelError } from "./section-label.ts";
 
 export const OVERVIEW_WAIT_MS = 5000;
 
@@ -35,8 +36,9 @@ export function overviewAgreesWithPage(data: Overview, score: ScoreWindow): bool
   for (const point of score.measures) {
     const expected = positions.get(point.measure);
     if (expected !== undefined && expected !== point.number) return false;
-    if (point.number >= first && point.number <= last && !matchesPoint(data.measures[point.number - first], point)) {
-      return false;
+    if (point.number >= first && point.number <= last) {
+      const summary = data.measures[point.number - first];
+      if (!matchesPoint(summary, point) || summary?.section !== point.section) return false;
     }
   }
   return barOverview(score).every(({ bars }, i) =>
@@ -46,6 +48,11 @@ export function overviewAgreesWithPage(data: Overview, score: ScoreWindow): bool
       return summary?.pitches === pitches && summary.percussion === percussion && summary.rests === rests;
     }),
   );
+}
+
+/** The same single-line scalar policy as the project model, for untrusted overview replies. */
+function isSection(value: unknown): value is string {
+  return typeof value === "string" && sectionLabelError(value) === null;
 }
 
 const isCount = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
@@ -68,6 +75,7 @@ function verifiedOverview(data: Overview, key: OverviewCall, score: ScoreWindow)
       point.number !== key.first + i ||
       typeof point.measure !== "string" ||
       !point.measure ||
+      ("section" in point && !isSection(point.section)) ||
       measures.has(point.measure)
     ) {
       return null;
@@ -98,7 +106,11 @@ function verifiedOverview(data: Overview, key: OverviewCall, score: ScoreWindow)
     session: data.session,
     revision: data.revision,
     measureCount: data.measureCount,
-    measures: Object.freeze(data.measures.map(({ number, measure }) => Object.freeze({ number, measure }))),
+    measures: Object.freeze(
+      data.measures.map(({ number, measure, section }) =>
+        Object.freeze(section === undefined ? { number, measure } : { number, measure, section }),
+      ),
+    ),
     parts: Object.freeze(
       data.parts.map(({ part, bars }: OverviewPart) =>
         Object.freeze({

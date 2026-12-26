@@ -971,6 +971,7 @@ impl CommandService {
                             | Command::SetPalmMute { .. }
                             | Command::SetArticulation { .. }
                             | Command::SetSongMetadata { .. }
+                            | Command::SetSection { .. }
                     )
                 }) {
                     return Err(CommandError::Denied);
@@ -1352,6 +1353,7 @@ impl CommandService {
                 | Dependency::PartStructure(_)
                 | Dependency::ScoreStructure
                 | Dependency::SongMetadata
+                | Dependency::SectionLabels
                 | Dependency::Document => return None,
             }
         }

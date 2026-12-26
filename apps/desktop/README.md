@@ -87,6 +87,16 @@ Use Tab to reach a control, the arrow keys to adjust a slider and Enter or Space
 
 Each track starts unmuted at 100%, centered, with Solo off. Settings follow the part when you switch tracks, edit, hide the pane, stop or restart playback. They last for the open session. Reopening a saved project starts with fresh track settings. Master retains its window setting. See [playback and limits](../../docs/compatibility/score-workspace.md#track-preview-mix).
 
+## Mark a section
+
+Open **Guitar duo, 20 bars** and choose the second bar on either track. In the editing palette, choose **Section marker**. Enter **Verse** in **Section label** and choose **Apply**. The mark appears at the start of that measure on the sheet and on the track map. Switch guitars to see the same mark. You can label an empty measure.
+
+- Open the marker again to change it or choose **Remove**. **Cancel** or **Escape** leaves the saved text alone. Use Undo and Redo for applied changes.
+- Use up to 32 Unicode characters on one line without surrounding spaces. Long labels can be shortened on the sheet. Use the map or the dialog to read the full text.
+- On **Guitar riff, 256 bars**, mark bars 1, 17 and 256. On the whole-score map, point at a mark or use the keyboard to inspect it. Click, Enter or Space takes you to the chosen bar and track.
+
+Marks stay with their measures when earlier bars are inserted. Save the project to keep them. Read [section storage and editing](../../docs/compatibility/sections.md) before opening the project in an older build.
+
 ## Jump across a song
 
 Choose **Guitar riff, 256 bars**. In **Global view**, find the thin colored lanes above the detailed grid. The outline shows the bars on the sheet. Point at a lane to inspect the track, bar and counts. Click bar 17 to bring bars 9–24 onto the sheet. Click the last bar to reach 256, then the first to return. In **Guitar duo, 20 bars**, click bar 17 in the lower lane to go directly to Guitar 2.

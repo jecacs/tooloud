@@ -348,6 +348,10 @@ pub(crate) fn page(
                         beats: meter.numerator(),
                         unit: meter.denominator(),
                     }),
+                    section: project
+                        .timeline()
+                        .section_label(measure.id())
+                        .map(|label| label.as_str().to_owned()),
                 })
                 .collect(),
             parts,

@@ -129,6 +129,8 @@ pub enum Dependency {
     ScoreStructure,
     /// The title and credits of the song, authored in trusted local edits.
     SongMetadata,
+    /// Authored rehearsal labels, which require trusted local edits.
+    SectionLabels,
     /// The whole document. Every published transaction changes it, so a
     /// proposal that reads it requires an unchanged revision.
     Document,

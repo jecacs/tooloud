@@ -208,6 +208,12 @@ impl<'a> Draft<'a> {
                 self.results.push(CommandResult::SongMetadataSet);
                 Ok(())
             }
+            Command::SetSection { measure, ref label } => {
+                self.require_measure(measure)?;
+                self.timeline.set_section(measure, label.as_ref());
+                self.results.push(CommandResult::SectionSet { measure });
+                Ok(())
+            }
             Command::InsertNote {
                 voice,
                 position,

@@ -113,12 +113,13 @@ export function GlobalView({
   }
 
   function select(point: BarPoint, extend: boolean) {
-    const anchor = extend ? (state.range?.anchor ?? stop) : point;
+    const anchor = extend ? (state.range?.anchor ?? { measure: stop.measure, number: stop.number }) : point;
     selectRange(anchor, point, score);
   }
 
   function pointFor(button: HTMLButtonElement | null) {
-    return score.measures.find(({ number }) => number === Number(button?.dataset.mapBar));
+    const head = score.measures.find(({ number }) => number === Number(button?.dataset.mapBar));
+    return head && { number: head.number, measure: head.measure };
   }
 
   function mapPointerDown(event: PointerEvent<HTMLElement>) {
@@ -324,22 +325,29 @@ export function GlobalView({
               <th scope="col" className="overview-track" aria-label="Track">
                 <TrackMixHead />
               </th>
-              {score.measures.map((point) => (
-                <th scope="col" key={point.measure}>
-                  <button
-                    {...mapButton(point, null)}
-                    className="overview-number"
-                    data-active-bar={point.number === active || undefined}
-                    type="button"
-                    aria-label={`Select bar ${point.number}${allTracks ? " on all tracks" : ""}`}
-                    aria-pressed={Boolean(state.range && containsBar(state.range, point.number))}
-                    title={`Select bar ${point.number}${allTracks ? " on all tracks" : ""}`}
-                    onClick={(event) => select(point, event.shiftKey)}
-                  >
-                    {point.number}
-                  </button>
-                </th>
-              ))}
+              {score.measures.map(({ measure, number, section }) => {
+                const point = { measure, number };
+                const label = `Select bar ${number}${allTracks ? " on all tracks" : ""}`;
+                const marker = section === undefined ? undefined : `Section ${section}`;
+                return (
+                  <th scope="col" key={measure}>
+                    <button
+                      {...mapButton(point, null)}
+                      className="overview-number"
+                      data-active-bar={number === active || undefined}
+                      data-section={marker !== undefined || undefined}
+                      type="button"
+                      aria-label={label}
+                      aria-description={marker}
+                      aria-pressed={Boolean(state.range && containsBar(state.range, number))}
+                      title={marker === undefined ? label : `${label} · ${marker}`}
+                      onClick={(event) => select(point, event.shiftKey)}
+                    >
+                      {number}
+                    </button>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -393,27 +401,31 @@ export function GlobalView({
                     </div>
                   </th>
                   {bars.map((bar) => {
-                    const activeBar = bar.number === active || undefined;
-                    if (!staff) return <td key={bar.measure} data-active-bar={activeBar} />;
-                    const summary = describeActivity(bar);
-                    const label = allTracks ? `Go to track ${index + 1} bar ${bar.number}` : `Go to bar ${bar.number}`;
+                    const { measure, number } = bar;
+                    const activeBar = number === active || undefined;
+                    if (!staff) return <td key={measure} data-active-bar={activeBar} />;
+                    const point = { measure, number };
+                    const section = score.measures[number - first]?.section;
+                    const activity = describeActivity(bar);
+                    const summary = section === undefined ? activity : `Section ${section} · ${activity}`;
+                    const label = allTracks ? `Go to track ${index + 1} bar ${number}` : `Go to bar ${number}`;
                     return (
-                      <td key={bar.measure} data-active-bar={activeBar}>
+                      <td key={measure} data-active-bar={activeBar}>
                         <button
-                          {...mapButton(bar, part)}
+                          {...mapButton(point, part)}
                           type="button"
                           className="overview-bar"
                           aria-label={label}
                           aria-description={summary}
-                          aria-current={current && bar.number === active ? "location" : undefined}
-                          title={`${allTracks ? `${name} · ` : ""}Bar ${bar.number} · ${summary}`}
+                          aria-current={current && number === active ? "location" : undefined}
+                          title={`${allTracks ? `${name} · ` : ""}Bar ${number} · ${summary}`}
                           onClick={(event) => {
-                            if (event.shiftKey) select(bar, true);
-                            else activateTrack(staff, state, bar);
+                            if (event.shiftKey) select(point, true);
+                            else activateTrack(staff, state, point);
                           }}
                         >
                           <ActivityBlock bar={bar} />
-                          <PlaybackCursor editor={editor} bar={bar.number} />
+                          <PlaybackCursor editor={editor} bar={number} />
                         </button>
                       </td>
                     );

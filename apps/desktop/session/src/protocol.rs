@@ -354,6 +354,7 @@ pub enum Edit {
         event: Name,
     },
     SetSongMetadata(SongMetadataFields),
+    SetSection(SectionEdit),
     SetDynamic(SetDynamicEdit),
     RemoveDynamic(RemoveDynamicEdit),
 }
@@ -362,6 +363,47 @@ impl Edit {
     pub(crate) fn is_dynamic(&self) -> bool {
         matches!(self, Self::SetDynamic(_) | Self::RemoveDynamic(_))
     }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SectionEdit {
+    #[serde(deserialize_with = "section_endpoint")]
+    pub at: BarEndpoint,
+    #[serde(deserialize_with = "section_text")]
+    pub label: String,
+}
+
+impl fmt::Debug for SectionEdit {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("SectionEdit")
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+fn section_endpoint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BarEndpoint, D::Error> {
+    struct BarEndpointObject;
+
+    impl<'de> Visitor<'de> for BarEndpointObject {
+        type Value = BarEndpoint;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("a bar endpoint object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<BarEndpoint, M::Error> {
+            BarEndpoint::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    deserializer
+        .deserialize_map(BarEndpointObject)
+        .map_err(|_| serde::de::Error::custom("expected a bar endpoint with measure and number"))
+}
+
+fn section_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    String::deserialize(deserializer).map_err(|_| serde::de::Error::custom("expected section text"))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -575,6 +617,8 @@ pub struct Overview {
 pub struct OverviewMeasure {
     pub number: usize,
     pub measure: Name,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -647,6 +691,8 @@ pub struct MeasureHead {
     pub measure: Name,
     pub number: usize,
     pub meter: Option<Meter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

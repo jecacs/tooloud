@@ -890,6 +890,7 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         },
         // Work stages reject these local edits before binding their commands.
         Command::SetSongMetadata { .. }
+        | Command::SetSection { .. }
         | Command::PlaceEvent { .. }
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }

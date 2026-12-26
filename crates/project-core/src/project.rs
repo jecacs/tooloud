@@ -170,12 +170,7 @@ impl SongMetadata {
     pub fn new(title: &str, artist: &str, author: &str) -> Result<Self, ValueError> {
         const MAX_FIELD_SCALARS: usize = 160;
         for field in [title, artist, author] {
-            if field.chars().enumerate().any(|(index, c)| {
-                index == MAX_FIELD_SCALARS
-                    || c.is_control()
-                    || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            }) || field.trim() != field
-            {
+            if !valid_single_line(field, MAX_FIELD_SCALARS) {
                 return Err(ValueError::InvalidSongMetadata);
             }
         }
@@ -208,6 +203,15 @@ impl SongMetadata {
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
+}
+
+/// Validates authored display text without changing its spelling.
+pub(crate) fn valid_single_line(text: &str, max_scalars: usize) -> bool {
+    !text.chars().enumerate().any(|(index, c)| {
+        index == max_scalars
+            || c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) && text.trim() == text
 }
 
 /// One immutable project snapshot.

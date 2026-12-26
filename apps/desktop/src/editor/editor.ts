@@ -48,6 +48,7 @@ import {
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
 import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
+import { sectionLabelError } from "./section-label.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
 
 /** How many bars the window shows of a long score. */
@@ -128,27 +129,43 @@ export interface SongInformationDraft extends Authority {
   readonly values: SongMetadata;
 }
 
-export type SongInformationResult =
+export type TextEditResult =
   | { readonly kind: "applied" }
   | { readonly kind: "blocked" | "conflict" | "refused" | "uncertain"; readonly message: string };
 
-interface SongInformationSubmission {
-  readonly intent: Intent;
+export interface SectionDraft extends Authority {
+  readonly at: BarPoint;
+  readonly label: string;
+}
+
+type TextDraft = SongInformationDraft | SectionDraft;
+type TextEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" }>;
+export type SongInformationResult = TextEditResult;
+
+interface TextSubmission {
+  readonly intent: Intent & { action: { do: "edit"; edits: readonly [TextEdit] } };
   readonly request: PageRequest;
-  readonly values: SongMetadata;
   answer: Submitted | CallError | null;
   pending: number;
 }
 
-interface SongInformationEdit {
-  basis: SongInformationDraft;
-  submission: SongInformationSubmission | null;
+interface TextDraftState {
+  basis: TextDraft;
+  submission: TextSubmission | null;
   busy: boolean;
 }
 
 const SONG_INFORMATION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then reload the current song information.";
-const SONG_INFORMATION_UNCERTAIN = "The Apply result is unknown. Check the same edit before continuing.";
+const SECTION_CONFLICT =
+  "The score changed. Copy any draft text you want to keep, then close and reopen the marker on the intended bar.";
+const TEXT_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
+
+const draftName = (basis: TextDraft): string => ("at" in basis ? "the section marker" : "song information");
+const draftConflict = (basis: TextDraft): TextEditResult => ({
+  kind: "conflict",
+  message: "at" in basis ? SECTION_CONFLICT : SONG_INFORMATION_CONFLICT,
+});
 
 interface AdmittedWindow {
   readonly session: Name;
@@ -367,7 +384,7 @@ export class Editor {
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
-  #songInformation: SongInformationEdit | null = null;
+  #textDraft: TextDraftState | null = null;
   #state: EditorState | null = null;
   #presentation = Symbol();
   #queue: Promise<void> = Promise.resolve();
@@ -463,7 +480,7 @@ export class Editor {
     !this.#project.prompt &&
     tieGesture(this.#state) !== null;
 
-  subscribeSongInformationAvailability = (listener: () => void): (() => void) => {
+  subscribeTextEditAvailability = (listener: () => void): (() => void) => {
     const input = this.#subscribeInputAvailability(listener);
     const playback = this.subscribePlayback(listener);
     return () => {
@@ -472,17 +489,24 @@ export class Editor {
     };
   };
 
-  songInformationAvailable = (): boolean => !this.#songInformation && !this.#songInformationBlock();
+  subscribeSongInformationAvailability = this.subscribeTextEditAvailability;
 
-  #songInformationBlock(ownWork = false): string | null {
+  songInformationAvailable = (): boolean => !this.#textDraft && !this.#textEditBlock("song information");
+
+  sectionAvailable = (): boolean =>
+    !this.#textDraft &&
+    !this.#textEditBlock("the section marker") &&
+    !!this.#state &&
+    !this.#state.range &&
+    !!sectionHead(this.#state.page.score, currentStop(this.#state));
+
+  #textEditBlock(subject: string, ownWork = false): string | null {
     if (!this.#state || this.#opening) return "Wait for the score to open.";
     if (this.#transport.phase === "starting" || this.#transport.phase === "playing")
-      return "Stop MIDI preview before editing song information.";
+      return `Stop MIDI preview before editing ${subject}.`;
     if (this.#project.prompt || this.#state.barDecision)
-      return "Finish the open editor decision before editing song information.";
-    return (
-      this.#projectBlock("songInformation") ?? this.#inputBlock("editing song information", false, ownWork ? 1 : 0)
-    );
+      return `Finish the open editor decision before editing ${subject}.`;
+    return this.#projectBlock("textDraft") ?? this.#inputBlock(`editing ${subject}`, false, ownWork ? 1 : 0);
   }
 
   #songInformationBasis(): SongInformationDraft {
@@ -490,76 +514,131 @@ export class Editor {
     return { session: score.session, revision: score.revision, values: songMetadata ?? EMPTY_SONG_METADATA };
   }
 
-  beginSongInformation(): SongInformationDraft | null {
-    if (!this.songInformationAvailable()) return null;
-    const basis = this.#songInformationBasis();
-    this.#songInformation = { basis, submission: null, busy: false };
+  #beginTextDraft<T extends TextDraft>(basis: T): T {
+    this.#textDraft = { basis, submission: null, busy: false };
     this.#clearReadyProjectFeedback();
     this.#notifyInputAvailability();
     return basis;
   }
 
+  beginSongInformation(): SongInformationDraft | null {
+    return this.songInformationAvailable() ? this.#beginTextDraft(this.#songInformationBasis()) : null;
+  }
+
+  beginSection(source: EditorState): SectionDraft | null {
+    if (source !== this.#state || !this.sectionAvailable()) return null;
+    const { score } = source.page;
+    const head = sectionHead(score, currentStop(source));
+    if (!head) return null;
+    const { measure, number, section = "" } = head;
+    if (typeof section !== "string" || (section && sectionLabelError(section))) return null;
+    return this.#beginTextDraft(
+      Object.freeze({
+        session: score.session,
+        revision: score.revision,
+        at: Object.freeze({ measure, number }),
+        label: section,
+      }),
+    );
+  }
+
   reloadSongInformation(basis: SongInformationDraft): SongInformationDraft | null {
-    const draft = this.#songInformation;
-    if (draft?.basis !== basis || draft.busy || draft.submission || this.#songInformationBlock()) return null;
+    const draft = this.#textDraft;
+    if (draft?.basis !== basis || draft.busy || draft.submission || this.#textEditBlock(draftName(basis))) return null;
     if (this.#now().page.score.session !== basis.session) return null;
-    draft.basis = this.#songInformationBasis();
-    return draft.basis;
+    const next = this.#songInformationBasis();
+    draft.basis = next;
+    return next;
   }
 
   finishSongInformation(basis: SongInformationDraft): boolean {
-    const draft = this.#songInformation;
+    return this.#finishTextDraft(basis);
+  }
+
+  finishSection(basis: SectionDraft): boolean {
+    return this.#finishTextDraft(basis);
+  }
+
+  #finishTextDraft(basis: TextDraft): boolean {
+    const draft = this.#textDraft;
     if (draft?.basis !== basis || draft.busy || draft.submission) return false;
-    this.#songInformation = null;
+    this.#textDraft = null;
     this.#notifyInputAvailability();
     return true;
   }
 
-  async applySongInformation(basis: SongInformationDraft, values: SongMetadata): Promise<SongInformationResult> {
-    const draft = this.#songInformation;
+  applySongInformation(
+    basis: SongInformationDraft,
+    { title, artist, author }: SongMetadata,
+  ): Promise<SongInformationResult> {
+    return this.#applyTextDraft(basis, { do: "setSongMetadata", title, artist, author });
+  }
+
+  applySection(basis: SectionDraft, label: string): Promise<TextEditResult> {
+    const invalid = label === "" ? null : sectionLabelError(label);
+    if (this.#textDraft?.basis === basis && this.#textDraft.submission)
+      return Promise.resolve({ kind: "uncertain", message: TEXT_EDIT_UNCERTAIN });
+    if (invalid || label === basis.label)
+      return Promise.resolve({ kind: "refused", message: invalid ?? "The section label is unchanged." });
+    return this.#applyTextDraft(basis, { do: "setSection", at: basis.at, label });
+  }
+
+  checkSection(basis: SectionDraft): Promise<TextEditResult> {
+    return this.#applyTextDraft(basis, null);
+  }
+
+  async #applyTextDraft(basis: TextDraft, edit: TextEdit | null): Promise<TextEditResult> {
+    const draft = this.#textDraft;
+    const subject = draftName(basis);
     if (draft?.basis !== basis || draft.busy)
-      return { kind: "refused", message: "Wait for the current song information action to finish." };
-    const conflict = { kind: "conflict", message: SONG_INFORMATION_CONFLICT } as const;
+      return { kind: "refused", message: `Wait for the current edit for ${subject} to finish.` };
+    const conflict = draftConflict(basis);
     if (!sameAuthority(this.#now().page.score, basis)) {
       draft.submission = null;
       return conflict;
     }
-    const blocked = this.#songInformationBlock();
+    const blocked = this.#textEditBlock(subject);
     if (blocked) return { kind: draft.submission ? "uncertain" : "refused", message: blocked };
+    if (!edit && !draft.submission) return { kind: "refused", message: "There is no edit to check." };
 
     draft.busy = true;
-    let result: SongInformationResult = conflict;
+    let result: TextEditResult = conflict;
     try {
       await this.#enqueue(async () => {
-        if (this.#songInformation !== draft) return;
+        if (this.#textDraft !== draft) return;
         const before = this.#now();
         if (!sameAuthority(before.page.score, basis)) {
           draft.submission = null;
           return;
         }
-        const blocked = this.#songInformationBlock(true);
+        const blocked = this.#textEditBlock(subject, true);
         if (blocked) {
           result = { kind: draft.submission ? "uncertain" : "refused", message: blocked };
           return;
         }
+        if ("at" in basis && !matchesSectionDraft(before, basis)) {
+          if (draft.submission) result = { kind: "uncertain", message: TEXT_EDIT_UNCERTAIN };
+          return;
+        }
 
-        const { title, artist, author } = values;
-        const replacement = { title, artist, author };
-        const submission = draft.submission ?? {
-          intent: {
-            session: basis.session,
-            expected: basis.revision,
-            operation: newOperation(),
-            action: { do: "edit", edits: [{ do: "setSongMetadata", ...replacement }] },
-          },
-          request: this.#request(this.#caretRequest()),
-          values: replacement,
-          answer: null,
-          pending: 0,
-        };
         const firstAttempt = draft.submission === null;
+        const submission =
+          draft.submission ??
+          (edit &&
+            ({
+              intent: {
+                session: basis.session,
+                expected: basis.revision,
+                operation: newOperation(),
+                action: { do: "edit", edits: [edit] },
+              },
+              request: this.#request(this.#caretRequest()),
+              answer: null,
+              pending: 0,
+            } satisfies TextSubmission));
+        if (!submission) return;
         draft.submission = submission;
-        result = await this.#deliverSongInformation(submission, before, firstAttempt ? 2 : 1);
+        result = await this.#deliverTextEdit(draft, submission, before, firstAttempt ? 2 : 1);
         if (result.kind !== "uncertain") draft.submission = null;
       }, false);
     } finally {
@@ -568,30 +647,31 @@ export class Editor {
     return result;
   }
 
-  async #deliverSongInformation(
-    submission: SongInformationSubmission,
+  async #deliverTextEdit(
+    draft: TextDraftState,
+    submission: TextSubmission,
     before: EditorState,
     attempts: number,
-  ): Promise<SongInformationResult> {
-    const { intent, request, values } = submission;
+  ): Promise<TextEditResult> {
+    const { intent, request } = submission;
     const { session, expected, operation } = intent;
-    const currentPage = (page: Page | undefined) => verifiedPage(page, session, expected);
+    const subject = draftName(draft.basis);
+    const conflict = draftConflict(draft.basis);
     const install = (page: Page) => {
-      if (page.score.revision === before.page.score.revision) return;
-      this.#show(page);
+      if (page.score.revision === before.page.score.revision || !this.#show(page)) return;
       this.#select(before.selected);
       if (page.lastOperation === operation) this.#waitingUndo = null;
     };
 
     const consumeAuthorityError = (error?: unknown) => {
-      if (isSongInformationAuthorityError(error)) rememberSongInformationAnswer(submission, error);
-      return this.#songInformationAuthorityError(submission.answer);
+      if (isTextEditAuthorityError(error)) rememberTextAnswer(submission, error, conflict);
+      return this.#textEditAuthorityError(submission.answer);
     };
     const consumeAnswer = () => {
       const answer = submission.answer;
       if (answer instanceof CallError) return consumeAuthorityError();
       if (!answer || (answer.reply.result === "refused" && submission.pending > 0)) return null;
-      const result = songInformationAnswer(submission, answer);
+      const result = textEditAnswer(submission, answer, conflict);
       if (result) install(answer.page);
       return result;
     };
@@ -604,15 +684,15 @@ export class Editor {
           submission.pending += 1;
           try {
             const answer = await this.#port.submit(intent, request);
-            if (this.#songInformation?.submission === submission) rememberSongInformationAnswer(submission, answer);
+            if (draft.submission === submission) rememberTextAnswer(submission, answer, conflict);
           } catch (error) {
-            if (this.#songInformation?.submission === submission && isSongInformationAuthorityError(error))
-              rememberSongInformationAnswer(submission, error);
+            if (draft.submission === submission && isTextEditAuthorityError(error))
+              rememberTextAnswer(submission, error, conflict);
             throw error;
           } finally {
             submission.pending -= 1;
           }
-        }, "No song information answer came.");
+        }, `No answer came for ${subject}.`);
         const result = consumeAnswer();
         if (result) return result;
       } catch (error) {
@@ -620,7 +700,7 @@ export class Editor {
         if (blocked) return blocked;
         if (error instanceof CallError) {
           if (error.reason === "badCall" && !submission.answer && submission.pending === 0)
-            return { kind: "refused", message: "The session could not read this song information. Check the text." };
+            return { kind: "refused", message: `The session could not read the edit for ${subject}. Check the text.` };
           break;
         }
       }
@@ -637,20 +717,20 @@ export class Editor {
       const blocked = consumeAuthorityError();
       if (blocked) return blocked;
       // A newer revision fences any request that has not reached Rust yet.
-      if (currentPage(page) && page.score.revision !== expected) {
+      if (verifiedPage(page, session, expected) && page.score.revision !== expected) {
         install(page);
-        if (page.lastOperation === operation && sameSongMetadata(page.songMetadata, values)) return { kind: "applied" };
-        return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
+        if (page.lastOperation === operation && matchesTextEdit(submission, page)) return { kind: "applied" };
+        return conflict;
       }
     } catch (error) {
       const blocked = consumeAuthorityError(error);
       if (blocked) return blocked;
     }
-    return consumeAnswer() ?? { kind: "uncertain", message: SONG_INFORMATION_UNCERTAIN };
+    return consumeAnswer() ?? { kind: "uncertain", message: TEXT_EDIT_UNCERTAIN };
   }
 
-  #songInformationAuthorityError(error: unknown): SongInformationResult | null {
-    if (!isSongInformationAuthorityError(error)) return null;
+  #textEditAuthorityError(error: unknown): TextEditResult | null {
+    if (!isTextEditAuthorityError(error)) return null;
     if (error.reason === "projectUncertain") {
       this.#projectUncertain(error.message);
       return { kind: "blocked", message: error.message };
@@ -843,9 +923,9 @@ export class Editor {
     return null;
   }
 
-  #projectBlock(allowed: ProjectFlow["status"] | "songInformation" = "ready"): string | null {
-    if (this.#songInformation && allowed !== "songInformation")
-      return "Apply or cancel the song information draft first.";
+  #projectBlock(allowed: ProjectFlow["status"] | "textDraft" = "ready"): string | null {
+    if (this.#textDraft && allowed !== "textDraft")
+      return `Apply or cancel the draft for ${draftName(this.#textDraft.basis)} first.`;
     if (this.#project.busy) return "Wait for the current project action to finish.";
     if (this.#project.status === "uncertain" && allowed !== "uncertain")
       return "Project storage is uncertain. Leave the project for recovery to continue.";
@@ -3093,16 +3173,47 @@ export function revisionAtLeast(value: string, before: string): boolean {
   return typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) >= BigInt(before);
 }
 
-function sameSongMetadata(left: SongMetadata | undefined, right: SongMetadata): boolean {
+function sectionHead(score: ScoreWindow, point: BarPoint) {
+  if (!Number.isSafeInteger(point.number) || point.number < 1 || point.number > score.measureCount) return undefined;
+  return score.measures.find((measure) => sameBar(measure, point));
+}
+
+function matchesSectionDraft(state: EditorState, basis: SectionDraft): boolean {
+  const head = !state.range && sameBar(currentStop(state), basis.at) && sectionHead(state.page.score, basis.at);
+  return !!head && (head.section ?? "") === basis.label;
+}
+
+function matchesTextEdit({ intent, request }: TextSubmission, page: Page): boolean {
+  const [edit] = intent.action.edits;
+  if (edit.do === "setSongMetadata") {
+    const values = page.songMetadata;
+    return !!values && values.title === edit.title && values.artist === edit.artist && values.author === edit.author;
+  }
+  const head = sectionHead(page.score, edit.at);
+  const stop = page.stops[page.caret];
+  const caret = request.caret;
   return (
-    left !== undefined && left.title === right.title && left.artist === right.artist && left.author === right.author
+    !!head &&
+    page.score.revision === String(BigInt(intent.expected) + 1n) &&
+    head.section === (edit.label || undefined) &&
+    page.staff === request.staff &&
+    page.voice === request.voice &&
+    !!stop &&
+    sameBar(stop, edit.at) &&
+    !!caret &&
+    "measure" in caret &&
+    stop.measure === caret.measure &&
+    stop.onset === caret.onset
   );
 }
 
 /** Validates the receipt independently of whether it arrived within the reply deadline. */
-function songInformationAnswer(submission: SongInformationSubmission, answer: Submitted): SongInformationResult | null {
-  const { intent, values } = submission;
-  const { reply, page } = answer;
+function textEditAnswer(
+  submission: TextSubmission,
+  { reply, page }: Submitted,
+  conflict: TextEditResult,
+): TextEditResult | null {
+  const { intent } = submission;
   if (!reply || !verifiedPage(page, intent.session, intent.expected)) return null;
 
   if (
@@ -3113,13 +3224,13 @@ function songInformationAnswer(submission: SongInformationSubmission, answer: Su
       : reply.change?.kind === "edited" && reply.revision === String(BigInt(intent.expected) + 1n)) &&
     revisionAtLeast(page.score.revision, reply.revision)
   ) {
-    if (reply.revision !== page.score.revision) return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
-    if (!sameSongMetadata(page.songMetadata, values)) return null;
+    if (reply.revision !== page.score.revision) return conflict;
+    if (!matchesTextEdit(submission, page)) return null;
     if (reply.change.kind === "edited" && page.lastOperation !== intent.operation) return null;
     return { kind: "applied" };
   }
   if (reply.result === "stale" && reply.current === page.score.revision && reply.current !== intent.expected)
-    return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
+    return conflict;
   if (
     reply.result === "refused" &&
     typeof reply.refusal?.message === "string" &&
@@ -3129,7 +3240,7 @@ function songInformationAnswer(submission: SongInformationSubmission, answer: Su
   return null;
 }
 
-function isSongInformationAuthorityError(error: unknown): error is CallError {
+function isTextEditAuthorityError(error: unknown): error is CallError {
   return (
     error instanceof CallError &&
     (error.reason === "projectUncertain" || error.reason === "closedSession" || error.reason === "sessionUnavailable")
@@ -3137,14 +3248,14 @@ function isSongInformationAuthorityError(error: unknown): error is CallError {
 }
 
 /** Transport callbacks can retain one verified answer. Only the editor queue may act on it. */
-function rememberSongInformationAnswer(submission: SongInformationSubmission, answer: Submitted | CallError): void {
+function rememberTextAnswer(submission: TextSubmission, answer: Submitted | CallError, conflict: TextEditResult): void {
   const previous = submission.answer;
   if (answer instanceof CallError) {
     // A receipt cannot restore authority. Keep the storage recovery path if the session also closes.
     if (!(previous instanceof CallError) || previous.reason !== "projectUncertain") submission.answer = answer;
     return;
   }
-  if (previous instanceof CallError || !songInformationAnswer(submission, answer)) return;
+  if (previous instanceof CallError || !textEditAnswer(submission, answer, conflict)) return;
   if (
     !previous ||
     (answer.reply.result !== "refused" &&

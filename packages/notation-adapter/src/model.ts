@@ -90,6 +90,10 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   for (const head of window.measures) {
     const masterBar = new model.MasterBar();
     masterBar.customBarNumber = head.number;
+    if (head.section) {
+      masterBar.section = new model.Section();
+      masterBar.section.text = head.section;
+    }
     const { beats, unit } = head.meter ?? NO_METER;
     masterBar.timeSignatureNumerator = beats;
     masterBar.timeSignatureDenominator = unit;

@@ -230,6 +230,10 @@ impl Document {
                         .time_signature()
                         .map(|meter| (meter.numerator(), meter.denominator())),
                     pickup: m.is_pickup(),
+                    section: timeline
+                        .section_label(m.id())
+                        .cloned()
+                        .map(SectionLabelRecord),
                 })
             })?,
             form: List(timeline.form().map(|m| Hex(m.to_bytes())).collect()),
@@ -258,7 +262,17 @@ impl Document {
         if self.version != FORMAT {
             return Err(Error::Format);
         }
-        let timeline = Timeline::new(self.measures.unpack(MeasureRecord::into_measure)?)?
+        let mut sections = Vec::new();
+        let measures = self.measures.unpack(|mut record| {
+            let section = record.section.take();
+            let measure = record.into_measure()?;
+            if let Some(SectionLabelRecord(label)) = section {
+                sections.push((measure.id(), label));
+            }
+            Ok(measure)
+        })?;
+        let timeline = Timeline::new(measures)?
+            .with_section_labels(sections)?
             .with_form(self.form.unpack(|id| Ok(MeasureId::from_bytes(id.0)?))?)?
             .with_tempo(TempoMap::new(
                 self.tempos.unpack(TempoRecord::into_change)?,
@@ -330,6 +344,36 @@ struct MeasureRecord {
     length: Fraction,
     meter: Option<(u8, u8)>,
     pickup: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "SectionLabelRecord::present"
+    )]
+    section: Option<SectionLabelRecord>,
+}
+
+pub(crate) struct SectionLabelRecord(pub(crate) SectionLabel);
+
+impl SectionLabelRecord {
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
+impl Serialize for SectionLabelRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SectionLabelRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let invalid = |_| de::Error::custom("invalid section label");
+        let text = String::deserialize(deserializer).map_err(invalid)?;
+        SectionLabel::new(&text)
+            .map(Self)
+            .map_err(|_| de::Error::custom("invalid section label"))
+    }
 }
 
 impl MeasureRecord {

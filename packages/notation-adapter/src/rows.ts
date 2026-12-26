@@ -48,7 +48,7 @@ export class FretRows {
   }
 
   /** Teaches the canvas to measure and print shared rows and dead labels. */
-  printOn(canvas: platform.ICanvas, scale: number): void {
+  printOn(canvas: platform.ICanvas, tabFont: model.Font, scale: number): void {
     const measure = canvas.measureText.bind(canvas);
     const print = canvas.fillText.bind(canvas);
     let deadWidth: number | undefined;
@@ -59,6 +59,7 @@ export class FretRows {
       return { width: deadWidth, height: measured.height };
     };
     canvas.measureText = (text) => {
+      if (canvas.font !== tabFont) return measure(text);
       const member = this.#standIns.get(text);
       if (!member) return measureLabel(text);
       const { row, index } = member;
@@ -69,6 +70,7 @@ export class FretRows {
       return { width: sum(widths) + row.length * AIR, height: measure(row[index] ?? "").height };
     };
     canvas.fillText = (text, x, y) => {
+      if (canvas.font !== tabFont) return print(text, x, y);
       const member = this.#standIns.get(text);
       const label = member ? (member.row[member.index] ?? "") : text;
       const left = x + (member?.left ?? 0);
