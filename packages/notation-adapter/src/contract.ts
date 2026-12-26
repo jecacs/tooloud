@@ -29,7 +29,7 @@ export interface Pitch {
   readonly octave: number;
 }
 
-/** String 1 is the highest. The fret counts from the capo. */
+/** String 1 is the top TAB line. The fret counts from the capo. */
 export interface Stop {
   readonly string: number;
   readonly fret: number;
@@ -195,7 +195,8 @@ export interface LinesBox {
   /** The distance between two lines. */
   readonly gap: number;
   readonly count: number;
-  /** Lower edge of the reserved ledger area, in the same coordinates as top. */
+  /** Upper and lower edges of reserved ledger areas, in the same coordinates as top. */
+  readonly highestLedger?: number;
   readonly lowestLedger?: number;
 }
 

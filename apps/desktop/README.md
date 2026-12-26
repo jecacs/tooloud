@@ -182,9 +182,9 @@ On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
 ## Start an electric guitar score
 
-Choose **Electric guitar, 9 strings** under **Open a score**. Each electric guitar preset opens eight blank bars in 4/4 with one sharp, 22 frets and no capo. The ordinary six-string guitar remains the starting score.
+Choose **Electric guitar, 9 strings** under **Open a score**. Each electric guitar preset opens eight blank bars in 4/4 with one sharp, **24 frets** and no capo. The ordinary six-string guitar remains the 22-fret starting score. On an electric guitar enter **2** then **4** on string 1 to play E6 at fret 24. The staff shows E7.
 
-| Preset | Open strings in sounding order, string 1 first |
+| Preset | Sounding pitches, string 1 first |
 |---|---|
 | Electric 6 | E4 B3 G3 D3 A2 E2 |
 | Electric 7 | E4 B3 G3 D3 A2 E2 B1 |
@@ -193,7 +193,25 @@ Choose **Electric guitar, 9 strings** under **Open a score**. Each electric guit
 
 Click the bottom TAB line and enter **0**. The ninth string sounds C♯1 and appears as C♯2 on the staff. Select the same tone from either view. To try two ways of playing F♯1, enter an open note on string 8 and press **Alt+↓** to move it to fret 5 on string 9. Undo returns it to string 8. The Track inspector shows the tuning. Save and reopen to keep the instrument and fingering.
 
-The nine-string limit applies to instruments explicitly marked as electric guitars. The [project codec](../../crates/project-io/src/codec.rs) keeps the existing representation for generic fretted instruments and writes a distinct electric guitar variant. Older builds can refuse these new projects. This local score choice uses the existing preview sound. It does not retune an existing part or extend the [guitar import profile](../../docs/compatibility/import-modern.md).
+The nine-string limit applies to instruments explicitly marked as electric guitars. The [project codec](../../crates/project-io/src/codec.rs) keeps the existing representation for generic fretted instruments and writes a distinct electric guitar variant. Older builds can refuse these new projects. This local score choice uses the existing preview sound. The tuning dialog applies to electric parts. These presets do not extend the [guitar import profile](../../docs/compatibility/import-modern.md).
+
+## Retune an electric guitar
+
+Choose **Electric guitar, 6 strings** in **Open a score**. Click the bottom string in TAB and enter **0**. Click the tuning above the score or the tuning strip in **Track**. Choose **Drop D** from the preset list. Use one of the two buttons at the bottom of the **Tuning** window to confirm the change.
+
+| Button | Result for the original open low E |
+|---|---|
+| Keep the Fingering | String 6 stays open. It now sounds D2 and appears as D3 on the staff. |
+| Adjust the Fingering | The note stays at E2 and appears as E3. String 6 now plays it at fret 2. |
+
+Use Undo on the toolbar to try the other button. If an original string can no longer play a note, choose a new string from the offered fingerings and confirm with **Adjust the Fingering**. If no fingering works, the editor leaves the project unchanged. A tuning that would break a tie or force two chord tones onto the same string can also be refused.
+
+- Set each open string to a **sounding** pitch with octave, such as **D2**, **F#1** or **Bb1**. Use the arrows on a numbered row to change that string by a semitone. **Standard** restores the starting tuning for this string count. The flat and sharp buttons change spelling without changing pitch.
+- The **Strings** summary reads from the last string to the first. **Detail** shows the numbered rows with string 1 at the top. Use the play buttons to hear a string or the tuning before confirming. Opening the window alone starts no sound.
+- Either confirmation changes the active guitar in one edit. **Cancel** or **Escape** leaves the score alone. Save the project to keep the change.
+- An older 22-fret electric score keeps its saved neck when opened. Confirming a tuning moves that guitar to 24 frets, even if its pitches are unchanged. Undo restores 22.
+
+Read [tuning and compatibility](../../docs/compatibility/electric-tuning.md) for pitch limits, copied bars and older builds.
 
 ## Edit two guitars
 

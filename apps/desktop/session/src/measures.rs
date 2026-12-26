@@ -3,10 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    Action, Capo, Command, Event, EventRef, InstrumentAssignment, LocalOffset, Measure,
-    MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, MeasureRef, NoteContent,
-    NoteRef, Occurrence, Part, Playability, Project, Staff, Tie, TimeSignature, Timeline,
-    Transposition, Tuning, VoiceSlot, WrittenValue,
+    Action, Capo, Command, Event, EventRef, FrettedInstrument, InstrumentAssignment, LocalOffset,
+    Measure, MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, MeasureRef,
+    NoteContent, NoteRef, Occurrence, Part, PartId, Playability, Project, Staff, Tie,
+    TimeSignature, Timeline, Transposition, Tuning, VoiceSlot, WrittenValue,
 };
 
 use crate::ties;
@@ -36,6 +36,7 @@ impl Clipboard {
 
 #[derive(Debug)]
 struct Capture {
+    electric_setups: Vec<(PartId, FrettedInstrument)>,
     bars: Vec<CapturedBar>,
     ties: Vec<(CapturedTone, CapturedTone)>,
     new_ids: usize,
@@ -140,6 +141,16 @@ pub(crate) fn plan(
                     )
                 })?
                 .capture;
+            if !selection.electric_setups().eq(capture
+                .electric_setups
+                .iter()
+                .map(|(part, guitar)| (*part, guitar)))
+            {
+                return Err(refuse(
+                    "clipboardTuningChanged",
+                    "Copy the bars again in the current electric guitar setup before pasting.",
+                ));
+            }
             let received = capture.bars.len();
             if action.command == BarCommand::PasteInsert
                 || (selection.bars.len() == 1 && received > 1)
@@ -305,6 +316,13 @@ impl<'a> Selection<'a> {
         })
     }
 
+    fn electric_setups(&self) -> impl Iterator<Item = (PartId, &FrettedInstrument)> {
+        self.parts.iter().filter_map(|part| {
+            let guitar = part.instrument().fretted()?;
+            guitar.is_electric_guitar().then_some((part.id(), guitar))
+        })
+    }
+
     fn capture(&self) -> Result<Capture, Refusal> {
         let mut bars: Vec<_> = self
             .bars
@@ -363,6 +381,10 @@ impl<'a> Selection<'a> {
             return Err(bar_limit());
         }
         Ok(Capture {
+            electric_setups: self
+                .electric_setups()
+                .map(|(part, guitar)| (part, guitar.clone()))
+                .collect(),
             bars,
             ties,
             new_ids,

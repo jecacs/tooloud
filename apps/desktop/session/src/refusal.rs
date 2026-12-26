@@ -12,6 +12,7 @@ pub(crate) fn refuse(reason: &'static str, message: impl Into<String>) -> Refusa
         reason,
         message: message.into(),
         choices: Vec::new(),
+        retune_choices: Vec::new(),
     }
 }
 

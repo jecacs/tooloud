@@ -4,14 +4,14 @@
 //! and `packages/notation-adapter/src/contract.ts`. Identities travel as names
 //! and exact times as text, because a JavaScript number holds neither.
 
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
     Alteration, Dynamic, FrettedArticulation, LocalOffset, NoteValue, Rational, SongMetadata,
     SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
-    DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
+    DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -357,12 +357,105 @@ pub enum Edit {
     SetSection(SectionEdit),
     SetDynamic(SetDynamicEdit),
     RemoveDynamic(RemoveDynamicEdit),
+    RetuneElectric(RetuneElectricEdit),
 }
 
 impl Edit {
     pub(crate) fn is_dynamic(&self) -> bool {
         matches!(self, Self::SetDynamic(_) | Self::RemoveDynamic(_))
     }
+}
+
+pub(crate) const MAX_RETUNE_CHOICES: usize = 256;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RetuneElectricEdit {
+    pub part: Name,
+    #[serde(deserialize_with = "retune_objects::<_, _, 9>")]
+    pub tuning: Vec<TuningPitch>,
+    #[serde(deserialize_with = "string_tag")]
+    pub preserve: RetunePreserve,
+    #[serde(deserialize_with = "retune_objects::<_, _, MAX_RETUNE_CHOICES>")]
+    pub choices: Vec<RetuneStringChoice>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum RetunePreserve {
+    Frets,
+    Pitches,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TuningPitch {
+    #[serde(deserialize_with = "string_tag")]
+    pub step: StepName,
+    pub alteration: i8,
+    pub octave: i8,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RetuneStringChoice {
+    pub note: Name,
+    pub string: u8,
+}
+
+fn string_tag<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(input)?.into_deserializer())
+}
+
+fn retune_objects<'de, D, T, const MAX: usize>(input: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Objects<T, const MAX: usize>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for Objects<T, MAX> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(out, "an array of up to {MAX} objects")
+        }
+
+        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Vec<T>, S::Error> {
+            #[derive(Deserialize)]
+            #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+            struct Object<T>(#[serde(deserialize_with = "object")] T);
+
+            let mut values = Vec::new();
+            while let Some(Object(value)) = seq.next_element()? {
+                if values.len() == MAX {
+                    return Err(serde::de::Error::invalid_length(MAX + 1, &self));
+                }
+                values.push(value);
+            }
+            Ok(values)
+        }
+    }
+
+    input.deserialize_seq(Objects::<T, MAX>(PhantomData))
+}
+
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    struct Object<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("an object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    input.deserialize_map(Object(PhantomData))
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -383,22 +476,7 @@ impl fmt::Debug for SectionEdit {
 }
 
 fn section_endpoint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BarEndpoint, D::Error> {
-    struct BarEndpointObject;
-
-    impl<'de> Visitor<'de> for BarEndpointObject {
-        type Value = BarEndpoint;
-
-        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-            out.write_str("a bar endpoint object")
-        }
-
-        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<BarEndpoint, M::Error> {
-            BarEndpoint::deserialize(MapAccessDeserializer::new(map))
-        }
-    }
-
-    deserializer
-        .deserialize_map(BarEndpointObject)
+    object(deserializer)
         .map_err(|_| serde::de::Error::custom("expected a bar endpoint with measure and number"))
 }
 
@@ -884,6 +962,18 @@ pub struct Refusal {
     pub reason: &'static str,
     pub message: String,
     pub choices: Vec<Stop>,
+    #[serde(rename = "retuneChoices", skip_serializing_if = "Vec::is_empty")]
+    pub retune_choices: Vec<RetuneNoteChoice>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RetuneNoteChoice {
+    pub note: Name,
+    pub bar: usize,
+    pub onset: String,
+    pub string: u8,
+    pub pitch: Pitch,
+    pub stops: Vec<Stop>,
 }
 
 /// Why a call could not be served at all.

@@ -116,10 +116,12 @@ export function Inspector({
   state,
   activateTrack,
   songInformation,
+  tuneElectric,
 }: {
   readonly state: EditorState;
   readonly activateTrack?: ActivateTrack;
   readonly songInformation?: ReactNode;
+  readonly tuneElectric?: ReactNode;
 }) {
   const facts = inspectorFacts(state);
   const [page, setPage] = useState<PageName>("Track");
@@ -180,7 +182,7 @@ export function Inspector({
             (name === "Track" ? (
               <>
                 {activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
-                <Track facts={facts} />
+                <Track facts={facts} tuneElectric={tuneElectric} />
               </>
             ) : (
               <>
@@ -194,7 +196,7 @@ export function Inspector({
   );
 }
 
-function Track({ facts }: { readonly facts: InspectorFacts }) {
+function Track({ facts, tuneElectric }: { readonly facts: InspectorFacts; readonly tuneElectric?: ReactNode }) {
   const { note, tuning } = facts;
   const mark = markedTechnique(note);
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
@@ -209,6 +211,7 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
       </div>
       {tuning && (
         <Section label="Tuning">
+          {tuneElectric}
           <ul className="inspector-tuning" aria-label="Open string pitches">
             {tuning.strings.map(({ string, pitch, selected, markers }) => (
               <li key={string} className="inspector-string" data-selected={selected || undefined}>

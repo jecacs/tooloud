@@ -1,17 +1,25 @@
 //! Typed local requests and stable durable results.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::{
     Error,
     codec::{
-        ArticulationRecord, ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord,
-        Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop, digest, encode,
+        ArticulationRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level, List,
+        NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop,
+        digest, encode,
     },
+    retune::part_notes,
 };
 use librecompose_project_core::*;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_OPERATION_BYTES: usize = 128 * 1024;
 const MAX_BATCH: usize = 256;
+const MAX_RETUNE_CHOICES: usize = 256;
+const MAX_ELECTRIC_STRINGS: usize = 9;
+const ELECTRIC_RETUNE_FRETS: u8 = 24;
+const MAX_OPEN_MIDI: u8 = 127 - ELECTRIC_RETUNE_FRETS - 12;
 const MAX_PLACED_TONES: usize = 16;
 const MAX_ASSIGNED: usize = 1_024;
 // Each assignment contributes at most 100 JSON bytes including its separator
@@ -409,6 +417,15 @@ impl TryFrom<&Command> for Edit {
 pub enum Intent {
     /// Executes commands in order and commits the whole batch as one edit.
     Edit(Vec<Edit>),
+    /// Retunes one supported electric guitar as a standalone strict edit.
+    RetuneElectric {
+        /// The existing electric guitar part being retuned.
+        part: PartId,
+        /// The complete electric guitar specification after the retune.
+        instrument: FrettedInstrument,
+        /// How existing notes adapt, including any explicit string choices.
+        policy: RetunePolicy,
+    },
     /// Undoes the most recent edit of this session.
     Undo,
     /// Redoes the next edit of this session.
@@ -470,6 +487,31 @@ impl Request {
                         .collect::<Result<_, _>>()?,
                 )
             }
+            Action::Edit {
+                commands,
+                playability: Playability::Require,
+            } => {
+                let [
+                    Command::RetunePart {
+                        part,
+                        instrument,
+                        policy,
+                    },
+                ] = commands.as_slice()
+                else {
+                    return Err(Error::Unsupported("editor intent"));
+                };
+                if matches!(policy, RetunePolicy::PreservePitches { choices }
+                    if choices.len() > MAX_RETUNE_CHOICES)
+                {
+                    return Err(Error::Limit("electric retune choices"));
+                }
+                Intent::RetuneElectric {
+                    part: *part,
+                    instrument: instrument.clone(),
+                    policy: policy.clone(),
+                }
+            }
             Action::Undo => Intent::Undo,
             Action::Redo => Intent::Redo,
             _ => return Err(Error::Unsupported("editor intent")),
@@ -489,6 +531,18 @@ impl Request {
                 commands: edits.iter().cloned().map(Into::into).collect(),
                 playability: Playability::Report,
             },
+            Intent::RetuneElectric {
+                part,
+                instrument,
+                policy,
+            } => Action::Edit {
+                commands: vec![Command::RetunePart {
+                    part: *part,
+                    instrument: instrument.clone(),
+                    policy: policy.clone(),
+                }],
+                playability: Playability::Require,
+            },
             Intent::Undo => Action::Undo,
             Intent::Redo => Action::Redo,
             _ => return Err(Error::Invalid("use the Save or Discard endpoint")),
@@ -500,6 +554,37 @@ impl Request {
             expected: self.expected,
             action,
         })
+    }
+
+    pub(crate) fn validate_source(&self, project: &Project) -> Result<(), Error> {
+        let Intent::RetuneElectric {
+            part,
+            instrument,
+            policy,
+        } = &self.intent
+        else {
+            return Ok(());
+        };
+        let part = project
+            .score()
+            .and_then(|score| score.part(*part))
+            .ok_or(Error::Invalid("electric retune part"))?;
+        let source = part
+            .instrument()
+            .fretted()
+            .filter(|source| {
+                electric_setup_profile(source)
+                    && matches!(source.highest_fret().get(), 22 | ELECTRIC_RETUNE_FRETS)
+                    && source.tuning().open_strings().len()
+                        == instrument.tuning().open_strings().len()
+            })
+            .ok_or(Error::Invalid("electric retune source"))?;
+        if let RetunePolicy::PreservePitches { choices } = policy
+            && !choices.is_empty()
+        {
+            validate_retune_choices(part, source, instrument, choices)?;
+        }
+        Ok(())
     }
 }
 
@@ -656,6 +741,7 @@ pub(crate) struct Envelope {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Endpoint {
     Edit(List<EditRecord, MAX_BATCH>),
+    RetuneElectric(ElectricRetuneRecord),
     Undo,
     Redo,
     Restore(VersionWire),
@@ -682,6 +768,147 @@ impl VersionWire {
             generation: self.1,
         })
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ElectricRetuneRecord {
+    part: Id,
+    instrument: FrettedRecord<MAX_ELECTRIC_STRINGS>,
+    policy: RetunePolicyRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum RetunePolicyRecord {
+    PreserveFrets(i8),
+    PreservePitches(List<(Id, u8), MAX_RETUNE_CHOICES>),
+}
+
+impl ElectricRetuneRecord {
+    fn new(
+        part: PartId,
+        instrument: &FrettedInstrument,
+        policy: &RetunePolicy,
+    ) -> Result<Self, Error> {
+        if !electric_setup_profile(instrument)
+            || instrument.highest_fret().get() != ELECTRIC_RETUNE_FRETS
+        {
+            return Err(Error::Invalid("electric retune target"));
+        }
+        let opens = instrument.tuning().open_strings();
+        if opens.iter().any(|pitch| {
+            pitch.midi() > MAX_OPEN_MIDI
+                || matches!(
+                    pitch.alteration(),
+                    Alteration::DoubleFlat | Alteration::DoubleSharp
+                )
+        }) {
+            return Err(Error::Invalid("electric retune open pitch"));
+        }
+        let policy = match policy {
+            RetunePolicy::PreserveFrets { fallback_key } if fallback_key.fifths() == 0 => {
+                RetunePolicyRecord::PreserveFrets(0)
+            }
+            RetunePolicy::PreserveFrets { .. } => {
+                return Err(Error::Invalid("electric retune fallback key"));
+            }
+            RetunePolicy::PreservePitches { choices } => {
+                if choices.len() > MAX_RETUNE_CHOICES {
+                    return Err(Error::Limit("electric retune choices"));
+                }
+                let mut notes = HashSet::with_capacity(choices.len());
+                let choices = choices
+                    .iter()
+                    .map(|choice| {
+                        if !notes.insert(choice.note)
+                            || usize::from(choice.string.get()) > opens.len()
+                        {
+                            return Err(Error::Invalid("electric retune choice"));
+                        }
+                        Ok((Hex(choice.note.to_bytes()), choice.string.get()))
+                    })
+                    .collect::<Result<_, _>>()?;
+                RetunePolicyRecord::PreservePitches(List(choices))
+            }
+        };
+        Ok(Self {
+            part: Hex(part.to_bytes()),
+            instrument: FrettedRecord::from_fretted(instrument)?,
+            policy,
+        })
+    }
+
+    fn into_intent(self) -> Result<Intent, Error> {
+        let policy = match self.policy {
+            RetunePolicyRecord::PreserveFrets(fifths) => RetunePolicy::PreserveFrets {
+                fallback_key: KeySignature::new(fifths)?,
+            },
+            RetunePolicyRecord::PreservePitches(choices) => RetunePolicy::PreservePitches {
+                choices: choices
+                    .0
+                    .into_iter()
+                    .map(|(note, string)| {
+                        Ok(RetuneChoice {
+                            note: NoteId::from_bytes(note.0)?,
+                            string: StringNumber::new(string)?,
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?,
+            },
+        };
+        Ok(Intent::RetuneElectric {
+            part: PartId::from_bytes(self.part.0)?,
+            instrument: self.instrument.into_fretted(true)?,
+            policy,
+        })
+    }
+}
+
+fn electric_setup_profile(instrument: &FrettedInstrument) -> bool {
+    instrument.is_electric_guitar()
+        && instrument.capo() == Capo::NONE
+        && instrument.transposition() == Transposition::OCTAVE_DOWN
+        && (6..=MAX_ELECTRIC_STRINGS).contains(&instrument.tuning().open_strings().len())
+}
+
+fn validate_retune_choices(
+    part: &Part,
+    source: &FrettedInstrument,
+    target: &FrettedInstrument,
+    choices: &[RetuneChoice],
+) -> Result<(), Error> {
+    let invalid = || Error::Invalid("electric retune choice");
+    let mut pending: HashMap<_, _> = choices
+        .iter()
+        .map(|choice| (choice.note, choice.string))
+        .collect();
+    for note in part_notes(part) {
+        let Some(string) = pending.remove(&note.id()) else {
+            continue;
+        };
+        let midi = note.sounding().ok_or_else(invalid)?.midi();
+        let original = note.fingering().ok_or_else(invalid)?;
+        let old_open = source
+            .tuning()
+            .open_strings()
+            .get(usize::from(original.string().get() - 1))
+            .ok_or_else(invalid)?;
+        // Compare pitch and stop as the core does even when the legacy stop
+        // is beyond the old neck. A valid new stop can repair that finding.
+        let old_pitch = u16::from(old_open.midi()) + u16::from(original.fret().get());
+        let stops = target.fingerings_for(midi);
+        if old_pitch != u16::from(midi)
+            || stops.iter().any(|stop| stop.string() == original.string())
+            || !stops.iter().any(|stop| stop.string() == string)
+        {
+            return Err(invalid());
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+    }
+    Err(invalid())
 }
 
 type Slot = (Id, u8);
@@ -1107,7 +1334,7 @@ fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Er
     let mismatch = || Error::Invalid("edit receipt assignments");
     let edits = match intent {
         Intent::Edit(edits) => edits.as_slice(),
-        Intent::Restore(_) => &[],
+        Intent::RetuneElectric { .. } | Intent::Restore(_) => &[],
         _ => return Err(mismatch()),
     };
     let mut assigned = assigned.iter().copied();
@@ -1186,6 +1413,11 @@ impl Envelope {
                         .collect::<Result<_, _>>()?,
                 ))
             }
+            Intent::RetuneElectric {
+                part,
+                instrument,
+                policy,
+            } => Endpoint::RetuneElectric(ElectricRetuneRecord::new(*part, instrument, policy)?),
             Intent::Undo => Endpoint::Undo,
             Intent::Redo => Endpoint::Redo,
             Intent::Restore(version) => Endpoint::Restore((*version).into()),
@@ -1226,6 +1458,7 @@ impl Envelope {
                         .map(EditRecord::into_edit)
                         .collect::<Result<_, _>>()?,
                 ),
+                Endpoint::RetuneElectric(retune) => retune.into_intent()?,
                 Endpoint::Undo => Intent::Undo,
                 Endpoint::Redo => Intent::Redo,
                 Endpoint::Restore(version) => Intent::Restore(version.into_version()?),
@@ -1377,8 +1610,23 @@ impl Recorded {
             {
                 return Err(Error::Invalid("unchanged structural edit receipt"));
             }
-            (Intent::Edit(_) | Intent::Restore(_), EffectRecord::Unchanged) => Effect::Unchanged,
-            (Intent::Edit(_) | Intent::Restore(_), EffectRecord::Edited(id, assigned)) => {
+            (
+                Intent::RetuneElectric {
+                    policy: RetunePolicy::PreservePitches { choices },
+                    ..
+                },
+                EffectRecord::Unchanged,
+            ) if !choices.is_empty() => {
+                return Err(Error::Invalid("unchanged electric retune with choices"));
+            }
+            (
+                Intent::Edit(_) | Intent::RetuneElectric { .. } | Intent::Restore(_),
+                EffectRecord::Unchanged,
+            ) => Effect::Unchanged,
+            (
+                Intent::Edit(_) | Intent::RetuneElectric { .. } | Intent::Restore(_),
+                EffectRecord::Edited(id, assigned),
+            ) => {
                 let assigned: Vec<_> = assigned
                     .0
                     .into_iter()
@@ -1467,6 +1715,156 @@ mod tests {
             expected: Revision::INITIAL,
             intent: Intent::Edit(edits),
         }
+    }
+
+    #[test]
+    fn electric_retune_receipts_reject_malformed_records_after_checksum_validation() {
+        let mut request = request(vec![]);
+        let part = PartId::new(5).unwrap();
+        let instrument = FrettedInstrument::electric_guitar(
+            Tuning::standard_guitar(),
+            Fret::new(24),
+            Capo::NONE,
+            Transposition::OCTAVE_DOWN,
+        )
+        .unwrap();
+        request.intent = Intent::RetuneElectric {
+            part,
+            instrument: instrument.clone(),
+            policy: RetunePolicy::PreserveFrets {
+                fallback_key: KeySignature::new(0).unwrap(),
+            },
+        };
+        let transaction = Transaction {
+            session: request.session,
+            id: TransactionId::new(1).unwrap(),
+        };
+        let edited = Receipt::at(
+            &request,
+            2,
+            Revision::new(1),
+            Effect::Edited(transaction, vec![]),
+        );
+        let wire = String::from_utf8(request.to_bytes().unwrap()).unwrap();
+        let record = |wire: &str, receipt: &Receipt| {
+            Recorded::new(wire.as_bytes().to_vec(), receipt).unwrap()
+        };
+        assert_eq!(
+            record(&wire, &edited).validate().unwrap(),
+            (request.clone(), edited.clone())
+        );
+        let note = "00000000000000000000000000000009";
+        let choice = format!(r#"["{note}",2]"#);
+        let too_many = std::iter::repeat_n(choice.as_str(), MAX_RETUNE_CHOICES + 1)
+            .collect::<Vec<_>>()
+            .join(",");
+        let preserve = r#""policy":{"preserve_frets":0}"#;
+        for (old, bad) in [
+            (r#""highest":24"#, r#""highest":22"#),
+            (r#""highest":24"#, r#""highest":25"#),
+            (r#""capo":0"#, r#""capo":1"#),
+            (r#""capo":0"#, r#""capo":0,"capo":0"#),
+            (r#""capo":0"#, r#""capo":0,"strings":6"#),
+            (r#""transpose":[-7,-12]"#, r#""transpose":[0,0]"#),
+            (r#"["e","natural",4],"#, ""),
+            (r#"["e","natural",4]"#, r#"["a","natural",6]"#),
+            (r#"["e","natural",4]"#, r#"["c","flat",-1]"#),
+            (r#"["e","natural",4]"#, r#"["e","double_sharp",4]"#),
+            (preserve, r#""policy":{"preserve_frets":1}"#),
+            (
+                preserve,
+                r#""policy":{"preserve_frets":0,"preserve_pitches":[]}"#,
+            ),
+            (
+                preserve,
+                r#""policy":{"preserve_pitches":[["00000000000000000000000000000000",1]]}"#,
+            ),
+            (
+                preserve,
+                r#""policy":{"preserve_pitches":[["00000000000000000000000000000009",0]]}"#,
+            ),
+            (
+                preserve,
+                r#""policy":{"preserve_pitches":[["00000000000000000000000000000009",7]]}"#,
+            ),
+            (
+                preserve,
+                r#""policy":{"preserve_pitches":[["00000000000000000000000000000009",2,3]]}"#,
+            ),
+            (
+                preserve,
+                &format!(r#""policy":{{"preserve_pitches":[{choice},{choice}]}}"#),
+            ),
+            (
+                preserve,
+                &format!(r#""policy":{{"preserve_pitches":[{too_many}]}}"#),
+            ),
+            (
+                r#""endpoint":{"retune_electric""#,
+                r#""endpoint":{"edit":[],"retune_electric""#,
+            ),
+        ] {
+            assert!(wire.contains(old));
+            let bad_wire = wire.replacen(old, bad, 1);
+            let error = record(&bad_wire, &edited).validate().unwrap_err();
+            assert!(
+                !matches!(error, Error::Invalid("receipt checksum")),
+                "{error}"
+            );
+        }
+
+        for effect in [
+            Effect::Undone(transaction, transaction),
+            Effect::Edited(transaction, vec![Assigned::Rest(EventId::new(10).unwrap())]),
+        ] {
+            let bad = Receipt::at(&request, 2, Revision::new(1), effect);
+            assert!(record(&wire, &bad).validate().is_err());
+        }
+
+        let choices = (1..=MAX_RETUNE_CHOICES as u128)
+            .rev()
+            .map(|id| RetuneChoice {
+                note: NoteId::new(id).unwrap(),
+                string: StringNumber::new(2).unwrap(),
+            })
+            .collect();
+        request.intent = Intent::RetuneElectric {
+            part,
+            instrument,
+            policy: RetunePolicy::PreservePitches { choices },
+        };
+        let bytes = request.to_bytes().unwrap();
+        assert!(bytes.len() < MAX_OPERATION_BYTES);
+        let record = Recorded::new(bytes.clone(), &edited).unwrap();
+        assert_eq!(record.validate().unwrap(), (request.clone(), edited));
+        let unchanged = Receipt::at(&request, 2, Revision::INITIAL, Effect::Unchanged);
+        assert!(matches!(
+            Recorded::new(bytes, &unchanged).unwrap().validate(),
+            Err(Error::Invalid("unchanged electric retune with choices"))
+        ));
+    }
+
+    #[test]
+    fn legacy_generic_fret_edit_keeps_its_canonical_bytes_and_report_action() {
+        let request = request(vec![Edit::ChangeFret {
+            note: NoteId::new(6).unwrap(),
+            fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(22)),
+            key: KeySignature::new(0).unwrap(),
+        }]);
+        let golden = concat!(
+            r#"{"project":"00000000000000000000000000000001","lineage":"02020202020202020202020202020202","#,
+            r#""session":"00000000000000000000000000000003","operation":"00000000000000000000000000000004","#,
+            r#""expected":0,"endpoint":{"edit":[{"change_fret":["00000000000000000000000000000006",[1,22],0]}]}}"#,
+        );
+        assert_eq!(Request::from_bytes(golden.as_bytes()).unwrap(), request);
+        assert_eq!(request.to_bytes().unwrap(), golden.as_bytes());
+        assert!(matches!(
+            request.to_core().unwrap().action,
+            Action::Edit {
+                playability: Playability::Report,
+                ..
+            }
+        ));
     }
 
     fn placed(measure: MeasureRef) -> Edit {

@@ -93,7 +93,7 @@ fn check_blank(page: &Json, count: usize, electric: bool) {
     let instrument = instrument(page);
     assert_eq!(instrument["kind"], "fretted");
     assert_eq!(instrument["capo"], 0);
-    assert_eq!(instrument["highestFret"], 22);
+    assert_eq!(instrument["highestFret"], if electric { 24 } else { 22 });
     assert_eq!(
         instrument.get("electricGuitar"),
         electric.then_some(&Json::Bool(true))
@@ -108,6 +108,12 @@ fn check_blank(page: &Json, count: usize, electric: bool) {
     for bar in bars(page) {
         assert_eq!(bar["clef"], "trebleOctaveDown");
         assert_eq!(bar["writtenKey"], 1);
+        if count == 9 {
+            assert_eq!(
+                bar["ladder"][0]["pitch"],
+                json!({"step":"C","alteration":0,"octave":2})
+            );
+        }
         assert!(cells(bar).iter().all(|cell| cell["kind"] == "space"));
     }
     assert_eq!(page["canUndo"], false);
@@ -136,7 +142,52 @@ fn all_four_choices_open_blank_guitars_with_their_own_string_count() {
         check_blank(&blank, usize::from(count), true);
         let played = done(&mut host, edit(&blank, 1, vec![insert(&blank, "0", count)]));
         assert_eq!(notes(&played, 0)[0]["midi"], midi);
+        let mut fret_23 = insert(&played, "1", 1);
+        fret_23["stop"]["fret"] = json!(23);
+        let mut fret_24 = insert(&played, "2", count);
+        fret_24["stop"]["fret"] = json!(24);
+        let higher = done(&mut host, edit(&played, 2, vec![fret_23, fret_24]));
+        let notes = notes(&higher, 0);
+        assert_eq!(notes[1]["midi"], 87);
+        assert_eq!(notes[2]["midi"], midi + 24);
+        if count == 9 {
+            assert_eq!(
+                notes[2]["sounding"],
+                json!({"step":"C","alteration":1,"octave":3})
+            );
+            assert_eq!(
+                notes[2]["written"],
+                json!({"step":"C","alteration":1,"octave":4})
+            );
+        }
+        let mut fret_25 = insert(&higher, "3", count);
+        fret_25["stop"]["fret"] = json!(25);
+        let refused = ok(&mut host, edit(&higher, 3, vec![fret_25]));
+        assert_eq!(refused["reply"]["refusal"]["reason"], "fretOutOfRange");
+        assert_eq!(refused["page"], higher);
     }
+}
+
+#[test]
+fn the_electric_neck_reaches_fret_24_and_the_generic_neck_does_not() {
+    let mut host = Host::default();
+    let generic = ok(&mut host, open("guitar"));
+    let mut entered = insert(&generic, "0", 1);
+    entered["stop"]["fret"] = json!(23);
+    let refused = ok(&mut host, edit(&generic, 1, vec![entered]));
+    assert_eq!(refused["reply"]["refusal"]["reason"], "fretOutOfRange");
+    assert_eq!(refused["page"], generic);
+
+    let electric = ok(&mut host, open("electricGuitar9"));
+    let mut entered = insert(&electric, "0", 1);
+    entered["stop"]["fret"] = json!(24);
+    let played = done(&mut host, edit(&electric, 1, vec![entered]));
+    let note = notes(&played, 0)[0];
+    assert_eq!(note["midi"], 88);
+    assert_eq!(
+        note["written"],
+        json!({"step":"E","alteration":0,"octave":7})
+    );
 }
 
 #[cfg(unix)]
@@ -251,7 +302,7 @@ mod managed {
 
         for (operation, string, fret, reason) in [
             (5, 10, 0, "stringNotOnInstrument"),
-            (6, 9, 23, "fretOutOfRange"),
+            (6, 9, 25, "fretOutOfRange"),
         ] {
             let refused = ok(
                 &mut host,

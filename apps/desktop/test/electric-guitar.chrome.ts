@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Pitch } from "@too-loud/notation-adapter";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import type { Page, ProjectResult, ScoreChoice } from "../src/session/protocol.ts";
+import type { Page, ProjectResult, ScoreChoice, Submitted } from "../src/session/protocol.ts";
 import { Desk, type Window } from "./chrome.ts";
 
 let desk: Desk;
@@ -55,6 +55,8 @@ const button = (window: Window, name: string | RegExp) => window.page.getByRole(
 const chooser = (window: Window) => window.page.getByRole("combobox", { name: "Open a score" });
 const track = (window: Window) => window.page.getByRole("tabpanel", { name: "Track", exact: true });
 const heading = (window: Window) => window.page.getByRole("region", { name: "Score heading", exact: true });
+const highestFret = (window: Window) =>
+  track(window).getByText("Highest fret", { exact: true }).locator("..").locator("dd");
 
 async function call<T>(window: Window, name: string, run: () => Promise<unknown>, action?: string): Promise<T> {
   const [response] = await Promise.all([
@@ -104,16 +106,21 @@ async function expectElectric(window: Window, page: Page, count: number) {
       midi,
     })),
     capo: 0,
-    highestFret: 22,
+    highestFret: 24,
   });
   expect(page.score.parts[0]?.staves[0]?.bars[0]).toMatchObject({ clef: "trebleOctaveDown", writtenKey: 1 });
   expect(await heading(window).locator(".score-heading-track").innerText()).toBe(`Electric ${count}`);
   expect(await heading(window).locator(".score-heading-facts").innerText()).toContain(
-    `Tuning ${strings.map(([, , , , name]) => name).join(" ")}`,
+    `Tuning ${strings
+      .toReversed()
+      .map(([, , , , name]) => name)
+      .join(" ")}`,
   );
   expect(await track(window).locator(".inspector-identity strong").innerText()).toBe(
     `Electric guitar, ${count} strings`,
   );
+  expect(await highestFret(window).innerText()).toBe("24");
+  expect(await track(window).getByRole("button", { name: "Edit tuning", exact: true }).isVisible()).toBe(true);
   expect(await track(window).locator(".inspector-open").allTextContents()).toEqual(
     strings.map(([, , , , name]) => name),
   );
@@ -157,6 +164,8 @@ test("the ordinary startup guitar and all four chooser entries keep their own id
     expect(await window.text()).toBe("Bar 1, beat 1, string 6: empty");
     const standard = (await window.change("0")).page;
     expect(standard.score.parts[0]?.instrument).not.toHaveProperty("electricGuitar");
+    expect(standard.score.parts[0]?.instrument).toMatchObject({ highestFret: 22 });
+    expect(await highestFret(window).innerText()).toBe("22");
     expect(notesOf(standard)).toMatchObject([openTone(6, "0")]);
     for (const { count, score } of presets) {
       expect(await chooser(window).locator(`option[value="${score}"]`).textContent()).toBe(
@@ -288,6 +297,144 @@ test("Save and a fresh window keep the nine-string identity, tuning and bass fin
     await button(window, "Cancel").click();
     expect(await chooser(window).inputValue()).toBe("project");
     expect(await window.text()).toContain("C♯2, sounds C♯1, string 9 fret 0");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+async function retuneNinth(window: Window, open: string) {
+  const hidden = (await track(window).count()) === 0;
+  if (hidden) await window.togglePane("Inspector");
+  await track(window).getByRole("button", { name: "Edit tuning", exact: true }).click();
+  const dialog = window.page.getByRole("dialog", { name: "Tuning", exact: true });
+  await dialog.getByRole("textbox", { name: "String 9 pitch", exact: true }).fill(open);
+  const applied = await call<Submitted>(window, "submit", () =>
+    dialog.getByRole("button", { name: "Keep the Fingering", exact: true }).click(),
+  );
+  expect(applied.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+  expect(await dialog.count()).toBe(0);
+  if (hidden) await window.togglePane("Inspector");
+  await window.page.locator(".sheet").focus();
+  return applied.page;
+}
+
+const atPlace = (system: Awaited<ReturnType<typeof firstSystem>>, place: number) =>
+  system.staffBottom - (place * system.staffGap) / 2;
+
+test.each([
+  { zoom: 100, steps: 0, width: 1440 },
+  { zoom: 125, steps: 1, width: 980 },
+  { zoom: 200, steps: 3, width: 720 },
+])("the 24-fret staff and TAB keep the high and retuned low hit targets at $zoom%", async ({ zoom, steps, width }) => {
+  const window = await desk.open({ width, height: 1050 });
+  try {
+    await openChoice(window, "electricGuitar9");
+    const blank = await retuneNinth(window, "B0");
+    expect(blank.score.parts[0]?.instrument).toMatchObject({
+      highestFret: 24,
+      strings: [
+        ...tuning.slice(0, 8).map(([step, alteration, octave, midi], index) => ({
+          string: index + 1,
+          open: { step, alteration, octave },
+          midi,
+        })),
+        { string: 9, open: { step: "B", alteration: 0, octave: 0 }, midi: 23 },
+      ],
+    });
+    expect(notesOf(blank)).toEqual([]);
+    await window.press(...Array(steps).fill(window.shortcuts.zoomIn));
+    expect(await window.size()).toBe(`${zoom} %`);
+
+    const guideX = async () => {
+      const [guide] = await window.marks("guide");
+      if (!guide) throw new Error("Missing the score guide.");
+      return guide.x;
+    };
+    const initial = await firstSystem(window, 9);
+    // E7 is 21 staff steps above the bottom treble line, E4.
+    await window.click({ x: await guideX(), y: atPlace(initial, 21) });
+    expect(await window.text()).toBe("Bar 1, beat 1, at E7: empty");
+    const highTab = await firstSystem(window, 9);
+    await window.click({ x: await guideX(), y: highTab.tabTop - highTab.tabGap / 3 });
+    expect(await window.text()).toBe("Bar 1, beat 1, string 1: empty");
+    const high23 = await window.change("2", "3");
+    expect(high23.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(notesOf(high23.page)).toMatchObject([{ onset: "0", midi: 87, stop: { string: 1, fret: 23 } }]);
+    const high24 = await window.change("2", "4");
+    expect(high24.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    const high = {
+      onset: "0",
+      midi: 88,
+      written: { step: "E", alteration: 0, octave: 7 },
+      sounding: { step: "E", alteration: 0, octave: 6 },
+      stop: { string: 1, fret: 24 },
+    };
+    expect(notesOf(high24.page)).toMatchObject([high]);
+    const high25 = await window.change("2", "5");
+    expect(high25.reply).toMatchObject({
+      result: "refused",
+      refusal: { reason: "fretOutOfRange", message: "There is no fret 25. The highest fret is 24." },
+    });
+    expect(high25.page.score).toEqual(high24.page.score);
+
+    await window.press("ArrowRight");
+    const withHigh = await firstSystem(window, 9);
+    // B1 is 17 steps below E4, outside the standard nine-string ladder.
+    const bottomLedger = atPlace(withHigh, -17);
+    expect(withHigh.tabTop - bottomLedger).toBeGreaterThan(withHigh.tabGap / 2);
+    await window.click({ x: await guideX(), y: bottomLedger });
+    expect(await window.text()).toBe("Bar 1, beat 2, at B1: empty");
+    const lowTab = await firstSystem(window, 9);
+    await window.click({ x: await guideX(), y: lowTab.tabBottom + lowTab.tabGap / 3 });
+    expect(await window.text()).toBe("Bar 1, beat 2, string 9: empty");
+
+    const low23 = await window.change("2", "3");
+    expect(low23.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(notesOf(low23.page)).toMatchObject([high, { onset: "1", midi: 46, stop: { string: 9, fret: 23 } }]);
+    const low24 = await window.change("2", "4");
+    expect(low24.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(notesOf(low24.page)).toMatchObject([high, { onset: "1", midi: 47, stop: { string: 9, fret: 24 } }]);
+    const low25 = await window.change("2", "5");
+    expect(low25.reply).toMatchObject({ result: "refused", refusal: { reason: "fretOutOfRange" } });
+    expect(low25.page.score).toEqual(low24.page.score);
+
+    const opened = await window.change("0");
+    const [priorHigh, priorLow] = notesOf(opened.page) ?? [];
+    expect(notesOf(opened.page)).toMatchObject([high, { onset: "1", midi: 23, stop: { string: 9, fret: 0 } }]);
+    const applied = await retuneNinth(window, "A0");
+    expect(notesOf(applied)).toEqual([
+      priorHigh,
+      {
+        ...priorLow,
+        midi: 21,
+        written: { step: "A", alteration: 0, octave: 1 },
+        sounding: { step: "A", alteration: 0, octave: 0 },
+      },
+    ]);
+    expect(await window.text()).toBe("Bar 1, beat 2, string 9: A1, sounds A0, string 9 fret 0, quarter");
+    expect(await window.size()).toBe(`${zoom} %`);
+
+    for (const [fret, place, beat, string, written, sounding] of [
+      ["24", 21, 1, 1, "E7", "E6"],
+      ["0", -18, 2, 9, "A1", "A0"],
+    ] as const) {
+      const heads = await window.heads();
+      expect(heads).toHaveLength(2);
+      const head = heads[beat - 1];
+      const system = await firstSystem(window, 9);
+      expect(head?.y).toBeCloseTo(atPlace(system, place), 0);
+      await window.click(head);
+      const selected = `${written}, sounds ${sounding}, string ${string} fret ${fret}, quarter`;
+      expect(await window.text()).toBe(`Bar 1, beat ${beat}, at ${written}: ${selected}`);
+      expect(await window.marks("selection")).toHaveLength(2);
+      const number = (await window.frets()).find(({ text }) => text === fret);
+      const painted = await firstSystem(window, 9);
+      expect(number?.y).toBeCloseTo(string === 1 ? painted.tabTop : painted.tabBottom, 0);
+      await window.click(number);
+      expect(await window.text()).toBe(`Bar 1, beat ${beat}, string ${string}: ${selected}`);
+      expect(await window.marks("selection")).toHaveLength(2);
+    }
     expect(window.complaints).toEqual([]);
   } finally {
     await window.page.close();

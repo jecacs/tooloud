@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "vitest";
 import type { CellBox, Geometry, Layout, LinesBox, NoteBox } from "../src/contract.ts";
 import { cellAt, createAlphaTabRenderer, linesAt, noteAt, placeAt, roomOf, stringAt } from "../src/index.ts";
-import { linesOf, middleOf } from "./drawing.ts";
+import { creditsOf, headsOf, linesOf, middleOf, textsOf } from "./drawing.ts";
 import {
   alternating,
   blank,
@@ -69,6 +69,306 @@ const lowPositions = [
   { count: 8, place: -13, written: "F#2" },
   { count: 9, place: -16, written: "C#2" },
 ] as const;
+
+const customElectric = (count: number, ...changes: readonly { string: number; open: string; midi: number }[]) => ({
+  ...electric(count),
+  highestFret: 24,
+  strings: electricStrings.slice(0, count).map((open) => {
+    const changed = changes.find(({ string }) => string === open.string);
+    return changed ? { ...changed, open: pitch(changed.open) } : open;
+  }),
+});
+
+/** A C major ladder, whose bottom staff line is written E4 (diatonic height 30). */
+function electricWindow(
+  instrument: ReturnType<typeof electric>,
+  low: number,
+  high: number,
+  bars = [blank()],
+  withLadder = true,
+) {
+  const score = scoreWindow(instrument, [
+    { name: "electric", clef: "trebleOctaveDown", key: 0, bars: bars.map((cells) => [cells]) },
+  ]);
+  const [part] = score.parts;
+  const [staff] = part?.staves ?? [];
+  if (!part || !staff) throw new Error("Missing the electric staff.");
+  const ladder = Array.from({ length: high - low + 1 }, (_, index) => {
+    const place = low + index;
+    const height = 30 + place;
+    const octave = Math.floor(height / 7);
+    return { place, pitch: pitch(`${"CDEFGAB"[height - octave * 7]}${octave}`) };
+  });
+  return {
+    ...score,
+    parts: [
+      {
+        ...part,
+        staves: [{ ...staff, bars: staff.bars.map((bar) => ({ ...bar, ladder: withLadder ? ladder : [] })) }],
+      },
+    ],
+  };
+}
+
+test.each([
+  { name: "fret 24 on string 1", instrument: customElectric(6), low: -7, high: 21, place: 21 },
+  {
+    name: "open string 6 in Drop D",
+    instrument: customElectric(6, { string: 6, open: "D2", midi: 38 }),
+    low: -8,
+    high: 21,
+    place: -8,
+  },
+  {
+    name: "open ninth string dropped to B0",
+    instrument: customElectric(9, { string: 9, open: "B0", midi: 23 }),
+    low: -17,
+    high: 21,
+    place: -17,
+  },
+])("finds $name in an empty electric staff", async ({ instrument, low, high, place }) => {
+  const renderer = createAlphaTabRenderer();
+  try {
+    const layout = await renderer.layout({ score: electricWindow(instrument, low, high), width: 900, scale: 1 });
+    const staff = linesOf(layout, "m1", "staff", "electric");
+    const x = layout.geometry.cells[0]?.x ?? -1;
+    const center = yAtPlace(staff, place);
+    for (const offset of [-0.24, 0, 0.24]) {
+      const y = center + offset * staff.gap;
+      expect(meaningOf(layout, x, y), `place ${place} at offset ${offset}`).toEqual(["electric", "m1", place]);
+    }
+  } finally {
+    renderer.dispose();
+  }
+});
+
+const electricRanges = [
+  {
+    name: "Drop D",
+    instrument: customElectric(6, { string: 6, open: "D2", midi: 38 }),
+    low: { place: -8, written: "D3", string: 6, fret: 0 },
+    high: { place: 21, written: "E7", string: 1, fret: 24 },
+  },
+  {
+    name: "nine strings dropped to B0",
+    instrument: customElectric(9, { string: 9, open: "B0", midi: 23 }),
+    low: { place: -17, written: "B1", string: 9, fret: 0 },
+    high: { place: 21, written: "E7", string: 1, fret: 24 },
+  },
+  {
+    name: "a crossed tuning with the middle string lowest",
+    instrument: customElectric(6, { string: 3, open: "C2", midi: 36 }),
+    low: { place: -9, written: "C3", string: 3, fret: 0 },
+    high: { place: 21, written: "E7", string: 1, fret: 24 },
+  },
+  {
+    name: "six strings all tuned to C0",
+    instrument: customElectric(6, ...GUITAR.strings.map(({ string }) => ({ string, open: "C0", midi: 12 }))),
+    low: { place: -23, written: "C1", string: 6, fret: 0 },
+    high: { place: -9, written: "C3", string: 1, fret: 24 },
+  },
+  {
+    name: "both MIDI endpoints on middle strings",
+    instrument: customElectric(6, { string: 3, open: "C-1", midi: 0 }, { string: 5, open: "G6", midi: 91 }),
+    low: { place: -30, written: "C0", string: 3, fret: 0 },
+    high: { place: 37, written: "G9", string: 5, fret: 24 },
+  },
+];
+
+const yAtPlace = ({ top, gap, count }: LinesBox, place: number) => top + (count - 1 - place / 2) * gap;
+
+function expectElectricReach(layout: Layout, staff: LinesBox, tab: LinesBox, x: number, low: number, high: number) {
+  expect(yAtPlace(staff, high) - 0.24 * staff.gap).toBeGreaterThan(0);
+  expect(yAtPlace(staff, low) + 0.24 * staff.gap).toBeLessThan(tab.top - tab.gap / 2);
+  for (const place of [low, high]) {
+    for (const offset of [-0.24, 0, 0.24]) {
+      const y = yAtPlace(staff, place) + offset * staff.gap;
+      expect(meaningOf(layout, x, y), `${staff.measure} at place ${place} + ${offset}`).toEqual([
+        staff.staff,
+        staff.measure,
+        place,
+      ]);
+      expect(noteAt(layout.geometry, x, y)).toBeNull();
+    }
+  }
+  for (const string of [1, tab.count]) {
+    for (const offset of [-0.49, 0, 0.49]) {
+      const y = tab.top + (string - 1 + offset) * tab.gap;
+      expect(meaningOf(layout, x, y)).toEqual([tab.staff, tab.measure, `string ${string}`]);
+    }
+  }
+}
+
+describe.each([1, 1.25, 2])("configurable electric guitar at scale %s", (scale) => {
+  const renderer = createAlphaTabRenderer();
+  afterAll(() => renderer.dispose());
+
+  test.each(electricRanges)("clears the staff and linked TAB for $name", async ({ instrument, low, high }) => {
+    const bars = Array.from({ length: 12 }, () => blank());
+    const makeScore = (withLadder: boolean) => {
+      const score = electricWindow(instrument, low.place, high.place, bars, withLadder);
+      return {
+        ...score,
+        measures: score.measures.map((head, index) => (index === 0 ? { ...head, section: "Verse" } : head)),
+      };
+    };
+    const width = 660;
+    for (const withLadder of [true, false]) {
+      const score = makeScore(withLadder);
+      const layout = await renderer.layout({ score, width, scale });
+      expect(layout.geometry.notes).toEqual([]);
+      expect(headsOf(layout)).toEqual([]);
+      const staves = layout.geometry.lines.filter(({ view }) => view === "staff");
+      expect(new Set(staves.map(({ top }) => top)).size).toBeGreaterThanOrEqual(2);
+      const first = linesOf(layout, "m1", "staff", "electric");
+      const firstReach = yAtPlace(first, high.place) - first.gap / 4;
+      const labelCeiling = Math.min(first.top, firstReach);
+      const [credit] = creditsOf(layout);
+      expect(credit && credit.y + credit.height).toBeLessThan(labelCeiling);
+      const labels = textsOf(layout).filter(({ text }) => text === "Verse" || text === "1");
+      expect(labels.map(({ text }) => text).sort()).toEqual(["1", "Verse"]);
+      for (const label of labels) expect(label.y).toBeLessThan(labelCeiling);
+
+      for (const staff of staves) {
+        const tab = linesOf(layout, staff.measure, "tab", staff.staff);
+        const x = (tab.left + tab.right) / 2;
+        expectElectricReach(layout, staff, tab, x, low.place, high.place);
+        const previous = layout.geometry.lines.findLast(
+          (lines) => lines.view === "tab" && lines.left <= x && x < lines.right && lines.top < staff.top,
+        );
+        if (previous) {
+          const lastString = previous.top + (previous.count - 1 + 0.49) * previous.gap;
+          expect(yAtPlace(staff, high.place) - 0.24 * staff.gap).toBeGreaterThan(lastString);
+          expect(meaningOf(layout, x, lastString)).toEqual([
+            previous.staff,
+            previous.measure,
+            `string ${previous.count}`,
+          ]);
+        }
+      }
+      const beyond = Math.min(first.top - 5.01 * first.gap, firstReach - 0.01 * first.gap);
+      expect(linesAt(layout.geometry, (first.left + first.right) / 2, beyond)).toBeNull();
+    }
+
+    bars[0] = [
+      notes("high", "0", value("quarter"), named("fret 24", high.written, { string: high.string, fret: high.fret })),
+      ...blank().slice(1),
+    ];
+    bars[bars.length - 1] = [
+      notes("low", "0", value("quarter"), named("open", low.written, { string: low.string, fret: low.fret })),
+      ...blank().slice(1),
+    ];
+    const layout = await renderer.layout({ score: makeScore(true), width, scale });
+    expect(layout.geometry.notes).toHaveLength(4);
+    expect(headsOf(layout)).toHaveLength(2);
+    const first = linesOf(layout, "m1", "staff", "electric");
+    const highHead = middleOf(layout, "fret 24", "staff");
+    const [credit] = creditsOf(layout);
+    expect(credit && credit.y + credit.height).toBeLessThan(Math.min(first.top, highHead.y - first.gap / 4));
+    for (const [bar, event, name, stop] of [
+      ["m1", "high", "fret 24", high],
+      ["m12", "low", "open", low],
+    ] as const) {
+      const staff = linesOf(layout, bar, "staff", "electric");
+      const tab = linesOf(layout, bar, "tab", "electric");
+      const head = headsOf(layout).find(
+        ({ x, y }) => x >= staff.left && x < staff.right && Math.abs(y - yAtPlace(staff, stop.place)) < 0.01,
+      );
+      const number = textsOf(layout).find(
+        ({ text, x, y }) =>
+          text === String(stop.fret) &&
+          x >= tab.left &&
+          x < tab.right &&
+          Math.abs(y - (tab.top + (stop.string - 1) * tab.gap)) < 2 * scale,
+      );
+      if (!head || !number) throw new Error(`Missing linked ink of ${name} in ${bar}.`);
+      for (const [view, { x, y }] of [
+        ["staff", head],
+        ["tab", number],
+      ] as const) {
+        expect(noteAt(layout.geometry, x + 3 * scale, y)).toMatchObject({ note: name, event, view });
+      }
+      const vacant = layout.geometry.cells.find(({ measure, onset }) => measure === bar && onset === "2");
+      if (!vacant) throw new Error(`Missing the empty beat of ${bar}.`);
+      expectElectricReach(layout, staff, tab, vacant.x, low.place, high.place);
+    }
+  });
+});
+
+test.each([1, 1.25, 2])("keeps an adjacent ordinary guitar's TAB clear at scale %s", async (scale) => {
+  const renderer = createAlphaTabRenderer();
+  try {
+    const bars = Array.from({ length: 12 }, () => blank());
+    const ordinary = guitar(...bars);
+    const electric = electricWindow(
+      customElectric(6, { string: 3, open: "C-1", midi: 0 }, { string: 5, open: "G6", midi: 91 }),
+      -30,
+      37,
+      bars,
+    );
+    const width = 660;
+    const separate = await renderer.layout({ score: ordinary, width, scale });
+    const joined = await renderer.layout({
+      score: {
+        ...ordinary,
+        parts: [...ordinary.parts, ...electric.parts.map((part) => ({ ...part, part: "p2" }))],
+      },
+      width,
+      scale,
+    });
+    const initialStaff = linesOf(separate, "m1", "staff");
+    const initialTab = linesOf(separate, "m1", "tab");
+    const initialGap = initialTab.top - initialStaff.top;
+    for (const { measure } of joined.geometry.lines.filter(
+      ({ view, staff }) => view === "staff" && staff === "guitar",
+    )) {
+      const plain = linesOf(joined, measure, "staff");
+      const plainTab = linesOf(joined, measure, "tab");
+      const staff = linesOf(joined, measure, "staff", "electric");
+      const tab = linesOf(joined, measure, "tab", "electric");
+      const x = (tab.left + tab.right) / 2;
+      expect(plainTab.top - plain.top).toBeCloseTo(initialGap);
+      const lastString = plainTab.top + (plainTab.count - 1 + 0.49) * plainTab.gap;
+      expect(meaningOf(joined, x, lastString)).toEqual(["guitar", measure, "string 6"]);
+      expect(lastString).toBeLessThan(yAtPlace(staff, 37) - 0.24 * staff.gap);
+      expectElectricReach(joined, staff, tab, x, -30, 37);
+    }
+  } finally {
+    renderer.dispose();
+  }
+});
+
+test("reserves the written low place from the issued ladder when its spelling differs from the tuning", async () => {
+  const instrument = customElectric(6, { string: 3, open: "C0", midi: 12 });
+  const base = electricWindow(instrument, -23, 21);
+  const score = {
+    ...base,
+    parts: base.parts.map((part) => ({
+      ...part,
+      staves: part.staves.map((staff) => ({
+        ...staff,
+        bars: staff.bars.map((bar) => ({
+          ...bar,
+          writtenKey: 7,
+          ladder: [
+            { place: -24, pitch: pitch("B#0") },
+            ...bar.ladder.map(({ place, pitch }) => ({ place, pitch: { ...pitch, alteration: 1 } })),
+          ],
+        })),
+      })),
+    })),
+  };
+  const renderer = createAlphaTabRenderer();
+  try {
+    const layout = await renderer.layout({ score, width: 660, scale: 1 });
+    const staff = linesOf(layout, "m1", "staff", "electric");
+    const tab = linesOf(layout, "m1", "tab", "electric");
+    expectElectricReach(layout, staff, tab, (staff.left + staff.right) / 2, -24, 21);
+    expect(staff.lowestLedger).toBeCloseTo(yAtPlace(staff, -24) + staff.gap / 4);
+  } finally {
+    renderer.dispose();
+  }
+});
 
 describe("linesAt", () => {
   test.each([0.75, 1, 1.25, 1.5625, 2, 2.5])(

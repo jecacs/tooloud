@@ -54,11 +54,32 @@ export interface SongMetadata {
 
 export const EMPTY_SONG_METADATA: SongMetadata = { title: "", artist: "", author: "" };
 
-/** One project edit. Song information and section markers are submitted on their own. */
+export type RetunePolicy = "frets" | "pitches";
+
+export interface RetuneChoice {
+  readonly note: Name;
+  readonly string: number;
+}
+
+export interface RetuneDecision extends RetuneChoice {
+  readonly bar: number;
+  readonly onset: Exact;
+  readonly pitch: Pitch;
+  readonly stops: readonly Stop[];
+}
+
+/** One project edit. Edits from inspector and section dialogs are submitted on their own. */
 export type Edit =
   | ({ readonly do: "setSongMetadata" } & SongMetadata)
   /** An empty label explicitly removes the mark from this written bar. */
   | { readonly do: "setSection"; readonly at: BarPoint; readonly label: string }
+  | {
+      readonly do: "retuneElectric";
+      readonly part: Name;
+      readonly tuning: readonly Pitch[];
+      readonly preserve: RetunePolicy;
+      readonly choices: readonly RetuneChoice[];
+    }
   | { readonly do: "insertFret"; readonly at: Place; readonly value: WrittenValue; readonly stop: Stop }
   | {
       readonly do: "insertWritten";
@@ -210,6 +231,7 @@ export interface Refusal {
   readonly message: string;
   /** The stops that can play the requested pitch, string 1 first. */
   readonly choices: readonly Stop[];
+  readonly retuneChoices?: readonly RetuneDecision[];
 }
 
 export type Reply =

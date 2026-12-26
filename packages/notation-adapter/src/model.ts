@@ -18,9 +18,15 @@ import { FretRows } from "./rows.ts";
 export interface DrawnBar {
   readonly staff: StaffView;
   readonly bar: BarView;
-  readonly extraLedgerSpaces: number;
+  readonly ledger: LedgerRoom | null;
   /** By voice, then by cell, in the order of the bar view. */
   readonly beats: readonly (readonly model.Beat[])[];
+}
+
+/** Reserved ledger room, in staff spaces measured outwards from the outer lines. */
+interface LedgerRoom {
+  readonly above: number;
+  readonly below: number;
 }
 
 /** An alphaTab score and the way back from its objects to the window. */
@@ -107,7 +113,6 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   }
 
   for (const part of window.parts) {
-    const extraLedger = extraLedgerSpaces(part.instrument);
     const track = new model.Track();
     track.percussionArticulations = [UNKNOWN_DRUM];
     score.addTrack(track);
@@ -151,7 +156,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
         // Nor can it draw a bar without voices.
         if (view.voices.length === 0) bar.addVoice(blankVoice());
         for (const shared of sharedStrings(view, beats)) rows.add(shared);
-        bars.set(bar, { staff: staffView, bar: view, beats, extraLedgerSpaces: extraLedger });
+        bars.set(bar, { staff: staffView, bar: view, beats, ledger: ledgerRoom(view, part.instrument) });
       }
     }
   }
@@ -161,10 +166,69 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   return { score, barCount, bars, notes, rows };
 }
 
-/** The additional bass strings of the electric presets each descend three diatonic places. */
-export function extraLedgerSpaces(instrument: Instrument): number {
-  if (instrument.kind !== "fretted" || !instrument.electricGuitar) return 0;
-  return Math.max(0, Math.min(9, instrument.strings.length) - 6) * 1.5;
+/** At the edge of a place a click is half a diatonic step from its center. */
+const HALF_PLACE = 0.25;
+const TOP_PLACE = 8;
+/** Diatonic heights of each bottom staff line, counting from C0. */
+const BOTTOM_LINE: Readonly<Record<Clef, number | undefined>> = {
+  treble: 30,
+  trebleOctaveDown: 30,
+  bass: 18,
+  bassOctaveDown: 18,
+  alto: 24,
+  tenor: 22,
+  percussion: undefined,
+};
+const DIATONIC_STEPS = "CDEFGAB";
+
+function writtenHeight({ step, octave }: Pitch): number {
+  return 7 * octave + DIATONIC_STEPS.indexOf(step);
+}
+
+function ledgerRoom({ clef, ladder, voices, writtenKey }: BarView, instrument: Instrument): LedgerRoom | null {
+  const bottom = BOTTOM_LINE[clef];
+  if (instrument.kind !== "fretted" || !instrument.electricGuitar || bottom === undefined) return null;
+  let low = 0;
+  let high = TOP_PLACE;
+  const include = (place: number) => {
+    low = Math.min(low, place);
+    high = Math.max(high, place);
+  };
+  if (ladder.length) {
+    for (const { place } of ladder) include(place);
+  } else {
+    // Tuning still gives bounds without a ladder. The electric profile sounds an octave down.
+    // Keep the open spelling and estimate the positions of other chromatic pitches from the key.
+    const { capo, highestFret } = instrument;
+    for (const { open, midi } of instrument.strings) {
+      include((capo === 0 ? writtenHeight(open) + 7 : chromaticHeight(midi + capo + 12, writtenKey)) - bottom);
+      const end =
+        highestFret % 12 === 0
+          ? writtenHeight(open) + (1 + highestFret / 12) * 7
+          : chromaticHeight(midi + highestFret + 12, writtenKey);
+      include(end - bottom);
+    }
+  }
+  for (const { cells } of voices) {
+    for (const cell of cells) {
+      if (cell.kind !== "notes") continue;
+      for (const { written } of cell.notes) {
+        if (written) include(writtenHeight(written) - bottom);
+      }
+    }
+  }
+  // B♯-2 and A𝄫9 are the outer spellings at written MIDI 0 and 127.
+  const firstPlace = writtenHeight({ step: "B", octave: -2, alteration: 1 }) - bottom;
+  const lastPlace = writtenHeight({ step: "A", octave: 9, alteration: -2 }) - bottom;
+  const above = high > TOP_PLACE ? (Math.min(high, lastPlace) - TOP_PLACE) / 2 + HALF_PLACE : 0;
+  // The existing six-string spacing already keeps written E3 clear of string 1.
+  const below = low < -7 ? -Math.max(low, firstPlace) / 2 + HALF_PLACE : 0;
+  return { above, below };
+}
+
+function chromaticHeight(midi: number, key: number): number {
+  const steps = key < 0 ? "011223445566" : "001123344556";
+  return (Math.floor(midi / 12) - 1) * 7 + Number(steps[midi % 12]);
 }
 
 function dynamicsByVoice(marks: BarView["dynamics"]): Map<number | null, Map<Exact, DynamicLevel>> | undefined {

@@ -19,6 +19,7 @@ mod preview;
 mod project;
 mod protocol;
 mod refusal;
+mod retune;
 mod scores;
 mod ties;
 
@@ -391,7 +392,12 @@ impl Session {
                         operation,
                         action,
                     };
-                    let result = self.editor.submit(request.clone());
+                    let retuning = retune::is_request(&intent.action);
+                    let result = if retuning {
+                        retune::submit(&mut self.editor, request.clone())
+                    } else {
+                        self.editor.submit(request.clone())
+                    };
                     let receipt = match result {
                         Ok(Some(receipt)) => receipt,
                         Ok(None) => {
@@ -405,6 +411,9 @@ impl Session {
                                 CommandError::StaleRevision { current, .. } => Reply::Stale {
                                     current: current.get().to_string(),
                                 },
+                                _ if retuning => Reply::Refused {
+                                    refusal: retune::refusal(&error),
+                                },
                                 _ => {
                                     let choices =
                                         self.free_strings(&intent.action, &request.action, &error);
@@ -414,6 +423,16 @@ impl Session {
                                 }
                             };
                             return Ok((reply, None));
+                        }
+                        Err(librecompose_project_io::Error::Invalid(
+                            "unplayable electric retune",
+                        )) if retuning => {
+                            return Ok((
+                                Reply::Refused {
+                                    refusal: retune::unplayable(),
+                                },
+                                None,
+                            ));
                         }
                         Err(librecompose_project_io::Error::Limit("record bytes"))
                             if matches!(intent.action, Action::Undo | Action::Redo) =>
@@ -473,6 +492,18 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_)) if retuning => {
+                            self.editor.ensure_available()?;
+                            return Ok((
+                                Reply::Refused {
+                                    refusal: refuse(
+                                        "retuneStorageLimit",
+                                        "This tuning change exceeds a local project limit.",
+                                    ),
+                                },
+                                None,
+                            ));
+                        }
                         Err(librecompose_project_io::Error::Limit(_))
                             if matches!(intent.action, Action::Bars(_)) =>
                         {
@@ -484,7 +515,7 @@ impl Session {
                             return Ok((Reply::Refused { refusal }, None));
                         }
                         Err(librecompose_project_io::Error::OperationConflict)
-                            if matches!(intent.action, Action::Bars(_)) =>
+                            if retuning || matches!(intent.action, Action::Bars(_)) =>
                         {
                             return Ok((conflicting_edit(operation), None));
                         }
@@ -589,7 +620,7 @@ impl Session {
         Some(instrument.fingerings_for(sounding.midi()))
     }
 
-    fn plan(&self, intent: &Intent, wish: &Wish) -> Result<Plan, Refused> {
+    fn plan(&mut self, intent: &Intent, wish: &Wish) -> Result<Plan, Refused> {
         let action = match &intent.action {
             Action::Undo => CoreAction::Undo,
             Action::Redo => CoreAction::Redo,
@@ -604,6 +635,25 @@ impl Session {
                 .map_err(Refused::Action);
             }
             Action::Edit { edits } => {
+                if let [Edit::RetuneElectric(edit)] = edits.as_slice() {
+                    return retune::plan(
+                        self.editor.snapshot(),
+                        &mut self.names,
+                        wish.staff(),
+                        edit,
+                    )
+                    .map(|action| Plan::Change(action, None))
+                    .map_err(Refused::Action);
+                }
+                if edits
+                    .iter()
+                    .any(|edit| matches!(edit, Edit::RetuneElectric(_)))
+                {
+                    return Err(Refused::Action(refuse(
+                        "mixedRetuneEdits",
+                        "Apply a tuning change in a separate edit.",
+                    )));
+                }
                 if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::SetTie(_))) {
                     return Err(Refused::Action(refuse(
                         "mixedTieEdits",
@@ -647,6 +697,7 @@ impl Session {
 
     fn command(&self, edit: &Edit, before: &[Command], wish: &Wish) -> Result<Command, Refused> {
         Ok(match edit {
+            Edit::RetuneElectric(_) => unreachable!("retuning is a separate edit"),
             Edit::InsertFret { at, value, stop } => {
                 let (voice, position) = self.place(at)?;
                 Command::InsertNote {

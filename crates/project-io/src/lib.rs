@@ -13,6 +13,7 @@ mod catalog;
 mod database;
 mod directory;
 mod operation;
+mod retune;
 mod writer;
 
 pub use catalog::{Original, SourceIdentity};
@@ -20,6 +21,7 @@ pub use codec::Digest;
 pub use operation::{
     Assigned, Edit, Effect, Intent, LineageId, Receipt, Request, Scope, Transaction, VersionId,
 };
+pub use retune::check_electric_retune_candidate;
 pub use writer::{
     EventChange, NoteChange, RecoveryOffer, SaveClose, SaveStart, SaveTicket, SavedVersion,
     VersionDiff, Writer, WrittenEvent,

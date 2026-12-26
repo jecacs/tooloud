@@ -8,20 +8,18 @@ const REACH = 5;
  *
  * A string owns half of the distance to the next one on both of its sides. A tab
  * has nothing above string 1, but the ledger lines of its staff come down there.
- * So that room belongs to the staff, as far as the staff reaches.
+ * So that room belongs to the staff, as far as the staff reaches. Reserved
+ * ledger positions also take precedence over a neighboring system's margin.
  */
 export function linesAt(geometry: Geometry, x: number, y: number): LinesBox | null {
   const inReach = geometry.lines
     .filter(({ left, right }) => x >= left && x < right)
     .map((lines) => ({ lines, distance: distanceTo(geometry, lines, y) }))
-    .filter(({ lines, distance }) => {
-      const bottom = lines.top + (lines.count - 1) * lines.gap;
-      return distance <= REACH * lines.gap || (y >= bottom && y <= (lines.lowestLedger ?? bottom));
-    })
+    .filter(({ lines, distance }) => distance <= REACH * lines.gap || inLedger(lines, y))
     .sort((one, other) => one.distance - other.distance)
     .map(({ lines }) => lines);
-  const string = inReach.find((lines) => stringAt(lines, y) !== null);
-  if (string) return string;
+  const own = inReach.find((lines) => stringAt(lines, y) !== null) ?? inReach.find((lines) => inLedger(lines, y));
+  if (own) return own;
   const [nearest] = inReach;
   if (!nearest) return null;
   const { view, staff, measure, top } = nearest;
@@ -29,6 +27,11 @@ export function linesAt(geometry: Geometry, x: number, y: number): LinesBox | nu
   return (
     inReach.find((lines) => lines.view === "staff" && lines.staff === staff && lines.measure === measure) ?? nearest
   );
+}
+
+function inLedger({ top, count, gap, highestLedger = top, lowestLedger }: LinesBox, y: number): boolean {
+  const bottom = top + (count - 1) * gap;
+  return (y < top && y >= highestLedger) || (y > bottom && y <= (lowestLedger ?? bottom));
 }
 
 /**

@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
     MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan,
-    SpelledPitch, StaffId, Step, TempoMap, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
+    SpelledPitch, StaffId, Step, TempoMap, Transposition, TupletRatio, VoiceNumber, VoiceSlot,
+    WrittenValue,
 };
 
 use crate::names::Names;
@@ -125,6 +126,10 @@ impl Wish {
             requested_caret,
             window,
         })
+    }
+
+    pub(crate) fn staff(&self) -> StaffId {
+        self.active.staff()
     }
 
     pub(crate) fn tie_command(
@@ -750,14 +755,13 @@ fn ladder(
     let Some(key) = key.or_else(|| KeySignature::new(0).ok()) else {
         return Vec::new();
     };
+    let mut electric_endpoints = [None, None];
     let (low, high) = match instrument.fretted() {
         None => (bottom - 10, bottom + 18),
         Some(fretted) => {
             let written = |midi: u8| {
                 let sounding = key.spell(midi)?;
-                Some(height(
-                    fretted.transposition().written_from_sounding(sounding)?,
-                ))
+                fretted.transposition().written_from_sounding(sounding)
             };
             let open = fretted
                 .tuning()
@@ -768,16 +772,43 @@ fn ladder(
             let highest = open
                 .max()
                 .and_then(|open| written(open.checked_add(fretted.highest_fret().get())?));
-            (lowest.unwrap_or(bottom), highest.unwrap_or(bottom + 8))
+            if fretted.is_electric_guitar()
+                && fretted.capo().fret() == 0
+                && fretted.transposition() == Transposition::OCTAVE_DOWN
+            {
+                electric_endpoints = [lowest, highest];
+            }
+            (
+                lowest.map_or(bottom, height),
+                highest.map_or(bottom + 8, height),
+            )
         }
     };
     (low..=high)
-        .filter_map(|height| {
-            let step = STEPS[usize::try_from(height.rem_euclid(7)).ok()?];
-            let octave = i8::try_from(height.div_euclid(7)).ok()?;
-            let pitch = SpelledPitch::new(step, key.alteration_of(step), octave).ok()?;
+        .filter_map(|position| {
+            let step = STEPS[usize::try_from(position.rem_euclid(7)).ok()?];
+            let octave = i8::try_from(position.div_euclid(7)).ok()?;
+            let in_key = SpelledPitch::new(step, key.alteration_of(step), octave).ok();
+            // A signature accidental can step above the top fret or hide
+            // a lower open pitch at the same place. Keep that stop reachable.
+            // Retain a lower valid signature spelling, as on a blank C♯1 string.
+            let endpoint = electric_endpoints
+                .into_iter()
+                .flatten()
+                .find(|pitch| height(*pitch) == position);
+            let pitch = match endpoint {
+                Some(endpoint) => in_key
+                    .filter(|pitch| {
+                        pitch.midi() <= endpoint.midi()
+                            && Transposition::OCTAVE_DOWN
+                                .sounding_from_written(*pitch)
+                                .is_some()
+                    })
+                    .unwrap_or(endpoint),
+                None => in_key?,
+            };
             Some(LadderStep {
-                place: height - bottom,
+                place: position - bottom,
                 pitch: pitch.into(),
             })
         })
@@ -814,6 +845,50 @@ mod tests {
 
     use super::*;
     use crate::{Host, ScoreChoice, scores};
+
+    #[test]
+    fn extreme_key_signatures_keep_the_electric_midi_endpoints_reachable() {
+        use librecompose_project_core::{Alteration, Capo, Fret, FrettedInstrument, Tuning};
+
+        let c = SpelledPitch::new(Step::C, Alteration::Natural, -1).unwrap();
+        let g = SpelledPitch::new(Step::G, Alteration::Natural, 6).unwrap();
+        let tuning = Tuning::new([c, g, g, g, g, g]).unwrap();
+        let electric = FrettedInstrument::electric_guitar(
+            tuning.clone(),
+            Fret::new(24),
+            Capo::NONE,
+            Transposition::OCTAVE_DOWN,
+        )
+        .unwrap();
+        let generic = FrettedInstrument::guitar(tuning, Fret::new(24), Capo::NONE).unwrap();
+
+        for (fifths, place, step, octave) in [(-7, -30, Step::C, 0), (7, 37, Step::G, 9)] {
+            let key = Some(KeySignature::new(fifths).unwrap());
+            let steps = |guitar| {
+                ladder(
+                    &InstrumentAssignment::Fretted(guitar),
+                    Clef::TrebleOctaveDown,
+                    key,
+                )
+            };
+            let expected = SpelledPitch::new(step, Alteration::Natural, octave).unwrap();
+            let projected = steps(electric.clone());
+            assert_eq!(
+                projected
+                    .iter()
+                    .find(|entry| entry.place == place)
+                    .unwrap()
+                    .pitch,
+                expected.into()
+            );
+            assert!(
+                steps(generic.clone())
+                    .iter()
+                    .find(|entry| entry.place == place)
+                    .is_none_or(|entry| entry.pitch != expected.into())
+            );
+        }
+    }
 
     #[test]
     fn page_reports_exact_quarter_tempo_without_changing_score_or_history() {

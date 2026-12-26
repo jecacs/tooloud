@@ -5,11 +5,13 @@ import {
   currentStop,
   type Editor,
   type EditorState,
+  electricTuningTarget,
   type Gesture,
   isFretted,
   isTechnique,
   type SectionDraft,
   type SongInformationDraft,
+  type TuningDraft,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import { Score, type ScoreInputGate } from "./editor/Score.tsx";
@@ -27,6 +29,7 @@ import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
+import { ScoreTuningButton, TrackTuning, TuningDialog } from "./workspace/TuningDialog.tsx";
 import "./workspace/frame.css";
 
 const SCORES = [
@@ -94,6 +97,8 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
+  const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
+  const tuningOpener = useRef<HTMLButtonElement | null>(null);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [fixedPage, setFixedPage] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -156,6 +161,30 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     const draft = editor.beginSection(live);
     if (draft) setSectionDraft(draft);
   };
+
+  const tuningPainted = () => {
+    const live = editor.state();
+    return (
+      !sectionBlocked &&
+      !navigationPending() &&
+      live !== null &&
+      !chooserOpen(editor, live) &&
+      drawingGate.current?.(live) === true
+    );
+  };
+  const tuningTarget = state && electricTuningTarget(state);
+  const editTuning = (button: HTMLButtonElement) => {
+    if (!state || state !== editor.state() || !tuningPainted()) return;
+    const draft = editor.beginTuning(state);
+    if (!draft) return;
+    tuningOpener.current = button;
+    setTuningDraft(draft);
+  };
+  const restoreFromTuning = useCallback(() => {
+    const opener = tuningOpener.current;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+    else restoreFromTextDraft();
+  }, [restoreFromTextDraft]);
 
   const navigate = async (gesture: Gesture, onReveal?: () => void) => {
     if (revealHiddenDraft.current?.()) {
@@ -395,7 +424,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         state={state}
         activateTrack={!inspector && !global ? activateTrack : undefined}
         onImportPanelChange={setImportPanelOpen}
-        draftingText={songDraft !== null || sectionDraft !== null}
+        draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null}
       />
       {state && palette && (
         <Palette
@@ -430,6 +459,16 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             navigationPending={navigationPending}
             performInScore={performInScore}
             goToBar={goToBar}
+            tuneElectric={
+              tuningTarget && (
+                <ScoreTuningButton
+                  editor={editor}
+                  disabled={sectionBlocked}
+                  strings={tuningTarget.instrument.strings}
+                  onEdit={editTuning}
+                />
+              )
+            }
           />
         )}
         {failure && !state && (
@@ -445,6 +484,17 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         <Inspector
           state={state}
           activateTrack={activateTrack}
+          tuneElectric={
+            tuningTarget && (
+              <TrackTuning
+                editor={editor}
+                disabled={sectionBlocked}
+                strings={tuningTarget.instrument.strings}
+                onEdit={editTuning}
+                stillPainted={() => state === editor.state() && tuningPainted()}
+              />
+            )
+          }
           songInformation={
             <SongInformation
               editor={editor}
@@ -484,6 +534,15 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           basis={sectionDraft}
           onClose={() => setSectionDraft(null)}
           restoreFocus={restoreFromTextDraft}
+        />
+      )}
+      {tuningDraft && (
+        <TuningDialog
+          editor={editor}
+          basis={tuningDraft}
+          stillPainted={tuningPainted}
+          onClose={() => setTuningDraft(null)}
+          restoreFocus={restoreFromTuning}
         />
       )}
       {state?.barDecision && !editor.project().prompt && (

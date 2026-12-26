@@ -1,5 +1,5 @@
 import type { Instrument } from "@too-loud/notation-adapter";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { SongMetadata } from "../session/protocol.ts";
 import { pitchText } from "./words.ts";
 import "./score-heading.css";
@@ -10,9 +10,10 @@ interface Props {
   readonly tempo: string | null | undefined;
   readonly scale: number;
   readonly metadata?: SongMetadata | undefined;
+  readonly tuneElectric?: ReactNode;
 }
 
-export function ScoreHeading({ track, instrument, tempo, scale, metadata }: Props) {
+export function ScoreHeading({ track, instrument, tempo, scale, metadata, tuneElectric }: Props) {
   const { title, artist, author } = metadata ?? {};
   return (
     <section
@@ -43,7 +44,7 @@ export function ScoreHeading({ track, instrument, tempo, scale, metadata }: Prop
       <div className="score-heading-facts">
         {instrument.kind === "fretted" && (
           <>
-            <span>Tuning {instrument.strings.map(({ open }) => pitchText(open)).join(" ")}</span>
+            {tuneElectric ?? <span>Tuning {instrument.strings.map(({ open }) => pitchText(open)).join(" ")}</span>}
             {instrument.capo > 0 && <span>Capo {instrument.capo}</span>}
           </>
         )}

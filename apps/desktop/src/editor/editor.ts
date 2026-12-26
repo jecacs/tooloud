@@ -39,6 +39,9 @@ import {
   type ProjectCall,
   type ProjectResult,
   type Reply,
+  type RetuneChoice,
+  type RetuneDecision,
+  type RetunePolicy,
   type ScoreChoice,
   type SessionPort,
   type SongMetadata,
@@ -50,6 +53,14 @@ import { PlaybackFollow } from "./follow.ts";
 import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
+import {
+  ELECTRIC_HIGHEST_FRET,
+  editableElectricTuning,
+  electricNeckChanged,
+  MAX_RETUNE_CHOICES,
+  sameTuning,
+  validPitch,
+} from "./tuning.ts";
 
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
@@ -129,42 +140,56 @@ export interface SongInformationDraft extends Authority {
   readonly values: SongMetadata;
 }
 
-export type TextEditResult =
-  | { readonly kind: "applied" }
-  | { readonly kind: "blocked" | "conflict" | "refused" | "uncertain"; readonly message: string };
+type DraftEditStatus =
+  { readonly kind: "applied" } | { readonly kind: "blocked" | "conflict" | "uncertain"; readonly message: string };
+type DraftRefusal = { readonly kind: "refused"; readonly message: string };
+export type TextEditResult = DraftEditStatus | DraftRefusal;
 
 export interface SectionDraft extends Authority {
   readonly at: BarPoint;
   readonly label: string;
 }
 
-type TextDraft = SongInformationDraft | SectionDraft;
-type TextEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" }>;
+export interface TuningDraft extends Authority {
+  readonly part: Name;
+  readonly tuning: readonly Pitch[];
+  readonly highestFret: number;
+}
+
+export type TuningEditResult =
+  DraftEditStatus | (DraftRefusal & { readonly retuneChoices?: readonly RetuneDecision[] });
+
+type DialogDraft = SongInformationDraft | SectionDraft | TuningDraft;
+type DialogEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" | "retuneElectric" }>;
+type RetuneEdit = Extract<DialogEdit, { do: "retuneElectric" }>;
 export type SongInformationResult = TextEditResult;
 
-interface TextSubmission {
-  readonly intent: Intent & { action: { do: "edit"; edits: readonly [TextEdit] } };
+interface DialogSubmission {
+  readonly intent: Intent & { action: { do: "edit"; edits: readonly [DialogEdit] } };
   readonly request: PageRequest;
   answer: Submitted | CallError | null;
   pending: number;
 }
 
-interface TextDraftState {
-  basis: TextDraft;
-  submission: TextSubmission | null;
+interface DialogDraftState {
+  basis: DialogDraft;
+  submission: DialogSubmission | null;
   busy: boolean;
+  fingering: { readonly edit: RetuneEdit; readonly decisions: readonly RetuneDecision[] } | null;
 }
 
 const SONG_INFORMATION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then reload the current song information.";
 const SECTION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then close and reopen the marker on the intended bar.";
-const TEXT_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
+const DIALOG_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
 
-const draftName = (basis: TextDraft): string => ("at" in basis ? "the section marker" : "song information");
-const draftConflict = (basis: TextDraft): TextEditResult => ({
+const TUNING_CONFLICT = "The score or track changed. Close and reopen Edit tuning on the intended track.";
+const draftName = (basis: DialogDraft): string =>
+  "tuning" in basis ? "tuning" : "at" in basis ? "the section marker" : "song information";
+const draftConflict = (basis: DialogDraft): TextEditResult => ({
   kind: "conflict",
-  message: "at" in basis ? SECTION_CONFLICT : SONG_INFORMATION_CONFLICT,
+  message: "tuning" in basis ? TUNING_CONFLICT : "at" in basis ? SECTION_CONFLICT : SONG_INFORMATION_CONFLICT,
 });
 
 interface AdmittedWindow {
@@ -384,7 +409,9 @@ export class Editor {
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
-  #textDraft: TextDraftState | null = null;
+  #dialogDraft: DialogDraftState | null = null;
+  /** A neck change invalidates earlier ink even when Undo restores the original pitches. */
+  #neckRevision: string | null = null;
   #state: EditorState | null = null;
   #presentation = Symbol();
   #queue: Promise<void> = Promise.resolve();
@@ -491,22 +518,39 @@ export class Editor {
 
   subscribeSongInformationAvailability = this.subscribeTextEditAvailability;
 
-  songInformationAvailable = (): boolean => !this.#textDraft && !this.#textEditBlock("song information");
+  songInformationAvailable = (): boolean => !this.#dialogDraft && !this.#dialogEditBlock("song information");
 
   sectionAvailable = (): boolean =>
-    !this.#textDraft &&
-    !this.#textEditBlock("the section marker") &&
+    !this.#dialogDraft &&
+    !this.#dialogEditBlock("the section marker") &&
     !!this.#state &&
     !this.#state.range &&
     !!sectionHead(this.#state.page.score, currentStop(this.#state));
 
-  #textEditBlock(subject: string, ownWork = false): string | null {
+  tuningAvailable = (): boolean =>
+    !this.#dialogDraft && !this.#dialogEditBlock("tuning") && !!this.#state && !!electricTuningTarget(this.#state);
+
+  tuningDraftAvailable(basis: TuningDraft): boolean {
+    const draft = this.#dialogDraft;
+    const state = this.#state;
+    return (
+      draft?.basis === basis &&
+      !draft.busy &&
+      !draft.submission &&
+      !!state &&
+      sameAuthority(state.page.score, basis) &&
+      matchesTuningDraft(state, basis) &&
+      !this.#dialogEditBlock("tuning")
+    );
+  }
+
+  #dialogEditBlock(subject: string, ownWork = false): string | null {
     if (!this.#state || this.#opening) return "Wait for the score to open.";
     if (this.#transport.phase === "starting" || this.#transport.phase === "playing")
       return `Stop MIDI preview before editing ${subject}.`;
     if (this.#project.prompt || this.#state.barDecision)
       return `Finish the open editor decision before editing ${subject}.`;
-    return this.#projectBlock("textDraft") ?? this.#inputBlock(`editing ${subject}`, false, ownWork ? 1 : 0);
+    return this.#projectBlock("dialogDraft") ?? this.#inputBlock(`editing ${subject}`, false, ownWork ? 1 : 0);
   }
 
   #songInformationBasis(): SongInformationDraft {
@@ -514,15 +558,15 @@ export class Editor {
     return { session: score.session, revision: score.revision, values: songMetadata ?? EMPTY_SONG_METADATA };
   }
 
-  #beginTextDraft<T extends TextDraft>(basis: T): T {
-    this.#textDraft = { basis, submission: null, busy: false };
+  #beginDialogDraft<T extends DialogDraft>(basis: T): T {
+    this.#dialogDraft = { basis, submission: null, busy: false, fingering: null };
     this.#clearReadyProjectFeedback();
     this.#notifyInputAvailability();
     return basis;
   }
 
   beginSongInformation(): SongInformationDraft | null {
-    return this.songInformationAvailable() ? this.#beginTextDraft(this.#songInformationBasis()) : null;
+    return this.songInformationAvailable() ? this.#beginDialogDraft(this.#songInformationBasis()) : null;
   }
 
   beginSection(source: EditorState): SectionDraft | null {
@@ -532,7 +576,7 @@ export class Editor {
     if (!head) return null;
     const { measure, number, section = "" } = head;
     if (typeof section !== "string" || (section && sectionLabelError(section))) return null;
-    return this.#beginTextDraft(
+    return this.#beginDialogDraft(
       Object.freeze({
         session: score.session,
         revision: score.revision,
@@ -542,9 +586,27 @@ export class Editor {
     );
   }
 
+  beginTuning(source: EditorState): TuningDraft | null {
+    if (source !== this.#state || !this.tuningAvailable()) return null;
+    const target = electricTuningTarget(source);
+    if (!target) return null;
+    const { score } = source.page;
+    const { part, instrument } = target;
+    return this.#beginDialogDraft(
+      Object.freeze({
+        session: score.session,
+        revision: score.revision,
+        part,
+        highestFret: instrument.highestFret,
+        tuning: Object.freeze(instrument.strings.map(({ open }) => Object.freeze({ ...open }))),
+      }),
+    );
+  }
+
   reloadSongInformation(basis: SongInformationDraft): SongInformationDraft | null {
-    const draft = this.#textDraft;
-    if (draft?.basis !== basis || draft.busy || draft.submission || this.#textEditBlock(draftName(basis))) return null;
+    const draft = this.#dialogDraft;
+    if (draft?.basis !== basis || draft.busy || draft.submission || this.#dialogEditBlock(draftName(basis)))
+      return null;
     if (this.#now().page.score.session !== basis.session) return null;
     const next = this.#songInformationBasis();
     draft.basis = next;
@@ -552,17 +614,21 @@ export class Editor {
   }
 
   finishSongInformation(basis: SongInformationDraft): boolean {
-    return this.#finishTextDraft(basis);
+    return this.#finishDialogDraft(basis);
   }
 
   finishSection(basis: SectionDraft): boolean {
-    return this.#finishTextDraft(basis);
+    return this.#finishDialogDraft(basis);
   }
 
-  #finishTextDraft(basis: TextDraft): boolean {
-    const draft = this.#textDraft;
+  finishTuning(basis: TuningDraft): boolean {
+    return this.#finishDialogDraft(basis);
+  }
+
+  #finishDialogDraft(basis: DialogDraft): boolean {
+    const draft = this.#dialogDraft;
     if (draft?.basis !== basis || draft.busy || draft.submission) return false;
-    this.#textDraft = null;
+    this.#dialogDraft = null;
     this.#notifyInputAvailability();
     return true;
   }
@@ -571,24 +637,63 @@ export class Editor {
     basis: SongInformationDraft,
     { title, artist, author }: SongMetadata,
   ): Promise<SongInformationResult> {
-    return this.#applyTextDraft(basis, { do: "setSongMetadata", title, artist, author });
+    return this.#applyDialogDraft(basis, { do: "setSongMetadata", title, artist, author });
   }
 
   applySection(basis: SectionDraft, label: string): Promise<TextEditResult> {
     const invalid = label === "" ? null : sectionLabelError(label);
-    if (this.#textDraft?.basis === basis && this.#textDraft.submission)
-      return Promise.resolve({ kind: "uncertain", message: TEXT_EDIT_UNCERTAIN });
+    if (this.#dialogDraft?.basis === basis && this.#dialogDraft.submission)
+      return Promise.resolve({ kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN });
     if (invalid || label === basis.label)
       return Promise.resolve({ kind: "refused", message: invalid ?? "The section label is unchanged." });
-    return this.#applyTextDraft(basis, { do: "setSection", at: basis.at, label });
+    return this.#applyDialogDraft(basis, { do: "setSection", at: basis.at, label });
   }
 
   checkSection(basis: SectionDraft): Promise<TextEditResult> {
-    return this.#applyTextDraft(basis, null);
+    return this.#applyDialogDraft(basis, null);
   }
 
-  async #applyTextDraft(basis: TextDraft, edit: TextEdit | null): Promise<TextEditResult> {
-    const draft = this.#textDraft;
+  clearTuningChoices(basis: TuningDraft): void {
+    const draft = this.#dialogDraft;
+    if (draft?.basis === basis && !draft.busy && !draft.submission) draft.fingering = null;
+  }
+
+  applyTuning(
+    basis: TuningDraft,
+    tuning: readonly Pitch[],
+    preserve: RetunePolicy,
+    choices: readonly RetuneChoice[],
+  ): Promise<TuningEditResult> {
+    const draft = this.#dialogDraft;
+    if (draft?.basis !== basis)
+      return Promise.resolve({ kind: "refused", message: "Open Edit tuning for the current track." });
+    if (draft.submission) return Promise.resolve({ kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN });
+    if (tuning.length !== basis.tuning.length || Array.from(tuning).some((pitch) => !validPitch(pitch, "open")))
+      return Promise.resolve({ kind: "refused", message: "Enter open pitches from C-1 through G6." });
+    if (basis.highestFret === ELECTRIC_HIGHEST_FRET && sameTuning(tuning, basis.tuning))
+      return Promise.resolve({ kind: "refused", message: "The tuning is unchanged." });
+
+    if ((preserve !== "frets" && preserve !== "pitches") || choices.length > MAX_RETUNE_CHOICES)
+      return Promise.resolve({ kind: "refused", message: "Invalid tuning policy or too many fingering choices." });
+    const edit: RetuneEdit = {
+      do: "retuneElectric",
+      part: basis.part,
+      tuning: tuning.map(({ step, alteration, octave }) => ({ step, alteration, octave })),
+      preserve,
+      choices: choices.map(({ note, string }) => ({ note, string })),
+    };
+    if (!matchesRetuneChoices(edit, draft.fingering))
+      return Promise.resolve({ kind: "refused", message: "Choose an offered fingering for each note." });
+    if (choices.length === 0) this.clearTuningChoices(basis);
+    return this.#applyDialogDraft(basis, edit);
+  }
+
+  checkTuning(basis: TuningDraft): Promise<TuningEditResult> {
+    return this.#applyDialogDraft(basis, null);
+  }
+
+  async #applyDialogDraft(basis: DialogDraft, edit: DialogEdit | null): Promise<TuningEditResult> {
+    const draft = this.#dialogDraft;
     const subject = draftName(basis);
     if (draft?.basis !== basis || draft.busy)
       return { kind: "refused", message: `Wait for the current edit for ${subject} to finish.` };
@@ -597,27 +702,30 @@ export class Editor {
       draft.submission = null;
       return conflict;
     }
-    const blocked = this.#textEditBlock(subject);
+    const blocked = this.#dialogEditBlock(subject);
     if (blocked) return { kind: draft.submission ? "uncertain" : "refused", message: blocked };
     if (!edit && !draft.submission) return { kind: "refused", message: "There is no edit to check." };
 
     draft.busy = true;
-    let result: TextEditResult = conflict;
+    let result: TuningEditResult = conflict;
     try {
       await this.#enqueue(async () => {
-        if (this.#textDraft !== draft) return;
+        if (this.#dialogDraft !== draft) return;
         const before = this.#now();
         if (!sameAuthority(before.page.score, basis)) {
           draft.submission = null;
           return;
         }
-        const blocked = this.#textEditBlock(subject, true);
+        const blocked = this.#dialogEditBlock(subject, true);
         if (blocked) {
           result = { kind: draft.submission ? "uncertain" : "refused", message: blocked };
           return;
         }
-        if ("at" in basis && !matchesSectionDraft(before, basis)) {
-          if (draft.submission) result = { kind: "uncertain", message: TEXT_EDIT_UNCERTAIN };
+        if (
+          ("at" in basis && !matchesSectionDraft(before, basis)) ||
+          ("tuning" in basis && !matchesTuningDraft(before, basis))
+        ) {
+          if (draft.submission) result = { kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN };
           return;
         }
 
@@ -635,11 +743,14 @@ export class Editor {
               request: this.#request(this.#caretRequest()),
               answer: null,
               pending: 0,
-            } satisfies TextSubmission));
+            } satisfies DialogSubmission));
         if (!submission) return;
         draft.submission = submission;
-        result = await this.#deliverTextEdit(draft, submission, before, firstAttempt ? 2 : 1);
+        result = await this.#deliverDialogEdit(draft, submission, before, firstAttempt ? 2 : 1);
         if (result.kind !== "uncertain") draft.submission = null;
+        const [submitted] = submission.intent.action.edits;
+        if (submitted.do === "retuneElectric" && result.kind === "refused" && result.retuneChoices)
+          draft.fingering = { edit: submitted, decisions: result.retuneChoices };
       }, false);
     } finally {
       draft.busy = false;
@@ -647,31 +758,32 @@ export class Editor {
     return result;
   }
 
-  async #deliverTextEdit(
-    draft: TextDraftState,
-    submission: TextSubmission,
+  async #deliverDialogEdit(
+    draft: DialogDraftState,
+    submission: DialogSubmission,
     before: EditorState,
     attempts: number,
-  ): Promise<TextEditResult> {
+  ): Promise<TuningEditResult> {
     const { intent, request } = submission;
     const { session, expected, operation } = intent;
     const subject = draftName(draft.basis);
     const conflict = draftConflict(draft.basis);
     const install = (page: Page) => {
+      if ("tuning" in draft.basis && activePart(page)?.part !== draft.basis.part) return;
       if (page.score.revision === before.page.score.revision || !this.#show(page)) return;
       this.#select(before.selected);
       if (page.lastOperation === operation) this.#waitingUndo = null;
     };
 
     const consumeAuthorityError = (error?: unknown) => {
-      if (isTextEditAuthorityError(error)) rememberTextAnswer(submission, error, conflict);
-      return this.#textEditAuthorityError(submission.answer);
+      if (isDialogEditAuthorityError(error)) rememberDialogAnswer(submission, error, conflict);
+      return this.#dialogEditAuthorityError(submission.answer);
     };
     const consumeAnswer = () => {
       const answer = submission.answer;
       if (answer instanceof CallError) return consumeAuthorityError();
       if (!answer || (answer.reply.result === "refused" && submission.pending > 0)) return null;
-      const result = textEditAnswer(submission, answer, conflict);
+      const result = dialogEditAnswer(submission, answer, conflict);
       if (result) install(answer.page);
       return result;
     };
@@ -684,10 +796,10 @@ export class Editor {
           submission.pending += 1;
           try {
             const answer = await this.#port.submit(intent, request);
-            if (draft.submission === submission) rememberTextAnswer(submission, answer, conflict);
+            if (draft.submission === submission) rememberDialogAnswer(submission, answer, conflict);
           } catch (error) {
-            if (draft.submission === submission && isTextEditAuthorityError(error))
-              rememberTextAnswer(submission, error, conflict);
+            if (draft.submission === submission && isDialogEditAuthorityError(error))
+              rememberDialogAnswer(submission, error, conflict);
             throw error;
           } finally {
             submission.pending -= 1;
@@ -700,7 +812,10 @@ export class Editor {
         if (blocked) return blocked;
         if (error instanceof CallError) {
           if (error.reason === "badCall" && !submission.answer && submission.pending === 0)
-            return { kind: "refused", message: `The session could not read the edit for ${subject}. Check the text.` };
+            return {
+              kind: "refused",
+              message: `The session could not read the edit for ${subject}.${"tuning" in draft.basis ? "" : " Check the text."}`,
+            };
           break;
         }
       }
@@ -719,18 +834,18 @@ export class Editor {
       // A newer revision fences any request that has not reached Rust yet.
       if (verifiedPage(page, session, expected) && page.score.revision !== expected) {
         install(page);
-        if (page.lastOperation === operation && matchesTextEdit(submission, page)) return { kind: "applied" };
+        if (page.lastOperation === operation && matchesDialogEdit(submission, page)) return { kind: "applied" };
         return conflict;
       }
     } catch (error) {
       const blocked = consumeAuthorityError(error);
       if (blocked) return blocked;
     }
-    return consumeAnswer() ?? { kind: "uncertain", message: TEXT_EDIT_UNCERTAIN };
+    return consumeAnswer() ?? { kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN };
   }
 
-  #textEditAuthorityError(error: unknown): TextEditResult | null {
-    if (!isTextEditAuthorityError(error)) return null;
+  #dialogEditAuthorityError(error: unknown): TextEditResult | null {
+    if (!isDialogEditAuthorityError(error)) return null;
     if (error.reason === "projectUncertain") {
       this.#projectUncertain(error.message);
       return { kind: "blocked", message: error.message };
@@ -923,9 +1038,9 @@ export class Editor {
     return null;
   }
 
-  #projectBlock(allowed: ProjectFlow["status"] | "textDraft" = "ready"): string | null {
-    if (this.#textDraft && allowed !== "textDraft")
-      return `Apply or cancel the draft for ${draftName(this.#textDraft.basis)} first.`;
+  #projectBlock(allowed: ProjectFlow["status"] | "dialogDraft" = "ready"): string | null {
+    if (this.#dialogDraft && allowed !== "dialogDraft")
+      return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
     if (this.#project.busy) return "Wait for the current project action to finish.";
     if (this.#project.status === "uncertain" && allowed !== "uncertain")
       return "Project storage is uncertain. Leave the project for recovery to continue.";
@@ -1320,21 +1435,24 @@ export class Editor {
     this.#pendingTransfer = null;
     this.#barSubmission = null;
     this.#barOwnerRetired = false;
-    const fretted = activePart(page)?.instrument.kind === "fretted";
+    const instrument = activePart(page)?.instrument;
+    const opened: EditorState = {
+      score,
+      page,
+      caret: page.caret,
+      view: instrument?.kind === "fretted" ? "tab" : "staff",
+      string: 1,
+      place: 4,
+      selected: null,
+      step: QUARTER,
+      typed: "",
+      problem: null,
+      waiting: 0,
+    };
     this.#set(
-      {
-        score,
-        page,
-        caret: page.caret,
-        view: fretted ? "tab" : "staff",
-        string: 1,
-        place: 4,
-        selected: null,
-        step: QUARTER,
-        typed: "",
-        problem: null,
-        waiting: 0,
-      },
+      instrument?.kind === "fretted" && instrument.electricGuitar
+        ? { ...opened, place: nearestPlace(currentBar(opened).ladder, opened.place) }
+        : opened,
       true,
     );
     this.#select();
@@ -1417,6 +1535,7 @@ export class Editor {
       const moves = this.#lostMoves;
       const guardDraft = this.#guardsDraft();
       const click = gesture.do === "click" ? { placed: false } : null;
+      const presentation = this.#presentation;
       if (click) this.#pendingClick = click;
       const anchor = this.#pendingClick;
       const number = ++this.#lastGesture;
@@ -1472,6 +1591,10 @@ export class Editor {
             ) {
               return;
             }
+          }
+          if (gesture.do === "click" && presentation !== this.#presentation) {
+            const instrument = partForStaff(gesture.click.score, gesture.click.staff)?.instrument;
+            if (instrument?.kind === "fretted" && instrument.electricGuitar) return;
           }
           const placed = await this.#perform(gesture, seen, number, erasingRange, admitted, paintedPage, guardDraft);
           if (click && placed === true) {
@@ -1559,6 +1682,13 @@ export class Editor {
     const previous = previousPage?.score;
     const next = state.page.score;
     const newSession = replaced || previous?.session !== next.session;
+    const neckChanged =
+      !!previousPage && previousPage !== state.page && changedActiveElectricNeck(previousPage, state.page);
+    if (newSession) this.#neckRevision = null;
+    else if (neckChanged) {
+      this.#neckRevision = next.revision;
+      state = { ...state, noteInputRevision: next.revision };
+    }
     if (previous?.session !== next.session || previous.revision !== next.revision) {
       this.#invalidateList();
       this.stopPlayback();
@@ -1577,6 +1707,7 @@ export class Editor {
       !previousPage ||
       (previousPage !== state.page &&
         (previousPage.score.session !== next.session ||
+          neckChanged ||
           activePart(previousPage)?.part !== activePart(state.page)?.part ||
           !sameMeasureWindow(previousPage.score.measures, next.measures)))
     ) {
@@ -1630,7 +1761,18 @@ export class Editor {
       const { score, staff } = gesture.click;
       // The visible part can have several staves. A click from a different part
       // was aimed at a sheet that is no longer active.
-      if (score.session !== page.score.session || partForStaff(score, staff)?.part !== activePart(page)?.part) return;
+      const paintedPart = partForStaff(score, staff);
+      const currentPart = activePart(page);
+      if (score.session !== page.score.session || paintedPart?.part !== currentPart?.part) return;
+      const instrument = paintedPart?.instrument;
+      if (
+        instrument?.kind === "fretted" &&
+        instrument.electricGuitar &&
+        (electricNeckChanged(instrument, currentPart?.instrument) ||
+          !sameMeasureWindow(score.measures, page.score.measures) ||
+          (this.#neckRevision !== null && !revisionAtLeast(score.revision, this.#neckRevision)))
+      )
+        return;
       if (
         state.noteInputRevision !== undefined &&
         !revisionAtLeast(score.revision, state.noteInputRevision) &&
@@ -2564,10 +2706,11 @@ export class Editor {
       return;
     }
     const place = state.place + by;
-    if (!ladder.some((step) => step.place === place)) return;
+    const electric = isElectricPage(state.page);
+    const met = notes.find((note) => placeOf(ladder, note, electric) === place);
+    if (!met && !ladder.some((step) => step.place === place)) return;
     // The caret picks up the note it meets. Until then the selected one stays,
     // because the new place may become its pitch.
-    const met = notes.find((note) => placeOf(ladder, note) === place);
     this.#update({ place, selected: met?.note ?? state.selected });
   }
 
@@ -2636,14 +2779,19 @@ export class Editor {
     const cell = currentCell(state);
     const ladder = state.view === "staff" ? currentBar(state).ladder : [];
     const at = state.view === "tab" ? state.string : state.place;
-    const note = toneAtCaret(cell, ladder, state.view, at, wanted);
+    const electric = state.view === "staff" && isElectricPage(state.page);
+    const note = toneAtCaret(cell, ladder, state.view, at, electric, wanted);
     if (state.view === "tab") {
       this.#update({ selected: note?.note ?? null, string: note?.stop?.string ?? state.string });
       return;
     }
     this.#update({
       selected: note?.note ?? null,
-      place: (note && placeOf(ladder, note)) ?? state.place,
+      place: note
+        ? (placeOf(ladder, note, electric) ?? state.place)
+        : electric
+          ? nearestPlace(ladder, state.place)
+          : state.place,
       string: note?.stop?.string ?? state.string,
     });
   }
@@ -2682,12 +2830,25 @@ export class Editor {
       await this.#refresh(intent.operation, before, anchoredNote);
       return null;
     }
-    const { reply, page } = answer;
+    const { reply, page: projected } = answer;
+    const history = action.do === "undo" || action.do === "redo";
+    const retuneHistory =
+      history &&
+      reply.result === "done" &&
+      reply.operation === intent.operation &&
+      reply.change.kind === (action.do === "undo" ? "undone" : "redone") &&
+      reply.revision === String(BigInt(revision) + 1n) &&
+      verifiedPage(projected, session, reply.revision) &&
+      projected.score.revision === reply.revision &&
+      projected.lastOperation === intent.operation &&
+      projected.staff === request.staff &&
+      projected.voice === request.voice &&
+      changedActiveElectricNeck(before.page, projected);
+    const page = retuneHistory ? await this.#retainRetuneCaret(before, projected, request) : projected;
     const through = this.#lastGesture;
     const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     if (lostTone) this.#lostTargetThrough = through;
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
-    const history = action.do === "undo" || action.do === "redo";
     const sameRevisionHistory = history && sameAuthority(before.page.score, page.score);
     if (
       (reply.result === "done" && reply.operation !== intent.operation) ||
@@ -2769,6 +2930,32 @@ export class Editor {
     return null;
   }
 
+  /** Instrument history leaves this time position intact, even if Rust followed an earlier changed note. */
+  async #retainRetuneCaret(before: EditorState, projected: Page, request: PageRequest): Promise<Page> {
+    const original = currentStop(before);
+    const isOriginal = (stop: CaretStop | undefined) =>
+      !!stop && sameBar(stop, original) && stop.onset === original.onset;
+    const caret = projected.stops.findIndex(isOriginal);
+    if (caret >= 0) return caret === projected.caret ? projected : { ...projected, caret };
+    if (this.#opening || this.#state?.page !== before.page) return projected;
+
+    const { session, revision } = projected.score;
+    const restored = await withinProjectWait(() => this.#port.read(session, request), "No score page came.").catch(
+      () => undefined,
+    );
+    return !this.#opening &&
+      this.#state?.page === before.page &&
+      verifiedPage(restored, session, revision) &&
+      restored.score.revision === revision &&
+      restored.lastOperation === projected.lastOperation &&
+      restored.staff === projected.staff &&
+      restored.voice === projected.voice &&
+      activePart(restored)?.part === activePart(projected)?.part &&
+      isOriginal(restored.stops[restored.caret])
+      ? restored
+      : projected;
+  }
+
   #protectWaitingUndo(): void {
     this.#waitingUndo = { through: this.#lastGesture, operation: null };
   }
@@ -2817,8 +3004,14 @@ export class Editor {
     const before = this.#now();
     const { score } = before.page;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
-    if (page.staff === before.page.staff) this.#update({ ...selection, page, caret });
-    else {
+    if (page.staff === before.page.staff) {
+      const shown = { ...before, page, caret };
+      const place =
+        changedActiveElectricNeck(before.page, page) && !selectedNote(shown)
+          ? nearestPlace(currentBar(shown).ladder, before.place)
+          : before.place;
+      this.#update({ ...selection, page, caret, place });
+    } else {
       const instrument = activePart(page)?.instrument;
       if (!instrument) return false;
       const fretted = instrument.kind === "fretted";
@@ -2864,6 +3057,25 @@ const partForStaff = (score: ScoreWindow, name: Name) =>
   score.parts.find((part) => part.staves.some(({ staff }) => staff === name));
 
 const activePart = (page: Page) => partForStaff(page.score, page.staff);
+
+function isElectricPage(page: Page): boolean {
+  const instrument = activePart(page)?.instrument;
+  return instrument?.kind === "fretted" && instrument.electricGuitar === true;
+}
+
+function changedActiveElectricNeck(before: Page, after: Page): boolean {
+  if (before.score.parts === after.score.parts) return false;
+  const previous = activePart(before);
+  const next = activePart(after);
+  return previous?.part === next?.part && electricNeckChanged(previous?.instrument, next?.instrument);
+}
+
+export function electricTuningTarget(state: EditorState) {
+  const part = activePart(state.page);
+  if (!part) return null;
+  const instrument = editableElectricTuning(part.instrument, currentBar(state).clef);
+  return instrument && { part: part.part, instrument };
+}
 
 const sameMeasureWindow = (left: readonly BarPoint[], right: readonly BarPoint[]): boolean =>
   left === right || (left.length === right.length && left.every((bar, i) => sameBar(right[i], bar)));
@@ -3183,36 +3395,132 @@ function matchesSectionDraft(state: EditorState, basis: SectionDraft): boolean {
   return !!head && (head.section ?? "") === basis.label;
 }
 
-function matchesTextEdit({ intent, request }: TextSubmission, page: Page): boolean {
+function matchesTuningDraft(state: EditorState, basis: TuningDraft): boolean {
+  const target = electricTuningTarget(state);
+  return (
+    target?.part === basis.part &&
+    target.instrument.highestFret === basis.highestFret &&
+    sameTuning(
+      target.instrument.strings.map(({ open }) => open),
+      basis.tuning,
+    )
+  );
+}
+
+function matchesRetuneChoices(edit: RetuneEdit, fingering: DialogDraftState["fingering"]): boolean {
+  if (!fingering || edit.preserve !== fingering.edit.preserve || !sameTuning(edit.tuning, fingering.edit.tuning))
+    return edit.choices.length === 0;
+
+  return (
+    edit.choices.length === fingering.decisions.length &&
+    fingering.decisions.every(({ note, stops }, index) => {
+      const choice = edit.choices[index];
+      return choice?.note === note && stops.some(({ string }) => string === choice.string);
+    })
+  );
+}
+
+function verifiedRetuneDecisions(decisions: readonly RetuneDecision[] | undefined, edit: RetuneEdit, bars: number) {
+  if (
+    edit.preserve !== "pitches" ||
+    !Array.isArray(decisions) ||
+    !decisions.length ||
+    decisions.length > MAX_RETUNE_CHOICES
+  )
+    return null;
+  const notes = new Set<Name>(edit.choices.map(({ note }) => note));
+  const isString = (string: number) => Number.isInteger(string) && string >= 1 && string <= edit.tuning.length;
+  for (const decision of decisions) {
+    if (
+      !decision ||
+      typeof decision.note !== "string" ||
+      !decision.note ||
+      notes.has(decision.note) ||
+      !Number.isSafeInteger(decision.bar) ||
+      decision.bar < 1 ||
+      decision.bar > bars ||
+      typeof decision.onset !== "string" ||
+      !EXACT_ONSET.test(decision.onset) ||
+      !isString(decision.string) ||
+      !validPitch(decision.pitch, "sounding") ||
+      !Array.isArray(decision.stops) ||
+      !decision.stops.length ||
+      decision.stops.length >= edit.tuning.length
+    )
+      return null;
+    notes.add(decision.note);
+    const strings = new Set([decision.string]);
+    for (const stop of decision.stops) {
+      if (
+        !stop ||
+        !isString(stop.string) ||
+        strings.has(stop.string) ||
+        !Number.isInteger(stop.fret) ||
+        stop.fret < 0 ||
+        stop.fret > ELECTRIC_HIGHEST_FRET
+      )
+        return null;
+      strings.add(stop.string);
+    }
+  }
+  return Object.freeze(
+    decisions.map((decision: RetuneDecision) =>
+      Object.freeze({
+        ...decision,
+        pitch: Object.freeze({ ...decision.pitch }),
+        stops: Object.freeze(decision.stops.map((stop) => Object.freeze({ ...stop }))),
+      }),
+    ),
+  );
+}
+
+function matchesDialogEdit({ intent, request }: DialogSubmission, page: Page): boolean {
   const [edit] = intent.action.edits;
   if (edit.do === "setSongMetadata") {
     const values = page.songMetadata;
     return !!values && values.title === edit.title && values.artist === edit.artist && values.author === edit.author;
   }
-  const head = sectionHead(page.score, edit.at);
+
   const stop = page.stops[page.caret];
   const caret = request.caret;
+  if (
+    page.score.revision !== String(BigInt(intent.expected) + 1n) ||
+    page.staff !== request.staff ||
+    page.voice !== request.voice ||
+    !stop ||
+    !caret ||
+    !("measure" in caret) ||
+    stop.measure !== caret.measure ||
+    stop.onset !== caret.onset
+  )
+    return false;
+
+  if (edit.do === "setSection") {
+    const head = sectionHead(page.score, edit.at);
+    return !!head && head.section === (edit.label || undefined) && sameBar(stop, edit.at);
+  }
+
+  const part = activePart(page);
+  const instrument = part?.instrument;
   return (
-    !!head &&
-    page.score.revision === String(BigInt(intent.expected) + 1n) &&
-    head.section === (edit.label || undefined) &&
-    page.staff === request.staff &&
-    page.voice === request.voice &&
-    !!stop &&
-    sameBar(stop, edit.at) &&
-    !!caret &&
-    "measure" in caret &&
-    stop.measure === caret.measure &&
-    stop.onset === caret.onset
+    part?.part === edit.part &&
+    instrument?.kind === "fretted" &&
+    instrument.electricGuitar === true &&
+    instrument.capo === 0 &&
+    instrument.highestFret === ELECTRIC_HIGHEST_FRET &&
+    sameTuning(
+      instrument.strings.map(({ open }) => open),
+      edit.tuning,
+    )
   );
 }
 
 /** Validates the receipt independently of whether it arrived within the reply deadline. */
-function textEditAnswer(
-  submission: TextSubmission,
+function dialogEditAnswer(
+  submission: DialogSubmission,
   { reply, page }: Submitted,
   conflict: TextEditResult,
-): TextEditResult | null {
+): TuningEditResult | null {
   const { intent } = submission;
   if (!reply || !verifiedPage(page, intent.session, intent.expected)) return null;
 
@@ -3225,7 +3533,7 @@ function textEditAnswer(
     revisionAtLeast(page.score.revision, reply.revision)
   ) {
     if (reply.revision !== page.score.revision) return conflict;
-    if (!matchesTextEdit(submission, page)) return null;
+    if (!matchesDialogEdit(submission, page)) return null;
     if (reply.change.kind === "edited" && page.lastOperation !== intent.operation) return null;
     return { kind: "applied" };
   }
@@ -3235,12 +3543,24 @@ function textEditAnswer(
     reply.result === "refused" &&
     typeof reply.refusal?.message === "string" &&
     page.score.revision === intent.expected
-  )
-    return { kind: "refused", message: reply.refusal.message };
+  ) {
+    const { refusal } = reply;
+    const [edit] = intent.action.edits;
+    if (edit.do === "retuneElectric" && refusal.reason === "retuneChoices") {
+      const decisions =
+        Array.isArray(refusal.choices) &&
+        refusal.choices.length === 0 &&
+        verifiedRetuneDecisions(refusal.retuneChoices, edit, page.score.measureCount);
+      return decisions
+        ? { kind: "refused", message: refusal.message, retuneChoices: decisions }
+        : { kind: "refused", message: "The score returned invalid or too many fingering choices." };
+    }
+    return { kind: "refused", message: refusal.message };
+  }
   return null;
 }
 
-function isTextEditAuthorityError(error: unknown): error is CallError {
+function isDialogEditAuthorityError(error: unknown): error is CallError {
   return (
     error instanceof CallError &&
     (error.reason === "projectUncertain" || error.reason === "closedSession" || error.reason === "sessionUnavailable")
@@ -3248,14 +3568,18 @@ function isTextEditAuthorityError(error: unknown): error is CallError {
 }
 
 /** Transport callbacks can retain one verified answer. Only the editor queue may act on it. */
-function rememberTextAnswer(submission: TextSubmission, answer: Submitted | CallError, conflict: TextEditResult): void {
+function rememberDialogAnswer(
+  submission: DialogSubmission,
+  answer: Submitted | CallError,
+  conflict: TextEditResult,
+): void {
   const previous = submission.answer;
   if (answer instanceof CallError) {
     // A receipt cannot restore authority. Keep the storage recovery path if the session also closes.
     if (!(previous instanceof CallError) || previous.reason !== "projectUncertain") submission.answer = answer;
     return;
   }
-  if (previous instanceof CallError || !textEditAnswer(submission, answer, conflict)) return;
+  if (previous instanceof CallError || !dialogEditAnswer(submission, answer, conflict)) return;
   if (
     !previous ||
     (answer.reply.result !== "refused" &&
@@ -3473,8 +3797,8 @@ function retainsClickAnchor(click: Click, painted: Page | undefined, page: Page)
   const oldPlace = nearestPlace(before.ladder, place);
   const newPlace = nearestPlace(after.ladder, place);
   if (oldPlace !== newPlace) return false;
-  const original = toneAtCaret(before.cell, before.ladder, view, oldPlace);
-  const target = toneAtCaret(after.cell, after.ladder, view, newPlace);
+  const original = toneAtCaret(before.cell, before.ladder, view, oldPlace, isElectricPage(painted));
+  const target = toneAtCaret(after.cell, after.ladder, view, newPlace, isElectricPage(page));
   if (original?.note !== target?.note || (original && !sameFrettedTone(before.cell, after.cell, original.note))) {
     return false;
   }
@@ -3511,6 +3835,7 @@ function toneAtCaret(
   ladder: BarView["ladder"],
   view: View,
   at: number,
+  electric = false,
   wanted?: Name | null,
 ): NoteView | undefined {
   if (cell.kind !== "notes") return undefined;
@@ -3518,7 +3843,7 @@ function toneAtCaret(
   const named = notes.find((note) => note.note === wanted);
   if (named) return named;
   if (view === "tab") return notes.find((note) => note.stop?.string === at);
-  const distance = (note: NoteView) => Math.abs((placeOf(ladder, note) ?? at) - at);
+  const distance = (note: NoteView) => Math.abs((placeOf(ladder, note, electric) ?? at) - at);
   return [...notes].sort((a, b) => distance(a) - distance(b))[0];
 }
 
@@ -3659,7 +3984,7 @@ function matchesTechnique(state: EditorState, edit: TechniqueEdit): boolean {
 /** The staff position uses a note's written spelling when the cursor is on that selected note. */
 export function pitchAtCaret(state: EditorState, note = selectedNote(state)): Pitch | undefined {
   const { ladder } = currentBar(state);
-  if (note?.written && placeOf(ladder, note) === state.place) return note.written;
+  if (note?.written && placeOf(ladder, note, isElectricPage(state.page)) === state.place) return note.written;
   return ladder.find(({ place }) => place === state.place)?.pitch;
 }
 
@@ -3670,8 +3995,16 @@ export function currentValue(state: EditorState): WrittenValue {
 }
 
 /** Where a note stands on the staff. An accidental does not move it. */
-function placeOf(ladder: BarView["ladder"], { written }: NoteView): number | undefined {
-  return ladder.find(({ pitch }) => pitch.step === written?.step && pitch.octave === written.octave)?.place;
+function placeOf(ladder: BarView["ladder"], { written }: NoteView, electric = false): number | undefined {
+  if (!written) return;
+  const listed = ladder.find(({ pitch }) => pitch.step === written.step && pitch.octave === written.octave)?.place;
+  if (listed !== undefined || !electric) return listed;
+
+  // Enharmonic spellings can put an existing note outside the empty electric ladder.
+  const anchor = ladder[0];
+  if (!anchor) return;
+  const height = ({ step, octave }: Pitch) => octave * 7 + "CDEFGAB".indexOf(step);
+  return anchor.place + height(written) - height(anchor.pitch);
 }
 
 /** The place itself, or the last one with a pitch on that side. Drums have no pitches. */

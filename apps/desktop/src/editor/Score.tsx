@@ -22,6 +22,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   type RefObject,
   useCallback,
   useLayoutEffect,
@@ -233,6 +234,7 @@ interface Props {
   readonly navigationPending: () => boolean;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
+  readonly tuneElectric?: ReactNode;
 }
 
 interface ScrollPlace {
@@ -276,6 +278,7 @@ export function Score({
   navigationPending,
   performInScore,
   goToBar,
+  tuneElectric,
 }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const editable = useRef<HTMLDivElement>(null);
@@ -1049,6 +1052,7 @@ export function Score({
       tempo={state.page.constantQuarterTempo}
       scale={scale}
       metadata={state.page.songMetadata}
+      tuneElectric={tuneElectric}
     />
   );
   return (

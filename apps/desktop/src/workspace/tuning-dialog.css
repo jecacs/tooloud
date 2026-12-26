@@ -1,0 +1,190 @@
+.inspector .track-tuning {
+  margin: 4px 12px 6px;
+}
+
+.track-tuning-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.inspector .track-tuning button {
+  display: flex;
+  align-items: center;
+  min-height: 25px;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-line);
+  background: var(--panel-raised);
+  color: inherit;
+  font: inherit;
+}
+
+.inspector .track-tuning .edit-tuning {
+  gap: 5px;
+  min-width: 0;
+  border-radius: var(--control-radius) 0 0 var(--control-radius);
+  text-align: start;
+}
+
+.inspector .track-tuning .track-tuning-play {
+  border-inline-start: 0;
+  border-radius: 0 var(--control-radius) var(--control-radius) 0;
+}
+
+.inspector .track-tuning button:where(:hover:not([aria-disabled="true"])) {
+  background: var(--panel-hover);
+}
+
+.inspector .track-tuning button[aria-disabled="true"] {
+  opacity: 0.65;
+}
+
+.inspector .track-tuning p {
+  margin: 5px 0 0;
+}
+
+.song-information-dialog.tuning-dialog {
+  width: min(508px, calc(100vw - 24px));
+  overflow: hidden;
+}
+
+.tuning-dialog form {
+  max-height: calc(100dvh - 56px);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+
+.tuning-dialog .tuning-content {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 2px 3px 2px 0;
+}
+
+.tuning-library,
+.tuning-summary,
+.tuning-alteration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+}
+
+.tuning-family {
+  padding: 3px 6px;
+  color: var(--muted);
+}
+
+.tuning-summary-pitches {
+  flex: 1 1 145px;
+  min-width: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.tuning-dialog .tuning-strings,
+.tuning-dialog .tuning-decisions {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-deep);
+}
+
+.tuning-dialog .tuning-strings[hidden] {
+  display: none;
+}
+
+.tuning-dialog .tuning-strings {
+  gap: 4px;
+}
+
+.tuning-string {
+  display: grid;
+  grid-template-columns: 19px minmax(45px, 60px) 25px minmax(17px, 1fr) 25px;
+  align-items: center;
+  gap: 5px;
+}
+
+.tuning-dialog .tuning-string label {
+  text-align: center;
+  color: var(--muted);
+}
+
+.tuning-dialog .tuning-string input {
+  font-variant-numeric: tabular-nums;
+}
+
+.tuning-steps {
+  display: grid;
+  gap: 1px;
+}
+
+.tuning-dialog .tuning-steps button {
+  min-height: 13px;
+  padding: 0;
+  line-height: 1;
+}
+
+.tuning-dialog .tuning-play {
+  display: grid;
+  place-items: center;
+  min-width: 25px;
+  padding: 0;
+}
+
+.tuning-wire {
+  height: var(--tuning-stroke);
+  border-radius: 1px;
+  background: var(--muted);
+  opacity: 0.65;
+}
+
+.tuning-dialog select {
+  max-width: 100%;
+  min-height: 26px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  background: var(--panel-inset);
+  color: inherit;
+  font: inherit;
+}
+
+.tuning-dialog select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.tuning-dialog .tuning-decisions {
+  gap: 8px;
+}
+
+.tuning-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.tuning-dialog .tuning-neck {
+  color: var(--muted);
+}
+
+.tuning-dialog .song-information-actions .tuning-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tuning-dialog .song-information-actions .tuning-primary:where(:hover:not(:disabled)) {
+  background: var(--accent-hover);
+}
+
+@media (max-width: 435px) {
+  .tuning-dialog .song-information-actions button {
+    flex-grow: 1;
+  }
+}

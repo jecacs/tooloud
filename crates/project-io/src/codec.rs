@@ -610,14 +610,7 @@ impl PartRecord {
     fn from_part(part: &Part) -> Result<Self, Error> {
         let instrument = match part.instrument() {
             InstrumentAssignment::Fretted(frets) => {
-                let record = FrettedRecord {
-                    tuning: List::map_from(frets.tuning().open_strings(), |pitch| {
-                        Ok((*pitch).into())
-                    })?,
-                    highest: frets.highest_fret().get(),
-                    capo: frets.capo().fret(),
-                    transpose: transpose(frets.transposition()),
-                };
+                let record = FrettedRecord::from_fretted(frets)?;
                 if frets.is_electric_guitar() {
                     Instrument::ElectricGuitar(record)
                 } else {
@@ -642,23 +635,7 @@ impl PartRecord {
         let electric_guitar = matches!(self.instrument, Instrument::ElectricGuitar(_));
         let instrument = match self.instrument {
             Instrument::Fretted(frets) | Instrument::ElectricGuitar(frets) => {
-                let FrettedRecord {
-                    tuning,
-                    highest,
-                    capo,
-                    transpose: (diatonic, chromatic),
-                } = frets;
-                let construct = if electric_guitar {
-                    FrettedInstrument::electric_guitar
-                } else {
-                    FrettedInstrument::new
-                };
-                InstrumentAssignment::Fretted(construct(
-                    Tuning::new(tuning.unpack(Pitch::into_pitch)?)?,
-                    Fret::new(highest),
-                    Capo::at_fret(capo),
-                    Transposition::new(diatonic, chromatic),
-                )?)
+                InstrumentAssignment::Fretted(frets.into_fretted(electric_guitar)?)
             }
             Instrument::Pitched((diatonic, chromatic)) => {
                 InstrumentAssignment::pitched_instrument(Transposition::new(diatonic, chromatic))
@@ -686,11 +663,36 @@ enum Instrument {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FrettedRecord {
-    tuning: List<Pitch, 255>,
+pub(crate) struct FrettedRecord<const N: usize = 255> {
+    tuning: List<Pitch, N>,
     highest: u8,
     capo: u8,
     transpose: (i8, i8),
+}
+
+impl<const N: usize> FrettedRecord<N> {
+    pub(crate) fn from_fretted(frets: &FrettedInstrument) -> Result<Self, Error> {
+        Ok(Self {
+            tuning: List::map_from(frets.tuning().open_strings(), |pitch| Ok((*pitch).into()))?,
+            highest: frets.highest_fret().get(),
+            capo: frets.capo().fret(),
+            transpose: transpose(frets.transposition()),
+        })
+    }
+
+    pub(crate) fn into_fretted(self, electric_guitar: bool) -> Result<FrettedInstrument, Error> {
+        let construct = if electric_guitar {
+            FrettedInstrument::electric_guitar
+        } else {
+            FrettedInstrument::new
+        };
+        Ok(construct(
+            Tuning::new(self.tuning.unpack(Pitch::into_pitch)?)?,
+            Fret::new(self.highest),
+            Capo::at_fret(self.capo),
+            Transposition::new(self.transpose.0, self.transpose.1),
+        )?)
+    }
 }
 
 #[derive(Serialize, Deserialize)]

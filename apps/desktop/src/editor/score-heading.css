@@ -55,3 +55,32 @@
 .score-heading-facts > span {
   min-width: 0;
 }
+
+.score-heading-tuning {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+  text-align: start;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.18em;
+}
+
+.score-heading-tuning:where(:hover:not([aria-disabled="true"])) {
+  color: var(--ink);
+  text-decoration-style: solid;
+}
+
+.score-heading-tuning[aria-disabled="true"] {
+  cursor: default;
+  text-decoration: none;
+}
+
+.score-heading-tuning:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

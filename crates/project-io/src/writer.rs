@@ -11,6 +11,7 @@ use librecompose_project_core::{
 use crate::{
     Error,
     catalog::{Catalog, Original, SourceIdentity},
+    check_electric_retune_candidate,
     codec::{Digest, Snapshot},
     database::{Database, Header, Loaded, Mutation},
     operation::{Effect, Envelope, Intent, Receipt, Recorded, Request, Scope, VersionId},
@@ -368,6 +369,7 @@ impl Writer {
         self.fresh(request)?;
         self.ready()?;
         let encoded = Envelope::encode(request)?;
+        request.validate_source(self.current().ok_or(Error::NoDocument)?)?;
         let mut next = self.header.next()?;
         let restore = match request.intent {
             Intent::Restore(version) => Some(self.version(version)?.project),
@@ -376,6 +378,9 @@ impl Writer {
         let service = self.service.as_mut().ok_or(Error::NoDocument)?;
         let mut prepared = None;
         let check = |candidate: &Project| {
+            if let Intent::RetuneElectric { part, .. } = request.intent {
+                check_electric_retune_candidate(candidate, part)?;
+            }
             prepared = Some(Snapshot::new(candidate.clone())?);
             Ok::<_, Error>(())
         };

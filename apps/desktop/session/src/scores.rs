@@ -14,6 +14,7 @@ use librecompose_project_core::{
 use librecompose_project_core::{Alteration, StructureError, ValueError};
 
 use crate::protocol::{CallError, ScoreChoice};
+use crate::retune::ELECTRIC_HIGHEST_FRET;
 
 /// Identities start here, far above what a JavaScript number can hold.
 const FIRST: u128 = 1 << 100;
@@ -78,7 +79,7 @@ fn electric_guitar(strings: usize) -> Built<Project> {
     )?;
     let instrument = FrettedInstrument::electric_guitar(
         tuning,
-        Fret::new(22),
+        ELECTRIC_HIGHEST_FRET,
         Capo::NONE,
         Transposition::OCTAVE_DOWN,
     )?;

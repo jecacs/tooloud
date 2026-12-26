@@ -2,7 +2,7 @@ import { LayoutMode, model, NotationElement, type platform, rendering, Settings 
 import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
-import { buildDrawing, extraLedgerSpaces } from "./model.ts";
+import { buildDrawing, type Drawing } from "./model.ts";
 import { drawTies } from "./ties.ts";
 
 export { loadNotationFonts } from "./fonts.ts";
@@ -25,10 +25,8 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   const settings = createSettings(scale);
   if (score.parts.some(({ instrument }) => instrument.kind === "fretted")) {
     // The usual E3 allowance leaves room above the hit area of string 1.
-    // Extend it through the additional open bass strings of an electric preset.
     const engraving = settings.display.resources.engravingSettings;
-    const extra = Math.max(...score.parts.map(({ instrument }) => extraLedgerSpaces(instrument)));
-    engraving.staffContentPadding += (1 + extra) * engraving.oneStaffSpace;
+    engraving.staffContentPadding += engraving.oneStaffSpace;
   }
   const drawing = buildDrawing(score, settings);
   settings.display.barCount = drawing.barCount;
@@ -43,7 +41,7 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     if (markerFont && score.measures.some(({ section }) => section)) {
       fitSectionLabels(renderer.canvas, markerFont, width, scale);
     }
-    const overhang = keepSignsApart(renderer, scale);
+    const overhang = fitSystems(renderer, drawing, settings);
     const pieces: Layout["pieces"][number][] = [];
     const systems = new Map<number, number>();
     let size = { width: 0, height: 0 };
@@ -115,9 +113,20 @@ interface BarSpacing {
 
 /** A staff or a tab in one line of the page. */
 interface StaffLine {
-  readonly barRenderers: readonly { width: number }[];
+  readonly barRenderers: readonly EngravedBar[];
   /** Puts alphaTab's credit above the end of the last bar, higher than all that is drawn there. */
   _placeAttribution(skyline: unknown): void;
+}
+
+/** Collision bounds after a bar has been fitted to its final width. */
+interface EngravedBar {
+  readonly bar: model.Bar;
+  width: number;
+  readonly height: number;
+  /** Only the standard notation renderer uses score positions. */
+  getScoreY?(steps: number): number;
+  registerOverflowRangeTop(left: number, right: number, height: number): void;
+  registerOverflowRangeBottom(left: number, right: number, height: number): void;
 }
 
 /** One line of the page. */
@@ -144,7 +153,8 @@ interface PageLayout {
  * Returns a function that tells, after the layout, how far such systems reach
  * in CSS pixels. It is 0 if all of them fit.
  */
-function keepSignsApart(renderer: rendering.ScoreRenderer, scale: number): () => number {
+function fitSystems(renderer: rendering.ScoreRenderer, drawing: Drawing, settings: Settings): () => number {
+  const { scale, resources } = settings.display;
   const { layout } = renderer as unknown as { readonly layout: PageLayout };
   const fit = layout._scaleToWidth;
   let edge = 0;
@@ -155,12 +165,34 @@ function keepSignsApart(renderer: rendering.ScoreRenderer, scale: number): () =>
       system.accoladeWidth,
     );
     // alphaTab forgives one unit, which nobody can see.
-    if (least <= width + 1) return fit.call(layout, system, width);
-    edge = Math.max(edge, (system.x + least) * scale + PADDING);
-    keepCreditOnPage(system, least - width);
-    return fit.call(layout, system, least);
+    const fitted = least > width + 1 ? least : width;
+    if (fitted > width) {
+      edge = Math.max(edge, (system.x + fitted) * scale + PADDING);
+      keepCreditOnPage(system, fitted - width);
+    }
+    fit.call(layout, system, fitted);
+    reserveLedgers(system, drawing, resources.engravingSettings.oneStaffSpace);
   };
   return () => edge;
+}
+
+/**
+ * Reserve hit area as part of the staff's collision surface before alphaTab places its
+ * bar numbers, effects and attribution. Extra space stays with the staff that needs it.
+ */
+function reserveLedgers({ allStaves }: System, { bars }: Drawing, gap: number): void {
+  for (const { barRenderers } of allStaves) {
+    for (const renderer of barRenderers) {
+      const ledger = bars.get(renderer.bar)?.ledger;
+      if (!ledger || !renderer.getScoreY) continue;
+      const top = renderer.getScoreY(0);
+      if (ledger.above) renderer.registerOverflowRangeTop(0, renderer.width, ledger.above * gap - top);
+      if (ledger.below) {
+        const bottom = renderer.getScoreY((renderer.bar.staff.standardNotationLineCount - 1) * 2);
+        renderer.registerOverflowRangeBottom(0, renderer.width, bottom + ledger.below * gap - renderer.height);
+      }
+    }
+  }
 }
 
 /**
