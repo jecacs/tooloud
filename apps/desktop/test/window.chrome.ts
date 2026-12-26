@@ -640,7 +640,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
   }
   await window.press("Shift+Tab", "Shift+Tab");
-  await window.press("Shift+Tab", "Home", "Tab", "Tab", "Space");
+  await window.press("Shift+Tab", "End", "Tab", "Tab", "Space");
   expect(await tuning.evaluate((summary) => summary === document.activeElement)).toBe(true);
   expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(false);
   await window.press("Space");

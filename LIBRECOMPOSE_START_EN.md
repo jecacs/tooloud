@@ -108,7 +108,7 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-For desktop UI work, repeat the [UI-01 frame walkthrough](docs/compatibility/score-workspace.md#wide-and-compact-windows). The next independent areas are UI-02 through UI-06 in the [work queue](docs/development.md#desktop-ui-work-queue). Extend [UI-08 checks](docs/plan/ui.md#ui-08) with each assigned change. The wide frame and pane controls have Linux coverage. Keep the remaining controls, native Mac behavior and renderer decisions open.
+The [desktop work queue](docs/development.md#desktop-ui-work-queue) tracks each window change separately. Start with the [two-guitar frame](docs/compatibility/score-workspace.md#wide-and-compact-windows) and repeat the [UI-08 checks](docs/plan/ui.md#ui-08) for every affected workflow. [UI-05a](apps/desktop/README.md#inspect-the-score-and-track).
 
 This checkout includes the [score workspace](docs/compatibility/score-workspace.md). The visible track and measure data come from the Rust projection. Continue with the [workspace walkthrough](apps/desktop/README.md#score-workspace) and preserve the separate Song, import, native window and platform qualification gates.
 

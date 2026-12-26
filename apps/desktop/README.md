@@ -44,11 +44,17 @@ The editor opens one document. Use the three pane controls at the top left, in o
 
 - Use the top row for history, zoom, bar navigation, Play, Stop and looping. The display reads the quarter-note rate from the Rust timeline. A changing rate has no single numeric value.
 - Use the palette for note length, a dot, a rest, pitch and position changes. The staff and TAB buttons change where input goes. They preserve the linked notation and fingering.
-- Choose **Track** on the right to inspect the instrument, selected note and, for a fretted part, tuning and fret positions. Choose **Song** to inspect the score and current bar.
+- The inspector has **Song** on the left and **Track** on the right. [Inspect the score and track](#inspect-the-score-and-track) without moving the caret.
 - Choose a numbered cell in **Global view** to move the edit caret. Arrows move between map buttons. Press Enter to navigate. The map shows the currently loaded measures only. Use the window arrows or the Bar field for a longer score. Piano staves share one track.
 - The volume and mute controls affect the local MIDI preview. They stay with this window. They make no project edit and change no instrument or export setting.
 
 For a populated example, choose **Guitar riff, 256 bars**. Try changing the active bar, toggling a pane and zooming. Confirm that the caret still addresses the same beat after each view change. The [workspace checks](../../docs/compatibility/score-workspace.md) cover the component and geometry contracts.
+
+## Inspect the score and track
+
+**Track** opens selected so you can check tuning and fingering immediately. Select **Song** to see project status, track count, length, meter and position. With either tab focused, use Left or Right to switch, Home for Song and End for Track. Tab enters the selected page. These are inspection actions and leave Undo and the musical cursor alone.
+
+Try **Guitar duo, 20 bars**. On the first note of Guitar 2, type **2** then **Enter**, followed by **Alt+Down**. Track shows F♯5 written and F♯4 sounding at string 2, fret 7. A Dead note keeps its fingering and reports an unpitched stroke. The [window test](test/inspector-layout.chrome.ts) follows one linked selection through both pages and back through Undo.
 
 ## Try this first
 

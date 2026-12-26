@@ -4,7 +4,7 @@
 
 ## Current checkpoint
 
-**26 December 2026 · UI-01 frame.** The [wide and compact layouts](compatibility/score-workspace.md#wide-and-compact-windows) retain the linked guitar edit at 125%. Use the [desktop UI work queue](#desktop-ui-work-queue) for the next assigned change. UI-08 continues with each area. The remaining planned controls and native Mac qualification are open.
+**26 December 2026 · Desktop editor.** The [wide and compact frame](compatibility/score-workspace.md#wide-and-compact-windows) retains the linked guitar edit at 125%. See the [work queue](#desktop-ui-work-queue) for delivered increments, remaining commands and their dependencies. Repeat [UI-08](plan/ui.md#ui-08) with each change. Native Mac qualification remains open.
 
 **26 December 2026 · Integrated Linux editor, audio and storage.** Start with [bar 16 into bar 17](compatibility/playback-follow.md), then [edit and reopen one chord](../apps/desktop/README.md#shape-one-note-in-a-chord). The score, TAB and preview read one revision. The editor supports [five more fretted marks](compatibility/fretted-articulation-core.md), [qualified GP import](compatibility/articulation-import.md) and [blank final measures](compatibility/gp-blank-bars.md). Keep the import worker, session and window together. Older project readers can refuse a [marked version or recent edit](compatibility/articulation-storage.md#record-compatibility).
 
@@ -162,7 +162,7 @@ The [desktop UI plan](plan/ui.md) breaks down the editor work within [S2, S4 and
 | [UI-02](plan/ui.md#ui-02) | P0 | Planned | Navigate a zoomed sheet without losing the selected tone | After UI-01, agree on the viewport and zoom behavior with UI-03 |
 | [UI-03](plan/ui.md#ui-03) | P0 | Planned | Centered transport and usable document tab | After UI-01. Multiple tabs require independent session and writer lifetimes |
 | [UI-04](plan/ui.md#ui-04) | P0 | Planned | Compact palette with linked note actions | After UI-01. New musical commands need their S4 contracts |
-| [UI-05](plan/ui.md#ui-05) | P0 | Planned | Song and Track facts with keyboard navigation | After UI-01. Editable fields require validated project edits and storage |
+| [UI-05](plan/ui.md#ui-05) | P0 | In progress · 05a on Linux | [Inspect the score and track](../apps/desktop/README.md#inspect-the-score-and-track) | Editing metadata, tuning changes and mastering need their owning services. |
 | [UI-06](plan/ui.md#ui-06) | P0 | Planned | Aligned track rows and visible edit scope | After UI-01. Full map needs a score summary. Per-track audition needs preview routing |
 | [UI-07](plan/ui.md#ui-07) | P1 | Planned | Legible score page with correct musical anchors | After UI-02 establishes page geometry. Credits use UI-05 metadata |
 | [UI-08](plan/ui.md#ui-08) | P0 | In progress | [Frame checks](compatibility/score-workspace.md#reproduction-and-qualification) with UI-01 | Extend to each affected workflow before delivery |
@@ -356,6 +356,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-24 | S2 · Click between two strings corrected | [Corrections](compatibility/s2-desktop-editor.md#a-click-between-two-strings) after `592cd57`: a click into the gap between two numbers of one string no longer takes a number of the next string, whose box reaches the same height. When a network interface comes or goes, a Chrome test of the window opens at most one second page, within one limit of 30 seconds, and hides nothing afterwards. Outside of the tests only the search for the note under a click changed. 376 frontend tests, 84 Chrome tests and the native Linux checks pass. Rust is unchanged with 918 tests in each profile and 52 session tests. | Verify native Apple Silicon input and record owner decisions. Keep this branch local while S2 is open. |
 | 2026-12-26 | Desktop UI · Planned | [Window measurements and acceptance plan](plan/ui.md) for the integrated editor at `4a37055` | Start UI-01 and its UI-08 checks. No change to package qualification. |
 | 2026-12-26 | UI-01 · Linux frame verified | [Duo layout, pane choices and linked selection](compatibility/score-workspace.md#wide-and-compact-windows) at 125% | Continue UI-08 with each pane. Native Mac evidence remains open. |
+| 2026-12-26 | UI-05a · Linux | [Inspect the score and track](../apps/desktop/README.md#inspect-the-score-and-track) | Editing metadata, tuning changes and mastering need their owning services. |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

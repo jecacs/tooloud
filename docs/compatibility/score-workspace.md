@@ -12,7 +12,7 @@ The [guitar track view](track-window.md) keeps every part in the Rust session. T
 | Document strip | Read the active document, choose a score, import or save, open the library | The existing single session |
 | Editing palette | Pick input mode, rhythm, pitch, fingering or navigation | [Palette](../../apps/desktop/src/workspace/Palette.tsx) sends the same gestures as the score's keys |
 | Sheet | Type frets or edit written notes, then click either representation | One mounted [score](../../apps/desktop/src/editor/Score.tsx) with a shared origin for drawing and hit geometry |
-| Inspector | Inspect the current track or score, tuning and selection | [Inspector](../../apps/desktop/src/workspace/Inspector.tsx) reads the active staff and actual note identities |
+| Inspector | [Inspect the score and track](../../apps/desktop/README.md#inspect-the-score-and-track), tuning and selection | [Inspector](../../apps/desktop/src/workspace/Inspector.tsx) reads the active staff and actual note identities |
 | Global view | Navigate the projected measures and adjust MIDI preview level | [Track overview](../../apps/desktop/src/workspace/GlobalView.tsx) reads projected events and the separate playback clock |
 
 ## Wide and compact windows

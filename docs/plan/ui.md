@@ -84,6 +84,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **05a** Put Song before Track. Keep tab selection explicit and keyboard accessible. Group score facts, notation and mastering separately from instrument, tuning, sound and interpretation. Tab, arrows, Home and End must allow inspection without moving the caret. Preserve the distinction between written pitch, sounding pitch, unpitched stroke and fingering. A track change updates every displayed fact without an Undo step.
 - **05b** Start editable metadata with a title. Follow with artist and credits. Define fields in the project model, validate a typed edit, project the accepted value to tab, inspector and page, then verify Undo, exact retry, old records and reopening. Do not write a generated display label into the score. For tuning and capo, expose the choice of preserving fingering or pitch and refuse impossible changes atomically. Mastering requires a real sound path.
 
+**Linux checkpoint.** [Inspect the score and track](../../apps/desktop/README.md#inspect-the-score-and-track). Editing metadata, tuning changes and mastering need their owning services.
+
 ### UI-06
 
 **Track overview and mixer.** Own [GlobalView.tsx](../../apps/desktop/src/workspace/GlobalView.tsx), [overview.ts](../../apps/desktop/src/workspace/overview.ts) and overview styles.

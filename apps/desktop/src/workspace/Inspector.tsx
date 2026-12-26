@@ -1,4 +1,4 @@
-import type { Clef, Instrument, Name, WrittenValue } from "@too-loud/notation-adapter";
+import type { Clef, Name, WrittenValue } from "@too-loud/notation-adapter";
 import { type ReactNode, useId, useRef, useState } from "react";
 import {
   currentBar,
@@ -13,6 +13,7 @@ import {
   TECHNIQUES,
 } from "../editor/editor.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
+import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { activeTrack, trackName } from "./overview.ts";
 import { type ActivateTrack, TrackButtons } from "./TrackButtons.tsx";
 
@@ -103,8 +104,13 @@ export function inspectorFacts(state: EditorState) {
 }
 
 type InspectorFacts = ReturnType<typeof inspectorFacts>;
-const PAGES = ["Track", "Song"] as const;
+const PAGES = ["Song", "Track"] as const;
 type PageName = (typeof PAGES)[number];
+
+const PAGE_GLYPHS: Readonly<Record<PageName, string>> = {
+  Song: "M3.5 2h5l2 2v8h-7zM5 6.5h4M5 9h4",
+  Track: "M3 2v3m0 3v4M7 2v6m0 3v1m4-10v1m0 3v6M1.5 5h3v3h-3zm4 3h3v3h-3zm4-5h3v3h-3z",
+};
 
 export function Inspector({
   state,
@@ -151,7 +157,10 @@ export function Inspector({
               tabs.current[target]?.focus();
             }}
           >
-            {name}
+            <svg viewBox="0 0 14 14" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor">
+              <path d={PAGE_GLYPHS[name]} />
+            </svg>
+            <span>{name}</span>
           </button>
         ))}
       </div>
@@ -186,7 +195,7 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
   return (
     <>
-      <div className="inspector-identity">
+      <div className="inspector-identity" data-track={facts.trackNumber}>
         <InstrumentIcon kind={facts.instrumentKind} />
         <div>
           <strong>{facts.instrumentLabel}</strong>
@@ -195,10 +204,6 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
       </div>
       {tuning && (
         <Section label="Tuning">
-          <dl className="inspector-facts">
-            <Fact label="Capo">{tuning.capo === 0 ? "None" : tuning.capo}</Fact>
-            <Fact label="Highest fret">{tuning.highestFret}</Fact>
-          </dl>
           <ul className="inspector-tuning" aria-label="Open string pitches">
             {tuning.strings.map(({ string, pitch, selected, markers }) => (
               <li key={string} className="inspector-string" data-selected={selected || undefined}>
@@ -219,20 +224,24 @@ function Track({ facts }: { readonly facts: InspectorFacts }) {
               </li>
             ))}
           </ul>
+          <dl className="inspector-facts">
+            <Fact label="Capo">{tuning.capo === 0 ? "None" : tuning.capo}</Fact>
+            <Fact label="Highest fret">{tuning.highestFret}</Fact>
+          </dl>
         </Section>
       )}
       <Section label="Caret">
-        <dl className="inspector-facts">
-          <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
-          <Fact label="Voice">{facts.voice}</Fact>
-          <Fact label="Notation">{facts.notation}</Fact>
-          <Fact label="Rhythm">{facts.rhythm}</Fact>
+        <dl className="inspector-facts inspector-selection">
           <Fact label="At caret">{facts.content}</Fact>
           {note?.percussion && <Fact label="Sound">{note.percussion}</Fact>}
           {note?.written && <Fact label="Written">{pitchText(note.written)}</Fact>}
           {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {mark && <Fact label="Technique">{TECHNIQUES[mark]}</Fact>}
+          <Fact label="Rhythm">{facts.rhythm}</Fact>
+          <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
+          <Fact label="Voice">{facts.voice}</Fact>
+          <Fact label="Notation">{facts.notation}</Fact>
           {facts.caretPitch && facts.caretPitch !== (note?.written && pitchText(note.written)) && (
             <Fact label="Caret pitch">{facts.caretPitch}</Fact>
           )}
@@ -247,20 +256,21 @@ function Song({ facts }: { readonly facts: InspectorFacts }) {
   return (
     <>
       <Section label="Score">
-        <dl className="inspector-facts">
+        <dl className="inspector-facts inspector-project">
           <Fact label="Project">{project ? `Project ${project.id}` : "Unsaved score"}</Fact>
           {project && <Fact label="Status">{project.dirty ? "Edited" : "Saved"}</Fact>}
-          {facts.trackCount > 1 && <Fact label="Tracks">{facts.trackCount}</Fact>}
+          <Fact label="Tracks">{facts.trackCount}</Fact>
           <Fact label="Length">{`${facts.total} ${facts.total === 1 ? "bar" : "bars"}`}</Fact>
           <Fact label="Revision">{facts.revision}</Fact>
         </dl>
       </Section>
       <Section label="Position">
         <dl className="inspector-facts">
-          {facts.trackCount > 1 && <Fact label="Active track">{facts.instrumentLabel}</Fact>}
+          <Fact label="Active track">{facts.instrumentLabel}</Fact>
           <Fact label="Active bar">{facts.bar}</Fact>
           <Fact label="Beat">{facts.beat}</Fact>
           <Fact label="Meter">{facts.meter ?? "Unavailable"}</Fact>
+          <Fact label="Notation">{facts.notation}</Fact>
           <Fact label="Playback tempo">
             {tempo === null ? "Variable" : tempo === undefined ? "Unavailable" : `♩ = ${tempo}`}
           </Fact>
@@ -286,30 +296,5 @@ function Fact({ label, children }: { readonly label: string; readonly children: 
       <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
-  );
-}
-
-function InstrumentIcon({ kind }: { readonly kind: Instrument["kind"] }) {
-  return (
-    <svg
-      viewBox="0 0 32 32"
-      width="32"
-      height="32"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-    >
-      {kind === "fretted" ? (
-        <path d="M17 13 27 3l2 2-10 10c1 3-.1 5-2.6 5.4-1.6.1-1.2 2.4-2.7 4.1-2.6 3.1-7.4 3-10 .2-2.8-3.1-2.7-7.4.4-10 1.7-1.5 4-1.1 4.1-2.7.4-2.5 2.4-3.6 5.4-2.6L17 13ZM9 21l6-6m-8 4 4 4" />
-      ) : kind === "pitched" ? (
-        <path d="M11 3v9a5 5 0 0 0 10 0V3m-5 14v12m-5 0h10M7 5v6m18-6v6" />
-      ) : (
-        <>
-          <ellipse cx="16" cy="14" rx="12" ry="5" />
-          <path d="M4 14v8c0 3 5.4 5 12 5s12-2 12-5v-8M6 17l5 8 5-6 5 6 5-8M8 4l9 9m7-9-5 6" />
-        </>
-      )}
-    </svg>
   );
 }
