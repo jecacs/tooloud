@@ -56,6 +56,12 @@ For a populated example, choose **Guitar riff, 256 bars**. Try changing the acti
 
 Try **Guitar duo, 20 bars**. On the first note of Guitar 2, type **2** then **Enter**, followed by **Alt+Down**. Track shows F♯5 written and F♯4 sounding at string 2, fret 7. A Dead note keeps its fingering and reports an unpitched stroke. The [window test](test/inspector-layout.chrome.ts) follows one linked selection through both pages and back through Undo.
 
+## Read the track map
+
+**Global view** aligns instrument symbols, track names and numbered measures. Follow the colored rails to identify parts. Keyboard focus, the editing location, a selected passage and the moving playback line are distinct. Select a measure number to target the shared grid or a track cell to move to that track and bar. The overview covers the current window of up to 16 measures.
+
+**Master** holds the shared MIDI preview mute and level. These window controls leave the project and Undo history alone. They never assign a per-track mix. The [map checks](test/overview-layout.chrome.ts) use the built-in duo for real interaction and a separate four-part layout fixture for scrolling.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.

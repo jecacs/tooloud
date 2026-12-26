@@ -90,9 +90,11 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **Track overview and mixer.** Own [GlobalView.tsx](../../apps/desktop/src/workspace/GlobalView.tsx), [overview.ts](../../apps/desktop/src/workspace/overview.ts) and overview styles.
 
-- **06a** Align instrument icons, names, track colors, numbered columns, section markers and a master row. Keep track focus, selection, caret and playback distinct. Preserve current shared preview controls. On the duo, change a note in one part, duplicate a whole measure across both, then undo. Use a separate original four-track case with 33 measures for row alignment and map density. A drawing-only fixture proves geometry only. Show the all-track scope even when a part is hidden.
+- **06a** Align instrument icons, names, track colors, numbered columns and a master row. Add section markers when the score supplies section data. Keep track focus, selection, caret and playback distinct. Preserve current shared preview controls. On the duo, change a note in one part, duplicate a whole measure across both, then undo. Use a separate original four-track case with 33 measures for row alignment and map density. A drawing-only fixture proves geometry only. Show the all-track scope even when a part is hidden.
 - **06b** The current map covers the projected 16 bars at most. Add a bounded Rust overview of activity keyed by session, revision, part and measure. Navigate 1 → 17 → 256 without engraving 256 measures. Distinguish an unloaded cell from a rest or empty space. Delete a bar outside the old page, undo and reject an older overview reply. Track creation, reordering and selected-track copy need separate validated commands.
 - **06c** Audition per-track mute, solo, volume and pan only after [preview](../../apps/desktop/session/src/preview.rs) carries part identity to the [output](../../apps/desktop/src/playback/transport.ts). With simultaneous equal pitches, muting one guitar must leave the other audible. Test Stop, loop wrap, shared level and restoration without changing project history. Persistent mixing, EQ and mastering depend on [A4](audio.md#a4), [P2](project-and-mcp.md#p2) and [S5](editor.md#s5). Gain and pan automation remain proposed in [M2.4](production.md#m24).
+
+**Linux checkpoint.** [Read the track map](../../apps/desktop/README.md#read-the-track-map). Whole-score summaries, section data and independent track mixing remain open.
 
 ### UI-07
 

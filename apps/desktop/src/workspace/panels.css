@@ -353,17 +353,13 @@
   --track: #8bc6dc;
 }
 
-.global-view .overview-heading,
-.global-view .overview-preview-controls {
+.global-view .overview-heading {
   display: flex;
   align-items: center;
   min-width: 0;
   gap: 6px;
   padding: 1px 6px;
   background: var(--panel-deep);
-}
-
-.global-view .overview-heading {
   border-bottom: 1px solid var(--panel-line);
 }
 
@@ -414,6 +410,7 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scroll-padding-inline-start: var(--overview-track-size);
+  scroll-padding-block-start: 17px;
 }
 
 .global-view table {
@@ -426,10 +423,9 @@
   width: var(--overview-track-size);
 }
 
-.global-view th,
-.global-view td {
+.global-view :is(th, td) {
   box-sizing: border-box;
-  border-inline-end: 1px solid var(--panel-line);
+  border-inline-end: 1px solid var(--panel-rule);
   border-bottom: 1px solid var(--panel-line);
   padding: 0;
 }
@@ -453,7 +449,7 @@
   position: sticky;
   inset-inline-start: 0;
   z-index: 1;
-  padding-inline: 6px;
+  padding-inline: 8px;
   background: var(--panel-deep);
   text-align: start;
   overflow-wrap: anywhere;
@@ -461,6 +457,22 @@
 
 .global-view thead .overview-track {
   z-index: 2;
+}
+
+.global-view tbody .overview-track {
+  padding: 0;
+  background: var(--panel);
+}
+
+.global-view tbody .overview-track::before {
+  position: absolute;
+  z-index: 1;
+  inset: 3px auto 3px 0;
+  width: 3px;
+  border-radius: 0 1px 1px 0;
+  background: var(--track);
+  content: "";
+  pointer-events: none;
 }
 
 .global-view .overview-track-number {
@@ -481,10 +493,6 @@
 .track-button .overview-swatch,
 .global-view [data-active] .overview-swatch {
   background: var(--track);
-}
-
-.global-view tbody .overview-track:has(.track-button) {
-  padding: 0;
 }
 
 .global-view .track-button {
@@ -510,6 +518,26 @@
   background: color-mix(in srgb, var(--accent) 35%, var(--panel));
 }
 
+.global-view .overview-track-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding-inline: 8px 4px;
+}
+
+.global-view .overview-track-label > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.global-view .overview-track-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .global-view .overview-bar {
   position: relative;
   isolation: isolate;
@@ -523,9 +551,17 @@
   background: var(--panel);
 }
 
+.global-view td[data-active-bar] {
+  border-inline-end-color: color-mix(in srgb, var(--accent) 53%, var(--panel-rule));
+}
+
+.global-view .overview-bar:hover:where(:not([data-range], [data-drag])) {
+  background: var(--panel-raised);
+}
+
 .global-view .overview-bar[aria-current] {
-  box-shadow: inset 0 0 0 1px var(--accent);
-  background: color-mix(in srgb, var(--accent) 25%, var(--panel));
+  box-shadow: inset 0 0 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
 }
 
 .global-view .overview-bar[aria-current]:hover {
@@ -534,53 +570,25 @@
 
 .global-view .overview-activity {
   position: absolute;
-  inset: 3px 4px;
+  inset: 4px 5px;
   display: flex;
   gap: 3px;
-  align-items: end;
+  align-items: center;
 }
 
 .global-view :is(.overview-notes, .overview-rest) {
   display: block;
   height: 7px;
-  border-radius: 2px;
-  background: var(--muted);
+  border-radius: 1px;
 }
 
-[data-multi-track] .overview-bar:has(.overview-notes) {
-  background: color-mix(in srgb, var(--track) 78%, var(--panel-deep));
-}
-
-[data-multi-track] .overview-bar:hover:not([data-range]) {
-  background: color-mix(in srgb, var(--track) 54%, var(--panel));
-}
-
-[data-multi-track] .overview-notes {
-  display: none;
-}
-
-.global-view [data-active] .overview-notes {
+.global-view .overview-notes {
   background: var(--track);
-}
-
-[data-multi-track] .global-view .overview-bar[aria-current] {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-[data-multi-track] .overview-bar[aria-current]::after {
-  position: absolute;
-  inset: 5px auto 5px 5px;
-  aspect-ratio: 1;
-  border: 1px solid var(--text);
-  border-radius: 2px;
-  background: var(--panel-line);
-  content: "";
 }
 
 .global-view .overview-rest {
   flex: none;
   width: 6px;
-  height: 7px;
   box-sizing: border-box;
   border: 1px solid var(--muted);
   background: transparent;
@@ -603,18 +611,39 @@
   transform: translateX(-50%);
 }
 
+.global-view .overview-master {
+  display: grid;
+  grid-template-columns: var(--overview-track-size) minmax(0, 1fr);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--panel-rule);
+  background: var(--panel-deep);
+}
+
+.global-view .overview-master-label {
+  display: flex;
+  align-items: center;
+  padding-inline: 8px;
+  border-inline-end: 1px solid var(--panel-rule);
+  background: var(--panel);
+  font-weight: 600;
+}
+
 .global-view .overview-preview {
   min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
-  border-top: 1px solid var(--panel-line);
-  background: var(--panel-deep);
 }
 
 .global-view .overview-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   height: 100%;
-  box-sizing: border-box;
+  padding-inline: 6px;
 }
 
 .global-view .overview-preview button {
@@ -624,9 +653,11 @@
 }
 
 .global-view .overview-preview label {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .global-view .overview-preview input {
@@ -636,6 +667,8 @@
 }
 
 .global-view .overview-preview output {
+  flex: none;
+  min-width: 4ch;
   color: var(--muted);
 }
 
@@ -655,6 +688,26 @@
   }
 }
 
+@media (max-width: 410px) {
+  .window .global-view {
+    --overview-track-size: 80px;
+  }
+
+  .global-view .overview-preview-controls,
+  .global-view .overview-preview label {
+    gap: 4px;
+  }
+
+  .global-view .overview-preview label {
+    font-size: var(--detail-size);
+    line-height: 1;
+  }
+
+  .global-view .overview-preview input {
+    width: 48px;
+  }
+}
+
 .global-view .overview-number {
   display: block;
   width: 100%;
@@ -666,6 +719,15 @@
   user-select: none;
 }
 
+.global-view .overview-number[data-active-bar] {
+  box-shadow: inset 0 2px var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel-deep));
+}
+
+.global-view .overview-number:hover:where(:not([data-range], [data-drag])) {
+  background: var(--panel-raised);
+}
+
 .global-view :is(.overview-number, .overview-bar)[data-range] {
   background: color-mix(in srgb, var(--accent) 23%, var(--panel-deep));
   box-shadow:
@@ -675,11 +737,17 @@
 }
 
 .global-view .overview-bar[data-range][aria-current] {
-  box-shadow: inset 0 0 0 1px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-[data-multi-track] .overview-bar[data-range]:has(.overview-notes) {
-  background: color-mix(in srgb, var(--track) 46%, #274366);
+.global-view .overview-number[data-active-bar][data-range] {
+  box-shadow:
+    inset 0 2px var(--accent),
+    inset 0 -1px var(--accent);
+}
+
+.global-view :is(.overview-number, .overview-bar)[data-range]:hover:where(:not([data-drag])) {
+  background: color-mix(in srgb, var(--accent) 29%, var(--panel-deep));
 }
 
 .global-view :is(.overview-number, .overview-bar)[data-drag] {

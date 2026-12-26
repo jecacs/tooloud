@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -11,6 +12,7 @@ import {
 import { currentStop, type Editor } from "../editor/editor.ts";
 import { gestureFor } from "../editor/keys.ts";
 import type { BarPoint } from "../session/protocol.ts";
+import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { containsBar } from "./MeasureSelection.tsx";
 import { activeTrack, barOverview, type OverviewBar, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
@@ -303,6 +305,7 @@ export function GlobalView({
                   <button
                     {...mapButton(point, null)}
                     className="overview-number"
+                    data-active-bar={point.number === active || undefined}
                     type="button"
                     aria-label={`Select bar ${point.number}${allTracks ? " on all tracks" : ""}`}
                     aria-pressed={Boolean(state.range && containsBar(state.range, point.number))}
@@ -327,27 +330,32 @@ export function GlobalView({
                     {allTracks ? (
                       <button
                         type="button"
-                        className="track-button"
+                        className="track-button overview-track-label"
                         aria-label={`Select track ${index + 1}`}
                         aria-pressed={current}
                         onKeyDown={ignoreRepeatedActivation}
                         onClick={() => activateTrack(staff, state)}
                       >
-                        <span className="overview-swatch" aria-hidden="true" />
-                        {name}
+                        <InstrumentIcon kind={instrument.kind} />
+                        <span className="overview-track-name" title={name}>
+                          {name}
+                        </span>
                       </button>
                     ) : (
-                      <>
-                        <span className="overview-swatch" aria-hidden="true" />
-                        <span className="overview-track-number">1</span> {name}
-                      </>
+                      <span className="overview-track-label">
+                        <InstrumentIcon kind={instrument.kind} />
+                        <span className="overview-track-number">1</span>{" "}
+                        <span className="overview-track-name" title={name}>
+                          {name}
+                        </span>
+                      </span>
                     )}
                   </th>
                   {bars.map((bar) => {
                     const summary = describeActivity(bar);
                     const label = allTracks ? `Go to track ${index + 1} bar ${bar.number}` : `Go to bar ${bar.number}`;
                     return (
-                      <td key={bar.measure}>
+                      <td key={bar.measure} data-active-bar={bar.number === active || undefined}>
                         <button
                           {...mapButton(bar, part)}
                           type="button"
@@ -451,27 +459,38 @@ function PlaybackLabel({
 }
 
 function PreviewLevel({ editor, allTracks }: { readonly editor: Editor; readonly allTracks: boolean }) {
+  const masterLabel = useId();
   const { muted, volume } = useSyncExternalStore(editor.subscribeLevel, editor.previewLevel);
   return (
-    <fieldset className="overview-preview">
-      <legend className="panel-sr">Preview level</legend>
-      <div className="overview-preview-controls">
-        <button type="button" aria-label="Mute preview" aria-pressed={muted} onClick={() => editor.togglePreviewMute()}>
-          Mute
-        </button>
-        <label>
-          <span>{allTracks ? "Shared preview volume" : "Preview volume"}</span>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={volume}
-            onChange={(event) => editor.setPreviewVolume(event.currentTarget.valueAsNumber)}
-          />
-        </label>
-        <output aria-hidden="true">{volume}%</output>
-      </div>
+    <fieldset className="overview-master" aria-labelledby={masterLabel}>
+      <span className="overview-master-label" id={masterLabel}>
+        Master
+      </span>
+      <fieldset className="overview-preview">
+        <legend className="panel-sr">Preview level</legend>
+        <div className="overview-preview-controls">
+          <button
+            type="button"
+            aria-label="Mute preview"
+            aria-pressed={muted}
+            onClick={() => editor.togglePreviewMute()}
+          >
+            Mute
+          </button>
+          <label>
+            <span>{allTracks ? "Shared preview volume" : "Preview volume"}</span>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={volume}
+              onChange={(event) => editor.setPreviewVolume(event.currentTarget.valueAsNumber)}
+            />
+          </label>
+          <output aria-hidden="true">{volume}%</output>
+        </div>
+      </fieldset>
     </fieldset>
   );
 }
