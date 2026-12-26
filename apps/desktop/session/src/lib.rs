@@ -13,6 +13,7 @@ mod import_jobs;
 mod import_session;
 mod measures;
 mod names;
+mod overview;
 mod page;
 mod preview;
 mod project;
@@ -62,6 +63,7 @@ pub struct Host {
 enum Call {
     Open(OpenCall),
     Read(ReadCall),
+    Overview(OverviewCall),
     Submit(SubmitCall),
     Preview(PreviewCall),
     Project(ProjectCall),
@@ -147,6 +149,17 @@ impl Host {
         Ok(session.page(&wish))
     }
 
+    /// Summarizes activity in a bounded window of the exact committed revision.
+    pub fn overview(&mut self, call: OverviewCall) -> Result<Overview, CallError> {
+        let session = self.live_revision(&call.session, &call.revision)?;
+        overview::read(
+            session.editor.snapshot(),
+            &mut session.names,
+            call.first,
+            call.count,
+        )
+    }
+
     /// Hands one action to the core and shows the score as it is afterwards.
     pub fn submit(&mut self, call: SubmitCall) -> Result<Submitted, CallError> {
         self.imports.expire_idle();
@@ -186,6 +199,7 @@ impl Host {
         match serde_json::from_str(line) {
             Ok(Call::Open(call)) => json(self.open(call)),
             Ok(Call::Read(call)) => json(self.read(call)),
+            Ok(Call::Overview(call)) => json(self.overview(call)),
             Ok(Call::Submit(call)) => json(self.submit(call)),
             Ok(Call::Preview(call)) => json(self.preview_score(call)),
             Ok(Call::Project(call)) => json(self.project(call)),

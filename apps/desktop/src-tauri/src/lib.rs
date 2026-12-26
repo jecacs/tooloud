@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use librecompose_desktop_session::{
     CallError, Host, ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall,
-    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Page, Preview,
-    PreviewCall, ProjectCall, ProjectResult, ReadCall, SubmitCall, Submitted,
+    ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Overview,
+    OverviewCall, Page, Preview, PreviewCall, ProjectCall, ProjectResult, ReadCall, SubmitCall,
+    Submitted,
 };
 use tauri::plugin::{self, TauriPlugin};
 use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Window, WindowEvent, Wry};
@@ -34,6 +35,11 @@ async fn open(host: Shared<'_>, call: OpenCall) -> Result<Page, CallError> {
 #[tauri::command]
 async fn read(host: Shared<'_>, call: ReadCall) -> Result<Page, CallError> {
     on_session(&host, |host| host.read(call)).await
+}
+
+#[tauri::command]
+async fn overview(host: Shared<'_>, call: OverviewCall) -> Result<Overview, CallError> {
+    on_session(&host, |host| host.overview(call)).await
 }
 
 #[tauri::command]
@@ -126,6 +132,7 @@ pub fn app() -> Builder<Wry> {
         .invoke_handler(tauri::generate_handler![
             open,
             read,
+            overview,
             submit,
             preview,
             project,

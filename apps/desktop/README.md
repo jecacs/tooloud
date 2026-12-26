@@ -68,9 +68,17 @@ Read the [project compatibility notes](../../docs/compatibility/song-information
 
 ## Read the track map
 
-**Global view** aligns instrument symbols, track names and numbered measures. Follow the colored rails to identify parts. Keyboard focus, the editing location, a selected passage and the moving playback line are distinct. Select a measure number to target the shared grid or a track cell to move to that track and bar. The overview covers the current window of up to 16 measures.
+**Global view** aligns instrument symbols, track names and numbered measures. Follow the colored rails to identify parts. Keyboard focus, the editing location, a selected passage and the moving playback line are distinct. Select a measure number to target the shared grid or a track cell to move to that track and bar. This detailed grid follows the current sheet window of up to 16 measures. Longer scores also have a [whole-score activity map](#jump-across-a-song).
 
 **Master** holds the shared MIDI preview mute and level. These window controls leave the project and Undo history alone. They never assign a per-track mix. The [map checks](test/overview-layout.chrome.ts) use the built-in duo for real interaction and a separate four-part layout fixture for scrolling.
+
+## Jump across a song
+
+Choose **Guitar riff, 256 bars**. In **Global view**, find the thin colored lanes above the detailed grid. The outline shows the bars on the sheet. Point at a lane to inspect the track, bar and counts. Click bar 17 to bring bars 9–24 onto the sheet. Click the last bar to reach 256, then the first to return. In **Guitar duo, 20 bars**, click bar 17 in the lower lane to go directly to Guitar 2.
+
+Tab to **Whole-score activity**. Left and Right inspect bars, Up and Down inspect tracks, and Home and End inspect the first and last bar of the displayed overview. Enter or Space goes to the indicated track and bar. Inspecting leaves the score cursor alone. To select a range across all tracks, use the numbered columns in the detailed grid. Finish or cancel an unfinished fret before jumping outside the sheet window.
+
+Each overview page holds up to 256 bars and 4,096 track cells. Larger scores have separate overview page controls. These browse the map without changing the sheet. A rest counts once and a chord contributes one note per tone. Empty space contributes nothing. If the summary cannot be loaded, the detailed grid remains usable. **Retry overview** requests the current page again. See the [map checks](test/whole-score-map.chrome.ts) and the [read limits](../../docs/compatibility/score-workspace.md#whole-score-activity).
 
 ## Use the editing palette
 

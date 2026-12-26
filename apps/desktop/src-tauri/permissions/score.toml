@@ -3,6 +3,6 @@
 identifier = "score"
 description = "Edit and preview the active score, review imports and manage local projects."
 commands.allow = [
-  "open", "read", "submit", "preview", "project",
+  "open", "read", "overview", "submit", "preview", "project",
   "import_start", "import_chunk", "import_finish", "import_status", "import_cancel", "import_accept"
 ]

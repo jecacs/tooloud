@@ -6,6 +6,7 @@
  *
  *   {"call":"open","score":"guitar","page":{...}}
  *   {"call":"read","session":"s1","page":{...}}
+ *   {"call":"overview","session":"s1","revision":"1","first":1,"count":256}
  *   {"call":"submit","intent":{...},"page":{...}}
  *
  * The answer is {"ok":...} with the value that the port below returns, or
@@ -22,6 +23,7 @@ import type {
   WrittenValue,
 } from "@too-loud/notation-adapter";
 import type { Preview, PreviewCall } from "../playback/player.ts";
+import type { Overview, OverviewCall } from "./overview.ts";
 
 /** The scores that the session can open. All of them are original examples. */
 export type ScoreChoice = "guitar" | "guitarDuo" | "longGuitar" | "piano" | "percussion" | "clarinet";
@@ -279,6 +281,7 @@ export interface ImportPort extends ImportUpload {
 export interface SessionPort {
   open(score: ScoreChoice, page: PageRequest): Promise<Page>;
   read(session: Name, page: PageRequest): Promise<Page>;
+  overview?(call: OverviewCall, signal?: AbortSignal): Promise<Overview>;
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;
   preview?(call: PreviewCall): Promise<Preview>;
   project?(call: ProjectCall): Promise<ProjectResult>;

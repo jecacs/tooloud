@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import type { Overview, OverviewCall } from "../src/session/overview.ts";
 import { CallError } from "../src/session/port.ts";
 import type { Page, SessionPort, Submitted } from "../src/session/protocol.ts";
 
 export const SESSION = fileURLToPath(new URL("../session", import.meta.url));
 
 export interface RustPort extends SessionPort {
+  overview(call: OverviewCall): Promise<Overview>;
   end(): void;
 }
 
@@ -27,6 +29,7 @@ export function startRust(): RustPort {
   return {
     open: (score, page) => send<Page>("open", { score, page }),
     read: (session, page) => send<Page>("read", { session, page }),
+    overview: (call) => send<Overview>("overview", call),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
     end: () => child.stdin.end(),
   };

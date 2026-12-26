@@ -1,6 +1,7 @@
 import type { Instrument, Name, PartView, ScoreWindow } from "@too-loud/notation-adapter";
 import type { EditorState } from "../editor/editor.ts";
 import type { PlaybackState } from "../playback/player.ts";
+import type { OverviewBar as ActivityCounts } from "../session/overview.ts";
 
 interface Activity {
   pitches: number;
@@ -81,4 +82,12 @@ export function activeTrackName(state: EditorState): string {
 /** Playback's written bar, independent of the editing caret and projection. */
 export function playingBar({ phase, bar }: PlaybackState): number | null {
   return phase === "playing" ? bar : null;
+}
+
+export function describeActivity({ pitches, percussion, rests }: ActivityCounts): string {
+  const activity = [];
+  if (pitches) activity.push(`${pitches} ${pitches === 1 ? "pitched note" : "pitched notes"}`);
+  if (percussion) activity.push(`${percussion} percussion ${percussion === 1 ? "hit" : "hits"}`);
+  if (rests) activity.push(`${rests} ${rests === 1 ? "rest" : "rests"}`);
+  return activity.join(", ") || "Empty";
 }

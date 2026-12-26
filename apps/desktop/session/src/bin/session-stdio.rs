@@ -65,6 +65,7 @@ struct Route {
 enum CallName {
     Open,
     Read,
+    Overview,
     Submit,
     Preview,
     Project,
@@ -79,7 +80,12 @@ enum CallName {
 impl CallName {
     fn is_import(&self) -> bool {
         match self {
-            Self::Open | Self::Read | Self::Submit | Self::Preview | Self::Project => false,
+            Self::Open
+            | Self::Read
+            | Self::Overview
+            | Self::Submit
+            | Self::Preview
+            | Self::Project => false,
             Self::ImportStart
             | Self::ImportChunk
             | Self::ImportFinish

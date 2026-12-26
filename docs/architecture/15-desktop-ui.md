@@ -48,6 +48,8 @@ All writable project changes, including persisted mix parameters, pass through R
 
 S5 begins with a proposal diff. [AI4](../plan/ai-studio.md#ai4) adds versions, evidence source, stop reason, remaining budget, local cancellation and selective review. Selecting only drums from a band creates a new diff and audition. [AI6](../plan/ai-studio.md#ai6) displays the active inputs, track, take and deadline beside an independent local Stop. Closing chat leaves the workstation controls available.
 
+[Whole-score activity](../compatibility/score-workspace.md#whole-score-activity) uses a bounded read for the visible overview. The detailed map and both linked views keep using the normal editing page. Inspecting an overview cell changes only the map. A confirmed jump to an off-page cell enters the navigation queue with its part, measure identity and written number.
+
 ## One gesture at a time
 
 **Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A key or a click becomes one gesture. The next one starts when Rust has answered the one before it, on the page that came with the answer. Later keystrokes that rely on a failed move or an obsolete click must not edit a different position. An explicit valid click can establish a new target.

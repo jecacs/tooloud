@@ -16,6 +16,7 @@ import type {
 import { type PlaybackState, Player } from "../playback/player.ts";
 import { MAX_BAR_RANGE } from "../playback/transport.ts";
 import { startScore } from "../session/import.ts";
+import type { Overview, OverviewChannel } from "../session/overview.ts";
 import { CallError } from "../session/port.ts";
 import {
   type Action,
@@ -42,6 +43,7 @@ import {
 } from "../session/protocol.ts";
 
 import { PlaybackFollow } from "./follow.ts";
+import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
 
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
@@ -340,6 +342,8 @@ export class Editor {
   #playback: { readonly id: number; player?: PreviewPlayer } | null = null;
   #nextPlay = 0;
   readonly #follow: PlaybackFollow;
+  readonly #overview: ScoreOverview;
+  readonly overview: OverviewChannel;
   #draftVisible: ((target: EditorState) => boolean) | null = null;
   #previewDraft = false;
   #level: PreviewLevel = { volume: 100, muted: false };
@@ -381,6 +385,8 @@ export class Editor {
   constructor(port: SessionPort, makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed)) {
     this.#port = port;
     this.#follow = new PlaybackFollow(port, WINDOW);
+    this.#overview = new ScoreOverview(port, () => this.#state?.page.score ?? null);
+    this.overview = this.#overview;
     this.#makePlayer = makePlayer;
   }
 
@@ -1412,6 +1418,7 @@ export class Editor {
       this.#presentation = Symbol();
     }
     this.#state = state;
+    if (previous !== next) this.#overview.refresh();
     if (!state.typed) this.#previewDraft = false;
     this.#suspendBlockedFollow();
     if (previousPage !== state.page) this.#updateFollow();
@@ -1617,8 +1624,10 @@ export class Editor {
     this.#pendingClick = move;
     const moves = this.#lostMoves;
     const guardDraft = this.#guardsDraft();
-    const blocked = this.#barBlock(true);
-    const valid = source === page.score && (!bar || listedBar(source, bar)) && partForStaff(source, target);
+    const offPage = bar && !listedBar(source, bar) ? bar : null;
+    const summary = offPage ? this.#overview.target(source, target, offPage) : null;
+    const blocked = this.#barBlock(offPage === null);
+    const valid = source === page.score && (!offPage || summary) && partForStaff(source, target);
     if (blocked || !valid) this.#barNotice(blocked ?? STALE_BARS);
 
     return new Promise((resolve) => {
@@ -1637,13 +1646,21 @@ export class Editor {
       const done = this.#enqueue(async () => {
         try {
           if (blocked || !valid || interrupted || this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
-          const waiting = this.#barBlock(true);
+          const waiting = this.#barBlock(offPage === null);
           const before = this.#now();
-          if (waiting || moves !== this.#lostMoves || !sameAuthority(source, before.page.score)) {
+          if (
+            waiting ||
+            moves !== this.#lostMoves ||
+            !sameAuthority(source, before.page.score) ||
+            (offPage && (source !== before.page.score || this.#overview.target(source, target, offPage) !== summary))
+          ) {
             this.#barNotice(waiting ?? STALE_BARS);
             return;
           }
-          move.placed = await this.#navigate(before, target, bar, () => interrupted, guardDraft);
+          move.placed =
+            offPage && summary
+              ? await this.#navigateOverview(before, target, offPage, summary, () => interrupted)
+              : await this.#navigate(before, target, bar, () => interrupted, guardDraft);
           if (move.placed) this.#lostTargetThrough = 0;
         } finally {
           if (this.#pendingClick === move) this.#pendingClick = null;
@@ -1656,6 +1673,39 @@ export class Editor {
       if (blocked || !valid) finish(false);
       else checkQuestion();
     });
+  }
+
+  async #navigateOverview(
+    before: EditorState,
+    staff: Name,
+    point: BarPoint,
+    summary: Overview,
+    interrupted: () => boolean,
+  ): Promise<boolean> {
+    const { page } = before;
+    const { score } = page;
+    const wanted = this.#request({ number: point.number, onset: "first" }, point.number);
+    const first = Math.min(wanted.first, Math.max(1, score.measureCount - wanted.count + 1));
+    const request = { ...wanted, first, staff };
+    const reply = await withinProjectWait(() => this.#port.read(score.session, request), "No score page came.");
+    if (
+      interrupted() ||
+      this.#barBlock(false) ||
+      this.#now().page !== page ||
+      this.#overview.target(score, staff, point) !== summary
+    ) {
+      return false;
+    }
+    if (!overviewNavigationPage(reply, page, request, point, summary)) {
+      this.#barNotice(STALE_BARS);
+      return false;
+    }
+    this.#barConfirmation = null;
+    // Like a local track switch, a read cannot change project or history metadata.
+    const next = { ...page, score: reply.score, staff, stops: reply.stops, caret: reply.caret };
+    if (!this.#show(next, next.caret, { range: null, barDecision: null, barNotice: null })) return false;
+    this.#select();
+    return true;
   }
 
   async #navigate(
@@ -2778,13 +2828,9 @@ function navigationPage(
   const { score, voice } = before;
   const part = partForStaff(score, staff);
   const active = part?.staves.find((candidate) => candidate.staff === staff);
-  const placed = page?.stops?.[page.caret];
   if (
     !active ||
-    !placed ||
-    !Array.isArray(page.stops) ||
-    !Number.isSafeInteger(page.caret) ||
-    !Array.isArray(page.score?.measures) ||
+    !Array.isArray(page?.score?.measures) ||
     !Array.isArray(page.score?.parts) ||
     !sameAuthority(page.score, score) ||
     page.staff !== staff ||
@@ -2792,9 +2838,118 @@ function navigationPage(
     page.score.measureCount !== score.measureCount ||
     page.score.measures.length !== score.measures.length ||
     !score.measures.every((bar, i) => sameBar(page.score.measures[i], bar)) ||
-    activePart(page)?.part !== part?.part ||
+    activePart(page)?.part !== part?.part
+  ) {
+    return false;
+  }
+  return navigationPlacement(page, score, active, point, onset, step);
+}
+
+/** A checked overview jump may install a new projection of the same accepted score. */
+function overviewNavigationPage(
+  page: Page,
+  before: Page,
+  request: PageRequest,
+  point: BarPoint,
+  summary: Overview,
+): boolean {
+  const score = page?.score;
+  const source = before.score;
+  if (
+    !Array.isArray(score?.measures) ||
+    !Array.isArray(score.parts) ||
+    !sameAuthority(score, source) ||
+    score.measureCount !== source.measureCount ||
+    score.measures.length !== Math.min(request.count, source.measureCount) ||
+    score.parts.length !== source.parts.length ||
+    page.staff !== request.staff ||
+    page.voice !== request.voice
+  ) {
+    return false;
+  }
+  const known = new Map(source.measures.map((bar, i) => [bar.measure, i]));
+  const names = new Set<Name>();
+  const previousFirst = source.measures[0]?.number ?? 1;
+  for (const [i, head] of score.measures.entries()) {
+    if (!head || head.number !== request.first + i || typeof head.measure !== "string" || !head.measure) return false;
+    const matching = source.measures[head.number - previousFirst];
+    const previousIndex = known.get(head.measure);
+    if (
+      names.has(head.measure) ||
+      (matching &&
+        (matching.measure !== head.measure || JSON.stringify(matching.meter) !== JSON.stringify(head.meter))) ||
+      (previousIndex !== undefined && source.measures[previousIndex]?.number !== head.number)
+    ) {
+      return false;
+    }
+    names.add(head.measure);
+  }
+  for (const [index, part] of source.parts.entries()) {
+    const received = score.parts[index];
+    if (
+      received?.part !== part.part ||
+      JSON.stringify(received.instrument) !== JSON.stringify(part.instrument) ||
+      !Array.isArray(received.staves) ||
+      received.staves.length !== part.staves.length
+    ) {
+      return false;
+    }
+    for (const [index, staff] of part.staves.entries()) {
+      const projected: StaffView | undefined = received.staves[index];
+      if (
+        projected?.staff !== staff.staff ||
+        !Array.isArray(projected.bars) ||
+        projected.bars.length !== score.measures.length
+      ) {
+        return false;
+      }
+      const voices = staff.bars[0]?.voices;
+      if (!voices) return false;
+      for (const [i, bar] of projected.bars.entries()) {
+        const head = score.measures[i];
+        if (
+          !bar ||
+          !head ||
+          bar.measure !== head.measure ||
+          !Array.isArray(bar.ladder) ||
+          !Array.isArray(bar.voices) ||
+          bar.voices.length !== voices.length ||
+          !voices.every(({ voice }, at) => {
+            const other = bar.voices[at];
+            return other?.voice === voice && Array.isArray(other.cells) && other.cells.length > 0;
+          })
+        ) {
+          return false;
+        }
+        const old = staff.bars[head.number - previousFirst];
+        // Both views of an overlapping measure use Rust's same projection at the same revision.
+        if (old && JSON.stringify(old) !== JSON.stringify(bar)) return false;
+      }
+    }
+  }
+  const active = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
+  return (
+    !!active &&
+    overviewAgreesWithPage(summary, score) &&
+    navigationPlacement(page, score, active, point, null, request.step)
+  );
+}
+
+function navigationPlacement(
+  page: Page,
+  score: ScoreWindow,
+  staff: StaffView,
+  point: BarPoint,
+  onset: Exact | null,
+  step: WrittenValue,
+): boolean {
+  const placed = page?.stops?.[page.caret];
+  if (
+    !placed ||
+    !Array.isArray(page.stops) ||
+    !Number.isSafeInteger(page.caret) ||
     !sameBar(placed, point) ||
-    !navigationStops(page, score, active, step, onset)
+    !navigationStops(page, score, staff, step, onset)
   ) {
     return false;
   }

@@ -576,28 +576,41 @@
 
 .global-view .overview-activity {
   position: absolute;
-  inset: 4px 5px;
+  inset: 3px 2px;
   display: flex;
-  gap: 3px;
   align-items: center;
-}
-
-.global-view :is(.overview-notes, .overview-rest) {
-  display: block;
-  height: 7px;
-  border-radius: 1px;
+  justify-content: flex-end;
+  padding-inline-end: 4px;
+  pointer-events: none;
 }
 
 .global-view .overview-notes {
+  position: absolute;
+  inset: 0;
+  border-radius: 1px;
   background: var(--track);
 }
 
+.global-view .overview-bar:hover .overview-notes {
+  background: color-mix(in srgb, var(--track) 80%, var(--text));
+}
+
+.global-view .overview-density {
+  position: absolute;
+  inset-block-end: 3px;
+  inset-inline-start: 2%;
+  height: 2px;
+  background: color-mix(in srgb, var(--track) 45%, var(--panel-inset));
+}
+
 .global-view .overview-rest {
-  flex: none;
-  width: 6px;
-  box-sizing: border-box;
-  border: 1px solid var(--muted);
-  background: transparent;
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--text);
+  border-radius: 1px;
+  background: var(--panel-inset);
+  box-shadow: 0 0 0 1px var(--panel-inset);
 }
 
 .global-view .overview-playing {
@@ -614,6 +627,7 @@
   bottom: 0;
   width: 2px;
   background: var(--text);
+  box-shadow: 0 0 0 1px var(--panel-inset);
   transform: translateX(-50%);
 }
 

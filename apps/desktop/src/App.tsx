@@ -384,6 +384,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       )}
       {state && global && (
         <GlobalView
+          overview={editor.overview}
           editor={editor}
           state={state}
           focusScore={focusScore}

@@ -195,6 +195,16 @@ pub struct ReadCall {
     pub page: PageRequest,
 }
 
+/// Reads up to 256 written measures starting at a one-based position.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverviewCall {
+    pub session: Name,
+    pub revision: String,
+    pub first: usize,
+    pub count: usize,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct SubmitCall {
     pub intent: Intent,
@@ -483,6 +493,37 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for EditFields<M> {
 }
 
 // The answers.
+
+/// Written activity in the requested range, truncated at the end of the score.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub session: Name,
+    pub revision: String,
+    pub measure_count: usize,
+    pub measures: Vec<OverviewMeasure>,
+    pub parts: Vec<OverviewPart>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OverviewMeasure {
+    pub number: usize,
+    pub measure: Name,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OverviewPart {
+    pub part: Name,
+    /// One count record per returned measure, in the same order.
+    pub bars: Vec<BarActivity>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct BarActivity {
+    pub pitches: usize,
+    pub percussion: usize,
+    pub rests: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

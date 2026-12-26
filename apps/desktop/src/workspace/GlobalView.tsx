@@ -11,12 +11,14 @@ import {
 } from "react";
 import { currentStop, type Editor } from "../editor/editor.ts";
 import { gestureFor } from "../editor/keys.ts";
+import type { OverviewChannel } from "../session/overview.ts";
 import type { BarPoint } from "../session/protocol.ts";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { containsBar } from "./MeasureSelection.tsx";
-import { activeTrack, barOverview, type OverviewBar, playingBar, trackName } from "./overview.ts";
+import { activeTrack, barOverview, describeActivity, type OverviewBar, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
 import { ignoreRepeatedActivation, trackStaff } from "./TrackButtons.tsx";
+import { WholeScoreMap } from "./WholeScoreMap.tsx";
 
 type Row = Name | null;
 interface MapFocus {
@@ -41,7 +43,8 @@ export function GlobalView({
   focusScore,
   activateTrack,
   goToBar,
-}: PanelProps & { readonly goToBar: (bar: number) => Promise<void> }) {
+  overview,
+}: PanelProps & { readonly goToBar: (bar: number) => Promise<void>; readonly overview?: OverviewChannel }) {
   const { score } = state.page;
   const stop = currentStop(state);
   const active = stop.number;
@@ -52,6 +55,7 @@ export function GlobalView({
   const first = score.measures[0]?.number ?? active;
   const last = score.measures.at(-1)?.number ?? active;
   const total = score.measureCount;
+  const wholeScore = overview && total > score.measures.length ? overview : null;
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const [roving, setRoving] = useState<{ session: string; staff: string; active: number; focus: MapFocus } | null>(
     null,
@@ -262,7 +266,7 @@ export function GlobalView({
 
   return (
     <section className="global-view" aria-label="Global view">
-      <div className="overview-heading">
+      <div className="overview-heading" data-whole-score={Boolean(wholeScore) || undefined}>
         <h2>Global view</h2>
         <nav className="overview-edges" aria-label="Bar window">
           <WindowButton kind="leftEnd" label="First bar in the score" disabled={active === 1} move={() => goTo(1)} />
@@ -278,6 +282,16 @@ export function GlobalView({
             move={() => goTo(total)}
           />
         </nav>
+        {wholeScore && (
+          <WholeScoreMap
+            overview={wholeScore}
+            editor={editor}
+            state={state}
+            first={first}
+            last={last}
+            activateTrack={activateTrack}
+          />
+        )}
         <PlaybackLabel editor={editor} first={first} last={last} />
       </div>
       <nav
@@ -386,19 +400,15 @@ export function GlobalView({
   );
 }
 
-function describeActivity({ pitches, percussion, rests }: OverviewBar): string {
-  const activity = [];
-  if (pitches) activity.push(`${pitches} ${pitches === 1 ? "pitched note" : "pitched notes"}`);
-  if (percussion) activity.push(`${percussion} percussion ${percussion === 1 ? "hit" : "hits"}`);
-  if (rests) activity.push(`${rests} ${rests === 1 ? "rest" : "rests"}`);
-  return activity.join(", ") || "Empty";
-}
-
 function ActivityBlock({ bar }: { readonly bar: OverviewBar }) {
   const notes = bar.pitches + bar.percussion;
   return (
     <span className="overview-activity" aria-hidden="true">
-      {notes > 0 && <span className="overview-notes" style={{ width: `${Math.min(96, 22 + notes * 9)}%` }} />}
+      {notes > 0 && (
+        <span className="overview-notes">
+          <span className="overview-density" style={{ width: `${Math.min(92, 22 + notes * 9)}%` }} />
+        </span>
+      )}
       {bar.rests > 0 && <span className="overview-rest" />}
     </span>
   );
