@@ -108,7 +108,7 @@ The [initial review](docs/research/architecture-review.md), [second check](docs/
 
 ## Next development session
 
-For desktop UI work, use the [work queue](docs/development.md#desktop-ui-work-queue) and [first playable result](docs/plan/ui.md#first-playable-result). Start with UI-01 and the UI-08 checks on the two-guitar example at 125%. The UI plan describes proposed changes against the integrated `4a37055` editor. Keep the original application behavior available until each replacement passes its interaction checks.
+For desktop UI work, repeat the [UI-01 frame walkthrough](docs/compatibility/score-workspace.md#wide-and-compact-windows). The next independent areas are UI-02 through UI-06 in the [work queue](docs/development.md#desktop-ui-work-queue). Extend [UI-08 checks](docs/plan/ui.md#ui-08) with each assigned change. The wide frame and pane controls have Linux coverage. Keep the remaining controls, native Mac behavior and renderer decisions open.
 
 This checkout includes the [score workspace](docs/compatibility/score-workspace.md). The visible track and measure data come from the Rust projection. Continue with the [workspace walkthrough](apps/desktop/README.md#score-workspace) and preserve the separate Song, import, native window and platform qualification gates.
 

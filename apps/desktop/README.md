@@ -40,7 +40,7 @@ If the window stays blank on X11 with an NVIDIA card, start it with `WEBKIT_DISA
 
 ## Score workspace
 
-The editor opens one document. Use the three pane controls at the top left to show or hide the **Editing palette**, **Inspector** and **Global view**. In a narrow window some panes start closed so there is still room to write. The document strip contains the current score and the controls for importing and saving. The [project library](#play-and-reopen-a-guitar-score) opens saved projects.
+The editor opens one document. Use the three pane controls at the top left, in order, to show or hide **Editing palette**, **Global view** and **Inspector**. Tab follows the same order. Blue marks an active control. The amber voice label identifies the current voice. In a narrow window some panes start closed so there is still room to write. The document strip keeps the active score, example chooser, import, Save and library actions together.
 
 - Use the top row for history, zoom, bar navigation, Play, Stop and looping. The display reads the quarter-note rate from the Rust timeline. A changing rate has no single numeric value.
 - Use the palette for note length, a dot, a rest, pitch and position changes. The staff and TAB buttons change where input goes. They preserve the linked notation and fingering.
@@ -65,6 +65,8 @@ The caret waits on string 1 of the TAB, so start typing.
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
 ## Edit two guitars
+
+For a [wide workspace check](../../docs/compatibility/score-workspace.md#wide-and-compact-windows), set the score to 125%, open all three panes and select **Song**. Switch to **Track** to follow the selected note. Hiding and restoring the palette should leave the same note selected on both staves.
 
 1. Choose **Guitar duo, 20 bars** from **Open a score**. For a one-bar Linux import with the same opening, choose **Import score…**, select [duo.gp](../../tests/fixtures/import/tracks/duo.gp) and accept its review.
 2. Select the first bar of **Guitar 2** in **Global view**. Click its first open string in TAB and type `2`, then Enter. The linked head rises to F♯. Guitar 1 still starts on E. Play the score to hear both parts and the next open E on guitar 2.

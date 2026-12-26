@@ -1,20 +1,33 @@
 /* Shared desktop surfaces and the marks on the score. */
 :root {
-  --panel: #34383d;
-  --panel-deep: #272b30;
-  --panel-raised: #42474d;
-  --panel-line: #202327;
-  --text: #e1e4e6;
-  --muted: #acb4bc;
-  --accent: #368add;
+  --panel: #292a33;
+  --panel-deep: #1a1c22;
+  --panel-raised: #515871;
+  --panel-hover: #636b84;
+  --panel-line: #1e2028;
+  --panel-rule: #3d414f;
+  --panel-inset: #14161c;
+  --document-band: #828fb2;
+  --text: #f2f3f6;
+  --muted: #bac0ce;
+  --disabled: #9299ac;
+  --accent: #548fff;
+  --accent-hover: #77a6ff;
+  --accent-ink: #121b2c;
+  --active-voice: #ffb861;
   --track: #4ebaa4;
-  --paper: #fff;
+  --paper: #f6f6f6;
+  --paper-edge: #c9cdd5;
   --ink: #171a1d;
   --mark: #1765b1;
   --mark-soft: rgb(23 101 177 / 15%);
   --warn: #8a4b00;
   --rule: #d4d8dc;
-  --focus: #8cc6ff;
+  --focus: #beebff;
+  --chrome-size: 12px;
+  --detail-size: 11px;
+  --control-gap: 2px;
+  --control-radius: 3px;
   font-family: system-ui, "Segoe UI", "Noto Sans", sans-serif;
   font-size: 13px;
   color: var(--ink);
@@ -40,11 +53,11 @@ main {
   position: relative;
   min-height: 0;
   min-width: 0;
-  background: #d3d6d9;
+  background: var(--paper-edge);
 }
 
 .sheet {
-  --paper-side-padding: 20px;
+  --paper-side-padding: calc(20px - var(--desktop-expansion, 0px) * 3 / 388);
   height: calc(100% - 8px);
   margin: 8px 12px 0;
   overflow: auto;

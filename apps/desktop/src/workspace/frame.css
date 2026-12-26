@@ -1,6 +1,10 @@
 .window {
-  --palette-width: 160px;
-  --inspector-width: 224px;
+  /* Interpolate from the standard desktop frame to the wide frame, then keep the extra width for the score. */
+  --desktop-expansion: clamp(0px, 100vw - 1280px, 388px);
+  --palette-width: calc(160px + var(--desktop-expansion) * 64 / 388);
+  --inspector-width: calc(224px + var(--desktop-expansion) * 17 / 388);
+  --toolbar-height: calc(48px + var(--desktop-expansion) * 2 / 388);
+  --document-control-height: calc(24px - var(--desktop-expansion) * 4 / 388);
   --left: 0px;
   --right: 0px;
   --overview: 0px;
@@ -29,7 +33,7 @@
 }
 
 .window[data-overview="true"][data-multi-track] {
-  --overview: 134px;
+  --overview: calc(134px - var(--desktop-expansion) * 16 / 388);
 }
 
 .window[data-overview="true"][data-many-tracks] {
@@ -53,22 +57,19 @@
 .editing-palette {
   background: var(--panel);
   color: var(--text);
-  font-size: 12px;
+  color-scheme: dark;
+  font-size: var(--chrome-size);
 }
 
 header.bar {
-  --control-border: transparent;
   --control-background: transparent;
-  --pressed-background: #454c54;
-  --pressed-border: #5b6671;
   grid-area: toolbar;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  min-height: 48px;
+  min-height: var(--toolbar-height);
   padding: 4px 10px;
-  background: linear-gradient(#303640, #232832);
   border-bottom: 1px solid var(--panel-line);
 }
 
@@ -94,7 +95,7 @@ header.bar {
 
 .tools,
 .projects {
-  gap: 2px;
+  gap: var(--control-gap);
 }
 
 .window fieldset {
@@ -107,7 +108,11 @@ header.bar {
 .window-tools > .tools {
   margin-inline-start: 7px;
   padding-inline-start: 7px;
-  border-inline-start: 1px solid var(--panel-line);
+  border-inline-start: 1px solid var(--panel-rule);
+}
+
+.pane-toggles {
+  --control-background: var(--panel-raised);
 }
 
 .size output {
@@ -120,10 +125,10 @@ header.bar {
 
 :is(.bar, .document-strip, .editing-palette) :where(button, select) {
   min-height: 24px;
-  border: 1px solid var(--control-border, var(--panel-line));
-  border-radius: 3px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
   background: var(--control-background, var(--panel-raised));
-  color: inherit;
+  color: var(--text);
   font: inherit;
 }
 
@@ -136,25 +141,27 @@ header.bar {
   white-space: nowrap;
 }
 
-:is(.bar, .document-strip, .editing-palette) :where(button:hover:not(:disabled)) {
-  background: #525960;
-  color: #fff;
+:is(.bar, .document-strip, .editing-palette) :where(button, select):hover:not(:disabled) {
+  background: var(--panel-hover);
 }
 
-:is(.bar, .document-strip, .editing-palette) :where(button)[aria-pressed="true"] {
-  border-color: var(--pressed-border, var(--accent));
-  background: var(--pressed-background, #274c70);
-  color: #fff;
+:is(.bar, .document-strip, .editing-palette) :where(button:not(:disabled))[aria-pressed="true"] {
+  --control-focus: var(--accent-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
-:is(.bar, .document-strip, .editing-palette) :where(button):disabled {
-  border-color: transparent;
-  background: var(--control-background, var(--panel));
-  color: #858f99;
+:is(.bar, .document-strip, .editing-palette) :where(button:not(:disabled))[aria-pressed="true"]:hover {
+  background: var(--accent-hover);
+}
+
+:is(.bar, .document-strip, .editing-palette) :where(button, select):disabled {
+  background: var(--control-background, var(--panel-rule));
+  color: var(--disabled);
 }
 
 :is(.bar, .document-strip, .editing-palette) :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--control-focus, var(--focus));
   outline-offset: -2px;
 }
 
@@ -182,30 +189,35 @@ header.bar {
   width: 28px;
   min-height: 28px;
   border-radius: 50%;
-  background: #242831;
-  border-color: #acb6c4;
-  color: #fff;
+  background: var(--panel-inset);
+  border-color: var(--muted);
   font-weight: 650;
 }
 
-.transport-tools .play[aria-label="Stop MIDI preview"] {
-  background: #274c70;
-  border-color: #3e78ad;
+.transport-tools .play:disabled {
+  border-color: var(--panel-rule);
 }
 
-.transport-tools .play:hover:not(:disabled) {
-  background: #525960;
+.transport-tools .play[aria-label="Stop MIDI preview"]:where(:not(:disabled)) {
+  --control-focus: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.transport-tools .play[aria-label="Stop MIDI preview"]:hover:not(:disabled) {
+  background: var(--accent-hover);
 }
 
 .playback-position {
   position: relative;
   min-width: 0;
   padding: 3px 6px 5px;
-  border: 1px solid #111418;
-  border-radius: 3px;
-  background: #161a20;
-  color: #c1cbd2;
-  font-size: 11px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  color: var(--muted);
+  font-size: var(--detail-size);
   line-height: 13px;
   font-variant-numeric: tabular-nums;
 }
@@ -229,7 +241,7 @@ header.bar {
 
 .preview-tempo,
 .playback-bar {
-  color: #e3eef6;
+  color: var(--text);
   white-space: nowrap;
 }
 
@@ -241,12 +253,12 @@ header.bar {
   height: 2px;
   appearance: none;
   border: 0;
-  background: #344755;
+  background: var(--panel-rule);
   accent-color: var(--accent);
 }
 
 .playback-position progress::-webkit-progress-bar {
-  background: #344755;
+  background: var(--panel-rule);
 }
 
 .playback-position progress::-webkit-progress-value {
@@ -260,25 +272,28 @@ header.bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 2px 5px;
-  min-height: 28px;
+  gap: var(--control-gap) 5px;
+  min-height: calc(var(--document-control-height) + 4px);
   padding: 1px 8px;
   border-bottom: 1px solid var(--panel-line);
-  background: var(--panel-deep);
+  background: var(--document-band);
+}
+
+.document-tab,
+.document-strip > button,
+.document-strip :is(.select > select, .projects > button, .import-control > button) {
+  min-height: var(--document-control-height);
 }
 
 .document-tab {
   display: flex;
   align-items: center;
   gap: 4px;
-  min-height: 24px;
   max-width: min(174px, 35vw);
-  padding: 0 8px;
-  border: 1px solid var(--panel-line);
-  border-radius: 3px 3px 0 0;
-  background: var(--panel-raised);
-  box-shadow: inset 0 -2px var(--accent);
-  font-weight: 600;
+  padding-inline: 3px 9px;
+  border-inline-end: 1px solid color-mix(in srgb, var(--ink) 35%, transparent);
+  color: var(--accent-ink);
+  font-weight: 650;
 }
 
 .document-tab svg,
@@ -308,23 +323,21 @@ header.bar {
 
 .select {
   position: relative;
+  display: flex;
 }
 
 .select::after {
   content: "▾";
   position: absolute;
   right: 7px;
-  top: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   color: var(--muted);
   pointer-events: none;
 }
 
 .project-chevron {
   color: var(--muted);
-}
-
-.document-strip .project-toggle {
-  color: var(--text);
 }
 
 .project-panel,
@@ -385,6 +398,7 @@ header.bar {
   border-radius: 4px;
   background: var(--paper);
   color: var(--ink);
+  color-scheme: light;
 }
 
 .project-dialog::backdrop {
@@ -422,6 +436,7 @@ header.bar {
   padding: 12px;
   background: var(--paper);
   color: var(--ink);
+  color-scheme: light;
   overflow-wrap: anywhere;
 }
 
@@ -469,13 +484,13 @@ header.bar {
   display: grid;
   gap: 4px;
   padding: 7px 8px 8px;
-  border-bottom: 1px solid var(--panel-line);
+  border-bottom: 1px solid var(--panel-rule);
 }
 
 .palette-section h2 {
   margin: 0;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--detail-size);
   font-weight: 650;
   line-height: 14px;
 }
@@ -488,18 +503,20 @@ header.bar {
 }
 
 .palette-heading span {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--active-voice);
+  font-size: var(--detail-size);
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 
 .palette-grid,
 .input-modes {
   display: grid;
-  gap: 2px;
+  gap: var(--control-gap);
 }
 
 .palette-grid {
+  --control-background: var(--panel-rule);
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
@@ -513,29 +530,19 @@ header.bar {
   padding: 0;
 }
 
-.project-dialog button {
+:is(.project-dialog, .document-strip .import-actions) button {
   min-height: 26px;
   padding-inline: 8px;
   border: 1px solid var(--rule);
-  border-radius: 3px;
+  border-radius: var(--control-radius);
   background: var(--paper);
   color: var(--ink);
   font: inherit;
 }
 
-.project-dialog button:focus-visible {
+:is(.project-dialog, .document-strip .import-actions) button:focus-visible {
   outline: 2px solid var(--mark);
   outline-offset: -2px;
-}
-
-.document-strip :is(.project-decisions, .import-actions) button {
-  border-color: var(--rule);
-  background: var(--paper);
-  color: var(--ink);
-}
-
-.document-strip :is(.project-decisions, .import-actions) button:focus-visible {
-  outline-color: var(--mark);
 }
 
 .document-strip .import-actions .import-accept {
@@ -543,13 +550,13 @@ header.bar {
   color: var(--mark);
 }
 
-.document-strip .project-decisions button:disabled {
+:is(.project-dialog, .document-strip .import-actions) button:disabled {
   border-color: var(--rule);
   background: #e6e9ec;
   color: #606971;
 }
 
-.document-strip :is(.project-decisions, .import-actions) button:hover:not(:disabled) {
+:is(.project-dialog, .document-strip .import-actions) button:hover:not(:disabled) {
   background: var(--mark-soft);
   color: var(--ink);
 }
@@ -622,12 +629,12 @@ footer.bar {
   text-align: center;
 }
 
-/* Longer shortcut hints wrap below the status row when their room runs out. */
+/* Keep the first hint whole and let the position text yield only the space it needs. */
 .keys {
   display: flex;
   flex-wrap: wrap;
   flex: 1 0 0;
-  min-width: 0;
+  min-width: min-content;
   justify-content: flex-end;
   gap: 0 9px;
   height: 22px;
@@ -636,14 +643,27 @@ footer.bar {
   overflow: hidden;
   list-style: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--detail-size);
   line-height: 22px;
+}
+
+/* Later hints are placed at their full width but do not determine the minimum width of the list. */
+.keys li:not(:first-child) {
+  flex-basis: max-content;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .keys kbd {
   color: var(--text);
   font: inherit;
   font-weight: 600;
+}
+
+@media (min-width: 1120px) {
+  header.bar {
+    grid-template-columns: minmax(max-content, 1fr) max-content minmax(0, 1fr);
+  }
 }
 
 @media (min-width: 691px) and (max-width: 780px) {
@@ -674,6 +694,17 @@ footer.bar {
 
   .transport {
     justify-content: start;
+  }
+}
+
+@media (max-width: 580px) {
+  footer.bar {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .position {
+    max-width: 100%;
   }
 }
 

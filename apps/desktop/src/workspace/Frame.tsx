@@ -37,8 +37,8 @@ export function Tool({ label, hint, pressed, disabled, id, className, onUse, chi
 
 const PANES = [
   { id: "palette", label: "Editing palette", region: ".editing-palette" },
-  { id: "inspector", label: "Inspector", region: ".inspector" },
   { id: "global", label: "Global view", region: ".global-view" },
+  { id: "inspector", label: "Inspector", region: ".inspector" },
 ] as const;
 
 type Pane = (typeof PANES)[number]["id"];

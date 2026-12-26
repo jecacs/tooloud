@@ -6,13 +6,13 @@
 
 Open **Guitar duo, 20 bars** at **125%**. Show all three panes and select **Song**. The musician can see the transport, two guitar rows and the linked staff and TAB together. Switch to **Track**, click the first cell of Guitar 2 in the map, select its first open E in TAB, type **2** and press **Enter**. Use **Alt+Down** to play the same pitch on string 2 at fret 7. Hide and restore the palette. Check written F♯5, sounding F♯4 and MIDI 66. Both views still select the same tone, Guitar 1 still starts on E and Undo reverses the fingering in one step.
 
-Start UI-01 with the existing [window test](../../apps/desktop/test/workspace.chrome.ts) and the [two-guitar walkthrough](../../apps/desktop/README.md#edit-two-guitars). Capture the original and changed windows in the same environment. For the first failing assertion, measure the left divider at 125% in the wide window. Today it sits at x = 160. The proposed position is x = 224. Keep the 1280 × 800 check as a control while adding the wide case. The first delivery changes the frame and proves the existing editing path still works. Each subsequent delivery adds a usable behavior to that window.
+[UI-01 frame measurements and walkthrough](../compatibility/score-workspace.md#wide-and-compact-windows) cover the first delivery. The initial [window test](../../apps/desktop/test/workspace.chrome.ts) measured the left divider at x = 160 on the old layout. The wide frame now puts it at x = 224 and keeps the 1280 × 800 layout as a control. Repeat the [two-guitar walkthrough](../../apps/desktop/README.md#edit-two-guitars) after changing any pane.
 
 ## Window measurements
 
 On Linux at `4a37055004410629339c325978a2e71851330a13`, Chrome rendered the duo at 125% with the following dimensions. All layout numbers are CSS pixels. At 1668 × 1014 the capture used a device pixel ratio of 2. At 1280 × 800 and 720 × 480 it used 1. The workspace had no document-level overflow in any case.
 
-| Region | 1668 × 1014 measured | 1280 × 800 measured | First wide layout to test |
+| Region | 1668 × 1014 measured | 1280 × 800 measured | UI-01 wide layout |
 | --- | ---: | ---: | ---: |
 | Toolbar height | 48 | 48 | 50 |
 | Document strip height | 28 | 28 | 24 |
@@ -21,7 +21,7 @@ On Linux at `4a37055004410629339c325978a2e71851330a13`, Chrome rendered the duo 
 | Right inspector width | 224 | 224 | 241 |
 | Bottom area including status | 158 | 158 | 142 |
 
-**Provisional geometry.** At 1668 × 1014, check vertical dividers at x = 224 and 1427, the tab strip at y = 50, the workspace at y = 74 and the bottom area at y = 872. Measure in the client area before raster scaling. Use a one CSS pixel allowance for rounded edges on this fixture. Verify that every control, track row, status and error message fits before adopting these values. Record any necessary adjustment with its failing case. Additional tracks may require scrolling within the lower pane.
+**Wide frame contract.** At 1668 × 1014, check vertical dividers at x = 224 and 1427, the tab strip at y = 50, the workspace at y = 74 and the bottom area at y = 872. Measure in the client area before raster scaling. Use a one CSS pixel allowance for rounded edges on this fixture. Keep both guitar rows and the preview controls visible. Allow extra vertical space for feedback and wrapped controls when needed. Additional tracks may require scrolling within the lower pane.
 
 Use a dark graphite frame, a light sheet, bright available symbols, muted disabled symbols, blue selection and an amber first voice. Keep a distinct focus outline and a programmatic name and state for every control. Use original icons and locally available licensed notation glyphs. Pin type sizes, spacing, colors and icon bounds once in the frame styles. Score zoom affects the music. Changing display density must preserve the layout in CSS pixels.
 

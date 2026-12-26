@@ -36,8 +36,9 @@ async function use(window: EditorWindow, control: Locator): Promise<void> {
   await window.settle();
 }
 
-async function box(window: EditorWindow, selector: string): Promise<Box> {
-  const match = window.page.locator(selector);
+async function box(window: EditorWindow, target: string | Locator): Promise<Box> {
+  const match = typeof target === "string" ? window.page.locator(target) : target;
+  const selector = target.toString();
   expect(await match.count(), selector).toBe(1);
   const measured = await match.boundingBox();
   if (!measured) throw new Error(`${selector} has no visible box`);
@@ -114,13 +115,15 @@ const topLevel = (window: EditorWindow) =>
     }),
   );
 
-const noteOf = (submission: Submitted) => {
-  const cell = submission.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells[0];
+function openingNote(score: Page["score"], part = 0) {
+  const cell = score.parts[part]?.staves[0]?.bars[0]?.voices[0]?.cells[0];
   if (cell?.kind !== "notes" || cell.notes.length !== 1 || !cell.notes[0]) {
     throw new Error("one note should own the staff and TAB signs");
   }
   return cell.notes[0];
-};
+}
+
+const noteOf = (submission: Submitted) => openingNote(submission.page.score);
 
 const sessionCall = (request: Request) =>
   new URL(request.url()).pathname === "/session" ? (request.postDataJSON()?.call as string) : undefined;
@@ -138,6 +141,353 @@ async function readScore(window: EditorWindow, submission: Submitted, request: R
   if (!reply.ok) throw new Error("Rust could not return the projection");
   return reply.ok.score;
 }
+
+const paneOrder = ["Editing palette", "Global view", "Inspector"] as const;
+
+async function showWideDuo(window: EditorWindow) {
+  const [response] = await Promise.all([
+    window.page.waitForResponse(
+      (response) =>
+        sessionCall(response.request()) === "open" && response.request().postDataJSON().score === "guitarDuo",
+    ),
+    window.choose("guitarDuo"),
+  ]);
+  const { ok: original } = (await response.json()) as { ok?: Page };
+  if (!original) throw new Error("Rust did not open the Guitar duo");
+  expect(original.score.measureCount).toBe(20);
+  expect(original.score.parts).toHaveLength(2);
+  await window.press(window.shortcuts.zoomIn);
+  expect(await window.size()).toBe("125 %");
+  const song = window.page.getByRole("tab", { name: "Song" });
+  await use(window, song);
+  expect(await song.getAttribute("aria-selected")).toBe("true");
+  for (const pane of paneOrder) await paneShown(window, pane, true);
+  return original;
+}
+
+function cssPixel(actual: number, expected: number, label: string) {
+  expect(Math.abs(actual - expected), `${label}: expected ${expected}, measured ${actual}`).toBeLessThanOrEqual(1);
+}
+
+function contains(outer: Box, inner: Box, label: string) {
+  expect(inner.x, label).toBeGreaterThanOrEqual(outer.x - 1);
+  expect(inner.y, label).toBeGreaterThanOrEqual(outer.y - 1);
+  expect(inner.x + inner.width, label).toBeLessThanOrEqual(outer.x + outer.width + 1);
+  expect(inner.y + inner.height, label).toBeLessThanOrEqual(outer.y + outer.height + 1);
+}
+
+async function usableControl(window: EditorWindow, control: Locator, region: Box) {
+  const bounds = await box(window, control);
+  contains(region, bounds, control.toString());
+  expect(
+    await control.evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }),
+    `${control} can receive a pointer hit`,
+  ).toBe(true);
+  return bounds;
+}
+
+async function checkDuoMap(window: EditorWindow, overview: Box) {
+  const map = view(window);
+  const rows = map.locator("tbody tr");
+  expect(await rows.getByRole("rowheader").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
+  expect(await window.page.locator(".overview-range").innerText()).toBe("1–16 of 20");
+  const mapBounds = await box(window, map);
+  contains(overview, mapBounds, "score map");
+  // Check content against the scrollport, excluding any scrollbar occupying the border box.
+  const clipped = await map.evaluate((map) => {
+    const rect = map.getBoundingClientRect();
+    const left = rect.left + map.clientLeft;
+    const top = rect.top + map.clientTop;
+    const right = left + map.clientWidth;
+    const bottom = top + map.clientHeight;
+    return Array.from(map.querySelectorAll("tr, th, td, button")).flatMap((element) => {
+      const item = element.getBoundingClientRect();
+      const cut = item.left < left - 1 || item.top < top - 1 || item.right > right + 1 || item.bottom > bottom + 1;
+      return cut ? [element.getAttribute("aria-label") ?? element.tagName] : [];
+    });
+  });
+  expect(clipped, "all map rows, labels and cells fit without scrolling").toEqual([]);
+  for (const [index, row] of (await rows.all()).entries()) {
+    const number = index + 1;
+    const names = await row
+      .getByRole("button")
+      .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+    expect(names).toEqual([
+      `Select track ${number}`,
+      ...Array.from({ length: 16 }, (_, bar) => `Go to track ${number} bar ${bar + 1}`),
+    ]);
+  }
+
+  const preview = window.page.getByRole("group", { name: "Preview level" });
+  const previewBounds = await box(window, preview);
+  contains(overview, previewBounds, "preview level");
+  earlier(mapBounds, previewBounds, "y");
+  await usableControl(window, preview.getByRole("button", { name: "Mute preview" }), previewBounds);
+  await usableControl(window, preview.getByRole("slider", { name: "Shared preview volume" }), previewBounds);
+}
+
+test.concurrent.each([2, 1])("the wide duo frame fits the editor at 125 percent (%ix)", async (scale) => {
+  const window = await desk.open({ width: 1668, height: 1014, scale });
+  await showWideDuo(window);
+  const { page } = window;
+  expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([1668, 1014, scale]);
+
+  const palette = await box(window, ".editing-palette");
+  cssPixel(palette.x + palette.width, 224, "left divider x");
+  cssPixel(palette.width, 224, "palette width");
+  const [header, documents, main, inspector, overview, footer] = await Promise.all([
+    box(window, "header.bar"),
+    box(window, ".document-strip"),
+    box(window, "main"),
+    box(window, ".inspector"),
+    box(window, ".global-view"),
+    box(window, "footer.bar"),
+  ]);
+  expect(await topLevel(window)).toEqual([
+    "header.bar",
+    ".document-strip",
+    ".editing-palette",
+    "main",
+    ".inspector",
+    ".global-view",
+    "footer.bar",
+  ]);
+  cssPixel(header.y, 0, "toolbar top");
+  cssPixel(header.height, 50, "toolbar height");
+  cssPixel(documents.y, 50, "document strip top");
+  cssPixel(documents.height, 24, "document strip height");
+  for (const centre of [palette, main, inspector]) {
+    cssPixel(centre.y, 74, "editor top");
+    cssPixel(centre.y + centre.height, 872, "editor bottom");
+    earlier(documents, centre, "y");
+    earlier(centre, overview, "y");
+  }
+  cssPixel(main.width, 1203, "score width");
+  cssPixel(inspector.x, 1427, "right divider x");
+  cssPixel(inspector.width, 241, "inspector width");
+  cssPixel(overview.y, 872, "global view top");
+  cssPixel(footer.y + footer.height, 1014, "status bottom");
+  cssPixel(footer.y + footer.height - overview.y, 142, "bottom area including status");
+  earlier(header, documents, "y");
+  earlier(palette, main, "x");
+  earlier(main, inspector, "x");
+  earlier(overview, footer, "y");
+  contains(main, await window.sheetClient(), "score scrollport");
+  expect(await score(window).evaluate(({ clientHeight, scrollHeight }) => scrollHeight > clientHeight)).toBe(true);
+  expect((await window.heads()).length).toBeGreaterThan(0);
+  expect((await window.frets()).length).toBeGreaterThan(0);
+
+  const transport = page.getByRole("region", { name: "MIDI preview, all tracks" });
+  const transportBounds = await box(window, transport);
+  contains(header, transportBounds, "transport");
+  await usableControl(window, transport.getByRole("button", { name: "Play MIDI preview" }), transportBounds);
+  const field = page.getByRole("textbox", { name: "Bar", exact: true });
+  const scope = page.getByRole("status", { name: "Bar action scope", exact: true });
+  const fieldBounds = await usableControl(window, field, footer);
+  const scopeBounds = await box(window, scope);
+  contains(footer, scopeBounds, "edit scope");
+  earlier(fieldBounds, scopeBounds, "x");
+  expect(await field.inputValue()).toBe("1");
+  expect(await scope.innerText()).toContain("Current bar 1 · All tracks");
+  const scopeText = await scope.evaluate((element) => {
+    const text = document.createRange();
+    text.selectNodeContents(element);
+    const { x, y, width, height } = text.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+  contains(scopeBounds, scopeText, "edit scope text");
+  await checkDuoMap(window, overview);
+  await window.goTo(2);
+  expect(await field.inputValue()).toBe("2");
+  expect(await scope.innerText()).toContain("Current bar 2 · All tracks");
+  expect(await window.hasFocus()).toBe(true);
+  await noDocumentOverflow(window);
+  expect(window.complaints).toEqual([]);
+});
+
+async function colorContrast(window: EditorWindow, foreground: string, background: string): Promise<number> {
+  const [ink, paper] = await window.page.evaluate(
+    ([foreground, background]) => {
+      const pixel = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+      if (!pixel) throw new Error("Cannot measure the focus colors");
+      return [foreground, background].map((color) => {
+        pixel.clearRect(0, 0, 1, 1);
+        pixel.fillStyle = color;
+        pixel.fillRect(0, 0, 1, 1);
+        return Array.from(pixel.getImageData(0, 0, 1, 1).data);
+      });
+    },
+    [foreground, background] as const,
+  );
+  const luminance = (pixel: number[] | undefined) => {
+    const [red, green, blue, alpha] = pixel ?? [];
+    if (red === undefined || green === undefined || blue === undefined || alpha !== 255) {
+      throw new Error("Expected opaque focus and button colors");
+    }
+    const linear = (channel: number) => {
+      const value = channel / 255;
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return linear(red) * 0.2126 + linear(green) * 0.7152 + linear(blue) * 0.0722;
+  };
+  const a = luminance(ink);
+  const b = luminance(paper);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+async function checkFocus(window: EditorWindow, control: Locator, hovered: boolean) {
+  expect(await control.getAttribute("aria-pressed")).toBe("true");
+  const state = await control.evaluate((element) => {
+    const { backgroundColor, outlineColor, outlineStyle, outlineWidth } = getComputedStyle(element);
+    return {
+      focused: document.activeElement === element && element.matches(":focus-visible"),
+      hovered: element.matches(":hover"),
+      width: outlineStyle === "none" ? 0 : Number.parseFloat(outlineWidth),
+      colors: [outlineColor, backgroundColor] as const,
+    };
+  });
+  expect(state.focused).toBe(true);
+  expect(state.hovered).toBe(hovered);
+  expect(state.width).toBeGreaterThan(0);
+  expect(
+    await colorContrast(window, ...state.colors),
+    `${control} focus contrast (hover: ${hovered})`,
+  ).toBeGreaterThanOrEqual(3);
+}
+
+test.concurrent("wide pane toggles have matching visual and keyboard order and visible states", async () => {
+  const window = await desk.open({ width: 1668, height: 1014, scale: 2 });
+  await showWideDuo(window);
+
+  const toggles = [
+    window.paneToggle("Editing palette"),
+    window.paneToggle("Global view"),
+    window.paneToggle("Inspector"),
+  ] as const;
+  const [palette, global, inspector] = await Promise.all([
+    box(window, toggles[0]),
+    box(window, toggles[1]),
+    box(window, toggles[2]),
+  ]);
+  earlier(palette, global, "x");
+  earlier(global, inspector, "x");
+
+  await toggles[0].focus();
+  await window.press("Tab");
+  await checkFocus(window, toggles[1], false);
+  await toggles[1].hover();
+  await checkFocus(window, toggles[1], true);
+  await window.press("Tab");
+  await checkFocus(window, toggles[2], false);
+
+  const paletteControls = window.page.getByRole("complementary", { name: "Editing palette" });
+  const style = (name: string) =>
+    paletteControls.getByRole("button", { name, exact: true }).evaluate((element) => {
+      const { backgroundColor, borderColor, color } = getComputedStyle(element);
+      return { backgroundColor, borderColor, color };
+    });
+  expect(await button(window, "Quarter").getAttribute("aria-pressed")).toBe("true");
+  expect(await button(window, "Eighth").getAttribute("aria-pressed")).toBe("false");
+  const ordinary = await style("Eighth");
+  expect(await style("Quarter"), "the active rhythm stands out").not.toEqual(ordinary);
+  await button(window, "Eighth").hover();
+  expect(await style("Eighth"), "the available rhythm shows hover").not.toEqual(ordinary);
+  expect(await button(window, "String above").isDisabled()).toBe(true);
+  expect(await button(window, "String below").isEnabled()).toBe(true);
+  expect((await style("String above")).color, "an unavailable action has a distinct symbol").not.toBe(
+    (await style("String below")).color,
+  );
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("the wide duo keeps the same selected pitch across a palette cycle and one Undo", async () => {
+  const window = await desk.open({ width: 1668, height: 1014, scale: 2 });
+  const original = await showWideDuo(window);
+  const { page } = window;
+  const guitarOne = openingNote(original.score);
+  const guitarTwo = openingNote(original.score, 1);
+  const openE = {
+    written: { step: "E", octave: 5, alteration: 0 },
+    sounding: { step: "E", octave: 4, alteration: 0 },
+    midi: 64,
+    stop: { string: 1, fret: 0 },
+  };
+  expect(guitarOne).toMatchObject(openE);
+  expect(guitarTwo).toMatchObject(openE);
+  expect(guitarTwo.note).not.toBe(guitarOne.note);
+
+  const mutations: string[] = [];
+  page.on("request", (request) => {
+    const call = sessionCall(request);
+    if (call === "submit" || call === "open" || call === "project") mutations.push(call);
+  });
+  await use(window, page.getByRole("tab", { name: "Track" }));
+  const firstBar = view(window).getByRole("button", { name: "Go to track 2 bar 1", exact: true });
+  await use(window, firstBar);
+  expect(await firstBar.getAttribute("aria-current")).toBe("location");
+  const frets = await window.frets();
+  expect(frets.map(({ text }) => text)).toEqual(["0", "0"]);
+  await window.click(frets[0]);
+  expect(await window.text()).toContain("Bar 1, beat 1, string 1: E5, sounds E4, string 1 fret 0");
+  expect(await window.marks("selection")).toHaveLength(2);
+  expect(mutations).toEqual([]);
+
+  const edited = await window.change("2", "Enter");
+  const sharp = {
+    note: guitarTwo.note,
+    written: { step: "F", octave: 5, alteration: 1 },
+    sounding: { step: "F", octave: 4, alteration: 1 },
+    midi: 66,
+  };
+  expect(openingNote(edited.page.score, 1)).toMatchObject({ ...sharp, stop: { string: 1, fret: 2 } });
+  expect(BigInt(edited.page.score.revision)).toBe(BigInt(original.score.revision) + 1n);
+
+  const [moved, request] = await Promise.all([
+    window.change("Alt+ArrowDown"),
+    page.waitForRequest((request) => sessionCall(request) === "submit"),
+  ]);
+  expect(openingNote(moved.page.score, 1)).toMatchObject({ ...sharp, stop: { string: 2, fret: 7 } });
+  expect(openingNote(moved.page.score)).toEqual(guitarOne);
+  expect(BigInt(moved.page.score.revision)).toBe(BigInt(edited.page.score.revision) + 1n);
+  expect(mutations).toEqual(["submit", "submit"]);
+
+  for (const shown of [false, true]) {
+    await window.togglePane("Editing palette");
+    await paneShown(window, "Editing palette", shown);
+    expect(await window.size()).toBe("125 %");
+    expect(await window.text()).toContain("Bar 1, beat 1, string 2: F♯5, sounds F♯4, string 2 fret 7");
+    expect(await track(window).innerText()).toContain("String 2, fret 7");
+    expect(await firstBar.getAttribute("aria-current")).toBe("location");
+    expect(await window.hasFocus()).toBe(true);
+    await visibleCaret(window);
+    const selection = await window.boxes("selection");
+    expect(selection).toHaveLength(2);
+    const head = await window.headOf("7");
+    const fret = (await window.frets()).find(({ text }) => text === "7");
+    const [caret] = await window.marks("caret");
+    if (!head || !fret || !caret) throw new Error("The moved note and caret must remain visible in staff and TAB");
+    for (const ink of [head, fret]) {
+      expect(
+        selection.filter(
+          (mark) => ink.x >= mark.x && ink.x <= mark.x + mark.width && ink.y >= mark.y && ink.y <= mark.y + mark.height,
+        ),
+      ).toHaveLength(1);
+    }
+    expect(Math.hypot(fret.x - caret.x, fret.y - caret.y)).toBeLessThan(4);
+    await noDocumentOverflow(window);
+  }
+  expect(mutations).toEqual(["submit", "submit"]);
+  expect(await readScore(window, moved, request)).toEqual(moved.page.score);
+  const undone = await window.change(window.shortcuts.undo);
+  expect(openingNote(undone.page.score, 1)).toEqual(openingNote(edited.page.score, 1));
+  expect(openingNote(undone.page.score)).toEqual(guitarOne);
+  expect(BigInt(undone.page.score.revision)).toBe(BigInt(moved.page.score.revision) + 1n);
+  expect(mutations).toEqual(["submit", "submit", "submit"]);
+  expect(window.complaints).toEqual([]);
+});
 
 test.concurrent("the desktop frame has six usable zones, and its score stays linked at 200 percent", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
@@ -343,6 +693,81 @@ test.concurrent.each([
   expect(window.complaints).toEqual([]);
 });
 
+test.concurrent.each([
+  {
+    boundary: "919/920 width",
+    below: { width: 919, height: 800 },
+    above: { width: 920, height: 800 },
+    opens: "Editing palette",
+    stays: ["Global view"],
+  },
+  {
+    boundary: "1119/1120 width",
+    below: { width: 1119, height: 800 },
+    above: { width: 1120, height: 800 },
+    opens: "Inspector",
+    stays: ["Editing palette", "Global view"],
+  },
+  {
+    boundary: "609/610 height",
+    below: { width: 1280, height: 609 },
+    above: { width: 1280, height: 610 },
+    opens: "Global view",
+    stays: ["Editing palette", "Inspector"],
+  },
+] as const)(
+  "pane defaults, choices and focus survive the $boundary boundary",
+  async ({ below, above, opens, stays }) => {
+    const window = await desk.open(below);
+    const { page } = window;
+    const controls = {
+      "Editing palette": button(window, "Quarter"),
+      Inspector: page.getByRole("tab", { name: "Track" }),
+      "Global view": page.getByRole("slider", { name: "Preview volume" }),
+    };
+
+    const checkFrame = async (shown: readonly Pane[]) => {
+      for (const pane of paneOrder) await paneShown(window, pane, shown.includes(pane));
+      await noDocumentOverflow(window);
+      await visibleCaret(window);
+    };
+    const resize = async (size: { width: number; height: number }) => {
+      await page.setViewportSize(size);
+      await window.settle();
+    };
+    const focused = (control: Locator) => control.evaluate((element) => document.activeElement === element);
+
+    await checkFrame(stays);
+    const surviving = controls[stays[0]];
+    await surviving.focus();
+    expect(await focused(surviving)).toBe(true);
+    await resize(above);
+    await checkFrame([...stays, opens]);
+    expect(await focused(surviving), "opening another pane leaves focus with its owner").toBe(true);
+
+    const disappearing = controls[opens];
+    const toggle = window.paneToggle(opens);
+    await disappearing.focus();
+    expect(await focused(disappearing)).toBe(true);
+    await resize(below);
+    await checkFrame(stays);
+    expect(await focused(toggle), "the disappearing pane returns focus to its toggle").toBe(true);
+    await resize(above);
+    await checkFrame([...stays, opens]);
+    expect(await focused(toggle), "reopening the pane leaves focus with the toggle").toBe(true);
+
+    await window.togglePane(opens);
+    await checkFrame(stays);
+    await resize(below);
+    await checkFrame(stays);
+    await resize(above);
+    await checkFrame(stays);
+    expect(await focused(toggle), "a deliberate closed choice survives the round trip").toBe(true);
+    expect(await button(window, "Undo").isDisabled()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  },
+);
+
 test.concurrent("a requested inspector leaves the palette and paper in separate columns at medium width", async () => {
   const window = await desk.open({ width: 1024, height: 800 });
   await paneShown(window, "Editing palette", true);
@@ -478,6 +903,100 @@ test.concurrent("the long score scrolls within the sheet with the window frame i
   expect(await sheet.evaluate(({ scrollTop }) => scrollTop)).toBeGreaterThan(0);
   expect(await window.hasFocus()).toBe(true);
   await noDocumentOverflow(window);
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("the compact duo shows complete shortcuts for both entry views", async () => {
+  const window = await desk.open({ width: 720, height: 480 });
+  const { page, shortcuts } = window;
+  await window.choose("guitarDuo");
+  await window.press(shortcuts.zoomIn);
+  expect(await window.size()).toBe("125 %");
+  const hints = page.getByRole("list", { name: "Keys", exact: true });
+
+  for (const [viewKey, first] of [
+    [shortcuts.tab, "0–9 fret"],
+    [shortcuts.staff, "A–G write a pitch"],
+  ] as const) {
+    await window.press(viewKey);
+    const visible = await hints.evaluate((list) => {
+      const { x, y } = list.getBoundingClientRect();
+      const bounds = {
+        left: x + list.clientLeft,
+        top: y + list.clientTop,
+        right: x + list.clientLeft + list.clientWidth,
+        bottom: y + list.clientTop + list.clientHeight,
+      };
+      return Array.from(list.children).flatMap((hint) => {
+        if (getComputedStyle(hint).visibility !== "visible") return [];
+        const range = document.createRange();
+        range.selectNodeContents(hint);
+        const { width, height, left, right, top, bottom } = range.getBoundingClientRect();
+        if (
+          !width ||
+          !height ||
+          right <= bounds.left ||
+          left >= bounds.right ||
+          bottom <= bounds.top ||
+          top >= bounds.bottom
+        )
+          return [];
+        return [
+          {
+            text: hint.textContent?.trim().replace(/\s+/g, " "),
+            complete:
+              left >= bounds.left - 1 &&
+              right <= bounds.right + 1 &&
+              top >= bounds.top - 1 &&
+              bottom <= bounds.bottom + 1,
+          },
+        ];
+      });
+    });
+    expect(visible[0], `${first} fits in the compact status area`).toEqual({ text: first, complete: true });
+    expect(
+      visible.filter(({ complete }) => !complete),
+      "only complete hints are shown",
+    ).toEqual([]);
+    expect(await window.hasFocus()).toBe(true);
+    await noDocumentOverflow(window);
+  }
+  expect(window.complaints).toEqual([]);
+});
+
+test.concurrent("the compact duo gives the selected document track a contrasting keyboard outline", async () => {
+  const window = await desk.open({ width: 720, height: 480 });
+  await window.choose("guitarDuo");
+  await window.press(window.shortcuts.zoomIn);
+  expect(await window.size()).toBe("125 %");
+  const document = window.page.getByRole("region", { name: "Score document", exact: true });
+  const fallback = document.getByRole("group", { name: "Score tracks", exact: true });
+
+  for (const shown of [true, false]) {
+    for (const pane of ["Inspector", "Global view"] as const) {
+      await window.togglePane(pane);
+      await paneShown(window, pane, shown);
+    }
+    expect(await fallback.count()).toBe(shown ? 0 : 1);
+  }
+
+  const selected = fallback.getByRole("button", { name: "Select track 1", exact: true });
+  const checkSelectedTrack = async (hovered: boolean) => {
+    await checkFocus(window, selected, hovered);
+    const colors = await selected.evaluate((element) => {
+      const { color, backgroundColor } = getComputedStyle(element);
+      return [color, backgroundColor] as const;
+    });
+    expect(
+      await colorContrast(window, ...colors),
+      `selected track label contrast (hover: ${hovered})`,
+    ).toBeGreaterThanOrEqual(4.5);
+  };
+  await document.getByRole("button", { name: "Project library, Unsaved score", exact: true }).focus();
+  await window.press("Tab");
+  await checkSelectedTrack(false);
+  await selected.hover();
+  await checkSelectedTrack(true);
   expect(window.complaints).toEqual([]);
 });
 

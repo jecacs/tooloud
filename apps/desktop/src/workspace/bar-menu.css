@@ -13,7 +13,7 @@
 
 .bar-titles button:where([aria-expanded="true"]) {
   background: var(--panel-deep);
-  border-color: var(--panel-line);
+  border-color: var(--panel-rule);
 }
 
 .bar-menu {
@@ -25,7 +25,7 @@
   overflow: auto;
   padding: 3px;
   background: var(--panel-deep);
-  border: 1px solid #535a61;
+  border: 1px solid var(--panel-rule);
   border-radius: 4px;
   box-shadow: 0 4px 12px rgb(23 26 29 / 40%);
   color: var(--text);
@@ -42,17 +42,17 @@
   border: 0;
   border-radius: 2px;
   background: transparent;
+  color: inherit;
   font: inherit;
   text-align: start;
 }
 
-.bar-menu button:where(:hover, :focus) {
-  background: #3f4c5a;
-  outline: none;
+.bar-menu button:where(:hover) {
+  background: var(--panel-hover);
 }
 
 .bar-menu button:where([aria-disabled="true"]) {
-  color: var(--muted);
+  color: var(--disabled);
 }
 
 .bar-menu kbd {
@@ -60,7 +60,11 @@
   font: inherit;
 }
 
+.bar-menu button:where(:hover:not([aria-disabled="true"])) kbd {
+  color: inherit;
+}
+
 .bar-menu button:where(:nth-child(7)) {
   margin-block-start: 3px;
-  border-block-start: 1px solid #535a61;
+  border-block-start: 1px solid var(--panel-rule);
 }
