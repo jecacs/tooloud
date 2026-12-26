@@ -15,9 +15,9 @@ use crate::{
     FrettedInstrument, GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset,
     MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId,
     OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId,
-    RepeatMarker, ReviewId, Revision, SessionId, SourceFrame, SourceId, SourceRange, SpelledPitch,
-    StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId,
-    TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
+    RepeatMarker, ReviewId, Revision, SessionId, SongMetadata, SourceFrame, SourceId, SourceRange,
+    SpelledPitch, StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature,
+    TrackId, TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -102,9 +102,14 @@ pub enum Playability {
     Require,
 }
 
-/// One musical edit within a batch.
+/// One project edit within a batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    /// Replaces all three authored song credits in a trusted local edit.
+    SetSongMetadata {
+        /// The complete set of credits, including empty fields.
+        metadata: SongMetadata,
+    },
     /// Inserts a new event with one note into a voice. The service issues the
     /// event and note identities.
     InsertNote {
@@ -643,6 +648,8 @@ impl Command {
 /// What one command of a committed batch did, in the order of the commands.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommandResult {
+    /// The batch assigned the song credits.
+    SongMetadataSet,
     /// A note was inserted as a new event.
     NoteInserted {
         /// The new event.

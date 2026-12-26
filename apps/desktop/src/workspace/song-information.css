@@ -1,0 +1,125 @@
+.song-information {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.song-information h2,
+.song-information-dialog h2 {
+  margin: 0;
+  font-size: 1.15em;
+  font-weight: 650;
+}
+
+.song-information dl,
+.song-information dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.song-information dl {
+  display: grid;
+  gap: 6px;
+}
+
+.song-information dt {
+  margin-bottom: 2px;
+}
+
+.song-information dd {
+  min-height: 23px;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  background: var(--panel-inset);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.song-information button {
+  justify-self: end;
+}
+
+.song-information-dialog {
+  box-sizing: border-box;
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 15px;
+  border: 1px solid var(--panel-line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  color-scheme: dark;
+}
+
+.song-information-dialog::backdrop {
+  background: rgb(16 18 24 / 50%);
+}
+
+.song-information-dialog form {
+  display: grid;
+  gap: 9px;
+}
+
+.song-information-dialog p {
+  margin: 0;
+  line-height: 1.4;
+}
+
+.song-information-dialog label {
+  display: grid;
+  gap: 4px;
+}
+
+.song-information-dialog input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 27px;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  background: var(--panel-inset);
+  color: inherit;
+  font: inherit;
+}
+
+.song-information button,
+.song-information-dialog button {
+  min-height: 24px;
+  padding: 3px 8px;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--panel-raised);
+  color: inherit;
+  font: inherit;
+}
+
+.song-information button:where(:hover:not(:disabled)),
+.song-information-dialog button:where(:hover:not(:disabled)) {
+  background: var(--panel-hover);
+}
+
+.song-information button:disabled,
+.song-information-dialog button:disabled {
+  opacity: 0.6;
+}
+
+.song-information-dialog :is(button, input):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.song-information-dialog .song-information-status:empty {
+  margin-top: -9px;
+}
+
+.song-information-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+}

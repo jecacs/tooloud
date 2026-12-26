@@ -56,6 +56,16 @@ For a populated example, choose **Guitar riff, 256 bars**. Try changing the acti
 
 Try **Guitar duo, 20 bars**. On the first note of Guitar 2, type **2** then **Enter**, followed by **Alt+Down**. Track shows F♯5 written and F♯4 sounding at string 2, fret 7. A Dead note keeps its fingering and reports an unpitched stroke. The [window test](test/inspector-layout.chrome.ts) follows one linked selection through both pages and back through Undo.
 
+## Edit song information
+
+Choose **Song** in the inspector and select **Edit song information**. Enter a **Title**, **Artist** or **Music by** credit. **Apply** changes all three together. The title appears in the document strip and the first system carries the accepted credits. **Cancel** or Escape leaves the score alone. An empty field removes that line. To keep the result in a project version, use **Save** after Apply.
+
+Try the second beat of Guitar 2 in **Guitar duo, 20 bars**. Apply a title and an artist. Use Undo once to remove both and Redo once to restore them. The same tone remains selected. Move to bar 17 and back to bar 1. The title stays in the tab and returns on the sheet.
+
+Use one line per field, without spaces at the ends. Each accepts up to 160 Unicode scalar values. A rejected edit keeps the draft for correction. If the score changes while you edit, copy text you need before choosing **Reload current information**. If the reply is lost, **Check Apply result** checks the original operation. Finish the current fret or project decision and stop preview before editing credits.
+
+Read the [project compatibility notes](../../docs/compatibility/song-information.md) before opening a project with an earlier build. Import still leaves these fields empty.
+
 ## Read the track map
 
 **Global view** aligns instrument symbols, track names and numbered measures. Follow the colored rails to identify parts. Keyboard focus, the editing location, a selected passage and the moving playback line are distinct. Select a measure number to target the shared grid or a track cell to move to that track and bar. The overview covers the current window of up to 16 measures.

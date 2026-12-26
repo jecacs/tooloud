@@ -15,9 +15,11 @@ use crate::{
     TrackId, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
-/// A value that cannot represent a valid musical coordinate, identity or pitch.
+/// A value that cannot represent valid project content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueError {
+    /// A song credit is too long or contains surrounding whitespace or forbidden characters.
+    InvalidSongMetadata,
     /// Identity value zero is reserved as the nil identity.
     NilIdentity,
     /// A fraction had a zero denominator.
@@ -139,6 +141,9 @@ pub enum ValueError {
 impl fmt::Display for ValueError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidSongMetadata => formatter.write_str(
+                "song credits must be single lines of at most 160 characters without surrounding whitespace or forbidden characters",
+            ),
             Self::NilIdentity => formatter.write_str("identity value zero is reserved"),
             Self::ZeroDenominator => formatter.write_str("fraction denominator must be nonzero"),
             Self::ArithmeticOverflow => {

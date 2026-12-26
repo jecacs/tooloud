@@ -33,8 +33,8 @@ use crate::identity::{IdentitySequence, IdentityValue};
 use crate::{
     ClefChange, ClipId, Command, CommandResult, Dependency, DynamicMark, Event, EventId,
     GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId, Media, NoteId, OrdinaryLength,
-    Part, PartId, Project, Proposal, Rejection, Score, Staff, StaffId, StructureError, Tie,
-    Timeline, Voice, VoiceSlot,
+    Part, PartId, Project, Proposal, Rejection, Score, SongMetadata, Staff, StaffId,
+    StructureError, Tie, Timeline, Voice, VoiceSlot,
 };
 
 /// An ordinary event by its measure's grid index and local onset.
@@ -99,6 +99,8 @@ pub(crate) struct Draft<'a> {
     contributors: HashMap<NoteId, Vec<usize>>,
     base_timeline: &'a Timeline,
     base_media: &'a Media,
+    base_song_metadata: &'a SongMetadata,
+    song_metadata: SongMetadata,
     timeline: Timeline,
     media: Media,
     reads: Vec<Dependency>,
@@ -152,6 +154,8 @@ impl<'a> Draft<'a> {
             contributors: HashMap::new(),
             base_timeline: snapshot.timeline(),
             base_media: snapshot.media(),
+            base_song_metadata: snapshot.song_metadata(),
+            song_metadata: snapshot.song_metadata().clone(),
             timeline: snapshot.timeline().clone(),
             media: snapshot.media().clone(),
             reads: Vec::new(),
@@ -199,6 +203,11 @@ impl<'a> Draft<'a> {
     /// Applies one command to the draft.
     pub(crate) fn apply(&mut self, command: &Command) -> Result<(), Rejection> {
         match *command {
+            Command::SetSongMetadata { ref metadata } => {
+                self.song_metadata = metadata.clone();
+                self.results.push(CommandResult::SongMetadataSet);
+                Ok(())
+            }
             Command::InsertNote {
                 voice,
                 position,

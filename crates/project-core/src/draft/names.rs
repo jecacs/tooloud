@@ -41,7 +41,8 @@ impl Draft<'_> {
             |cell: Option<Cell>| cell.is_some_and(|cell| name(Access::Edit, music(cell)));
         match *command {
             // These operations require a trusted local edit.
-            Command::PlaceEvent { .. }
+            Command::SetSongMetadata { .. }
+            | Command::PlaceEvent { .. }
             | Command::SetLetRing { .. }
             | Command::SetPalmMute { .. }
             | Command::SetArticulation { .. } => false,

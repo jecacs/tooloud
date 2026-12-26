@@ -877,7 +877,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
             to: note(to),
         },
         // Work stages reject these local edits before binding their commands.
-        Command::PlaceEvent { .. }
+        Command::SetSongMetadata { .. }
+        | Command::PlaceEvent { .. }
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. } => command.clone(),

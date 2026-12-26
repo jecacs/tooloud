@@ -574,7 +574,7 @@ pub use pitch::{Alteration, SpelledPitch, Step, Transposition};
 pub use playback::{Playback, PlaybackError, PlaybackEvent, Unplaced};
 pub use project::{
     DescribedContent, Diagnostic, GraceNoteDescription, NoteDescription, Project, Revision,
-    TieContinuation,
+    SongMetadata, TieContinuation,
 };
 pub use projection::{
     AttackSound, GraceNoteSource, NotationNote, NotationPitch, NoteSource, PotentialAttack, TabNote,

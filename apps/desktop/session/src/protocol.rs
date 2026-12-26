@@ -7,8 +7,8 @@
 use std::fmt;
 
 use librecompose_project_core::{
-    Alteration, FrettedArticulation, NoteValue, Rational, SpelledPitch, Step, TupletRatio,
-    ValueError, WrittenValue,
+    Alteration, FrettedArticulation, NoteValue, Rational, SongMetadata, SpelledPitch, Step,
+    TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer,
@@ -338,6 +338,33 @@ pub enum Edit {
     DeleteEvent {
         event: Name,
     },
+    SetSongMetadata(SongMetadataFields),
+}
+
+/// The three authored credit fields. Empty strings represent absent credits.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SongMetadataFields {
+    pub title: String,
+    pub artist: String,
+    pub author: String,
+}
+
+impl fmt::Debug for SongMetadataFields {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("SongMetadataFields")
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<&SongMetadata> for SongMetadataFields {
+    fn from(metadata: &SongMetadata) -> Self {
+        Self {
+            title: metadata.title().to_owned(),
+            artist: metadata.artist().to_owned(),
+            author: metadata.author().to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -461,6 +488,7 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for EditFields<M> {
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub score: ScoreWindow,
+    pub song_metadata: SongMetadataFields,
     /// Exact quarter notes per minute throughout the performance, or None if the rate varies.
     pub constant_quarter_tempo: Option<String>,
     /// The operation that advanced the revision, or None in a newly opened session.

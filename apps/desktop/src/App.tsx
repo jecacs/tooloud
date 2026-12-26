@@ -8,6 +8,7 @@ import {
   type Gesture,
   isFretted,
   isTechnique,
+  type SongInformationDraft,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import { Score, type ScoreInputGate } from "./editor/Score.tsx";
@@ -22,6 +23,7 @@ import { boundsOf } from "./workspace/MeasureSelection.tsx";
 import { activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
+import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
 import "./workspace/frame.css";
 
@@ -83,6 +85,7 @@ interface AppProps {
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
+  const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [fixedPage, setFixedPage] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -106,6 +109,17 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     } finally {
       clock.pending -= 1;
     }
+  };
+
+  const restoreFromSongInformation = useCallback(() => {
+    const current = editor.state();
+    if (current && !chooserOpen(editor, current)) focusScore();
+  }, [editor]);
+  const songInformationDisabled = importPanelOpen || editingBlocked;
+  const editSongInformation = () => {
+    if (songInformationDisabled || navigationPending() || chooserOpen(editor, editor.state())) return;
+    const draft = editor.beginSongInformation();
+    if (draft) setSongDraft(draft);
   };
 
   const navigate = async (gesture: Gesture, onReveal?: () => void) => {
@@ -314,6 +328,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         state={state}
         activateTrack={!inspector && !global ? activateTrack : undefined}
         onImportPanelChange={setImportPanelOpen}
+        draftingSongInformation={songDraft !== null}
       />
       {state && palette && (
         <Palette
@@ -353,7 +368,20 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           </p>
         )}
       </main>
-      {state && inspector && <Inspector state={state} activateTrack={activateTrack} />}
+      {state && inspector && (
+        <Inspector
+          state={state}
+          activateTrack={activateTrack}
+          songInformation={
+            <SongInformation
+              editor={editor}
+              metadata={state.page.songMetadata}
+              onEdit={editSongInformation}
+              editDisabled={songInformationDisabled}
+            />
+          }
+        />
+      )}
       {state && global && (
         <GlobalView
           editor={editor}
@@ -368,6 +396,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         {state && <BarStatus state={state} />}
         {state && <Keys state={state} />}
       </footer>
+      {songDraft && (
+        <SongInformationDialog
+          editor={editor}
+          basis={songDraft}
+          onClose={() => setSongDraft(null)}
+          restoreFocus={restoreFromSongInformation}
+        />
+      )}
       {state?.barDecision && !editor.project().prompt && (
         <BarDecision editor={editor} decision={state.barDecision} allTracks={allTracks} />
       )}
@@ -432,24 +468,27 @@ function DocumentStrip({
   state,
   activateTrack,
   onImportPanelChange,
+  draftingSongInformation,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly activateTrack: ActivateTrack | undefined;
   readonly onImportPanelChange: (open: boolean) => void;
+  readonly draftingSongInformation: boolean;
 }) {
   const byPointer = useRef(false);
   const project = state?.page.project;
-  const title = project
+  const defaultTitle = project
     ? `Project ${project.id}`
     : state?.score === "imported"
       ? "Imported score"
       : (SCORES.find(({ choice }) => choice === state?.score)?.tab ?? "Opening score…");
+  const title = state?.page.songMetadata?.title || defaultTitle;
   return (
     <section className="document-strip" aria-label="Score document">
       <div className="document-tab" aria-current="page" title={title}>
         <Icon name="document" />
-        <span>{title}</span>
+        <span dir="auto">{title}</span>
       </div>
       <span className="select">
         <select
@@ -493,7 +532,13 @@ function DocumentStrip({
           onPanelChange={onImportPanelChange}
         />
       )}
-      <Projects editor={editor} project={project} ready={state !== null} focusScore={focusScore} />
+      <Projects
+        editor={editor}
+        project={project}
+        ready={state !== null}
+        focusScore={focusScore}
+        draftingSongInformation={draftingSongInformation}
+      />
       {state && activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
       <SongFeedback editor={editor} />
     </section>

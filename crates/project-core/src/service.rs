@@ -74,7 +74,7 @@ impl Receipt {
 /// What an accepted operation did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outcome {
-    /// The batch would leave the music exactly as it was, including every
+    /// The batch would leave the project exactly as it was, including every
     /// spelling, stop and written override. No revision, transaction or undo
     /// step was created.
     Unchanged,
@@ -470,7 +470,7 @@ struct Accepted {
 #[derive(Debug)]
 enum AcceptedIntent {
     Action(Action),
-    Restore(Project),
+    Restore(Box<Project>),
 }
 
 /// The effect of an operation that passed every check, ready to commit.
@@ -612,7 +612,7 @@ impl CommandService {
     /// A batch applies its commands in order to one candidate. The service
     /// publishes the candidate as one transaction and one undo step only when
     /// every command applied and the whole candidate is valid. A batch that
-    /// leaves the music unchanged gets an [`Outcome::Unchanged`] receipt and
+    /// leaves the project unchanged gets an [`Outcome::Unchanged`] receipt and
     /// keeps the revision and both stacks. A fresh commit clears Redo. A
     /// proposal builds the same candidate and publishes nothing. An approval
     /// publishes a reviewed proposal like a batch, at most once.
@@ -671,7 +671,7 @@ impl CommandService {
             return match &accepted.intent {
                 AcceptedIntent::Restore(held)
                     if accepted.expected == expected
-                        && held == &candidate
+                        && held.as_ref() == &candidate
                         && held.revision() == candidate.revision()
                         && held.identity_watermark() == candidate.identity_watermark() =>
                 {
@@ -704,7 +704,7 @@ impl CommandService {
             operation,
             None,
             expected,
-            AcceptedIntent::Restore(candidate),
+            AcceptedIntent::Restore(Box::new(candidate)),
             plan,
             Settle::Nothing,
         ))
@@ -962,6 +962,7 @@ impl CommandService {
                             | Command::SetLetRing { .. }
                             | Command::SetPalmMute { .. }
                             | Command::SetArticulation { .. }
+                            | Command::SetSongMetadata { .. }
                     )
                 }) {
                     return Err(CommandError::Denied);
@@ -1342,6 +1343,7 @@ impl CommandService {
                 | Dependency::Instrument(_)
                 | Dependency::PartStructure(_)
                 | Dependency::ScoreStructure
+                | Dependency::SongMetadata
                 | Dependency::Document => return None,
             }
         }
@@ -1356,12 +1358,10 @@ impl CommandService {
                 &written_ties,
             )?)
         };
-        Some(Project::with_media(
-            self.snapshot.id(),
-            timeline,
-            score,
-            media,
-        ))
+        Some(
+            Project::with_media(self.snapshot.id(), timeline, score, media)
+                .map(|project| project.with_song_metadata(self.snapshot.song_metadata().clone())),
+        )
     }
 
     /// Plans to withdraw an open proposal. A delegate may withdraw only a
@@ -1579,11 +1579,17 @@ fn check(
     mut finished: Finished,
     playability: Playability,
 ) -> Result<Checked, CommandError> {
+    let song_metadata = finished.song_metadata.take();
     if finished.score.is_none() && finished.timeline.is_none() && finished.media.is_none() {
-        // Nothing changed, so no note changed and the promise of a playable
-        // result holds.
+        // Nothing musical changed. The previously validated branches and
+        // their diagnostics can be shared as they are.
+        let candidate = song_metadata.map(|metadata| {
+            base.clone()
+                .with_song_metadata(metadata)
+                .with_identity_sequence(finished.identities)
+        });
         return Ok(Checked {
-            candidate: None,
+            candidate,
             diagnostics: Vec::new(),
             finished,
         });
@@ -1602,6 +1608,7 @@ fn check(
         .unwrap_or_else(|| base.media().clone());
     let candidate = Project::with_media(base.id(), timeline, score, media)
         .map_err(CommandError::Invalid)?
+        .with_song_metadata(song_metadata.unwrap_or_else(|| base.song_metadata().clone()))
         .with_identity_sequence(finished.identities)
         .sharing_diagnostics(base);
     let diagnostics = involving(candidate.diagnostics(), &finished.touched);

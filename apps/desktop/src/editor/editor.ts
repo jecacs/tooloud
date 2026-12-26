@@ -17,26 +17,28 @@ import { type PlaybackState, Player } from "../playback/player.ts";
 import { MAX_BAR_RANGE } from "../playback/transport.ts";
 import { startScore } from "../session/import.ts";
 import { CallError } from "../session/port.ts";
-import type {
-  Action,
-  BarCommand,
-  BarPoint,
-  CaretRequest,
-  CaretStop,
-  Edit,
-  ImportAccepted,
-  ImportSelection,
-  ImportUpload,
-  Intent,
-  Page,
-  PageRequest,
-  Place,
-  ProjectCall,
-  ProjectResult,
-  Reply,
-  ScoreChoice,
-  SessionPort,
-  Submitted,
+import {
+  type Action,
+  type BarCommand,
+  type BarPoint,
+  type CaretRequest,
+  type CaretStop,
+  type Edit,
+  EMPTY_SONG_METADATA,
+  type ImportAccepted,
+  type ImportSelection,
+  type ImportUpload,
+  type Intent,
+  type Page,
+  type PageRequest,
+  type Place,
+  type ProjectCall,
+  type ProjectResult,
+  type Reply,
+  type ScoreChoice,
+  type SessionPort,
+  type SongMetadata,
+  type Submitted,
 } from "../session/protocol.ts";
 
 import { PlaybackFollow } from "./follow.ts";
@@ -94,6 +96,32 @@ export function isTechnique(edit: Gesture | Edit): edit is TechniqueEdit {
 function techniqueKind(edit: TechniqueEdit): TechniqueKind {
   return edit.do === "setArticulation" ? edit.articulation : edit.do;
 }
+
+export interface SongInformationDraft extends Authority {
+  readonly values: SongMetadata;
+}
+
+export type SongInformationResult =
+  | { readonly kind: "applied" }
+  | { readonly kind: "blocked" | "conflict" | "refused" | "uncertain"; readonly message: string };
+
+interface SongInformationSubmission {
+  readonly intent: Intent;
+  readonly request: PageRequest;
+  readonly values: SongMetadata;
+  answer: Submitted | CallError | null;
+  pending: number;
+}
+
+interface SongInformationEdit {
+  basis: SongInformationDraft;
+  submission: SongInformationSubmission | null;
+  busy: boolean;
+}
+
+const SONG_INFORMATION_CONFLICT =
+  "The score changed. Copy any draft text you want to keep, then reload the current song information.";
+const SONG_INFORMATION_UNCERTAIN = "The Apply result is unknown. Check the same edit before continuing.";
 
 interface AdmittedWindow {
   readonly session: Name;
@@ -302,6 +330,7 @@ export class Editor {
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
+  #songInformation: SongInformationEdit | null = null;
   #state: EditorState | null = null;
   #presentation = Symbol();
   #queue: Promise<void> = Promise.resolve();
@@ -375,6 +404,202 @@ export class Editor {
     !this.#projectBlock() &&
     !this.#project.prompt &&
     techniqueTarget(this.#state) !== null;
+
+  subscribeSongInformationAvailability = (listener: () => void): (() => void) => {
+    const input = this.#subscribeInputAvailability(listener);
+    const playback = this.subscribePlayback(listener);
+    return () => {
+      input();
+      playback();
+    };
+  };
+
+  songInformationAvailable = (): boolean => !this.#songInformation && !this.#songInformationBlock();
+
+  #songInformationBlock(ownWork = false): string | null {
+    if (!this.#state || this.#opening) return "Wait for the score to open.";
+    if (this.#transport.phase === "starting" || this.#transport.phase === "playing")
+      return "Stop MIDI preview before editing song information.";
+    if (this.#project.prompt || this.#state.barDecision)
+      return "Finish the open editor decision before editing song information.";
+    return (
+      this.#projectBlock("songInformation") ?? this.#inputBlock("editing song information", false, ownWork ? 1 : 0)
+    );
+  }
+
+  #songInformationBasis(): SongInformationDraft {
+    const { score, songMetadata } = this.#now().page;
+    return { session: score.session, revision: score.revision, values: songMetadata ?? EMPTY_SONG_METADATA };
+  }
+
+  beginSongInformation(): SongInformationDraft | null {
+    if (!this.songInformationAvailable()) return null;
+    const basis = this.#songInformationBasis();
+    this.#songInformation = { basis, submission: null, busy: false };
+    this.#clearReadyProjectFeedback();
+    this.#notifyInputAvailability();
+    return basis;
+  }
+
+  reloadSongInformation(basis: SongInformationDraft): SongInformationDraft | null {
+    const draft = this.#songInformation;
+    if (draft?.basis !== basis || draft.busy || draft.submission || this.#songInformationBlock()) return null;
+    if (this.#now().page.score.session !== basis.session) return null;
+    draft.basis = this.#songInformationBasis();
+    return draft.basis;
+  }
+
+  finishSongInformation(basis: SongInformationDraft): boolean {
+    const draft = this.#songInformation;
+    if (draft?.basis !== basis || draft.busy || draft.submission) return false;
+    this.#songInformation = null;
+    this.#notifyInputAvailability();
+    return true;
+  }
+
+  async applySongInformation(basis: SongInformationDraft, values: SongMetadata): Promise<SongInformationResult> {
+    const draft = this.#songInformation;
+    if (draft?.basis !== basis || draft.busy)
+      return { kind: "refused", message: "Wait for the current song information action to finish." };
+    const conflict = { kind: "conflict", message: SONG_INFORMATION_CONFLICT } as const;
+    if (!sameAuthority(this.#now().page.score, basis)) {
+      draft.submission = null;
+      return conflict;
+    }
+    const blocked = this.#songInformationBlock();
+    if (blocked) return { kind: draft.submission ? "uncertain" : "refused", message: blocked };
+
+    draft.busy = true;
+    let result: SongInformationResult = conflict;
+    try {
+      await this.#enqueue(async () => {
+        if (this.#songInformation !== draft) return;
+        const before = this.#now();
+        if (!sameAuthority(before.page.score, basis)) {
+          draft.submission = null;
+          return;
+        }
+        const blocked = this.#songInformationBlock(true);
+        if (blocked) {
+          result = { kind: draft.submission ? "uncertain" : "refused", message: blocked };
+          return;
+        }
+
+        const { title, artist, author } = values;
+        const replacement = { title, artist, author };
+        const submission = draft.submission ?? {
+          intent: {
+            session: basis.session,
+            expected: basis.revision,
+            operation: newOperation(),
+            action: { do: "edit", edits: [{ do: "setSongMetadata", ...replacement }] },
+          },
+          request: this.#request(this.#caretRequest()),
+          values: replacement,
+          answer: null,
+          pending: 0,
+        };
+        const firstAttempt = draft.submission === null;
+        draft.submission = submission;
+        result = await this.#deliverSongInformation(submission, before, firstAttempt ? 2 : 1);
+        if (result.kind !== "uncertain") draft.submission = null;
+      }, false);
+    } finally {
+      draft.busy = false;
+    }
+    return result;
+  }
+
+  async #deliverSongInformation(
+    submission: SongInformationSubmission,
+    before: EditorState,
+    attempts: number,
+  ): Promise<SongInformationResult> {
+    const { intent, request, values } = submission;
+    const { session, expected, operation } = intent;
+    const currentPage = (page: Page | undefined) => verifiedPage(page, session, expected);
+    const install = (page: Page) => {
+      if (page.score.revision === before.page.score.revision) return;
+      this.#show(page);
+      this.#select(before.selected);
+      if (page.lastOperation === operation) this.#waitingUndo = null;
+    };
+
+    const consumeAuthorityError = (error?: unknown) => {
+      if (isSongInformationAuthorityError(error)) rememberSongInformationAnswer(submission, error);
+      return this.#songInformationAuthorityError(submission.answer);
+    };
+    const consumeAnswer = () => {
+      const answer = submission.answer;
+      if (answer instanceof CallError) return consumeAuthorityError();
+      if (!answer || (answer.reply.result === "refused" && submission.pending > 0)) return null;
+      const result = songInformationAnswer(submission, answer);
+      if (result) install(answer.page);
+      return result;
+    };
+    const prior = consumeAnswer();
+    if (prior) return prior;
+
+    for (let attempt = 0; attempt < attempts && submission.pending < 2 && !submission.answer; attempt += 1) {
+      try {
+        await withinProjectWait(async () => {
+          submission.pending += 1;
+          try {
+            const answer = await this.#port.submit(intent, request);
+            if (this.#songInformation?.submission === submission) rememberSongInformationAnswer(submission, answer);
+          } catch (error) {
+            if (this.#songInformation?.submission === submission && isSongInformationAuthorityError(error))
+              rememberSongInformationAnswer(submission, error);
+            throw error;
+          } finally {
+            submission.pending -= 1;
+          }
+        }, "No song information answer came.");
+        const result = consumeAnswer();
+        if (result) return result;
+      } catch (error) {
+        const blocked = consumeAuthorityError(error);
+        if (blocked) return blocked;
+        if (error instanceof CallError) {
+          if (error.reason === "badCall" && !submission.answer && submission.pending === 0)
+            return { kind: "refused", message: "The session could not read this song information. Check the text." };
+          break;
+        }
+      }
+    }
+
+    try {
+      const read = (at: PageRequest) => withinProjectWait(() => this.#port.read(session, at), "No score page came.");
+      const page = await read(request).catch((error: unknown) => {
+        if (error instanceof CallError && error.reason === "unknownName") {
+          return read({ ...request, caret: { number: currentStop(before).number, onset: "first" } });
+        }
+        throw error;
+      });
+      const blocked = consumeAuthorityError();
+      if (blocked) return blocked;
+      // A newer revision fences any request that has not reached Rust yet.
+      if (currentPage(page) && page.score.revision !== expected) {
+        install(page);
+        if (page.lastOperation === operation && sameSongMetadata(page.songMetadata, values)) return { kind: "applied" };
+        return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
+      }
+    } catch (error) {
+      const blocked = consumeAuthorityError(error);
+      if (blocked) return blocked;
+    }
+    return consumeAnswer() ?? { kind: "uncertain", message: SONG_INFORMATION_UNCERTAIN };
+  }
+
+  #songInformationAuthorityError(error: unknown): SongInformationResult | null {
+    if (!isSongInformationAuthorityError(error)) return null;
+    if (error.reason === "projectUncertain") {
+      this.#projectUncertain(error.message);
+      return { kind: "blocked", message: error.message };
+    }
+    this.#loseBarAuthority();
+    return { kind: "blocked", message: this.#closedBarsMessage() };
+  }
 
   project = (): ProjectFlow => this.#project;
 
@@ -545,17 +770,19 @@ export class Editor {
     this.#showPlayback({ ...STOPPED, phase: "error", message, loop: this.#transport.loop });
   }
 
-  #inputBlock(action: string, allowRetired = false): string | null {
+  #inputBlock(action: string, allowRetired = false, allowedPending = 0): string | null {
     if (this.#barSubmission) return "Check the previous bar action before continuing.";
     if (this.#barOwnerRetired && !allowRetired) return this.#closedBarsMessage();
     if (this.#state?.typed) return `Press Enter to finish the fret or Escape to cancel it before ${action}.`;
     if (this.#answer) return `Answer the current score question before ${action}.`;
     if (this.#importDecision) return `Check the pending import result before ${action}.`;
-    if (this.#pending > 0) return `Wait for the current score action to finish before ${action}.`;
+    if (this.#pending > allowedPending) return `Wait for the current score action to finish before ${action}.`;
     return null;
   }
 
-  #projectBlock(allowed: ProjectFlow["status"] = "ready"): string | null {
+  #projectBlock(allowed: ProjectFlow["status"] | "songInformation" = "ready"): string | null {
+    if (this.#songInformation && allowed !== "songInformation")
+      return "Apply or cancel the song information draft first.";
     if (this.#project.busy) return "Wait for the current project action to finish.";
     if (this.#project.status === "uncertain" && allowed !== "uncertain")
       return "Project storage is uncertain. Leave the project for recovery to continue.";
@@ -1094,19 +1321,19 @@ export class Editor {
     this.#suspendBlockedFollow();
     const done = this.#queue.then(work).finally(() => {
       this.#pending -= 1;
-      if (this.#pending === 0) {
-        for (const listener of this.#queueAvailabilityListeners) listener();
-      }
+      if (this.#pending === 0) this.#notifyInputAvailability();
     });
     this.#queue = done.catch((error: unknown) => {
       if (!showProblem) return;
       if (error instanceof CallError && error.reason === "projectUncertain") this.#projectUncertain(error.message);
       else if (this.#state) this.#update({ problem: { kind: "refused", message: messageOf(error) } });
     });
-    if (wasIdle) {
-      for (const listener of this.#queueAvailabilityListeners) listener();
-    }
+    if (wasIdle) this.#notifyInputAvailability();
     return done;
+  }
+
+  #notifyInputAvailability(): void {
+    for (const listener of this.#queueAvailabilityListeners) listener();
   }
 
   // Questions to the musician.
@@ -1860,7 +2087,7 @@ export class Editor {
         throw error;
       });
       this.#checkBarStorage(submission);
-      if (!verifiedBarPage(page, session, revision)) {
+      if (!verifiedPage(page, session, revision)) {
         this.#barNotice(RETRY_BARS);
         return;
       }
@@ -2199,11 +2426,8 @@ export class Editor {
     const technique = action.do === "edit" ? action.edits.find(isTechnique) : undefined;
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
-    const request = this.#request(
-      action.do === "undo" || action.do === "redo"
-        ? { number: currentStop(before).number, onset: "first" }
-        : this.#caretRequest(),
-    );
+    // A musical history step follows its changed region in Rust. Song information has no region.
+    const request = this.#request(this.#caretRequest());
     const answer = await this.#reach(() => this.#port.submit(intent, request));
     if (!answer) {
       await this.#refresh(intent.operation, before, technique);
@@ -2590,7 +2814,69 @@ export function revisionAtLeast(value: string, before: string): boolean {
   return typeof value === "string" && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) >= BigInt(before);
 }
 
-function verifiedBarPage(page: Page | undefined, session: Name, revision: string): page is Page {
+function sameSongMetadata(left: SongMetadata | undefined, right: SongMetadata): boolean {
+  return (
+    left !== undefined && left.title === right.title && left.artist === right.artist && left.author === right.author
+  );
+}
+
+/** Validates the receipt independently of whether it arrived within the reply deadline. */
+function songInformationAnswer(submission: SongInformationSubmission, answer: Submitted): SongInformationResult | null {
+  const { intent, values } = submission;
+  const { reply, page } = answer;
+  if (!reply || !verifiedPage(page, intent.session, intent.expected)) return null;
+
+  if (
+    reply.result === "done" &&
+    reply.operation === intent.operation &&
+    (reply.change?.kind === "unchanged"
+      ? reply.revision === intent.expected
+      : reply.change?.kind === "edited" && reply.revision === String(BigInt(intent.expected) + 1n)) &&
+    revisionAtLeast(page.score.revision, reply.revision)
+  ) {
+    if (reply.revision !== page.score.revision) return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
+    if (!sameSongMetadata(page.songMetadata, values)) return null;
+    if (reply.change.kind === "edited" && page.lastOperation !== intent.operation) return null;
+    return { kind: "applied" };
+  }
+  if (reply.result === "stale" && reply.current === page.score.revision && reply.current !== intent.expected)
+    return { kind: "conflict", message: SONG_INFORMATION_CONFLICT };
+  if (
+    reply.result === "refused" &&
+    typeof reply.refusal?.message === "string" &&
+    page.score.revision === intent.expected
+  )
+    return { kind: "refused", message: reply.refusal.message };
+  return null;
+}
+
+function isSongInformationAuthorityError(error: unknown): error is CallError {
+  return (
+    error instanceof CallError &&
+    (error.reason === "projectUncertain" || error.reason === "closedSession" || error.reason === "sessionUnavailable")
+  );
+}
+
+/** Transport callbacks can retain one verified answer. Only the editor queue may act on it. */
+function rememberSongInformationAnswer(submission: SongInformationSubmission, answer: Submitted | CallError): void {
+  const previous = submission.answer;
+  if (answer instanceof CallError) {
+    // A receipt cannot restore authority. Keep the storage recovery path if the session also closes.
+    if (!(previous instanceof CallError) || previous.reason !== "projectUncertain") submission.answer = answer;
+    return;
+  }
+  if (previous instanceof CallError || !songInformationAnswer(submission, answer)) return;
+  if (
+    !previous ||
+    (answer.reply.result !== "refused" &&
+      (previous.reply.result === "refused" ||
+        revisionAtLeast(answer.page.score.revision, previous.page.score.revision)))
+  ) {
+    submission.answer = answer;
+  }
+}
+
+function verifiedPage(page: Page | undefined, session: Name, revision: string): page is Page {
   const stop = page?.stops?.[page.caret];
   const clipboard = page?.clipboard;
   return (
@@ -2627,7 +2913,7 @@ function attemptBar(port: SessionPort, submission: BarSubmission): Promise<BarAn
   return withinProjectWait(async () => {
     try {
       const answer = await port.submit(intent, request);
-      if (!answer?.reply || !verifiedBarPage(answer.page, intent.session, intent.expected)) return "malformed";
+      if (!answer?.reply || !verifiedPage(answer.page, intent.session, intent.expected)) return "malformed";
       const { reply, page } = answer;
       if (
         reply.result === "refused" &&

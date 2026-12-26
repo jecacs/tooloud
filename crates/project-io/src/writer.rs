@@ -38,6 +38,8 @@ pub struct VersionDiff {
     pub score_changed: bool,
     /// Whether media sources or placement differs.
     pub media_changed: bool,
+    /// Whether the authored title, artist or music credit differs.
+    pub song_metadata_changed: bool,
 }
 
 /// A changed note, keyed by its stable source identity.
@@ -267,7 +269,7 @@ impl Writer {
         })
     }
 
-    /// Whether work differs from the last saved musical and media content.
+    /// Whether work differs from the last saved project content.
     pub fn is_dirty(&self) -> bool {
         self.work.as_ref().map(|w| &w.project) != self.saved.as_ref().map(|s| &s.project)
     }
@@ -644,7 +646,7 @@ impl Writer {
         })
     }
 
-    /// Compares musical facts without altering working content or session history.
+    /// Compares saved project facts without altering working content or session history.
     pub fn diff(&self, before: VersionId, after: VersionId) -> Result<VersionDiff, Error> {
         let before = self.version(before)?.project;
         let after = self.version(after)?.project;
@@ -695,6 +697,7 @@ impl Writer {
             timeline_changed: before.timeline() != after.timeline(),
             score_changed: before.score() != after.score(),
             media_changed: before.media() != after.media(),
+            song_metadata_changed: before.song_metadata() != after.song_metadata(),
         })
     }
 

@@ -618,6 +618,7 @@ impl<'a> Layout<'a> {
             | Dependency::Grid
             | Dependency::PartStructure(_)
             | Dependency::ScoreStructure
+            | Dependency::SongMetadata
             | Dependency::Document => false,
         }
     }
@@ -708,7 +709,7 @@ impl Scope {
             Dependency::Instrument(part) => self.instruments.contains(&part),
             Dependency::Grid => self.grid,
             Dependency::PartStructure(_) | Dependency::ScoreStructure => self.score_structure,
-            Dependency::Document => false,
+            Dependency::SongMetadata | Dependency::Document => false,
         }
     }
 

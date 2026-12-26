@@ -207,10 +207,20 @@ test.concurrent.each([
   expect(await window.text()).toContain(`Bar 3, beat ${place}, at C♯3: C♯3,`);
 });
 
-test.concurrent("a click on the other hand of a piano ends a refusal without moving the sheet", async () => {
+test.concurrent.each([
+  { suffix: "", songOpen: false },
+  { suffix: " with Song open", songOpen: true },
+])("a click on the other hand of a piano ends a refusal without moving the sheet$suffix", async ({ songOpen }) => {
   const window = await desk.open({ width: 1000, height: 600 });
   const { zoomIn, firstBar } = window.shortcuts;
   await window.choose("piano");
+  if (songOpen) {
+    await window.togglePane("Inspector");
+    await window.page.getByRole("tab", { name: "Song", exact: true }).click();
+    expect(await window.page.getByRole("button", { name: "Edit song information" }).isEnabled()).toBe(true);
+    await window.page.locator(".sheet").focus();
+    await window.settle();
+  }
   await window.press(zoomIn, zoomIn, zoomIn, firstBar, "+");
   expect((await window.boxes("message")).length).toBe(1);
   const sheet = window.page.locator(".sheet");
@@ -644,13 +654,15 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   const songPanel = inspector.getByRole("tabpanel", { name: "Song" });
   await window.press("Tab");
   expect(await songPanel.evaluate((element) => element === document.activeElement)).toBe(true);
+  await window.press("Tab");
+  const songInformation = songPanel.getByRole("button", { name: "Edit song information" });
+  expect(await songInformation.evaluate((element) => element === document.activeElement)).toBe(true);
   for (const section of ["Score", "Position"]) {
     await window.press("Tab");
     const summary = songPanel.locator("summary").filter({ hasText: new RegExp(`^${section}$`) });
     expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
   }
-  await window.press("Shift+Tab", "Shift+Tab");
-  await window.press("Shift+Tab", "End", "Tab", "Tab", "Space");
+  await window.press("Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "End", "Tab", "Tab", "Space");
   expect(await tuning.evaluate((summary) => summary === document.activeElement)).toBe(true);
   expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(false);
   await window.press("Space");

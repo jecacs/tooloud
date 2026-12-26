@@ -33,8 +33,17 @@ export interface Place {
   readonly onset: Exact;
 }
 
-/** One musical change. Several of them in one action apply together or not at all. */
+export interface SongMetadata {
+  readonly title: string;
+  readonly artist: string;
+  readonly author: string;
+}
+
+export const EMPTY_SONG_METADATA: SongMetadata = { title: "", artist: "", author: "" };
+
+/** One project edit. Song information is submitted on its own. */
 export type Edit =
+  | ({ readonly do: "setSongMetadata" } & SongMetadata)
   | { readonly do: "insertFret"; readonly at: Place; readonly value: WrittenValue; readonly stop: Stop }
   | {
       readonly do: "insertWritten";
@@ -123,6 +132,7 @@ export interface CaretStop {
 
 export interface Page {
   readonly score: ScoreWindow;
+  readonly songMetadata?: SongMetadata;
   /** Exact quarter notes per minute throughout the performance, or null if the rate varies. */
   readonly constantQuarterTempo?: string | null;
   /** The operation that advanced the revision, or null in a newly opened session. */

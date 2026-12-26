@@ -289,6 +289,7 @@ pub(crate) fn page(
     let caret = resolve(&stops, caret_bar + 1, wanted).unwrap_or(0);
     Page {
         last_operation,
+        song_metadata: project.song_metadata().into(),
         project: None,
         clipboard: None,
         constant_quarter_tempo: constant_quarter_tempo(project.timeline().tempo()),

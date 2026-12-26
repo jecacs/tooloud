@@ -212,9 +212,10 @@ interface ProjectProps {
   readonly project: ProjectStatus | null | undefined;
   readonly ready: boolean;
   readonly focusScore: () => void;
+  readonly draftingSongInformation: boolean;
 }
 
-export function Projects({ editor, project, ready, focusScore }: ProjectProps) {
+export function Projects({ editor, project, ready, focusScore, draftingSongInformation }: ProjectProps) {
   const flow = useSyncExternalStore(editor.subscribe, editor.project);
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -291,9 +292,17 @@ export function Projects({ editor, project, ready, focusScore }: ProjectProps) {
         <button
           type="button"
           className="save-project"
-          title={retry ? "Check the outcome of the same Save" : isMac ? "Save project (⌘S)" : "Save project (Ctrl+S)"}
+          title={
+            draftingSongInformation
+              ? "Apply or cancel song information first"
+              : retry
+                ? "Check the outcome of the same Save"
+                : isMac
+                  ? "Save project (⌘S)"
+                  : "Save project (Ctrl+S)"
+          }
           aria-label={retry ? "Check Save result" : "Save project"}
-          disabled={!ready || busy}
+          disabled={!ready || busy || draftingSongInformation}
           onPointerDown={(event) => event.preventDefault()}
           onClick={() => void editor.saveProject()}
         >

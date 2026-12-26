@@ -915,6 +915,81 @@ fn edit(wire: &mut Wire, page: &Json, op: u128, edits: Vec<Json>) -> Json {
 }
 
 #[test]
+fn a_song_credit_over_the_snapshot_limit_can_be_shortened_and_saved() {
+    use sha2::{Digest as _, Sha256};
+
+    let library = Library::new();
+    let mut wire = Wire::start(Some(library.path()), FIRST);
+    let blank = ok(wire.call(example("guitar")));
+    let xml = dense_rest_score(953);
+    let token = import_review(
+        &mut |call| wire.call(call),
+        &blank,
+        "dense-rests.musicxml",
+        xml.as_bytes(),
+    );
+    let accepted = ok(wire.call(json!({
+        "call":"importAccept","token":token,"operation":operation(1)
+    })));
+    let original = &accepted["page"];
+    assert_eq!(original["score"]["measureCount"], 953);
+
+    // At this boundary, dropping 11 rests leaves room for a short credit
+    // while three 160-scalar fields of four-byte characters still overflow.
+    let remove: Vec<_> = rest_cells(original)
+        .take(11)
+        .map(|(_, rest)| json!({"do":"deleteEvent","event":rest["event"]}))
+        .collect();
+    assert_eq!(remove.len(), 11);
+    let cut = edit(&mut wire, original, 2, remove);
+    let saved = save(&mut wire, &cut["page"], 3);
+    let before = ok(wire.call(read(&cut["page"])));
+    assert_eq!(before["project"], saved["project"]);
+    assert_eq!(before["project"]["dirty"], false);
+    assert_eq!(
+        before["songMetadata"],
+        json!({"title":"","artist":"","author":""})
+    );
+    let slot = library
+        .path()
+        .join(saved["project"]["id"].as_str().unwrap());
+    let database_digest = || {
+        ["project.sqlite3", "project.sqlite3-wal"]
+            .map(|file| Sha256::digest(fs::read(slot.join(file)).unwrap()))
+    };
+    let before_digest = database_digest();
+
+    let credits = |text: &str| {
+        json!({"do":"edit","edits":[
+            {"do":"setSongMetadata","title":text,"artist":text,"author":text}
+        ]})
+    };
+    let refused = ok(wire.call(submit(&before, 4, credits(&"🎸".repeat(160)))));
+    assert_eq!(refused["reply"]["result"], "refused");
+    let refusal = &refused["reply"]["refusal"];
+    assert_eq!(refusal["reason"], "songMetadataStorageLimit");
+    assert!(refusal["message"].as_str().unwrap().contains("8 MiB"));
+    assert_eq!(refusal["choices"], json!([]));
+    assert_eq!(refused["page"], before);
+    assert_eq!(ok(wire.call(read(&before))), before);
+    assert_eq!(database_digest(), before_digest);
+
+    let shortened = ok(wire.call(submit(&before, 4, credits("A"))));
+    assert_eq!(shortened["reply"]["result"], "done");
+    let page = &shortened["page"];
+    assert_eq!(
+        page["songMetadata"],
+        json!({"title":"A","artist":"A","author":"A"})
+    );
+    assert_ne!(page["score"]["revision"], before["score"]["revision"]);
+    assert_eq!(page["score"]["parts"], before["score"]["parts"]);
+    assert_eq!(page["project"]["dirty"], true);
+    let second = save(&mut wire, page, 5);
+    assert_eq!(second["project"]["dirty"], false);
+    assert_ne!(second["version"], saved["version"]);
+}
+
+#[test]
 fn undo_and_redo_respect_the_real_project_snapshot_limit() {
     // At 954 bars the original and the refilled score exceed the format's
     // byte boundary. Removing 200 rests makes the current score storable.

@@ -127,6 +127,8 @@ pub enum Dependency {
     PartStructure(PartId),
     /// Adding or deleting parts or staves/voices of the score.
     ScoreStructure,
+    /// The title and credits of the song, authored in trusted local edits.
+    SongMetadata,
     /// The whole document. Every published transaction changes it, so a
     /// proposal that reads it requires an unchanged revision.
     Document,

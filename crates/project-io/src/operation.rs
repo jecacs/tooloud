@@ -4,7 +4,7 @@ use crate::{
     Error,
     codec::{
         ArticulationRecord, ClefRecord, Digest, Fraction, Hex, Level, List, NoteContentRecord,
-        Pitch, Position, Rhythm, Stop, digest, encode,
+        Pitch, Position, Rhythm, SongMetadataRecord, Stop, digest, encode,
     },
 };
 use librecompose_project_core::*;
@@ -41,6 +41,8 @@ pub struct VersionId {
 /// One permitted command in a durable edit batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Edit {
+    /// Replaces the title, artist and music credit, including an explicit clear.
+    SetSongMetadata { metadata: SongMetadata },
     /// Moves a note to the chosen stop and spells it in the concert key.
     ChangeFret {
         note: NoteId,
@@ -123,6 +125,7 @@ pub enum Edit {
 impl From<Edit> for Command {
     fn from(edit: Edit) -> Self {
         match edit {
+            Edit::SetSongMetadata { metadata } => Self::SetSongMetadata { metadata },
             Edit::ChangeFret {
                 note,
                 fingering,
@@ -239,6 +242,9 @@ impl TryFrom<&Command> for Edit {
 
     fn try_from(command: &Command) -> Result<Self, Error> {
         Ok(match *command {
+            Command::SetSongMetadata { ref metadata } => Self::SetSongMetadata {
+                metadata: metadata.clone(),
+            },
             Command::ChangeFret {
                 note,
                 fingering,
@@ -641,6 +647,7 @@ type Slot = (Id, u8);
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum EditRecord {
+    SetSongMetadata(#[serde(deserialize_with = "SongMetadataRecord::read")] SongMetadataRecord),
     ChangeFret(Id, Stop, i8),
     SetLetRing(Id, bool),
     SetPalmMute(Id, bool),
@@ -732,6 +739,7 @@ impl EditRecord {
     fn from_edit(edit: Edit) -> Result<Self, Error> {
         let slot = |voice: VoiceSlot| (Hex(voice.staff().to_bytes()), voice.voice().get());
         Ok(match edit {
+            Edit::SetSongMetadata { metadata } => Self::SetSongMetadata((&metadata).into()),
             Edit::ChangeFret {
                 note,
                 fingering,
@@ -834,6 +842,9 @@ impl EditRecord {
             ))
         }
         Ok(match self {
+            Self::SetSongMetadata(metadata) => Edit::SetSongMetadata {
+                metadata: metadata.into_metadata()?,
+            },
             Self::ChangeFret(note, stop, key) => Edit::ChangeFret {
                 note: NoteId::from_bytes(note.0)?,
                 fingering: stop.into_stop()?,

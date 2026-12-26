@@ -1,20 +1,15 @@
 import type { Instrument } from "@too-loud/notation-adapter";
 import type { CSSProperties } from "react";
+import type { SongMetadata } from "../session/protocol.ts";
 import { pitchText } from "./words.ts";
 import "./score-heading.css";
-
-export interface ScoreMetadata {
-  readonly title: string;
-  readonly artist: string;
-  readonly author: string;
-}
 
 interface Props {
   readonly track: string;
   readonly instrument: Instrument;
   readonly tempo: string | null | undefined;
   readonly scale: number;
-  readonly metadata?: ScoreMetadata | undefined;
+  readonly metadata?: SongMetadata | undefined;
 }
 
 export function ScoreHeading({ track, instrument, tempo, scale, metadata }: Props) {

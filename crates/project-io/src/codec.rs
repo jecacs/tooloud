@@ -193,6 +193,12 @@ struct Document {
     score: Option<ScoreRecord>,
     sources: List<SourceRecord, { Media::MAX_SOURCES }>,
     tracks: List<TrackRecord, { Media::MAX_TRACKS }>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "SongMetadataRecord::present"
+    )]
+    song_metadata: Option<SongMetadataRecord>,
 }
 
 impl Document {
@@ -235,6 +241,8 @@ impl Document {
                 })
             })?,
             tracks: List::map_from(project.media().tracks(), TrackRecord::from_track)?,
+            song_metadata: (!project.song_metadata().is_empty())
+                .then(|| SongMetadataRecord::from(project.song_metadata())),
         })
     }
 
@@ -258,12 +266,52 @@ impl Document {
             })?,
             self.tracks.unpack(TrackRecord::into_track)?,
         )?;
+        let metadata = self
+            .song_metadata
+            .map(SongMetadataRecord::into_metadata)
+            .transpose()?
+            .unwrap_or_default();
         let project =
-            Project::with_media(ProjectId::from_bytes(self.id.0)?, timeline, score, media)?;
+            Project::with_media(ProjectId::from_bytes(self.id.0)?, timeline, score, media)?
+                .with_song_metadata(metadata);
         Ok(project.resume(
             Revision::new(u64::from_be_bytes(self.revision.0)),
             self.watermark.0,
         )?)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SongMetadataRecord {
+    title: String,
+    artist: String,
+    author: String,
+}
+
+impl From<&SongMetadata> for SongMetadataRecord {
+    fn from(metadata: &SongMetadata) -> Self {
+        Self {
+            title: metadata.title().into(),
+            artist: metadata.artist().into(),
+            author: metadata.author().into(),
+        }
+    }
+}
+
+impl SongMetadataRecord {
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        Self::read(deserializer).map(Some)
+    }
+
+    pub(crate) fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Serde's original error can contain an unexpected key or string.
+        Self::deserialize(deserializer)
+            .map_err(|_| de::Error::custom("invalid song metadata object"))
+    }
+
+    pub(crate) fn into_metadata(self) -> Result<SongMetadata, Error> {
+        Ok(SongMetadata::new(&self.title, &self.artist, &self.author)?)
     }
 }
 

@@ -11,7 +11,7 @@ use crate::validation::note_facts;
 use crate::{
     Clip, ClipId, CommandResult, Dependency, Event, EventId, GraceEvent, GraceEventId, LocalOffset,
     MeasureId, Media, Note, NoteId, Part, PartId, PerformancePosition, PlacementChange, Project,
-    RegionSpan, Score, Staff, StaffId, Tie, Timeline, Track, Voice, VoiceSlot,
+    RegionSpan, Score, SongMetadata, Staff, StaffId, Tie, Timeline, Track, Voice, VoiceSlot,
 };
 
 /// The result of a batch whose commands all applied, ready for validation.
@@ -38,6 +38,8 @@ pub(crate) struct Finished {
     pub(crate) timeline: Option<Timeline>,
     /// The new media, or `None` when the media did not change.
     pub(crate) media: Option<Media>,
+    /// The new song credits, or `None` when they did not change.
+    pub(crate) song_metadata: Option<SongMetadata>,
     /// What changed in the timing and the clips.
     pub(crate) placement: Vec<PlacementChange>,
     /// Facts other than voices and measures that commands read.
@@ -345,6 +347,9 @@ impl Draft<'_> {
         let timeline = (self.timeline != *self.base_timeline).then_some(self.timeline);
         let media = (self.media != *self.base_media).then_some(self.media);
 
+        let song_metadata =
+            (self.song_metadata != *self.base_song_metadata).then_some(self.song_metadata);
+
         let facts = tie_writes
             .into_iter()
             .chain(changed_markings.into_iter().map(Dependency::StaffMarkings))
@@ -356,7 +361,8 @@ impl Draft<'_> {
                     .map(Dependency::PartStructure),
             )
             .chain(structure_changed.then_some(Dependency::ScoreStructure))
-            .chain(added_parts.into_iter().map(Dependency::PartStructure));
+            .chain(added_parts.into_iter().map(Dependency::PartStructure))
+            .chain(song_metadata.is_some().then_some(Dependency::SongMetadata));
         let writes = writes_of(&region, &placement, facts);
 
         // Past the budget the batch reads the whole document, which covers
@@ -377,6 +383,7 @@ impl Draft<'_> {
             contributors: self.contributors,
             timeline,
             media,
+            song_metadata,
             placement,
             reads: self.reads,
             reached,

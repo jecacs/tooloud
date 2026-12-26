@@ -1,6 +1,7 @@
 //! The project aggregate: one validated, immutable snapshot.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 
 use crate::identity::IdentitySequence;
@@ -10,7 +11,7 @@ use crate::{
     Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, GraceEventId, GraceKind,
     KeySignature, LocalOffset, MeasureGap, MeasureId, MeasurePosition, Media, NoteId, Occurrence,
     OrdinaryLength, PartId, PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId,
-    StructureError, Timeline, VoiceSlot, WrittenValue,
+    StructureError, Timeline, ValueError, VoiceSlot, WrittenValue,
 };
 
 /// A playability or mapping finding about musical data that is valid and kept
@@ -139,6 +140,76 @@ impl Revision {
     }
 }
 
+/// The title, artist and composer credit authored for a song.
+///
+/// An empty field represents an absent credit. Clones share their text.
+#[derive(Clone, Default, Eq, PartialEq)]
+pub struct SongMetadata(Option<Arc<SongMetadataFields>>);
+
+#[derive(Eq, PartialEq)]
+struct SongMetadataFields {
+    title: String,
+    artist: String,
+    author: String,
+}
+
+impl fmt::Debug for SongMetadata {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SongMetadata")
+            .finish_non_exhaustive()
+    }
+}
+
+impl SongMetadata {
+    /// Validates and stores each field as supplied.
+    ///
+    /// Each field may have at most 160 Unicode scalar values. Leading or
+    /// trailing whitespace, control characters, line and paragraph separators,
+    /// and directional embeddings, overrides and isolates are refused.
+    pub fn new(title: &str, artist: &str, author: &str) -> Result<Self, ValueError> {
+        const MAX_FIELD_SCALARS: usize = 160;
+        for field in [title, artist, author] {
+            if field.chars().enumerate().any(|(index, c)| {
+                index == MAX_FIELD_SCALARS
+                    || c.is_control()
+                    || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            }) || field.trim() != field
+            {
+                return Err(ValueError::InvalidSongMetadata);
+            }
+        }
+        if [title, artist, author] == ["", "", ""] {
+            return Ok(Self::default());
+        }
+        Ok(Self(Some(Arc::new(SongMetadataFields {
+            title: title.into(),
+            artist: artist.into(),
+            author: author.into(),
+        }))))
+    }
+
+    /// Returns the authored title.
+    pub fn title(&self) -> &str {
+        self.0.as_deref().map_or("", |fields| &fields.title)
+    }
+
+    /// Returns the authored artist.
+    pub fn artist(&self) -> &str {
+        self.0.as_deref().map_or("", |fields| &fields.artist)
+    }
+
+    /// Returns the authored composer credit.
+    pub fn author(&self) -> &str {
+        self.0.as_deref().map_or("", |fields| &fields.author)
+    }
+
+    /// Returns whether all three fields are empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 /// One immutable project snapshot.
 ///
 /// A project owns its timeline, so the measure grid exists without a score.
@@ -153,15 +224,15 @@ impl Revision {
 /// Undo has since removed. The [`CommandService`](crate::CommandService)
 /// continues both when it opens a session on the snapshot, so revisions keep
 /// increasing and no identity is ever issued twice. Equality compares the
-/// project identity, timeline, score and media, the music itself. The two
-/// records take no part, so music that Undo restores equals the music it
-/// replaced.
+/// project identity, timeline, score, media and song credits. The two records
+/// take no part, so Undo can return to content equal to a prior snapshot.
 #[derive(Clone, Debug)]
 pub struct Project {
     id: ProjectId,
     timeline: Timeline,
     score: Option<Score>,
     media: Media,
+    song_metadata: SongMetadata,
     diagnostics: Arc<[Diagnostic]>,
     revision: Revision,
     identities: IdentitySequence,
@@ -175,6 +246,7 @@ impl PartialEq for Project {
             && self.timeline == other.timeline
             && self.score == other.score
             && self.media == other.media
+            && self.song_metadata == other.song_metadata
     }
 }
 
@@ -230,6 +302,7 @@ impl Project {
             timeline,
             score,
             media,
+            song_metadata: SongMetadata::default(),
             diagnostics: findings.diagnostics.into(),
             revision: Revision::INITIAL,
             identities: IdentitySequence::after(findings.largest_identity),
@@ -254,6 +327,22 @@ impl Project {
     /// Returns the sources and audio tracks.
     pub fn media(&self) -> &Media {
         &self.media
+    }
+
+    /// Returns the authored song credits.
+    pub fn song_metadata(&self) -> &SongMetadata {
+        &self.song_metadata
+    }
+
+    /// Attaches validated song credits when reconstructing a snapshot.
+    ///
+    /// A session uses [the song credits command](crate::Command::SetSongMetadata)
+    /// to publish an edit and record it in history.
+    pub fn with_song_metadata(self, song_metadata: SongMetadata) -> Self {
+        Self {
+            song_metadata,
+            ..self
+        }
     }
 
     /// Returns the playability diagnostics found when the project was validated.

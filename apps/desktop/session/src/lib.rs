@@ -26,7 +26,8 @@ use librecompose_project_core::{
     Action as CoreAction, Command, CommandError, CommandResult, CommandService, EditError, Event,
     EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId, MeasurePosition,
     NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt, RegionSpan, Rejection,
-    Request, Revision, SessionId, StaffId, StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
+    Request, Revision, SessionId, SongMetadata, StaffId, StringNumber, VoiceNumber, VoiceSlot,
+    WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -410,6 +411,22 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit("record bytes"))
+                            if matches!(&request.action, CoreAction::Edit { commands, .. }
+                                if matches!(commands.as_slice(), [Command::SetSongMetadata { .. }])) =>
+                        {
+                            // A validated credit edit fits its operation envelope.
+                            // The writer refused the snapshot before publication.
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "songMetadataStorageLimit",
+                                format!(
+                                    "These credits would exceed the {} local project snapshot limit. Shorten the credits or cancel the edit.",
+                                    project::SNAPSHOT_LIMIT
+                                ),
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::Limit(_))
                             if matches!(intent.action, Action::Bars(_)) =>
                         {
@@ -541,6 +558,16 @@ impl Session {
                 .map_err(Refused::Action);
             }
             Action::Edit { edits } => {
+                if edits.len() > 1
+                    && edits
+                        .iter()
+                        .any(|edit| matches!(edit, Edit::SetSongMetadata(_)))
+                {
+                    return Err(Refused::Action(refuse(
+                        "mixedSongMetadataEdits",
+                        "Apply the song credits in a separate edit.",
+                    )));
+                }
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
                     commands.push(self.command(edit, &commands)?);
@@ -668,6 +695,18 @@ impl Session {
             },
             Edit::DeleteEvent { event } => Command::DeleteEvent {
                 event: EventRef::Existing(self.event(event)?),
+            },
+            Edit::SetSongMetadata(SongMetadataFields {
+                title,
+                artist,
+                author,
+            }) => Command::SetSongMetadata {
+                metadata: SongMetadata::new(title, artist, author).map_err(|_| {
+                    Refused::Action(refuse(
+                        "badSongMetadata",
+                        "Each song credit must fit on one line of up to 160 characters, without leading or trailing whitespace, control characters or text-direction controls.",
+                    ))
+                })?,
             },
         })
     }

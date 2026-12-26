@@ -53,7 +53,7 @@ import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
 import { gestureFor } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
-import { ScoreHeading, type ScoreMetadata } from "./ScoreHeading.tsx";
+import { ScoreHeading } from "./ScoreHeading.tsx";
 import { describe, pitchText } from "./words.ts";
 
 const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
@@ -216,7 +216,6 @@ interface Props {
   readonly state: EditorState;
   readonly scale: number;
   readonly fixedPageWidth: number | null;
-  readonly metadata?: ScoreMetadata | undefined;
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
@@ -258,7 +257,6 @@ export function Score({
   state,
   scale,
   fixedPageWidth,
-  metadata,
   createRenderer,
   onMeasureContext,
   drawingGate,
@@ -996,7 +994,7 @@ export function Score({
       instrument={part.instrument}
       tempo={state.page.constantQuarterTempo}
       scale={scale}
-      metadata={metadata}
+      metadata={state.page.songMetadata}
     />
   );
   return (

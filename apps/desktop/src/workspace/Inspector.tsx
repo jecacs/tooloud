@@ -115,9 +115,11 @@ const PAGE_GLYPHS: Readonly<Record<PageName, string>> = {
 export function Inspector({
   state,
   activateTrack,
+  songInformation,
 }: {
   readonly state: EditorState;
   readonly activateTrack?: ActivateTrack;
+  readonly songInformation?: ReactNode;
 }) {
   const facts = inspectorFacts(state);
   const [page, setPage] = useState<PageName>("Track");
@@ -181,7 +183,10 @@ export function Inspector({
                 <Track facts={facts} />
               </>
             ) : (
-              <Song facts={facts} />
+              <>
+                {songInformation}
+                <Song facts={facts} />
+              </>
             ))}
         </div>
       ))}
