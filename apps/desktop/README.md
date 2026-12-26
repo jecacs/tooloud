@@ -62,6 +62,12 @@ Try **Guitar duo, 20 bars**. On the first note of Guitar 2, type **2** then **En
 
 **Master** holds the shared MIDI preview mute and level. These window controls leave the project and Undo history alone. They never assign a per-track mix. The [map checks](test/overview-layout.chrome.ts) use the built-in duo for real interaction and a separate four-part layout fixture for scrolling.
 
+## Use the editing palette
+
+On a wide window the first rhythm row places six written lengths, the dot and the rest in eight columns. Narrower palettes wrap into shorter rows. Scroll within the palette to reach lower groups. Point at a symbol for its name. Keyboard Tab moves only through available actions.
+
+The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
+
 ## Try this first
 
 The caret waits on string 1 of the TAB, so start typing.

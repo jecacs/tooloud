@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   BASES,
   currentBar,
@@ -17,16 +18,88 @@ import {
 import { BASE_NAMES } from "../editor/words.ts";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
+import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
 
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
+const techniqueGlyphs = {
+  dead: "dead",
+  staccato: "staccato",
+  accent: "accent",
+  heavyAccent: "heavyAccent",
+  tenuto: "tenuto",
+} as const satisfies Partial<Record<TechniqueKind, PaletteGlyphName>>;
 
-const techniqueSymbols: Readonly<Partial<Record<TechniqueKind, string>>> = {
-  dead: "×",
-  staccato: "•",
-  accent: ">",
-  heavyAccent: "^",
-  tenuto: "–",
-};
+type PlannedTool = readonly [label: string, glyph: PaletteGlyphName];
+
+const measureTools: readonly PlannedTool[] = [
+  ["Clef", "clef"],
+  ["Key signature", "key"],
+  ["Time signature", "meter"],
+  ["Swing feel", "swing"],
+  ["Bar line", "barline"],
+  ["Double bar line", "doubleBarline"],
+  ["Repeat start", "repeatStart"],
+  ["Repeat end", "repeatEnd"],
+  ["Alternate ending", "ending"],
+  ["Coda", "coda"],
+];
+
+const rhythmTools: readonly PlannedTool[] = [
+  ["Sixty-fourth", "shortNote"],
+  ["Double-dotted", "doubleDot"],
+  ["Tuplet", "tuplet"],
+  ["Tie", "tie"],
+  ["Natural", "natural"],
+  ["Fermata", "fermata"],
+];
+
+const playingTools: readonly PlannedTool[] = [
+  ["Ghost note", "ghost"],
+  ["Slide", "slide"],
+  ["Bend", "bend"],
+  ["Vibrato", "vibrato"],
+  ["Hammer-on or pull-off", "legato"],
+  ["Harmonic", "harmonic"],
+  ["Downstroke", "downstroke"],
+];
+
+const notationTools: readonly PlannedTool[] = [
+  ["Chord diagram", "diagram"],
+  ["Scale diagram", "scale"],
+  ["Section marker", "section"],
+  ["Timer", "clock"],
+  ["Stem up", "stemUp"],
+  ["Stem down", "stemDown"],
+  ["Beam grouping", "beams"],
+];
+
+const automationTools: readonly PlannedTool[] = [
+  ["Tempo automation", "tempo"],
+  ["Master level automation", "masterLevel"],
+  ["Master pan automation", "masterPan"],
+  ["Track level automation", "trackLevel"],
+  ["Track pan automation", "trackPan"],
+];
+
+function unavailable(label: string, reason: string, art: ReactNode, className?: string) {
+  return (
+    <button
+      key={label}
+      className={className}
+      type="button"
+      disabled
+      aria-label={label}
+      aria-description={reason}
+      title={`${label} · ${reason}`}
+    >
+      {art}
+    </button>
+  );
+}
+
+function planned(tools: readonly PlannedTool[], reason: string) {
+  return tools.map(([label, glyph]) => unavailable(label, reason, <PaletteGlyph name={glyph} />));
+}
 
 interface Action {
   readonly label: string;
@@ -187,11 +260,51 @@ export function Palette({
     ));
 
   return (
-    <aside className="editing-palette" aria-label="Editing palette">
+    <aside className="editing-palette palette-content" aria-label="Editing palette">
       <div className="palette-section">
-        <div className="palette-heading">
-          <h2>Input</h2>
-          <span>Voice {state.page.voice}</span>
+        <h2>Input</h2>
+        <div className="palette-voice-strip">
+          <fieldset className="palette-voice-strip" aria-label="Voices">
+            {[1, 2, 3, 4].map((voice) => {
+              const current = voice === state.page.voice;
+              const description = current ? "Current editing voice" : "Voice switching is unavailable";
+              return (
+                <button
+                  key={voice}
+                  type="button"
+                  aria-label={`Voice ${voice}`}
+                  aria-current={current || undefined}
+                  aria-description={description}
+                  title={`Voice ${voice} · ${description}`}
+                  disabled
+                >
+                  {voice}
+                </button>
+              );
+            })}
+          </fieldset>
+          <div className="palette-voice-strip">
+            {unavailable("Multiple voices", "Editing across voices is unavailable", <PaletteGlyph name="voices" />)}
+            {unavailable("Layout editing", "Measure spacing edits are unavailable", <PaletteGlyph name="layout" />)}
+          </div>
+        </div>
+        <div className="palette-wide-actions">
+          {unavailable(
+            "Lyrics",
+            "Lyric placement is unavailable",
+            <>
+              <PaletteGlyph name="lyrics" />
+              <span>Lyrics</span>
+            </>,
+          )}
+          {unavailable(
+            "Chords",
+            "Chord symbols are unavailable",
+            <>
+              <PaletteGlyph name="diagram" />
+              <span>Chords</span>
+            </>,
+          )}
         </div>
         <fieldset className="input-modes" aria-label="Input mode">
           <Tool label="Staff input" hint={`${command}↑`} pressed={state.view === "staff"} onUse={selectView("staff")}>
@@ -206,6 +319,14 @@ export function Palette({
           >
             TAB
           </Tool>
+        </fieldset>
+      </div>
+      <div className="palette-section">
+        <h2>Measures</h2>
+        <fieldset className="palette-grid" aria-label="Measure notation">
+          {planned(measureTools, "Measure notation edits are unavailable")}
+          {unavailable("Ottava alta", "Octave signs are unavailable", <span className="palette-type">8va</span>)}
+          {unavailable("Ottava bassa", "Octave signs are unavailable", <span className="palette-type">8vb</span>)}
         </fieldset>
       </div>
       <div className="palette-section">
@@ -238,6 +359,7 @@ export function Palette({
           >
             <Icon name="minus" />
           </Tool>
+          {planned(rhythmTools, "This notation edit is unavailable")}
         </fieldset>
       </div>
       <div className="palette-section">
@@ -249,26 +371,74 @@ export function Palette({
           aria-describedby={mark ? "technique-help" : undefined}
         >
           {tools(edit)}
-          <div className="palette-techniques">
+          <fieldset className="palette-dynamics" aria-label="Dynamics">
+            {(
+              [
+                ["Pianississimo", "ppp"],
+                ["Pianissimo", "pp"],
+                ["Piano", "p"],
+                ["Mezzo-piano", "mp"],
+                ["Mezzo-forte", "mf"],
+                ["Forte", "f"],
+                ["Fortissimo", "ff"],
+                ["Fortississimo", "fff"],
+              ] as const
+            ).map(([label, symbol]) =>
+              unavailable(label, "Dynamic markings are unavailable", <span className="palette-type">{symbol}</span>),
+            )}
+            {unavailable(
+              "Crescendo",
+              "Hairpins are unavailable",
+              <PaletteGlyph name="crescendo" />,
+              "palette-wide-symbol",
+            )}
+            {unavailable(
+              "Diminuendo",
+              "Hairpins are unavailable",
+              <PaletteGlyph name="diminuendo" />,
+              "palette-wide-symbol",
+            )}
+          </fieldset>
+          <fieldset className="palette-techniques" aria-labelledby="technique-heading">
+            <h3 id="technique-heading">Playing techniques</h3>
             {techniqueKinds.map((kind) => {
               const gesture = techniqueEdit(state, kind);
+              const namedMark = kind === "setLetRing" || kind === "setPalmMute";
               return (
                 <Tool
                   key={kind}
                   label={TECHNIQUES[kind]}
                   pressed={mark === kind}
                   disabled={!techniqueReady || gesture === null}
+                  {...(namedMark && { className: "palette-wide-symbol" })}
                   onUse={() => {
                     if (gesture) perform(gesture)();
                   }}
                 >
-                  {techniqueSymbols[kind] && <span aria-hidden="true">{techniqueSymbols[kind]}</span>}
-                  <span>{TECHNIQUES[kind]}</span>
+                  {namedMark ? (
+                    <span className="palette-type">{kind === "setLetRing" ? "Let ring" : "P.M."}</span>
+                  ) : (
+                    <PaletteGlyph name={techniqueGlyphs[kind]} />
+                  )}
                 </Tool>
               );
             })}
+            {planned(playingTools, "This playing technique is unavailable")}
             {mark && <p id="technique-help">Clear {TECHNIQUES[mark]} to switch techniques.</p>}
-          </div>
+          </fieldset>
+        </fieldset>
+      </div>
+      <div className="palette-section">
+        <h2>Notation</h2>
+        <fieldset className="palette-grid" aria-label="Annotations and notation">
+          {planned(notationTools, "This score annotation is unavailable")}
+          {unavailable("Score text", "Score text placement is unavailable", <span className="palette-type">Txt</span>)}
+        </fieldset>
+      </div>
+      <div className="palette-section">
+        <h2>Automation</h2>
+        <fieldset className="palette-grid" aria-label="Automation">
+          {planned(automationTools, "Automation editing is unavailable")}
         </fieldset>
       </div>
       <div className="palette-section">

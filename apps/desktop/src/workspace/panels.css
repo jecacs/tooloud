@@ -1,13 +1,19 @@
-.palette-techniques {
-  --control-background: var(--panel-raised);
+.palette-grid > .palette-techniques {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--palette-columns), minmax(0, 1fr));
   gap: var(--control-gap);
+  border-top: 1px solid var(--panel-rule);
+  margin-top: 3px;
+  padding-top: 4px;
+}
+
+.palette-techniques h3,
+.palette-techniques p {
+  grid-column: 1 / -1;
 }
 
 .palette-techniques p {
-  grid-column: 1 / -1;
   margin: 2px 0 0;
   color: var(--muted);
   font-size: var(--detail-size);
@@ -752,14 +758,4 @@
 
 .global-view :is(.overview-number, .overview-bar)[data-drag] {
   background: color-mix(in srgb, var(--accent) 35%, var(--panel));
-}
-
-.palette-grid .palette-techniques > button {
-  min-height: 26px;
-  padding: 2px 3px;
-  gap: 2px;
-  font-size: var(--detail-size);
-  line-height: 1.15;
-  white-space: normal;
-  overflow-wrap: anywhere;
 }

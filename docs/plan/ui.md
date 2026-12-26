@@ -77,6 +77,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **04c** Deliver missing musical operations one family at a time. For each, check Rust validation, projection, editing, copy, Undo, Save and reopen. Record performance and import support separately. A multi-voice operation must respect the current [measure restrictions](../../apps/desktop/session/src/measures.rs). Test the [marked chord](../../tests/fixtures/import/articulation/mixed.gp) on Linux. Clearing the lower Dead stroke restores its fret while the upper Heavy accent stays in place. A disabled control cannot submit an edit.
 
+**Linux checkpoint.** [Use the editing palette](../../apps/desktop/README.md#use-the-editing-palette). Editing the disabled families needs separate musical commands. Voice, lyrics and automation remain open.
+
 ### UI-05
 
 **Song and Track inspector.** Own [Inspector.tsx](../../apps/desktop/src/workspace/Inspector.tsx), [TrackButtons.tsx](../../apps/desktop/src/workspace/TrackButtons.tsx) and inspector styles.

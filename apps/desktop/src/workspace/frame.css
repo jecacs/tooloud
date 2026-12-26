@@ -480,54 +480,122 @@ header.bar {
   border-inline-end: 1px solid var(--panel-line);
 }
 
+.palette-content {
+  container: palette / inline-size;
+  --control-background: transparent;
+}
+
 .palette-section {
+  --palette-columns: 4;
   display: grid;
-  gap: 4px;
-  padding: 7px 8px 8px;
+  gap: var(--control-gap);
+  padding: 5px 7px 6px;
   border-bottom: 1px solid var(--panel-rule);
 }
 
-.palette-section h2 {
+@container palette (min-width: 206px) {
+  .palette-section {
+    --palette-columns: 8;
+    /* Keep room for eight 23px targets and seven gaps when a scrollbar takes space. */
+    padding-inline: min(7px, calc((100cqi - 8 * 23px - 7 * var(--control-gap)) / 2));
+  }
+}
+
+@container palette (max-width: 116px) {
+  .palette-section {
+    --palette-columns: 2;
+  }
+}
+
+.palette-section h2,
+.palette-techniques h3 {
   margin: 0;
   color: var(--muted);
   font-size: var(--detail-size);
   font-weight: 650;
-  line-height: 14px;
+  line-height: 16px;
 }
 
-.palette-heading {
+.palette-voice-strip {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 3px;
-}
-
-.palette-heading span {
-  color: var(--active-voice);
-  font-size: var(--detail-size);
-  font-weight: 650;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--control-gap);
   font-variant-numeric: tabular-nums;
 }
 
+.palette-voice-strip button {
+  width: 24px;
+  padding: 0;
+}
+
+.palette-voice-strip button[aria-current="true"]:disabled {
+  background: var(--active-voice);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+
 .palette-grid,
+.palette-dynamics,
+.palette-wide-actions,
 .input-modes {
   display: grid;
   gap: var(--control-gap);
 }
 
-.palette-grid {
-  --control-background: var(--panel-rule);
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.palette-grid,
+.palette-dynamics {
+  grid-template-columns: repeat(var(--palette-columns), minmax(0, 1fr));
 }
 
+.palette-dynamics {
+  grid-column: 1 / -1;
+}
+
+.palette-wide-actions,
 .input-modes {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
+.palette-wide-actions,
+.palette-voice-strip,
+.input-modes {
+  --control-background: color-mix(in srgb, var(--panel-rule) 35%, var(--panel));
+}
+
+.palette-wide-actions button,
+.input-modes button {
+  min-width: 0;
+  padding-inline: 2px;
+}
+
+@container palette (max-width: 124px) {
+  .palette-wide-actions svg,
+  .input-modes svg {
+    display: none;
+  }
+}
+
 .palette-grid button {
   min-width: 0;
-  min-height: 29px;
+  min-height: 24px;
   padding: 0;
+}
+
+.palette-grid svg,
+.palette-voice-strip svg {
+  flex: none;
+}
+
+.palette-wide-symbol {
+  grid-column: span 2;
+}
+
+.palette-type {
+  font:
+    italic 650 var(--detail-size) / 1 Georgia,
+    "Noto Serif",
+    serif;
 }
 
 :is(.project-dialog, .document-strip .import-actions) button {
