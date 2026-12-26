@@ -101,6 +101,16 @@ On a wide window the first rhythm row places seven written lengths from whole to
 
 The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
 
+## Tie two notes
+
+In a blank guitar score enter **0**, **Right**, **0**. Select the first open string on the staff or in TAB. Choose **Tie** in Rhythm or press **T**. The two quarters now sound as one sustained note. The arc appears in both views and each fret remains selectable. Press **T** on the first note again to separate the attacks. Undo restores the connection.
+
+- A tie goes from the selected tone to a matching pitch at the start of the very next event in the same voice. To tie across a bar line, end the first tone at the bar line and begin the next one there. A rest or a gap breaks the connection.
+- A matching tone on the same string takes priority. Otherwise the destination must be unambiguous. A different fingering can play the same pitch. Tying a chord tone leaves the other tones free to attack again. If several tones share a staff head, use TAB to select the individual strings.
+- Select the middle note of a chain to edit only its outgoing link. Remove a tie before changing the pitch or rhythm in a way that would break it. Dead notes and percussion cannot be tied.
+
+See [tie editing and storage](../../docs/compatibility/tie-editing.md) for whole-bar operations and older-reader limits.
+
 ## Write a dynamic
 
 Open **Guitar duo, 20 bars**. Select the first open E on Guitar 2 in TAB or on the staff. In **Notes**, choose **ppp**. Play the opening and listen for the quieter second guitar. Change its mark to **fff** and play again. Press **fff** once more to remove the mark. Undo restores it in one step.
@@ -244,7 +254,7 @@ The import walkthrough runs on Linux. For a manual control, start with the empty
 3. Press **Save** and note the assigned project number. Undo and Redo remain available in the same session. Each new explicit Save retains a version. After restarting Too Loud, choose the saved number from the project library. Play should now reproduce F♯4 with fresh session history.
 4. To leave an edited project, choose **Close project** and decide whether to save, discard or cancel. If the editor exits unexpectedly, the next open can offer the unsaved work separately. A recovery decision concerns the working copy. Earlier saved versions remain on disk.
 
-The native library is the `projects` directory in the application's local data directory. This [provisional format](../../docs/compatibility/song-storage.md) is for development. Keep original scores. It stores supported musical content and identities, excluding the import report and foreign file. It refuses unsupported features such as ties and percussion. The MIDI preview can play some scores the library cannot save. The snapshot limit is 8 MiB. If you shrink a large imported score before the first Save, Undo or Redo may reach an earlier state above that limit. The editor refuses that step and keeps your current work and history. You can continue editing and saving the smaller score.
+The native library is the `projects` directory in the application's local data directory. This [provisional format](../../docs/compatibility/song-storage.md) is for development. Keep original scores. It stores supported musical content and identities, excluding the import report and foreign file. It refuses unsupported features such as grace notes and percussion. The MIDI preview can play some scores the library cannot save. The snapshot limit is 8 MiB. If you shrink a large imported score before the first Save, Undo or Redo may reach an earlier state above that limit. The editor refuses that step and keeps your current work and history. You can continue editing and saving the smaller score.
 
 For browser development, the library is off by default. To test it, create a private directory and start Vite from the repository root in the same shell.
 

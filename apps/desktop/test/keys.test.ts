@@ -50,3 +50,13 @@ test("the window keeps the keys that move the focus, change the size or belong t
   expect(gestureFor(key("=", { ctrlKey: true }), false)).toBeNull();
   expect(gestureFor(key("c", { ctrlKey: true }), false)).toEqual({ do: "bars", command: "copy" });
 });
+
+test("T toggles a tie only on a fresh press without modifiers", () => {
+  expect(gestureFor(key("t"), false)).toEqual({ do: "toggleTie" });
+  expect(gestureFor(key("T"), true)).toEqual({ do: "toggleTie" });
+  expect(gestureFor(key("е", { code: "KeyT" }), false)).toEqual({ do: "toggleTie" });
+  for (const flag of ["altKey", "ctrlKey", "metaKey", "shiftKey", "repeat", "isComposing"] as const) {
+    expect(gestureFor(key("t", { [flag]: true }), false), flag).toBeNull();
+    expect(gestureFor(key("t", { [flag]: true }), true), flag).toBeNull();
+  }
+});

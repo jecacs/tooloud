@@ -41,11 +41,20 @@ async function checkWideRhythm(rhythm: Locator) {
     expect(position.hit, lengths[index]).toBe(true);
     right = position.x + position.width;
   }
-  const second = ["Dotted", "Double-dotted", "Triplet", "128th"];
+  const second = [
+    "Dotted",
+    "Double-dotted",
+    "Triplet",
+    "128th",
+    "Longer note length",
+    "Shorter note length",
+    "Tie",
+    "Natural",
+  ];
   let secondRow: number | undefined;
   for (const [index, name] of second.entries()) {
     const tool = rhythm.getByRole("button", { name, exact: true });
-    expect(await tool.isEnabled(), name).toBe(true);
+    expect(await tool.isEnabled(), name).toBe(name !== "Tie" && name !== "Natural");
     const box = await tool.boundingBox();
     const above = positions[index];
     if (!box || !above) throw new Error(`Missing rhythm position for ${name}.`);

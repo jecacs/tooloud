@@ -1149,7 +1149,7 @@ fn voices(
                         alloc.ties.push(Tie::new(from, id));
                         candidate.loss(
                             "tieDisplay",
-                            "The editor cannot draw the preserved tie.",
+                            "The tie is preserved for review. Importing tied scores for editing is unavailable.",
                             Some(source.location),
                         );
                     }

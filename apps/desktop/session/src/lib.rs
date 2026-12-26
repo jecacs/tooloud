@@ -20,6 +20,7 @@ mod project;
 mod protocol;
 mod refusal;
 mod scores;
+mod ties;
 
 use std::collections::HashMap;
 
@@ -170,7 +171,7 @@ impl Host {
             _ => None,
         };
         let before = session.revision();
-        let (reply, restored) = session.submit(call.intent)?;
+        let (reply, restored) = session.submit(call.intent, &wish)?;
         wish.reclamp(session.snapshot());
         if let Some(span) = restored {
             wish.follow(session.snapshot(), &span);
@@ -336,7 +337,11 @@ impl Session {
 
     /// Submits one action. After Undo and Redo it also returns where the music
     /// changed, because that may be far from the caret.
-    fn submit(&mut self, intent: Intent) -> Result<(Reply, Option<RegionSpan>), CallError> {
+    fn submit(
+        &mut self,
+        intent: Intent,
+        wish: &Wish,
+    ) -> Result<(Reply, Option<RegionSpan>), CallError> {
         self.editor.ensure_available()?;
         let operation = operation(&intent.operation)?;
         let expected = revision(&intent.expected)?;
@@ -364,7 +369,7 @@ impl Session {
                     None,
                 ));
             }
-            None => match self.plan(&intent) {
+            None => match self.plan(&intent, wish) {
                 Ok(Plan::Copy(clipboard)) => {
                     if self.editor.clipboard_operation_used(operation)? {
                         return Ok((conflicting_edit(operation), None));
@@ -573,7 +578,7 @@ impl Session {
         Some(instrument.fingerings_for(sounding.midi()))
     }
 
-    fn plan(&self, intent: &Intent) -> Result<Plan, Refused> {
+    fn plan(&self, intent: &Intent, wish: &Wish) -> Result<Plan, Refused> {
         let action = match &intent.action {
             Action::Undo => CoreAction::Undo,
             Action::Redo => CoreAction::Redo,
@@ -588,6 +593,12 @@ impl Session {
                 .map_err(Refused::Action);
             }
             Action::Edit { edits } => {
+                if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::SetTie(_))) {
+                    return Err(Refused::Action(refuse(
+                        "mixedTieEdits",
+                        "Toggle a tie in a separate edit.",
+                    )));
+                }
                 if edits.len() > 1 && edits.iter().any(Edit::is_dynamic) {
                     return Err(Refused::Action(refuse(
                         "mixedDynamicEdits",
@@ -606,7 +617,7 @@ impl Session {
                 }
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
-                    commands.push(self.command(edit, &commands)?);
+                    commands.push(self.command(edit, &commands, wish)?);
                 }
                 CoreAction::Edit {
                     commands,
@@ -617,7 +628,7 @@ impl Session {
         Ok(Plan::Change(action, None))
     }
 
-    fn command(&self, edit: &Edit, before: &[Command]) -> Result<Command, Refused> {
+    fn command(&self, edit: &Edit, before: &[Command], wish: &Wish) -> Result<Command, Refused> {
         Ok(match edit {
             Edit::InsertFret { at, value, stop } => {
                 let (voice, position) = self.place(at)?;
@@ -709,6 +720,9 @@ impl Session {
                 note: self.note(note)?,
                 enabled: *enabled,
             },
+            Edit::SetTie(TieEdit { from, to, enabled }) => wish
+                .tie_command(self.snapshot(), self.note(from)?, self.note(to)?, *enabled)
+                .map_err(Refused::Action)?,
             Edit::SetPalmMute(PalmMuteEdit { note, enabled }) => Command::SetPalmMute {
                 note: self.note(note)?,
                 enabled: *enabled,

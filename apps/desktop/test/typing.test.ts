@@ -36,7 +36,7 @@ async function press(...keys: string[]): Promise<void> {
       },
       false,
     );
-    if (!gesture) throw new Error(`the key ${text} means nothing`);
+    if (!gesture || gesture.do === "toggleTie") throw new Error(`unexpected typing key ${text}`);
     // Not waiting is the point: a musician does not wait either.
     void editor.perform(gesture);
   }

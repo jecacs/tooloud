@@ -128,6 +128,127 @@ fn events(project: &Project) -> &[Event] {
 }
 
 #[test]
+fn placed_references_tie_specific_chord_tones_across_bars() {
+    let b_open = NoteContent::Fretted(FrettedNote::new(pitch(Step::B, 3), fingering(2, 0)));
+    let first = place(
+        MeasureRef::Existing(bar(1)),
+        offset(3, 1),
+        quarter(),
+        vec![e_open(), b_open],
+    );
+    let second = place(
+        MeasureRef::Existing(bar(2)),
+        LocalOffset::ZERO,
+        quarter(),
+        vec![b_open, e_open()],
+    );
+    let connect = Command::AddTie {
+        from: NoteRef::Placed {
+            command: 0,
+            tone: 1,
+        },
+        to: NoteRef::Placed {
+            command: 1,
+            tone: 0,
+        },
+    };
+    let mut service = service(project(guitar(), []));
+    let request = request(
+        &service,
+        1,
+        edit([first, second, connect], Playability::Report),
+    );
+    let receipt = service.submit(request.clone()).unwrap();
+    let [
+        CommandResult::EventPlaced { notes: source, .. },
+        CommandResult::EventPlaced {
+            notes: destination, ..
+        },
+        tie,
+    ] = results(&receipt)
+    else {
+        panic!("two chords and one tie")
+    };
+    let (from, to) = (source[1], destination[0]);
+    assert_eq!(*tie, CommandResult::TieAdded { from, to });
+    assert_eq!(
+        service.snapshot().score().unwrap().ties(),
+        [Tie::new(from, to)]
+    );
+    for note in [from, to] {
+        let tone = service.snapshot().describe_note(note).unwrap();
+        assert_eq!(tone.midi(), Some(59));
+    }
+
+    submit(&mut service, 2, Action::Undo).unwrap();
+    assert!(service.snapshot().score().unwrap().ties().is_empty());
+    assert_eq!(service.submit(request).unwrap(), receipt);
+    assert!(events(service.snapshot()).is_empty());
+    submit(&mut service, 3, Action::Redo).unwrap();
+    assert_eq!(
+        service.snapshot().score().unwrap().ties(),
+        [Tie::new(from, to)]
+    );
+}
+
+#[test]
+fn placed_references_require_an_earlier_placement_and_a_real_tone() {
+    let measure = MeasureRef::Existing(bar(1));
+    let initial = project(guitar(), []);
+    let note = place(measure, LocalOffset::ZERO, quarter(), vec![e_open()]);
+    let inserted = Command::InsertNote {
+        voice: voice(),
+        position: MeasurePosition::new(bar(1), LocalOffset::ZERO),
+        value: quarter(),
+        input: NoteInput::Fret {
+            fingering: fingering(1, 0),
+            key: KeySignature::new(0).unwrap(),
+        },
+    };
+    let target = NoteRef::Existing(NoteId::new(7).unwrap());
+    for (prior, command, tone) in [
+        (vec![inserted], 0, 0),
+        (vec![rest(measure, 0)], 0, 0),
+        (vec![note.clone()], 0, 1),
+        (vec![note.clone()], 1, 0),
+        (vec![], 1, 0),
+        (vec![], usize::MAX, usize::MAX),
+    ] {
+        let index = prior.len();
+        let mut batch = prior;
+        batch.push(Command::AddTie {
+            from: NoteRef::Placed { command, tone },
+            to: target,
+        });
+        if index == 0 {
+            batch.push(note.clone());
+        }
+        let mut service = service(initial.clone());
+        assert_eq!(
+            submit(&mut service, 1, edit(batch, Playability::Report)),
+            Err(rejected(index, Rejection::NotPlacedNote { command, tone })),
+        );
+        assert!(events(service.snapshot()).is_empty());
+        assert_eq!(service.revision(), Revision::INITIAL);
+        assert_eq!(service.undo_stack().len(), 0);
+    }
+
+    let mut service = service(initial);
+    let formerly_invalid = Command::AddTie {
+        from: NoteRef::Inserted(0),
+        to: target,
+    };
+    assert_eq!(
+        submit(
+            &mut service,
+            1,
+            edit([note, formerly_invalid], Playability::Report)
+        ),
+        Err(rejected(1, Rejection::NotInsertedNote(0))),
+    );
+}
+
+#[test]
 fn append_a_chord_and_a_rest_in_one_history_step() {
     let original = Event::new(
         EventId::new(5).unwrap(),
@@ -887,4 +1008,108 @@ fn captured_contents_are_closed_to_trusted_and_delegated_proposals_and_work_stag
     assert_eq!(events(service.work(version).unwrap().candidate()).len(), 1);
     service.submit(trusted_edit).unwrap();
     assert_eq!(events(service.snapshot()).len(), 2);
+}
+
+#[test]
+fn placed_tie_endpoints_do_not_enter_proposals_or_delegated_work() {
+    let existing = NoteId::new(6).unwrap();
+    let initial = Event::new(
+        EventId::new(5).unwrap(),
+        MeasurePosition::new(bar(1), LocalOffset::ZERO),
+        quarter(),
+        Note::new(existing, e_open()),
+    )
+    .unwrap();
+    let mut service = service(project(guitar(), [initial]));
+    let target = Target::Measures {
+        part: PartId::new(4).unwrap(),
+        measures: vec![bar(1), bar(2)],
+    };
+    let delegated = service.grant(vec![target.clone()]).unwrap();
+    let granted = service
+        .grant_work(&WorkScope {
+            read: vec![target.clone()],
+            edit: vec![target],
+        })
+        .unwrap();
+    let mut work = service.work_delegate(granted);
+    let version = work.open(Playability::Report).unwrap();
+
+    let at = offset(1, 1);
+    let place = place(MeasureRef::Existing(bar(1)), at, quarter(), vec![e_open()]);
+    let inserted = Command::InsertNote {
+        voice: voice(),
+        position: MeasurePosition::new(bar(1), at),
+        value: quarter(),
+        input: NoteInput::Fret {
+            fingering: fingering(1, 0),
+            key: KeySignature::new(0).unwrap(),
+        },
+    };
+    let connect = |to| Command::AddTie {
+        from: NoteRef::Existing(existing),
+        to,
+    };
+    let batch = vec![
+        place,
+        connect(NoteRef::Placed {
+            command: 0,
+            tone: 0,
+        }),
+    ];
+    let malformed = vec![
+        inserted.clone(),
+        connect(NoteRef::Placed {
+            command: 0,
+            tone: 0,
+        }),
+    ];
+    let watermark = service.snapshot().identity_watermark();
+    for (commands, denied_at) in [(batch, 0), (malformed, 1)] {
+        let proposal = request(
+            &service,
+            1,
+            Action::Propose {
+                commands: commands.clone(),
+                playability: Playability::Report,
+            },
+        );
+        assert_eq!(service.submit(proposal.clone()), Err(CommandError::Denied));
+        assert_eq!(
+            service.delegate(delegated).submit(proposal),
+            Err(CommandError::Denied)
+        );
+        assert_eq!(
+            service
+                .work_delegate(granted)
+                .stage(version, WorkRevision::INITIAL, &commands),
+            Err(WorkError::OutOfScope { command: denied_at }),
+        );
+    }
+    assert_eq!(service.snapshot().identity_watermark(), watermark);
+    assert!(service.work(version).unwrap().changes().is_empty());
+
+    let commands = vec![inserted, connect(NoteRef::Inserted(0))];
+    service
+        .work_delegate(granted)
+        .stage(version, WorkRevision::INITIAL, &commands)
+        .unwrap();
+    let staged = service.work(version).unwrap().candidate();
+    let next = events(staged)[1].notes()[0].id();
+    assert_eq!(staged.score().unwrap().ties(), [Tie::new(existing, next)]);
+    let proposal = request(
+        &service,
+        1,
+        Action::Propose {
+            commands,
+            playability: Playability::Report,
+        },
+    );
+    assert!(matches!(
+        service.delegate(delegated).submit(proposal),
+        Ok(Receipt {
+            outcome: Outcome::Proposed { .. },
+            ..
+        })
+    ));
 }

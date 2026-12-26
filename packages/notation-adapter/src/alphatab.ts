@@ -3,6 +3,7 @@ import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
 import { buildDrawing, extraLedgerSpaces } from "./model.ts";
+import { drawTies } from "./ties.ts";
 
 export { loadNotationFonts } from "./fonts.ts";
 
@@ -39,8 +40,10 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     drawing.rows.printOn(renderer.canvas, scale);
     const overhang = keepSignsApart(renderer, scale);
     const pieces: Layout["pieces"][number][] = [];
+    const systems = new Map<number, number>();
     let size = { width: 0, height: 0 };
     renderer.partialRenderFinished.on((piece) => {
+      if (piece.firstMasterBarIndex >= 0) systems.set(piece.firstMasterBarIndex, pieces.length);
       pieces.push({
         box: { x: piece.x, y: piece.y, width: piece.width, height: piece.height },
         svg: withMusicFont(String(piece.renderResult), settings),
@@ -52,7 +55,8 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     // Not renderScore, which hides an exception in an event.
     renderer.renderTracks(drawing.score.tracks);
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
-    const geometry = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
+    const { geometry, ties } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
+    if (ties.length) drawTies(ties, score, drawing, systems, pieces);
     return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();

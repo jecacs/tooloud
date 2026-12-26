@@ -50,6 +50,7 @@ import {
   SHEET_WRITES,
   selectedNote,
   techniqueTarget,
+  tieGesture,
 } from "./editor.ts";
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
@@ -225,6 +226,7 @@ interface Props {
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
   readonly onDynamicReady: (state: EditorState, attack: boolean, bar: boolean) => void;
+  readonly onTieReady: (state: EditorState | null) => void;
   readonly onTechniqueReady: (state: EditorState | null) => void;
   readonly onEditingBlocked: (blocked: boolean) => void;
   readonly onBarActionsBlocked: (blocked: boolean) => void;
@@ -267,6 +269,7 @@ export function Score({
   inputGate,
   revealHiddenDraft,
   onDynamicReady,
+  onTieReady,
   onTechniqueReady,
   onEditingBlocked,
   onBarActionsBlocked,
@@ -516,7 +519,7 @@ export function Score({
     [acknowledgesDrawing, current, targetHidden],
   );
 
-  const dynamicPlaced = useCallback(
+  const writtenPositionVisible = useCallback(
     (target: EditorState, note: DynamicGesture["note"]) => {
       const outer = sheet.current;
       const inner = host.current;
@@ -543,14 +546,16 @@ export function Score({
     [acknowledgesDrawing, current, targetHidden, toneInk],
   );
 
-  const syncDynamics = useCallback(() => {
+  const syncWrittenTools = useCallback(() => {
     const attack = dynamicGesture(state, "mf");
     onDynamicReady(
       state,
-      attack !== null && dynamicPlaced(state, attack.note),
-      hasRemovableBarDynamic(state) && dynamicPlaced(state, null),
+      attack !== null && writtenPositionVisible(state, attack.note),
+      hasRemovableBarDynamic(state) && writtenPositionVisible(state, null),
     );
-  }, [dynamicPlaced, onDynamicReady, state]);
+    const tie = tieGesture(state);
+    onTieReady(tie && writtenPositionVisible(state, tie.edit.from) ? state : null);
+  }, [writtenPositionVisible, onDynamicReady, onTieReady, state]);
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
@@ -558,7 +563,10 @@ export function Score({
       if (gesture.do === "undo" || gesture.do === "redo" || gesture.do === "cancel") return true;
       if (noteOnly && (marked.range || target.range)) return false;
       if (isTechnique(gesture)) return !navigationPending() && !!toneInk(target, gesture.note);
-      if (gesture.do === "dynamic") return !navigationPending() && dynamicPlaced(target, gesture.note);
+      if (gesture.do === "dynamic") return !navigationPending() && writtenPositionVisible(target, gesture.note);
+      if (gesture.do === "tie") {
+        return target === marked && !navigationPending() && writtenPositionVisible(target, gesture.edit.from);
+      }
       const problem = target.problem;
       if (
         problem &&
@@ -576,7 +584,7 @@ export function Score({
           placementOf(target.page.score, activeTrack(target).part.part) === key,
       );
     },
-    [key, toneInk, marked.range, navigationPending, question, shown, stage, targetHidden, dynamicPlaced],
+    [key, toneInk, marked, navigationPending, question, shown, stage, targetHidden, writtenPositionVisible],
   );
   useLayoutEffect(() => {
     inputGate.current = readyForInput;
@@ -716,7 +724,7 @@ export function Score({
   ]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a viewport resize can change visibility without settling a new drawing
-  useLayoutEffect(syncDynamics, [height, room, syncDynamics]);
+  useLayoutEffect(syncWrittenTools, [height, room, syncWrittenTools]);
 
   function caretInSight() {
     const mark = caret.current;
@@ -818,6 +826,13 @@ export function Score({
       return;
     }
     const gesture = gestureFor({ ...event, repeat: false });
+    if (gesture?.do === "toggleTie") {
+      event.preventDefault();
+      if (event.repeat || !live) return;
+      const tie = tieGesture(live);
+      if (tie && readyForInput(live, tie)) void performInScore(tie, live);
+      return;
+    }
     if (gesture) {
       event.preventDefault();
       const press = event.code || event.key;
@@ -1074,7 +1089,7 @@ export function Score({
           takeOverScroll();
         }
         syncEditing();
-        syncDynamics();
+        syncWrittenTools();
       }}
       data-following={follow?.enabled || undefined}
     >

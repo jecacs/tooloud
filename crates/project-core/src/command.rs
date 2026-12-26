@@ -535,6 +535,13 @@ pub enum NoteRef {
     /// A note created by an earlier [`Command::InsertNote`] or
     /// [`Command::AddChordTone`] command in the same batch, by command index.
     Inserted(usize),
+    /// An ordinary tone created by an earlier [`Command::PlaceEvent`] in the same batch.
+    Placed {
+        /// Zero-based index of the placement command.
+        command: usize,
+        /// Zero-based index in [`CommandResult::EventPlaced`]'s notes.
+        tone: usize,
+    },
 }
 
 /// An explicit string choice for one note during a pitch-preserving retune.
@@ -1123,6 +1130,13 @@ pub enum Rejection {
     /// [`NoteRef::Inserted`] names a command that did not insert an ordinary
     /// note before this command.
     NotInsertedNote(usize),
+    /// [`NoteRef::Placed`] names a tone that no earlier placement produced.
+    NotPlacedNote {
+        /// Index of the referenced command.
+        command: usize,
+        /// Index of the requested tone.
+        tone: usize,
+    },
     /// No tie exists between `from` and `to`.
     UnknownTie {
         /// Source note.
@@ -1325,6 +1339,10 @@ impl fmt::Display for Rejection {
             Self::NotInsertedNote(index) => write!(
                 formatter,
                 "command {index} of the batch did not insert an ordinary note before this command"
+            ),
+            Self::NotPlacedNote { command, tone } => write!(
+                formatter,
+                "command {command} of the batch did not place tone {tone} before this command"
             ),
             Self::UnknownTie { from, to } => {
                 write!(formatter, "no tie exists from {from:?} to {to:?}")

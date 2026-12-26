@@ -51,6 +51,11 @@ export interface NoteView {
   readonly palmMute?: boolean;
   /** The articulation of this fretted tone. An absent value means off. */
   readonly articulation?: FrettedArticulation;
+  /** Existing tie endpoints, which may be outside the projected window. */
+  readonly tieFrom?: Name;
+  readonly tieTo?: Name;
+  /** The next tone available for a new tie from this tone. */
+  readonly tieCandidate?: Name;
   /** The name of the drum sound. Null for pitched notes. */
   readonly percussion: string | null;
   /** Playability findings in plain words. The music stays as it is. */
@@ -138,6 +143,8 @@ export interface ScoreWindow {
   readonly measureCount: number;
   readonly measures: readonly MeasureHead[];
   readonly parts: readonly PartView[];
+  /** Existing ties can be shown when playback order prevents local tie edits. */
+  readonly tieEditingUnavailable?: boolean;
 }
 
 // What a renderer gives back. Lengths are CSS pixels inside the drawing.

@@ -352,7 +352,8 @@ impl Grant {
                 Rejection::LinkedOccurrence { clip, .. } => readable(&Command::UnlinkClip { clip }),
                 Rejection::LetRingOnGrace(_)
                 | Rejection::PalmMuteOnGrace(_)
-                | Rejection::ArticulationOnGrace(_) => false,
+                | Rejection::ArticulationOnGrace(_)
+                | Rejection::NotPlacedNote { .. } => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {
                     let mut measures = snapshot.timeline().measures().iter();

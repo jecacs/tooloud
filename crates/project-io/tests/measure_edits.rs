@@ -5,9 +5,10 @@ mod fixture;
 use librecompose_project_core::{
     Action, Alteration, Clef, Command, CommandError, CommandResult, CommandService, Dynamic, Event,
     Fingering, KeySignature, LocalOffset, Measure, MeasureFormPlacement, MeasureKind,
-    MeasurePosition, MeasureRef, NoteContent, NoteValue, OrdinaryLength, Outcome, PercussionNote,
-    PercussionSoundId, PitchedNote, Playability, Project, Rational, Rejection, Request, Score,
-    SpelledPitch, Step, TimeSignature, Timeline, VoiceSlot, WrittenValue,
+    MeasurePosition, MeasureRef, NoteContent, NoteRef, NoteValue, OrdinaryLength, Outcome,
+    PercussionNote, PercussionSoundId, PitchedNote, Playability, Project, Rational, Rejection,
+    Request, Score, SessionId, SpelledPitch, Step, Tie, TimeSignature, Timeline, VoiceSlot,
+    WrittenValue,
 };
 use librecompose_project_io::{
     Assigned, Edit, Effect, Error, Intent, Request as Durable, SaveStart, Writer,
@@ -79,6 +80,234 @@ fn place(
         value: quarter(),
         notes,
     }
+}
+
+#[test]
+fn adopted_ties_survive_save_history_retries_and_recovery() {
+    let directory = TempProject::new().unwrap();
+    let project = score_only();
+    let chord = project.score().unwrap().voice(voice()).unwrap().events()[2]
+        .notes()
+        .iter()
+        .map(|note| note.content())
+        .collect::<Vec<_>>();
+    let put = |number, quarter| {
+        place(
+            voice(),
+            MeasureRef::Existing(bar(number)),
+            at(number, quarter).offset(),
+            chord.clone(),
+        )
+    };
+    let placed = |command| NoteRef::Placed { command, tone: 1 };
+    let connect = |from, to| Edit::AddTie { from, to };
+    let session = SessionId::new(1).unwrap();
+    let commands = vec![put(3, 3), put(4, 0), connect(placed(0), placed(1))];
+    let mut scratch = CommandService::open(project.clone(), session);
+    let first = scratch
+        .submit(Request {
+            project: project.id(),
+            session,
+            operation: op(1),
+            expected: project.revision(),
+            action: edit(commands.into_iter().map(Command::from).collect()),
+        })
+        .unwrap();
+    let Outcome::Edited { results, .. } = first.outcome else {
+        panic!("scratch edit")
+    };
+    let Some(CommandResult::TieAdded { from, to }) = results.last() else {
+        panic!("scratch tie")
+    };
+    let first_tie = Tie::new(*from, *to);
+    let saved = scratch.snapshot().clone();
+    let mut writer = Writer::adopt(directory.path(), &mut Some(scratch)).unwrap();
+    let v1 = save(&mut writer, 2);
+    assert_eq!(writer.history(), (1, 0));
+    assert_eq!(writer.version(v1).unwrap().project, saved);
+
+    let extend = writer.request(
+        op(3),
+        Intent::Edit(vec![
+            put(4, 1),
+            connect(NoteRef::Existing(*to), placed(0)),
+            put(5, 0),
+            put(5, 1),
+            connect(placed(2), placed(3)),
+        ]),
+    );
+    let bytes = extend.to_bytes().unwrap();
+    assert_eq!(Durable::from_bytes(&bytes).unwrap(), extend);
+    let action = editor_request(&extend);
+    let core = writer.submit_editor(action.clone()).unwrap().unwrap();
+    let Outcome::Edited { results, .. } = core.outcome else {
+        panic!("durable edit")
+    };
+    let [
+        CommandResult::EventPlaced {
+            notes: tail_notes, ..
+        },
+        CommandResult::TieAdded { from, to },
+        CommandResult::EventPlaced {
+            notes: left_notes, ..
+        },
+        CommandResult::EventPlaced {
+            notes: right_notes, ..
+        },
+        CommandResult::TieAdded {
+            from: left,
+            to: right,
+        },
+    ] = results.as_slice()
+    else {
+        panic!("three copied chords and two ties")
+    };
+    assert_eq!((*from, *to), (first_tie.to(), tail_notes[1]));
+    assert_eq!((*left, *right), (left_notes[1], right_notes[1]));
+    let second_tie = Tie::new(*from, *to);
+    let copied = Tie::new(*left, *right);
+    let extended = writer.current().unwrap().clone();
+    assert_eq!(
+        extended.score().unwrap().ties(),
+        [first_tie, second_tie, copied]
+    );
+    let accepted = writer.lookup(&extend).unwrap().unwrap();
+    assert!(matches!(&accepted.effect, Effect::Edited(_, ids) if ids.len() == 9));
+
+    writer
+        .submit_editor(next(&writer, 4, Action::Undo))
+        .unwrap();
+    assert_eq!(writer.current(), Some(&saved));
+    let generation = writer.generation();
+    assert!(writer.submit_editor(action).unwrap().is_none());
+    assert_eq!(writer.submit(&extend).unwrap(), accepted);
+    let mut conflict = extend.clone();
+    let Intent::Edit(edits) = &mut conflict.intent else {
+        unreachable!()
+    };
+    edits[4] = connect(
+        NoteRef::Placed {
+            command: 2,
+            tone: 0,
+        },
+        NoteRef::Placed {
+            command: 3,
+            tone: 0,
+        },
+    );
+    assert!(matches!(
+        writer.submit(&conflict),
+        Err(Error::OperationConflict)
+    ));
+    assert_eq!(writer.generation(), generation);
+    assert_eq!(writer.history(), (1, 1));
+    writer
+        .submit_editor(next(&writer, 5, Action::Redo))
+        .unwrap();
+    assert_eq!(writer.current(), Some(&extended));
+    let v2 = save(&mut writer, 6);
+    let saved_extended = writer.version(v2).unwrap().project;
+    let remove = writer.request(
+        op(7),
+        Intent::Edit(vec![Edit::RemoveTie {
+            from: second_tie.from(),
+            to: second_tie.to(),
+        }]),
+    );
+    assert_eq!(
+        Durable::from_bytes(&remove.to_bytes().unwrap()).unwrap(),
+        remove
+    );
+    let removal = writer.submit(&remove).unwrap();
+    assert!(matches!(removal.effect, Effect::Edited(_, ref ids) if ids.is_empty()));
+    let recovered = writer.current().unwrap().clone();
+    assert_eq!(recovered.score().unwrap().ties(), [first_tie, copied]);
+    assert_eq!(
+        recovered.identity_watermark(),
+        saved_extended.identity_watermark()
+    );
+    drop(writer);
+
+    let mut writer = Writer::open(directory.path()).unwrap();
+    assert_eq!(writer.current_version(), Some(v2));
+    assert_eq!(writer.current(), Some(&saved_extended));
+    assert_eq!(
+        writer.current().unwrap().revision(),
+        saved_extended.revision()
+    );
+    assert_eq!(
+        writer.version(v1).unwrap().project.score().unwrap().ties(),
+        [first_tie]
+    );
+    assert_eq!(
+        writer
+            .lookup(&Durable::from_bytes(&bytes).unwrap())
+            .unwrap(),
+        Some(accepted)
+    );
+    assert_eq!(writer.lookup(&remove).unwrap(), Some(removal));
+    assert_eq!(writer.history(), (0, 0));
+    let offer = writer.recovery_offer().unwrap();
+    assert_eq!(writer.recovery_snapshot(&offer).unwrap(), &recovered);
+    writer.accept_recovery(&offer).unwrap();
+    assert_eq!(writer.current(), Some(&recovered));
+    assert_eq!(writer.current().unwrap().revision(), recovered.revision());
+    assert_eq!(writer.history(), (0, 0));
+}
+
+#[test]
+fn invalid_tie_references_and_targets_preserve_history_and_counters() {
+    let directory = TempProject::new().unwrap();
+    let project = score_only();
+    let guitar = project.score().unwrap().voice(voice()).unwrap();
+    let first = &guitar.events()[0].notes()[0];
+    let later = guitar.events()[2].notes()[0].id();
+    let mut writer = Writer::create(directory.path(), project.clone(), &[]).unwrap();
+    let generation = writer.generation();
+    let placed = writer.request(
+        op(1),
+        Intent::Edit(vec![
+            place(
+                voice(),
+                MeasureRef::Existing(bar(3)),
+                at(3, 0).offset(),
+                vec![first.content()],
+            ),
+            Edit::AddTie {
+                from: NoteRef::Existing(first.id()),
+                to: NoteRef::Placed {
+                    command: 0,
+                    tone: 1,
+                },
+            },
+        ]),
+    );
+    assert!(matches!(
+        writer.submit_editor(editor_request(&placed)),
+        Err(Error::Invalid("placed tone reference"))
+    ));
+    let separated = writer.request(
+        op(1),
+        Intent::Edit(vec![Edit::AddTie {
+            from: NoteRef::Existing(first.id()),
+            to: NoteRef::Existing(later),
+        }]),
+    );
+    assert!(matches!(
+        writer.submit(&separated),
+        Err(Error::Command(error))
+            if matches!(*error, CommandError::Rejected { reason: Rejection::InvalidTie(_), .. })
+    ));
+    assert_eq!(writer.current(), Some(&project));
+    assert_eq!(writer.current().unwrap().revision(), project.revision());
+    assert_eq!(
+        writer.current().unwrap().identity_watermark(),
+        project.identity_watermark()
+    );
+    assert_eq!(writer.history(), (0, 0));
+    assert_eq!(writer.generation(), generation);
+    assert!(writer.lookup(&placed).unwrap().is_none());
+    assert!(writer.lookup(&separated).unwrap().is_none());
 }
 
 #[test]

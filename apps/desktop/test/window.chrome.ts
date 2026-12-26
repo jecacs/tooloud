@@ -557,7 +557,10 @@ test.concurrent("a riff with a rest, a chord, other lengths and frets 2 and 12 n
 test.concurrent("Tab reaches every region in a named order and skips disabled controls", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
   const { page } = window;
-  await window.press("0");
+  await window.change("0");
+  await window.press("ArrowRight");
+  await window.change("0");
+  await window.press("ArrowLeft");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   const transport = page.getByRole("region", { name: "MIDI preview" });
   const library = button("Project library, Unsaved score");
@@ -575,6 +578,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   }
   expect(await button("String above").isDisabled()).toBe(true);
   expect(await button("Add chord tone").isDisabled()).toBe(true);
+  expect(await button("Tie").isEnabled()).toBe(true);
 
   const first = [
     track,
@@ -630,6 +634,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "128th",
       "Longer note length",
       "Shorter note length",
+      "Tie",
       "Raise semitone",
       "Lower semitone",
       "String below",
@@ -699,7 +704,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   await sheet.focus();
   await window.press("r");
   expect(await window.text()).toContain("rest");
-  for (const label of ["Let ring", "Palm mute", "Dead note", "Staccato", "Accent", "Heavy accent", "Tenuto"]) {
+  for (const label of ["Tie", "Let ring", "Palm mute", "Dead note", "Staccato", "Accent", "Heavy accent", "Tenuto"]) {
     expect(await button(label).isDisabled()).toBe(true);
   }
   await button("Delete note or rest").focus();

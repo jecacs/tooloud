@@ -98,6 +98,12 @@ interface BarDecision {
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
 type TechniqueEdit = Extract<Edit, { do: "setLetRing" | "setPalmMute" | "setArticulation" }>;
+export interface TieGesture {
+  readonly do: "tie";
+  readonly basis: EditorState;
+  readonly edit: Extract<Edit, { do: "setTie" }>;
+}
+
 export type TechniqueKind = Exclude<TechniqueEdit["do"], "setArticulation"> | FrettedArticulation;
 
 export const TECHNIQUES = {
@@ -233,6 +239,7 @@ export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
   | TechniqueEdit
   | DynamicGesture
+  | TieGesture
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
@@ -256,6 +263,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "setPalmMute",
   "setArticulation",
   "dynamic",
+  "tie",
   "eraseDigit",
   "delete",
   "rest",
@@ -419,6 +427,8 @@ export class Editor {
 
   subscribeDynamicAvailability = this.#subscribeInputAvailability;
 
+  subscribeTieAvailability = this.#subscribeInputAvailability;
+
   subscribeFollowAvailability = this.#subscribeInputAvailability;
 
   followAvailable = (): boolean =>
@@ -444,6 +454,14 @@ export class Editor {
     !this.#inputBlock("editing a dynamic") &&
     !this.#projectBlock() &&
     !this.#project.prompt;
+
+  tieAvailable = (): boolean =>
+    !!this.#state &&
+    !this.#opening &&
+    !this.#inputBlock("editing a tie") &&
+    !this.#projectBlock() &&
+    !this.#project.prompt &&
+    tieGesture(this.#state) !== null;
 
   subscribeSongInformationAvailability = (listener: () => void): (() => void) => {
     const input = this.#subscribeInputAvailability(listener);
@@ -1266,6 +1284,16 @@ export class Editor {
       return Promise.resolve();
     }
     if (
+      gesture.do === "tie" &&
+      (admittedWindow !== gesture.basis.page.score ||
+        this.#state !== gesture.basis ||
+        !this.tieAvailable() ||
+        !matchesTie(gesture.basis, gesture) ||
+        !stillPlaced?.(gesture.basis))
+    ) {
+      return Promise.resolve();
+    }
+    if (
       isTechnique(gesture) &&
       (!techniqueSource ||
         admittedWindow !== techniqueSource.page.score ||
@@ -1342,6 +1370,12 @@ export class Editor {
             ) {
               return;
             }
+          }
+          if (
+            gesture.do === "tie" &&
+            (this.#state !== gesture.basis || this.#barBlock(false) || !stillPlaced?.(gesture.basis))
+          ) {
+            return;
           }
           if (isTechnique(gesture)) {
             const target = this.#state;
@@ -1585,7 +1619,11 @@ export class Editor {
       case "setPalmMute":
       case "setArticulation":
       case "dynamic":
-        await this.#submit({ do: "edit", edits: [gesture.do === "dynamic" ? gesture.edit : gesture] });
+      case "tie":
+        await this.#submit({
+          do: "edit",
+          edits: [gesture.do === "dynamic" || gesture.do === "tie" ? gesture.edit : gesture],
+        });
         return;
       case "letter":
         return this.#letter(gesture.letter);
@@ -2553,7 +2591,8 @@ export class Editor {
     const technique = action.do === "edit" ? action.edits.find(isTechnique) : undefined;
     const dynamic =
       action.do === "edit" && action.edits.some((edit) => edit.do === "setDynamic" || edit.do === "removeDynamic");
-    const anchoredNote = technique?.note ?? (dynamic ? before.selected : null);
+    const tie = action.do === "edit" ? action.edits.find((edit) => edit.do === "setTie") : undefined;
+    const anchoredNote = tie?.from ?? technique?.note ?? (dynamic ? before.selected : null);
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     // A musical history step follows its changed region in Rust. Song information has no region.
@@ -2583,7 +2622,7 @@ export class Editor {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
       if (lostTone) return reply;
-      const created = !dynamic && reply.change.kind === "edited" ? reply.change : null;
+      const created = !dynamic && !tie && reply.change.kind === "edited" ? reply.change : null;
       const restored =
         history &&
         !sameRevisionHistory &&
@@ -2609,9 +2648,11 @@ export class Editor {
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
-    } else if (dynamic) {
+    } else if (dynamic || tie) {
       this.#protectWaitingUndo();
-      const message = "The score changed. Choose the dynamic again on the current score.";
+      const message = tie
+        ? "The score changed. Select the tone on the current score and try Tie again."
+        : "The score changed. Choose the dynamic again on the current score.";
       this.#update({ problem: { kind: "refused", message } });
     } else if (!technique) {
       const message = "The score had changed. Press Enter to do this again, or Escape to leave it.";
@@ -3385,8 +3426,22 @@ export function selectedNote(state: EditorState): NoteView | null {
   return cell.notes.find((note) => note.note === state.selected) ?? null;
 }
 
-function dynamicBlocked(state: EditorState) {
+function anchoredEditBlocked(state: EditorState) {
   return state.typed || state.range || state.barDecision || (state.problem && state.problem.kind !== "refused");
+}
+
+/** The host supplies the exact outgoing edge or the sole eligible destination. */
+export function tieGesture(state: EditorState): TieGesture | null {
+  if (state.page.score.tieEditingUnavailable || anchoredEditBlocked(state)) return null;
+  const note = selectedNote(state);
+  const to = note?.tieTo ?? note?.tieCandidate;
+  if (!note || !to) return null;
+  return { do: "tie", basis: state, edit: { do: "setTie", from: note.note, to, enabled: note.tieTo === undefined } };
+}
+
+function matchesTie(state: EditorState, { edit }: TieGesture): boolean {
+  const available = tieGesture(state)?.edit;
+  return available?.from === edit.from && available.to === edit.to && available.enabled === edit.enabled;
 }
 
 export function dynamicAttack(state: EditorState) {
@@ -3408,7 +3463,7 @@ export function dynamicAttack(state: EditorState) {
 
 export function dynamicGesture(state: EditorState, level: DynamicLevel): DynamicGesture | null {
   const attack = dynamicAttack(state);
-  if (!attack?.editable || dynamicBlocked(state)) return null;
+  if (!attack?.editable || anchoredEditBlocked(state)) return null;
   const { note, position } = attack;
   return {
     do: "dynamic",
@@ -3418,11 +3473,11 @@ export function dynamicGesture(state: EditorState, level: DynamicLevel): Dynamic
 }
 
 export function hasRemovableBarDynamic(state: EditorState): boolean {
-  return !dynamicBlocked(state) && dynamicsInBar(currentBar(state)).removable.size > 0;
+  return !anchoredEditBlocked(state) && dynamicsInBar(currentBar(state)).removable.size > 0;
 }
 
 export function removeBarDynamic(state: EditorState, mark: DynamicMark): DynamicGesture | null {
-  if (mark.voice !== null || dynamicBlocked(state)) return null;
+  if (mark.voice !== null || anchoredEditBlocked(state)) return null;
   const bar = currentBar(state);
   const { staffMarks, removable } = dynamicsInBar(bar);
   const { onset } = mark;
@@ -3436,7 +3491,7 @@ export function removeBarDynamic(state: EditorState, mark: DynamicMark): Dynamic
 
 function matchesDynamic(state: EditorState, gesture: DynamicGesture): boolean {
   const { edit, note } = gesture;
-  if (dynamicBlocked(state) || state.page.staff !== edit.staff) return false;
+  if (anchoredEditBlocked(state) || state.page.staff !== edit.staff) return false;
   const bar = currentBar(state);
   if (bar.measure !== edit.measure || bar.voices.length !== 1) return false;
   if (note === null) {

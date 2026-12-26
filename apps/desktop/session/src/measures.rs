@@ -1,12 +1,15 @@
 //! Compiles whole-bar gestures into the existing trusted score edit path.
 
+use std::collections::{HashMap, HashSet};
+
 use librecompose_project_core::{
     Action, Capo, Command, Event, EventRef, InstrumentAssignment, LocalOffset, Measure,
     MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, MeasureRef, NoteContent,
-    Occurrence, Part, Playability, Project, Staff, TimeSignature, Timeline, Transposition, Tuning,
-    VoiceSlot, WrittenValue,
+    NoteRef, Occurrence, Part, Playability, Project, Staff, Tie, TimeSignature, Timeline,
+    Transposition, Tuning, VoiceSlot, WrittenValue,
 };
 
+use crate::ties;
 use crate::{BarAction, BarCommand, BarEndpoint, ClipboardStatus, Names, Refusal, refuse};
 
 const MAX_BARS: usize = 64;
@@ -34,7 +37,24 @@ impl Clipboard {
 #[derive(Debug)]
 struct Capture {
     bars: Vec<CapturedBar>,
+    ties: Vec<(CapturedTone, CapturedTone)>,
     new_ids: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CapturedTone {
+    bar: usize,
+    event: usize,
+    tone: usize,
+}
+
+impl CapturedTone {
+    fn placed(self, placements: &[Vec<usize>]) -> NoteRef {
+        NoteRef::Placed {
+            command: placements[self.bar][self.event],
+            tone: self.tone,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -164,9 +184,7 @@ pub(crate) fn plan(
                     ));
                 }
                 selection.clear(&mut commands)?;
-                for (source, target) in capture.bars.iter().zip(selection.bars) {
-                    source.place(&mut commands, MeasureRef::Existing(target.id()))?;
-                }
+                capture.overwrite(&mut commands, selection.bars)?;
             }
         }
         BarCommand::Duplicate => {
@@ -202,6 +220,7 @@ struct Selection<'a> {
     first: usize,
     bars: &'a [Measure],
     parts: &'a [Part],
+    ties: &'a [Tie],
 }
 
 impl<'a> Selection<'a> {
@@ -242,20 +261,18 @@ impl<'a> Selection<'a> {
                 "Whole-bar editing in a multipart score requires up to eight standard guitars with no capo, octave-down transposition, one staff and voice 1 per guitar.",
             ));
         }
-        if !timeline.repeat_markers().is_empty() || timeline.form().ne(grid.iter().map(Measure::id))
-        {
+        if !ties::linear(timeline) {
             return Err(refuse(
                 "barRepeatsUnsupported",
                 "Whole-bar editing requires a score in written performance order without repeats.",
             ));
         }
-        if !score.ties().is_empty() {
-            return Err(refuse(
-                "barTiesUnsupported",
-                "Whole-bar editing cannot preserve ties in this score.",
-            ));
-        }
-        let selection = Self { first, bars, parts };
+        let selection = Self {
+            first,
+            bars,
+            parts,
+            ties: score.ties(),
+        };
         if selection
             .staves()
             .flat_map(|staff| staff.voices())
@@ -300,6 +317,7 @@ impl<'a> Selection<'a> {
             })
             .collect::<Result<_, Refusal>>()?;
         let mut new_ids = 0;
+        let mut captured_notes = HashMap::new();
         for (index, (bar, voice, event)) in self.events().enumerate() {
             let tones = event.notes().len();
             if tones > MAX_CHORD_TONES {
@@ -312,6 +330,17 @@ impl<'a> Selection<'a> {
             if index >= MAX_COMMANDS || new_ids > MAX_NEW_IDS {
                 return Err(bar_limit());
             }
+            let event_index = bars[bar].events.len();
+            for (tone, note) in event.notes().iter().enumerate() {
+                captured_notes.insert(
+                    note.id(),
+                    CapturedTone {
+                        bar,
+                        event: event_index,
+                        tone,
+                    },
+                );
+            }
             bars[bar].events.push(CapturedEvent {
                 voice,
                 offset: event.position().offset(),
@@ -319,7 +348,25 @@ impl<'a> Selection<'a> {
                 notes: event.notes().iter().map(|note| note.content()).collect(),
             });
         }
-        Ok(Capture { bars, new_ids })
+        let ties = self
+            .ties
+            .iter()
+            .filter_map(|tie| {
+                Some((
+                    *captured_notes.get(&tie.from())?,
+                    *captured_notes.get(&tie.to())?,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let events: usize = bars.iter().map(|bar| bar.events.len()).sum();
+        if events + ties.len() > MAX_COMMANDS {
+            return Err(bar_limit());
+        }
+        Ok(Capture {
+            bars,
+            ties,
+            new_ids,
+        })
     }
 
     fn clear(&self, commands: &mut Vec<Command>) -> Result<(), Refusal> {
@@ -465,18 +512,52 @@ impl Capture {
         if self.new_ids + self.bars.len() > MAX_NEW_IDS {
             return Err(bar_limit());
         }
+        let mut placements = Vec::with_capacity(self.bars.len());
         for bar in &self.bars {
             let insert_at = commands.len();
             push(commands, insert(before, bar.meter))?;
-            bar.place(commands, MeasureRef::Inserted(insert_at))?;
+            placements.push(bar.place(commands, MeasureRef::Inserted(insert_at))?);
+        }
+        self.place_ties(commands, &placements)
+    }
+
+    fn overwrite(&self, commands: &mut Vec<Command>, targets: &[Measure]) -> Result<(), Refusal> {
+        let placements = self
+            .bars
+            .iter()
+            .zip(targets)
+            .map(|(bar, target)| bar.place(commands, MeasureRef::Existing(target.id())))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.place_ties(commands, &placements)
+    }
+
+    fn place_ties(
+        &self,
+        commands: &mut Vec<Command>,
+        placements: &[Vec<usize>],
+    ) -> Result<(), Refusal> {
+        for &(from, to) in &self.ties {
+            push(
+                commands,
+                Command::AddTie {
+                    from: from.placed(placements),
+                    to: to.placed(placements),
+                },
+            )?;
         }
         Ok(())
     }
 }
 
 impl CapturedBar {
-    fn place(&self, commands: &mut Vec<Command>, measure: MeasureRef) -> Result<(), Refusal> {
+    fn place(
+        &self,
+        commands: &mut Vec<Command>,
+        measure: MeasureRef,
+    ) -> Result<Vec<usize>, Refusal> {
+        let mut placements = Vec::with_capacity(self.events.len());
         for event in &self.events {
+            placements.push(commands.len());
             push(
                 commands,
                 Command::PlaceEvent {
@@ -488,7 +569,7 @@ impl CapturedBar {
                 },
             )?;
         }
-        Ok(())
+        Ok(placements)
     }
 }
 
@@ -550,6 +631,42 @@ fn check_insertion(project: &Project, before: usize, added: usize) -> Result<(),
             "barTempoUnsupported",
             "Adding bars here would change authored tempo context. Choose a position after the opening tempo.",
         ));
+    }
+    if let Some(previous) = before
+        .checked_sub(1)
+        .and_then(|index| timeline.measures().get(index))
+        && let Some(next) = timeline.measures().get(before)
+        && let Some(score) = project.score()
+        && !score.ties().is_empty()
+    {
+        let previous = previous.id();
+        let next = next.id();
+        let mut sources = HashSet::new();
+        let mut targets = HashSet::new();
+        for event in score
+            .parts()
+            .iter()
+            .flat_map(Part::staves)
+            .flat_map(Staff::voices)
+            .flat_map(|voice| voice.events())
+        {
+            let measure = event.position().measure();
+            if measure == previous {
+                sources.extend(event.notes().iter().map(|note| note.id()));
+            } else if measure == next {
+                targets.extend(event.notes().iter().map(|note| note.id()));
+            }
+        }
+        if score
+            .ties()
+            .iter()
+            .any(|tie| sources.contains(&tie.from()) && targets.contains(&tie.to()))
+        {
+            return Err(refuse(
+                "barInsertionSplitsTie",
+                "Inserting bars here would split a tie. Choose another bar line or remove the tie first.",
+            ));
+        }
     }
     Ok(())
 }

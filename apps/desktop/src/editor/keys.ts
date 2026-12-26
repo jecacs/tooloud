@@ -25,7 +25,7 @@ export function isSaveShortcut(event: Key & Pick<KeyboardEvent, "isComposing">, 
  * Keys that this returns null for keep their usual meaning. Tab always leaves
  * the score, so nobody gets stuck in it.
  */
-export function gestureFor(event: Key, mac = isMac): Gesture | null {
+export function gestureFor(event: Key, mac = isMac): Gesture | { readonly do: "toggleTie" } | null {
   const { altKey: alt, shiftKey: shift } = event;
   const key = latin(event);
   const command = mac ? event.metaKey : event.ctrlKey;
@@ -104,6 +104,9 @@ export function gestureFor(event: Key, mac = isMac): Gesture | null {
       return event.repeat ? null : { do: "delete" };
     case "Insert":
       return !mac && !shift && !event.repeat ? { do: "bars", command: "insertBefore" } : null;
+    case "t":
+    case "T":
+      return !shift && !event.repeat ? { do: "toggleTie" } : null;
     case "r":
     case "R":
       return { do: "rest" };

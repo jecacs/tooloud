@@ -16,6 +16,7 @@ import {
   TECHNIQUES,
   type TechniqueKind,
   techniqueEdit,
+  tieGesture,
 } from "../editor/editor.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
@@ -48,7 +49,6 @@ const measureTools: readonly PlannedTool[] = [
 ];
 
 const rhythmTools: readonly PlannedTool[] = [
-  ["Tie", "tie"],
   ["Natural", "natural"],
   ["Fermata", "fermata"],
 ];
@@ -114,6 +114,7 @@ export function Palette({
   editor,
   state,
   techniqueReady = false,
+  tieReady = false,
   dynamicAttackReady = false,
   dynamicBarReady = false,
   editingBlocked = false,
@@ -122,6 +123,7 @@ export function Palette({
   readonly editor: Editor;
   readonly state: EditorState;
   readonly techniqueReady?: boolean;
+  readonly tieReady?: boolean;
   readonly dynamicAttackReady?: boolean;
   readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
@@ -135,6 +137,16 @@ export function Palette({
     const active = editor.state();
     if (active && active.view !== view) onUse({ do: "view", view });
   };
+  const tie = tieGesture(state);
+  const tieUnavailable = state.page.score.tieEditingUnavailable
+    ? "Tie editing is unavailable in this score"
+    : state.typed
+      ? "Finish or cancel the pending fret"
+      : state.range
+        ? "Clear the bar selection to edit one tie"
+        : tie
+          ? "Wait for the selected tone to be ready"
+          : "Select a tone with an eligible next note";
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
   const triplet = isTriplet(value);
@@ -409,6 +421,18 @@ export function Palette({
             onUse={perform({ do: "length", by: -1 })}
           >
             <Icon name="minus" />
+          </Tool>
+          <Tool
+            label="Tie"
+            hint="T"
+            pressed={note?.tieTo !== undefined}
+            disabled={!tieReady || !tie}
+            disabledReason={tieUnavailable}
+            onUse={() => {
+              if (tie && tieReady) perform(tie)();
+            }}
+          >
+            <PaletteGlyph name="tie" />
           </Tool>
           {planned(rhythmTools, "This notation edit is unavailable")}
         </fieldset>

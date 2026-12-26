@@ -1,6 +1,25 @@
 import type { model, rendering, Settings } from "@coderline/alphatab/core";
-import type { CellBox, Geometry, Layout, LinesBox, NoteBox, View } from "./contract.ts";
+import type { CellBox, Geometry, Layout, LinesBox, NoteBox, NoteView, View } from "./contract.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
+
+interface ChordLimits {
+  left: number;
+  right: number;
+  headsByHeight?: Map<number, { left: number; right: number }>;
+}
+
+/** An existing tie end with its box, the other tones of its beat and its system. */
+export interface TieAnchor {
+  readonly tone: NoteView;
+  readonly box: NoteBox["box"];
+  readonly chord: Readonly<ChordLimits>;
+  readonly lines: LinesBox;
+  readonly beatLeft: number;
+  readonly voice: number;
+  readonly bar: number;
+  /** The first bar index, also used to identify the SVG piece of the system. */
+  readonly system: number;
+}
 
 /** Translates the places that alphaTab reports into places of our notes, cells and lines. */
 export function readGeometry(
@@ -8,10 +27,11 @@ export function readGeometry(
   lookup: rendering.BoundsLookup,
   settings: Settings,
   pieces: Layout["pieces"],
-): Geometry {
+): { geometry: Geometry; ties: readonly TieAnchor[] } {
   const notes: NoteBox[] = [];
   const cells: CellBox[] = [];
   const lines: LinesBox[] = [];
+  const ties: TieAnchor[] = [];
   const staves = new Set<model.Bar>();
   const { scale } = settings.display;
   let painted: ReadonlyMap<number, readonly number[]> | null = null;
@@ -22,9 +42,12 @@ export function readGeometry(
     // A fretted bar comes twice, first as the staff and then as the tab.
     const view: View = staves.has(bounds.bar) ? "tab" : "staff";
     staves.add(bounds.bar);
-    lines.push(linesOf(drawn, bounds, view, settings));
+    const line = linesOf(drawn, bounds, view, settings);
+    lines.push(line);
     if (view === "staff") cells.push(...cellsOf(drawn, bounds));
     for (const beat of bounds.beats) {
+      const first = notes.length;
+      let chord: ChordLimits | undefined;
       let shift = 0;
       if (view === "staff" && bounds.bar.isMultiVoice) {
         painted ??= readHeads(pieces);
@@ -37,21 +60,55 @@ export function readGeometry(
         const x = view === "tab" ? beat.onNotesX - box.w / 2 : box.x + shift;
         // For a number that shares its string, it reports the whole row.
         const row = view === "tab" ? drawing.rows.placeOf(note) : null;
-        notes.push({
-          note: known.view.note,
-          event: known.event,
-          view,
-          box: {
-            x: x + (row ? row.left * scale : 0),
-            y: box.y,
-            width: row ? row.width * scale : box.w,
-            height: box.h,
-          },
+        const placed = {
+          x: x + (row ? row.left * scale : 0),
+          y: box.y,
+          width: row ? row.width * scale : box.w,
+          height: box.h,
+        };
+        const tone = known.view;
+        notes.push({ note: tone.note, event: known.event, view, box: placed });
+        if (!(tone.tieFrom || tone.tieTo) || !tone.written || note.isPercussion || tone.articulation === "dead")
+          continue;
+        const master = bounds.masterBarBounds;
+        const system = master.staffSystemBounds?.bars[0]?.index;
+        const voice = drawn.bar.voices[beat.beat.voice.index]?.voice;
+        if (system === undefined || voice === undefined) continue;
+        chord ??= { left: Infinity, right: -Infinity };
+        ties.push({
+          tone,
+          box: placed,
+          chord,
+          lines: line,
+          beatLeft: beat.visualBounds.x,
+          voice,
+          bar: master.index,
+          system,
         });
+      }
+      if (chord) {
+        // A tie leaves the chord horizontally clear of its other heads or fret digits.
+        if (view === "staff" && notes.length - first > 1) chord.headsByHeight = new Map();
+        for (let index = first; index < notes.length; index++) {
+          const box = notes[index]?.box;
+          if (!box) continue;
+          chord.left = Math.min(chord.left, box.x);
+          chord.right = Math.max(chord.right, box.x + box.width);
+          if (chord.headsByHeight) {
+            const y = box.y + box.height / 2;
+            const row = chord.headsByHeight.get(y);
+            if (row) {
+              row.left = Math.min(row.left, box.x);
+              row.right = Math.max(row.right, box.x);
+            } else {
+              chord.headsByHeight.set(y, { left: box.x, right: box.x });
+            }
+          }
+        }
       }
     }
   }
-  return { notes, cells, lines };
+  return { geometry: { notes, cells, lines }, ties };
 }
 
 /** alphaTab reports the lower edge of the top line. The lines repeat at a fixed distance. */

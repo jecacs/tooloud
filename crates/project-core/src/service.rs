@@ -40,7 +40,7 @@ use crate::proposal::{Built, Heard, Pending, Review, State, Versions, cells_of};
 use crate::scope::Grant;
 use crate::{
     Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Effect, Evidence,
-    GraceNoteSource, GrantId, MeasureId, NoteId, NoteSource, Occurrence, OperationId,
+    GraceNoteSource, GrantId, MeasureId, NoteId, NoteRef, NoteSource, Occurrence, OperationId,
     PlacementChange, Playability, Project, ProjectId, Proposal, ProposalId, RegionSpan, Rejection,
     Request, ReviewId, Revision, Selection, SessionId, StaffId, StructureError, Target,
     TransactionId, VoiceSlot, WorkVersion, WorkVersionId,
@@ -959,6 +959,14 @@ impl CommandService {
                     matches!(
                         command,
                         Command::PlaceEvent { .. }
+                            | Command::AddTie {
+                                from: NoteRef::Placed { .. },
+                                ..
+                            }
+                            | Command::AddTie {
+                                to: NoteRef::Placed { .. },
+                                ..
+                            }
                             | Command::SetLetRing { .. }
                             | Command::SetPalmMute { .. }
                             | Command::SetArticulation { .. }

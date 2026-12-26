@@ -166,7 +166,10 @@ fn material(page: &Json, track: usize, number: usize) -> Vec<Json> {
             cell.as_object_mut().unwrap().remove("event");
             if let Some(notes) = cell.get_mut("notes").and_then(Json::as_array_mut) {
                 for note in notes {
-                    note.as_object_mut().unwrap().remove("note");
+                    let fields = note.as_object_mut().unwrap();
+                    fields.remove("note");
+                    // This derived suggestion names another note in the current revision.
+                    fields.remove("tieCandidate");
                 }
             }
             cell
@@ -517,6 +520,18 @@ fn copy_cut_clear_and_paste_keep_each_track_and_confirm_hidden_music() {
     let replaced = &result["page"];
     assert_eq!(replaced["staff"], view["staff"]);
     assert_eq!(replaced["score"]["measureCount"], 20);
+    let original = music(&copied, 1, 1);
+    let restored = music(replaced, 1, 3);
+    for pair in [&original, &restored] {
+        assert_eq!(
+            pair[0]["notes"][0]["tieCandidate"],
+            pair[1]["notes"][0]["note"]
+        );
+    }
+    assert_ne!(
+        original[1]["notes"][0]["note"],
+        restored[1]["notes"][0]["note"]
+    );
     for (source, target) in [(1, 3), (2, 4)] {
         for track in 0..2 {
             assert_eq!(

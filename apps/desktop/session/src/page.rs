@@ -6,17 +6,19 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    Clef, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
-    MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, SpelledPitch, StaffId,
-    Step, TempoMap, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
+    Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
+    MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan,
+    SpelledPitch, StaffId, Step, TempoMap, TupletRatio, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::names::Names;
 use crate::protocol::{
     Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark, Edge,
     Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView,
-    Pitch, ScoreWindow, StaffView, Stop, VoiceView, exact,
+    Pitch, Refusal, ScoreWindow, StaffView, Stop, VoiceView, exact,
 };
+
+use crate::ties::Ties;
 
 /// A cell with its place in time.
 struct TimedCell {
@@ -123,6 +125,21 @@ impl Wish {
             requested_caret,
             window,
         })
+    }
+
+    pub(crate) fn tie_command(
+        &self,
+        project: &Project,
+        from: NoteId,
+        to: NoteId,
+        enabled: bool,
+    ) -> Result<Command, Refusal> {
+        Ties::new(project, self.window.first, self.window.count).command(
+            self.active,
+            from,
+            to,
+            enabled,
+        )
     }
 
     /// Rebuilds the bounds against the current grid before any projection.
@@ -235,7 +252,8 @@ pub(crate) fn page(
     let measures = project.timeline().measures();
     let window = &measures[first..first + count];
     let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
-    let notes = note_views(project, names, &window_ids);
+    let ties = Ties::new(project, first, count);
+    let notes = note_views(project, names, &window_ids, &ties);
     let mut stops = Vec::new();
     let mut parts = Vec::new();
     for part in project.score().map_or(&[][..], |score| score.parts()) {
@@ -333,6 +351,7 @@ pub(crate) fn page(
                 })
                 .collect(),
             parts,
+            tie_editing_unavailable: !ties.editable(),
         },
         staff: names.staves.name(active.staff()),
         voice: active.voice().get(),
@@ -381,7 +400,9 @@ fn note_views(
     project: &Project,
     names: &mut Names,
     window: &HashSet<MeasureId>,
+    ties: &Ties<'_>,
 ) -> HashMap<NoteId, NoteView> {
+    let candidates = ties.candidates();
     let mut findings: HashMap<NoteId, Vec<String>> = HashMap::new();
     for diagnostic in project.diagnostics() {
         for note in diagnostic.notes() {
@@ -404,6 +425,9 @@ fn note_views(
                 let_ring: note.let_ring(),
                 palm_mute: note.palm_mute(),
                 articulation: note.articulation().map(Articulation::from),
+                tie_from: ties.from(note.note).map(|id| names.notes.name(id)),
+                tie_to: ties.to(note.note).map(|id| names.notes.name(id)),
+                tie_candidate: candidates.get(&note.note).map(|&id| names.notes.name(id)),
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };

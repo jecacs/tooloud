@@ -24,6 +24,11 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
             "Another action already used this operation number.",
         ),
         CommandError::Rejected { reason, .. } => rejection(reason),
+        CommandError::Invalid(
+            error @ (StructureError::TiePitchMismatch { .. }
+            | StructureError::InvalidTieAdjacency { .. }
+            | StructureError::DeadTie(_)),
+        ) => invalid_tie(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
     }
 }
@@ -71,12 +76,7 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "articulationOnGrace",
             "Choose a fretted note with written duration for this articulation.",
         ),
-        Rejection::InvalidTie(error) if matches!(error.as_ref(), StructureError::DeadTie(_)) => {
-            refuse(
-                "deadTie",
-                "A Dead note cannot be tied. Remove the tie before applying Dead.",
-            )
-        }
+        Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
             "unknownEvent",
@@ -111,6 +111,24 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
         ),
         Rejection::Note(error) => edit(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
+    }
+}
+
+fn invalid_tie(error: &StructureError) -> Refusal {
+    match error {
+        StructureError::DeadTie(_) => refuse(
+            "deadTie",
+            "A Dead note cannot be tied. Remove the tie before applying Dead.",
+        ),
+        StructureError::TiePitchMismatch { .. } => refuse(
+            "tiePitchMismatch",
+            "A tie needs the same sounding pitch at both ends. Remove the tie before changing this pitch.",
+        ),
+        StructureError::InvalidTieAdjacency { .. } => refuse(
+            "invalidTieAdjacency",
+            "Tied notes must meet without a gap. Remove the tie before changing their timing.",
+        ),
+        _ => refuse("invalidTie", "The resulting tie is invalid in this score."),
     }
 }
 

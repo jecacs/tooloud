@@ -89,6 +89,7 @@ interface AppProps {
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
+  const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [fixedPage, setFixedPage] = useState(false);
@@ -99,6 +100,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const revealHiddenDraft = useRef<(() => boolean) | null>(null);
   const [editingBlocked, setEditingBlocked] = useState(false);
   const [barActionsBlocked, setBarActionsBlocked] = useState(false);
+  const [tieReady, setTieReady] = useState<EditorState | null>(null);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
   const [dynamicReady, setDynamicReady] = useState<{ state: EditorState; attack: boolean; bar: boolean } | null>(null);
   const onDynamicReady = useCallback((state: EditorState, attack: boolean, bar: boolean) => {
@@ -162,8 +164,19 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     });
   };
 
-  const performInScore = (gesture: Gesture, live: EditorState): Promise<void> =>
-    leavesWindow(live, gesture) ? navigate(gesture) : editor.perform(gesture, live.page.score);
+  const performInScore = (gesture: Gesture, live: EditorState): Promise<void> => {
+    if (gesture.do === "tie") {
+      const drawing = inputGate.current;
+      const placed = (target: EditorState) =>
+        drawing !== null && inputGate.current === drawing && !chooserOpen(editor, target) && drawing(target, gesture);
+      if (live !== state || tieReady !== live || importPanelOpen || !editor.tieAvailable() || !placed(live))
+        return Promise.resolve();
+      const done = editor.perform(gesture, live.page.score, placed);
+      focusScore();
+      return done;
+    }
+    return leavesWindow(live, gesture) ? navigate(gesture) : editor.perform(gesture, live.page.score);
+  };
   const goToBar = (bar: number, onReveal?: () => void) => navigate({ do: "goto", bar }, onReveal);
 
   useEffect(() => {
@@ -250,6 +263,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   };
   const onPaletteInput = (gesture: Gesture) => {
     const live = editor.state();
+    if (gesture.do === "tie") {
+      if (live) void performInScore(gesture, live);
+      return;
+    }
     if (gesture.do === "dynamic") {
       const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
       if (
@@ -366,6 +383,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           state={state}
           techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
+          tieReady={tieAvailable && tieReady === state && !importPanelOpen}
           dynamicAttackReady={dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
           dynamicBarReady={dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked}
@@ -384,6 +402,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             drawingGate={drawingGate}
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
+            onTieReady={setTieReady}
             onTechniqueReady={setTechniqueReady}
             onDynamicReady={onDynamicReady}
             onEditingBlocked={setEditingBlocked}

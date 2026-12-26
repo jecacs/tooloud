@@ -51,6 +51,14 @@ impl<'de, const N: usize> Deserialize<'de> for Hex<N> {
 pub(crate) struct List<T, const N: usize>(pub Vec<T>);
 
 impl<T, const N: usize> List<T, N> {
+    fn empty() -> Self {
+        Self(Vec::new())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn map_from<U>(
         input: &[U],
         convert: impl FnMut(&U) -> Result<T, Error>,
@@ -520,20 +528,29 @@ impl Stop {
 #[serde(deny_unknown_fields)]
 struct ScoreRecord {
     parts: List<PartRecord, { Score::MAX_PARTS }>,
+    #[serde(default = "List::empty", skip_serializing_if = "List::is_empty")]
+    ties: List<(Id, Id), { Score::MAX_TIES }>,
 }
 
 impl ScoreRecord {
     fn from_score(score: &Score) -> Result<Self, Error> {
-        if !score.ties().is_empty() {
-            return Err(Error::Unsupported("ties"));
-        }
         Ok(Self {
             parts: List::map_from(score.parts(), PartRecord::from_part)?,
+            ties: List::map_from(score.ties(), |tie| {
+                Ok((Hex(tie.from().to_bytes()), Hex(tie.to().to_bytes())))
+            })?,
         })
     }
 
     fn into_score(self) -> Result<Score, Error> {
-        Ok(Score::new(self.parts.unpack(PartRecord::into_part)?)?)
+        let score = Score::new(self.parts.unpack(PartRecord::into_part)?)?;
+        let ties = self.ties.unpack(|(from, to)| {
+            Ok(Tie::new(
+                NoteId::from_bytes(from.0)?,
+                NoteId::from_bytes(to.0)?,
+            ))
+        })?;
+        Ok(score.with_ties(ties)?)
     }
 }
 
@@ -1124,6 +1141,124 @@ mod tests {
             load(&electric(&ten)),
             Err(Error::Value(ValueError::TooManyElectricGuitarStrings(10)))
         ));
+    }
+
+    #[test]
+    fn snapshot_preserves_ordered_tie_endpoints() {
+        let project = fixture::Fixture::shared(120).project;
+        let voice = fixture::voice();
+        let content = project.score().unwrap().parts()[0].staves()[0].voices()[0].events()[0]
+            .notes()[0]
+            .content();
+        let session = SessionId::new(1).unwrap();
+        let mut service = CommandService::open(project, session);
+        let place = (0..3)
+            .map(|quarter| Command::PlaceEvent {
+                voice,
+                measure: MeasureRef::Existing(fixture::bar(3)),
+                offset: fixture::at(3, quarter).offset(),
+                value: fixture::quarter(),
+                notes: vec![content],
+            })
+            .collect();
+        let request = |project: &Project, operation, commands| Request {
+            project: project.id(),
+            session,
+            operation: fixture::op(operation),
+            expected: project.revision(),
+            action: Action::Edit {
+                commands,
+                playability: Playability::Report,
+            },
+        };
+        let Outcome::Edited { results, .. } = service
+            .submit(request(service.snapshot(), 1, place))
+            .unwrap()
+            .outcome
+        else {
+            panic!("three notes placed")
+        };
+        let notes: Vec<_> = results
+            .iter()
+            .map(|result| match result {
+                CommandResult::EventPlaced { notes, .. } => notes[0],
+                _ => panic!("placed event"),
+            })
+            .collect();
+        let load = |snapshot: &Snapshot| Snapshot::load(snapshot.payload.to_vec(), snapshot.digest);
+        let untied = Snapshot::new(service.snapshot().clone()).unwrap();
+        assert_eq!(load(&untied).unwrap().project, untied.project);
+        let ties = [Tie::new(notes[1], notes[2]), Tie::new(notes[0], notes[1])];
+        let commands = ties
+            .map(|tie| Command::AddTie {
+                from: NoteRef::Existing(tie.from()),
+                to: NoteRef::Existing(tie.to()),
+            })
+            .into();
+        service
+            .submit(request(service.snapshot(), 2, commands))
+            .unwrap();
+        let tied = Snapshot::new(service.snapshot().clone()).unwrap();
+        assert_eq!(load(&tied).unwrap().project.score().unwrap().ties(), ties);
+        assert_eq!(load(&tied).unwrap().payload, tied.payload);
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyScore {
+            parts: List<PartRecord, { Score::MAX_PARTS }>,
+        }
+        let score = |snapshot: &Snapshot| {
+            let value: serde_json::Value = serde_json::from_slice(&snapshot.payload).unwrap();
+            value["score"].to_string()
+        };
+        let legacy = serde_json::from_str::<LegacyScore>(&score(&untied)).unwrap();
+        assert_eq!(legacy.parts.0.len(), 2);
+        assert!(serde_json::from_str::<LegacyScore>(&score(&tied)).is_err());
+
+        let wire = std::str::from_utf8(&tied.payload).unwrap();
+        let pair = |from: NoteId, to: NoteId| {
+            serde_json::to_string(&(Hex(from.to_bytes()), Hex(to.to_bytes()))).unwrap()
+        };
+        let first = pair(notes[1], notes[2]);
+        let second = pair(notes[0], notes[1]);
+        let canonical = format!(r#""ties":[{first},{second}]"#);
+        assert!(wire.contains(&canonical));
+        let corrupt = |replacement: &str| {
+            let payload = wire.replacen(&canonical, replacement, 1).into_bytes();
+            let checksum = digest(&payload);
+            Snapshot::load(payload, checksum)
+        };
+        assert!(matches!(
+            corrupt(r#""ties":[]"#),
+            Err(Error::Invalid("noncanonical snapshot"))
+        ));
+        let exact_pair = |pair| format!(r#""ties":[{pair}]"#);
+        let dangling = NoteId::new(1).unwrap();
+        assert!(matches!(
+            corrupt(&exact_pair(pair(notes[0], dangling))),
+            Err(Error::Structure(StructureError::UnknownTieNote(id))) if id == dangling
+        ));
+        assert!(matches!(
+            corrupt(&exact_pair(pair(notes[0], notes[2]))),
+            Err(Error::Structure(StructureError::InvalidTieAdjacency { .. }))
+        ));
+        assert!(matches!(
+            corrupt(&format!(r#""ties":[{first},{first}]"#)),
+            Err(Error::Structure(StructureError::DuplicateTie { .. }))
+        ));
+        let full = format!("{first},").repeat(Score::MAX_TIES);
+        let over_limit = format!(r#""ties":[{full}{first}]"#);
+        assert!(matches!(corrupt(&over_limit), Err(Error::Json(_))));
+        for malformed in [
+            r#""ties":null"#.to_owned(),
+            r#""ties":[["0","1"]]"#.to_owned(),
+            format!(r#"{canonical},"ties":[]"#),
+        ] {
+            assert!(
+                matches!(corrupt(&malformed), Err(Error::Json(_))),
+                "{malformed}"
+            );
+        }
     }
 
     #[test]

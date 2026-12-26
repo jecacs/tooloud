@@ -753,6 +753,8 @@ impl Draft<'_> {
             NoteRef::Inserted(command) => {
                 inserted_note(&self.results, command).ok_or(Rejection::NotInsertedNote(command))
             }
+            NoteRef::Placed { command, tone } => placed_note(&self.results, command, tone)
+                .ok_or(Rejection::NotPlacedNote { command, tone }),
         }
     }
 
@@ -838,6 +840,13 @@ fn inserted_note(results: &[CommandResult], command: usize) -> Option<NoteId> {
     }
 }
 
+fn placed_note(results: &[CommandResult], command: usize, tone: usize) -> Option<NoteId> {
+    let CommandResult::EventPlaced { notes, .. } = results.get(command)? else {
+        return None;
+    };
+    notes.get(tone).copied()
+}
+
 /// Returns a command of a batch that names by identity what it named by the
 /// index of an earlier command. `results` lists what those commands did.
 ///
@@ -852,6 +861,9 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
     };
     let note = |target| match target {
         NoteRef::Inserted(index) => inserted_note(results, index).map_or(target, NoteRef::Existing),
+        NoteRef::Placed { command, tone } => {
+            placed_note(results, command, tone).map_or(target, NoteRef::Existing)
+        }
         NoteRef::Existing(_) => target,
     };
     match *command {
@@ -956,4 +968,41 @@ fn free_place(
 fn overlaps(earlier: &Event, later: &Event) -> bool {
     earlier.position().measure() == later.position().measure()
         && !follows(earlier.end(), later.position().offset())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binding_uses_the_named_placed_tone() {
+        let [first, second, existing] = [1, 2, 3].map(|id| NoteId::new(id).unwrap());
+        let results = [CommandResult::EventPlaced {
+            event: EventId::new(4).unwrap(),
+            notes: vec![first, second],
+        }];
+        let tie = |from| Command::AddTie {
+            from,
+            to: NoteRef::Existing(existing),
+        };
+        assert_eq!(
+            bound(
+                &tie(NoteRef::Placed {
+                    command: 0,
+                    tone: 1
+                }),
+                &results
+            ),
+            tie(NoteRef::Existing(second)),
+        );
+        for from in [
+            NoteRef::Inserted(0),
+            NoteRef::Placed {
+                command: 0,
+                tone: 2,
+            },
+        ] {
+            assert_eq!(bound(&tie(from), &results), tie(from));
+        }
+    }
 }

@@ -340,6 +340,7 @@ pub enum Edit {
         note: Name,
         enabled: bool,
     },
+    SetTie(TieEdit),
     SetPalmMute(PalmMuteEdit),
     SetArticulation(ArticulationEdit),
     ChangeDuration {
@@ -432,6 +433,14 @@ impl From<&SongMetadata> for SongMetadataFields {
             author: metadata.author().to_owned(),
         }
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TieEdit {
+    pub from: Name,
+    pub to: Name,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -628,6 +637,9 @@ pub struct ScoreWindow {
     pub measure_count: usize,
     pub measures: Vec<MeasureHead>,
     pub parts: Vec<PartView>,
+    /// Existing links remain visible when the form or topology precludes editing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tie_editing_unavailable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -762,6 +774,15 @@ pub struct NoteView {
     /// A named articulation of this ordinary fretted note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub articulation: Option<Articulation>,
+    /// The source of an unambiguous incoming tie.
+    #[serde(rename = "tieFrom", skip_serializing_if = "Option::is_none")]
+    pub tie_from: Option<Name>,
+    /// The destination of an unambiguous outgoing tie.
+    #[serde(rename = "tieTo", skip_serializing_if = "Option::is_none")]
+    pub tie_to: Option<Name>,
+    /// An available new destination selected from the current score.
+    #[serde(rename = "tieCandidate", skip_serializing_if = "Option::is_none")]
+    pub tie_candidate: Option<Name>,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
 }

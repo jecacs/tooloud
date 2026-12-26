@@ -333,6 +333,15 @@ fn mark_conflicts_roll_back_and_bar_copies_keep_independent_tones() {
         let mut pasted_music = paste.clone();
         duplicate_music["note"] = source["note"].clone();
         pasted_music["note"] = second_guitar_tone(mixed, 0, string)["note"].clone();
+        if string == 1 {
+            // The open E now points to the second E of the pasted bar.
+            let before = &cell(mixed, 1, 0, 1)["notes"][0]["note"];
+            let after = &cell(page, 1, 2, 1)["notes"][0]["note"];
+            assert_ne!(before, after);
+            assert_eq!(&second_guitar_tone(mixed, 0, 1)["tieCandidate"], before);
+            assert_eq!(&paste["tieCandidate"], after);
+            pasted_music["tieCandidate"] = before.clone();
+        }
         assert_eq!(&duplicate_music, source);
         assert_eq!(&pasted_music, second_guitar_tone(mixed, 0, string));
         assert_ne!(source["note"], duplicate["note"]);

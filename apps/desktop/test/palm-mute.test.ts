@@ -163,9 +163,10 @@ test("adjacent equal pitches on different strings keep separate marks through li
       note: open.note,
     },
   });
-  expect(selectedNote(state(editor))).toEqual(open);
+  const source = { ...open, tieCandidate: fretted.note };
+  expect(selectedNote(state(editor))).toEqual(source);
   await toggle(editor, "setLetRing");
-  expect(selectedNote(state(editor))).toEqual({ ...open, letRing: true });
+  expect(selectedNote(state(editor))).toEqual({ ...source, letRing: true });
   await editor.perform({ do: "time", by: 1 });
   expect(selectedNote(state(editor))).toEqual({ ...fretted, palmMute: true });
   await editor.perform({ do: "view", view: "tab" });

@@ -70,6 +70,7 @@ export type Edit =
   | { readonly do: "addFret"; readonly event: Name; readonly stop: Stop }
   | { readonly do: "addWritten"; readonly event: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeFret"; readonly note: Name; readonly stop: Stop }
+  | { readonly do: "setTie"; readonly from: Name; readonly to: Name; readonly enabled: boolean }
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
   | {

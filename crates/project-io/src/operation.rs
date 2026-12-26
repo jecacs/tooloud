@@ -101,6 +101,10 @@ pub enum Edit {
         value: WrittenValue,
         notes: Vec<NoteContent>,
     },
+    /// Connects compatible ordinary notes, including tones created earlier in this batch.
+    AddTie { from: NoteRef, to: NoteRef },
+    /// Removes an existing connection between notes of the project before this batch.
+    RemoveTie { from: NoteId, to: NoteId },
     /// Sets the clef at a position in an existing measure.
     SetClef {
         staff: StaffId,
@@ -210,6 +214,8 @@ impl From<Edit> for Command {
                 value,
                 notes,
             },
+            Edit::AddTie { from, to } => Self::AddTie { from, to },
+            Edit::RemoveTie { from, to } => Self::RemoveTie { from, to },
             Edit::SetClef {
                 staff,
                 position,
@@ -343,6 +349,8 @@ impl TryFrom<&Command> for Edit {
                     notes: notes.clone(),
                 }
             }
+            Command::AddTie { from, to } => Self::AddTie { from, to },
+            Command::RemoveTie { from, to } => Self::RemoveTie { from, to },
             Command::SetClef {
                 staff,
                 position,
@@ -692,6 +700,8 @@ enum EditRecord {
         Rhythm,
         List<NoteContentRecord, MAX_PLACED_TONES>,
     ),
+    AddTie(NoteReference, NoteReference),
+    RemoveTie(Id, Id),
     SetClef(Id, Position, ClefRecord),
     SetWrittenKey(Id, Id, i8),
     SetDynamic(Id, Position, Option<u8>, Level),
@@ -719,6 +729,34 @@ impl MeasureReference {
         Ok(match self {
             Self::Existing(id) => MeasureRef::Existing(MeasureId::from_bytes(id.0)?),
             Self::Inserted(index) => MeasureRef::Inserted(index),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum NoteReference {
+    Existing(Id),
+    Inserted(usize),
+    Placed(usize, usize),
+}
+
+impl From<NoteRef> for NoteReference {
+    fn from(reference: NoteRef) -> Self {
+        match reference {
+            NoteRef::Existing(id) => Self::Existing(Hex(id.to_bytes())),
+            NoteRef::Inserted(command) => Self::Inserted(command),
+            NoteRef::Placed { command, tone } => Self::Placed(command, tone),
+        }
+    }
+}
+
+impl NoteReference {
+    fn into_reference(self) -> Result<NoteRef, Error> {
+        Ok(match self {
+            Self::Existing(id) => NoteRef::Existing(NoteId::from_bytes(id.0)?),
+            Self::Inserted(command) => NoteRef::Inserted(command),
+            Self::Placed(command, tone) => NoteRef::Placed { command, tone },
         })
     }
 }
@@ -835,6 +873,10 @@ impl EditRecord {
                         .collect::<Result<_, _>>()?,
                 ),
             ),
+            Edit::AddTie { from, to } => Self::AddTie(from.into(), to.into()),
+            Edit::RemoveTie { from, to } => {
+                Self::RemoveTie(Hex(from.to_bytes()), Hex(to.to_bytes()))
+            }
             Edit::SetClef {
                 staff,
                 position,
@@ -945,6 +987,14 @@ impl EditRecord {
                     .map(NoteContentRecord::into_content)
                     .collect::<Result<_, _>>()?,
             },
+            Self::AddTie(from, to) => Edit::AddTie {
+                from: from.into_reference()?,
+                to: to.into_reference()?,
+            },
+            Self::RemoveTie(from, to) => Edit::RemoveTie {
+                from: NoteId::from_bytes(from.0)?,
+                to: NoteId::from_bytes(to.0)?,
+            },
             Self::SetClef(staff, position, clef) => Edit::SetClef {
                 staff: StaffId::from_bytes(staff.0)?,
                 position: position.into_position()?,
@@ -990,6 +1040,11 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
                 }
                 1 + notes.len()
             }
+            Edit::AddTie { from, to } => {
+                validate_note_reference(*from, &edits[..index])?;
+                validate_note_reference(*to, &edits[..index])?;
+                0
+            }
             _ => 0,
         };
         identities += issued;
@@ -998,6 +1053,30 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn validate_note_reference(reference: NoteRef, preceding: &[Edit]) -> Result<(), Error> {
+    match reference {
+        NoteRef::Existing(_) => Ok(()),
+        NoteRef::Inserted(command) => {
+            if matches!(
+                preceding.get(command),
+                Some(Edit::InsertNote { .. } | Edit::AddChordTone { .. })
+            ) {
+                Ok(())
+            } else {
+                Err(Error::Invalid("inserted note reference"))
+            }
+        }
+        NoteRef::Placed { command, tone } => {
+            if matches!(preceding.get(command), Some(Edit::PlaceEvent { notes, .. }) if tone < notes.len())
+            {
+                Ok(())
+            } else {
+                Err(Error::Invalid("placed tone reference"))
+            }
+        }
+    }
 }
 
 fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Error> {
@@ -1379,6 +1458,95 @@ mod tests {
             value: WrittenValue::with_tuplet(NoteValue::Eighth, 1, TupletRatio::TRIPLET).unwrap(),
             notes: vec![tone],
         }
+    }
+
+    #[test]
+    fn tie_receipts_reject_malformed_references_even_with_a_valid_checksum() {
+        let placement = placed(MeasureRef::Existing(MeasureId::new(8).unwrap()));
+        let insert = Edit::InsertNote {
+            voice: fixture::voice(),
+            at: fixture::at(1, 0),
+            value: fixture::quarter(),
+            input: NoteInput::Fret {
+                fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(0)),
+                key: KeySignature::new(0).unwrap(),
+            },
+        };
+        let tie = Edit::AddTie {
+            from: NoteRef::Placed {
+                command: 0,
+                tone: 0,
+            },
+            to: NoteRef::Inserted(1),
+        };
+        let request = request(vec![placement, insert, tie]);
+        let bytes = request.to_bytes().unwrap();
+        let wire = std::str::from_utf8(&bytes).unwrap();
+        assert!(wire.contains(r#"{"add_tie":[{"placed":[0,0]},{"inserted":1}]}"#));
+        let event = EventId::new(10).unwrap();
+        let assigned = vec![
+            Assigned::PlacedEvent(event),
+            Assigned::PlacedTone(event, NoteId::new(11).unwrap()),
+            Assigned::Note(EventId::new(12).unwrap(), NoteId::new(13).unwrap()),
+        ];
+        let effect = Effect::Edited(
+            Transaction {
+                session: request.session,
+                id: TransactionId::new(1).unwrap(),
+            },
+            assigned,
+        );
+        let receipt = Receipt::at(&request, 1, Revision::new(1), effect);
+        assert_eq!(
+            Recorded::new(bytes.clone(), &receipt)
+                .unwrap()
+                .validate()
+                .unwrap(),
+            (request, receipt.clone()),
+        );
+        let validate = |old, new| {
+            assert!(wire.contains(old));
+            let altered = wire.replacen(old, new, 1).into_bytes();
+            Recorded::new(altered, &receipt).unwrap().validate()
+        };
+        for placed in [
+            r#"{"placed":[2,0]}"#,
+            r#"{"placed":[3,0]}"#,
+            r#"{"placed":[1,0]}"#,
+            r#"{"placed":[0,1]}"#,
+        ] {
+            assert!(matches!(
+                validate(r#"{"placed":[0,0]}"#, placed),
+                Err(Error::Invalid("placed tone reference"))
+            ));
+        }
+        for inserted in [r#"{"inserted":0}"#, r#"{"inserted":2}"#] {
+            assert!(matches!(
+                validate(r#"{"inserted":1}"#, inserted),
+                Err(Error::Invalid("inserted note reference"))
+            ));
+        }
+        for bad in [
+            r#"{"placed":[0,-1]}"#,
+            r#"{"placed":[0,0,0]}"#,
+            r#"{"placed":null}"#,
+        ] {
+            assert!(matches!(
+                validate(r#"{"placed":[0,0]}"#, bad),
+                Err(Error::Json(_))
+            ));
+        }
+        assert!(matches!(
+            validate(
+                r#"{"placed":[0,0]}"#,
+                r#"{"existing":"00000000000000000000000000000000"}"#
+            ),
+            Err(Error::Value(_)),
+        ));
+        assert!(matches!(
+            validate(r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#, "[]"),
+            Err(Error::Invalid("placed tone reference"))
+        ));
     }
 
     #[test]

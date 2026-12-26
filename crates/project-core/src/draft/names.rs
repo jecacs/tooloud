@@ -70,6 +70,8 @@ impl Draft<'_> {
             Command::AddTie { from, to } => [from, to].into_iter().all(|end| match end {
                 NoteRef::Existing(note) => edits_cell(self.cell_of_note(note)),
                 NoteRef::Inserted(_) => true,
+                // PlaceEvent and references to its results require a local edit.
+                NoteRef::Placed { .. } => false,
             }),
             Command::RemoveTie { from, to } => [from, to]
                 .into_iter()
