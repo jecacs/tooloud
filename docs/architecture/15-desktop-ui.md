@@ -22,6 +22,8 @@ The [Rust map](../compatibility/preview-position.md) separates performed frames 
 
 ## Workspace and background work
 
+The [desktop UI plan](../plan/ui.md) describes the next window changes and their checks. The [existing workspace](../compatibility/score-workspace.md) uses a single open score and a shared preview level. The combined studio diagram below describes the longer-term design.
+
 **Proposed** · [S2](../compatibility/s2-desktop-editor.md) opens the first window, a Tauri shell with a TypeScript editor for the score. S5 joins the editor, arrangement, studio controls and proposal review.
 
 ```mermaid

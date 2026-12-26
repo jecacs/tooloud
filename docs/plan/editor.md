@@ -4,6 +4,8 @@
 
 [S1](../compatibility/s1-multi-instrument-score.md) is verified and [S2](../compatibility/s2-desktop-editor.md) is open. The other work below is planned. These packages build the notation and desktop contribution to M1. Add modules when their first executable check needs them. Preserve the Rust project as the authority for editing, import validation and musical identity.
 
+Use the [desktop UI plan](ui.md) for the window and musician workflows across S2, S4 and S5. Its [work queue](../development.md#desktop-ui-work-queue) separates portable layout work, musical commands and studio services. Keep the requirements for closing each package below.
+
 ## S1
 
 **Verified and delivered to `main` at `cbe6b89`** · [S1 evidence](../compatibility/s1-multi-instrument-score.md) · [Review corrections](../compatibility/s1-review-corrections.md) · [Fixtures](../../tests/fixtures/score/README.md) · **Extend the score and commands to a small multi-instrument arrangement.**

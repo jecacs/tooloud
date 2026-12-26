@@ -31,6 +31,7 @@ The owner sets scope. The engineering baseline governs implementation within tha
 |---|---|
 | [M0.1–M0.5](plan/core.md) | Rust domain, musical projections, commands, proposals, tempo and clips |
 | [S1–S5](plan/editor.md) | Multi-instrument score, desktop shell, isolated import, interactive editing and integrated workspace |
+| [UI-01–UI-08](plan/ui.md) | Desktop window, score navigation, transport, palette, inspector, tracks, page presentation and [delivery order](development.md#desktop-ui-work-queue) |
 | [A1–A6](plan/audio.md) | Plan compiler, device handoff, VST3, executor, transport, recording and rendering |
 | [P1–P2 and B1–B2](plan/project-and-mcp.md) | Project persistence and sound snapshots, authorized MCP proposals and dry-source analysis |
 | [AI1–AI10](plan/ai-studio.md) | Work versions, editable arrangement, VST3 control, feedback, model adapters, delegated recording, editing, mixing and delivery |

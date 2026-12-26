@@ -1,0 +1,129 @@
+# Desktop editor UI plan
+
+[Work queue](../development.md#desktop-ui-work-queue) · [Editor packages](editor.md) · [Current workspace](../compatibility/score-workspace.md) · [Interaction architecture](../architecture/15-desktop-ui.md)
+
+## First playable result
+
+Open **Guitar duo, 20 bars** at **125%**. Show all three panes and select **Song**. The musician can see the transport, two guitar rows and the linked staff and TAB together. Switch to **Track**, click the first cell of Guitar 2 in the map, select its first open E in TAB, type **2** and press **Enter**. Use **Alt+Down** to play the same pitch on string 2 at fret 7. Hide and restore the palette. Check written F♯5, sounding F♯4 and MIDI 66. Both views still select the same tone, Guitar 1 still starts on E and Undo reverses the fingering in one step.
+
+Start UI-01 with the existing [window test](../../apps/desktop/test/workspace.chrome.ts) and the [two-guitar walkthrough](../../apps/desktop/README.md#edit-two-guitars). Capture the original and changed windows in the same environment. For the first failing assertion, measure the left divider at 125% in the wide window. Today it sits at x = 160. The proposed position is x = 224. Keep the 1280 × 800 check as a control while adding the wide case. The first delivery changes the frame and proves the existing editing path still works. Each subsequent delivery adds a usable behavior to that window.
+
+## Window measurements
+
+On Linux at `4a37055004410629339c325978a2e71851330a13`, Chrome rendered the duo at 125% with the following dimensions. All layout numbers are CSS pixels. At 1668 × 1014 the capture used a device pixel ratio of 2. At 1280 × 800 and 720 × 480 it used 1. The workspace had no document-level overflow in any case.
+
+| Region | 1668 × 1014 measured | 1280 × 800 measured | First wide layout to test |
+| --- | ---: | ---: | ---: |
+| Toolbar height | 48 | 48 | 50 |
+| Document strip height | 28 | 28 | 24 |
+| Left palette width | 160 | 160 | 224 |
+| Central region width | 1284 | 896 | 1203 |
+| Right inspector width | 224 | 224 | 241 |
+| Bottom area including status | 158 | 158 | 142 |
+
+**Provisional geometry.** At 1668 × 1014, check vertical dividers at x = 224 and 1427, the tab strip at y = 50, the workspace at y = 74 and the bottom area at y = 872. Measure in the client area before raster scaling. Use a one CSS pixel allowance for rounded edges on this fixture. Verify that every control, track row, status and error message fits before adopting these values. Record any necessary adjustment with its failing case. Additional tracks may require scrolling within the lower pane.
+
+Use a dark graphite frame, a light sheet, bright available symbols, muted disabled symbols, blue selection and an amber first voice. Keep a distinct focus outline and a programmatic name and state for every control. Use original icons and locally available licensed notation glyphs. Pin type sizes, spacing, colors and icon bounds once in the frame styles. Score zoom affects the music. Changing display density must preserve the layout in CSS pixels.
+
+## Delivery sequence
+
+Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs below divide the desktop work within S2, S4 and S5. Existing package prerequisites and open decisions still apply. The letters identify independently reviewable changes. Take the first supported action in each area before extending a service.
+
+**Shared rules.** Rust owns musical data, validation and one history per project. The window owns view choices. The renderer returns disposable ink and geometry. Bind gestures to the active session, revision, part and installed drawing. Keep one command path for the keyboard, pointer and palette. Confirm a change before projecting it as saved. An invalid action leaves music, revision and history intact. A lost reply requires the same operation identity for the retry. Preserve offline editing and the [boundary for proposed changes](../adr/0004-ai-studio.md).
+
+### UI-01
+
+**Frame and panel behavior.** Own [Frame.tsx](../../apps/desktop/src/workspace/Frame.tsx), [frame.css](../../apps/desktop/src/workspace/frame.css) and the common [styles](../../apps/desktop/src/styles.css).
+
+- **01a** Establish the six regions in reading order. Place the toolbar and document tabs above the palette, sheet and inspector. Keep the track view below them. Integrate the current bar field, edit scope, feedback and keyboard help into the available status space. Maintain access when the track view is closed.
+- **01b** Order the pane toggles as palette, global view and inspector. Preserve user choices across resize. Cover widths 919/920 and 1119/1120, heights 609/610 and the 720 × 480 window. On a fresh compact launch the sheet has priority. Open one temporary side pane at a time and return focus when it closes.
+- Replace superseded size and DOM-order assertions deliberately. Keep checks for the usable score area, keyboard traversal, pending digits, accessible names, visible edit scope and zero outer scroll. No panel operation writes music or changes the revision.
+
+### UI-02
+
+**Sheet, zoom and navigation.** Own [Score.tsx](../../apps/desktop/src/editor/Score.tsx), its scroll and follow helpers and the [notation adapter](../../packages/notation-adapter/src/alphatab.ts).
+
+- **02a** Give the sheet independent horizontal and vertical travel. On a wide, tall original exercise at 125%, move each axis and then both. Only the sheet moves. Check a fitting score with no unnecessary horizontal travel. At 100%, 125% and 200%, click the same head and TAB number after scrolling, resizing and switching panes. Both must resolve to the original note. Reject clicks on retired geometry.
+- **02b** Separate manual zoom from fitting to width. In a fixed page layout, toggling a pane changes the visible part of the page and retains the chosen zoom. In a flowing screen layout it may redistribute measures. Preserve the musical anchor through either change. Qualify vertical, horizontal, grid and continuous page arrangements, then vertical and horizontal screen views separately. Keep the current bounded projection until each mode has a measured loading and disposal strategy.
+- Preserve [playback follow](../compatibility/playback-follow.md). Cross bars 16–17 twice in a muted loop. Scroll the read-only page and use Return or Stop. Restore the deliberately offset edit viewport and focus when geometry still matches. After reflow reveal the same caret. Keep the renderer credit clear at rest and during scrolling. A hidden pending fret must become visible before navigation can commit it.
+
+### UI-03
+
+**Transport and documents.** Own [SongControls.tsx](../../apps/desktop/src/SongControls.tsx) and the toolbar and document portions of [App.tsx](../../apps/desktop/src/App.tsx).
+
+- **03a** Group home, pane, zoom, layout, history and print actions on the left. Center navigation, playback and the position display as a unit in the window. Place loop, speed and transposition beside the display. Group the audio track, instrument views, tuner and input tools on the right as their services arrive. Do not start a device when opening the window. At narrow widths move secondary actions to a keyboard-accessible menu. Stop must stay visible. Show the real active part, performed position, tempo and meter. Show variable tempo honestly when an instantaneous value is unavailable. Follow the performance clock through repeats. Keep loop scope fixed until the next Play.
+- **03b** Give the active document a tab with title, dirty state, Save, Close and a context menu. Preserve access to examples, import review and the library. Support keyboard access to hover actions. Keep a track selector when both the inspector and overview are hidden. Before enabling Close for edited scratch scores, prove Save, Discard and Cancel. A failed or uncertain save must leave the document available for recovery.
+- **03c** Multiple live tabs require a separate [session](../../apps/desktop/session/src/lib.rs) and [project lifecycle](../../apps/desktop/session/src/project.rs) change. Today opening replaces the single session. Proposed behavior gives each open project one writer, history, caret and pending work. Reopening its ID selects the existing tab. Stop preview on switch. Exercise A → B → A at equal revision numbers with a late read, import and Save reply. No reply may affect the wrong tab. Test overflow, keyboard switching and cancellation of a multi-tab close.
+
+### UI-04
+
+**Editing palette.** Own [Palette.tsx](../../apps/desktop/src/workspace/Palette.tsx), [Icons.tsx](../../apps/desktop/src/workspace/Icons.tsx) and palette styles. Route existing actions through the [editor queue](../../apps/desktop/src/editor/editor.ts).
+
+**04a** Replace the four-column rhythm grid and two-column technique list with eight aligned positions across the main symbol rows. Keep wider actions and short rows. Separate groups with thin rules. Preserve Staff and TAB input, navigation and keyboard shortcuts. The editing tools must stay reachable when the palette is shorter than its contents.
+
+| Order | Group | First action or dependency |
+| --- | --- | --- |
+| 1 | Voices 1–4 | Show the active voice and matching caret. Enable switching only for supported target voices. |
+| 2 | Multiple voices | Require explicit selection scope and validated cross-voice edits. Test independent rhythms and Undo. |
+| 3 | Layout editing | Adjust measure and beat spacing without changing musical time. Decide which overrides persist before enabling Save. |
+| 4–5 | Lyrics and Chords | Give each a wide action. Require text placement and chord-symbol data respectively. Adding another tone remains a distinct action. |
+| 6 | Measures | Group clef, key, meter, rhythmic feel, bar lines, repeats, endings, directions and octave signs. Verify playback order after a repeat edit. |
+| 7 | Notes | Start with whole through thirty-second notes, dot and rest. Add shorter values, double dots, tuplets, ties, explicit spelling, dynamics and hairpins through their musical commands. |
+| 8 | Playing techniques | Start with Let ring, Palm mute, Dead note, Staccato, Accent, Heavy accent and Tenuto. Extend separately to bends, slides, vibrato, legato, harmonics, picking and ornaments. |
+| 9 | Notation | Group diagrams, section marks, text, timers, stem direction and beams. Verify their attachment through measure copy and deletion. |
+| 10 | Automation | Order tempo, master level and pan, then track level and pan. Require the corresponding timeline and playback owner for each. |
+
+**04b** For each symbol record its musical target, accessible name, shortcut if assigned, tooltip, pressed state, availability and command. Preserve the place of an unavailable action with a disabled state and an explanation. Record the missing operation against its group when reporting UI-04 progress. For a symbol with options, preview the choice, dismiss with Escape or commit once. Keyboard navigation must work without hover.
+
+**04c** Deliver missing musical operations one family at a time. For each, check Rust validation, projection, editing, copy, Undo, Save and reopen. Record performance and import support separately. A multi-voice operation must respect the current [measure restrictions](../../apps/desktop/session/src/measures.rs). Test the [marked chord](../../tests/fixtures/import/articulation/mixed.gp) on Linux. Clearing the lower Dead stroke restores its fret while the upper Heavy accent stays in place. A disabled control cannot submit an edit.
+
+### UI-05
+
+**Song and Track inspector.** Own [Inspector.tsx](../../apps/desktop/src/workspace/Inspector.tsx), [TrackButtons.tsx](../../apps/desktop/src/workspace/TrackButtons.tsx) and inspector styles.
+
+- **05a** Put Song before Track. Keep tab selection explicit and keyboard accessible. Group score facts, notation and mastering separately from instrument, tuning, sound and interpretation. Tab, arrows, Home and End must allow inspection without moving the caret. Preserve the distinction between written pitch, sounding pitch, unpitched stroke and fingering. A track change updates every displayed fact without an Undo step.
+- **05b** Start editable metadata with a title. Follow with artist and credits. Define fields in the project model, validate a typed edit, project the accepted value to tab, inspector and page, then verify Undo, exact retry, old records and reopening. Do not write a generated display label into the score. For tuning and capo, expose the choice of preserving fingering or pitch and refuse impossible changes atomically. Mastering requires a real sound path.
+
+### UI-06
+
+**Track overview and mixer.** Own [GlobalView.tsx](../../apps/desktop/src/workspace/GlobalView.tsx), [overview.ts](../../apps/desktop/src/workspace/overview.ts) and overview styles.
+
+- **06a** Align instrument icons, names, track colors, numbered columns, section markers and a master row. Keep track focus, selection, caret and playback distinct. Preserve current shared preview controls. On the duo, change a note in one part, duplicate a whole measure across both, then undo. Use a separate original four-track case with 33 measures for row alignment and map density. A drawing-only fixture proves geometry only. Show the all-track scope even when a part is hidden.
+- **06b** The current map covers the projected 16 bars at most. Add a bounded Rust overview of activity keyed by session, revision, part and measure. Navigate 1 → 17 → 256 without engraving 256 measures. Distinguish an unloaded cell from a rest or empty space. Delete a bar outside the old page, undo and reject an older overview reply. Track creation, reordering and selected-track copy need separate validated commands.
+- **06c** Audition per-track mute, solo, volume and pan only after [preview](../../apps/desktop/session/src/preview.rs) carries part identity to the [output](../../apps/desktop/src/playback/transport.ts). With simultaneous equal pitches, muting one guitar must leave the other audible. Test Stop, loop wrap, shared level and restoration without changing project history. Persistent mixing, EQ and mastering depend on [A4](audio.md#a4), [P2](project-and-mcp.md#p2) and [S5](editor.md#s5). Gain and pan automation remain proposed in [M2.4](production.md#m24).
+
+### UI-07
+
+**Score page and typography.** Share the layout contract from UI-02. Coordinate with UI-05 for metadata. Own the page presentation and notation adapter changes in a separate turn from UI-02.
+
+- **07a** Lay out paper, margins, system spacing, track labels, tuning, tempo, rehearsal marks and bar numbers using available score data. Keep standard notation above aligned TAB. Test a blank score, dense chords, accidentals and ledger lines at each zoom. Use a layout fixture for a long title until the metadata edit is available. Keep note hit areas, the playhead and the credit clear of headers.
+- **07b** Show title and credits from the same accepted fields as the inspector. Verify long and missing values on the first and later pages. Confirm identical pitch and bar identity after changing display mode. Treat printing and pagination as separate output checks under the [renderer decision](../adr/0008-editor-renderer.md).
+
+### UI-08
+
+**Verification from the first change.** Extend the [mounted harness](../../apps/desktop/test/chrome.ts) alongside each delivery. Keep expected rectangles and musical values independent of production constants. A screenshot measures placement. Drive the corresponding gesture and inspect the Rust result to establish behavior.
+
+| Case | Check | Failure to catch |
+| --- | --- | --- |
+| Wide and compact | Capture 1668 × 1014 at 2×, 1440 × 900, 1280 × 800, 1024 × 800 and 720 × 480 at 1×. Check 100%, 125% and 200% zoom. | Overflow, inaccessible controls, focus theft or a detached measure label |
+| Same note in two views | [First keys](../../apps/desktop/README.md#try-this-first), then a linked click after a late layout. Try fret 23 on the 22-fret neck. | A second note, a stale write, a partial edit or an extra Undo |
+| Pending input | Enter the first digit of fret 12. Hide its target during preview. Try navigation, then deliberately finish or cancel. | Silent commit, invisible change or key repeat from a retired control |
+| Project and import | Open [two guitars](../../tests/fixtures/import/tracks/duo.gp), cancel a second import, save and reopen in a new process. | Lost edits, leaked worker, stale selection or history shared across sessions |
+| Performance | Compare the same build profile, fonts, browser and machine before and after the change on 8 bars and both ends of 256 bars. Record median, p95 and maximum key-to-paint time and the number of live drawings. | A full-score render per keystroke, unbounded allocations or a layout per playback tick |
+
+**Run from the application root.** Use the [desktop prerequisites](../../apps/desktop/README.md#set-up-once) and original fixtures. Start with the focused pair for UI-01. Run the full desktop checks on the settled change.
+
+```sh
+npm test -- apps/desktop/test/frame.test.ts apps/desktop/test/panels.test.ts
+npm run test:chrome -- apps/desktop/test/workspace.chrome.ts
+./scripts/check-desktop.sh
+npm run test:chrome
+```
+
+For layout or rendering changes also run `npm run build && node apps/desktop/test/cost.ts`. Compare three runs per revision on the same fixtures. Investigate a consistently higher p95 before delivery. Collect drawing lifetime evidence separately. After repeated page changes and Stop, only the current editing drawing should remain installed. Follow the [common checks](../../AGENTS.md#verification) for the affected packages and the [native checks](../../apps/desktop/README.md#check-it) for window behavior. Record the revision, OS, window size, pixel ratio, zoom, fonts, fixture, expected result, actual result and untested cases. Capture ordinary, selected, focused, disabled and overflow states. Use isolated projects and software output for portable tests.
+
+Record Chrome, Linux WebView and macOS WebView on Apple Silicon separately. Continue portable work on Linux. The [import worker](../../apps/desktop/session/src/import_jobs.rs) currently runs only on Linux. Mac import requires a supervised worker, its packaged dependencies, cancellation and shutdown checks. Built-in scores can exercise the Mac window independently. Keep [D-03, D-04 and D-11](../development.md#decisions-and-failure-responses), native keyboard behavior, app identity, signing, hardware and plugin qualification explicit.
+
+## Completion rule
+
+For each change, show the first passing musician action, a meaningful failure control and regression evidence. Document unsupported commands and platform limits. Have an independent reviewer check the exact tree. Deliver each completed task to current main immediately under the [delivery rule](../../AGENTS.md#deliver-completed-features), verify its remote commit and update the [work queue](../development.md#desktop-ui-work-queue). Keep unfinished work isolated. A delivered frame does not complete the underlying editor, audio or storage packages.
