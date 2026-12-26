@@ -4,6 +4,7 @@ import { Player, type Preview, type PreviewCall, type PreviewHold } from "../src
 class Gain {
   readonly gain = {
     value: 1,
+    cancelScheduledValues: vi.fn(),
     setValueAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
     exponentialRampToValueAtTime: vi.fn(),
@@ -74,8 +75,12 @@ class Output {
     this.state = "closed";
   });
 
+  createChannelMerger() {
+    return { connect: vi.fn(), disconnect: vi.fn() };
+  }
+
   createGain(): Gain {
-    if (Output.failOnEnvelope && this.gains.length === 1) throw new Error("Cannot create envelope.");
+    if (Output.failOnEnvelope && this.strokes.length > 0) throw new Error("Cannot create envelope.");
     const gain = new Gain();
     this.gains.push(gain);
     return gain;
@@ -111,7 +116,13 @@ class Output {
   }
 }
 
-const onset = (key: number, end: number, velocity = 80): PreviewHold => ({ key, velocity, start: 0, end });
+const onset = (key: number, end: number, velocity = 80): PreviewHold => ({
+  part: "guitar",
+  key,
+  velocity,
+  start: 0,
+  end,
+});
 const dead = (key: number, end: number, velocity = 80) => ({ ...onset(key, end, velocity), dead: true as const });
 
 function oneBar(call: PreviewCall, holds: readonly PreviewHold[]): Preview {
@@ -170,8 +181,8 @@ test.each([
     expect(first?.stop).toHaveBeenCalledExactlyOnceWith((lead + maxStroke) / rate);
     expect(second?.start).toHaveBeenCalledExactlyOnceWith(lead / rate);
     expect(second?.stop).toHaveBeenCalledExactlyOnceWith((lead + 300) / rate);
-    expect(output.gains[2]?.gain.linearRampToValueAtTime.mock.calls[0]?.[0]).toBe(80 / 127);
-    expect(output.gains[3]?.gain.linearRampToValueAtTime.mock.calls[0]?.[0]).toBe(112 / 127);
+    expect(output.gains[4]?.gain.linearRampToValueAtTime.mock.calls[0]?.[0]).toBe(80 / 127);
+    expect(output.gains[5]?.gain.linearRampToValueAtTime.mock.calls[0]?.[0]).toBe(112 / 127);
     const samples = buffer?.samples ?? new Float32Array(0);
     expect(samples.every(Number.isFinite)).toBe(true);
     expect(samples.some((sample) => sample < 0)).toBe(true);
@@ -181,10 +192,10 @@ test.each([
 
     second?.onended?.();
     expect(second?.disconnect).toHaveBeenCalledOnce();
-    expect(output.gains[3]?.disconnect).toHaveBeenCalledOnce();
+    expect(output.gains[5]?.disconnect).toHaveBeenCalledOnce();
     await reach(output, lead + maxStroke);
     expect(first?.disconnect).toHaveBeenCalledOnce();
-    expect(output.gains[2]?.disconnect).toHaveBeenCalledOnce();
+    expect(output.gains[4]?.disconnect).toHaveBeenCalledOnce();
     expect(output.oscillators[0]?.disconnect).not.toHaveBeenCalled();
 
     await player.play("s1", "3", 1, false);

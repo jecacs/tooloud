@@ -289,7 +289,8 @@
 }
 
 .global-view {
-  --overview-track-size: 136px;
+  --overview-track-size: 320px;
+  --overview-bar-min: 35px;
   display: grid;
   /* At the shallowest setting the map has room for its header and two complete rows. */
   grid-template-rows: minmax(24px, max-content) minmax(0, 1fr) 24px;
@@ -297,10 +298,6 @@
   background: var(--panel-deep);
   overflow: hidden;
   font-variant-numeric: tabular-nums;
-}
-
-[data-multi-track] .global-view {
-  --overview-track-size: clamp(97px, 13vw, 188px);
 }
 
 .track-buttons {
@@ -372,11 +369,15 @@
 .global-view .overview-heading h2 {
   flex: none;
   box-sizing: border-box;
-  width: calc(var(--overview-track-size) - 7px);
+  width: 129px;
   margin: 0;
   padding-inline: 1px;
   font-size: var(--chrome-size);
   font-weight: 600;
+}
+
+[data-multi-track] .global-view .overview-heading h2 {
+  width: clamp(90px, 13vw - 7px, 181px);
 }
 
 .global-view .overview-edges {
@@ -463,6 +464,7 @@
 
 .global-view thead .overview-track {
   z-index: 2;
+  padding-inline: 0;
 }
 
 .global-view tbody .overview-track {
@@ -633,7 +635,7 @@
 
 .global-view .overview-master {
   display: grid;
-  grid-template-columns: var(--overview-track-size) minmax(0, 1fr);
+  grid-template-columns: var(--overview-master-size, var(--overview-track-size)) minmax(0, 1fr);
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -692,12 +694,24 @@
   color: var(--muted);
 }
 
+@media (max-width: 900px) {
+  .global-view {
+    --overview-track-size: 240px;
+  }
+}
+
+@media (max-width: 800px) {
+  .global-view {
+    --overview-bar-min: 30px;
+  }
+}
+
 @media (max-width: 580px) {
   .global-view {
-    --overview-track-size: 106px;
+    --overview-master-size: 106px;
   }
 
-  .global-view .overview-heading h2 {
+  .window .global-view .overview-heading h2 {
     width: auto;
   }
 
@@ -710,7 +724,8 @@
 
 @media (max-width: 410px) {
   .window .global-view {
-    --overview-track-size: 80px;
+    --overview-track-size: 214px;
+    --overview-master-size: 80px;
   }
 
   .global-view .overview-preview-controls,

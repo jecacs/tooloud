@@ -18,6 +18,7 @@ import { containsBar } from "./MeasureSelection.tsx";
 import { activeTrack, barOverview, describeActivity, type OverviewBar, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
 import { ignoreRepeatedActivation, trackStaff } from "./TrackButtons.tsx";
+import { TrackMix, TrackMixHead } from "./TrackMix.tsx";
 import { WholeScoreMap } from "./WholeScoreMap.tsx";
 
 type Row = Name | null;
@@ -51,7 +52,10 @@ export function GlobalView({
   const tracks = useMemo(() => barOverview(score), [score]);
   const { part } = activeTrack(state);
   const allTracks = tracks.length > 1;
-  const rows: readonly Row[] = [null, ...tracks.map(({ part }) => part)];
+  const navigableRows: readonly Row[] = [
+    null,
+    ...tracks.filter(({ staves }) => staves.length > 0).map(({ part }) => part),
+  ];
   const first = score.measures[0]?.number ?? active;
   const last = score.measures.at(-1)?.number ?? active;
   const total = score.measureCount;
@@ -64,6 +68,7 @@ export function GlobalView({
     roving?.session === score.session &&
     roving.staff === state.page.staff &&
     roving.active === active &&
+    navigableRows.includes(roving.focus.row) &&
     roving.focus.number >= first &&
     roving.focus.number <= last
       ? roving.focus
@@ -226,10 +231,13 @@ export function GlobalView({
         target = { row, number: Math.min(last, point.number + 1) };
         break;
       case "ArrowUp":
-        target = { row: rows[Math.max(0, rows.indexOf(row) - 1)] ?? null, number: point.number };
+        target = { row: navigableRows[Math.max(0, navigableRows.indexOf(row) - 1)] ?? null, number: point.number };
         break;
       case "ArrowDown":
-        target = { row: rows[Math.min(rows.length - 1, rows.indexOf(row) + 1)] ?? null, number: point.number };
+        target = {
+          row: navigableRows[Math.min(navigableRows.length - 1, navigableRows.indexOf(row) + 1)] ?? null,
+          number: point.number,
+        };
         break;
       case "Home":
         target = { row, number: first };
@@ -304,15 +312,17 @@ export function GlobalView({
         onLostPointerCapture={mapPointerEnd}
         onClickCapture={preventDragClick}
       >
-        <table style={{ minWidth: `calc(var(--overview-track-size) + ${score.measures.length * 35}px)` }}>
+        <table
+          style={{ minWidth: `calc(var(--overview-track-size) + ${score.measures.length} * var(--overview-bar-min))` }}
+        >
           <colgroup>
             <col className="overview-track-column" />
             <col span={score.measures.length} />
           </colgroup>
           <thead>
             <tr>
-              <th scope="col" className="overview-track">
-                Track
+              <th scope="col" className="overview-track" aria-label="Track">
+                <TrackMixHead />
               </th>
               {score.measures.map((point) => (
                 <th scope="col" key={point.measure}>
@@ -336,40 +346,59 @@ export function GlobalView({
             {tracks.map(({ part, instrument, staves, bars }, index) => {
               const current = staves.includes(state.page.staff);
               const staff = trackStaff(staves, state.page.staff);
-              if (!staff) return null;
               const name = trackName(instrument, state, index);
+              const track = editor.trackPreview(score, part);
               return (
-                <tr key={part} data-track={index + 1} data-active={current || undefined}>
-                  <th scope="row" className="overview-track">
-                    {allTracks ? (
-                      <button
-                        type="button"
-                        className="track-button overview-track-label"
-                        aria-label={`Select track ${index + 1}`}
-                        aria-pressed={current}
-                        onKeyDown={ignoreRepeatedActivation}
-                        onClick={() => activateTrack(staff, state)}
-                      >
-                        <InstrumentIcon kind={instrument.kind} />
-                        <span className="overview-track-name" title={name}>
-                          {name}
+                <tr
+                  key={part}
+                  data-track={index + 1}
+                  data-active={current || undefined}
+                  data-staffless={!staff || undefined}
+                >
+                  <th
+                    scope="row"
+                    className="overview-track"
+                    aria-label={allTracks ? name : `1 ${name}`}
+                    aria-description={staff ? undefined : "No score staff"}
+                  >
+                    <div className="track-mix-columns">
+                      {allTracks && staff ? (
+                        <button
+                          type="button"
+                          className="track-button overview-track-label"
+                          aria-label={`Select track ${index + 1}`}
+                          aria-pressed={current}
+                          onKeyDown={ignoreRepeatedActivation}
+                          onClick={() => activateTrack(staff, state)}
+                        >
+                          <InstrumentIcon kind={instrument.kind} />
+                          <span className="overview-track-name" title={name}>
+                            {name}
+                          </span>
+                        </button>
+                      ) : (
+                        <span className="overview-track-label">
+                          <InstrumentIcon kind={instrument.kind} />
+                          {!allTracks && (
+                            <>
+                              <span className="overview-track-number">1</span>{" "}
+                            </>
+                          )}
+                          <span className="overview-track-name" title={name}>
+                            {name}
+                          </span>
                         </span>
-                      </button>
-                    ) : (
-                      <span className="overview-track-label">
-                        <InstrumentIcon kind={instrument.kind} />
-                        <span className="overview-track-number">1</span>{" "}
-                        <span className="overview-track-name" title={name}>
-                          {name}
-                        </span>
-                      </span>
-                    )}
+                      )}
+                      {track && <TrackMix track={track} name={`track ${index + 1} (${name})`} />}
+                    </div>
                   </th>
                   {bars.map((bar) => {
+                    const activeBar = bar.number === active || undefined;
+                    if (!staff) return <td key={bar.measure} data-active-bar={activeBar} />;
                     const summary = describeActivity(bar);
                     const label = allTracks ? `Go to track ${index + 1} bar ${bar.number}` : `Go to bar ${bar.number}`;
                     return (
-                      <td key={bar.measure} data-active-bar={bar.number === active || undefined}>
+                      <td key={bar.measure} data-active-bar={activeBar}>
                         <button
                           {...mapButton(bar, part)}
                           type="button"

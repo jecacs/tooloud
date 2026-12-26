@@ -27,7 +27,7 @@ test.each([
         revision: "0",
         rate,
         endFrame: end,
-        holds: [{ key, velocity: 80, start: 0, end: release }],
+        holds: [{ part: "guitar", key, velocity: 80, start: 0, end: release }],
         bars: [{ number: 1, start: 0, end }],
       };
       const result = await window.page.evaluate(
@@ -87,8 +87,8 @@ test("restarts one overlapping voice at each bar loop and releases it at the exa
           revision: "0",
           endFrame: 14_400,
           holds: [
-            { key: 64, velocity: 80, start: 2400, end: 12_000 },
-            { key: 72, velocity: 80, start: 9600, end: 14_400 },
+            { part: "guitar", key: 64, velocity: 80, start: 2400, end: 12_000 },
+            { part: "guitar", key: 72, velocity: 80, start: 9600, end: 14_400 },
           ],
           bars: [
             { number: 1, start: 0, end: 4800 },

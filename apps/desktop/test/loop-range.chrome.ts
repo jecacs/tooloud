@@ -38,11 +38,21 @@ test("the mounted transport shows the selected loop and retains it until Stop", 
         async close() {
           this.state = "closed";
         }
+        createChannelMerger() {
+          return { connect() {}, disconnect() {} };
+        }
+
         createGain() {
           return {
             connect: noop,
             disconnect: noop,
-            gain: { value: 0, setValueAtTime: noop, linearRampToValueAtTime: noop, exponentialRampToValueAtTime: noop },
+            gain: {
+              value: 0,
+              cancelScheduledValues: noop,
+              setValueAtTime: noop,
+              linearRampToValueAtTime: noop,
+              exponentialRampToValueAtTime: noop,
+            },
           };
         }
         createOscillator() {
@@ -118,7 +128,7 @@ test("offline audio carries a hold across the internal barline and releases at e
           session: "s1",
           revision: "0",
           endFrame: 19_200,
-          holds: [{ key: 64, velocity: 80, start: 2400, end: 16_800 }],
+          holds: [{ part: "guitar", key: 64, velocity: 80, start: 2400, end: 16_800 }],
           bars: [
             { number: 1, start: 0, end: 4800 },
             { number: 2, start: 4800, end: 9600 },

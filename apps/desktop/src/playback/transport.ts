@@ -1,4 +1,5 @@
 import type { PlaybackCursor, Preview, PreviewBar, PreviewHold } from "./player.ts";
+import type { TrackMix } from "./track-mix.ts";
 
 const LOOKAHEAD_SECONDS = 0.1;
 const LEAD_SECONDS = 0.03;
@@ -6,6 +7,7 @@ const LEVEL_RAMP_SECONDS = 0.015;
 const DEAD_STROKE_MILLISECONDS = 60;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
+const MAX_SOUNDING_PARTS = 32;
 const MAX_CURSOR_ANCHORS = 32_768;
 // An i64 numerator and u64 denominator with a separating slash.
 const MAX_ONSET_LENGTH = 41;
@@ -26,12 +28,48 @@ interface Position {
   readonly cursor?: PlaybackCursor;
 }
 
+/** Keeps one linear transition per gain parameter. */
+class SmoothedGain {
+  private from: number;
+  private to: number;
+  private start = 0;
+
+  constructor(
+    readonly node: GainNode,
+    value: number,
+  ) {
+    this.from = value;
+    this.to = value;
+    node.gain.value = value;
+  }
+
+  set(target: number, now: number): void {
+    if (target === this.to) return;
+    const progress = Math.min(1, (now - this.start) / LEVEL_RAMP_SECONDS);
+    const current = progress === 1 ? this.to : this.from + (this.to - this.from) * progress;
+    const gain = this.node.gain;
+    // Replace the previous transition from its instantaneous gain.
+    gain.cancelScheduledValues(0);
+    gain.setValueAtTime(current, now);
+    gain.linearRampToValueAtTime(target, now + LEVEL_RAMP_SECONDS);
+    this.from = current;
+    this.to = target;
+    this.start = now;
+  }
+}
+
+interface PartBus {
+  readonly left: SmoothedGain;
+  readonly right: SmoothedGain;
+}
+
 /** One bounded graph and a rolling window on the audio sample clock. */
 export class PreviewTransport {
   private readonly origin: number;
-  private readonly bus: GainNode;
+  private readonly master: SmoothedGain;
   private readonly normalizedGain: number;
-  private levelRamp: { from: number; to: number; start: number };
+  private readonly mixNodes: AudioNode[] = [];
+  private readonly buses = new Map<string, PartBus>();
   private readonly voices = new Set<Voice>();
   private stroke: AudioBuffer | undefined;
   private nextHold = 0;
@@ -47,38 +85,47 @@ export class PreviewTransport {
     private readonly looping: boolean,
     polyphony: number,
     level: number,
+    private readonly parts: ReadonlySet<string>,
+    mix: TrackMix | undefined,
     private readonly endFrame: number,
     private readonly cursor?: Preview["cursor"],
   ) {
-    this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
-    this.passStart = this.origin;
-    this.bus = context.createGain();
     this.normalizedGain = 0.12 / Math.sqrt(polyphony);
-    const gain = this.normalizedGain * level;
-    this.bus.gain.value = gain;
-    this.levelRamp = { from: gain, to: gain, start: context.currentTime };
+    const soloed = validateTrackMix(parts, mix);
     try {
-      this.bus.connect(context.destination);
+      this.master = this.createGain(this.normalizedGain * level);
+      const stereo = context.createChannelMerger(2);
+      this.mixNodes.push(stereo);
+      stereo.connect(this.master.node);
+      for (const part of new Set(holds.map((hold) => hold.part))) {
+        const [leftLevel, rightLevel] = trackLevels(mix?.get(part), soloed);
+        const left = this.createGain(leftLevel);
+        const right = this.createGain(rightLevel);
+        left.node.connect(stereo, 0, 0);
+        right.node.connect(stereo, 0, 1);
+        this.buses.set(part, { left, right });
+      }
+      this.master.node.connect(context.destination);
+      this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
+      this.passStart = this.origin;
     } catch (error) {
-      this.bus.disconnect();
+      this.disconnectMix();
       throw error;
     }
   }
 
   setLevel(level: number): void {
-    const now = this.context.currentTime;
-    const { from, to, start } = this.levelRamp;
-    const progress = Math.min(1, (now - start) / LEVEL_RAMP_SECONDS);
-    const current = progress === 1 ? to : from + (to - from) * progress;
-    const target = this.normalizedGain * level;
+    this.master.set(this.normalizedGain * level, this.context.currentTime);
+  }
 
-    // Replace the bus automation from its current value so rapid fader moves
-    // neither accumulate gain events nor jump to an unfinished ramp's target.
-    const gain = this.bus.gain;
-    gain.cancelScheduledValues(0);
-    gain.setValueAtTime(current, now);
-    gain.linearRampToValueAtTime(target, now + LEVEL_RAMP_SECONDS);
-    this.levelRamp = { from: current, to: target, start: now };
+  setTrackMix(mix: TrackMix): void {
+    const soloed = validateTrackMix(this.parts, mix);
+    const now = this.context.currentTime;
+    for (const [part, bus] of this.buses) {
+      const [left, right] = trackLevels(mix.get(part), soloed);
+      bus.left.set(left, now);
+      bus.right.set(right, now);
+    }
   }
 
   update(): Position | undefined {
@@ -135,14 +182,28 @@ export class PreviewTransport {
   }
 
   dispose(): void {
-    this.bus.disconnect();
+    this.disconnectMix();
     for (const voice of this.voices) {
       try {
         voice.source.stop();
+      } catch {
+        // The output is detached. Retire the other voices even if Stop fails.
       } finally {
         this.forget(voice);
       }
     }
+  }
+
+  private createGain(value: number): SmoothedGain {
+    const node = this.context.createGain();
+    this.mixNodes.push(node);
+    return new SmoothedGain(node, value);
+  }
+
+  private disconnectMix(): void {
+    for (const node of this.mixNodes) node.disconnect();
+    this.mixNodes.length = 0;
+    this.buses.clear();
   }
 
   private clock(): number {
@@ -150,6 +211,8 @@ export class PreviewTransport {
   }
 
   private sound(hold: PreviewHold, startFrame: number, endFrame: number): void {
+    const bus = this.buses.get(hold.part);
+    if (!bus) throw new Error("MIDI preview returned an invalid track route.");
     const { sampleRate } = this.context;
     let stroke: AudioBuffer | undefined;
     if (hold.dead === true) {
@@ -181,7 +244,8 @@ export class PreviewTransport {
       envelope.gain.setValueAtTime(peak * 0.3, end - release);
       envelope.gain.linearRampToValueAtTime(0, end);
       source.connect(envelope);
-      envelope.connect(this.bus);
+      envelope.connect(bus.left.node);
+      envelope.connect(bus.right.node);
       // The audio clock may advance while this voice is being set up.
       if (this.context.currentTime > start) throw new Error(UNDERRUN);
       source.start(start);
@@ -236,8 +300,9 @@ export function transportFor(
   startBar: number,
   loop: PreviewLoop,
   level = 1,
+  mix?: TrackMix,
 ): PreviewTransport {
-  const { holds: effectiveHolds, polyphony } = validate(preview, context.sampleRate);
+  const { holds: effectiveHolds, polyphony, parts } = validate(preview, context.sampleRate);
   const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
   const bar = preview.bars[firstBar];
   if (!bar) throw new Error("This bar has no performed occurrence.");
@@ -280,12 +345,56 @@ export function transportFor(
     looping,
     polyphony,
     level,
+    parts,
+    mix,
     preview.endFrame,
     validCursor(preview.cursor, preview.bars),
   );
 }
 
-function validate(preview: Preview, rate: number): { holds: PreviewHold[]; polyphony: number } {
+function validPart(part: unknown): part is string {
+  // Session identities are opaque, bounded ASCII tokens.
+  return typeof part === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(part);
+}
+
+function validateTrackMix(parts: ReadonlySet<string>, mix: TrackMix | undefined): boolean {
+  if (mix === undefined) return false;
+  let soloed = false;
+  for (const [part, settings] of mix) {
+    if (
+      !validPart(part) ||
+      !settings ||
+      typeof settings.muted !== "boolean" ||
+      typeof settings.solo !== "boolean" ||
+      !Number.isInteger(settings.volume) ||
+      settings.volume < 0 ||
+      settings.volume > 100 ||
+      !Number.isInteger(settings.pan) ||
+      settings.pan < -100 ||
+      settings.pan > 100
+    ) {
+      throw new Error("MIDI preview received invalid track mix settings.");
+    }
+    soloed ||= settings.solo;
+  }
+  for (const part of parts) {
+    if (!mix.has(part)) throw new Error("MIDI preview returned a track outside the current score.");
+  }
+  return soloed;
+}
+
+function trackLevels(settings: ReturnType<TrackMix["get"]>, soloed: boolean): readonly [number, number] {
+  if (!settings) return [1, 1];
+  if (settings.muted || (soloed && !settings.solo)) return [0, 0];
+  const gain = settings.volume / 100;
+  const pan = settings.pan / 100;
+  return [gain * (1 - Math.max(0, pan)), gain * (1 + Math.min(0, pan))];
+}
+
+function validate(
+  preview: Preview,
+  rate: number,
+): { holds: PreviewHold[]; polyphony: number; parts: ReadonlySet<string> } {
   const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
   const integer = (value: number, min: number, max: number) =>
     Number.isSafeInteger(value) && value >= min && value <= max;
@@ -311,7 +420,11 @@ function validate(preview: Preview, rate: number): { holds: PreviewHold[]; polyp
   // and normalization both use this audible interval.
   const strokeFrames = deadStrokeFrames(rate);
   let priorStart = 0;
+  const parts = new Set<string>();
   const holds = preview.holds.map((hold) => {
+    if (!hold || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
+    parts.add(hold.part);
+    if (parts.size > MAX_SOUNDING_PARTS) throw new Error("MIDI preview has more than 32 sounding tracks.");
     if (
       ("dead" in hold && hold.dead !== true) ||
       !integer(hold.key, 0, 127) ||
@@ -336,7 +449,7 @@ function validate(preview: Preview, rate: number): { holds: PreviewHold[]; polyp
     polyphony = Math.max(polyphony, index + 1 - released);
   }
   if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
-  return { holds, polyphony };
+  return { holds, polyphony, parts };
 }
 
 /** A malformed or unavailable display map leaves the audio plan intact. */

@@ -31,12 +31,17 @@ class SilentOutput {
     this.state = "closed";
   }
 
+  createChannelMerger() {
+    return { connect() {}, disconnect() {} };
+  }
+
   createGain() {
     return {
       connect() {},
       disconnect() {},
       gain: {
         value: 0,
+        cancelScheduledValues() {},
         setValueAtTime() {},
         linearRampToValueAtTime() {},
         exponentialRampToValueAtTime() {},
@@ -70,8 +75,8 @@ function performance(rate: number) {
     bars,
     // These are two attacks on the sounding part; the active part can be blank.
     holds: [
-      { key: 64, velocity: 80, start: 0, end: frame(96_000) },
-      { key: 67, velocity: 80, start: 0, end: frame(96_000) },
+      { part: "guitar", key: 64, velocity: 80, start: 0, end: frame(96_000) },
+      { part: "guitar", key: 67, velocity: 80, start: 0, end: frame(96_000) },
     ],
     cursor: [
       [
@@ -431,7 +436,7 @@ test.each(retirements.flatMap((retirement) => [48_000, 44_100].map((rate) => ({ 
   "retires the published cursor on $retirement at $rate Hz",
   async ({ retirement, rate }) => {
     const rust = startRust();
-    const preview = vi.fn(async (call: PreviewCall) => ({ ...performance(call.rate), ...call }));
+    const preview = vi.fn<(call: PreviewCall) => Promise<Preview>>();
     const submit = vi.fn(rust.submit);
     const editor = new Editor({ ...rust, preview, submit });
     let active: SilentOutput | undefined;
@@ -449,6 +454,13 @@ test.each(retirements.flatMap((retirement) => [48_000, 44_100].map((rate) => ({ 
       await editor.open("guitarDuo");
       await editor.perform({ do: "goto", bar: 2 });
       const before = editor.state();
+      const part = before?.page.score.parts[0]?.part;
+      if (!part) throw new Error("Missing the first Guitar Duo part.");
+      preview.mockImplementation(async (call) => {
+        const plan = performance(call.rate);
+        const holds = plan.holds.map((hold) => ({ ...hold, part }));
+        return { ...plan, ...call, holds };
+      });
       await editor.play();
       const output = active;
       if (!output) throw new Error("Missing silent playback output.");

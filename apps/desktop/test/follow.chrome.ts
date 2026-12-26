@@ -44,11 +44,21 @@ async function silentClock(window: TestWindow) {
         this.state = "closed";
       }
 
+      createChannelMerger() {
+        return { connect() {}, disconnect() {} };
+      }
+
       createGain() {
         return {
           connect: noop,
           disconnect: noop,
-          gain: { value: 0, setValueAtTime: noop, linearRampToValueAtTime: noop, exponentialRampToValueAtTime: noop },
+          gain: {
+            value: 0,
+            cancelScheduledValues: noop,
+            setValueAtTime: noop,
+            linearRampToValueAtTime: noop,
+            exponentialRampToValueAtTime: noop,
+          },
         };
       }
 

@@ -70,7 +70,22 @@ Read the [project compatibility notes](../../docs/compatibility/song-information
 
 **Global view** aligns instrument symbols, track names and numbered measures. Follow the colored rails to identify parts. Keyboard focus, the editing location, a selected passage and the moving playback line are distinct. Select a measure number to target the shared grid or a track cell to move to that track and bar. This detailed grid follows the current sheet window of up to 16 measures. Longer scores also have a [whole-score activity map](#jump-across-a-song).
 
-**Master** holds the shared MIDI preview mute and level. These window controls leave the project and Undo history alone. They never assign a per-track mix. The [map checks](test/overview-layout.chrome.ts) use the built-in duo for real interaction and a separate four-part layout fixture for scrolling.
+**Master** holds the shared MIDI preview mute and level. Use the [track controls](#mix-the-preview) beside each instrument to hear a part on its own or balance the ensemble. Listening controls leave the project and Undo history alone. The [map checks](test/overview-layout.chrome.ts) use the built-in duo for real interaction and a separate four-part layout fixture for scrolling.
+
+## Mix the preview
+
+Open **Guitar duo, 20 bars** and start MIDI preview at bar 1. Both guitars play the same open E. Only Guitar 2 plays the next note. In **Global view**, press **S** on Guitar 1 and listen again. The first note remains and the next one is silent. Press **S** again to hear both parts.
+
+| Track control | What you hear |
+|---|---|
+| **M** | Mute this part. Unmute to restore its previous volume. |
+| **S** | Hear only the soloed parts. You can solo several parts. Mute still silences a soloed part. |
+| **Vol.** | Change the level from 0 to 100%. The value button resets it to 100%. |
+| **Pan** | Balance the part between left and right. The value button returns to center. |
+
+Use Tab to reach a control, the arrow keys to adjust a slider and Enter or Space to operate a button. Try panning the two guitars to opposite sides and changing their levels during a loop. The **Master** row controls the combined output.
+
+Each track starts unmuted at 100%, centered, with Solo off. Settings follow the part when you switch tracks, edit, hide the pane, stop or restart playback. They last for the open session. Reopening a saved project starts with fresh track settings. Master retains its window setting. See [playback and limits](../../docs/compatibility/score-workspace.md#track-preview-mix).
 
 ## Jump across a song
 

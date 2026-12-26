@@ -55,6 +55,17 @@ async function checkGrid(map: Locator, trackCount: number) {
   for (const row of edges.slice(1)) expect(row).toEqual(edges[0]);
 }
 
+async function checkRowsInView(map: Locator) {
+  const overflows = await map.evaluate((element) => {
+    const area = element.getBoundingClientRect();
+    return Array.from(element.querySelectorAll("tr"), (row) => {
+      const { top, bottom } = row.getBoundingClientRect();
+      return top < area.top || bottom > area.top + element.clientHeight;
+    });
+  });
+  expect(overflows).toEqual([false, false, false]);
+}
+
 async function projectedPage(window: Window, call: "open" | "read", action: () => Promise<unknown>) {
   const [response] = await Promise.all([
     window.page.waitForResponse(
@@ -74,7 +85,7 @@ test("the duo keeps shared preview level in a separate Master row", async () => 
   expect(await window.size()).toBe("125 %");
 
   const map = barMap(window);
-  expect(await map.getByRole("rowheader").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
+  expect(await map.locator(".overview-track-label").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
   expect(await map.getByRole("row").count()).toBe(3);
   const master = masterRow(window);
   expect(await master.count(), "an accessible Master row outside the track table").toBe(1);
@@ -153,13 +164,15 @@ test("the duo keeps shared preview level in a separate Master row", async () => 
 test("the solo labels and the compact duo controls remain reachable", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
   const { page } = window;
-  expect(await barMap(window).getByRole("rowheader").allTextContents()).toEqual(["1 Guitar"]);
+  expect(await barMap(window).locator(".overview-track-label").allTextContents()).toEqual(["1 Guitar"]);
   expect(await barMap(window).getByRole("button", { name: "Select track 1" }).count()).toBe(0);
   expect(await masterRow(window).getByRole("slider", { name: "Preview volume", exact: true }).isVisible()).toBe(true);
 
   await window.choose("guitarDuo");
   await window.press(window.shortcuts.zoomIn);
   aligned((await bounds(overview(window))).height, 134);
+  await checkRowsInView(barMap(window));
+  expect(await masterRow(window).isVisible()).toBe(true);
   await page.setViewportSize({ width: 720, height: 480 });
   await window.settle();
   expect(await overview(window).count()).toBe(0);
@@ -169,6 +182,19 @@ test("the solo labels and the compact duo controls remain reachable", async () =
     masterRow(window).getByRole("button", { name: "Mute preview" }),
     masterRow(window).getByRole("slider", { name: "Shared preview volume" }),
     page.getByRole("textbox", { name: "Bar", exact: true }),
+    ...[1, 2].flatMap((index) => {
+      const name = `track ${index} (Guitar ${index})`;
+      const row = barMap(window).getByRole("rowheader", { name: `Guitar ${index}`, exact: true });
+      return [
+        row.getByRole("button", { name: `Select track ${index}`, exact: true }),
+        row.getByRole("button", { name: `Mute ${name}`, exact: true }),
+        row.getByRole("button", { name: `Solo ${name}`, exact: true }),
+        row.getByRole("slider", { name: `Preview volume for ${name}`, exact: true }),
+        row.getByRole("slider", { name: `Preview pan for ${name}`, exact: true }),
+        row.getByRole("button", { name: `Reset preview volume for ${name}`, exact: true }),
+        row.getByRole("button", { name: `Reset preview pan for ${name}`, exact: true }),
+      ];
+    }),
   ]) {
     expect(
       await control.evaluate((element) => {
@@ -177,6 +203,8 @@ test("the solo labels and the compact duo controls remain reachable", async () =
       }),
     ).toBe(true);
   }
+  await checkGrid(barMap(window), 2);
+  await checkRowsInView(barMap(window));
   expect(await page.getByRole("status", { name: "Bar action scope" }).innerText()).toContain("All tracks");
   expect(
     await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]),
@@ -213,7 +241,7 @@ test("a four-part drawing fixture scrolls the map while keeping its headers and 
   await window.choose("guitarDuo");
   const map = barMap(window);
   expect(await overview(window).getByRole("navigation", { name: "Bar window" }).innerText()).toContain("1–16 of 33");
-  expect(await map.getByRole("rowheader").allTextContents()).toEqual([
+  expect(await map.locator(".overview-track-label").allTextContents()).toEqual([
     "Guitar 1",
     "Guitar 2",
     "Pitched instrument 3",

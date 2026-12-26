@@ -4,6 +4,7 @@ import { Player, type Preview, type PreviewCall } from "../src/playback/player.t
 class FakeGain {
   readonly gain = {
     value: 1,
+    cancelScheduledValues: vi.fn(),
     setValueAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
     exponentialRampToValueAtTime: vi.fn(),
@@ -48,6 +49,10 @@ class FakeContext {
     this.state = "closed";
   });
 
+  createChannelMerger() {
+    return { connect: vi.fn(), disconnect: vi.fn() };
+  }
+
   createGain(): FakeGain {
     const gain = new FakeGain();
     this.gains.push(gain);
@@ -65,7 +70,7 @@ function guitar(call: PreviewCall, key = 64): Preview {
   return {
     ...call,
     endFrame: call.rate * 2,
-    holds: [{ key, velocity: 80, start: 0, end: call.rate / 2 }],
+    holds: [{ part: "guitar", key, velocity: 80, start: 0, end: call.rate / 2 }],
     bars: [{ number: 1, start: 0, end: call.rate * 2 }],
   };
 }
@@ -172,10 +177,10 @@ function form(call: PreviewCall): Preview {
       { number: 2, start: 14_400, end: 19_200 },
     ],
     holds: [
-      { key: 60, velocity: 80, start: 0, end: 4800 },
-      { key: 64, velocity: 80, start: 2400, end: 12_000 },
-      { key: 66, velocity: 80, start: 9600, end: 14_400 },
-      { key: 72, velocity: 80, start: 14_400, end: 19_200 },
+      { part: "guitar", key: 60, velocity: 80, start: 0, end: 4800 },
+      { part: "guitar", key: 64, velocity: 80, start: 2400, end: 12_000 },
+      { part: "guitar", key: 66, velocity: 80, start: 9600, end: 14_400 },
+      { part: "guitar", key: 72, velocity: 80, start: 14_400, end: 19_200 },
     ],
   };
 }
@@ -366,7 +371,7 @@ test("bounds queued voices and reports an underrun without skipping unscheduled 
   const player = new Player(
     async (call) => ({
       ...guitar(call),
-      holds: Array.from({ length: 300 }, (_, i) => ({ key: 64, velocity: 80, start: i, end: i + 2 })),
+      holds: Array.from({ length: 300 }, (_, i) => ({ part: "guitar", key: 64, velocity: 80, start: i, end: i + 2 })),
     }),
     changed,
   );
@@ -435,7 +440,7 @@ test.each([
   const player = new Player(
     async (call) => ({
       ...form(call),
-      holds: [{ key: 64, velocity: 80, start, end }],
+      holds: [{ part: "guitar", key: 64, velocity: 80, start, end }],
     }),
     changed,
   );
@@ -455,7 +460,7 @@ test.each([3, 24_000])("schedules a note one frame after the beat exactly, with 
   const player = new Player(
     async (call) => ({
       ...guitar(call),
-      holds: [{ key: 64, velocity: 80, start: 1, end }],
+      holds: [{ part: "guitar", key: 64, velocity: 80, start: 1, end }],
     }),
     vi.fn(),
   );

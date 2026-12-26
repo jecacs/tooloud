@@ -74,7 +74,7 @@ async function checkRows(window: Window) {
   const { page } = window;
   const rows = region(window).locator("tbody tr");
   expect(await rows.count()).toBe(2);
-  expect(await rows.allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
+  expect(await rows.locator(".overview-track-label").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
   const map = await region(window).locator(".overview-map").boundingBox();
   const second = await rows.nth(1).boundingBox();
   if (!map || !second) throw new Error("Missing track rows");

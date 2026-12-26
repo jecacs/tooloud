@@ -25,13 +25,24 @@ class SilentOutput {
     this.state = "closed";
   }
 
+  createChannelMerger() {
+    this.graphNodes += 1;
+    return { connect() {}, disconnect() {} };
+  }
+
   createGain() {
     this.graphNodes += 1;
     const noop = () => {};
     return {
       connect: noop,
       disconnect: noop,
-      gain: { value: 0, setValueAtTime: noop, linearRampToValueAtTime: noop, exponentialRampToValueAtTime: noop },
+      gain: {
+        value: 0,
+        cancelScheduledValues: noop,
+        setValueAtTime: noop,
+        linearRampToValueAtTime: noop,
+        exponentialRampToValueAtTime: noop,
+      },
     };
   }
 
@@ -110,7 +121,13 @@ function plan(call: PreviewCall, numbers = [1, 2, 3, 4], widths = numbers.map(()
     ...call,
     endFrame,
     bars,
-    holds: bars.map(({ start, number }) => ({ key: 60 + number, velocity: 80, start, end: start + 1200 })),
+    holds: bars.map(({ start, number }) => ({
+      part: "guitar",
+      key: 60 + number,
+      velocity: 80,
+      start,
+      end: start + 1200,
+    })),
   };
 }
 
@@ -229,9 +246,9 @@ test.each([
     const performance = {
       ...timeline,
       holds: [
-        { key: 64, velocity: 80, start: 5, end: exit + 2 },
-        { key: 64, velocity: 70, start: 10, end: exit - 500 },
-        { key: 67, velocity: 75, start: exit, end: exit + 2000 },
+        { part: "guitar", key: 64, velocity: 80, start: 5, end: exit + 2 },
+        { part: "guitar", key: 64, velocity: 70, start: 10, end: exit - 500 },
+        { part: "guitar", key: 67, velocity: 75, start: exit, end: exit + 2000 },
       ],
     };
     const transport = transportFor(context as unknown as BaseAudioContext, performance, 2, { throughBar: 3 });
@@ -308,7 +325,7 @@ test.each([
 ])("reports $name through the editor before constructing a graph", async ({ start, end, numbers, hold, message }) => {
   const { editor } = fixture(async (call) => ({
     ...plan(call, numbers),
-    holds: [{ key: 64, velocity: 80, start: Number(hold[0]), end: Number(hold[1]) }],
+    holds: [{ part: "guitar", key: 64, velocity: 80, start: Number(hold[0]), end: Number(hold[1]) }],
   }));
   await editor.open("longGuitar");
   await select(editor, start, end);

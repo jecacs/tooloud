@@ -53,18 +53,18 @@ at most 80 bytes per anchor including its separator. Bar arrays and the
 field add at most three bytes per performed bar plus 12 bytes. With 4,096
 bars the field therefore adds at most 2,633,740 bytes.
 
-The following byte counts use compact JSON. Cursor bytes cover the array
+The following byte counts use compact JSON with a session part name on each hold. Cursor bytes cover the array
 value. The 256-bar example's full byte count includes the session's reply
 envelope. The two synthetic controls count the preview object itself.
 
 | Fixture | Rate | Anchors | Cursor bytes | Full bytes |
 |---|---:|---:|---:|---:|
-| 256-bar guitar example | 48,000 Hz | 1,536 | 30,724 | 117,896 |
-| 256-bar guitar example | 44,100 Hz | 1,536 | 30,662 | 117,706 |
-| Eight guitars on 256 bars | 48,000 Hz | 1,280 | 24,762 | 36,918 |
-| Eight guitars on 256 bars | 44,100 Hz | 1,280 | 24,711 | 36,847 |
-| One dense bar performed 256 times | 48,000 Hz | 32,768 | 887,069 | 912,795 |
-| One dense bar performed 256 times | 44,100 Hz | 32,768 | 885,759 | 911,445 |
+| 256-bar guitar example | 48,000 Hz | 1,536 | 30,724 | 136,712 |
+| 256-bar guitar example | 44,100 Hz | 1,536 | 30,662 | 136,522 |
+| Eight guitars on 256 bars | 48,000 Hz | 1,280 | 24,762 | 37,030 |
+| Eight guitars on 256 bars | 44,100 Hz | 1,280 | 24,711 | 36,959 |
+| One dense bar performed 256 times | 48,000 Hz | 32,768 | 887,069 | 916,379 |
+| One dense bar performed 256 times | 44,100 Hz | 32,768 | 885,759 | 915,029 |
 
 The [session tests](../../apps/desktop/session/src/preview/tests.rs) compare
 the serialized preview with the projected pickup cells and exact frames at

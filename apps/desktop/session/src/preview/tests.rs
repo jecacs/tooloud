@@ -11,6 +11,7 @@ use librecompose_project_core::{
 
 use super::*;
 use crate::Host;
+use crate::names::Names;
 use crate::protocol::{Page, PageRequest, ScoreChoice};
 use serde_json::{Value, json};
 
@@ -75,11 +76,13 @@ fn project(timeline: Timeline, parts: &[Part], ties: &[Tie]) -> Project {
 }
 
 fn compile(project: &Project, rate: u32) -> Result<Preview, CallError> {
+    let mut names = Names::new("s1".into());
     prepare(
         project,
         SessionId::new(1).unwrap(),
+        &mut names.parts,
         PreviewCall {
-            session: "s1".into(),
+            session: names.session,
             revision: project.revision().get().to_string(),
             rate,
         },
@@ -158,7 +161,7 @@ fn guitar_xml_fret_edit_undo_and_redo_at_both_output_rates() {
                 serde_json::to_value(preview).unwrap(),
                 serde_json::json!({
                     "rate": rate, "session": "s1", "revision": before.get().to_string(), "endFrame": end,
-                    "holds": [{"key":key, "velocity": 80, "start":0, "end":release}],
+                    "holds": [{"part":"s1p1", "key":key, "velocity":80, "start":0, "end":release}],
                     "bars": [{"number":1,"start":0,"end":end}],
                     "cursor": [[["0",0,0.0],["1",release,0.25],["2",2*release,0.5],
                         ["3",3*release,0.75],["4",end,1.0]]]
@@ -239,13 +242,17 @@ fn preview_serializes_a_dead_unison_beside_the_ringing_tone_and_preserves_accent
             let response: Value =
                 serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
             let reply = &response["ok"];
-            let mut expected = vec![json!({"key":64,"velocity":80,"start":0,"end":beat})];
+            let part = &page.score.parts[0].part;
+            let mut expected =
+                vec![json!({"part":part,"key":64,"velocity":80,"start":0,"end":beat})];
             if mark.is_some() {
-                expected.push(json!({"key":64,"velocity":80,"start":0,"end":stroke,"dead":true}));
+                expected.push(
+                    json!({"part":part,"key":64,"velocity":80,"start":0,"end":stroke,"dead":true}),
+                );
             }
             expected.extend([
-                json!({"key":64,"velocity":96,"start":beat,"end":2 * beat}),
-                json!({"key":64,"velocity":112,"start":2 * beat,"end":3 * beat}),
+                json!({"part":part,"key":64,"velocity":96,"start":beat,"end":2 * beat}),
+                json!({"part":part,"key":64,"velocity":112,"start":2 * beat,"end":3 * beat}),
             ]);
             assert_eq!(reply["holds"], json!(expected));
             assert_eq!(reply["cursor"][0][1], json!(["1", beat, 0.25]));
@@ -319,11 +326,60 @@ fn preview_serializes_the_actual_slow_dead_release_and_keeps_pitched_timing() {
             assert_eq!(
                 wire["holds"],
                 json!([
-                    {"key":64,"velocity":80,"start":rate,"end":rate + stroke_end,"dead":true},
-                    {"key":24,"velocity":80,"start":rate + onset,"end":2 * rate + onset},
+                    {"part":"s1p1","key":64,"velocity":80,"start":rate,"end":rate + stroke_end,"dead":true},
+                    {"part":"s1p2","key":24,"velocity":80,"start":rate + onset,"end":2 * rate + onset},
                 ])
             );
         }
+    }
+}
+
+#[test]
+fn refuses_holds_with_missing_or_conflicting_origins() {
+    let project = slow_stroke(1, 24, 1);
+    let bindings = [1, 2].map(|id| PartRoute {
+        part: PartId::new(id).unwrap(),
+        route: Route {
+            slot: Slot::First,
+            channel: u8::try_from(id - 1).unwrap(),
+        },
+    });
+    let plan = ScorePlan::compile(
+        &project,
+        SessionId::new(1).unwrap(),
+        SampleRate::new(48_000).unwrap(),
+        &bindings,
+        &[],
+        &[],
+    )
+    .unwrap();
+    let parts = HashMap::from([
+        (bindings[0].route, (bindings[0].part, "s1p1".to_owned())),
+        (bindings[1].route, (bindings[1].part, "s1p2".to_owned())),
+    ]);
+    let [first, second] = plan.holds() else {
+        panic!("expected two holds");
+    };
+    assert_eq!(origin(first, plan.notes(), &parts).unwrap(), "s1p1");
+    assert_eq!(origin(second, plan.notes(), &parts).unwrap(), "s1p2");
+
+    let mut hold = first.clone();
+    hold.route.channel = 2;
+    assert_eq!(
+        origin(&hold, plan.notes(), &parts).unwrap_err().reason,
+        "previewRoute"
+    );
+    for contributors in [
+        vec![],
+        vec![usize::MAX],
+        vec![first.contributors[0], second.contributors[0]],
+    ] {
+        let mut hold = first.clone();
+        hold.contributors = contributors;
+        assert_eq!(
+            origin(&hold, plan.notes(), &parts).unwrap_err().reason,
+            "previewRoute"
+        );
     }
 }
 
@@ -414,11 +470,12 @@ fn explicit_form_and_tempo_place_occurrences_including_rests() {
         let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
         let reply = &response["ok"];
         let beat = rate / 2;
+        let part = &page.score.parts[0].part;
         assert_eq!(
             reply["holds"],
             json!([
-                {"key":64,"velocity":80,"start":0,"end":first_q2},
-                {"key":64,"velocity":80,"start":11*beat,"end":repeated_q2},
+                {"part":part,"key":64,"velocity":80,"start":0,"end":first_q2},
+                {"part":part,"key":64,"velocity":80,"start":11*beat,"end":repeated_q2},
             ])
         );
         assert_eq!(
@@ -578,7 +635,7 @@ fn preview_cursor_includes_pickup_cells_from_ties_rests_and_short_spaces() {
         assert_eq!(reply["endFrame"], end);
         assert_eq!(
             reply["holds"],
-            json!([{"key":64,"velocity":80,"start":0,"end":frames[4]}])
+            json!([{"part":page.score.parts[0].part,"key":64,"velocity":80,"start":0,"end":frames[4]}])
         );
         assert_eq!(
             reply["bars"],
@@ -622,7 +679,7 @@ fn preview_omits_cursor_when_an_interior_anchor_rounds_to_the_bar_start() {
         let reply = &response["ok"];
         assert_eq!(
             reply["holds"],
-            json!([{"key":64,"velocity":80,"start":0,"end":rate}])
+            json!([{"part":page.score.parts[0].part,"key":64,"velocity":80,"start":0,"end":rate}])
         );
         assert_eq!(reply["bars"], json!([{"number":1,"start":0,"end":4*rate}]));
         assert!(reply.get("cursor").is_none());
@@ -911,6 +968,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
     let holds = |count| {
         (0..count)
             .map(|_| Hold {
+                part: "s1p1".into(),
                 key: 64,
                 velocity: 80,
                 start: 0,
@@ -921,6 +979,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
     };
     let mut adjacent = holds(64);
     adjacent.push(Hold {
+        part: "s1p1".into(),
         key: 64,
         velocity: 80,
         start: 100,
@@ -934,6 +993,39 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
             .message
             .contains("64 simultaneous voices")
     );
+}
+
+#[test]
+fn silent_first_part_does_not_consume_a_sounding_route() {
+    let silent = part(1, InstrumentAssignment::piano(), &[voice(1, [])]);
+    let parts: Vec<_> = std::iter::once(silent)
+        .chain((2..=33).map(|id| {
+            part(
+                id,
+                InstrumentAssignment::piano(),
+                &[voice(
+                    1,
+                    [event(id, 1, 0, NoteValue::Quarter, &[pitched(id, Step::E)])],
+                )],
+            )
+        }))
+        .collect();
+    let (mut host, page) = open(project(timeline(1), &parts, &[]), 1);
+    assert_eq!(page.score.parts.len(), 33);
+    let answer: Value = serde_json::from_str(&wire_preview(&mut host, &page, 48_000)).unwrap();
+    let holds = answer["ok"]["holds"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{answer}"));
+    let declared: std::collections::BTreeSet<_> = page.score.parts[1..]
+        .iter()
+        .map(|part| part.part.as_str())
+        .collect();
+    let sounding = holds
+        .iter()
+        .map(|hold| hold["part"].as_str().unwrap())
+        .collect();
+    assert_eq!(holds.len(), 32);
+    assert_eq!(declared, sounding);
 }
 
 #[test]

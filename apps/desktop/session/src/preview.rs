@@ -3,12 +3,14 @@
 use std::collections::HashMap;
 
 use librecompose_playback_plan::{
-    Diagnostic, Error, MAX_INPUT_ENTRIES, PartRoute, Route, ScorePlan, Slot,
+    Diagnostic, Error, Hold as PlannedHold, MAX_INPUT_ENTRIES, PartRoute, PerformedNote, Route,
+    ScorePlan, Slot,
 };
-use librecompose_project_core::{OutputFrame, Project, SampleRate, SessionId};
+use librecompose_project_core::{OutputFrame, PartId, Project, SampleRate, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::CallError;
+use crate::names::Table;
 
 mod cursor;
 
@@ -41,6 +43,7 @@ pub struct Preview {
 
 #[derive(Debug, PartialEq, Serialize)]
 struct Hold {
+    part: String,
     key: u8,
     velocity: u8,
     start: u32,
@@ -56,10 +59,11 @@ struct Bar {
     end: u32,
 }
 
-/// The caller checks the opaque names against the live session and revision.
+/// The caller checks the session and revision and supplies its live part names.
 pub(crate) fn prepare(
     project: &Project,
     session_id: SessionId,
+    names: &mut Table<PartId>,
     call: PreviewCall,
 ) -> Result<Preview, CallError> {
     let rate = SampleRate::new(call.rate)
@@ -162,15 +166,25 @@ pub(crate) fn prepare(
     if plan.holds().len() > MAX_HOLDS {
         return Err(limit("16,384 note holds"));
     }
+    let part_by_route: HashMap<_, _> = routes
+        .iter()
+        .map(|binding| (binding.route, (binding.part, names.name(binding.part))))
+        .collect();
+    if part_by_route.len() != routes.len() {
+        return Err(route_error());
+    }
+
     // The local noise burst can finish before the score plan's musical release.
     let stroke_frames = rate.hertz() * DEAD_STROKE_MILLISECONDS / 1_000;
     let holds = plan
         .holds()
         .iter()
         .map(|hold| {
+            let part = origin(hold, plan.notes(), &part_by_route)?;
             let start = frame(hold.first_frame)?;
             let end = frame(hold.end_frame)?;
             Ok(Hold {
+                part: part.to_owned(),
                 key: hold.key,
                 velocity: hold.velocity,
                 start,
@@ -217,6 +231,32 @@ pub(crate) fn prepare(
         bars,
         cursor,
     })
+}
+
+fn origin<'a>(
+    hold: &PlannedHold,
+    notes: &[PerformedNote],
+    parts: &'a HashMap<Route, (PartId, String)>,
+) -> Result<&'a str, CallError> {
+    let (part, name) = parts.get(&hold.route).ok_or_else(route_error)?;
+    // Equal-pitch contributors can share a hold only within its assigned part.
+    if hold.contributors.is_empty()
+        || hold.contributors.iter().any(|&index| {
+            notes
+                .get(index)
+                .is_none_or(|note| note.part != *part || note.route != hold.route)
+        })
+    {
+        return Err(route_error());
+    }
+    Ok(name)
+}
+
+fn route_error() -> CallError {
+    CallError::new(
+        "previewRoute",
+        "The performance contains an inconsistent MIDI preview route.",
+    )
 }
 
 fn check_polyphony(holds: &[Hold]) -> Result<(), CallError> {

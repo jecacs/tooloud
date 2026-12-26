@@ -109,11 +109,21 @@ async function silentOutput(window: Window) {
       async close() {
         this.state = "closed";
       }
+      createChannelMerger() {
+        return { connect() {}, disconnect() {} };
+      }
+
       createGain() {
         return {
           connect: noop,
           disconnect: noop,
-          gain: { value: 0, setValueAtTime: noop, exponentialRampToValueAtTime: noop, linearRampToValueAtTime: noop },
+          gain: {
+            value: 0,
+            cancelScheduledValues: noop,
+            setValueAtTime: noop,
+            exponentialRampToValueAtTime: noop,
+            linearRampToValueAtTime: noop,
+          },
         };
       }
       createOscillator() {

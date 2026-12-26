@@ -1,3 +1,4 @@
+import type { TrackMix } from "./track-mix.ts";
 import { type PreviewLoop, type PreviewTransport, transportFor } from "./transport.ts";
 
 export interface PreviewCall {
@@ -7,6 +8,7 @@ export interface PreviewCall {
 }
 
 export interface PreviewHold {
+  readonly part: string;
   readonly key: number;
   readonly velocity: number;
   readonly start: number;
@@ -63,6 +65,7 @@ export class Player {
   private output: Output | undefined;
   private disposed = false;
   private level = 1;
+  private trackMix: TrackMix | undefined;
 
   constructor(
     private readonly prepare: (call: PreviewCall) => Promise<Preview>,
@@ -79,6 +82,19 @@ export class Player {
     if (output?.context.state !== "running") return;
     try {
       output.transport?.setLevel(gain);
+    } catch (error) {
+      this.fail(error);
+    }
+  }
+
+  /** Applies a complete immutable mix to the current or next preview. */
+  setTrackMix(mix: TrackMix): void {
+    if (this.disposed || mix === this.trackMix) return;
+    this.trackMix = mix;
+    const output = this.output;
+    if (output?.context.state !== "running") return;
+    try {
+      output.transport?.setTrackMix(mix);
     } catch (error) {
       this.fail(error);
     }
@@ -128,7 +144,7 @@ export class Player {
         throw new Error("MIDI preview does not match the requested score or output rate.");
       }
 
-      run.transport = transportFor(context, preview, startBar, loopBar, this.level);
+      run.transport = transportFor(context, preview, startBar, loopBar, this.level, this.trackMix);
       this.tick(run);
     } catch (error) {
       if (this.output === output) this.fail(error);

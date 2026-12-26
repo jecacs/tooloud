@@ -191,7 +191,12 @@ impl Host {
     pub fn preview_score(&mut self, call: PreviewCall) -> Result<Preview, CallError> {
         let session = self.live_revision(&call.session, &call.revision)?;
         let snapshot = session.snapshot().clone();
-        preview::prepare(&snapshot, session.editor.session(), call)
+        preview::prepare(
+            &snapshot,
+            session.editor.session(),
+            &mut session.names.parts,
+            call,
+        )
     }
 
     /// Serves one call as a line of JSON and returns one line of JSON.

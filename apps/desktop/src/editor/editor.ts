@@ -14,6 +14,7 @@ import type {
   WrittenValue,
 } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
+import type { TrackMix } from "../playback/track-mix.ts";
 import { MAX_BAR_RANGE } from "../playback/transport.ts";
 import { startScore } from "../session/import.ts";
 import type { Overview, OverviewChannel } from "../session/overview.ts";
@@ -44,6 +45,7 @@ import {
 
 import { PlaybackFollow } from "./follow.ts";
 import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
+import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
 
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
@@ -275,7 +277,8 @@ const SAVE_AUTHORITY_LOST =
   "Reopen the project library in a new window to check the project. Restart the development server if needed.";
 const LAST_IMPORT_GENERATION = (1n << 64n) - 1n;
 const STOPPED: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
-type PreviewPlayer = Pick<Player, "play" | "dispose"> & Partial<Pick<Player, "setLevel">>;
+type PreviewPlayer = Pick<Player, "play" | "dispose"> &
+  Partial<Pick<Player, "setLevel">> & { setTrackMix?(mix: TrackMix): void };
 type MakePlayer = (
   prepare: NonNullable<SessionPort["preview"]>,
   changed: (state: PlaybackState) => void,
@@ -347,6 +350,7 @@ export class Editor {
   #draftVisible: ((target: EditorState) => boolean) | null = null;
   #previewDraft = false;
   #level: PreviewLevel = { volume: 100, muted: false };
+  readonly #trackPreviews = new TrackPreviews((mix) => this.#playback?.player?.setTrackMix?.(mix));
   #project: ProjectFlow = PROJECT_READY;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
@@ -689,6 +693,10 @@ export class Editor {
 
   previewLevel = (): PreviewLevel => this.#level;
 
+  trackPreview(source: ScoreWindow, part: Name): TrackPreview | undefined {
+    if (source === this.#state?.page.score) return this.#trackPreviews.forPart(part);
+  }
+
   /** Sets the window's preview gain as an integer percentage. */
   setPreviewVolume(percent: number): void {
     if (!Number.isFinite(percent)) return;
@@ -767,6 +775,7 @@ export class Editor {
         }
       });
       owner.player = player;
+      player.setTrackMix?.(this.#trackPreviews.mix);
       const gain = this.#previewGain();
       if (gain !== 1) player.setLevel?.(gain);
       return player.play(session, revision, startBar, mode).catch((error: unknown) => {
@@ -1200,19 +1209,22 @@ export class Editor {
     this.#barSubmission = null;
     this.#barOwnerRetired = false;
     const fretted = activePart(page)?.instrument.kind === "fretted";
-    this.#set({
-      score,
-      page,
-      caret: page.caret,
-      view: fretted ? "tab" : "staff",
-      string: 1,
-      place: 4,
-      selected: null,
-      step: QUARTER,
-      typed: "",
-      problem: null,
-      waiting: 0,
-    });
+    this.#set(
+      {
+        score,
+        page,
+        caret: page.caret,
+        view: fretted ? "tab" : "staff",
+        string: 1,
+        place: 4,
+        selected: null,
+        step: QUARTER,
+        typed: "",
+        problem: null,
+        waiting: 0,
+      },
+      true,
+    );
     this.#select();
   }
 
@@ -1390,10 +1402,11 @@ export class Editor {
     return true;
   }
 
-  #set(state: EditorState): void {
+  #set(state: EditorState, replaced = false): void {
     const previousPage = this.#state?.page;
     const previous = previousPage?.score;
     const next = state.page.score;
+    const newSession = replaced || previous?.session !== next.session;
     if (previous?.session !== next.session || previous.revision !== next.revision) {
       this.#invalidateList();
       this.stopPlayback();
@@ -1418,6 +1431,7 @@ export class Editor {
       this.#presentation = Symbol();
     }
     this.#state = state;
+    if (newSession || previous?.parts !== next.parts) this.#trackPreviews.sync(next.parts, newSession);
     if (previous !== next) this.#overview.refresh();
     if (!state.typed) this.#previewDraft = false;
     this.#suspendBlockedFollow();

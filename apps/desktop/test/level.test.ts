@@ -58,8 +58,8 @@ function preview(call: PreviewCall): Preview {
     endFrame: 4800,
     bars: [{ number: 1, start: 0, end: 4800 }],
     holds: [
-      { key: 64, velocity: 80, start: 0, end: 2400 },
-      { key: 67, velocity: 80, start: 0, end: 2400 },
+      { part: "part", key: 64, velocity: 80, start: 0, end: 2400 },
+      { part: "part", key: 67, velocity: 80, start: 0, end: 2400 },
     ],
   };
 }
@@ -108,6 +108,10 @@ class Output {
   readonly close = vi.fn(async () => {
     this.state = "closed";
   });
+
+  createChannelMerger() {
+    return { connect: vi.fn(), disconnect: vi.fn() };
+  }
 
   createGain(): Gain {
     const gain = new Gain();
@@ -274,7 +278,7 @@ test("starts muted, restores the stored level, and ramps without changing a loop
 
   expect(output.voices.map((voice) => voice.start.mock.calls)).toEqual([[[0.03]], [[0.03]], [[0.13]], [[0.13]]]);
   expect(output.voices.map((voice) => voice.stop.mock.calls)).toEqual([[[0.08]], [[0.08]], [[0.18]], [[0.18]]]);
-  expect(output.gains).toHaveLength(5);
+  expect(output.gains).toHaveLength(7);
   expect(Output.opened).toEqual([output]);
   expect(prepare).toHaveBeenCalledOnce();
   editor.stopPlayback();

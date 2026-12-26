@@ -192,7 +192,7 @@ async function usableControl(window: EditorWindow, control: Locator, region: Box
 async function checkDuoMap(window: EditorWindow, overview: Box) {
   const map = view(window);
   const rows = map.locator("tbody tr");
-  expect(await rows.getByRole("rowheader").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
+  expect(await rows.locator(".overview-track-label").allTextContents()).toEqual(["Guitar 1", "Guitar 2"]);
   expect(await window.page.locator(".overview-range").innerText()).toBe("1–16 of 20");
   const mapBounds = await box(window, map);
   contains(overview, mapBounds, "score map");
@@ -217,6 +217,10 @@ async function checkDuoMap(window: EditorWindow, overview: Box) {
       .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     expect(names).toEqual([
       `Select track ${number}`,
+      `Mute track ${number} (Guitar ${number})`,
+      `Solo track ${number} (Guitar ${number})`,
+      `Reset preview volume for track ${number} (Guitar ${number})`,
+      `Reset preview pan for track ${number} (Guitar ${number})`,
       ...Array.from({ length: 16 }, (_, bar) => `Go to track ${number} bar ${bar + 1}`),
     ]);
   }
@@ -621,7 +625,7 @@ test.concurrent.each([
   for (const [pane, control] of [
     ["Editing palette", button(window, "Quarter")],
     ["Inspector", window.page.getByRole("tab", { name: "Track" })],
-    ["Global view", window.page.getByRole("slider", { name: "Preview volume" })],
+    ["Global view", window.page.getByRole("slider", { name: "Preview volume", exact: true })],
   ] as const) {
     await paneShown(window, pane, defaults);
     const oldRoom = await window.drawingRoom();
@@ -723,7 +727,7 @@ test.concurrent.each([
     const controls = {
       "Editing palette": button(window, "Quarter"),
       Inspector: page.getByRole("tab", { name: "Track" }),
-      "Global view": page.getByRole("slider", { name: "Preview volume" }),
+      "Global view": page.getByRole("slider", { name: "Preview volume", exact: true }),
     };
 
     const checkFrame = async (shown: readonly Pane[]) => {
@@ -1094,6 +1098,10 @@ function silentPreview(): void {
       this.state = "closed";
       audio.contexts -= 1;
     }
+    createChannelMerger() {
+      return { connect() {}, disconnect() {} };
+    }
+
     createGain() {
       let bus = false;
       const gain = {
@@ -1132,7 +1140,7 @@ test.concurrent("preview level works during playback without remounting or editi
   const { page } = window;
   await page.evaluate(silentPreview);
   const placed = await window.change("0");
-  const level = page.getByRole("slider", { name: "Preview volume" });
+  const level = page.getByRole("slider", { name: "Preview volume", exact: true });
   const mute = button(window, "Mute preview");
   expect(await level.inputValue()).toBe("100");
   expect(await mute.getAttribute("aria-pressed")).toBe("false");
