@@ -58,10 +58,10 @@ async function labelBar(window: Window, number: number, label: string) {
   const marker = page.getByRole("button", { name: "Section marker", exact: true });
   if (!(await marker.isVisible())) await window.paneToggle("Editing palette").click();
   await marker.click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("textbox", { name: "Section label", exact: true }).fill(label);
+  const dialog = page.getByRole("dialog", { name: "Section", exact: true });
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(label);
   const { value, request } = await call<Submitted>(window, "submit", () =>
-    dialog.getByRole("button", { name: "Apply", exact: true }).click(),
+    dialog.getByRole("button", { name: "OK", exact: true }).click(),
   );
   const head = value.page.score.measures.find((head) => head.number === number);
   if (!head) throw new Error(`Bar ${number} was outside the edited projection`);

@@ -34,7 +34,7 @@ test("an empty bar accepts a section marker and Escape leaves its draft unwritte
     const caret = await window.text();
     expect(caret).toMatch(/^Bar 2, /);
     const marker = page.getByRole("button", { name: "Section marker", exact: true });
-    const dialog = page.getByRole("dialog", { name: "Edit section marker" });
+    const dialog = page.getByRole("dialog", { name: "Section" });
     let writes = 0;
     page.on("request", (request) => {
       if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit") writes++;
@@ -44,7 +44,7 @@ test("an empty bar accepts a section marker and Escape leaves its draft unwritte
     await marker.focus();
     await window.press("Enter");
     expect(await dialog.getByText("Bar 2", { exact: true }).isVisible()).toBe(true);
-    const input = dialog.getByRole("textbox", { name: "Section label" });
+    const input = dialog.getByRole("textbox", { name: "Name" });
     expect(await input.inputValue()).toBe("");
     expect(await page.locator(".save-project").isDisabled()).toBe(true);
     expect(await page.locator(".save-project").getAttribute("title")).toBe("Apply or cancel the open draft first");
@@ -100,8 +100,8 @@ test("one shared label follows bar 2 through tracks, views, history and a fresh 
   const button = (name: string | RegExp) => page.getByRole("button", { name, exact: true });
   const goTo = (track: number) => button(`Go to track ${track} bar 2`);
   const marker = button("Section marker");
-  const dialog = page.getByRole("dialog", { name: "Edit section marker" });
-  const input = dialog.getByRole("textbox", { name: "Section label" });
+  const dialog = page.getByRole("dialog", { name: "Section" });
+  const input = dialog.getByRole("textbox", { name: "Name" });
   const action = (name: string) => dialog.getByRole("button", { name, exact: true });
   const drawing = page.locator(".editable-score .drawing");
   const ink = () => drawing.getByText(refrain, { exact: true });
@@ -121,19 +121,19 @@ test("one shared label follows bar 2 through tracks, views, history and a fresh 
     });
 
     await marker.click();
-    expect(await action("Apply").isDisabled()).toBe(true);
+    expect(await action("OK").isDisabled()).toBe(true);
     expect(await action("Remove").isDisabled()).toBe(true);
     for (const invalid of [" 🎸", "line\u2028break", "bad\u202eorder", `${long}🎸`]) {
       await input.fill(invalid);
       expect(await input.getAttribute("aria-invalid")).toBe("true");
-      expect(await action("Apply").isDisabled()).toBe(true);
+      expect(await action("OK").isDisabled()).toBe(true);
       await input.press("Enter");
     }
     expect(await dialog.getByRole("alert").innerText()).toBe("Use at most 32 characters.");
     expect(writes).toEqual([]);
 
     await input.fill(long);
-    expect(await action("Apply").isEnabled()).toBe(true);
+    expect(await action("OK").isEnabled()).toBe(true);
     const first = await write(() => input.press("Enter"));
     expect(first.request.intent).toMatchObject({
       session: original.score.session,
@@ -150,9 +150,9 @@ test("one shared label follows bar 2 through tracks, views, history and a fresh 
 
     await marker.click();
     expect(await input.inputValue()).toBe(long);
-    expect(await action("Apply").isDisabled()).toBe(true);
+    expect(await action("OK").isDisabled()).toBe(true);
     await input.fill("");
-    expect(await action("Apply").isDisabled()).toBe(true);
+    expect(await action("OK").isDisabled()).toBe(true);
     expect(await action("Remove").isEnabled()).toBe(true);
     await input.press("Enter");
     expect(writes).toHaveLength(1);
@@ -167,7 +167,7 @@ test("one shared label follows bar 2 through tracks, views, history and a fresh 
     await marker.click();
     expect(await input.inputValue()).toBe(long);
     await input.fill(refrain);
-    const replacement = await write(() => action("Apply").click());
+    const replacement = await write(() => action("OK").click());
     expect(labelFor(replacement.value.page)).toBe(refrain);
     expect(await window.text()).toBe(staffCaret);
     expect(await ink().count()).toBe(1);

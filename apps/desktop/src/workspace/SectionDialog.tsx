@@ -36,7 +36,7 @@ export function SectionDialog({
   useLayoutEffect(() => {
     const element = dialog.current;
     element?.showModal();
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
     return () => {
       const focused = document.activeElement;
       const ownedFocus = focused === document.body || Boolean(element?.contains(focused));
@@ -113,10 +113,10 @@ export function SectionDialog({
           void submit("apply");
         }}
       >
-        <h2 id={heading}>Edit section marker</h2>
+        <h2 id={heading}>Section</h2>
         <p id={bar}>Bar {basis.at.number}</p>
         <label>
-          Section label
+          Name
           <input
             ref={input}
             type="text"
@@ -151,18 +151,18 @@ export function SectionDialog({
           {pending ? "Checking section marker…" : (result?.message ?? validation)}
         </p>
         <div className="song-information-actions">
+          {!uncertain && !retired && (
+            <button type="button" onClick={() => void submit("remove")} disabled={pending || !basis.label}>
+              Remove
+            </button>
+          )}
           <button type="button" onClick={close} disabled={pending || uncertain}>
             {retired ? "Close" : "Cancel"}
           </button>
           {!uncertain && !retired && (
-            <>
-              <button type="button" onClick={() => void submit("remove")} disabled={pending || !basis.label}>
-                Remove
-              </button>
-              <button type="submit" disabled={pending || !canApply}>
-                Apply
-              </button>
-            </>
+            <button type="submit" disabled={pending || !canApply}>
+              OK
+            </button>
           )}
           {uncertain && (
             <button type="button" onClick={() => void submit("check")} disabled={pending}>

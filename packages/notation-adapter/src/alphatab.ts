@@ -38,8 +38,8 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     const resources = settings.display.resources;
     drawing.rows.printOn(renderer.canvas, resources.tablatureFont, scale);
     const markerFont = resources.elementFonts.get(NotationElement.EffectMarker);
-    if (markerFont && score.measures.some(({ section }) => section)) {
-      fitSectionLabels(renderer.canvas, markerFont, width, scale);
+    if (markerFont && drawing.sectionLabels.size) {
+      fitSectionLabels(renderer.canvas, markerFont, drawing.sectionLabels, width, scale);
     }
     const overhang = fitSystems(renderer, drawing, settings);
     const pieces: Layout["pieces"][number][] = [];
@@ -66,8 +66,14 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
   }
 }
 
-/** Let alphaTab place the effect above the music and use its SVG text escaping. */
-function fitSectionLabels(canvas: platform.ICanvas, font: model.Font, pageWidth: number, scale: number): void {
+/** Restore each marker's literal label before measuring or drawing with alphaTab. */
+function fitSectionLabels(
+  canvas: platform.ICanvas,
+  font: model.Font,
+  labels: ReadonlyMap<string, string>,
+  pageWidth: number,
+  scale: number,
+): void {
   const maxWidth = 10 * font.size;
   const pageRight = (pageWidth - PADDING) / scale;
   const context = globalThis.document?.createElement("canvas").getContext("2d");
@@ -92,13 +98,25 @@ function fitSectionLabels(canvas: platform.ICanvas, font: model.Font, pageWidth:
   };
 
   canvas.measureText = (text) => {
-    const size = measure(text);
+    if (canvas.font !== font) return measure(text);
+    const label = labels.get(text) ?? text;
+    const { height } = measure(label);
     // Give the effect band the width of the ink for collision and attribution placement.
-    return canvas.font === font ? { width: widthOf(fit(text, maxWidth)), height: size.height } : size;
+    return { width: widthOf(fit(label, maxWidth)), height };
   };
   canvas.fillText = (text, x, y) => {
-    const visible = canvas.font === font ? fit(text, Math.min(maxWidth, pageRight - x)) : text;
-    print(visible, x, y);
+    if (canvas.font !== font) return print(text, x, y);
+    const label = labels.get(text);
+    const visible = fit(label ?? text, Math.min(maxWidth, pageRight - x));
+    if (label === undefined || !visible) return print(visible, x, y);
+
+    // At this point text is a generated marker ID. The label stays in escaped SVG text.
+    canvas.beginGroup(text);
+    try {
+      print(visible, x, y);
+    } finally {
+      canvas.endGroup();
+    }
   };
 }
 

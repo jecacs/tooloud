@@ -38,6 +38,8 @@ export interface Drawing {
   readonly notes: ReadonlyMap<model.Note, { readonly view: NoteView; readonly event: string }>;
   /** The numbers that share a string. */
   readonly rows: FretRows;
+  /** Literal one-line labels keyed by the generated marker IDs of this window. */
+  readonly sectionLabels: ReadonlyMap<string, string>;
 }
 
 /**
@@ -90,6 +92,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   const bars = new Map<model.Bar, DrawnBar>();
   const notes = new Map<model.Note, { view: NoteView; event: string }>();
   const rows = new FretRows();
+  const sectionLabels = new Map<string, string>();
   const score = new model.Score();
   quiet(score.stylesheet);
 
@@ -97,8 +100,10 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
     const masterBar = new model.MasterBar();
     masterBar.customBarNumber = head.number;
     if (head.section) {
+      const markerId = `tl-section-${score.masterBars.length}`;
+      sectionLabels.set(markerId, head.section);
       masterBar.section = new model.Section();
-      masterBar.section.text = head.section;
+      masterBar.section.text = markerId;
     }
     const { beats, unit } = head.meter ?? NO_METER;
     masterBar.timeSignatureNumerator = beats;
@@ -163,7 +168,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
   score.finish(settings);
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
-  return { score, barCount, bars, notes, rows };
+  return { score, barCount, bars, notes, rows, sectionLabels };
 }
 
 /** At the edge of a place a click is half a diatonic step from its center. */

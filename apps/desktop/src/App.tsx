@@ -14,6 +14,7 @@ import {
   type TuningDraft,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
+import type { PrintedSectionTarget } from "./editor/PrintedSections.tsx";
 import { Score, type ScoreInputGate } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
@@ -98,6 +99,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
+  const sectionOpener = useRef<PrintedSectionTarget | null>(null);
   const tuningOpener = useRef<HTMLButtonElement | null>(null);
   const [size, setSize] = useState(NORMAL_SIZE);
   const [fixedPage, setFixedPage] = useState(false);
@@ -147,20 +149,40 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   };
 
   const sectionBlocked = songInformationDisabled || barActionsBlocked;
-  const editSection = () => {
+  const editSection = (printed?: PrintedSectionTarget) => {
     const live = editor.state();
     if (
       sectionBlocked ||
       !live ||
       live !== state ||
+      navigationPending() ||
       !editor.sectionAvailable() ||
       chooserOpen(editor, live) ||
-      !drawingGate.current?.(live)
+      !drawingGate.current?.(live) ||
+      (printed && !printed.isCurrent(live))
     )
       return;
-    const draft = editor.beginSection(live);
-    if (draft) setSectionDraft(draft);
+    const draft = editor.beginSection(live, printed?.at);
+    if (!draft) return;
+
+    sectionOpener.current = printed ?? null;
+    setSectionDraft(draft);
   };
+  const restoreFromSection = useCallback(() => {
+    const printed = sectionOpener.current;
+    sectionOpener.current = null;
+    if (!printed) {
+      restoreFromTextDraft();
+      return;
+    }
+    // The dialog's cleanup can run before the sheet has committed the new drawing and availability.
+    queueMicrotask(() => {
+      const current = editor.state();
+      if (!current || chooserOpen(editor, current)) return;
+      if (printed.isCurrent(current)) printed.button.focus({ preventScroll: true });
+      else focusScore();
+    });
+  }, [editor, restoreFromTextDraft]);
 
   const tuningPainted = () => {
     const live = editor.state();
@@ -459,6 +481,8 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             navigationPending={navigationPending}
             performInScore={performInScore}
             goToBar={goToBar}
+            sectionBlocked={sectionBlocked}
+            onEditSection={editSection}
             tuneElectric={
               tuningTarget && (
                 <ScoreTuningButton
@@ -533,7 +557,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           basis={sectionDraft}
           onClose={() => setSectionDraft(null)}
-          restoreFocus={restoreFromTextDraft}
+          restoreFocus={restoreFromSection}
         />
       )}
       {tuningDraft && (

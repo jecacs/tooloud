@@ -1,0 +1,32 @@
+.page:has(> .printed-section) {
+  isolation: isolate;
+}
+
+.printed-section {
+  position: absolute;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+}
+
+.printed-section:not([aria-disabled]) {
+  cursor: pointer;
+}
+
+/* Place the tint behind the SVG text without enlarging the button's hit area. */
+.printed-section:not([aria-disabled]):is(:hover, :focus-visible)::before {
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--mark-soft);
+  pointer-events: none;
+  content: "";
+}
+
+.printed-section:not([aria-disabled]):focus-visible {
+  outline: 1px solid var(--mark);
+  outline-offset: 1px;
+}

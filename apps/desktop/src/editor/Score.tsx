@@ -58,6 +58,12 @@ import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
 import { gestureFor } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
+import {
+  type PrintedSection,
+  PrintedSectionButton,
+  type PrintedSectionTarget,
+  printedSections,
+} from "./PrintedSections.tsx";
 import { ScoreHeading } from "./ScoreHeading.tsx";
 import { describe, pitchText } from "./words.ts";
 
@@ -234,6 +240,8 @@ interface Props {
   readonly navigationPending: () => boolean;
   readonly performInScore: (gesture: Gesture, live: EditorState) => Promise<void>;
   readonly goToBar: (bar: number) => Promise<void>;
+  readonly sectionBlocked: boolean;
+  readonly onEditSection: (printed: PrintedSectionTarget) => void;
   readonly tuneElectric?: ReactNode;
 }
 
@@ -244,6 +252,8 @@ interface ScrollPlace {
 
 const scrollPlace = (element: HTMLElement): ScrollPlace => ({ left: element.scrollLeft, top: element.scrollTop });
 const onHeading = (target: EventTarget | null) => target instanceof Element && target.closest(".score-heading");
+const onPrintedSection = (target: EventTarget | null) =>
+  target instanceof Element && target.closest(".printed-section");
 
 const navigates = (gesture: Gesture): boolean =>
   gesture.do === "time" ||
@@ -256,6 +266,7 @@ const navigates = (gesture: Gesture): boolean =>
 interface Installed {
   readonly request: LayoutRequest;
   readonly shown: Shown;
+  readonly sections: readonly PrintedSection[];
   readonly placement: { readonly key: string };
 }
 
@@ -278,6 +289,8 @@ export function Score({
   navigationPending,
   performInScore,
   goToBar,
+  sectionBlocked,
+  onEditSection,
   tuneElectric,
 }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
@@ -289,6 +302,10 @@ export function Score({
   const contextTicket = useRef(0);
   const admittedKeys = useRef(new Set<string>());
   const temporaryFocus = useRef<HTMLElement | null>(null);
+  const sectionAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.sectionAvailable);
+  const sectionGate = useRef<
+    ((from: Shown, section: PrintedSection, target: EditorState, button: HTMLButtonElement) => boolean) | null
+  >(null);
   const follow = useSyncExternalStore(editor.subscribeFollow, editor.follow);
   const previousOwner = useRef(follow?.owner);
   const pausedRef = useRef<{ page: FollowPage; ticket: ReturnType<Editor["follow"]> } | null>(null);
@@ -357,10 +374,12 @@ export function Score({
     stage.show(request).then(
       (result) => {
         // A layout that came too late says nothing about the newest one.
-        if (!active || !result || stage.shown !== result) return;
+        const inner = host.current;
+        if (!active || !result || stage.shown !== result || !inner) return;
+        const sections = printedSections(inner, result);
         // The marks move in the same frame as the drawing.
         flushSync(() => {
-          setInstalled({ request, shown: result, placement });
+          setInstalled({ request, shown: result, sections, placement });
           setFailure(null);
           setBarWait(false);
         });
@@ -416,8 +435,9 @@ export function Score({
   });
 
   // Stage owns the pixels. A completion can only supply marks while its drawing is still on the page.
-  const shown = installed?.placement === placement && stage?.shown === installed.shown ? installed.shown : null;
-  const current = installed?.request === request ? shown : null;
+  const painted = installed?.placement === placement && stage?.shown === installed.shown ? installed : null;
+  const shown = painted?.shown ?? null;
+  const current = painted?.request === request ? shown : null;
   // A note redraw inside the same placement keeps its last caret and selection until the new ink arrives.
   const [settled, setSettled] = useState(state);
   if (current && settled !== state) setSettled(state);
@@ -605,6 +625,42 @@ export function Score({
     (target: EditorState) => !navigationPending() && acknowledgesDrawing(target),
     [acknowledgesDrawing, navigationPending],
   );
+
+  const sectionsDisabled = !current || failure !== null || sectionBlocked || editingBlocked || !sectionAvailable;
+  useLayoutEffect(() => {
+    sectionGate.current = (from, section, target, button) => {
+      const outer = sheet.current;
+      const head = target.page.score.measures[section.index];
+      if (
+        sectionsDisabled ||
+        !outer ||
+        target !== editor.state() ||
+        !editor.sectionAvailable() ||
+        !drawingAccepts(target) ||
+        targetHidden() ||
+        current !== from ||
+        !host.current?.contains(section.ink) ||
+        !outer.contains(button) ||
+        button.closest("[inert]") ||
+        head?.measure !== section.at.measure ||
+        head.number !== section.at.number ||
+        head.section !== section.label
+      )
+        return false;
+
+      const client = sheetClient(outer);
+      const ink = button.getBoundingClientRect();
+      return (
+        ink.right > client.x &&
+        ink.left < client.x + client.width &&
+        ink.bottom > client.y &&
+        ink.top < client.y + client.height
+      );
+    };
+    return () => {
+      sectionGate.current = null;
+    };
+  }, [sectionsDisabled, editor, current, drawingAccepts, targetHidden]);
 
   useLayoutEffect(
     () =>
@@ -1070,7 +1126,8 @@ export function Score({
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onClickCapture={(event) => {
-        if (!blockClick.current || event.detail === 0 || onHeading(event.target)) return;
+        if (!blockClick.current || event.detail === 0 || onHeading(event.target) || onPrintedSection(event.target))
+          return;
         blockClick.current = false;
         event.preventDefault();
         event.stopPropagation();
@@ -1177,6 +1234,18 @@ export function Score({
               </div>
             </div>
           )}
+          {!away &&
+            shown &&
+            painted?.sections.map((section) => (
+              <PrintedSectionButton
+                key={`${shown.generation}:${section.index}`}
+                section={section}
+                state={state}
+                disabled={sectionsDisabled}
+                isCurrent={(target, button) => sectionGate.current?.(shown, section, target, button) === true}
+                onEdit={onEditSection}
+              />
+            ))}
           {music && (
             <Message box={message} editor={editor} state={state} guide={music.guide} width={music.messageWidth} />
           )}

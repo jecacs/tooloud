@@ -89,9 +89,12 @@ Each track starts unmuted at 100%, centered, with Solo off. Settings follow the 
 
 ## Mark a section
 
-Open **Guitar duo, 20 bars** and choose the second bar on either track. In the editing palette, choose **Section marker**. Enter **Verse** in **Section label** and choose **Apply**. The mark appears at the start of that measure on the sheet and on the track map. Switch guitars to see the same mark. You can label an empty measure.
+Open **Guitar duo, 20 bars** and choose the second bar on either track. In the editing palette, choose **Section marker**. Enter **Verse** in **Name** and choose **OK**. The mark appears at the start of that measure on the sheet and on the track map. Switch guitars to see the same mark. You can label an empty measure.
 
-- Open the marker again to change it or choose **Remove**. **Cancel** or **Escape** leaves the saved text alone. Use Undo and Redo for applied changes.
+Return to the first bar. Point at **Verse** on the sheet to highlight the name in blue. Click it once, change the name to **Bridge** and choose **OK**. The second bar changes while the note cursor stays in the first. If two bars say **Verse**, only the one you click changes.
+
+- To use the keyboard, Tab to the section on the sheet and press Enter or Space.
+- Choose **Remove** to clear a mark. **Cancel** or **Escape** leaves the saved text alone. Use Undo and Redo for applied changes.
 - Use up to 32 Unicode characters on one line without surrounding spaces. Long labels can be shortened on the sheet. Use the map or the dialog to read the full text.
 - On **Guitar riff, 256 bars**, mark bars 1, 17 and 256. On the whole-score map, point at a mark or use the keyboard to inspect it. Click, Enter or Space takes you to the chosen bar and track.
 

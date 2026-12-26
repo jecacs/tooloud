@@ -145,9 +145,15 @@ type DraftEditStatus =
 type DraftRefusal = { readonly kind: "refused"; readonly message: string };
 export type TextEditResult = DraftEditStatus | DraftRefusal;
 
+interface SectionOrigin extends Pick<EditorState, "view" | "string" | "place" | "selected"> {
+  readonly page: Page;
+  readonly stop: CaretStop;
+}
+
 export interface SectionDraft extends Authority {
   readonly at: BarPoint;
   readonly label: string;
+  readonly origin: SectionOrigin;
 }
 
 export interface TuningDraft extends Authority {
@@ -167,6 +173,7 @@ export type SongInformationResult = TextEditResult;
 interface DialogSubmission {
   readonly intent: Intent & { action: { do: "edit"; edits: readonly [DialogEdit] } };
   readonly request: PageRequest;
+  readonly sectionOrigin?: SectionOrigin;
   answer: Submitted | CallError | null;
   pending: number;
 }
@@ -569,19 +576,23 @@ export class Editor {
     return this.songInformationAvailable() ? this.#beginDialogDraft(this.#songInformationBasis()) : null;
   }
 
-  beginSection(source: EditorState): SectionDraft | null {
+  beginSection(source: EditorState, printed?: BarPoint): SectionDraft | null {
     if (source !== this.#state || !this.sectionAvailable()) return null;
+    const stop = currentStop(source);
     const { score } = source.page;
-    const head = sectionHead(score, currentStop(source));
+    const head = sectionHead(score, printed === undefined ? stop : printed);
     if (!head) return null;
     const { measure, number, section = "" } = head;
-    if (typeof section !== "string" || (section && sectionLabelError(section))) return null;
+    if (typeof section !== "string" || (printed !== undefined && !section) || (section && sectionLabelError(section)))
+      return null;
+    const { page, view, string, place, selected } = source;
     return this.#beginDialogDraft(
       Object.freeze({
         session: score.session,
         revision: score.revision,
         at: Object.freeze({ measure, number }),
         label: section,
+        origin: Object.freeze({ page, stop: Object.freeze({ ...stop }), view, string, place, selected }),
       }),
     );
   }
@@ -741,6 +752,7 @@ export class Editor {
                 action: { do: "edit", edits: [edit] },
               },
               request: this.#request(this.#caretRequest()),
+              ...("at" in basis ? { sectionOrigin: basis.origin } : {}),
               answer: null,
               pending: 0,
             } satisfies DialogSubmission));
@@ -771,7 +783,8 @@ export class Editor {
     const install = (page: Page) => {
       if ("tuning" in draft.basis && activePart(page)?.part !== draft.basis.part) return;
       if (page.score.revision === before.page.score.revision || !this.#show(page)) return;
-      this.#select(before.selected);
+      // The verified section reply leaves the current note selection exactly where it was.
+      if (!submission.sectionOrigin || page.lastOperation !== operation) this.#select(before.selected);
       if (page.lastOperation === operation) this.#waitingUndo = null;
     };
 
@@ -833,9 +846,15 @@ export class Editor {
       if (blocked) return blocked;
       // A newer revision fences any request that has not reached Rust yet.
       if (verifiedPage(page, session, expected) && page.score.revision !== expected) {
-        install(page);
-        if (page.lastOperation === operation && matchesDialogEdit(submission, page)) return { kind: "applied" };
-        return conflict;
+        if (page.lastOperation === operation && matchesDialogEdit(submission, page)) {
+          install(page);
+          return { kind: "applied" };
+        }
+        // A contradictory page naming this section edit cannot resolve its outcome.
+        if (!submission.sectionOrigin || page.lastOperation !== operation) {
+          install(page);
+          return conflict;
+        }
       }
     } catch (error) {
       const blocked = consumeAuthorityError(error);
@@ -3386,13 +3405,44 @@ export function revisionAtLeast(value: string, before: string): boolean {
 }
 
 function sectionHead(score: ScoreWindow, point: BarPoint) {
-  if (!Number.isSafeInteger(point.number) || point.number < 1 || point.number > score.measureCount) return undefined;
+  if (
+    !point ||
+    typeof point.measure !== "string" ||
+    !point.measure ||
+    !Number.isSafeInteger(point.number) ||
+    point.number < 1 ||
+    point.number > score.measureCount
+  )
+    return undefined;
   return score.measures.find((measure) => sameBar(measure, point));
 }
 
+function sameSectionStop(stop: CaretStop, origin: CaretStop): boolean {
+  return (
+    sameBar(stop, origin) &&
+    stop.onset === origin.onset &&
+    stop.event === origin.event &&
+    stop.cell === origin.cell &&
+    stop.within === origin.within &&
+    stop.beat === origin.beat
+  );
+}
+
 function matchesSectionDraft(state: EditorState, basis: SectionDraft): boolean {
-  const head = !state.range && sameBar(currentStop(state), basis.at) && sectionHead(state.page.score, basis.at);
-  return !!head && (head.section ?? "") === basis.label;
+  const head = sectionHead(state.page.score, basis.at);
+  const { origin } = basis;
+  return (
+    !state.range &&
+    !!head &&
+    (head.section ?? "") === basis.label &&
+    state.page.staff === origin.page.staff &&
+    state.page.voice === origin.page.voice &&
+    sameSectionStop(currentStop(state), origin.stop) &&
+    state.view === origin.view &&
+    state.string === origin.string &&
+    state.place === origin.place &&
+    state.selected === origin.selected
+  );
 }
 
 function matchesTuningDraft(state: EditorState, basis: TuningDraft): boolean {
@@ -3474,7 +3524,7 @@ function verifiedRetuneDecisions(decisions: readonly RetuneDecision[] | undefine
   );
 }
 
-function matchesDialogEdit({ intent, request }: DialogSubmission, page: Page): boolean {
+function matchesDialogEdit({ intent, request, sectionOrigin }: DialogSubmission, page: Page): boolean {
   const [edit] = intent.action.edits;
   if (edit.do === "setSongMetadata") {
     const values = page.songMetadata;
@@ -3496,8 +3546,33 @@ function matchesDialogEdit({ intent, request }: DialogSubmission, page: Page): b
     return false;
 
   if (edit.do === "setSection") {
-    const head = sectionHead(page.score, edit.at);
-    return !!head && head.section === (edit.label || undefined) && sameBar(stop, edit.at);
+    if (!sectionOrigin || !sameSectionStop(stop, sectionOrigin.stop)) return false;
+    const { score } = page;
+    const original = sectionOrigin.page.score;
+    const head = sectionHead(score, edit.at);
+    // Rust projects section labels in the measure heads and keeps the ordered parts unchanged.
+    if (
+      !head ||
+      head.section !== (edit.label || undefined) ||
+      score.measureCount !== original.measureCount ||
+      score.measures.length !== original.measures.length ||
+      JSON.stringify(score.parts) !== JSON.stringify(original.parts)
+    )
+      return false;
+    if (sectionOrigin.selected !== null) {
+      const cell = cellIn(score, page.staff, page.voice, stop.measure, stop.cell);
+      if (cell?.kind !== "notes" || !cell.notes.some(({ note }) => note === sectionOrigin.selected)) return false;
+    }
+    return score.measures.every((bar, index) => {
+      const before = original.measures[index];
+      return (
+        !!before &&
+        sameBar(bar, before) &&
+        bar.meter?.beats === before.meter?.beats &&
+        bar.meter?.unit === before.meter?.unit &&
+        (bar === head || bar.section === before.section)
+      );
+    });
   }
 
   const part = activePart(page);
@@ -3523,6 +3598,8 @@ function dialogEditAnswer(
 ): TuningEditResult | null {
   const { intent } = submission;
   if (!reply || !verifiedPage(page, intent.session, intent.expected)) return null;
+  const ownSection = submission.sectionOrigin && page.lastOperation === intent.operation;
+  if (ownSection && reply.result !== "done") return null;
 
   if (
     reply.result === "done" &&
@@ -3532,7 +3609,7 @@ function dialogEditAnswer(
       : reply.change?.kind === "edited" && reply.revision === String(BigInt(intent.expected) + 1n)) &&
     revisionAtLeast(page.score.revision, reply.revision)
   ) {
-    if (reply.revision !== page.score.revision) return conflict;
+    if (reply.revision !== page.score.revision) return ownSection ? null : conflict;
     if (!matchesDialogEdit(submission, page)) return null;
     if (reply.change.kind === "edited" && page.lastOperation !== intent.operation) return null;
     return { kind: "applied" };
