@@ -34,6 +34,8 @@ Registration includes take and source identity, channels, format, source offsets
 
 The [generated-input checkpoint and commands](../../crates/capture/README.md) exercise this path through the real A2a consumer. See [measurements and limits](../compatibility/a5a-checked-writer.md). The store resolves its existing root when the handle is created. One stable lock in that directory protects registration before arm, the writer through finalization and the [later scanner](13-storage-and-recovery.md#a5a-test-store) in turn.
 
+The [process-exit fixture](../compatibility/a5a-checked-writer.md#dry-recording-through-an-effect-process-exit) uses the handoff process adapter as a test dependency on 64-bit Unix. It passes a mapped region to the private preparation path. The ordinary recorder still creates its own local region. Process supervision and the writer barrier run outside the callback.
+
 The actual first frame arrives in `Began`. It anchors source and project positions before any range can be confirmed. The callback never touches files. The writer synchronizes each range of complete interleaved frames and its segment directory entry before publishing a matching sequenced checkpoint. It records gaps in device time without advancing the packed WAV offset. A closed marker follows checked finalization. A take with a gap remains incomplete even if its files closed successfully.
 
 Cancellation before the first period produces no consumer event. The recorder owns the original A2a callback and lends access to its period method. Device closure therefore returns the callback to its own control endpoint before signaling quiescence. Once a take starts, a fault requests a stop and the consumer drains to the real end before release. A timeout cannot transfer custody.

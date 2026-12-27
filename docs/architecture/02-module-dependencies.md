@@ -50,6 +50,8 @@ flowchart LR
     Control --> Exchange
     Process["audio-handoff-process: mapped region, worker process, proof of its end"] --> Region
     Process --> Control
+    Fixture["A5a process test only"] -.-> Process
+    Fixture -.-> Writer
 ```
 
 The root workspace has no third-party Cargo dependencies. The core learns of a run through its grant. The studio uses its caller’s clock and worker reports, with no thread, device, file or network access of its own. The [capture fixture](../../crates/capture/README.md) and [project writer](../../crates/project-io/Cargo.toml) build with separate lockfiles.

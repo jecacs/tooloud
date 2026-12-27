@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Dry capture through a process exit.** Run the [five explicit checks](../crates/capture/README.md#checked-take-across-a-dsp-process-exit) in the standalone workspace. On Linux, compare [the two recovered takes](compatibility/a5a-checked-writer.md#dry-recording-through-an-effect-process-exit) with and without a dropped period. A5 live and the physical qualification gates stay open.
+
 **27 December 2026 · Numbered guitar voices on import.** Linux opens [complete MusicXML and MXL guitar voices](compatibility/s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl) in their original numbered slots. Try the linked staff and TAB edit in voice 4, Undo, Redo and a fresh reopen. Guitar Pro admission stays on the separately checked source paths.
 
 **27 December 2026 · Guitar tracks, voices and full capo.** On Linux, [add a guitar and change its order](../apps/desktop/README.md#manage-guitar-tracks), [write in a second voice](../apps/desktop/README.md#write-in-a-second-voice) and [set a capo](../apps/desktop/README.md#set-a-capo). Check the same notes on the staff and in TAB after Undo, Save and reopen. [Scope and version compatibility](compatibility/track-editor.md#changing-the-guitar-ensemble). Multiple-voice Guitar Pro import, partial capos and native Apple Silicon qualification remain open.
@@ -156,18 +158,18 @@ The table gives direct prerequisites for the base integration. See the [AI table
 
 | ID | State | Deliverable | Needs |
 |---|---|---|---|
-| [A2](plan/audio.md#a2) | In progress. A2a [verified locally](compatibility/a2a-dry-first-handoff.md), A2b planned | A2a dry-first handoff with synthetic DSP, then A2b supervised VST3 host and scanner | Baseline and synthetic plan. Check [D-09](#decisions-and-failure-responses) before JUCE integration. |
-| [A3](plan/audio.md#a3) | [Local Linux fixture](compatibility/a3-linear-dispatch.md) | Scheduler-neutral dispatch contract and linear executor fixture | A2a |
+| [A2](plan/audio.md#a2) | In progress. A2a [verified on Linux](compatibility/a2a-dry-first-handoff.md), A2b planned | A2a dry-first handoff with synthetic DSP, then A2b supervised VST3 host and scanner | Baseline and synthetic plan. Check [D-09](#decisions-and-failure-responses) before JUCE integration. |
+| [A3](plan/audio.md#a3) | [Linux fixture on main](compatibility/a3-linear-dispatch.md) | Scheduler-neutral dispatch contract and linear executor fixture | A2a |
 | [S1](plan/editor.md#s1) | [Verified](compatibility/s1-multi-instrument-score.md) | Multi-instrument domain and musical command tests | M0.3 |
 | [S2](plan/editor.md#s2) | [Open](compatibility/s2-desktop-editor.md): works on Linux, waits for macOS and the owner | Desktop shell, blank entry and renderer decision | M0.3 |
 | [B1](plan/project-and-mcp.md#b1) | Planned | Scoped MCP read and proposals with desktop approval | M0.4, S2 |
 | [S3](plan/editor.md#s3) | [Open, local subset](compatibility/sprint1-score-workflows.md#import-coverage) | GP5, GPX, GP7, GP8 and MusicXML/MXL import with a loss matrix | S1, M0.5 |
-| [P1](plan/project-and-mcp.md#p1) | [P1a verified locally](compatibility/p1-saved-score.md), full P1 open | Project directory, migrations, durable receipts and media identities | S1, M0.5, A3, A5a registration contract |
-| [A1](plan/audio.md#a1) | [A1a verified locally](compatibility/a1-score-plan.md), full A1 open | Deterministic plan, occurrence map and block execution | S1, M0.5, A3 |
+| [P1](plan/project-and-mcp.md#p1) | [P1a verified on Linux](compatibility/p1-saved-score.md), full P1 open | Project directory, migrations, durable receipts and media identities | S1, M0.5, A3, A5a registration contract |
+| [A1](plan/audio.md#a1) | [A1a verified on Linux](compatibility/a1-score-plan.md), full A1 open | Deterministic plan, occurrence map and block execution | S1, M0.5, A3 |
 | [S4](plan/editor.md#s4) | [Open, local subset](compatibility/sprint1-score-workflows.md#choose-and-edit-a-range) | Keyboard and mouse editing from blank and after import | S1, S2, S3 |
 | [A4](plan/audio.md#a4) | Planned | Device clock, transport, VST3 chains and linear mixer | A1, A2, A3, G1 |
 | [P2](plan/project-and-mcp.md#p2) | Planned | Coherent sound snapshots, autosave and restart | P1, A4 |
-| [A5](plan/audio.md#a5) | [A5a verified locally](compatibility/a5a-checked-writer.md), live A5 open | A5a generated writer, then A5 live capture, alignment and recovery | A5a, A4, P1, G3 and G2 on macOS for live use |
+| [A5](plan/audio.md#a5) | [A5a verified on Linux](compatibility/a5a-checked-writer.md), live A5 open | A5a generated writer, then A5 live capture, alignment and recovery | A5a, A4, P1, G3 and G2 on macOS for live use |
 | [A6](plan/audio.md#a6) | Planned | Exclusive rendering, stems, WAV, MIDI and measurements | A4, P2 |
 | [S5](plan/editor.md#s5) | Planned | Combined score, timeline, mixer, recording and audition workspace | S4, A5, A6, P2, B1 |
 | [B2](plan/project-and-mcp.md#b2) | Planned | Scoped dry analysis and separate host listening qualification | B1, A5, A6, S5 |

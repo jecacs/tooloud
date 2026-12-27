@@ -27,6 +27,44 @@ cargo run --manifest-path "$m" --locked --offline --release --example recover_ta
 
 The example and process tests create private temporary directories. The owner removes its own tree on return after comparisons and child reaping. A killed supervisor can leave its fixture behind. Keep any such tree until the interruption has been investigated. The library never removes an original take.
 
+### Checked take across a DSP process exit
+
+On 64-bit Unix, explicitly run the five ignored library tests from the application root. The helper is an ordinary executable built from the same checkout and profile as the test. A local private temporary directory and the `timeout` utility are required. Run the following in Bash with the pinned toolchain and offline dependencies.
+
+```bash
+set -euo pipefail
+unset CARGO_TARGET_DIR
+m=crates/capture/Cargo.toml
+for profile in debug release; do
+  opt=()
+  if [[ "$profile" = release ]]; then opt=(--release); fi
+  cargo build --manifest-path "$m" --locked --offline "${opt[@]}" --example dsp_worker
+  worker="$PWD/crates/capture/target/$profile/examples/dsp_worker"
+  test -x "$worker"
+  for case in checked_take_across_worker_exit interrupt_while_writer_is_held \
+    expired_hold_prevents_successor reaper_refusal_keeps_custody watchdog_failure_still_reaps; do
+    TOO_LOUD_A5_WORKER="$worker" timeout --kill-after=5s 120s \
+      cargo test --manifest-path "$m" --locked --offline "${opt[@]}" --lib \
+      "writer::dsp_continuity::$case" -- --ignored --exact --nocapture |
+      grep -F 'test result: ok. 1 passed'
+  done
+  status=0
+  diagnostic=$(env -u TOO_LOUD_A5_WORKER timeout --kill-after=5s 120s \
+    cargo test --manifest-path "$m" --locked --offline "${opt[@]}" --lib \
+    writer::dsp_continuity::checked_take_across_worker_exit -- --ignored --exact --nocapture \
+    2>&1) || status=$?
+  test "$status" = 101
+  grep -F 'TOO_LOUD_A5_WORKER is required' <<<"$diagnostic"
+  grep -F '0 passed; 1 failed' <<<"$diagnostic"
+done
+```
+
+The continuity test replaces a real child that exits holding a period. It verifies every wet sample and the recovered dry WAV from the same six generated periods, then repeats the schedule with a smaller queue. Expect 1,280 dry frames in the ample case and 1,024 in the overflow case, with device frames `1792..2048` marked missing only in the latter. Both recoveries remain pending.
+
+The interrupt test releases a held writer, reaps its child and joins the writer before removing the fixture. The expiry control aborts the writer's held acknowledgment after reaping the first child, verifies that replacement attempts never reach process launch and inspects the retained original under exclusive custody. The reaper refusal control verifies that reservation failure prevents any child launch. The missing helper check fails before starting a process. A watchdog timeout fails the gate. Retain any reported unresolved fixture for diagnosis.
+
+The watchdog error control injects socket duplication failure after startup. It checks that the original error prevents replacement and that the reserved reaper still waits for the owned child, both after a scripted exit and after canceling a live child waiting for its next offer.
+
 ### Full directory limits
 
 The default suites exercise the adjacent staging indices. Run these two additional release tests sequentially. On Linux, use a fresh private `TMPDIR` on a local filesystem with at least 2,200,000 KiB and 250,000 inodes available. Each test can create over 130,000 entries. Keep the fixture for diagnosis if the watchdog fires.

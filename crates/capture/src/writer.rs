@@ -16,7 +16,10 @@ use crate::disk::Custody;
 use crate::media::{Journal, Stats};
 use crate::{Error, Finish, Point, Registration, Result, Store};
 
+#[cfg(not(test))]
 type DeviceRegion = Arc<SharedRegion>;
+#[cfg(test)]
+type DeviceRegion = Arc<dyn librecompose_audio_handoff::Region + Send + Sync>;
 type A2aCallback = Callback<DeviceRegion, Polling>;
 
 const MAX_READ: usize = 4096;
@@ -128,7 +131,10 @@ impl Recorder {
         let layout = setup
             .layout()
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let region = Arc::new(SharedRegion::new(layout));
+        Self::prepare_in(setup, Arc::new(SharedRegion::new(layout)))
+    }
+
+    fn prepare_in(setup: Setup, region: DeviceRegion) -> Result<Self> {
         let Handoff {
             callback,
             control,
@@ -442,6 +448,9 @@ fn drain(consumer: &mut Consumer, shared: &Mutex<Control<DeviceRegion>>, take: &
     report.stats = journal.stats();
     report
 }
+
+#[cfg(all(test, unix, target_pointer_width = "64"))]
+mod dsp_continuity;
 
 #[cfg(test)]
 mod tests;

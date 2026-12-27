@@ -2,7 +2,22 @@
 
 [Run the example](../../crates/capture/README.md) · [Recording](../architecture/10-recording-pipeline.md#a5a-writer) · [Recovery](../architecture/13-storage-and-recovery.md#a5a-test-store) · [A2a](a2a-dry-first-handoff.md#the-interfaces-for-the-next-packages) · [A5](../plan/audio.md#a5) · [P1](../plan/project-and-mcp.md#p1)
 
-**Local Linux checkpoint, 25 December 2026.** Branch `a5a-checked-writer` starts at `b22a21b4513c7734bc3d52cd9614f34b9f6cad7d` with A2a and AI1. The [capture workspace](../../crates/capture/Cargo.toml) builds separately against the existing A2a crate. The outer manifest, lock, callback and consumer are unchanged. Only generated frame counters and finite sample patterns enter these experiments.
+## Dry recording through an effect process exit
+
+**Linux x86_64, 27 December 2026.** The [explicit process checks](../../crates/capture/README.md#checked-take-across-a-dsp-process-exit) run the checked writer on the same handoff as two successive synthetic effect processes. The first leaves an offer unfinished. After verifying the exit, the fixture attaches its successor. At 48 kHz it presents six 256-frame periods, starting at device frame 1,024. The sixth period closes the take. The [test](../../crates/capture/src/writer/dsp_continuity.rs) checks every wet sample, recovered dry frame and placement against the generated inputs.
+
+| Dry queue capacity | Verified dry frames | Device gap | Recovered state |
+|---:|---:|---|---|
+| 1,024 frames | 1,280 | None | Complete |
+| 512 frames | 1,024 | 1,792 through 2,047 inclusive | Closed with a gap |
+
+Both runs have three silent wet periods, or 768 frames. In the shorter queue the successor processes the same period that the dry writer misses. The writer records that gap explicitly. Recovery exposes the missing interval and packs the verified frames contiguously.
+
+The ordinary test command skips the five process tests. Build the matching helper and use the exact selectors linked above in both profiles. The checks include an interrupted schedule, an expired writer hold and simulated failures to reserve a reaper or duplicate its watchdog socket. A failed hold bars replacement. The fixture reclaims a registration only after reaping an owned child or proving startup created no child. On disputed custody the fixture retains the original directory. Separate [directory-limit controls](../../crates/capture/README.md#full-directory-limits) exercise the storage boundary.
+
+These results cover generated input, a test-only mapped region and local files. Live capture, hardware alignment, real plugins and power-loss durability need separate qualification.
+
+**Original Linux checkpoint, 25 December 2026.** Branch `a5a-checked-writer` starts at `b22a21b4513c7734bc3d52cd9614f34b9f6cad7d` with A2a and AI1. The [capture workspace](../../crates/capture/Cargo.toml) builds separately against the existing A2a crate. The outer manifest, lock, callback and consumer are unchanged. Only generated frame counters and finite sample patterns enter these experiments.
 
 ## First proof
 
