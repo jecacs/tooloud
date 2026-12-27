@@ -14,7 +14,7 @@ use super::super::{
     xml::Node,
 };
 use super::modern::BarLayer;
-use super::{MAX_PROJECTION, Pitch, Review, modern, problem};
+use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties};
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
@@ -76,6 +76,7 @@ impl Gpif {
             additional_dynamics: Vec::new(),
             final_trailing_gap: false,
             marks: None,
+            ties: None,
             blank_suffix: None,
             electric_setup,
         })
@@ -216,6 +217,7 @@ pub(super) struct Note {
     pub concert: Option<Pitch>,
     pub written: Option<Pitch>,
     pub mark: Option<GpMark>,
+    pub tie: ties::Role,
 }
 
 impl Note {
@@ -543,6 +545,12 @@ fn read_tracks(
         }
     }
 
+    if ties::declarations(root, explicit_modern_version) != event_reader.tied_definitions() {
+        return Err(ties::source_error(
+            "A GP tie declaration is misplaced or has no written occurrence.",
+            Location::default(),
+        ));
+    }
     review.losses.extend(
         losses
             .into_iter()
@@ -576,7 +584,11 @@ fn plain_blank_master(node: &Node) -> Result<bool, Issue> {
         && plain_container(key, &["AccidentalCount", "Mode", "TransposeAs"]))
 }
 
-fn complete_bar(beats: &[Beat], meter: [u8; 2], pickup: bool) -> Result<Rational, Issue> {
+pub(super) fn complete_bar(
+    beats: &[Beat],
+    meter: [u8; 2],
+    pickup: bool,
+) -> Result<Rational, Issue> {
     let length = TimeSignature::new(meter[0], meter[1])
         .map_err(|error| problem("gpMeter", error.to_string()))?
         .nominal_length()

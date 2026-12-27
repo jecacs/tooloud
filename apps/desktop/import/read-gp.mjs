@@ -37,6 +37,13 @@ class TiedNote extends Error {
   }
 }
 
+class TieLinkError extends Error {
+  constructor(location) {
+    super();
+    this.location = location;
+  }
+}
+
 function isTied(note) {
   return note.isTieDestination || note.isTieOrigin || note.tieOrigin != null || note.tieDestination != null;
 }
@@ -134,7 +141,38 @@ function project(score, mode) {
     insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.", location);
   };
   const allowExtended = mode === "gpif" && score.tracks.length === 1;
-  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count, mode, allowExtended));
+  const identities = new WeakMap();
+  const tied = [];
+  const remember = (note, projection, location) => {
+    if (identities.has(note)) throw new TieLinkError(location);
+    identities.set(note, {
+      part: location.part,
+      staff: location.staff,
+      voice: location.voice,
+      measure: location.measure,
+      beat: location.element,
+      string: projection.string,
+    });
+    tied.push({ note, projection, location });
+  };
+  const tracks = score.tracks.map((track, index) =>
+    projectTrack(score.masterBars, track, index, count, mode, allowExtended, remember),
+  );
+  for (const { note, projection, location } of tied) {
+    if (mode !== "gpif") throw new TieLinkError(location);
+    const previous = note.tieOrigin == null ? null : identities.get(note.tieOrigin);
+    const next = note.tieDestination == null ? null : identities.get(note.tieDestination);
+    if (
+      note.isTieDestination !== (previous != null) ||
+      note.isTieOrigin !== (next != null) ||
+      (note.tieOrigin != null && (!previous || note.tieOrigin.tieDestination !== note)) ||
+      (note.tieDestination != null && (!next || note.tieDestination.tieOrigin !== note))
+    ) {
+      throw new TieLinkError(location);
+    }
+    projection.tie = { origin: note.isTieOrigin, destination: note.isTieDestination, previous, next };
+  }
+  return tracks;
 }
 
 // A voice added by ModelUtils.appendPlaceholderVoice is marked empty, but
@@ -187,7 +225,7 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
-function projectTrack(masterBars, track, index, count, mode, allowExtended) {
+function projectTrack(masterBars, track, index, count, mode, allowExtended, remember) {
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(track.index === index, "The GP reader changed the track order.", part);
   insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
@@ -251,7 +289,7 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended) {
                 "A GP note has no valid guitar string.",
                 location,
               );
-              return {
+              const projection = {
                 string: strings + 1 - note.string,
                 fret: note.fret,
                 sounding: note.realValue,
@@ -263,6 +301,13 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended) {
                 staccato: note.isStaccato,
                 accentuated: note.accentuated,
               };
+              if (mode !== "gp5" && isTied(note)) {
+                if (note.beat !== beat || beat.index !== index || beat.voice !== voice || voice.bar !== bar) {
+                  throw new TieLinkError(location);
+                }
+                remember(note, projection, location);
+              }
+              return projection;
             }),
           };
         }),
@@ -281,7 +326,7 @@ try {
 } catch (error) {
   // Parser exceptions may contain arbitrary source text; a short literal refusal
   // is preferable to forwarding a dependency stack or input string.
-  if (error instanceof TiedNote) {
+  if (error instanceof TiedNote || error instanceof TieLinkError) {
     response = JSON.stringify({ tied: error.location });
   } else {
     response = JSON.stringify(

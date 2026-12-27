@@ -568,6 +568,7 @@ mod tests {
                 dead: false,
                 staccato: false,
                 accentuated: 0,
+                tie: None,
             }],
         };
         let bytes = [0, 0, 0x40, 0x20, 1, 0, 0, 0, 0];

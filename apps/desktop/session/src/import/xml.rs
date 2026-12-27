@@ -45,6 +45,15 @@ impl Node {
             .map(|(_, value)| value.as_str())
     }
 
+    pub(super) fn has_qualified_attribute(&self, local_name: &str) -> bool {
+        self.attributes.iter().any(|(name, _)| {
+            !name.starts_with("xmlns:")
+                && name
+                    .rsplit_once(':')
+                    .is_some_and(|(_, local)| local == local_name)
+        })
+    }
+
     pub fn text(&self) -> &str {
         self.text.trim_matches(XML_SPACE)
     }

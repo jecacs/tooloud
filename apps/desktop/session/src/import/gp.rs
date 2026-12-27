@@ -6,20 +6,24 @@ mod gpx;
 mod modern;
 mod preflight;
 mod projection;
+pub(super) mod ties;
 
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use librecompose_project_core::{Alteration, SpelledPitch, Step};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
 use super::{
     CANDIDATE_LIMIT, Candidate, Issue, Location, SOURCE_LIMIT, Source, SourceFormat,
     archive::Archive,
-    build::{GP_TRACK_LIMIT, GpBlankSuffix, GpMark, GpMarks, GpQualification, GpWrittenOccurrence},
+    build::{
+        GP_TIE_OCCURRENCES, GP_TRACK_LIMIT, GpBlankSuffix, GpMark, GpMarks, GpQualification,
+        GpWrittenOccurrence,
+    },
     parse_musicxml, xml,
 };
 
@@ -60,6 +64,15 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                 .is_some_and(|proof| proof.blank_suffix.is_some())
             {
                 candidate.report.capabilities.push("gpBlankSuffix".into());
+            }
+            if qualification
+                .as_ref()
+                .is_some_and(|proof| proof.ties.is_some())
+            {
+                candidate
+                    .report
+                    .capabilities
+                    .push(GP_TIE_OCCURRENCES.into());
             }
             candidate.gp_qualification = qualification;
             candidate
@@ -107,6 +120,24 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                         return;
                     };
                     note.location.element = child.source_beat;
+                    if let Some(tone) = child.tie.take() {
+                        if event.grace.is_some()
+                            || note.tie_start
+                            || note.tie_stop
+                            || note.sound.is_some()
+                            || child.mark.is_some()
+                            || note.location != tone.location()
+                            || !tone.matches_note(
+                                note.stop,
+                                note.written.and_then(crate::Pitch::spelled),
+                            )
+                        {
+                            candidate.issue(ties::proof_error(Some(tone.location())));
+                            return;
+                        }
+                        note.tie_start = tone.role().origin;
+                        note.tie_stop = tone.role().destination;
+                    }
                     if let Some((kind, stop, written_midi)) = child.mark.take() {
                         if event.grace.is_some()
                             || note.tie_start
@@ -132,6 +163,10 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                 }
             }
         }
+    }
+    if let Some(location) = projection.unmatched_tie() {
+        candidate.issue(ties::proof_error(Some(location)));
+        return;
     }
     if projection.has_unmatched_marks() {
         candidate.fatal(
@@ -189,6 +224,7 @@ fn load(
                 final_trailing_gap: profile.allow_trailing_gap,
                 additional_dynamics: Vec::new(),
                 marks: None,
+                ties: None,
                 blank_suffix: None,
                 electric_setup: None,
             })
@@ -196,7 +232,7 @@ fn load(
             None
         };
         return Ok((
-            projection::score_xml(&[score], None, projection::MarkProjection::Legacy)?,
+            projection::score_xml(&[score], None, projection::MarkProjection::Legacy, None)?,
             qualification,
         ));
     }
@@ -336,6 +372,7 @@ fn finish_gpif(
         review.losses.append(&mut track.review.losses);
         review.warnings.append(&mut track.review.warnings);
     }
+    let ties = ties::GpTies::from_source(source, &inspected)?;
     let scores = alpha_tab(mode, canonical)?;
     // Keep an independent source loss ahead of qualification diagnostics.
     let mut qualification =
@@ -443,7 +480,21 @@ fn finish_gpif(
             written_parts,
         });
     }
-    let rendered = projection::score_xml(&scores, Some(&inspected), marks)?;
+    if let Some(ties) = &ties
+        && qualification.is_none()
+    {
+        if !review.losses.is_empty() {
+            return Err(review.losses.remove(0));
+        }
+        return Err(ties::source_error(
+            "GP ties require a qualified ordinary guitar profile.",
+            ties.first_location(),
+        ));
+    }
+    let rendered = projection::score_xml(&scores, Some(&inspected), marks, ties.as_ref())?;
+    if let Some(proof) = &mut qualification {
+        proof.ties = ties;
+    }
     Ok((rendered, qualification))
 }
 
@@ -587,6 +638,9 @@ fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<Vec<projection::Score>,
         Ok(ReaderReply::Tied { tied }) if mode == "gp5" => Err(problem(
             "gpTie", "This GP5 score contains a tie. The limited guitar importer cannot preserve its attack.",
         ).at(tied)),
+        Ok(ReaderReply::Tied { tied }) => Err(problem(
+            "gpTie", "The pinned GP reader returned an unsupported or nonreciprocal tie.",
+        ).at(tied)),
         Ok(ReaderReply::Rejected { error, location }) if error.chars().count() <= 180 => {
             let mut issue = problem("gpReaderRefused", error);
             issue.location = location;
@@ -599,7 +653,8 @@ fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<Vec<projection::Score>,
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Pitch {
     step: char,
     alter: i8,
@@ -608,6 +663,10 @@ struct Pitch {
 
 impl Pitch {
     fn midi(self) -> Result<u8, Issue> {
+        self.spelled().map(SpelledPitch::midi)
+    }
+
+    fn spelled(self) -> Result<SpelledPitch, Issue> {
         let step = match self.step {
             'C' => Step::C,
             'D' => Step::D,
@@ -615,7 +674,8 @@ impl Pitch {
             'F' => Step::F,
             'G' => Step::G,
             'A' => Step::A,
-            _ => Step::B,
+            'B' => Step::B,
+            _ => return Err(problem("gpPitch", "The GP pitch uses an unsupported step.")),
         };
         let alteration = match self.alter {
             -2 => Alteration::DoubleFlat,
@@ -631,7 +691,6 @@ impl Pitch {
             }
         };
         SpelledPitch::new(step, alteration, self.octave)
-            .map(SpelledPitch::midi)
             .map_err(|error| problem("gpPitch", error.to_string()))
     }
 }

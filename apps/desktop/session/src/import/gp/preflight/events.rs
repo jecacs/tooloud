@@ -38,6 +38,13 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         }
     }
 
+    pub fn tied_definitions(&self) -> usize {
+        self.notes
+            .values()
+            .filter(|note| note.value.tie.is_present())
+            .count()
+    }
+
     pub fn read(
         &mut self,
         bar: &StaffBar<'source>,
@@ -107,6 +114,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let identified = modern::identified(self.format);
         let gpx = self.format == SourceFormat::Gp6;
         let beat_node = source.node;
+        if self.explicit_modern_version && ties::declarations(beat_node, true) != 0 {
+            return Err(ties::source_error(
+                "A GP tie marker belongs on an ordinary Note, outside the Beat definition.",
+                location,
+            ));
+        }
         let (id, rhythm_node) = source.rhythm;
         let (rhythm, rhythm_losses) = match self.rhythms.entry(id) {
             Entry::Occupied(entry) => entry.into_mut(),
@@ -175,14 +188,14 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         for &(id, node) in &source.notes {
             let parsed = self.note(id, node, losses, review, location)?;
             if parsed.physical_string(track.guitar.tuning.len()).is_none() {
-                return Err(problem(
-                    "gpStop",
+                return Err(ties::stop_error(
+                    parsed.tie,
                     "A GP note addresses an unavailable source string.",
                 ));
             }
             if track.guitar.checked_electric && parsed.fret > ELECTRIC_HIGHEST_FRET.get() {
-                return Err(problem(
-                    "gpStop",
+                return Err(ties::stop_error(
+                    parsed.tie,
                     "A GP note exceeds the checked 24-fret neck.",
                 ));
             }
@@ -251,11 +264,23 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let mut losses = BTreeSet::new();
-                let value = read_note(node, &mut losses, self.format == SourceFormat::Gp6)?;
+                let value = read_note(
+                    node,
+                    &mut losses,
+                    self.format == SourceFormat::Gp6,
+                    self.explicit_modern_version,
+                )?;
+                let techniques = note_techniques(node);
+                if value.tie.is_present() && (value.mark.is_some() || !techniques.is_empty()) {
+                    return Err(problem(
+                        "gpTie",
+                        "A GP tie endpoint must be an unmarked ordinary tone.",
+                    ));
+                }
                 entry.insert(CheckedNote {
                     value,
                     losses,
-                    techniques: note_techniques(node),
+                    techniques,
                 })
             }
         };
@@ -445,15 +470,15 @@ fn empty_rhythm_marker(node: &Node) -> bool {
     node.children.is_empty() && node.text().is_empty()
 }
 
-fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Result<Note, Issue> {
+fn read_note(
+    node: &Node,
+    losses: &mut BTreeSet<&'static str>,
+    gpx: bool,
+    explicit_modern_version: bool,
+) -> Result<Note, Issue> {
     #[cfg(test)]
     tests::record_read(tests::DefinitionRead::Note);
-    if optional(node, "Tie")?.is_some() {
-        return Err(problem(
-            "gpTie",
-            "GP ties are outside this bounded guitar projection.",
-        ));
-    }
+    let tie = ties::read_role(node, explicit_modern_version)?;
     let let_ring = optional(node, "LetRing")?;
     if node.attribute("LetRing").is_some()
         || let_ring.is_some_and(|mark| !plain_field(mark) || !mark.text().is_empty())
@@ -465,7 +490,13 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
     }
     extras_with(
         node,
-        &["Properties", "InstrumentArticulation", "LetRing", "Accent"],
+        &[
+            "Properties",
+            "InstrumentArticulation",
+            "LetRing",
+            "Accent",
+            "Tie",
+        ],
         losses,
         "GP note markings or techniques outside pitches and positions are excluded.",
         note_vibrato,
@@ -551,11 +582,15 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         losses.insert("GP note properties outside source pitch and fingering are excluded.");
     }
     let stop = |name| {
-        property(properties, name)?
+        let missing = || ties::stop_error(tie, "A GP note is missing its string or fret.");
+        let issue = |error| if tie.is_present() { missing() } else { error };
+        property(properties, name)
+            .map_err(issue)?
             .filter(|node| plain_property(node, name))
             .map(|node| integer::<u8>(node, name))
-            .transpose()?
-            .ok_or_else(|| problem("gpStop", "A GP note is missing its string or fret."))
+            .transpose()
+            .map_err(issue)?
+            .ok_or_else(missing)
     };
     // Keep the GPIF index in the shared definition. Its physical string is
     // checked for each track that references it.
@@ -589,6 +624,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         concert,
         written,
         mark,
+        tie,
     })
 }
 

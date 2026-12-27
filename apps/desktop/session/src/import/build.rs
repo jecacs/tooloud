@@ -17,7 +17,11 @@ use crate::retune::ELECTRIC_HIGHEST_FRET;
 use crate::{Base, Pitch, Stop, Value};
 
 use super::{
-    Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat, gp::MAX_PROJECTION,
+    Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
+    gp::{
+        MAX_PROJECTION,
+        ties::{GpTies, proof_error as tie_proof_issue},
+    },
     gpif_major,
 };
 
@@ -26,6 +30,7 @@ pub(in crate::import) const STAFF_LIMIT: usize = 8;
 pub(in crate::import) const VOICE_LIMIT: u8 = 16;
 pub(in crate::import) const BAR_LIMIT: usize = 1024;
 pub(in crate::import) const GP_TRACK_LIMIT: usize = 8;
+pub(in crate::import) const GP_TIE_OCCURRENCES: &str = "gpTieOccurrences";
 const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
 
@@ -621,6 +626,8 @@ pub(in crate::import) struct GpQualification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<GpMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ties: Option<GpTies>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blank_suffix: Option<GpBlankSuffix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electric_setup: Option<GpElectricSetup>,
@@ -689,25 +696,28 @@ impl GpQualification {
             _ => false,
         };
         if !tempo_matches
-            || (multipart || self.blank_suffix.is_some())
+            || (multipart || self.blank_suffix.is_some() || self.ties.is_some())
                 && !Self::shared_keys_match(first, additional, data.bars.len())
         {
             return Err(None);
         }
+        let allow_ties = self.ties.is_some();
         Self::check_track(
             first,
             self.dynamics,
             (multipart
                 || self.marks.is_some()
+                || self.ties.is_some()
                 || self.blank_suffix.is_some()
                 || self.electric_setup.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
+            allow_ties,
         )?;
         for (index, (part, dynamics)) in
             additional.iter().zip(&self.additional_dynamics).enumerate()
         {
-            Self::check_track(part, *dynamics, Some(index as u16 + 2), None)?;
+            Self::check_track(part, *dynamics, Some(index as u16 + 2), None, allow_ties)?;
         }
         Ok(())
     }
@@ -735,6 +745,7 @@ impl GpQualification {
         dynamics: Option<(DynamicData, u32)>,
         part_ordinal: Option<u16>,
         electric: Option<&GpElectricSetup>,
+        allow_ties: bool,
     ) -> Result<(), Option<Location>> {
         let [staff] = part.staves.as_slice() else {
             return Err(None);
@@ -756,11 +767,10 @@ impl GpQualification {
             || events.iter().any(|event| {
                 event.grace.is_some()
                     || event.notes.iter().any(|note| {
-                        note.tie_start
-                            || note.tie_stop
-                            || note.stop.is_none()
+                        note.stop.is_none()
                             || note.written.is_none()
                             || note.sound.is_some()
+                            || (!allow_ties && (note.tie_start || note.tie_stop))
                     })
             })
         {
@@ -1158,6 +1168,7 @@ fn make_note(
 struct Allocation {
     next_id: u128,
     ties: Vec<Tie>,
+    tie_locations: Vec<(Location, bool)>,
     associations: Vec<Association>,
     events: usize,
 }
@@ -1271,11 +1282,7 @@ fn voices(
                             .remove(&key)
                             .ok_or_else(|| tie_error("A tie stop has no matching predecessor."))?;
                         alloc.ties.push(Tie::new(from, id));
-                        candidate.loss(
-                            "tieDisplay",
-                            "The tie is preserved for review. Importing tied scores for editing is unavailable.",
-                            Some(source.location),
-                        );
+                        alloc.tie_locations.push((source.location, key.1.is_some()));
                     }
                     if source.tie_start && open_ties.insert(key, id).is_some() {
                         return Err(tie_error(
@@ -1436,6 +1443,7 @@ pub(in crate::import) fn project(
         .map(|proof| proof.check(&data, candidate.source()))
         .transpose()?;
     let explicit_modern = candidate.source().modern_gp_version().is_some();
+    let tied_proof = qualification.as_ref().and_then(|proof| proof.ties.as_ref());
     let marked_proof = qualification
         .as_ref()
         .and_then(|proof| proof.marks.as_ref());
@@ -1455,6 +1463,7 @@ pub(in crate::import) fn project(
             Err(location) if proof.electric_setup.is_some() => {
                 return Err(electric_proof_issue(location));
             }
+            Err(location) if tied_proof.is_some() => return Err(tie_proof_issue(location)),
             Err(_) => None,
         },
         None => None,
@@ -1463,6 +1472,23 @@ pub(in crate::import) fn project(
         proof.check(candidate.source(), notes())?;
     } else if notes().any(|(_, note)| note.mark.is_some()) {
         return Err(mark_proof_issue(None));
+    }
+    let claims_ties = candidate
+        .report
+        .capabilities
+        .iter()
+        .any(|name| name == GP_TIE_OCCURRENCES);
+    if claims_ties != tied_proof.is_some() {
+        return Err(tie_proof_issue(None));
+    }
+    let gp_source = !matches!(
+        candidate.source().format,
+        SourceFormat::MusicXml | SourceFormat::Mxl
+    );
+    if let Some(proof) = tied_proof {
+        proof.check(&data, candidate.source(), blank_start)?;
+    } else if gp_source && notes().any(|(_, note)| note.tie_start || note.tie_stop) {
+        return Err(tie_proof_issue(None));
     }
     let multipart = data.parts.len() > 1;
     let needs_part_display = multipart && qualification.is_none();
@@ -1701,6 +1727,18 @@ pub(in crate::import) fn project(
                 ..Location::default()
             }),
         );
+    }
+    let supported_ties = candidate.report.editable
+        && !data.bars.iter().any(Bar::has_pickup_or_repeat)
+        && alloc.tie_locations.iter().all(|&(_, fretted)| fretted);
+    if !supported_ties {
+        for (location, _) in alloc.tie_locations {
+            candidate.loss(
+                "tieDisplay",
+                "The tie is preserved for review. Editing requires a complete linear fretted score.",
+                Some(location),
+            );
+        }
     }
     if let Some(proof) = marked_proof.filter(|_| candidate.report.editable) {
         for kind in GpMark::ALL {

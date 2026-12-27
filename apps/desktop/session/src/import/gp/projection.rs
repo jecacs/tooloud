@@ -1,6 +1,6 @@
 //! Translate ordered one-staff guitar projections into one score for validation.
 
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use librecompose_project_core::{
     KeySignature, Rational, SpelledPitch, TimeSignature, WrittenValue,
@@ -17,6 +17,7 @@ use super::{
     GP_TRACK_LIMIT, MAX_PROJECTION, Pitch,
     preflight::{self, Bar as SourceBar, Gpif, Rhythm, Tempo},
     problem,
+    ties::{Address, GpTies, ReaderTie, Tone},
 };
 
 #[derive(Deserialize)]
@@ -66,6 +67,7 @@ pub(super) struct Note {
     pub(super) dead: bool,
     pub(super) staccato: bool,
     pub(super) accentuated: u8,
+    pub(super) tie: Option<ReaderTie>,
 }
 
 impl Note {
@@ -102,6 +104,7 @@ pub(super) struct Projection {
 pub(super) struct Child {
     pub source_beat: u32,
     pub mark: Option<(GpMark, Stop, u8)>,
+    pub tie: Option<Tone>,
 }
 
 impl Projection {
@@ -110,6 +113,14 @@ impl Projection {
             .get_mut(usize::from(location.part.checked_sub(1)?))?
             .get_mut(usize::from(location.measure.checked_sub(1)?))?
             .get_mut(location.element.checked_sub(1)? as usize)
+    }
+
+    pub fn unmatched_tie(&self) -> Option<Location> {
+        self.children
+            .iter()
+            .flatten()
+            .flatten()
+            .find_map(|child| child.tie.map(Tone::location))
     }
 
     pub fn has_unmatched_marks(&self) -> bool {
@@ -125,6 +136,7 @@ pub(super) fn score_xml(
     scores: &[Score],
     source: Option<&[Gpif]>,
     marks: MarkProjection,
+    ties: Option<&GpTies>,
 ) -> Result<Projection, Issue> {
     if scores.is_empty() || scores.len() > GP_TRACK_LIMIT {
         return Err(problem(
@@ -146,6 +158,7 @@ pub(super) fn score_xml(
     xml.push_str("</part-list>");
     let mut events = 0;
     let mut pickup_length = None;
+    let mut ties = ties.map_or_else(BTreeMap::new, GpTies::by_address);
     let mut children = Vec::with_capacity(scores.len());
     for (index, score) in scores.iter().enumerate() {
         let part = index as u16 + 1;
@@ -197,14 +210,16 @@ pub(super) fn score_xml(
                 .at(location));
             }
             let source_bar = track.map(|track| &track.bars[index]);
-            let (children, length) = measure(&mut xml, score, location, bar, source_bar, marks)
-                .map_err(|issue| {
-                    if issue.location.is_some() {
-                        issue
-                    } else {
-                        issue.at(location)
-                    }
-                })?;
+            let (children, length) = measure(
+                &mut xml, score, location, bar, source_bar, marks, &mut ties,
+            )
+            .map_err(|issue| {
+                if issue.location.is_some() {
+                    issue
+                } else {
+                    issue.at(location)
+                }
+            })?;
             if bar.pickup
                 && pickup_length
                     .replace(length)
@@ -235,6 +250,9 @@ pub(super) fn score_xml(
             "The GP projection exceeded its 16 MiB envelope.",
         ));
     }
+    if let Some((_, tone)) = ties.first_key_value() {
+        return Err(tie_disagrees(tone.location()));
+    }
     Ok(Projection { xml, children })
 }
 
@@ -245,6 +263,7 @@ fn measure(
     bar: &Bar,
     source: Option<&SourceBar>,
     marks: MarkProjection,
+    ties: &mut BTreeMap<Address, Tone>,
 ) -> Result<(Vec<Child>, Rational), Issue> {
     let beats = if source.is_some_and(|source| source.blank) {
         if !bar.empty_placeholder
@@ -415,8 +434,11 @@ fn measure(
         let marked_chord = marks != MarkProjection::Legacy
             && (beat.notes.iter().any(|note| !note.matches_mark(None))
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
+        let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
+            || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
+        let by_string = marked_chord || tied_chord;
         let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
-        if marked_chord && let Some(raw) = raw {
+        if by_string && let Some(raw) = raw {
             for tone in &raw.notes {
                 let slot = tone
                     .physical_string(score.tuning.len())
@@ -439,7 +461,7 @@ fn measure(
             }
         }
         for (note_index, note) in beat.notes.iter().enumerate() {
-            let source_note = match (marked_chord, raw) {
+            let source_note = match (by_string, raw) {
                 (_, None) => None,
                 (false, Some(raw)) => Some(&raw.notes[note_index]),
                 (true, Some(_)) => Some(
@@ -468,8 +490,15 @@ fn measure(
                 )
                 .at(location));
             }
+            let tie = ties.remove(&Address::new(location, note.string));
+            match (tie, note.tie) {
+                (Some(raw), Some(reader)) if raw.matches_reader(reader) => {}
+                (None, None) => {}
+                _ => return Err(tie_disagrees(location)),
+            }
             children.push(Child {
                 source_beat: beat_ordinal,
+                tie,
                 mark: mark
                     .filter(|_| marks == MarkProjection::Preserve)
                     .map(|kind| {
@@ -747,6 +776,14 @@ fn units(value: Rational, divisions: u64) -> Result<i64, Issue> {
         .ok_or_else(duration_limit)
 }
 
+fn tie_disagrees(location: Location) -> Issue {
+    problem(
+        "gpReaderDisagrees",
+        "The pinned GP reader changed an ordinary tie endpoint or its reciprocal link.",
+    )
+    .at(location)
+}
+
 fn disagrees() -> Issue {
     problem(
         "gpReaderDisagrees",
@@ -784,6 +821,7 @@ mod tests {
             dead: false,
             staccato: false,
             accentuated: 0,
+            tie: None,
         }
     }
 
@@ -795,6 +833,100 @@ mod tests {
             tuplet: None,
             notes,
         }
+    }
+
+    #[test]
+    fn reader_tie_edges_must_be_reciprocal_and_keep_the_exact_owners() {
+        use serde_json::json;
+
+        let zip = Archive::read_gp(MIXED).unwrap();
+        let xml = std::str::from_utf8(zip.get("Content/score.gpif").unwrap())
+            .unwrap()
+            .replace("<LetRing />", r#"<Tie origin="true" destination="false"/>"#)
+            .replace("<Notes>2</Notes>", "<Notes>3 2</Notes>")
+            .replace("<Notes>3</Notes>", "<Notes>2</Notes>");
+        let (body, end) = xml.rsplit_once("</Note></Notes>").unwrap();
+        let tied = format!(r#"{body}<Tie origin="false" destination="true"/></Note></Notes>{end}"#);
+        let source = crate::import::Source {
+            version: Some("8.1.4".into()),
+            ..crate::import::Source::new(SourceFormat::Gp8, "fixture.gp", tied.as_bytes())
+        };
+        let tree = xml::read_tree(tied.as_bytes()).unwrap();
+        let raw = preflight::check(&tree, source.format).unwrap();
+        let proof = GpTies::from_source(&source, &raw).unwrap().unwrap();
+        let endpoint = |beat, string| json!({"part":1, "staff":1, "voice":1, "measure":1, "beat":beat, "string":string});
+        let origin = |next| {
+            serde_json::from_value(json!({
+                "origin": true, "destination": false, "previous": null, "next": next
+            }))
+            .unwrap()
+        };
+        let destination = |previous| {
+            serde_json::from_value(json!({
+                "origin": false, "destination": true, "previous": previous, "next": null
+            }))
+            .unwrap()
+        };
+        let good_head = origin(endpoint(2, 1));
+        let good_tail = destination(endpoint(1, 1));
+
+        let mut read = [Score {
+            tuning: vec![64, 59, 55, 50, 45, 40],
+            capo: 0,
+            program: 24,
+            bars: vec![Bar {
+                meter: [4, 4],
+                pickup: false,
+                key: 1,
+                minor: false,
+                repeat_start: false,
+                repeat_count: 0,
+                tempo: vec![(120, 0.0)],
+                empty_placeholder: false,
+                beats: vec![
+                    quarter(vec![
+                        reader_note(1, 64, None),
+                        reader_note(6, 40, Some(GpMark::PalmMute)),
+                    ]),
+                    quarter(vec![reader_note(2, 59, None), reader_note(1, 64, None)]),
+                    quarter(vec![reader_note(2, 59, None)]),
+                    quarter(vec![]),
+                ],
+            }],
+        }];
+        let render =
+            |read: &[Score]| score_xml(read, Some(&raw), MarkProjection::Preserve, Some(&proof));
+        for (head, tail) in [
+            (None, Some(good_tail)),
+            (Some(good_head), None),
+            (Some(origin(endpoint(2, 2))), Some(good_tail)),
+            (Some(origin(endpoint(3, 1))), Some(good_tail)),
+            (Some(good_head), Some(destination(endpoint(1, 6)))),
+            (Some(good_head), Some(origin(endpoint(1, 1)))),
+        ] {
+            read[0].bars[0].beats[0].notes[0].tie = head;
+            read[0].bars[0].beats[1].notes[1].tie = tail;
+            let issue = render(&read).err().unwrap();
+            assert_eq!(issue.code, "gpReaderDisagrees");
+            assert!(matches!(issue.location.unwrap().element, 1 | 2));
+        }
+        read[0].bars[0].beats[0].notes[0].tie = Some(good_head);
+        read[0].bars[0].beats[1].notes[1].tie = Some(good_tail);
+        assert!(render(&read).is_ok());
+
+        read[0].bars[0].beats[1].notes[0].tie = Some(good_tail);
+        assert_eq!(render(&read).err().unwrap().code, "gpReaderDisagrees");
+        read[0].bars[0].beats[1].notes[0].tie = None;
+        let untied = tied
+            .replace(r#"<Tie origin="true" destination="false"/>"#, "")
+            .replace(r#"<Tie origin="false" destination="true"/>"#, "");
+        let untied =
+            preflight::check(&xml::read_tree(untied.as_bytes()).unwrap(), source.format).unwrap();
+        let issue = score_xml(&read, Some(&untied), MarkProjection::Preserve, None)
+            .err()
+            .unwrap();
+        assert_eq!(issue.code, "gpReaderDisagrees");
+        assert_eq!(issue.location.unwrap().element, 1);
     }
 
     #[test]
@@ -840,7 +972,7 @@ mod tests {
             measure: 1,
             element,
         };
-        let mut projected = score_xml(&read, Some(&source), MarkProjection::Preserve)
+        let mut projected = score_xml(&read, Some(&source), MarkProjection::Preserve, None)
             .ok()
             .unwrap();
         let high = projected.source_child(location(2)).unwrap();
@@ -866,7 +998,7 @@ mod tests {
             let chord = &mut read[0].bars[0].beats[0].notes;
             (chord[0].let_ring, chord[0].palm_mute) = high;
             (chord[1].let_ring, chord[1].palm_mute) = low;
-            let issue = score_xml(&read, Some(&source), MarkProjection::Preserve)
+            let issue = score_xml(&read, Some(&source), MarkProjection::Preserve, None)
                 .err()
                 .unwrap();
             assert_eq!(issue.code, "gpReaderDisagrees");
@@ -876,7 +1008,7 @@ mod tests {
         (chord[0].let_ring, chord[0].palm_mute) = (true, false);
         (chord[1].let_ring, chord[1].palm_mute) = (false, true);
         read[0].bars[0].beats[2].notes[0].palm_mute = true;
-        let issue = score_xml(&read, Some(&source), MarkProjection::Compare)
+        let issue = score_xml(&read, Some(&source), MarkProjection::Compare, None)
             .err()
             .unwrap();
         assert_eq!(issue.code, "gpReaderDisagrees");
@@ -939,10 +1071,10 @@ mod tests {
                     beats,
                 }],
             }];
-            assert!(score_xml(&scores, Some(&source), MarkProjection::Preserve).is_ok());
+            assert!(score_xml(&scores, Some(&source), MarkProjection::Preserve, None).is_ok());
             let chord = &mut scores[0].bars[0].beats[0].notes;
             chord[1].dead = false;
-            let lost = score_xml(&scores, Some(&source), MarkProjection::Preserve)
+            let lost = score_xml(&scores, Some(&source), MarkProjection::Preserve, None)
                 .err()
                 .unwrap();
             assert_eq!(lost.code, "gpReaderDisagrees");
@@ -956,7 +1088,7 @@ mod tests {
                 (0, &mut beats[0].notes[0])
             };
             plain.staccato = true;
-            let extra = score_xml(&scores, Some(&source), MarkProjection::Preserve)
+            let extra = score_xml(&scores, Some(&source), MarkProjection::Preserve, None)
                 .err()
                 .unwrap();
             assert_eq!(extra.code, "gpReaderDisagrees");

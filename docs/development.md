@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Local tied guitar import.** [Open an ordinary tie](compatibility/tie-import.md) from MusicXML, MXL or an explicitly qualified GP7 or GP8 score. Check the continuing string, independent neighbors, review approval and a fresh reopen. Mac import qualification remains open.
+
 **27 December 2026 · Local written rhythm import.** Open [supported imported rhythms](compatibility/s3-import.md#editable-written-rhythm-on-linux) for editing in linked staff and TAB, including 3:2 triplets and written values through 128ths. Run the synthetic passage over bars 16 and 17 and save and reopen a fret edit. Check double-dotted 128ths in ordinary time and as 3:2 triplets, including the following selectable notes. Mac import qualification remains open.
 
 **27 December 2026 · Written passage edits.** [Mark two chords and copy them into another score](../apps/desktop/README.md#edit-a-passage). Select a rest as well. Check each chord, one Undo per edit and the untouched neighboring music. On Linux, exercise [the mounted selection and visibility checks](plan/ui.md#ui-04) and the [host tests for exact bar timing and action budgets](../apps/desktop/session/tests/passages.rs). Native macOS shortcuts and physical devices still need their own checks. [Scope and limits](architecture/15-desktop-ui.md#editing-written-events).

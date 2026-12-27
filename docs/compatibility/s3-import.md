@@ -19,6 +19,10 @@ cargo build --manifest-path "$m" --locked --offline --bins
 npm run test:chrome -- apps/desktop/test/import-rhythm.chrome.ts
 ```
 
+## Editable ordinary guitar ties
+
+[Ordinary ties](tie-import.md) can open for editing from a supported MusicXML, MXL or explicitly qualified GP7 or GP8 score. The original source fixes the two endpoints and the physical string. The linked staff and TAB retain the chain across bars, including the supported triplet rhythm. Review and approval precede opening.
+
 ## First runnable example
 
 From the repository root with the locked desktop dependencies installed, reproduce the held request over a replaced preview host. The test reopens Piano at the original Guitar revision, requires Rust to refuse the delayed start with `closedSession` and opens a fresh review for Piano.
@@ -45,7 +49,7 @@ The page reads a selected `File` in slices and awaits one upload call per chunk.
 
 Each new dev or release preview process gets a Vite-generated UUID v4 namespace through a validated stdio startup argument. The Rust host includes it in document names, their entity names and import tokens. A delayed request addressed to a replaced host gets `closedSession` even when the new document has the same revision. Opening a score after eviction starts a fresh document and history. The standalone stdio and native hosts keep their existing process-local names.
 
-The editable profile is limited to one standard-tuned six-string guitar part, capo zero, one staff, voice 1 and octave-down transposition. It requires complete ordinary rhythms the editor can display and edit. Headless results can preserve other tunings, capo, multiple voices, pickups and tuplets. In this profile ties, grace notes, repeat markers, written tempos and dynamics remain review-only. Local [tie editing](tie-editing.md) and [written dynamics](written-dynamics.md) do not extend the import profile. Musical diagnostics and source associations are derived before opening the document. Source strings, names and messages are plain text.
+The current MusicXML and MXL profile requires one standard-tuned six-string guitar part, zero capo, one staff, voice 1 and octave-down written transposition. It keeps [supported ordinary rhythms](#editable-written-rhythm-on-linux) and [ordinary fretted ties](#editable-ordinary-guitar-ties) in complete linear passages. Headless results can preserve other tunings, capo, multiple voices, pickups, and additional tuplet ratios for review. Grace notes, unsupported repeat structures, written tempo and dynamics remain review-only in these formats. The [GP-family profiles](import-modern.md) have their own qualification rules. Musical diagnostics and source associations are derived before opening the document. Source strings, names and messages are plain text.
 
 MusicXML uses separate written and sounding pitches. Tuning lines count from the bottom and guitar fingering strings start from the highest string. Capo is relative to the open tuning and applies once. See [staff tuning](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/staff-tuning/), [capo](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/capo/), [string](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/string/) and [transposition](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/transpose/).
 
@@ -69,6 +73,8 @@ If the preview tab disappears without making a cancellation call, the parser sti
 See the [desktop setup](../../apps/desktop/README.md#review-an-imported-score) and [trust boundaries](../architecture/16-security-boundaries.md#the-page-of-the-desktop-window).
 
 ## Format and fixture coverage
+
+The table describes the original S3 fixtures and observed profiles. Use the current links at the top of this page for later eligibility and editing changes.
 
 | Source | Read and Rust validation | Display and edit | Performance and export |
 |---|---|---|---|
