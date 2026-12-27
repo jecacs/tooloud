@@ -34,6 +34,7 @@ import {
 import { flushSync } from "react-dom";
 import type { BarPoint } from "../session/protocol.ts";
 import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
+import type { DocumentView } from "../workspace/DocumentDesk.ts";
 import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
 import { activeTrack, trackName } from "../workspace/overview.ts";
 import { BeatSelection } from "./BeatSelection.tsx";
@@ -250,6 +251,8 @@ const boxes = (className: string, notes: readonly NoteBox[]) =>
 
 interface Props {
   readonly editor: Editor;
+  readonly documentView?: DocumentView | undefined;
+  readonly focusOnMount?: boolean | undefined;
   readonly state: EditorState;
   readonly scale: number;
   readonly fixedPageWidth: number | null;
@@ -299,6 +302,8 @@ interface Installed {
 /** The sheet: the drawing, the marks on it, the keyboard and the pointer. */
 export function Score({
   editor,
+  documentView,
+  focusOnMount = true,
   state,
   scale,
   fixedPageWidth,
@@ -350,6 +355,7 @@ export function Score({
     at: ScrollPlace;
   } | null>(null);
   const moved = useRef<ScrollPlace | null>(null);
+  const restore = useRef(documentView?.scroll ?? null);
   const browse = useRef<{
     shown: Shown | null;
     caretX: number;
@@ -414,8 +420,11 @@ export function Score({
     });
     observer.observe(outer);
     observer.observe(inner);
-    outer.focus();
+    if (focusOnMount || (documentView && document.activeElement === document.body)) {
+      outer.focus({ preventScroll: true });
+    }
     return () => {
+      if (documentView && !restore.current) documentView.scroll = saved.current?.at ?? scrollPlace(outer);
       observer.disconnect();
       created.dispose();
     };
@@ -830,6 +839,14 @@ export function Score({
   useLayoutEffect(() => {
     const outer = sheet.current;
     const previous = saved.current;
+    const position = restore.current;
+    if (position && outer && current && height > 0) {
+      clipScroll(outer, position.left, position.top);
+      restore.current = null;
+      keepBrowsing();
+      syncEditing();
+      return;
+    }
     const manual = browse.current;
     const owner = follow?.owner ?? previousOwner.current;
     const revealDraft = previousOwner.current !== undefined && !follow && !!state.typed && !caretVisible();

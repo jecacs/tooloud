@@ -49,6 +49,7 @@ const declineOf = (window: Window) => reviewOf(window).getByRole("button", { nam
 const acceptOf = (window: Window) => reviewOf(window).getByRole("button", { name: "Open imported score", exact: true });
 const undoOf = (window: Window) => window.page.getByRole("button", { name: "Undo", exact: true });
 const redoOf = (window: Window) => window.page.getByRole("button", { name: "Redo", exact: true });
+const tabsOf = (window: Window) => window.page.getByRole("tablist", { name: "Open scores", exact: true });
 
 async function chooseFile(window: Window, name: string, buffer?: Buffer): Promise<void> {
   const [chooser] = await Promise.all([
@@ -106,7 +107,7 @@ const soundingE = { ...writtenE, octave: 4 };
 const writtenFs = { step: "F", alteration: 1, octave: 5 };
 const soundingFs = { ...writtenFs, octave: 4 };
 
-async function acceptAndEdit(window: Window, before: Page): Promise<void> {
+async function acceptAndEdit(window: Window, before: Page) {
   const [accepted] = await Promise.all([
     window.page.waitForResponse((response) => calls(response.request(), "importAccept")),
     acceptOf(window).click(),
@@ -149,6 +150,8 @@ async function acceptAndEdit(window: Window, before: Page): Promise<void> {
   expect(await undoOf(window).isDisabled()).toBe(true);
   expect(await redoOf(window).isDisabled()).toBe(true);
   expect(await window.hasFocus()).toBe(true);
+  expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("data-document")).toBe(receipt.session);
+  expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("aria-description")).toBeNull();
   await expect.poll(async () => (await window.frets()).map(({ text }) => text)).toEqual(["0"]);
   const [head] = await window.heads();
   const [fret] = await window.frets();
@@ -181,6 +184,7 @@ async function acceptAndEdit(window: Window, before: Page): Promise<void> {
   ).toEqual(["edited", "undone", "redone"]);
   expect(await window.text()).toContain("F♯5, sounds F♯4, string 1 fret 2");
   expect(window.complaints).toEqual([]);
+  return receipt.session;
 }
 
 async function openEditedScore(window: Window) {
@@ -318,7 +322,7 @@ test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff a
     await barField.fill("7");
 
     await reviewFile(window, name);
-    expect(await reviewOf(window).innerText()).toMatch(/replace.*unsaved|unsaved.*replace/is);
+    expect(await reviewOf(window).innerText()).toMatch(/new (?:score |document )?tab/is);
     expect(await acceptOf(window).isEnabled()).toBe(true);
     expect(await readOriginal(window, client, before)).toEqual(prior);
     expect(await window.text()).toBe(position);
@@ -328,6 +332,10 @@ test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff a
 
     await window.page.keyboard.press("Enter"); // The default action is Decline.
     await reviewOf(window).waitFor({ state: "hidden" });
+    expect(await tabsOf(window).getByRole("tab").count()).toBe(1);
+    expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("data-document")).toBe(
+      before.score.session,
+    );
     expect(await window.hasFocus()).toBe(true);
     expect(await readOriginal(window, client, before)).toEqual(prior);
     expect(await window.text()).toBe(position);
@@ -345,9 +353,21 @@ test.each(["guitar.musicxml", "guitar.mxl"])("reviews %s before a linked staff a
 
     await reviewFile(window, name);
     expect(await barField.inputValue()).toBe("7");
-    await acceptAndEdit(window, redone.page);
+    const stillOpen = await readOriginal(window, client, redone.page);
+    const imported = await acceptAndEdit(window, redone.page);
+    expect(await tabsOf(window).getByRole("tab").count()).toBe(2);
+    const active = tabsOf(window).getByRole("tab", { selected: true });
+    expect(await active.getAttribute("data-document")).toBe(imported);
+    expect(await active.getAttribute("title")).toBe(name);
     expect(await barField.inputValue()).toBe("1");
+    expect(await readOriginal(window, client, redone.page)).toEqual(stillOpen);
     await screenshot(window, `${name}-edited.png`);
+
+    await tabsOf(window).locator(`[data-document="${redone.page.score.session}"]`).click();
+    await window.settle();
+    expect(await active.getAttribute("data-document")).toBe(redone.page.score.session);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["5", "7"]);
+    expect(await undoOf(window).isEnabled()).toBe(true);
   } finally {
     await window.page.close();
   }
@@ -593,6 +613,13 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     const client = (await request.allHeaders())["x-client"];
     if (!client) throw new Error("the import did not name its preview client");
 
+    const selector = window.page.getByRole("combobox", { name: "Open a score", exact: true });
+    expect(await selector.isDisabled()).toBe(true);
+    expect(await window.page.getByRole("button", { name: "New score", exact: true }).isDisabled()).toBe(true);
+    await window.page.keyboard.press("Control+n");
+    expect(await tabsOf(window).getByRole("tab").count()).toBe(1);
+    expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("data-document")).toBe(session);
+
     // Exercise the real retention policy through Vite. These clients only need
     // the Rust open call, which avoids loading 16 renderer windows in this test.
     const run = (path: string, client: string, data: object) =>
@@ -612,20 +639,28 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     for (let index = 0; index < 16; index++) {
       await answerOf<Page>(await run("/session", `${prefix}-${index}`, { call: "open", score: "guitar", page }));
     }
-    const selector = window.page.getByLabel("Open a score");
+    expect(performance.now() - at).toBeLessThan(8000);
+    const delivery = window.page.waitForResponse((response) => response.request() === request, { timeout: 5000 });
+    release();
+    expect(await (await delivery).json()).toMatchObject({ error: { reason: "closedSession" } });
+    await window.settle();
+    expect(await acceptOf(window).count()).toBe(0);
+    expect(await reviewOf(window).getByRole("alert").innerText()).toMatch(/no longer open|closed/iu);
+    await reviewOf(window).getByRole("button", { name: "Close", exact: true }).click();
+    await reviewOf(window).waitFor({ state: "hidden" });
+
     const [opened] = await Promise.all([
       window.page.waitForResponse((response) => calls(response.request(), "open", "/session")),
       selector.selectOption("piano"),
     ]);
     const piano = await answerOf<Page>(opened);
-    expect(piano.score.revision).toBe("1");
-    expect(await selector.inputValue()).toBe("piano");
-    expect(performance.now() - at).toBeLessThan(8000);
-    const delivery = window.page.waitForResponse((response) => response.request() === request, { timeout: 5000 });
-    release();
-    expect(await (await delivery).json()).toMatchObject({ error: { reason: "closedSession" } });
-    expect(piano.score.session).not.toBe(session);
     await window.settle();
+    expect(piano.score.revision).toBe("1");
+    expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("title")).toBe("Piano");
+    expect(piano.score.session).not.toBe(session);
+    expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("data-document")).toBe(
+      piano.score.session,
+    );
     expect(traffic).toContain("importStart");
     expect(traffic.filter((call) => ["importChunk", "importFinish", "importStatus"].includes(call))).toEqual([]);
     expect(await acceptOf(window).count()).toBe(0);
@@ -651,7 +686,7 @@ test("a delayed import cannot follow a preview host replacement to an equally re
     });
     expect(await acceptOf(window).isEnabled()).toBe(true);
     await declineOf(window).click();
-    expect(await selector.inputValue()).toBe("piano");
+    expect(await tabsOf(window).getByRole("tab", { selected: true }).getAttribute("title")).toBe("Piano");
     expect(window.complaints).toEqual([]);
   } finally {
     release();

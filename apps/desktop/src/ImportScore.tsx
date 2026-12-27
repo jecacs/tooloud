@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type Editor, ImportReplyLost } from "./editor/editor.ts";
 import { reviewScore, uploadScore } from "./session/import.ts";
 import type { ImportLocation, ImportReport, ImportSelection, ImportUpload } from "./session/protocol.ts";
@@ -22,6 +22,8 @@ interface Props {
   readonly session: string | undefined;
   readonly revision: string | undefined;
   readonly managed: boolean;
+  readonly tabbed?: boolean | undefined;
+  readonly cancelForNativeClose?: MutableRefObject<(() => boolean) | null> | undefined;
   readonly focusScore: () => void;
   readonly onPanelChange: (open: boolean) => void;
 }
@@ -33,7 +35,18 @@ function retire(job: Job, port: ImportUpload): void {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function ImportScore({ editor, port, ready, session, revision, managed, focusScore, onPanelChange }: Props) {
+export function ImportScore({
+  editor,
+  port,
+  ready,
+  session,
+  revision,
+  managed,
+  tabbed,
+  cancelForNativeClose,
+  focusScore,
+  onPanelChange,
+}: Props) {
   const [view, setView] = useState<View | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -61,6 +74,22 @@ export function ImportScore({ editor, port, ready, session, revision, managed, f
     },
     [port],
   );
+
+  useLayoutEffect(() => {
+    if (!cancelForNativeClose) return;
+    cancelForNativeClose.current = () => {
+      const job = active.current;
+      if (job?.deciding) return false;
+      active.current = null;
+      if (job) retire(job, port);
+      setView(null);
+      setNotice(null);
+      return true;
+    };
+    return () => {
+      cancelForNativeClose.current = null;
+    };
+  }, [cancelForNativeClose, port]);
 
   useEffect(() => {
     if (phase === "review" && review) decline.current?.focus();
@@ -129,14 +158,14 @@ export function ImportScore({ editor, port, ready, session, revision, managed, f
     if (!job.deciding && !canStart(true)) return;
     job.deciding = true;
     setView({ state: "accepting", report });
-    void editor.acceptImport(job.token).then(
+    void editor.acceptImport(job.token, report.source.displayName).then(
       ({ page }) => {
         if (active.current !== job) return;
         active.current = null;
         setNotice(null);
         if (page) {
           setView(null);
-          focusScore();
+          if (!tabbed) focusScore();
         } else {
           setView({
             state: "failed",
@@ -201,7 +230,7 @@ export function ImportScore({ editor, port, ready, session, revision, managed, f
           {view?.state === "accepting" && <p role="status">Opening score…</p>}
           {view?.state === "failed" && <p role="alert">{view.message}</p>}
           {notice && <p role="alert">{notice}</p>}
-          {review && <Report report={review} managed={managed} />}
+          {review && <Report report={review} managed={managed} tabbed={tabbed} />}
           <div className="import-actions">
             {!deciding && (
               <button ref={decline} type="button" onClick={close}>
@@ -243,7 +272,15 @@ function locationOf(location: ImportLocation | null): string {
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function Report({ report, managed }: { readonly report: ImportReport; readonly managed: boolean }) {
+function Report({
+  report,
+  managed,
+  tabbed,
+}: {
+  readonly report: ImportReport;
+  readonly managed: boolean;
+  readonly tabbed: boolean | undefined;
+}) {
   const { source, fatal, losses, omitted, diagnostics } = report;
   const reviewOnly = fatal === 0 && !report.editable;
   return (
@@ -274,9 +311,11 @@ function Report({ report, managed }: { readonly report: ImportReport; readonly m
       {omitted > 0 && <p>{omitted} more diagnostics are included in the counts above.</p>}
       {report.editable && fatal === 0 ? (
         <p>
-          {managed
-            ? "Opening this score leaves the current project and starts a fresh Undo and Redo history."
-            : "Opening this score replaces the current unsaved score and its Undo and Redo history."}
+          {tabbed
+            ? "Opening this score adds a new tab with its own Undo and Redo history."
+            : managed
+              ? "Opening this score leaves the current project and starts a fresh Undo and Redo history."
+              : "Opening this score replaces the current unsaved score and its Undo and Redo history."}
         </p>
       ) : (
         <p>This score cannot be opened in this editor. The current score is still open.</p>

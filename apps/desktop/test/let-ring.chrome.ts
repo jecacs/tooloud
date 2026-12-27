@@ -167,7 +167,8 @@ test("a marked tone rings across another string, follows its linked fret, and re
 
   await button(window, "Save project").click();
   await button(window, /^Project library, Project 1 · Saved$/).click();
-  await button(window, "Close project…").click();
+  const closed = await call(window, "project", () => button(window, "Close project…").click(), "closeProject");
+  expect(closed).toEqual({ kind: "closed", session: duplicated.page.score.session });
   const fresh = await desk.open({ width: 1280, height: 800 });
   await button(fresh, /^Project library, Unsaved score/).click();
   const opened = await call<ProjectResult>(fresh, "project", () => button(fresh, "Open Project 1").click(), "open");
@@ -409,7 +410,7 @@ test("Let ring is natively disabled during acknowledgement and a project prompt,
   await checkToggle(window, true);
   await button(window, `Project library, Project ${result.project.id} · Edited`).click();
   await button(window, "Close project…").click();
-  const dialog = page.getByRole("dialog", { name: "Close project?" });
+  const dialog = page.getByRole("dialog", { name: `Close Project ${result.project.id}?`, exact: true });
   await dialog.waitFor();
   expect(await disabled()).toBe(true);
   await dialog.getByRole("button", { name: "Cancel" }).click();

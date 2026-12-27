@@ -188,9 +188,11 @@ pub(crate) fn exact(text: &str) -> Option<Rational> {
 // The calls.
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OpenCall {
     pub score: ScoreChoice,
     pub page: PageRequest,
+    pub document_operation: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -215,7 +217,7 @@ pub struct SubmitCall {
     pub page: PageRequest,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 pub struct PageRequest {
     pub first: usize,
     pub count: usize,
@@ -225,7 +227,7 @@ pub struct PageRequest {
     pub caret: Option<CaretRequest>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(untagged)]
 pub enum CaretRequest {
     At { measure: Name, onset: String },
@@ -724,6 +726,10 @@ pub struct Page {
     pub last_operation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<crate::ProjectStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tabbed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scratch_dirty: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<ClipboardStatus>,
     pub staff: Name,

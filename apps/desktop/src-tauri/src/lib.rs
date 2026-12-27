@@ -53,8 +53,47 @@ async fn preview(host: Shared<'_>, call: PreviewCall) -> Result<Preview, CallErr
 }
 
 #[tauri::command]
-async fn project(host: Shared<'_>, call: ProjectCall) -> Result<ProjectResult, CallError> {
-    on_session(&host, |host| host.project(call)).await
+async fn project(
+    host: Shared<'_>,
+    window: Window,
+    call: ProjectCall,
+) -> Result<ProjectResult, CallError> {
+    let host = Arc::clone(&host);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (result, finish) = project_call(&host, call, window.label() == EDITOR)?;
+        if finish {
+            let _ = window.close();
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+fn project_call(
+    slot: &Slot,
+    call: ProjectCall,
+    editor_window: bool,
+) -> Result<(ProjectResult, bool), CallError> {
+    if !editor_window {
+        return Err(unavailable());
+    }
+    let mut guard = slot.lock().map_err(|_| unavailable())?;
+    let EditorHost::Open(host) = &mut *guard else {
+        return Err(unavailable());
+    };
+    let requested = call.requests_quit() && host.has_live_tabs();
+    let result = host.project(call)?;
+    // A replay can return Closed too. Only an actual transition from live
+    // documents to empty under this lock can finish the native close.
+    let finish =
+        requested && !host.has_live_tabs() && matches!(result, ProjectResult::Closed { .. });
+    if finish {
+        let owned = std::mem::replace(&mut *guard, EditorHost::Closing);
+        drop(guard);
+        finish_drain(slot, owned);
+    }
+    Ok((result, finish))
 }
 
 // Tauri deserializes the invoke payload before these typed handlers. Rust
@@ -191,14 +230,18 @@ fn drain(host: &Slot, ask_page: bool) -> Close {
             EditorHost::Closed => return Close::Ready,
         }
     };
-    // Finish any active call, then cancel and reap the importer and release
-    // storage outside the mutex before allowing the native window to close.
+    finish_drain(host, owned);
+    Close::Ready
+}
+
+fn finish_drain(host: &Slot, owned: EditorHost) {
+    // Cancel and reap the importer and release storage outside the mutex
+    // before allowing the native window to close.
     drop(owned);
     *host
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = EditorHost::Closed;
     host.clear_poison();
-    Close::Ready
 }
 
 fn notify_close(window: &Window) {
@@ -282,6 +325,7 @@ mod tests {
             tuplet: None,
         };
         let open = OpenCall {
+            document_operation: None,
             score: ScoreChoice::Guitar,
             page: PageRequest {
                 first: 1,
@@ -366,5 +410,95 @@ mod tests {
         let namespace = first.score.session.strip_suffix("-s1").unwrap();
         assert_eq!(reopened.score.session, format!("{namespace}-s2"));
         assert_eq!(first_host.read(read).unwrap_err().reason, "closedSession");
+    }
+
+    #[test]
+    fn only_a_checked_final_close_of_the_editor_finishes_native_drain() {
+        fn open(host: &mut Host, operation: u128) -> Page {
+            host.open(OpenCall {
+                document_operation: Some(format!("{operation:032x}")),
+                score: ScoreChoice::Guitar,
+                page: PageRequest {
+                    first: 1,
+                    count: 1,
+                    step: Value {
+                        base: Base::Quarter,
+                        dots: 0,
+                        tuplet: None,
+                    },
+                    staff: None,
+                    voice: 1,
+                    caret: None,
+                },
+            })
+            .unwrap()
+        }
+        fn close(page: &Page, operation: u128, quit: bool) -> ProjectCall {
+            tauri::ipc::InvokeResponseBody::Json(format!(
+                r#"{{"action":"closeProject","session":"{}","revision":"{}","operation":"{operation:032x}","discard":false,"quit":{quit}}}"#,
+                page.score.session, page.score.revision,
+            )).deserialize().unwrap()
+        }
+
+        let mut host = native_host();
+        let a = open(&mut host, 1);
+        let b = open(&mut host, 2);
+        let slot = Arc::new(Mutex::new(EditorHost::Open(Box::new(host))));
+        assert!(matches!(drain(&slot, true), Close::Decision));
+        assert_eq!(
+            project_call(&slot, close(&a, 3, true), true)
+                .unwrap_err()
+                .reason,
+            "documentsOpen"
+        );
+        assert_eq!(
+            project_call(&slot, close(&b, 4, true), true)
+                .unwrap_err()
+                .reason,
+            "documentsOpen"
+        );
+        let (result, finish) = project_call(&slot, close(&a, 5, false), true).unwrap();
+        assert!(matches!(result, ProjectResult::Closed { session } if session == a.score.session));
+        assert!(!finish);
+        assert_eq!(
+            project_call(&slot, close(&a, 5, true), true)
+                .unwrap_err()
+                .reason,
+            "operationConflict"
+        );
+        assert_eq!(
+            project_call(&slot, close(&b, 4, true), true)
+                .unwrap_err()
+                .reason,
+            "documentsOpen"
+        );
+
+        // A request from a different host cannot close this window even if
+        // both have a sole score with the same revision and operation number.
+        let foreign = open(&mut native_host(), 1);
+        assert_eq!(
+            project_call(&slot, close(&foreign, 6, true), true)
+                .unwrap_err()
+                .reason,
+            "closedSession"
+        );
+        assert_eq!(
+            project_call(&slot, close(&b, 6, true), false)
+                .unwrap_err()
+                .reason,
+            "sessionUnavailable"
+        );
+        assert!(matches!(drain(&slot, true), Close::Decision));
+
+        let (result, finish) = project_call(&slot, close(&b, 6, true), true).unwrap();
+        assert!(matches!(result, ProjectResult::Closed { session } if session == b.score.session));
+        assert!(finish);
+        assert!(matches!(*slot.lock().unwrap(), EditorHost::Closed));
+        assert_eq!(
+            project_call(&slot, close(&b, 6, true), true)
+                .unwrap_err()
+                .reason,
+            "sessionUnavailable"
+        );
     }
 }

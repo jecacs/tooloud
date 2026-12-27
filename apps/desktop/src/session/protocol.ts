@@ -184,6 +184,9 @@ export interface Page {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly project?: ProjectStatus | null;
+  readonly tabbed?: true;
+  /** Whether the scratch content differs from the original score. */
+  readonly scratchDirty?: boolean;
   /** Media stays with the score authority. The window receives only its current token and size. */
   readonly clipboard?: { readonly token: string; readonly count: number } | null;
 }
@@ -200,12 +203,18 @@ interface ProjectTarget {
 
 export type ProjectCall = ProjectTarget &
   (
-    | { readonly action: "list" | "leaveUncertain" }
+    | { readonly action: "list" }
+    | { readonly action: "leaveUncertain"; readonly operation?: string; readonly quit?: boolean }
     | { readonly action: "save"; readonly operation: string }
     | { readonly action: "open"; readonly id: string }
     | { readonly action: "recover" | "dismiss"; readonly id: string; readonly token: string }
     | { readonly action: "discardRecovery"; readonly id: string; readonly token: string; readonly operation: string }
-    | { readonly action: "closeProject"; readonly operation: string; readonly discard: boolean }
+    | {
+        readonly action: "closeProject";
+        readonly operation: string;
+        readonly discard: boolean;
+        readonly quit?: boolean;
+      }
   );
 
 export type ProjectResult =
@@ -213,6 +222,8 @@ export type ProjectResult =
   | { readonly kind: "saved"; readonly project: ProjectStatus; readonly version: string }
   | { readonly kind: "opened"; readonly id: string | null; readonly page: Page }
   | { readonly kind: "recovery"; readonly id: string; readonly token: string; readonly hasSaved: boolean }
+  | { readonly kind: "existing"; readonly id: string; readonly session: Name }
+  | { readonly kind: "closed"; readonly session: Name }
   | { readonly kind: "cancelled" };
 
 export type Change =
@@ -317,7 +328,7 @@ export interface ImportPort extends ImportUpload {
 
 /** The whole surface between the window and Rust. */
 export interface SessionPort {
-  open(score: ScoreChoice, page: PageRequest): Promise<Page>;
+  open(score: ScoreChoice, page: PageRequest, documentOperation?: string): Promise<Page>;
   read(session: Name, page: PageRequest): Promise<Page>;
   overview?(call: OverviewCall, signal?: AbortSignal): Promise<Overview>;
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;

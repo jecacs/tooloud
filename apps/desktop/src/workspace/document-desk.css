@@ -1,0 +1,27 @@
+.document-strip[data-tabbed="true"] {
+  flex-wrap: nowrap;
+}
+
+.document-strip[data-tabbed="true"] > :is(.select, .import-control, .projects) {
+  flex: none;
+}
+
+.document-feedback {
+  position: absolute;
+  z-index: 3;
+  inset: auto 8px 8px;
+  max-width: max-content;
+  padding: 6px 9px;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--document-band);
+  color: var(--ink);
+}
+
+.document-feedback button {
+  margin-inline-start: 8px;
+}
+
+.document-strip[data-tabbed="true"] select[aria-disabled="true"] {
+  opacity: 0.6;
+}

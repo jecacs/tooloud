@@ -1,5 +1,5 @@
-//! Review and replacement live with the current document. Parsing and construction
-//! of the candidate run separately, so a failed import never owns the session.
+//! An import selection belongs to its issuing score session. Parsing and
+//! construction run separately before the candidate can become a document.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::import::{Association, Prepared, Report};
 use crate::import_jobs::{MAX_SOURCE_BYTES, Running, SourceUpload, Worker};
-use crate::{Base, CallError, Host, Page, PageRequest, Value, operation, revision};
+use crate::{
+    Base, CallError, Host, Page, PageRequest, Value, documents::DocumentMode, operation, revision,
+};
 
 const CHUNK_BYTES: usize = 64 * 1024;
 const DISPLAY_NAME_BYTES: usize = 240;
@@ -85,7 +87,7 @@ pub enum ImportStatus {
 }
 
 /// The original installation receipt with a page from the current revision of
-/// that same session. A later open supersedes the page but keeps the receipt.
+/// that same session. After it closes the receipt remains with no page.
 #[derive(Debug, Serialize)]
 pub struct ImportAccepted {
     pub receipt: ImportReceipt,
@@ -174,6 +176,16 @@ impl Imports {
         self.active = None;
     }
 
+    pub(crate) fn invalidate_session(&mut self, session: &str) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.session == session)
+        {
+            self.invalidate();
+        }
+    }
+
     pub(crate) fn expire_idle(&mut self) {
         self.expire(Instant::now());
     }
@@ -223,13 +235,27 @@ impl Imports {
 impl Host {
     /// Admits a new upload and invalidates the previous review or parser job.
     pub fn import_start(&mut self, call: ImportStartCall) -> Result<ImportStarted, CallError> {
+        let tabbed = self.document_mode() == DocumentMode::Tabs;
         let (session, expected, generation) =
             self.import_scope(&call.session, &call.revision, &call.generation)?;
         if generation <= session.import_generation {
             return Err(stale_import());
         }
-        // A newer choice supersedes older ones even if the new file is refused.
-        session.import_generation = generation;
+        self.imports.expire_idle();
+        if tabbed
+            && self
+                .imports
+                .active
+                .as_ref()
+                .is_some_and(|active| active.session != call.session)
+        {
+            return Err(CallError::new(
+                "importPending",
+                "Finish the import on its original score before choosing another file.",
+            ));
+        }
+        // A newer choice supersedes older choices of this score even if the file is refused.
+        self.session(&call.session)?.import_generation = generation;
         self.imports.invalidate();
         if !(1..=MAX_SOURCE_BYTES).contains(&call.size) {
             return Err(CallError::new(
@@ -376,12 +402,9 @@ impl Host {
                 let (session, _, generation) =
                     self.import_scope(&call.session, &call.revision, &call.generation)?;
                 session.import_generation = session.import_generation.max(generation);
-                if self
-                    .imports
-                    .active
-                    .as_ref()
-                    .is_some_and(|active| active.generation <= generation)
-                {
+                if self.imports.active.as_ref().is_some_and(|active| {
+                    active.session == call.session && active.generation <= generation
+                }) {
                     self.imports.invalidate();
                 }
                 return Ok(());
@@ -404,9 +427,8 @@ impl Host {
         let operation = operation(&call.operation)?;
         if let Some(receipt) = self.imports.receipt(operation, &call.token)? {
             let page = self
-                .session
-                .as_mut()
-                .filter(|session| session.names.session == receipt.session)
+                .sessions
+                .get_mut(&receipt.session)
                 .map(|session| {
                     let wish = session.wish(&import_page())?;
                     Ok(session.page(&wish))
@@ -415,9 +437,11 @@ impl Host {
             return Ok(ImportAccepted { receipt, page });
         }
         let active = self.imports.active(&call.token, Instant::now())?;
-        if !self.session.as_ref().is_some_and(|session| {
-            active.session == session.names.session && active.revision == session.revision()
-        }) {
+        if !self
+            .sessions
+            .get(&active.session)
+            .is_some_and(|session| active.revision == session.revision())
+        {
             self.imports.invalidate();
             return Err(stale_import());
         }
@@ -441,15 +465,17 @@ impl Host {
             report: prepared.report.clone(),
             associations: prepared.associations.clone(),
         };
-        let page = self.open_project(project, &import_page())?;
+        let page = self.open_scratch(project, &import_page(), self.document_mode())?;
+        self.imports.invalidate();
         let receipt = ImportReceipt {
             token: call.token,
             operation: call.operation,
             session: page.score.session.clone(),
         };
-        if let Some(session) = self.session.as_mut() {
-            session.imported = Some(source);
-        }
+        self.sessions
+            .get_mut(&receipt.session)
+            .expect("installed import")
+            .imported = Some(source);
         self.imports.remember(operation, receipt.clone());
         Ok(ImportAccepted {
             receipt,
@@ -457,10 +483,9 @@ impl Host {
         })
     }
 
-    /// Provenance from the accepted source, with Rust IDs that survive edits.
+    /// Provenance from the legacy caller’s current imported score.
     pub fn imported_source(&self) -> Option<(&Report, &[Association])> {
-        self.session
-            .as_ref()?
+        self.legacy_session()?
             .imported
             .as_ref()
             .map(|source| (&source.report, source.associations.as_slice()))
@@ -523,6 +548,7 @@ mod tests {
 
     fn open(host: &mut Host) -> Page {
         host.open(OpenCall {
+            document_operation: None,
             score: ScoreChoice::Guitar,
             page: import_page(),
         })

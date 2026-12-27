@@ -403,6 +403,7 @@ test("a delayed old overview cannot grant a jump while a fresh rest remains dist
   const { page } = window;
   const held = deferred<void>();
   const arrived = deferred<string>();
+  const refused = deferred<string>();
   const reads: unknown[] = [];
   try {
     // Let Chrome deliver the held response even after the client replaces its request.
@@ -435,6 +436,7 @@ test("a delayed old overview cannot grant a jump while a fresh rest remains dist
         }
         if (overviewCalls === 2) {
           await route.fulfill({ json: { error: { reason: "overviewLimit", message: "Temporarily unavailable" } } });
+          refused.resolve(request.revision);
           return;
         }
       }
@@ -455,7 +457,11 @@ test("a delayed old overview cannot grant a jump while a fresh rest remains dist
     await expect.poll(() => window.hasFocus()).toBe(true);
     const written = waitCall(window, "submit");
     await page.keyboard.press("r");
-    expect((await (await written).json()).ok.page.score.revision).not.toBe(oldRevision);
+    const newRevision = (await (await written).json()).ok.page.score.revision;
+    expect(newRevision).not.toBe(oldRevision);
+    // The old request holds the channel until its deadline. Observe the new
+    // request's actual refusal before checking for its Retry button.
+    expect(await refused.promise).toBe(newRevision);
 
     const retry = globalView(window).getByRole("button", { name: "Retry overview" });
     await retry.waitFor();

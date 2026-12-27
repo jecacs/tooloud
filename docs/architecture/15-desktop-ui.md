@@ -2,6 +2,14 @@
 
 [Architecture](README.md) · [Editor plan](../plan/editor.md) · [Renderer decision](../development.md#decisions-and-failure-responses)
 
+## Open scores in one window
+
+[DocumentDesk](../../apps/desktop/src/workspace/DocumentDesk.ts) routes the shared port by session identity. A title can change or match another score. Each open score owns an editor and its view position. Only the active one mounts a sheet. Switching stops its preview and retires pending selection reads. A checked result stays with its issuer even when two documents have the same revision.
+
+The [session host](../../apps/desktop/session/src/documents.rs) separates tabbed Open from the legacy replacement protocol. The [project coordinator](../../apps/desktop/session/src/project.rs) keeps one writer per open project and returns the owning session on a second Open. A recovery decision reserves its offer before a different writer can open. Closing a tab requires its own confirmed result. A repeated close request can recover that result after the tab is gone. It cannot authorize closing another document.
+
+[Window checks](../../apps/desktop/test/document-tabs.chrome.ts) follow duplicate titles, history and keyboard input. [Lifecycle checks](../../apps/desktop/test/document-safety.chrome.ts) exercise delayed replies, Save refusal and writer release. [Host tests](../../apps/desktop/session/tests/documents.rs) cover session identity and operation replay.
+
 ## Repeating a passage in the local editor
 
 The [scope indicator](../compatibility/bar-action-scope.md) identifies the target of an edit. The preview captures its own [loop target](../compatibility/loop-range.md) once at Play. The active sheet and TAB use the same presentation time. Playing a passage preserves the document, editing caret, selection and history. [Follow playback](../compatibility/playback-follow.md) uses a read-only page when the music moves beyond the editing page. Its first click returns to editing. Only current editable ink can identify an edit target.
@@ -127,7 +135,7 @@ flowchart TB
     Worker -->|Cancel or failure| Keep
 ```
 
-Review shows the source format, diagnostic counts and supported content. The bounded report retains the first reason a score can only be reviewed, as well as the first fatal error. Decline keeps the current selection and history. Cancel can send the selection generation before its upload token arrives. Newer choices advance the host's generation for the current editing session. Expiry or a newer document revision also retires the review. Before replacement, the host rechecks the issued token and revision. A repeated acceptance returns its recorded receipt, with a current page if that session is still open. The editor discards old drawing and gesture targets when it opens the imported session.
+Review shows the source format, diagnostic counts and supported content. The bounded report retains the first reason a score can only be reviewed, as well as the first fatal error. Decline keeps the current selection and history. Cancel can send the selection generation before its upload token arrives. Newer choices advance the host's generation for the current editing session. Expiry or a newer document revision also retires the review. Before opening a new tab, the host rechecks the issued token and revision of the requesting score. A repeated acceptance returns its recorded receipt, with a current page if that session is still open. The editor discards old drawing and gesture targets when it opens the imported session.
 
 The browser preview gives each Rust process a server-generated namespace for document identities and upload tokens. A preview process that replaces an evicted process can open a fresh score. Delayed requests retain their original scope, so a coincident revision cannot attach them to that fresh score.
 

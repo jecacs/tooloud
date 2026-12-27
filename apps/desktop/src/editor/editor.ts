@@ -372,10 +372,20 @@ interface Transport extends PlaybackState {
 
 type RecoveryOffer = Extract<ProjectResult, { kind: "recovery" }>;
 type SaveCall = Extract<ProjectCall, { action: "save" }>;
+type OpenProjectCall = Extract<ProjectCall, { action: "open" }>;
+type RecoveryCall = Extract<ProjectCall, { token: string }>;
+type CloseDocumentCall = Extract<ProjectCall, { action: "closeProject" | "leaveUncertain" }>;
+
+export interface DocumentLifecycle {
+  opened(source: Editor, score: "project" | "imported", page: Page, displayName?: string): void;
+  existing(source: Editor, id: string, session: Name): Promise<void>;
+}
 
 interface ProjectFlow {
   readonly status: "ready" | "retrySave" | "uncertain";
   readonly busy: boolean;
+  readonly recoveryRetry?: boolean;
+  readonly openRetryId?: string | null;
   readonly listing: boolean;
   readonly error: string | null;
   readonly notice: { readonly text: string; readonly quiet?: boolean } | null;
@@ -412,6 +422,11 @@ export class ImportReplyLost extends Error {
  */
 export class Editor {
   readonly #port: SessionPort;
+  readonly #documents: DocumentLifecycle | undefined;
+  #documentOpening: { readonly score: ScoreChoice; readonly operation: string } | null = null;
+  #documentClose: CloseDocumentCall | null = null;
+  #recoveryDecision: RecoveryCall | null = null;
+  #projectOpen: OpenProjectCall | null = null;
   readonly #listeners = new Set<() => void>();
   readonly #queueAvailabilityListeners = new Set<() => void>();
   readonly #playbackListeners = new Set<() => void>();
@@ -466,8 +481,13 @@ export class Editor {
   #barRecoveryQueued = false;
   #barOwnerRetired = false;
 
-  constructor(port: SessionPort, makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed)) {
+  constructor(
+    port: SessionPort,
+    makePlayer: MakePlayer = (prepare, changed) => new Player(prepare, changed),
+    documents?: DocumentLifecycle,
+  ) {
     this.#port = port;
+    this.#documents = documents;
     this.#follow = new PlaybackFollow(port, WINDOW);
     this.#overview = new ScoreOverview(port, () => this.#state?.page.score ?? null);
     this.overview = this.#overview;
@@ -1100,10 +1120,12 @@ export class Editor {
     return null;
   }
 
-  #projectBlock(allowed: ProjectFlow["status"] | "dialogDraft" = "ready"): string | null {
+  #projectBlock(allowed: ProjectFlow["status"] | "dialogDraft" | "projectOpen" = "ready"): string | null {
     if (this.#dialogDraft && allowed !== "dialogDraft")
       return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
     if (this.#project.busy) return "Wait for the current project action to finish.";
+    if (this.#projectOpen && allowed !== "projectOpen")
+      return `Check the pending Open for Project ${this.#projectOpen.id} first.`;
     if (this.#project.status === "uncertain" && allowed !== "uncertain")
       return "Project storage is uncertain. Leave the project for recovery to continue.";
     if (this.#project.status === "retrySave" && allowed !== "retrySave")
@@ -1142,21 +1164,24 @@ export class Editor {
   async #projectAction(
     action: string,
     work: (call: NonNullable<SessionPort["project"]>) => Promise<void>,
-    allowed: ProjectFlow["status"] = "ready",
-  ): Promise<void> {
-    if (!this.#state) return;
+    allowed: ProjectFlow["status"] | "projectOpen" = "ready",
+  ): Promise<boolean> {
+    if (!this.#state) return false;
     this.#invalidateList();
     const blocked = this.#projectBlock(allowed) ?? this.#inputBlock(action);
     if (blocked) {
       this.#projectRefusal(blocked);
-      return;
+      return false;
     }
     this.#showProject({ busy: true, error: null, notice: null });
     try {
       await this.#enqueue(() => work(this.#requireProjectCall()), false);
+      return true;
     } catch (error) {
-      if (error instanceof CallError && error.reason === "projectUncertain") this.#projectUncertain(error.message);
+      if (error instanceof CallError && error.reason === "projectUncertain" && !this.#recoveryDecision)
+        this.#projectUncertain(error.message);
       else this.#showProject({ error: messageOf(error) });
+      return false;
     } finally {
       this.#showProject({ busy: false });
     }
@@ -1203,47 +1228,129 @@ export class Editor {
     this.#showProject({ listing: false });
   }
 
-  openProject(id: string): Promise<void> {
-    if (this.#project.prompt) return Promise.resolve();
-    return this.#projectAction("opening a project", async (call) => {
-      const blocked = this.#replacementBlock();
-      if (blocked) throw new Error(blocked);
-      const target = this.#projectTarget();
-      this.stopPlayback();
-      const answer = await call({ ...target, action: "open", id });
-      if (answer.kind === "recovery" && answer.id === id && answer.token) {
-        this.#showProject({ prompt: { kind: "recovery", offer: answer } });
-      } else {
-        this.#takeOpened(answer, id);
-      }
-    });
+  async openProject(id: string): Promise<void> {
+    if (this.#project.prompt || (this.#projectOpen && this.#projectOpen.id !== id)) return;
+    await this.#projectAction(
+      "opening a project",
+      async (call) => {
+        const blocked = this.#documents ? null : this.#replacementBlock();
+        if (blocked) throw new Error(blocked);
+        const request = this.#projectOpen ?? { ...this.#projectTarget(), action: "open", id };
+        this.stopPlayback();
+        if (!this.#documents) {
+          await this.#takeProjectOpen(await call(request), id);
+          return;
+        }
+
+        let readReply = false;
+        try {
+          const answer = await withinProjectWait(() => call(request), "No project Open reply came.");
+          readReply = true;
+          await this.#takeProjectOpen(answer, id);
+          this.#projectOpen = null;
+          this.#showProject({ openRetryId: null });
+        } catch (error) {
+          if (!readReply && error instanceof CallError && !lostSaveAuthority(error.reason)) {
+            this.#projectOpen = null;
+            this.#showProject({ openRetryId: null });
+            throw new Error(error.message);
+          }
+          this.#projectOpen = request;
+          this.#showProject({ openRetryId: id });
+          throw new Error(`The Open result for Project ${id} is unknown. Use Check Project Open result to continue.`);
+        }
+      },
+      "projectOpen",
+    );
   }
 
-  resolveRecovery(action: "recover" | "dismiss" | "discardRecovery"): Promise<void> {
+  async #takeProjectOpen(answer: ProjectResult, id: string): Promise<void> {
+    if (answer.kind === "recovery" && answer.id === id && answer.token) {
+      this.#showProject({ prompt: { kind: "recovery", offer: answer } });
+    } else if (answer.kind === "existing" && answer.id === id && answer.session && this.#documents) {
+      await this.#documents.existing(this, id, answer.session);
+    } else {
+      this.#takeOpened(answer, id);
+    }
+  }
+
+  async resolveRecovery(action: "recover" | "dismiss" | "discardRecovery"): Promise<void> {
     const prompt = this.#project.prompt;
-    if (prompt?.kind !== "recovery") return Promise.resolve();
+    if (prompt?.kind !== "recovery" || this.#recoveryDecision) return;
     const { id, token, hasSaved } = prompt.offer;
-    return this.#projectAction("deciding on recovery", async (call) => {
+    await this.#projectAction("deciding on recovery", async (call) => {
       const request = { ...this.#projectTarget(), id, token };
+      const decision =
+        action === "discardRecovery"
+          ? ({ ...request, action, operation: newOperation() } as const)
+          : ({ ...request, action } as const);
+      if (this.#documents) {
+        this.#recoveryDecision = decision;
+        await this.#finishRecovery(call, decision, hasSaved);
+        return;
+      }
       try {
-        const answer = await call(
-          action === "discardRecovery" ? { ...request, action, operation: newOperation() } : { ...request, action },
-        );
-        if (action === "dismiss" || (action === "discardRecovery" && !hasSaved)) {
-          if (answer.kind !== "cancelled") throw new Error("The recovery decision sent an unexpected reply.");
-        } else {
-          this.#takeOpened(answer, id);
-        }
+        this.#takeRecovery(await call(decision), decision, hasSaved);
       } finally {
-        // A discard decision may have committed even if the saved side could not open.
-        // A subsequent attempt starts with a fresh library Open and a new offer.
         this.#showProject({ prompt: null });
       }
     });
   }
 
-  saveProject(): Promise<void> {
-    if (this.#project.prompt) return Promise.resolve();
+  async retryRecovery(): Promise<void> {
+    const decision = this.#recoveryDecision;
+    const prompt = this.#project.prompt;
+    if (!decision || prompt?.kind !== "recovery") return;
+    await this.#projectAction("checking recovery", (call) =>
+      this.#finishRecovery(call, decision, prompt.offer.hasSaved),
+    );
+  }
+
+  async #finishRecovery(
+    call: NonNullable<SessionPort["project"]>,
+    decision: RecoveryCall,
+    hasSaved: boolean,
+  ): Promise<void> {
+    try {
+      const answer = await withinProjectWait(() => call(decision), "No recovery decision reply came.");
+      this.#takeRecovery(answer, decision, hasSaved);
+      this.#recoveryDecision = null;
+      this.#showProject({ prompt: null, recoveryRetry: false });
+    } catch (error) {
+      if (error instanceof CallError && error.reason === "staleRevision") {
+        this.#recoveryDecision = null;
+        const refreshed = await this.#refreshLifecycleOwner(decision);
+        this.#showProject({ prompt: null, recoveryRetry: false });
+        throw new Error(
+          refreshed
+            ? "The score changed. Open the project again for a new recovery decision."
+            : "The score changed and its current page could not be refreshed. Open the project again once the score has been refreshed.",
+        );
+      }
+      if (error instanceof CallError && !unknownLifecycleReply(error.reason)) {
+        this.#recoveryDecision = null;
+        this.#showProject({ prompt: null, recoveryRetry: false });
+        throw error;
+      }
+      this.#showProject({ recoveryRetry: true });
+      throw new Error("The recovery decision is unknown. Use Check recovery result to retry the same decision.");
+    }
+  }
+
+  #takeRecovery(answer: ProjectResult, { action, id }: RecoveryCall, hasSaved: boolean): void {
+    if (action === "dismiss" || (action === "discardRecovery" && !hasSaved)) {
+      if (answer.kind !== "cancelled") throw new Error("The recovery decision sent an unexpected reply.");
+    } else {
+      this.#takeOpened(answer, id);
+    }
+  }
+
+  async saveProject(): Promise<void> {
+    await this.saveDocument();
+  }
+
+  saveDocument(): Promise<boolean> {
+    if (this.#project.prompt) return Promise.resolve(false);
     return this.#projectAction("saving", (call) => this.#save(call), "retrySave");
   }
 
@@ -1259,6 +1366,7 @@ export class Editor {
       if (
         answer.kind !== "saved" ||
         !/^[1-9]\d*$/.test(answer.project.id) ||
+        typeof answer.project.dirty !== "boolean" ||
         (id !== undefined && answer.project.id !== id) ||
         !/^[0-9a-f]{48}$/.test(answer.version)
       ) {
@@ -1299,6 +1407,7 @@ export class Editor {
     const current = this.#now().page;
     if (
       page?.project &&
+      (!this.#documents || validDocumentPage(page)) &&
       (!current.project || current.project.id === page.project.id) &&
       page.score.session === session &&
       page.score.revision === revision &&
@@ -1309,7 +1418,8 @@ export class Editor {
     }
   }
 
-  closeProject(): Promise<void> {
+  async closeProject(): Promise<void> {
+    if (this.#documents) return;
     this.#invalidateList();
     this.stopPlayback();
     if (this.#project.prompt) return Promise.resolve();
@@ -1324,14 +1434,14 @@ export class Editor {
       this.#showProject({ prompt: { kind: "close" }, error: null, notice: null });
       return Promise.resolve();
     }
-    return this.#projectAction("closing a project", (call) => this.#close(call, false));
+    await this.#projectAction("closing a project", (call) => this.#close(call, false));
   }
 
-  resolveClose(action: "save" | "discard" | "cancel"): Promise<void> {
+  async resolveClose(action: "save" | "discard" | "cancel"): Promise<void> {
     if (this.#project.prompt?.kind !== "close" || this.#project.busy) return Promise.resolve();
     this.#showProject({ prompt: null });
     if (action === "cancel") return Promise.resolve();
-    return this.#projectAction("closing a project", async (call) => {
+    await this.#projectAction("closing a project", async (call) => {
       if (action === "save") await this.#save(call);
       await this.#close(call, action === "discard");
     });
@@ -1345,10 +1455,11 @@ export class Editor {
     this.#showProject({ notice: { text: "Project closed. You can close the window." } });
   }
 
-  leaveUncertainProject(): Promise<void> {
+  async leaveUncertainProject(): Promise<void> {
+    if (this.#documents) return;
     if (this.#project.status !== "uncertain") return Promise.resolve();
     this.stopPlayback();
-    return this.#projectAction(
+    await this.#projectAction(
       "leaving for recovery",
       async (call) => {
         this.#takeOpened(await call({ ...this.#projectTarget(), action: "leaveUncertain" }), null);
@@ -1369,7 +1480,8 @@ export class Editor {
     ) {
       throw new Error("The project reply did not identify a fresh score. The current score is still displayed.");
     }
-    this.#showOpened(id === null ? "guitar" : "project", answer.page);
+    if (this.#documents) this.#documents.opened(this, "project", answer.page);
+    else this.#showOpened(id === null ? "guitar" : "project", answer.page);
   }
 
   get imports(): ImportUpload | undefined {
@@ -1378,7 +1490,7 @@ export class Editor {
 
   /** Import must never settle unresolved notes, choices or queued edits on the musician's behalf. */
   requireIdleForImport(accepting = false): void {
-    const blocked = this.#projectBlock() ?? (accepting ? this.#replacementBlock() : null);
+    const blocked = this.#projectBlock() ?? (accepting && !this.#documents ? this.#replacementBlock() : null);
     if (blocked) throw new Error(blocked);
     if (
       !this.#state ||
@@ -1410,7 +1522,7 @@ export class Editor {
     return { selection, reply: startScore({ ...selection, name, size }, port, controller) };
   }
 
-  async acceptImport(token: string): Promise<ImportAccepted> {
+  async acceptImport(token: string, displayName?: string): Promise<ImportAccepted> {
     const port = this.#port.imports;
     if (!port) throw new Error("Import is unavailable in this window.");
     if (this.#accepting || (this.#importDecision && this.#importDecision.token !== token))
@@ -1437,7 +1549,10 @@ export class Editor {
           const { receipt, page } = result;
           if (receipt.token !== token || receipt.operation !== operation || receipt.session === session) continue;
           if (page && page.score.session !== receipt.session) continue;
-          if (page) this.#showOpened("imported", page);
+          if (page) {
+            if (this.#documents) this.#documents.opened(this, "imported", page, displayName);
+            else this.#showOpened("imported", page);
+          }
           this.#importDecision = null;
           return result;
         } catch (error) {
@@ -1455,9 +1570,10 @@ export class Editor {
     }
   }
 
-  /** Opens a score and closes the one before. */
+  /** Opens an example in a fresh document or replaces the legacy session. */
   open(score: ScoreChoice): Promise<void> {
     this.cancelBeatExtension();
+    if (this.#documents) return this.#openDocument(score);
     this.#invalidateList();
     if (this.#importDecision) return Promise.reject(new ImportReplyLost());
     const blocked =
@@ -1477,8 +1593,7 @@ export class Editor {
       this.#opening -= 1;
       const blocked = this.#replacementBlock();
       if (blocked) throw new Error(blocked);
-      const request = { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
-      const page = await this.#reach(() => this.#port.open(score, request));
+      const page = await this.#reach(() => this.#port.open(score, openingPage()));
       if (!page) {
         // What was typed since was meant for the score that did not open.
         this.#lostMoves += 1;
@@ -1486,6 +1601,114 @@ export class Editor {
       }
       this.#showOpened(score, page);
     });
+  }
+
+  async #openDocument(score: ScoreChoice): Promise<void> {
+    if (this.#state) throw new Error("A score is already open in this document.");
+    this.#documentOpening ??= { score, operation: newOperation() };
+    const pending = this.#documentOpening;
+    if (pending.score !== score) throw new Error("Check the previous Open result first.");
+    const page = await withinProjectWait(
+      () => this.#port.open(score, openingPage(), pending.operation),
+      "The score did not answer. Check the same Open request.",
+    );
+    this.attachDocumentPage(score, page);
+    this.#documentOpening = null;
+  }
+
+  attachDocumentPage(score: EditorState["score"], page: Page): void {
+    if (!this.#documents || this.#state || !validDocumentPage(page))
+      throw new Error("The reply did not identify a live score document.");
+    this.#showOpened(score, page);
+  }
+
+  documentSwitchBlock(): string | null {
+    if (this.#dialogDraft) return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
+    if (this.#project.prompt) return "Finish the open project decision first.";
+    if (this.#projectOpen) return `Check the pending Open for Project ${this.#projectOpen.id} first.`;
+    if (this.#state?.barDecision || this.#answer) return "Finish or cancel the open score decision first.";
+    if (this.#importDecision) return "Check the pending import result first.";
+    if (this.#project.busy || this.#sectionReading) return "Wait for the current score action to finish.";
+    return null;
+  }
+
+  documentCloseBlock(): string | null {
+    return (
+      this.documentSwitchBlock() ??
+      (this.#project.status === "retrySave"
+        ? "Check the pending Save result before closing."
+        : this.#inputBlock("closing the score", true))
+    );
+  }
+
+  get closeResultUnknown(): boolean {
+    return this.#documentClose !== null;
+  }
+
+  /** A closed session can only be removed when its exact checked reply arrives. */
+  async closeDocument(discard: boolean, quit: boolean, leave: boolean): Promise<void> {
+    if (!this.#documents || !this.#state) throw new Error("No score document is open.");
+    const blocked = this.documentCloseBlock();
+    if (blocked) throw new Error(blocked);
+    this.stopPlayback();
+    this.#invalidateList();
+    const target = this.#projectTarget();
+    this.#documentClose ??= leave
+      ? { ...target, action: "leaveUncertain", operation: newOperation(), ...(quit && { quit }) }
+      : { ...target, action: "closeProject", operation: newOperation(), discard, ...(quit && { quit }) };
+    const request = this.#documentClose;
+    try {
+      const call = this.#requireProjectCall();
+      const result = await withinProjectWait(() => call(request), "No Close reply came.");
+      if (result.kind !== "closed" || result.session !== request.session)
+        throw new Error("The Close reply did not identify this document.");
+      this.#documentClose = null;
+    } catch (error) {
+      if (error instanceof CallError && error.reason === "staleRevision") {
+        this.#documentClose = null;
+        const refreshed = await this.#refreshLifecycleOwner(request);
+        throw new Error(
+          refreshed
+            ? "The score changed. Close it again to review the current changes."
+            : "The score changed and its current page could not be refreshed. Try closing it again.",
+        );
+      }
+      if (error instanceof CallError && !unknownLifecycleReply(error.reason)) {
+        this.#documentClose = null;
+        if (error.reason === "projectUncertain") this.#projectUncertain(error.message);
+        throw error;
+      }
+      throw new Error("The Close result is unknown. Use Check Close result to retry the same request.");
+    }
+  }
+
+  /** Close and recovery replay receipts before rejecting stale revisions. Only refresh their live owner. */
+  async #refreshLifecycleOwner(target: Authority): Promise<boolean> {
+    const before = this.#now();
+    if (!sameAuthority(before.page.score, target)) return false;
+    const request = this.#request(this.#caretRequest());
+    const page = await withinProjectWait(
+      () =>
+        this.#port.read(target.session, request).catch((error: unknown) => {
+          if (!(error instanceof CallError) || error.reason !== "unknownName") throw error;
+          return this.#port.read(target.session, {
+            ...request,
+            caret: { number: currentStop(before).number, onset: "first" },
+          });
+        }),
+      "No current score page came.",
+    ).catch(() => undefined);
+    if (
+      this.#state !== before ||
+      !verifiedPage(page, target.session, target.revision) ||
+      page.score.revision === target.revision ||
+      page.staff !== request.staff ||
+      page.voice !== request.voice ||
+      !this.#show(page)
+    )
+      return false;
+    this.#select(before.selected);
+    return true;
   }
 
   #showOpened(score: EditorState["score"], page: Page): void {
@@ -3330,6 +3553,7 @@ export class Editor {
   ): boolean {
     const before = this.#now();
     const { score } = before.page;
+    if (this.#documents && !validDocumentPage(page)) return false;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
     // Only a checked beat extension supplies a beat range for its new projection.
     const retireBeats =
@@ -3986,6 +4210,17 @@ function rememberDialogAnswer(
   }
 }
 
+export function openingPage(): PageRequest {
+  return { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
+}
+
+export function validDocumentPage(page: Page | undefined): page is Page {
+  const session = page?.score?.session;
+  return (
+    !!session && page.tabbed === true && typeof page.scratchDirty === "boolean" && verifiedPage(page, session, "0")
+  );
+}
+
 function verifiedPage(page: Page | undefined, session: Name, revision: string): page is Page {
   const stop = page?.stops?.[page.caret];
   const clipboard = page?.clipboard;
@@ -4068,7 +4303,11 @@ function lostSaveAuthority(reason: string): boolean {
   );
 }
 
-async function withinProjectWait<T>(call: () => Promise<T>, timeout: string): Promise<T> {
+function unknownLifecycleReply(reason: string): boolean {
+  return reason !== "staleRevision" && (lostSaveAuthority(reason) || reason === "badAnswer");
+}
+
+export async function withinProjectWait<T>(call: () => Promise<T>, timeout: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const deadline = new Promise<never>((_, reject) => {

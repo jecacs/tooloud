@@ -5,7 +5,7 @@ and press **Play** to hear the committed score through MIDI preview. **Save**
 adds the score to the local project library. Close the project, reopen it from
 the library and play the same notes.
 
-The desktop session owns one Rust command service. A scratch score and accepted
+Each open document owns a Rust command service. A scratch score and accepted
 import become recoverable on the first successful transfer into a project
 writer. This transfer happens during the first explicit Save and preserves the
 existing editor state and Undo/Redo history. The Save itself creates a durable
@@ -18,10 +18,13 @@ recovery offers. A new host rejects calls addressed to a session from an
 earlier process. Library projects store Too Loud scores. Import reports,
 source associations and foreign file bytes belong to the live import session.
 
-A dirty managed project blocks another Open, an example change or acceptance of
-an import. Save it or choose Save, Discard or Cancel from Close. Native close
-uses the same decision for a dirty managed project. Finishing a clean native
-close releases the writer and reaps any import worker before the window closes.
+The [desktop window](../../apps/desktop/README.md#work-with-several-scores)
+keeps edited scores open while adding another tab. Close asks about changes
+in both scratch scores and managed projects. During Close all, decide for
+each edited document before any discards. A confirmed close releases the
+corresponding writer. The native window exits only after the final confirmed
+quit and import worker shutdown. A caller that omits the document operation
+on initial Open keeps the original single-session replacement checks.
 The host serves score commands on blocking workers under one mutex. The page
 cannot supply a filesystem path. If storage loses access to an active project,
 for example after its directory is moved, the last confirmed score stays

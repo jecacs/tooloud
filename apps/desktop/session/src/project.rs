@@ -1,4 +1,4 @@
-//! Trusted local project library and the writer owned by the active session.
+//! Trusted local project library and a writer for each open managed project.
 
 use std::{
     collections::hash_map::Entry,
@@ -18,8 +18,8 @@ use librecompose_project_io::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallError, Host, Names, Page, ScoreChoice, Session, Wish, import_session::import_page,
-    operation, scores,
+    CallError, Host, Names, Page, ScoreChoice, Session, Wish, check_revision,
+    documents::DocumentMode, import_session::import_page, operation, revision, scores,
 };
 
 const MAX_SLOTS: usize = 1024;
@@ -61,8 +61,25 @@ enum ProjectAction {
     CloseProject {
         operation: String,
         discard: bool,
+        #[serde(default)]
+        quit: bool,
     },
-    LeaveUncertain,
+    LeaveUncertain {
+        operation: Option<String>,
+        #[serde(default)]
+        quit: bool,
+    },
+}
+
+impl ProjectCall {
+    /// Whether this action asks the native shell to finish closing the window.
+    pub fn requests_quit(&self) -> bool {
+        matches!(
+            self.action,
+            ProjectAction::CloseProject { quit: true, .. }
+                | ProjectAction::LeaveUncertain { quit: true, .. }
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -88,6 +105,13 @@ pub enum ProjectResult {
     Opened {
         id: Option<String>,
         page: Box<Page>,
+    },
+    Existing {
+        id: String,
+        session: String,
+    },
+    Closed {
+        session: String,
     },
     Recovery {
         id: String,
@@ -260,6 +284,16 @@ pub(crate) struct PendingRecovery {
     offer: RecoveryOffer,
 }
 
+impl PendingRecovery {
+    fn result(&self) -> ProjectResult {
+        ProjectResult::Recovery {
+            id: self.id.clone(),
+            token: self.token.clone(),
+            has_saved: self.writer.current_version().is_some(),
+        }
+    }
+}
+
 impl fmt::Debug for PendingRecovery {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("PendingRecovery")
@@ -275,11 +309,52 @@ pub(crate) enum ProjectOperation {
         revision: Revision,
         attempt: Option<Result<SaveAttempt, CallError>>,
     },
-    Close {
-        revision: Revision,
-        discard: bool,
-    },
+    Close(CheckedClose),
     DiscardRecovery,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CloseKind {
+    Close { discard: bool },
+    LeaveUncertain,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CheckedClose {
+    revision: Revision,
+    operation: Option<OperationId>,
+    kind: CloseKind,
+    quit: bool,
+}
+
+/// The close identity stays owned by the originating tab after retirement.
+#[derive(Debug)]
+pub(crate) struct CloseBinding {
+    session: String,
+    request: CheckedClose,
+    outcome: Result<(), CallError>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RecoveryChoice {
+    Recover,
+    Dismiss,
+    Discard(OperationId),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct RecoveryDecision {
+    id: String,
+    session: String,
+    revision: Revision,
+    choice: RecoveryChoice,
+}
+
+/// The target name or terminal error is sufficient for a recovery retry.
+#[derive(Debug)]
+pub(crate) struct RecoveryReceipt {
+    decision: RecoveryDecision,
+    result: Result<Option<String>, CallError>,
 }
 
 #[derive(Debug)]
@@ -312,17 +387,33 @@ impl Host {
 
     /// Whether a native window close requires an explicit page decision.
     pub fn needs_close_decision(&self) -> bool {
-        self.session
-            .as_ref()
-            .and_then(|session| session.editor.managed())
-            .is_some_and(|project| !project.is_uncertain() && project.writer.is_dirty())
+        self.has_live_tabs()
+            || self
+                .legacy_session()
+                .and_then(|session| session.editor.managed())
+                .is_some_and(|project| !project.is_uncertain() && project.writer.is_dirty())
     }
 
-    /// Performs a library action bound to the exact active page.
+    /// Performs a library action bound to the addressed score and revision.
     pub fn project(&mut self, call: ProjectCall) -> Result<ProjectResult, CallError> {
-        self.live_revision(&call.session, &call.revision)?;
-        self.imports.expire_idle();
-        match call.action {
+        let ProjectCall {
+            session: name,
+            revision: expected,
+            action,
+        } = call;
+        let tabbed = self.document_mode() == DocumentMode::Tabs;
+        // Exact terminal receipts remain available after the requester advances
+        // or closes. Their handlers check the revision for every new action.
+        if !tabbed
+            || matches!(
+                action,
+                ProjectAction::List | ProjectAction::Save { .. } | ProjectAction::Open { .. }
+            )
+        {
+            self.live_revision(&name, &expected)?;
+            self.imports.expire_idle();
+        }
+        match action {
             ProjectAction::List => {
                 let ids = library(&self.library)?
                     .slots()?
@@ -331,54 +422,74 @@ impl Host {
                     .collect();
                 Ok(ProjectResult::List { ids })
             }
-            ProjectAction::Save { operation: text } => self
-                .session
-                .as_mut()
-                .expect("validated session")
-                .save(&self.library, operation(&text)?),
-            ProjectAction::Open { id } => self.open_slot(id),
+            ProjectAction::Save { operation: text } => {
+                let operation = operation(&text)?;
+                let session = self.sessions.get_mut(&name).expect("validated session");
+                // An existing Save owns its retries. Session::save still
+                // checks that this request matches its original revision.
+                if self.close_bindings.contains_key(&operation)
+                    && !session.has_save_operation(operation)
+                {
+                    return Err(conflicting_operation());
+                }
+                session.save(&self.library, operation)
+            }
+            ProjectAction::Open { id } => self.open_slot(&name, id),
             ProjectAction::Recover { id, token } => {
-                self.can_replace()?;
-                let (number, name) = self.next_session()?;
-                let mut pending = self.take_offer(&id, &token)?;
-                let snapshot = pending
-                    .writer
-                    .recovery_snapshot(&pending.offer)
-                    .map_err(project_error)?;
-                let wish = Wish::read(snapshot, &Names::new(name.clone()), &import_page())?;
-                pending
-                    .writer
-                    .accept_recovery(&pending.offer)
-                    .map_err(project_error)?;
-                Ok(self.enter_project(id, pending.writer, number, name, &wish))
+                self.decide_recovery(name, &expected, id, token, RecoveryChoice::Recover)
             }
             ProjectAction::Dismiss { id, token } => {
-                self.take_offer(&id, &token)?;
-                Ok(ProjectResult::Cancelled)
+                self.decide_recovery(name, &expected, id, token, RecoveryChoice::Dismiss)
             }
             ProjectAction::DiscardRecovery {
                 id,
                 token,
                 operation: text,
-            } => self.discard_recovery(id, token, operation(&text)?),
+            } => self.decide_recovery(
+                name,
+                &expected,
+                id,
+                token,
+                RecoveryChoice::Discard(operation(&text)?),
+            ),
             ProjectAction::CloseProject {
                 operation: text,
                 discard,
-            } => self.close_project(operation(&text)?, discard),
-            ProjectAction::LeaveUncertain => {
-                let uncertain = self
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.editor.managed())
-                    .is_some_and(Managed::is_uncertain);
-                if !uncertain {
-                    return Err(CallError::new(
-                        "projectAvailable",
-                        "Use Close for this project.",
-                    ));
+                quit,
+            } => {
+                let operation = operation(&text)?;
+                if tabbed {
+                    self.close_tab(
+                        name,
+                        CheckedClose {
+                            revision: revision(&expected)?,
+                            operation: Some(operation),
+                            kind: CloseKind::Close { discard },
+                            quit,
+                        },
+                    )
+                } else {
+                    self.close_legacy(&name, operation, discard)
                 }
+            }
+            ProjectAction::LeaveUncertain {
+                operation: text,
+                quit,
+            } => {
+                if tabbed {
+                    return self.close_tab(
+                        name,
+                        CheckedClose {
+                            revision: revision(&expected)?,
+                            operation: text.as_deref().map(operation).transpose()?,
+                            kind: CloseKind::LeaveUncertain,
+                            quit,
+                        },
+                    );
+                }
+                self.session(&name)?.require_uncertain()?;
                 let (number, session, page) = self.blank_scratch()?;
-                self.activate(number, session);
+                self.install_session(number, session);
                 Ok(ProjectResult::Opened {
                     id: None,
                     page: Box::new(page),
@@ -387,8 +498,19 @@ impl Host {
         }
     }
 
+    pub(crate) fn invalidate_choices(&mut self, name: &str) {
+        self.imports.invalidate_session(name);
+        if self
+            .recovery
+            .as_ref()
+            .is_some_and(|pending| pending.session == name)
+        {
+            self.recovery = None;
+        }
+    }
+
     pub(crate) fn can_replace(&self) -> Result<(), CallError> {
-        if let Some(session) = &self.session {
+        if let Some(session) = self.legacy_session() {
             session.editor.ensure_available()?;
             if self.needs_close_decision() {
                 return Err(dirty());
@@ -399,28 +521,51 @@ impl Host {
 
     fn blank_scratch(&self) -> Result<(u64, Session, Page), CallError> {
         let (number, name) = self.next_session()?;
-        let mut session = Session::open(scores::project(ScoreChoice::Guitar)?, number, name)?;
+        let mut session = Session::open(
+            scores::project(ScoreChoice::Guitar)?,
+            number,
+            name,
+            DocumentMode::Legacy,
+        )?;
         let wish = session.wish(&import_page())?;
         let page = session.page(&wish);
         Ok((number, session, page))
     }
 
-    fn open_slot(&mut self, id: String) -> Result<ProjectResult, CallError> {
+    fn open_slot(&mut self, owner: &str, id: String) -> Result<ProjectResult, CallError> {
         self.can_replace()?;
-        if self
-            .session
-            .as_ref()
-            .and_then(|session| session.editor.managed())
-            .is_some_and(|project| project.id == id)
-        {
+        let tabbed = self.document_mode() == DocumentMode::Tabs;
+        if let Some(session) = self.sessions.values().find(|session| {
+            session
+                .editor
+                .managed()
+                .is_some_and(|project| project.id == id)
+        }) {
+            if tabbed {
+                return Ok(ProjectResult::Existing {
+                    id,
+                    session: session.names.session.clone(),
+                });
+            }
             return Err(CallError::new(
                 "projectAlreadyOpen",
                 "This project is already open. Close it before reopening.",
             ));
         }
+        // Writer::open publishes a generation, so even a competing open
+        // that would discover recoverable work must stop before storage.
+        if tabbed && let Some(pending) = self.recovery.as_ref() {
+            return if pending.id == id && pending.session == owner {
+                Ok(pending.result())
+            } else {
+                Err(recovery_pending())
+            };
+        }
         let path = library(&self.library)?.slot(&id)?;
         let (number, name) = self.next_session()?;
-        self.recovery = None;
+        if !tabbed {
+            self.recovery = None;
+        }
         let writer = Writer::open(&path).map_err(project_error)?;
         if let Some(offer) = writer.recovery_offer() {
             let serial = NEXT_OFFER
@@ -434,40 +579,143 @@ impl Host {
                 Some(namespace) => format!("{namespace}-r{serial}"),
                 None => format!("r{}-{serial}", std::process::id()),
             };
-            let current = self.session.as_ref().expect("validated session");
-            let has_saved = writer.current_version().is_some();
-            self.recovery = Some(PendingRecovery {
-                id: id.clone(),
-                token: token.clone(),
-                session: current.names.session.clone(),
+            let current = &self.sessions[owner];
+            let pending = PendingRecovery {
+                id,
+                token,
+                session: owner.to_owned(),
                 revision: current.revision(),
                 writer,
                 offer,
-            });
-            return Ok(ProjectResult::Recovery {
-                id,
-                token,
-                has_saved,
-            });
+            };
+            let result = pending.result();
+            self.recovery = Some(pending);
+            return Ok(result);
         }
         self.enter_saved(id, writer, number, name)
     }
 
-    fn take_offer(&mut self, id: &str, token: &str) -> Result<PendingRecovery, CallError> {
-        let current = self.session.as_ref().expect("validated session");
+    fn take_offer(
+        &mut self,
+        decision: &RecoveryDecision,
+        token: &str,
+    ) -> Result<PendingRecovery, CallError> {
         let matches = self.recovery.as_ref().is_some_and(|pending| {
-            pending.id == id
+            pending.id == decision.id
                 && pending.token == token
-                && pending.session == current.names.session
-                && pending.revision == current.revision()
+                && pending.session == decision.session
+                && pending.revision == decision.revision
         });
         if !matches {
-            return Err(CallError::new(
-                "staleRecovery",
-                "The recovery offer has changed. Open the project again.",
-            ));
+            return Err(stale_recovery());
         }
         Ok(self.recovery.take().expect("matched offer"))
+    }
+
+    fn decide_recovery(
+        &mut self,
+        session: String,
+        expected: &str,
+        id: String,
+        token: String,
+        choice: RecoveryChoice,
+    ) -> Result<ProjectResult, CallError> {
+        let tabbed = self.document_mode() == DocumentMode::Tabs;
+        let decision = RecoveryDecision {
+            id,
+            session,
+            revision: revision(expected)?,
+            choice,
+        };
+        if let Some(receipt) = self.recovery_receipts.get(&token) {
+            if receipt.decision != decision {
+                return Err(stale_recovery());
+            }
+            return match receipt.result.clone()? {
+                Some(name) => {
+                    // This exact receipt proves that recovery finished, even after its tab closed.
+                    if !self.sessions.contains_key(&name) {
+                        return Err(CallError::new(
+                            "recoveryTargetClosed",
+                            "The recovered score has already closed.",
+                        ));
+                    }
+                    let page = self.document_page(&name, &import_page())?;
+                    Ok(ProjectResult::Opened {
+                        id: Some(decision.id),
+                        page: Box::new(page),
+                    })
+                }
+                None => Ok(ProjectResult::Cancelled),
+            };
+        }
+
+        self.live_revision(&decision.session, expected)?;
+        self.imports.expire_idle();
+        if choice != RecoveryChoice::Dismiss {
+            self.can_replace()?;
+        }
+        let next = (choice != RecoveryChoice::Dismiss)
+            .then(|| self.next_session())
+            .transpose()?;
+        if let RecoveryChoice::Discard(operation) = choice {
+            let current = &self.sessions[&decision.session];
+            if self.close_bindings.contains_key(&operation)
+                || current.accepted_edit_operation(operation)
+                || current.project_operations.contains_key(&operation)
+            {
+                return Err(conflicting_operation());
+            }
+        }
+        let pending = self.take_offer(&decision, &token)?;
+        let result = match choice {
+            RecoveryChoice::Recover => {
+                let (number, name) = next.expect("recovery opens a document");
+                self.recover(pending, number, name)
+            }
+            RecoveryChoice::Dismiss => Ok(ProjectResult::Cancelled),
+            RecoveryChoice::Discard(operation) => {
+                self.session(&decision.session)?
+                    .project_operations
+                    .insert(operation, ProjectOperation::DiscardRecovery);
+                let (number, name) = next.expect("discard can open a saved document");
+                self.discard_recovery(pending, operation, number, name)
+            }
+        };
+        if tabbed {
+            let outcome = match &result {
+                Ok(ProjectResult::Opened { page, .. }) => Ok(Some(page.score.session.clone())),
+                Ok(ProjectResult::Cancelled) => Ok(None),
+                Err(error) => Err(error.clone()),
+                _ => unreachable!("recovery decision result"),
+            };
+            self.recovery_receipts.insert(
+                token,
+                RecoveryReceipt {
+                    decision,
+                    result: outcome,
+                },
+            );
+        }
+        result
+    }
+
+    fn recover(
+        &mut self,
+        mut pending: PendingRecovery,
+        number: u64,
+        name: String,
+    ) -> Result<ProjectResult, CallError> {
+        let snapshot = pending
+            .writer
+            .recovery_snapshot(&pending.offer)
+            .map_err(project_error)?;
+        let wish = Wish::read(snapshot, &Names::new(name.clone()), &import_page())?;
+        pending
+            .writer
+            .accept_recovery(&pending.offer)
+            .map_err(project_error)?;
+        Ok(self.enter_project(pending.id, pending.writer, number, name, &wish))
     }
 
     fn enter_project(
@@ -478,9 +726,13 @@ impl Host {
         name: String,
         wish: &Wish,
     ) -> ProjectResult {
-        let mut session = Session::new(Managed::document(id.clone(), writer), name);
+        let mut session = Session::new(
+            Managed::document(id.clone(), writer),
+            name,
+            self.document_mode(),
+        );
         let page = session.page(wish);
-        self.activate(number, session);
+        self.install_session(number, session);
         ProjectResult::Opened {
             id: Some(id),
             page: Box::new(page),
@@ -509,23 +761,11 @@ impl Host {
 
     fn discard_recovery(
         &mut self,
-        id: String,
-        token: String,
+        mut pending: PendingRecovery,
         operation: OperationId,
+        number: u64,
+        name: String,
     ) -> Result<ProjectResult, CallError> {
-        self.can_replace()?;
-        let (number, name) = self.next_session()?;
-        let current = self.session.as_ref().expect("validated session");
-        if current.accepted_edit_operation(operation)
-            || current.project_operations.contains_key(&operation)
-        {
-            return Err(conflicting_operation());
-        }
-        let mut pending = self.take_offer(&id, &token)?;
-        let current = self.session.as_mut().expect("validated session");
-        current
-            .project_operations
-            .insert(operation, ProjectOperation::DiscardRecovery);
         let has_saved = pending.writer.current_version().is_some();
         let request = pending
             .writer
@@ -535,7 +775,8 @@ impl Host {
             .writer
             .discard_recovery(&pending.offer, &request)
             .map_err(project_error)?;
-        drop(pending);
+        let id = pending.id;
+        drop(pending.writer);
         if !has_saved {
             return Ok(ProjectResult::Cancelled);
         }
@@ -549,56 +790,172 @@ impl Host {
             })
     }
 
-    fn close_project(
+    fn close_legacy(
         &mut self,
+        name: &str,
         operation: OperationId,
         discard: bool,
     ) -> Result<ProjectResult, CallError> {
         let (number, blank, page) = self.blank_scratch()?;
-        let session = self.session.as_mut().expect("validated session");
-        session.editor.ensure_available()?;
-        let revision = session.revision();
-        if session.accepted_edit_operation(operation) {
-            return Err(conflicting_operation());
-        }
-        let managed = session.editor.managed_mut().ok_or_else(|| {
-            CallError::new(
-                "scratchProject",
-                "Save this scratch score to create a project.",
-            )
+        let session = self.session(name)?;
+        session.close_document(CheckedClose {
+            revision: session.revision(),
+            operation: Some(operation),
+            kind: CloseKind::Close { discard },
+            quit: false,
         })?;
-        if !discard && managed.writer.is_dirty() {
-            return Err(dirty());
-        }
-        match session.project_operations.entry(operation) {
-            Entry::Occupied(entry)
-                if matches!(entry.get(),
-                    ProjectOperation::Close { revision: at, discard: was } if *at == revision && *was == discard
-                ) => {}
-            Entry::Occupied(_) => return Err(conflicting_operation()),
-            Entry::Vacant(entry) => {
-                entry.insert(ProjectOperation::Close { revision, discard });
-            }
-        }
-        let result = if discard {
-            managed
-                .writer
-                .discard_request(operation)
-                .and_then(|request| managed.writer.discard_and_close(&request))
-                .map(|_| ())
-        } else {
-            managed.writer.close_clean()
-        };
-        result.map_err(|error| managed.write_error(error))?;
-        self.activate(number, blank);
+        self.install_session(number, blank);
         Ok(ProjectResult::Opened {
             id: None,
             page: Box::new(page),
         })
     }
+
+    fn close_tab(&mut self, name: String, close: CheckedClose) -> Result<ProjectResult, CallError> {
+        if let Some(binding) = close.operation.and_then(|id| self.close_bindings.get(&id)) {
+            if binding.session != name || binding.request != close {
+                return Err(conflicting_operation());
+            }
+            return binding
+                .outcome
+                .clone()
+                .map(|()| ProjectResult::Closed { session: name });
+        }
+        if self.unkeyed_closes.get(&name) == Some(&close) {
+            return Ok(ProjectResult::Closed { session: name });
+        }
+
+        let only_remaining = self.sessions.len() == 1;
+        let belongs_to_save = close.operation.is_some_and(|operation| {
+            self.sessions
+                .values()
+                .any(|session| session.has_save_operation(operation))
+        });
+        let session = self.session(&name)?;
+        check_revision(close.revision, session.revision())?;
+        if close.quit && close.operation.is_none() {
+            return Err(CallError::new(
+                "badOperation",
+                "Closing the window requires a close operation.",
+            ));
+        }
+        let outcome = if belongs_to_save {
+            Err(conflicting_operation())
+        } else if close.quit && !only_remaining {
+            session.bind_close(close)?;
+            Err(documents_open())
+        } else {
+            session.close_document(close)
+        };
+        // Save can clear the dirty flag without changing the revision.
+        // Replaying a checked request must still return its original refusal.
+        if let Some(operation) = close.operation {
+            self.close_bindings.insert(
+                operation,
+                CloseBinding {
+                    session: name.clone(),
+                    request: close,
+                    outcome: outcome.clone(),
+                },
+            );
+        }
+        outcome?;
+        self.retire(&name);
+        if close.operation.is_none() {
+            self.unkeyed_closes.insert(name.clone(), close);
+        }
+        Ok(ProjectResult::Closed { session: name })
+    }
 }
 
 impl Session {
+    fn require_uncertain(&self) -> Result<(), CallError> {
+        if !self.editor.managed().is_some_and(Managed::is_uncertain) {
+            return Err(CallError::new(
+                "projectAvailable",
+                "Use Close for this project.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn close_document(&mut self, close: CheckedClose) -> Result<(), CallError> {
+        if close.kind == CloseKind::LeaveUncertain {
+            self.require_uncertain()?;
+            return self.bind_close(close);
+        }
+        let CloseKind::Close { discard } = close.kind else {
+            unreachable!("leave handled above");
+        };
+        self.editor.ensure_available()?;
+        if close
+            .operation
+            .is_some_and(|operation| self.accepted_edit_operation(operation))
+        {
+            return Err(conflicting_operation());
+        }
+        match self.editor.managed() {
+            Some(managed) if !discard && managed.writer.is_dirty() => return Err(dirty()),
+            None if self.tab.is_none() => {
+                return Err(CallError::new(
+                    "scratchProject",
+                    "Save this scratch score to create a project.",
+                ));
+            }
+            None if !discard && self.scratch_dirty() => {
+                return Err(CallError::new(
+                    "projectDirty",
+                    "Save or discard this scratch score before closing it.",
+                ));
+            }
+            _ => {}
+        }
+        self.bind_close(close)?;
+        if let Some(managed) = self.editor.managed_mut() {
+            let result = if discard {
+                managed
+                    .writer
+                    .discard_request(close.operation.expect("checked discard operation"))
+                    .and_then(|request| managed.writer.discard_and_close(&request))
+                    .map(|_| ())
+            } else {
+                managed.writer.close_clean()
+            };
+            result.map_err(|error| managed.write_error(error))?;
+        }
+        Ok(())
+    }
+
+    fn bind_close(&mut self, close: CheckedClose) -> Result<(), CallError> {
+        let Some(operation) = close.operation else {
+            return Ok(());
+        };
+        if self.accepted_edit_operation(operation) {
+            return Err(conflicting_operation());
+        }
+        match self.project_operations.entry(operation) {
+            Entry::Occupied(entry)
+                if matches!(entry.get(),
+                    ProjectOperation::Close(previous) if *previous == close
+                ) =>
+            {
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(conflicting_operation()),
+            Entry::Vacant(entry) => {
+                entry.insert(ProjectOperation::Close(close));
+                Ok(())
+            }
+        }
+    }
+
+    fn has_save_operation(&self, operation: OperationId) -> bool {
+        matches!(
+            self.project_operations.get(&operation),
+            Some(ProjectOperation::Save { .. })
+        )
+    }
+
     fn save(
         &mut self,
         lib: &Option<Library>,
@@ -631,6 +988,9 @@ impl Session {
                 *attempt = Some(Err(error.clone()));
             })?;
             self.editor = managed;
+            if let Some(tab) = self.tab.as_mut() {
+                tab.adopted();
+            }
         }
         let project = self.editor.managed_mut().expect("adopted project");
         if attempt.is_none() {
@@ -896,6 +1256,27 @@ fn project_error(error: Error) -> CallError {
             format!("The project action could not be confirmed. {error}"),
         ),
     }
+}
+
+fn documents_open() -> CallError {
+    CallError::new(
+        "documentsOpen",
+        "Close the other documents before closing this window.",
+    )
+}
+
+fn stale_recovery() -> CallError {
+    CallError::new(
+        "staleRecovery",
+        "The recovery offer has changed. Open the project again.",
+    )
+}
+
+fn recovery_pending() -> CallError {
+    CallError::new(
+        "recoveryPending",
+        "Finish the open recovery decision before starting another.",
+    )
 }
 
 fn conflicting_operation() -> CallError {

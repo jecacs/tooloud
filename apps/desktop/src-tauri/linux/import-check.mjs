@@ -124,7 +124,7 @@ async function review(app, file, format) {
   assert.equal(report.source.displayName, file);
   assert.equal(report.editable, true);
   assert.equal(report.fatal, 0);
-  assert.match(words, /replac/i);
+  assert.match(words, /new tab/i);
   assert.equal(focus, "Decline");
 }
 
@@ -391,6 +391,10 @@ for (const [file, format] of [
     assert.deepEqual(oneNote(retry.page), notes.at(-1));
     assert.equal((await invoke(app, "import_cancel", { token: receipt.token })).error.reason, "importAccepted");
     if (process.env.PICTURE_DIR) await app.screenshot(join(process.env.PICTURE_DIR, `${format}-redone.png`));
+    // The original edited score is still live even after the imported tab becomes active.
+    const previous = await invoke(app, "read", { session: prior.score.session, page: PAGE });
+    assert.equal(previous.ok.score.session, prior.score.session);
+    assert.deepEqual(oneNote(previous.ok), oneNote(later));
     say(`${file} on the native WebView`, { prior: prior.score.session, receipt, notes });
   } finally {
     await app.end();

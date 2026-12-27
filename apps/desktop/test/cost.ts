@@ -23,10 +23,11 @@ const cases = [
 async function prepare(page: Page, { score, bar, first, last, total, name }: (typeof cases)[number]): Promise<void> {
   await page.waitForSelector(".caret");
   const chooser = page.getByRole("combobox", { name: "Open a score" });
-  if ((await chooser.inputValue()) !== score) await chooser.selectOption(score);
+  if (score !== "guitar") await chooser.selectOption(score);
   await page.waitForFunction(
     ({ score, total }) =>
-      document.querySelector<HTMLSelectElement>("select")?.value === score &&
+      document.querySelector('[role="tab"][aria-current="page"]')?.textContent ===
+        (score === "guitar" ? "Guitar" : "Guitar riff") &&
       document.querySelector(".position")?.textContent?.includes(`of ${total},`) &&
       document.activeElement?.classList.contains("sheet"),
     { score, total },

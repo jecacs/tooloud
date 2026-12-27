@@ -8,7 +8,7 @@ The example exercises three different lifetimes. The saved project retains the m
 
 ## Import coverage
 
-Choose **Import score…** and read the review before replacing the current score. Accepting a supported import creates an editable scratch score. Declining preserves the current document. Save a project before replacing it if it has unsaved edits. The original source file stays unchanged. Saving writes a Too Loud project.
+Choose **Import score…** and read the review. Accepting a supported import creates an editable scratch score in a [new tab](../../apps/desktop/README.md#work-with-several-scores). Declining preserves the current document. The original source file stays unchanged. Saving writes a Too Loud project.
 
 | File | Current coverage |
 |---|---|

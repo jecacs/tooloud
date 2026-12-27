@@ -1,4 +1,6 @@
+import type { Request } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import type { Page } from "../src/session/protocol.ts";
 import { Desk } from "./chrome.ts";
 
 let desk: Desk;
@@ -215,49 +217,91 @@ test("F4 leaves the active song information dialog alone", async () => {
   }
 });
 
-test("replacing the score retires an open check and discards its delayed reply", async () => {
+test("the duration dialog refuses a forced chooser event and retires its scan on Escape", async () => {
   const window = await desk.open();
   const { page } = window;
   let release = () => {};
-  let captured = () => {};
   const wait = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const fetched = new Promise<void>((resolve) => {
-    captured = resolve;
-  });
+  const sessionCall = (request: Request, name: string) =>
+    new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === name;
   try {
-    const sheet = page.getByRole("application", { name: "Score", exact: true });
     const dialog = page.getByRole("dialog", { name: "Check Bar Duration", exact: true });
-    let hold = true;
-    await page.route("**/session", async (route) => {
-      if (!hold || route.request().postDataJSON().call !== "read") return route.continue();
-      hold = false;
-      const answer = await route.fetch();
-      captured();
-      await wait;
-      await route.fulfill({ response: answer });
+    const picker = page.locator('select[aria-label="Open a score"]');
+    const activeTab = page.locator('[role="tablist"][aria-label="Open scores"] [aria-selected="true"]');
+    const original = await activeTab.getAttribute("data-document");
+    if (!original) throw new Error("Missing the initial score session");
+
+    const opens: Request[] = [];
+    let held: { request: Request; score: Page } | undefined;
+    page.on("request", (request) => {
+      if (sessionCall(request, "open")) opens.push(request);
     });
-    await sheet.focus();
+    await page.route("**/session", async (route) => {
+      const request = route.request();
+      if (held || !sessionCall(request, "read")) return route.continue();
+      const response = await route.fetch();
+      const { ok: score } = (await response.json()) as { ok?: Page };
+      if (!score) throw new Error("The duration check did not reach Rust");
+      held = { request, score };
+      await wait;
+      await route.fulfill({ response });
+    });
+    expect(await window.hasFocus()).toBe(true);
     await page.keyboard.press("F4");
     await dialog.getByText("Checking bars…", { exact: true }).waitFor();
-    await fetched;
-    // Deliver the normal document change handler while the modal owns user input.
-    await page.locator('select[aria-label="Open a score"]').evaluate((picker: HTMLSelectElement) => {
-      picker.value = "electricGuitar7";
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await expect.poll(() => held?.score.score.session).toBe(original);
+    if (!held) throw new Error("Missing the held duration check");
+    const oldRequest = held.request;
+
+    // Dispatch the chooser event directly while the modal owns user input.
+    await picker.evaluate((select: HTMLSelectElement) => {
+      select.value = "electricGuitar7";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await page.locator(".document-tab").getByText("Electric 7", { exact: true }).waitFor();
+    expect(await activeTab.getAttribute("data-document")).toBe(original);
+    expect(await dialog.getByRole("status").innerText()).toBe("Checking bars…");
+    expect(opens).toEqual([]);
+
+    await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
-    await sheet.focus();
-    await page.keyboard.press("F4");
+    expect(await window.hasFocus()).toBe(true);
+
+    // Keep the old response held through opening and checking the new score.
+    const [opened] = await Promise.all([
+      page.waitForResponse((response) => sessionCall(response.request(), "open")),
+      picker.selectOption("electricGuitar7"),
+    ]);
+    const { ok: electric } = (await opened.json()) as { ok?: Page };
+    if (!electric) throw new Error("The Electric 7 score did not open");
+    expect(electric.score.session).not.toBe(original);
+    await page.getByRole("tab", { selected: true, name: "Electric 7", exact: true }).waitFor();
+    expect(await activeTab.getAttribute("data-document")).toBe(electric.score.session);
+    await expect.poll(() => window.hasFocus()).toBe(true);
+    const [freshRead] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          sessionCall(response.request(), "read") &&
+          response.request().postDataJSON().session === electric.score.session,
+      ),
+      page.keyboard.press("F4"),
+    ]);
+    expect(await freshRead.json()).toMatchObject({ ok: { score: { session: electric.score.session } } });
     const result = "Bar 1, track 1 (Electric 7), voice 1 is incomplete.";
     await dialog.getByText(result, { exact: true }).waitFor();
-    release();
+
+    const [late] = await Promise.all([
+      page.waitForResponse((response) => response.request() === oldRequest),
+      Promise.resolve().then(release),
+    ]);
+    expect(await late.json()).toMatchObject({ ok: { score: { session: original } } });
     await window.settle();
+    expect(opens).toHaveLength(1);
     expect(await dialog.getByRole("status").innerText()).toBe(result);
     await window.press("Escape");
     expect(await dialog.isVisible()).toBe(false);
+    expect(await window.hasFocus()).toBe(true);
     expect(window.complaints).toEqual([]);
   } finally {
     release();

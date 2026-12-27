@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import type { Page } from "../src/session/protocol.ts";
 import { Desk, type Point } from "./chrome.ts";
 import { moveMeters } from "./probe.ts";
 
@@ -290,32 +291,122 @@ test.concurrent("a screen reader hears a refusal again that says the same, but n
   expect(await isNew()).toBe(false);
 });
 
-test.concurrent("a score that does not open leaves the old one and its name in the list", async () => {
+test.concurrent("retrying a lost Open receipt preserves the old score and moves focus from its sheet", async () => {
   const window = await desk.open();
-  await window.press("3");
-  const list = window.page.getByLabel("Open a score");
-  await window.page.route("**/session", (route) => route.abort());
-  await list.selectOption("piano");
-  await window.page.getByText("No answer came.").waitFor();
-  await window.page.unroute("**/session");
-  await window.page.locator(".sheet").focus();
-  await window.press("Escape");
-  expect(await list.inputValue()).toBe("guitar");
-  expect(await window.text()).toContain("string 1 fret 3");
-  await window.choose("piano");
-  expect(await list.inputValue()).toBe("piano");
+  const { page } = window;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const { page: guitar } = await window.change("3");
+    const list = page.getByRole("tablist", { name: "Open scores", exact: true });
+    const picker = page.getByRole("combobox", { name: "Open a score", exact: true });
+    const active = list.getByRole("tab", { selected: true });
+    const original = list.locator(`[data-document="${guitar.score.session}"]`);
+    const openings: unknown[] = [];
+    let committed: Page | undefined;
+    let replayed: Page | undefined;
+    await page.route("**/session", async (route) => {
+      const request = route.request().postDataJSON();
+      if (request?.call !== "open" || request.score !== "piano") return route.continue();
+      openings.push(request);
+      const response = await route.fetch();
+      const opened = ((await response.json()) as { ok?: Page }).ok;
+      if (!opened) throw new Error("The Open did not reach Rust");
+      if (committed) {
+        replayed = opened;
+        await held;
+        await route.fulfill({ response });
+        return;
+      }
+      committed = opened;
+      // The first real session exists, but its response never reaches the editor.
+      await route.fulfill({ json: {} });
+    });
+    await picker.focus();
+    await picker.selectOption("piano");
+    await window.settle();
+    const retry = page.getByRole("button", { name: "Check Open result", exact: true });
+    await retry.waitFor();
+    expect(await page.getByText(/Open result is unknown/iu).count()).toBe(1);
+    expect(await list.getByRole("tab").count()).toBe(1);
+    expect(await original.getAttribute("aria-selected")).toBe("true");
+    expect(await window.text()).toContain("string 1 fret 3");
+    expect(openings).toEqual([
+      expect.objectContaining({ documentOperation: expect.stringMatching(/^[0-9a-f]{32}$/u) }),
+    ]);
+
+    if (!committed) throw new Error("Missing the committed Piano session");
+    const piano = committed.score.session;
+    const [replay] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/session" && response.request().postDataJSON()?.call === "open",
+      ),
+      (async () => {
+        await retry.click();
+        await expect.poll(() => replayed?.score.session).toBe(piano);
+        expect(await original.getAttribute("aria-selected")).toBe("true");
+        // Move back to the old sheet while the new score's reply is held.
+        await page.getByRole("application", { name: "Score", exact: true }).focus();
+        expect(await window.hasFocus()).toBe(true);
+        expect(await window.text()).toContain("string 1 fret 3");
+        release();
+      })(),
+    ]);
+    await window.settle();
+    expect(openings).toEqual([openings[0], openings[0]]);
+    expect(await replay.json()).toMatchObject({ ok: { score: { session: piano } } });
+    expect(await list.getByRole("tab").count()).toBe(2);
+    expect(await active.getAttribute("title")).toBe("Piano");
+    expect(await active.getAttribute("data-document")).toBe(piano);
+    expect(await retry.count()).toBe(0);
+    expect(await window.hasFocus()).toBe(true);
+    await original.click();
+    await window.settle();
+    expect(await window.text()).toContain("string 1 fret 3");
+    expect(await page.getByRole("button", { name: "Undo", exact: true }).isEnabled()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    release();
+    await page.close();
+  }
 });
 
-test.concurrent("a window without an answer from Rust says so", async () => {
+test.concurrent("startup shows an unknown Open result and retries its original request", async () => {
   const window = await desk.open();
-  await window.page.route("**/session", (route) => route.abort());
-  await window.page.reload();
-  await window.page.locator(".failure").waitFor();
-  expect(await window.page.locator(".failure").innerText()).toContain("The Rust session did not answer.");
-  await window.page.unroute("**/session");
-  await window.page.getByRole("button", { name: "Try again" }).click();
-  await window.page.waitForSelector(".caret");
-  expect(await window.page.locator(".failure").count()).toBe(0);
+  const { page } = window;
+  try {
+    const requests: unknown[] = [];
+    await page.route("**/session", async (route) => {
+      const request = route.request().postDataJSON();
+      if (request?.call === "open") {
+        requests.push(request);
+        if (requests.length === 1) return route.abort();
+      }
+      await route.continue();
+    });
+    await page.reload();
+    const alert = page.getByRole("alert").filter({ hasText: /Open result is unknown/iu });
+    const retry = alert.getByRole("button", { name: "Check Open result", exact: true });
+    await retry.waitFor();
+    expect(await page.locator(".caret").count()).toBe(0);
+    expect(requests).toEqual([
+      expect.objectContaining({ score: "guitar", documentOperation: expect.stringMatching(/^[0-9a-f]{32}$/u) }),
+    ]);
+    await retry.click();
+    await page.waitForSelector(".caret");
+    await window.settle();
+    expect(requests).toEqual([requests[0], requests[0]]);
+    expect(await alert.count()).toBe(0);
+    const list = page.getByRole("tablist", { name: "Open scores", exact: true });
+    expect(await list.getByRole("tab").count()).toBe(1);
+    expect(await list.getByRole("tab", { name: "Guitar", selected: true, exact: true }).count()).toBe(1);
+    expect(await window.hasFocus()).toBe(true);
+  } finally {
+    await page.close();
+  }
 });
 
 test.concurrent("the whole list of ways to play a pitch comes in sight", async () => {
@@ -614,6 +705,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     ...["Play MIDI preview", "Next bar", "Loop bar"].map((name) =>
       transport.getByRole("button", { name, exact: true }),
     ),
+    page.getByRole("tablist", { name: "Open scores", exact: true }).getByRole("tab", { selected: true }),
+    button("New score"),
     page.getByRole("combobox", { name: "Open a score" }),
     button("Import score…"),
     button("Save project"),

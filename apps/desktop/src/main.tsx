@@ -1,9 +1,8 @@
 import { loadNotationFonts } from "@too-loud/notation-adapter";
 import { createRoot } from "react-dom/client";
-import { App } from "./App.tsx";
-import { BarDurationCheck } from "./editor/BarDurationCheck.tsx";
-import { Editor } from "./editor/editor.ts";
 import { connect } from "./session/port.ts";
+import { DocumentDesk } from "./workspace/DocumentDesk.ts";
+import { DocumentWindow } from "./workspace/DocumentWindow.tsx";
 import "./styles.css";
 
 const root = document.getElementById("root");
@@ -15,10 +14,5 @@ if (import.meta.env.PROD) window.addEventListener("contextmenu", (event) => even
 // The renderer measures text, so the fonts have to be there first.
 await loadNotationFonts();
 const port = connect();
-const editor = new Editor(port);
-createRoot(root).render(
-  <>
-    <App editor={editor} />
-    <BarDurationCheck editor={editor} port={port} />
-  </>,
-);
+const desk = new DocumentDesk(port);
+createRoot(root).render(<DocumentWindow desk={desk} port={port} />);

@@ -1,6 +1,6 @@
 # Score workspace
 
-The [desktop editor](../../apps/desktop/README.md#score-workspace) keeps the current score open while its surrounding tools change. The selector opens a different example. The project library and import review still use the same Rust session and replacement checks.
+The [desktop editor](../../apps/desktop/README.md#work-with-several-scores) starts with one empty guitar. Examples, accepted imports and library projects share one strip. The window displays one sheet and keeps the other sessions in memory. Selecting an open project reuses its writer and Undo history.
 
 The [guitar track view](track-window.md) keeps every part in the Rust session. The central sheet draws the active part. Its [navigation checks](track-editor.md) preserve full-score playback, and [scrolling checks](score-window-corrections.md) keep commands tied to the visible drawing.
 
@@ -9,7 +9,7 @@ The [guitar track view](track-window.md) keeps every part in the Rust session. T
 | Region | Musician's action | State owner |
 |---|---|---|
 | Toolbar | Show or hide panes, change zoom, undo or redo, navigate and play a bar | [Window](../../apps/desktop/src/App.tsx) and [transport](../../apps/desktop/src/SongControls.tsx) |
-| Document strip | Read the active document, choose a score, import or save, open the library | The existing single session |
+| Document strip | Read the active document, choose a score, import or save, open the library | One session per open score |
 | Editing palette | Pick input mode, rhythm, pitch, fingering or navigation | [Palette](../../apps/desktop/src/workspace/Palette.tsx) sends the same gestures as the score's keys |
 | Sheet | Type frets or edit written notes, then click either representation | One mounted [score](../../apps/desktop/src/editor/Score.tsx) with a shared origin for drawing and hit geometry |
 | Inspector | [Inspect the score and track](../../apps/desktop/README.md#inspect-the-score-and-track), tuning and selection | [Inspector](../../apps/desktop/src/workspace/Inspector.tsx) reads the active staff and actual note identities |

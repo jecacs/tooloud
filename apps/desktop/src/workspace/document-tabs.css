@@ -1,0 +1,198 @@
+.document-tabs {
+  --tab-height: var(--document-control-height, 24px);
+  --tab-action-size: 15px;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  min-width: 0;
+  container-type: inline-size;
+  color: var(--text);
+  font-size: var(--chrome-size);
+}
+
+.document-tab-list {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.document-tab-list::-webkit-scrollbar {
+  display: none;
+}
+
+.document-tab-slot {
+  position: relative;
+  flex: none;
+  width: clamp(68px, calc(100cqi - 3 * var(--tab-height)), 112px);
+}
+
+.document-tabs button.document-tab {
+  position: relative;
+  width: 100%;
+  max-width: none;
+  min-height: var(--tab-height);
+  height: var(--tab-height);
+  justify-content: flex-start;
+  padding: 0 calc(2 * var(--tab-action-size) + 3px) 0 7px;
+  border: 0;
+  border-inline-end: 1px solid var(--panel-line);
+  border-radius: 0;
+  background: var(--panel-raised);
+  color: var(--text);
+  font: inherit;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.document-tabs button.document-tab[aria-selected="true"] {
+  background: var(--document-band);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.document-tabs button.document-tab:disabled {
+  color: var(--disabled);
+}
+
+.document-tabs .document-tab span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+.document-tab[data-dirty]::after {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+  transform: translateY(-50%);
+}
+
+.document-tab-actions {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 2px;
+  display: flex;
+  align-items: center;
+  visibility: hidden;
+}
+
+.document-tab-slot:is(:hover, :focus-within):not([data-dragging]) .document-tab-actions {
+  visibility: visible;
+}
+
+.document-tab-slot:is(:hover, :focus-within):not([data-dragging]) .document-tab[data-dirty]::after {
+  visibility: hidden;
+}
+
+.document-tabs button.document-tab-control,
+.document-tabs .document-tab-actions button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+}
+
+.document-tabs button.document-tab-control {
+  width: var(--tab-height);
+  min-height: var(--tab-height);
+  height: var(--tab-height);
+  border-inline-end: 1px solid var(--panel-line);
+  border-radius: 0;
+  background: var(--panel-raised);
+  color: var(--text);
+}
+
+.document-tabs button.document-tab-control:disabled {
+  color: var(--disabled);
+}
+
+.document-tabs .document-tab-actions button {
+  width: var(--tab-action-size);
+  min-height: var(--tab-action-size);
+  height: var(--tab-action-size);
+  border-radius: var(--control-radius);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.document-tabs svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.document-tab-slot[data-dragging] .document-tab {
+  opacity: 0.65;
+  cursor: grabbing;
+}
+
+.document-tab-slot[data-drop-before]::before,
+.document-tab-slot[data-drop-after]::after {
+  position: absolute;
+  z-index: 1;
+  inset-block: 1px;
+  width: 2px;
+  background: var(--focus);
+  content: "";
+  pointer-events: none;
+}
+
+.document-tab-slot[data-drop-before]::before {
+  inset-inline-start: 0;
+}
+
+.document-tab-slot[data-drop-after]::after {
+  inset-inline-end: 0;
+}
+
+.document-tab-menu {
+  position: fixed;
+  z-index: 5;
+  display: grid;
+  min-width: 116px;
+  padding: 3px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-deep);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 30%);
+}
+
+.document-tabs .document-tab-menu button {
+  display: flex;
+  justify-content: flex-start;
+  min-height: 24px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.document-tabs .document-tab-menu button:is(:hover, :focus) {
+  background: var(--panel-raised);
+}
+
+.document-tabs button.document-tab:enabled:hover:not([aria-selected="true"]) {
+  background: var(--panel-hover);
+}
+
+.document-tabs button.document-tab-control:enabled:hover {
+  background: var(--panel-hover);
+}
+
+.document-tabs .document-tab-actions button:enabled:hover {
+  background: var(--panel-hover);
+}

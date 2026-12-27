@@ -266,7 +266,11 @@ test("double-dot changes a marked chord once and keeps its value through copy an
       () => button("Close project…").click(),
       "closeProject",
     );
-    expect(closed).toMatchObject({ kind: "opened", id: null });
+    expect(closed).toEqual({ kind: "closed", session: pasted.page.score.session });
+    const blank = page.getByRole("tab", { name: "Guitar", selected: true, exact: true });
+    await blank.waitFor();
+    expect(await blank.getAttribute("data-document")).not.toBe(pasted.page.score.session);
+    expect(await window.text()).toMatch(/Bar 1, beat 1, string 1: empty/);
     const reopened = await desk.open();
     try {
       const open = reopened.page.getByRole("button", { name: `Open Project ${saved.project.id}`, exact: true });

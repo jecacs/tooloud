@@ -61,7 +61,7 @@ function preview(client: string): Send {
 export function connect(): SessionPort {
   const send = isTauri() ? native : preview(crypto.randomUUID());
   return {
-    open: (score, page) => send<Page>("open", { score, page }),
+    open: (score, page, documentOperation) => send<Page>("open", { score, page, documentOperation }),
     read: (session, page) => send<Page>("read", { session, page }),
     overview: (call, signal) => send<Overview>("overview", call, signal),
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),

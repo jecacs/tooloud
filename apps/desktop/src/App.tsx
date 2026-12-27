@@ -1,5 +1,14 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { selectedBeats } from "./editor/beat-selection.ts";
 import {
   currentBar,
@@ -22,6 +31,8 @@ import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
 import { type BarDrawingGate, BarMenus, chooserOpen, type MeasureContext } from "./workspace/BarMenus.tsx";
+import { type DeskState, type DocumentDesk, NORMAL_SIZE } from "./workspace/DocumentDesk.ts";
+import { DocumentTabs } from "./workspace/DocumentTabs.tsx";
 import {
   command,
   INSPECTOR_KEYS,
@@ -39,27 +50,15 @@ import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
+import { SCORES } from "./workspace/score-examples.ts";
 import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
 import { ScoreTuningButton, TrackTuning, TuningDialog } from "./workspace/TuningDialog.tsx";
 import { ZoomMenu } from "./workspace/ZoomMenu.tsx";
 import "./workspace/frame.css";
-
-const SCORES = [
-  { choice: "guitar", title: "Guitar, 8 empty bars", tab: "Guitar" },
-  { choice: "electricGuitar6", title: "Electric guitar, 6 strings", tab: "Electric 6" },
-  { choice: "electricGuitar7", title: "Electric guitar, 7 strings", tab: "Electric 7" },
-  { choice: "electricGuitar8", title: "Electric guitar, 8 strings", tab: "Electric 8" },
-  { choice: "electricGuitar9", title: "Electric guitar, 9 strings", tab: "Electric 9" },
-  { choice: "longGuitar", title: "Guitar riff, 256 bars", tab: "Guitar riff" },
-  { choice: "guitarDuo", title: "Guitar duo, 20 bars", tab: "Guitar duo" },
-  { choice: "piano", title: "Piano", tab: "Piano" },
-  { choice: "percussion", title: "Drums", tab: "Drums" },
-  { choice: "clarinet", title: "Clarinet in B♭", tab: "Clarinet in B♭" },
-] as const satisfies readonly { readonly choice: ScoreChoice; readonly title: string; readonly tab: string }[];
+import "./workspace/document-desk.css";
 
 /** Sizes of the score in percent. 100 is easy to read from a normal distance. */
 const SIZES = [60, 80, 100, 125, 160, 200];
-const NORMAL_SIZE = 2;
 const NORMAL_SCALE = 1.25;
 const FIXED_PAGE_WIDTH = 1280;
 const larger = (size: number) => Math.min(size + 1, SIZES.length - 1);
@@ -97,13 +96,42 @@ function leavesWindow(state: EditorState, gesture: Gesture): boolean {
   return target >= 1 && target <= score.measureCount && !score.measures.some(({ number }) => number === target);
 }
 
+interface Documents {
+  readonly desk: DocumentDesk;
+  readonly view: DeskState;
+  readonly restoreFocusAfter: (run: () => Promise<void>) => void;
+}
+
 interface AppProps {
   readonly editor: Editor;
+  readonly documents?: Documents;
   /** Draws the score. A test may slow it down. */
   readonly createRenderer?: () => Renderer;
 }
 
-export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
+export function App({ editor, documents, createRenderer = createAlphaTabRenderer }: AppProps) {
+  const desk = documents?.desk;
+  const active = documents?.view.active;
+  const closeBlocked = Boolean(documents?.view.prompt || documents?.view.closing || documents?.view.checkingClose);
+  const [legacySize, setLegacySize] = useState(NORMAL_SIZE);
+  const [legacyFixedPage, setLegacyFixedPage] = useState(false);
+  const size = active?.view.size ?? legacySize;
+  const fixedPage = active?.view.fixedPage ?? legacyFixedPage;
+  const setSize = useCallback(
+    (update: SetStateAction<number>) => {
+      if (desk && active) {
+        const next = typeof update === "function" ? update(active.view.size) : update;
+        desk.updateView(active.id, { size: next });
+      } else {
+        setLegacySize(update);
+      }
+    },
+    [desk, active],
+  );
+  const toggleFixedPage = () => {
+    if (desk && active) desk.updateView(active.id, { fixedPage: !active.view.fixedPage });
+    else setLegacyFixedPage((fixed) => !fixed);
+  };
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
@@ -113,8 +141,6 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
   const sectionOpener = useRef<PrintedSectionTarget | null>(null);
   const tuningOpener = useRef<HTMLButtonElement | null>(null);
-  const [size, setSize] = useState(NORMAL_SIZE);
-  const [fixedPage, setFixedPage] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
@@ -135,12 +161,36 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     );
   }, []);
   const [importPanelOpen, setImportPanelOpen] = useState(false);
+  const cancelImport = useRef<(() => boolean) | null>(null);
   const clearContext = useCallback(() => setContext(null), []);
   const { layout, toggle } = usePanes();
   const { palette, inspector, global, overlay } = layout;
   const [inspectorPage, setInspectorPage] = useState<InspectorPage>("Track");
   const sessionReady = state !== null;
   const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retire navigation when the active editor changes
+  useLayoutEffect(() => {
+    const clock = { ticket: 0, pending: 0, focus: 0 };
+    activation.current = clock;
+    setContext(null);
+    return () => {
+      clock.ticket += 1;
+    };
+  }, [editor]);
+
+  useLayoutEffect(
+    () =>
+      desk?.bindWindow((nativeClose) => {
+        if (nativeClose && cancelImport.current?.() === false)
+          return "Check the pending import result before closing the window.";
+        if (document.querySelector(".import-review") && !nativeClose)
+          return "Finish or cancel the import review first.";
+        if (document.querySelector("dialog[open]")) return "Finish or cancel the open dialog first.";
+        return null;
+      }),
+    [desk],
+  );
+
   const navigationPending = useCallback(() => activation.current.pending > 0, []);
   const duringNavigation = async <T,>(run: () => Promise<T>): Promise<T> => {
     const clock = activation.current;
@@ -156,7 +206,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     const current = editor.state();
     if (current && !chooserOpen(editor, current)) focusScore();
   }, [editor]);
-  const songInformationDisabled = importPanelOpen || editingBlocked;
+  const songInformationDisabled = importPanelOpen || editingBlocked || closeBlocked;
   const editSongInformation = () => {
     if (songInformationDisabled || navigationPending() || chooserOpen(editor, editor.state())) return;
     const draft = editor.beginSongInformation();
@@ -285,6 +335,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     const origin = document.activeElement;
     const focus = clock.focus;
     const ticket = ++clock.ticket;
+    const documentActivation = desk?.state().activation;
     void duringNavigation(() =>
       point ? editor.goToMeasure(point, source, staff) : editor.selectTrack(staff, source),
     ).then((ok) => {
@@ -292,6 +343,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       if (
         ok &&
         clock.ticket === ticket &&
+        desk?.state().activation === documentActivation &&
         clock.focus === focus &&
         origin === document.activeElement &&
         live?.page.score.session === source.session &&
@@ -307,12 +359,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const start = useCallback(() => {
     editor.open("guitar").catch((error: unknown) => setFailure(String(error)));
   }, [editor]);
-  useEffect(start, [start]);
+  useEffect(() => {
+    if (!desk) start();
+  }, [desk, start]);
   useEffect(() => () => editor.stopPlayback(), [editor]);
 
   const percent = SIZES[size] ?? 100;
 
-  // The size belongs to the window, so its keys work wherever the focus is.
+  // The zoom shortcut applies to the visible score.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
@@ -330,7 +384,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [setSize]);
 
   useEffect(() => {
     window.addEventListener("mousedown", keepFocus);
@@ -385,12 +439,14 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   const trackCount = state?.page.score.parts.length ?? 0;
   const allTracks = trackCount > 1;
   const history = (gesture: "undo" | "redo") => {
+    if (closeBlocked) return;
     const live = editor.state();
     if (!live || !inputGate.current?.(live, { do: gesture })) return;
     editor.setFollowing(false);
     void editor.perform({ do: gesture });
   };
   const onPaletteInput = (gesture: Gesture) => {
+    if (closeBlocked) return;
     const live = editor.state();
     if (gesture.do === "tie") {
       if (live) void performInScore(gesture, live);
@@ -428,6 +484,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   return (
     <div
       className="window"
+      inert={documents?.view.closing || documents?.view.checkingClose || undefined}
       data-palette={Boolean(state && palette && overlay !== "palette")}
       data-inspector={Boolean(state && inspector && overlay !== "inspector")}
       data-overview={Boolean(state && global)}
@@ -447,7 +504,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             context={context}
             clearContext={clearContext}
             drawingGate={drawingGate}
-            editingBlocked={barActionsBlocked}
+            editingBlocked={barActionsBlocked || closeBlocked}
           />
           <PaneToggles layout={layout} toggle={toggle} />
           <fieldset className="tools size" aria-label="Size">
@@ -471,7 +528,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             >
               <Icon name="plus" />
             </Tool>
-            <Tool label="Fixed page width" pressed={fixedPage} onUse={() => setFixedPage((fixed) => !fixed)}>
+            <Tool label="Fixed page width" pressed={fixedPage} onUse={toggleFixedPage}>
               <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" focusable="false">
                 <path
                   d="M5 3.5h11l3 3v14H5zM16 3.5v3h3M8 13h8m-8-2v4m8-4v4"
@@ -489,6 +546,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
               label="Undo"
               hint={`${command}Z`}
               disabled={
+                closeBlocked ||
                 editingBlocked ||
                 (!state?.page.canUndo && !state?.typed && (!state?.problem || state.problem.kind === "refused"))
               }
@@ -499,7 +557,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             <Tool
               label="Redo"
               hint={isMac ? "⇧⌘Z" : "Ctrl+Y"}
-              disabled={editingBlocked || !state?.page.canRedo}
+              disabled={closeBlocked || editingBlocked || !state?.page.canRedo}
               onUse={() => history("redo")}
             >
               <Icon name="redo" />
@@ -513,6 +571,9 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
         state={state}
         activateTrack={!inspector && !global ? activateTrack : undefined}
         onImportPanelChange={setImportPanelOpen}
+        importPanelOpen={importPanelOpen}
+        cancelImport={cancelImport}
+        documents={documents}
         draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null}
       />
       {state && palette && (
@@ -520,11 +581,11 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
           editor={editor}
           beatBlocked={beatBlocked}
           state={state}
-          techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
-          tieReady={tieAvailable && tieReady === state && !importPanelOpen}
-          dynamicAttackReady={dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
-          dynamicBarReady={dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
-          editingBlocked={editingBlocked}
+          techniqueReady={!closeBlocked && techniqueAvailable && techniqueReady === state && !importPanelOpen}
+          tieReady={!closeBlocked && tieAvailable && tieReady === state && !importPanelOpen}
+          dynamicAttackReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
+          dynamicBarReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
+          editingBlocked={editingBlocked || closeBlocked}
           {...(!sectionBlocked && { onEditSection: editSection })}
           onUse={onPaletteInput}
         />
@@ -532,7 +593,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       <main>
         {state && (
           <Score
+            key={active?.id}
             editor={editor}
+            documentView={active?.view}
+            focusOnMount={documents?.view.focusScore}
             state={state}
             scale={(NORMAL_SCALE * percent) / 100}
             fixedPageWidth={fixedPage ? (FIXED_PAGE_WIDTH * percent) / 100 : null}
@@ -562,6 +626,21 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
               )
             }
           />
+        )}
+        {documents?.view.error && (
+          <div className="document-feedback" role="alert">
+            {documents.view.error}
+            {documents.view.checkingOpen && (
+              <button type="button" onClick={() => void desk?.retryOpen()}>
+                Check Open result
+              </button>
+            )}
+            {!state && !documents.view.checkingOpen && !documents.view.opening && (
+              <button type="button" onClick={() => void desk?.open()}>
+                Try again
+              </button>
+            )}
+          </div>
         )}
         {failure && !state && (
           <p className="failure" role="alert">
@@ -719,15 +798,29 @@ function DocumentStrip({
   state,
   activateTrack,
   onImportPanelChange,
+  importPanelOpen,
+  cancelImport,
+  documents,
   draftingText,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly activateTrack: ActivateTrack | undefined;
   readonly onImportPanelChange: (open: boolean) => void;
+  readonly importPanelOpen: boolean;
+  readonly cancelImport: MutableRefObject<(() => boolean) | null>;
+  readonly documents: Documents | undefined;
   readonly draftingText: boolean;
 }) {
   const byPointer = useRef(false);
+  const flow = useSyncExternalStore(editor.subscribe, editor.project);
+  const id = documents?.view.active?.id;
+  const desk = documents?.desk;
+  const checkingOpen = documents?.view.opening || documents?.view.checkingOpen;
+  const closing = documents?.view.closing || documents?.view.checkingClose || documents?.view.prompt;
+  const tabsDisabled = Boolean(
+    checkingOpen || closing || flow.busy || flow.prompt || flow.openRetryId || draftingText || importPanelOpen,
+  );
   const project = state?.page.project;
   const defaultTitle = project
     ? `Project ${project.id}`
@@ -736,35 +829,74 @@ function DocumentStrip({
       : (SCORES.find(({ choice }) => choice === state?.score)?.tab ?? "Opening score…");
   const title = state?.page.songMetadata?.title || defaultTitle;
   return (
-    <section className="document-strip" aria-label="Score document">
-      <div className="document-tab" aria-current="page" title={title}>
-        <Icon name="document" />
-        <span dir="auto">{title}</span>
-      </div>
+    <section className="document-strip" data-tabbed={desk ? true : undefined} aria-label="Score document">
+      {documents ? (
+        <DocumentTabs
+          items={documents.view.items}
+          active={id ?? ""}
+          disabled={tabsDisabled}
+          onSelect={(target) => {
+            const focused = document.activeElement;
+            const onTab = focused?.getAttribute("data-document") === target;
+            const selected = documents.desk.select(target, !onTab);
+            if (!selected && onTab) {
+              focused
+                ?.closest('[role="tablist"]')
+                ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+                ?.focus({ preventScroll: true });
+            }
+          }}
+          onNew={() => documents.restoreFocusAfter(() => documents.desk.open())}
+          onClose={(target) => void documents.desk.requestClose(target)}
+          onCloseAll={() => void documents.desk.requestClose(null)}
+          onSave={(target) => documents.restoreFocusAfter(() => documents.desk.save(target))}
+          onMove={(target, before) => documents.desk.move(target, before)}
+        />
+      ) : (
+        <div className="document-tab" aria-current="page" title={title}>
+          <Icon name="document" />
+          <span dir="auto">{title}</span>
+        </div>
+      )}
       <span className="select">
         <select
           aria-label="Open a score"
-          value={state?.score ?? "guitar"}
-          onPointerDown={() => (byPointer.current = true)}
-          onKeyDown={() => (byPointer.current = false)}
+          value={desk ? "" : (state?.score ?? "guitar")}
+          aria-disabled={desk && tabsDisabled ? true : undefined}
+          onPointerDown={(event) => {
+            if (desk && tabsDisabled) event.preventDefault();
+            byPointer.current = true;
+          }}
+          onKeyDown={(event) => {
+            if (desk && tabsDisabled && event.key !== "Tab" && event.key !== "Escape") event.preventDefault();
+            byPointer.current = false;
+          }}
           onChange={(event) => {
-            // The list shows the new name once that score is there.
-            void editor.open(event.target.value as ScoreChoice).catch(() => {});
-            // Arrow keys walk through the list, so they keep the focus here.
-            if (byPointer.current) focusScore();
+            const choice = event.target.value as ScoreChoice;
+            if (desk) {
+              if (!tabsDisabled && choice) void desk.open(choice, byPointer.current);
+            } else {
+              void editor.open(choice).catch(() => {});
+              if (byPointer.current) focusScore();
+            }
           }}
         >
+          {desk && (
+            <option value="" disabled>
+              Examples
+            </option>
+          )}
           {SCORES.map(({ choice, title: option }) => (
             <option key={choice} value={choice}>
               {option}
             </option>
           ))}
-          {state?.score === "imported" && (
+          {!desk && state?.score === "imported" && (
             <option value="imported" disabled>
               Imported score
             </option>
           )}
-          {state?.score === "project" && (
+          {!desk && state?.score === "project" && (
             <option value="project" disabled>
               Project score
             </option>
@@ -773,9 +905,12 @@ function DocumentStrip({
       </span>
       {editor.imports && (
         <ImportScore
+          key={desk ? `import-${id ?? "empty"}` : undefined}
+          tabbed={Boolean(desk)}
+          cancelForNativeClose={desk ? cancelImport : undefined}
           editor={editor}
           port={editor.imports}
-          ready={state !== null}
+          ready={state !== null && !checkingOpen}
           session={state?.page.score.session}
           revision={state?.page.score.revision}
           managed={Boolean(project)}
@@ -784,9 +919,22 @@ function DocumentStrip({
         />
       )}
       <Projects
+        key={desk ? `projects-${id ?? "empty"}` : undefined}
         editor={editor}
+        {...(desk
+          ? {
+              documentActions: {
+                close: () => {
+                  if (id) void desk.requestClose(id);
+                },
+                save: () => {
+                  if (id) documents?.restoreFocusAfter(() => desk.save(id));
+                },
+              },
+            }
+          : {})}
         project={project}
-        ready={state !== null}
+        ready={state !== null && !checkingOpen}
         focusScore={focusScore}
         draftingText={draftingText}
       />

@@ -38,12 +38,12 @@ test("song information is one edit and preserves the second guitar's selected be
     const caret = await window.text();
     expect(caret).toContain("beat 2");
     expect(caret).toContain("string 1 fret 0");
-    const song = page.getByRole("tab", { name: "Song", exact: true });
+    const song = page.getByRole("complementary", { name: "Inspector" }).getByRole("tab", { name: "Song", exact: true });
     const panel = page.getByRole("tabpanel", { name: "Song", exact: true });
     const edit = panel.getByRole("button", { name: "Edit song information" });
     const dialog = page.getByRole("dialog", { name: "Edit song information" });
     const title = dialog.getByRole("textbox", { name: "Title", exact: true });
-    const tab = page.locator(".document-tab");
+    const tab = page.getByRole("tablist", { name: "Open scores", exact: true }).getByRole("tab", { selected: true });
     const heading = page.locator(".sheet .score-heading");
 
     await song.click();
@@ -131,11 +131,11 @@ test("a compact draft isolates text input, allows correction, and survives Save 
   const window = await desk.open({ width: 1440, height: 900 });
   const { page, shortcuts } = window;
   const button = (name: string | RegExp) => page.getByRole("button", { name, exact: true });
-  const song = page.getByRole("tab", { name: "Song", exact: true });
+  const song = page.getByRole("complementary", { name: "Inspector" }).getByRole("tab", { name: "Song", exact: true });
   const edit = button("Edit song information");
   const dialog = page.getByRole("dialog", { name: "Edit song information" });
   const title = dialog.getByRole("textbox", { name: "Title", exact: true });
-  const tab = page.locator(".document-tab");
+  const tab = page.getByRole("tablist", { name: "Open scores", exact: true }).getByRole("tab", { selected: true });
   const apply = () => call<Submitted>(window, "submit", () => button("Apply").click());
   const long = "Lila é & <霧> 🎸 ".repeat(9).trimEnd();
 
@@ -173,14 +173,18 @@ test("a compact draft isolates text input, allows correction, and survives Save 
     const accepted = (await apply()).value;
     expect(accepted.page.songMetadata).toEqual(info);
     expect(await tab.getAttribute("title")).toBe(long);
+    expect(await tab.and(page.getByRole("tab", { name: long, exact: true })).count()).toBe(1);
     expect(await page.locator(".sheet .score-heading-title").textContent()).toBe(long);
     expect(await page.locator(".sheet .score-heading-artist").count()).toBe(0);
     expect(await window.text()).toBe(caret);
     expect(await window.hasFocus()).toBe(true);
     expect(
-      await tab.locator("span").evaluate((text) => {
-        return getComputedStyle(text).textOverflow === "ellipsis" && text.scrollWidth > text.clientWidth;
-      }),
+      await tab
+        .locator("span")
+        .filter({ hasText: long })
+        .evaluate((text) => {
+          return getComputedStyle(text).textOverflow === "ellipsis" && text.scrollWidth > text.clientWidth;
+        }),
     ).toBe(true);
 
     const saved = await call<ProjectResult>(window, "project", () => button("Save project").click(), "save");
@@ -194,6 +198,7 @@ test("a compact draft isolates text input, allows correction, and survives Save 
     expect(opened.value.page).toMatchObject({ songMetadata: info, canUndo: false, project: { id, dirty: false } });
     expect(opened.value.page.score.session).not.toBe(accepted.page.score.session);
     expect(await tab.getAttribute("title")).toBe(long);
+    expect(await tab.and(page.getByRole("tab", { name: long, exact: true })).count()).toBe(1);
     expect(await page.locator(".sheet .score-heading-title").textContent()).toBe(long);
     expect(await page.locator(".sheet .score-heading-artist").count()).toBe(0);
 

@@ -270,7 +270,7 @@ mod tests {
         });
         let result = call(&mut host, submit(page, request, notes.to_vec()));
         assert_eq!(result["ok"]["reply"]["result"], "done", "{result}");
-        host.session.unwrap().snapshot().clone()
+        host.legacy_session().unwrap().snapshot().clone()
     }
 
     fn project_page(host: &mut Host, project: Project, first: usize, count: usize) -> Json {

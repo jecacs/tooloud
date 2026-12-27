@@ -26,10 +26,11 @@ for (const [score, bar, first, last, total, name] of [
   const app = await openApp();
   try {
     const place = await app.page(() => `${innerWidth} by ${innerHeight} points, scale ${devicePixelRatio}`);
-    await app.openScore(score);
+    if (score !== "guitar") await app.openScore(score);
     await app.until(
       ({ score, total }) =>
-        document.querySelector('select[aria-label="Open a score"]')?.value === score &&
+        document.querySelector('[role="tab"][aria-current="page"]')?.textContent ===
+          (score === "guitar" ? "Guitar" : "Guitar riff") &&
         document.querySelector(".position")?.textContent?.includes(`of ${total},`) &&
         document.activeElement?.classList.contains("sheet"),
       { score, total },

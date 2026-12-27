@@ -53,6 +53,8 @@ const presets = [
 
 const button = (window: Window, name: string | RegExp) => window.page.getByRole("button", { name, exact: true });
 const chooser = (window: Window) => window.page.getByRole("combobox", { name: "Open a score" });
+const selectedDocument = (window: Window) =>
+  window.page.getByRole("tablist", { name: "Open scores", exact: true }).getByRole("tab", { selected: true });
 const track = (window: Window) => window.page.getByRole("tabpanel", { name: "Track", exact: true });
 const heading = (window: Window) => window.page.getByRole("region", { name: "Score heading", exact: true });
 const highestFret = (window: Window) =>
@@ -156,7 +158,7 @@ async function firstSystem(window: Window, count: number) {
 test("the ordinary startup guitar and all four chooser entries keep their own identity", async () => {
   const window = await desk.open({ width: 1440, height: 980 });
   try {
-    expect(await chooser(window).inputValue()).toBe("guitar");
+    expect(await selectedDocument(window).getAttribute("title")).toBe("Guitar");
     expect(await heading(window).locator(".score-heading-track").innerText()).toBe("Guitar");
     expect(await track(window).locator(".inspector-identity strong").innerText()).toBe("Guitar");
     expect(await track(window).locator(".inspector-open").count()).toBe(6);
@@ -172,7 +174,8 @@ test("the ordinary startup guitar and all four chooser entries keep their own id
         `Electric guitar, ${count} strings`,
       );
       const page = await openChoice(window, score);
-      expect(await chooser(window).inputValue()).toBe(score);
+      expect(await selectedDocument(window).getAttribute("title")).toBe(`Electric ${count}`);
+      expect(await selectedDocument(window).getAttribute("data-document")).toBe(page.score.session);
       expect(notesOf(page)).toEqual([]);
       expect(await window.text()).toBe("Bar 1, beat 1, string 1: empty");
       await expectElectric(window, page, count);
@@ -268,7 +271,7 @@ test("Save and a fresh window keep the nine-string identity, tuning and bass fin
     await window.page.close();
 
     window = await desk.open({ width: 1440, height: 980 });
-    expect(await chooser(window).inputValue()).toBe("guitar");
+    expect(await selectedDocument(window).getAttribute("title")).toBe("Guitar");
     await button(window, /^Project library, Unsaved score/).click();
     const reopened = await call<ProjectResult>(
       window,
@@ -279,7 +282,7 @@ test("Save and a fresh window keep the nine-string identity, tuning and bass fin
     if (reopened.kind !== "opened") throw new Error("Missing the reopened project.");
     expect(reopened.page.score.session).not.toBe(original.score.session);
     expect(reopened.page).toMatchObject({ canUndo: false, project: { id: saved.project.id, dirty: false } });
-    expect(await chooser(window).inputValue()).toBe("project");
+    expect(await selectedDocument(window).getAttribute("title")).toBe(`Project ${saved.project.id}`);
     await expectElectric(window, reopened.page, 9);
     expect(notesOf(reopened.page)).toMatchObject(bass);
 
@@ -288,14 +291,23 @@ test("Save and a fresh window keep the nine-string identity, tuning and bass fin
     expect(await track(window).locator(".inspector-string[data-selected] .inspector-open").innerText()).toBe("C♯1");
     expect(await track(window).getByText("String 9, fret 5", { exact: true }).count()).toBe(1);
 
-    await window.change("0");
-    await window.choose("electricGuitar8");
-    expect(await chooser(window).inputValue()).toBe("project");
-    expect(await window.page.locator(".song-feedback").innerText()).toContain("Save or Close");
+    const dirty = (await window.change("0")).page;
+    const openedEight = await openChoice(window, "electricGuitar8");
+    expect(openedEight.score.session).not.toBe(dirty.score.session);
+    await expectElectric(window, openedEight, 8);
+    expect(await selectedDocument(window).getAttribute("title")).toBe("Electric 8");
+    const tabs = window.page.getByRole("tablist", { name: "Open scores", exact: true });
+    expect(await tabs.getByRole("tab").count()).toBe(3);
+    const originalTab = tabs.locator(`[data-document="${dirty.score.session}"]`);
+    await originalTab.click();
+    await window.settle();
+    expect(await originalTab.getAttribute("aria-selected")).toBe("true");
+    expect(await selectedDocument(window).getAttribute("title")).toBe(`Project ${saved.project.id}`);
+    expect(await button(window, "Undo").isEnabled()).toBe(true);
     await button(window, /^Project library, Project \d+ · Edited$/).click();
     await button(window, "Close project…").click();
     await button(window, "Cancel").click();
-    expect(await chooser(window).inputValue()).toBe("project");
+    expect(await selectedDocument(window).getAttribute("title")).toBe(`Project ${saved.project.id}`);
     expect(await window.text()).toContain("C♯2, sounds C♯1, string 9 fret 0");
     expect(window.complaints).toEqual([]);
   } finally {

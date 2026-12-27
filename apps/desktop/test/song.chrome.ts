@@ -118,7 +118,8 @@ async function stop(desk: EditorWindow): Promise<void> {
 }
 
 async function list(page: ChromePage): Promise<void> {
-  await button(page, /^Project library,/).click();
+  const trigger = button(page, /^Project library,/);
+  if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
   await button(page, "Open Project 1").waitFor();
 }
 
@@ -279,16 +280,39 @@ test("a linked edit plays and survives Save, restart and checked recovery", asyn
     expect(await button(page, "Redo").isDisabled()).toBe(true);
     await expect.poll(() => desk.hasFocus()).toBe(true);
     await preview(desk, 66, 369.994, true);
-    await stop(desk);
+    const tabs = page.getByRole("tablist", { name: "Open scores", exact: true });
+    const projectTab = tabs.locator(`[data-document="${result.page.score.session}"]`);
+    const blankTab = tabs.getByRole("tab", { name: "Guitar", exact: true });
+    const beforeSwitch = (await frequencies(page)).length;
+    await blankTab.click();
+    await desk.settle();
+    expect(await blankTab.getAttribute("aria-selected")).toBe("true");
+    expect(await button(page, "Play MIDI preview").count()).toBe(1);
+    expect(await page.evaluate(() => window.songAudio.contexts)).toBe(0);
+    await projectTab.click();
+    await desk.settle();
+    expect(await button(page, "Play MIDI preview").count()).toBe(1);
+    expect(await page.evaluate(() => window.songAudio.contexts)).toBe(0);
+    expect(await frequencies(page)).toHaveLength(beforeSwitch);
 
     const dirty = await desk.change("4");
     expect(noteOf(dirty.page)?.midi).toBe(68);
     await button(page, /^Project library, Project 1 · Edited/).waitFor();
+    await blankTab.click();
+    await desk.settle();
     await list(page);
-    await button(page, "Open Project 1").click();
-    await expect.poll(() => page.locator(".song-feedback").innerText()).toMatch(/Save or Close/);
+    const [existing] = await Promise.all([waitCall(page, "project", "open"), button(page, "Open Project 1").click()]);
+    expect(await ok(existing)).toEqual({ kind: "existing", id: "1", session: dirty.page.score.session });
+    await desk.settle();
+    expect(await tabs.getByRole("tab").count()).toBe(2);
+    expect(await projectTab.getAttribute("aria-selected")).toBe("true");
+    expect(await button(page, "Undo").isEnabled()).toBe(true);
+    expect(await desk.text()).toContain("string 1 fret 4");
+    await list(page);
     await button(page, "Close project…").click();
-    await button(page, "Cancel").click();
+    const title = await projectTab.getAttribute("title");
+    const closing = page.getByRole("dialog", { name: `Close ${title}?`, exact: true });
+    await closing.getByRole("button", { name: "Cancel", exact: true }).click();
     await button(page, /^Project library, Project 1 · Edited/).waitFor();
     await stopPreview();
 

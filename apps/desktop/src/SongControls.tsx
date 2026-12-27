@@ -216,12 +216,15 @@ interface ProjectProps {
   readonly ready: boolean;
   readonly focusScore: () => void;
   readonly draftingText: boolean;
+  readonly documentActions?: { readonly close: () => void; readonly save: () => void };
 }
 
-export function Projects({ editor, project, ready, focusScore, draftingText }: ProjectProps) {
+export function Projects({ editor, project, ready, focusScore, draftingText, documentActions }: ProjectProps) {
   const flow = useSyncExternalStore(editor.subscribe, editor.project);
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const closeDocument = documentActions?.close;
+  const saveDocument = documentActions?.save;
 
   const run = useCallback(
     (action: () => Promise<void>) => {
@@ -249,17 +252,20 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
         return;
       }
       event.preventDefault();
-      if (!event.repeat) void editor.saveProject();
+      if (!event.repeat) {
+        if (saveDocument) saveDocument();
+        else void editor.saveProject();
+      }
     };
-    window.addEventListener("tooloud-close-request", nativeClose);
+    if (!closeDocument) window.addEventListener("tooloud-close-request", nativeClose);
     window.addEventListener("keydown", saveKey);
     return () => {
       window.removeEventListener("tooloud-close-request", nativeClose);
       window.removeEventListener("keydown", saveKey);
     };
-  }, [editor, run]);
+  }, [closeDocument, editor, run, saveDocument]);
 
-  const { busy, ids, listing, prompt, status } = flow;
+  const { busy, ids, listing, openRetryId, prompt, status } = flow;
   const uncertain = status === "uncertain";
   const retry = status === "retrySave";
   const label = project ? `Project ${project.id}` : "Unsaved score";
@@ -281,13 +287,22 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
 
   return (
     <section className="projects" aria-label="Projects">
-      {uncertain ? (
+      {openRetryId ? (
+        <button
+          type="button"
+          className="save-project"
+          disabled={busy}
+          onClick={() => run(() => editor.openProject(openRetryId))}
+        >
+          Check Project Open result
+        </button>
+      ) : uncertain ? (
         <button
           type="button"
           className="save-project"
           title="Release the project and preserve the work on disk for recovery"
           disabled={busy}
-          onClick={() => run(() => editor.leaveUncertainProject())}
+          onClick={() => (closeDocument ? closeDocument() : run(() => editor.leaveUncertainProject()))}
         >
           Leave for recovery
         </button>
@@ -307,7 +322,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
           aria-label={retry ? "Check Save result" : "Save project"}
           disabled={!ready || busy || draftingText}
           onPointerDown={(event) => event.preventDefault()}
-          onClick={() => void editor.saveProject()}
+          onClick={() => (saveDocument ? saveDocument() : void editor.saveProject())}
         >
           {retry ? "Check Save result" : "Save"}
         </button>
@@ -357,8 +372,8 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
           {project && (
             <button
               type="button"
-              disabled={busy || uncertain || retry}
-              onClick={() => run(() => editor.closeProject())}
+              disabled={!ready || busy || uncertain || retry || Boolean(openRetryId)}
+              onClick={() => (closeDocument ? closeDocument() : run(() => editor.closeProject()))}
             >
               Close project…
             </button>
@@ -375,7 +390,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
                 <li key={id}>
                   <button
                     type="button"
-                    disabled={busy || uncertain || retry}
+                    disabled={!ready || busy || uncertain || retry || Boolean(openRetryId)}
                     onClick={() => run(() => editor.openProject(id))}
                   >
                     Open Project {id}
@@ -409,7 +424,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
           Save the current changes or discard them before closing the project.
         </ProjectDialog>
       )}
-      {prompt?.kind === "recovery" && (
+      {prompt?.kind === "recovery" && !flow.recoveryRetry && (
         <ProjectDialog
           title={`Recover Project ${prompt.offer.id}?`}
           cancel={() => void editor.resolveRecovery("dismiss").then(() => trigger.current?.focus())}
@@ -432,6 +447,18 @@ export function Projects({ editor, project, ready, focusScore, draftingText }: P
           This project has unsaved work from an earlier session. Recover it as edits or explicitly discard it.
         </ProjectDialog>
       )}
+      {prompt?.kind === "recovery" && flow.recoveryRetry && (
+        <ProjectDialog
+          title={`Recover Project ${prompt.offer.id}?`}
+          busy={busy}
+          cancel={() => void editor.retryRecovery().then(() => trigger.current?.focus())}
+          cancelLabel="Check recovery result"
+          cancelOnEscape={false}
+          actions={null}
+        >
+          {flow.error ?? "Checking the pending recovery decision…"}
+        </ProjectDialog>
+      )}
     </section>
   );
 }
@@ -441,6 +468,8 @@ export function ProjectDialog({
   children,
   actions,
   cancel,
+  cancelLabel = "Cancel",
+  cancelOnEscape = true,
   busy = false,
   restoreFocus = false,
 }: {
@@ -448,6 +477,8 @@ export function ProjectDialog({
   readonly children: ReactNode;
   readonly actions: ReactNode;
   readonly cancel: () => void;
+  readonly cancelLabel?: string;
+  readonly cancelOnEscape?: boolean;
   readonly busy?: boolean;
   readonly restoreFocus?: boolean;
 }) {
@@ -481,14 +512,14 @@ export function ProjectDialog({
       }}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) cancel();
+        if (!busy && cancelOnEscape) cancel();
       }}
     >
       <h2 id={heading}>{title}</h2>
       <p>{children}</p>
       <div className="project-decisions">
         <button ref={cancelButton} type="button" disabled={busy} onClick={cancel}>
-          Cancel
+          {cancelLabel}
         </button>
         {actions}
       </div>

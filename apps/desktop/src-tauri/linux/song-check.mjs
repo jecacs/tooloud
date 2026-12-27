@@ -61,7 +61,6 @@ async function observe(app) {
         if (answer?.score?.session) window.songCheck.page = answer;
         if (answer?.page?.score?.session) window.songCheck.page = answer.page;
         if (answer?.kind === "saved") window.songCheck.saved = answer;
-        if (answer?.kind === "opened" && answer.id === null) window.songCheck.closed = answer;
         return callback(answer);
       });
   });
@@ -169,7 +168,11 @@ async function openSaved(app) {
 }
 
 const closePrompt = (app) =>
-  app.until(() => document.querySelector(".project-dialog[open]")?.textContent.includes("Close project?"));
+  app.until(() =>
+    [...document.querySelectorAll("dialog[open] button")].some(
+      (button) => button.textContent.trim() === "Discard and Close",
+    ),
+  );
 
 let passed = false;
 try {
@@ -239,7 +242,7 @@ try {
     await requestClose();
     await closePrompt(app);
     await clickButton(app, "Cancel");
-    await app.until(() => !document.querySelector(".project-dialog[open]"));
+    await app.until(() => !document.querySelector("dialog[open]"));
     const kept = await app.page(
       (session) =>
         window.__TAURI_INTERNALS__.invoke("read", {
@@ -258,14 +261,16 @@ try {
 
     await requestClose();
     await closePrompt(app);
-    await clickButton(app, "Discard and Close");
-    await app.until(() => document.querySelector(".song-feedback")?.textContent.includes("Project closed"));
-    const closed = await app.page(() => window.songCheck.closed);
-    assert.equal(closed.id, null);
-    assert.equal(closed.page.project, undefined);
-    assert.notEqual(closed.page.score.session, dirty.page.score.session);
-    assert.equal((await look(app)).focus, "sheet");
-    await requestClose();
+    // The final confirmation closes the window. Return from the WebDriver command before it exits.
+    const confirmed = await app.page(() => {
+      const discard = [...document.querySelectorAll("dialog[open] button")].find(
+        (button) => button.textContent.trim() === "Discard and Close",
+      );
+      if (!discard || discard.disabled) return false;
+      setTimeout(() => discard.click(), 0);
+      return true;
+    });
+    assert.equal(confirmed, true);
     await waitForExit();
     console.log("ok  native dirty window close prompted twice, kept the edit on Cancel, and closed after Discard");
     return dirty.page.score.session;

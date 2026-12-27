@@ -1,6 +1,6 @@
-//! One open score for one desktop window.
+//! Independent score sessions for one desktop window.
 //!
-//! The [`Host`] owns at most one session, and a session owns one
+//! The [`Host`] owns the live sessions, and a session owns one
 //! [`CommandService`] of the core. The window sends what the musician did and
 //! receives names, exact times and a projection. The core decides everything
 //! musical, issues every identity and keeps the one history.
@@ -8,6 +8,7 @@
 //! The crate knows no window system, so the same code serves the native
 //! window, the browser preview and the tests.
 
+mod documents;
 pub mod import;
 mod import_jobs;
 mod import_session;
@@ -34,6 +35,7 @@ use librecompose_project_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use documents::{DocumentMode, ExampleOpen, Tab};
 use import_session::Imports;
 pub use import_session::{
     ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall, ImportSelectionCall,
@@ -43,17 +45,25 @@ use measures::{Clipboard, Plan};
 use names::Names;
 use page::{Wish, unknown};
 pub use preview::{Preview, PreviewCall};
-use project::{Document, Library, PendingRecovery, ProjectOperation};
+use project::{
+    CheckedClose, CloseBinding, Document, Library, PendingRecovery, ProjectOperation,
+    RecoveryReceipt,
+};
 pub use project::{ProjectCall, ProjectResult, ProjectStatus};
 pub use protocol::*;
 use refusal::{refusal, refuse, rejection};
 
-/// Keeps the session of the window. Opening a score closes the one before.
+/// Keeps the live score sessions and shared resources of one window.
 #[derive(Debug, Default)]
 pub struct Host {
     opened: u64,
     preview_namespace: Option<String>,
-    session: Option<Session>,
+    mode: Option<DocumentMode>,
+    sessions: HashMap<String, Session>,
+    example_opens: HashMap<OperationId, ExampleOpen>,
+    close_bindings: HashMap<OperationId, CloseBinding>,
+    unkeyed_closes: HashMap<String, CheckedClose>,
+    recovery_receipts: HashMap<String, RecoveryReceipt>,
     imports: Imports,
     library: Option<Library>,
     recovery: Option<PendingRecovery>,
@@ -109,48 +119,6 @@ impl Host {
         })
     }
 
-    /// Opens a score in a new session.
-    pub fn open(&mut self, call: OpenCall) -> Result<Page, CallError> {
-        self.open_project(scores::project(call.score)?, &call.page)
-    }
-
-    fn open_project(&mut self, project: Project, page: &PageRequest) -> Result<Page, CallError> {
-        self.can_replace()?;
-        let (number, name) = self.next_session()?;
-        let mut session = Session::open(project, number, name)?;
-        let wish = session.wish(page)?;
-        let page = session.page(&wish);
-        self.activate(number, session);
-        Ok(page)
-    }
-
-    fn next_session(&self) -> Result<(u64, String), CallError> {
-        let number = self
-            .opened
-            .checked_add(1)
-            .ok_or_else(|| CallError::new("badSession", "No more session identities remain."))?;
-        let name = match &self.preview_namespace {
-            Some(namespace) => format!("{namespace}-s{number}"),
-            None => format!("s{number}"),
-        };
-        Ok((number, name))
-    }
-
-    fn activate(&mut self, number: u64, session: Session) {
-        self.opened = number;
-        self.session = Some(session);
-        self.imports.invalidate();
-        self.recovery = None;
-    }
-
-    /// Shows the score as it is now.
-    pub fn read(&mut self, call: ReadCall) -> Result<Page, CallError> {
-        self.imports.expire_idle();
-        let session = self.session(&call.session)?;
-        let wish = session.wish(&call.page)?;
-        Ok(session.page(&wish))
-    }
-
     /// Summarizes activity in a bounded window of the exact committed revision.
     pub fn overview(&mut self, call: OverviewCall) -> Result<Overview, CallError> {
         let session = self.live_revision(&call.session, &call.revision)?;
@@ -181,10 +149,10 @@ impl Host {
         {
             wish.follow_bar(session.snapshot(), number);
         }
+        session.update_scratch_dirty(before);
         let page = session.page(&wish);
         if session.revision() != before {
-            self.imports.invalidate();
-            self.recovery = None;
+            self.invalidate_choices(&page.score.session);
         }
         Ok(Submitted { reply, page })
     }
@@ -222,26 +190,19 @@ impl Host {
 
     fn live_revision(&mut self, name: &str, expected: &str) -> Result<&mut Session, CallError> {
         let session = self.session(name)?;
-        if revision(expected)? != session.revision() {
-            return Err(CallError::new(
-                "staleRevision",
-                "The score changed. Repeat the action from the current revision.",
-            ));
-        }
+        check_revision(revision(expected)?, session.revision())?;
         Ok(session)
     }
+}
 
-    fn session(&mut self, name: &str) -> Result<&mut Session, CallError> {
-        self.session
-            .as_mut()
-            .filter(|session| session.names.session == name)
-            .ok_or_else(|| {
-                CallError::new(
-                    "closedSession",
-                    "This score is no longer open. Open it again.",
-                )
-            })
+fn check_revision(expected: Revision, actual: Revision) -> Result<(), CallError> {
+    if expected != actual {
+        return Err(CallError::new(
+            "staleRevision",
+            "The score changed. Repeat the action from the current revision.",
+        ));
     }
+    Ok(())
 }
 
 fn json<T: Serialize>(result: Result<T, CallError>) -> String {
@@ -267,6 +228,7 @@ struct Session {
     imported: Option<import_session::ImportedSource>,
     /// The latest file selection admitted or fenced in this session.
     import_generation: u64,
+    tab: Option<Tab>,
 }
 
 /// Why an action did not become a request to the core.
@@ -282,16 +244,23 @@ impl From<CallError> for Refused {
 }
 
 impl Session {
-    fn open(project: Project, number: u64, name: String) -> Result<Self, CallError> {
+    fn open(
+        project: Project,
+        number: u64,
+        name: String,
+        mode: DocumentMode,
+    ) -> Result<Self, CallError> {
         let session = SessionId::new(number.into())
             .map_err(|error| CallError::new("badSession", error.to_string()))?;
         Ok(Self::new(
             Document::Scratch(Box::new(Some(CommandService::open(project, session)))),
             name,
+            mode,
         ))
     }
 
-    fn new(editor: Document, name: String) -> Self {
+    fn new(editor: Document, name: String, mode: DocumentMode) -> Self {
+        let tab = (mode == DocumentMode::Tabs).then(|| Tab::new(&editor));
         Self {
             editor,
             names: Names::new(name),
@@ -302,6 +271,7 @@ impl Session {
             project_operations: HashMap::new(),
             imported: None,
             import_generation: 0,
+            tab,
         }
     }
 
@@ -328,6 +298,8 @@ impl Session {
             redo > 0,
         );
         page.project = self.editor.managed().map(project::Managed::status);
+        page.tabbed = self.tab.as_ref().map(|_| true);
+        page.scratch_dirty = self.tab.as_ref().map(Tab::scratch_dirty);
         page.clipboard = self.clipboard.as_ref().map(Clipboard::status);
         page
     }
@@ -1176,6 +1148,7 @@ mod tests {
         let score = ScoreChoice::Guitar;
         let mut host = Host::default();
         let opened = host.open(OpenCall {
+            document_operation: None,
             score,
             page: page.clone(),
         });
@@ -1224,7 +1197,7 @@ mod tests {
             shown = host.submit(SubmitCall { intent, page }).unwrap().page;
 
             assert_eq!(shown.score.revision, number.to_string());
-            let project = host.session.as_ref().unwrap().snapshot();
+            let project = host.legacy_session().unwrap().snapshot();
             let attacks: Vec<_> = project.describe_notes().map(|note| note.attack()).collect();
             let [attack] = attacks[..] else {
                 panic!("{attacks:?}");
@@ -1287,7 +1260,7 @@ mod tests {
             let page = page.clone();
             shown = host.submit(SubmitCall { intent, page }).unwrap().page;
         }
-        let project = host.session.as_ref().unwrap().snapshot();
+        let project = host.legacy_session().unwrap().snapshot();
         let written: Vec<_> = project
             .describe_notes()
             .filter_map(|note| note.written())

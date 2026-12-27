@@ -1,8 +1,8 @@
 # Desktop editor
 
-The first window of Too Loud. It opens an empty guitar bar, takes notes from the keyboard and shows them as standard notation and TAB. One Rust session holds the music and its history. [What S2 proved and what is missing](../../docs/compatibility/s2-desktop-editor.md) is recorded separately.
+The first window of Too Loud. It opens an empty guitar bar, takes notes from the keyboard and shows them as standard notation and TAB. Each open score has a Rust session with its own music and history. [What S2 proved and what is missing](../../docs/compatibility/s2-desktop-editor.md) is recorded separately.
 
-The desktop can [play and save a supported score](#play-and-reopen-a-guitar-score). A scratch score lives only in this window until the first Save. Closing or replacing it loses unsaved edits.
+The desktop can [play and save a supported score](#play-and-reopen-a-guitar-score). A scratch score lives only in this window until the first Save. A dot beside a tab title marks unsaved changes. Save each score you want to keep.
 
 ## Set up once
 
@@ -38,9 +38,20 @@ The same window works in a browser. Then no web view of the system is needed. Ru
 
 If the window stays blank on X11 with an NVIDIA card, start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`. The fault is [in the web view](https://v2.tauri.app/develop/debug/linux-graphics/). Wayland does not need this.
 
+## Work with several scores
+
+Enter fret **5** on the first guitar. Click **+** and enter **7** on the new guitar. Select the first tab and undo once. Return to the second tab to check that fret 7 is still there. Even tabs with identical titles keep their own history, caret, selection, zoom, layout and scroll position.
+
+- **Examples**, an accepted import and a project from the library each open a tab. Opening a project that is already here selects its existing tab. Switch away and back to finish a two-digit fret. The switch stops preview. Some dialogs and pending decisions must finish before switching.
+- Click a title to select its score. Drag a tab to reorder it. When the strip fills, use **Earlier tabs** and **Later tabs**. With focus in the tab list, use Left, Right, Home or End. Right-click a title or press **Shift+F10** for **Save**, **Close** and **Close all**.
+- A dot indicates changes. Save or close from the tab. **Cancel** during the sequence of close questions keeps all tabs open. Requested saves run before discards. If a save fails, the scores stay available. Resolve an unknown result with the displayed check action before retrying the operation.
+- Closing the last score or using **Close all** leaves an empty guitar. Closing the native window exits after resolving all documents. Save before refreshing a browser page. Tabs and undo history last for this window. Reopen saved work from the library after restarting.
+
+The clipboard for whole bars belongs to one score. Each project keeps its own preview mix. Master level and the surrounding panes belong to the window.
+
 ## Score workspace
 
-The editor opens one document. Use the three pane controls at the top left, in order, to show or hide **Editing palette**, **Global view** and **Inspector**. Tab follows the same order. Blue marks an active control. The amber voice label identifies the current voice. In a narrow window some panes start closed so there is still room to write. The document strip keeps the active score, example chooser, import, Save and library actions together.
+The editor starts with one empty guitar. [Open more scores](#work-with-several-scores) in the row below the toolbar. Use the three pane controls at the top left, in order, to show or hide **Editing palette**, **Global view** and **Inspector**. Tab follows the same order. Blue marks an active control. The amber voice label identifies the current voice. In a narrow window some panes start closed so there is still room to write. The document strip keeps the active score, example chooser, import, Save and library actions together.
 
 From the score, press **F2** for the palette or **F8** for Global view. Press **F5** for Song or **F6** for Track. Press the same key again to hide that pane. Switch directly between Song and Track with the other key. Reopening the inspector with the toolbar restores its last page.
 
@@ -181,7 +192,7 @@ Choose 60%, 80%, 100%, 125%, 160% or 200%. The toolbar buttons and zoom keys use
 
 ## Pan a fixed page
 
-The sheet starts in flowing mode. The **Fixed page width** button next to **Larger** keeps a fixed engraving width while the surrounding panes open or close. It belongs to this window. It does not change the score or add an Undo step. The width is 1280 CSS pixels at 100%, 1600 at 125% and 2560 at 200%. Dense measures may need additional space.
+The sheet starts in flowing mode. The **Fixed page width** button next to **Larger** keeps a fixed engraving width while the surrounding panes open or close. The width setting belongs to this tab. It does not change the score or add an Undo step. The width is 1280 CSS pixels at 100%, 1600 at 125% and 2560 at 200%. Dense measures may need additional space.
 
 Open **Guitar riff, 256 bars**, zoom to 125%, turn on **Fixed page width** and scroll the sheet across and down. Click the same tone on the staff and in TAB, then hide the inspector. The bar layout stays in place. Use the same switch to fit the available space again. The [page tests](test/page-width.chrome.ts) check linked selection, an unfinished fret and late drawings across changes of width.
 
@@ -305,11 +316,11 @@ cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline -
 cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline --release --bins
 ```
 
-Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** replaces the scratch score or a clean project and starts a fresh history. Save or close an edited project before replacing it. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
+Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** adds a tab with a fresh history. The previous score, including unsaved edits, remains open. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
 
 Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 
-A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before replacing the current score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
+A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before opening the imported score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
 
 ### Open an electric guitar
 
@@ -366,6 +377,8 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Score | `F4` | Check the duration of written bars |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |
+| Window | `Ctrl+N`, `Ctrl+W`, `Ctrl+Shift+W` | New score, close current score, close all scores. Use Command on macOS. |
+| Window | `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous score when the window receives the shortcut. A browser or desktop may reserve these keys. |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
 
 When a string cannot play a pitch, the window lists the strings that can. `↑` `↓` and `Enter` choose, `Escape` leaves everything as it was. Other score gestures wait for your choice. The count includes gestures already queued, even an `Enter` typed before the list appeared. Cancelling restores the previous tone. `Ctrl+Z` closes the list like `Escape`. A click selects a note or an empty place once the drawing is current. Resolve a pending fret first with `Enter` or `Escape`. A click on a stale target cannot direct a later fret edit.

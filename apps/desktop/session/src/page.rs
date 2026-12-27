@@ -339,6 +339,8 @@ pub(crate) fn page(
         last_operation,
         song_metadata: project.song_metadata().into(),
         project: None,
+        tabbed: None,
+        scratch_dirty: None,
         clipboard: None,
         constant_quarter_tempo: constant_quarter_tempo(project.timeline().tempo()),
         score: ScoreWindow {

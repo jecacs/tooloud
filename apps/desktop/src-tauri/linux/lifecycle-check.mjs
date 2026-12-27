@@ -26,11 +26,22 @@ async function until(condition, message) {
   }
 }
 
-async function closeWindow() {
+async function closeWindow(app) {
   const pid = editorPid();
   assert.ok(pid, "the compositor never saw the native window");
   await until(() => webKitHelpers().length > 0, "no WebKit helper was observed while the score was open");
   assert.equal(hyprctl("dispatch", 'hl.dsp.window.close({ window = "title:^Too Loud$" })'), "ok");
+  // Both exercises edit an unsaved score. Confirm the close without waiting on a disappearing page.
+  await app.until(() => document.querySelector("dialog[open]"));
+  const confirmed = await app.page(() => {
+    const discard = [...document.querySelectorAll("dialog[open] button")].find(
+      (button) => button.textContent.trim() === "Discard and Close",
+    );
+    if (!discard || discard.disabled) return false;
+    setTimeout(() => discard.click(), 0);
+    return true;
+  });
+  assert.equal(confirmed, true);
   await until(() => !editorPid() && !existsSync(`/proc/${pid}`), `Too Loud (PID ${pid}) stayed after close`);
   await until(() => webKitHelpers().length === 0, "WebKit helpers stayed after close");
 }
@@ -64,7 +75,7 @@ try {
     }, delay);
     return Date.now() + delay;
   });
-  await closeWindow();
+  await closeWindow(first);
   assert.ok(Date.now() < due, "the first WebView took longer to exit than the simulated callback delay");
   console.log("ok  closed the native editor with the simulated meter running and the drawing callback pending");
 } finally {
@@ -98,7 +109,7 @@ try {
       document.querySelector("#caret-text")?.textContent?.includes("fret 0") &&
       document.querySelectorAll(".selection").length === 2,
   );
-  await closeWindow();
+  await closeWindow(reopened);
   console.log(
     "ok  reopened to a blank score with fresh history and working keyboard entry; no WebKit helpers remained",
   );
