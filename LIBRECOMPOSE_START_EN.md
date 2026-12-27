@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Single-tone shortcuts.** Use [I and X on the sheet](apps/desktop/README.md#use-the-editing-palette) to toggle Let ring and Dead note. Verify one member of a chord, Undo and the unchanged neighboring tone.
+
 **27 December 2026 · Direct score zoom.** Open the [zoom menu](apps/desktop/README.md#choose-a-zoom-level), highlight 200% while 125% remains checked and cancel. Check the same note in both views after a committed change.
 
 **27 December 2026 · Linux guitar import.** [Review a standard guitar with a static Overdrive preset](docs/compatibility/import-modern.md#standard-guitar-with-overdrive). Confirm the omissions, open the score and change a fret. Repeat with a different voice or sound automation and verify that the current project stays intact. The Linux session still makes the final eligibility decision.

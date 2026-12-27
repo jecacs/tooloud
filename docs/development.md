@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Single-tone shortcuts.** [Single-tone keys](../apps/desktop/README.md#use-the-editing-palette) share the palette commands and the selected note identity. Beat ranges and incoming tie editing remain separate.
+
 **27 December 2026 · Direct score zoom.** The [score zoom menu](../apps/desktop/README.md#choose-a-zoom-level) uses the same six sizes as the toolbar steps. Fit modes and custom percentages remain open.
 
 **27 December 2026 · S3 on Linux.** Check [GP8 static electric sound settings](compatibility/import-modern.md#standard-guitar-with-overdrive) against written notes, strings and frets. Continue to require full session approval. Unqualified tunings, additional voices and changing sounds retain their existing restrictions. Native Mac import remains open.

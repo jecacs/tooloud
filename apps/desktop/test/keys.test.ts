@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { gestureFor } from "../src/editor/keys.ts";
+import { gestureFor, techniqueShortcut } from "../src/editor/keys.ts";
 
 const key = (key: string, more: Partial<KeyboardEvent> = {}) => ({
   key,
@@ -59,4 +59,29 @@ test("T toggles a tie only on a fresh press without modifiers", () => {
     expect(gestureFor(key("t", { [flag]: true }), false), flag).toBeNull();
     expect(gestureFor(key("t", { [flag]: true }), true), flag).toBeNull();
   }
+});
+
+test.each([
+  ["x", "ч", "KeyX", "dead"],
+  ["i", "ш", "KeyI", "setLetRing"],
+])("%s toggles its technique only on a fresh unmodified press", (letter, foreign, code, kind) => {
+  expect(techniqueShortcut(key(letter))).toBe(kind);
+  expect(techniqueShortcut(key(letter.toUpperCase()))).toBe(kind);
+  expect(techniqueShortcut(key(foreign, { code }))).toBe(kind);
+  for (const flag of [
+    "altKey",
+    "ctrlKey",
+    "metaKey",
+    "shiftKey",
+    "repeat",
+    "isComposing",
+    "defaultPrevented",
+  ] as const) {
+    expect(techniqueShortcut(key(letter, { [flag]: true })), flag).toBeNull();
+  }
+});
+
+test("the platform command modifier still cuts whole bars", () => {
+  expect(gestureFor(key("x", { ctrlKey: true }), false)).toEqual({ do: "bars", command: "cut" });
+  expect(gestureFor(key("x", { metaKey: true }), true)).toEqual({ do: "bars", command: "cut" });
 });

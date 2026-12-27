@@ -1,11 +1,13 @@
 import type { Pitch } from "@too-loud/notation-adapter";
-import type { Gesture } from "./editor.ts";
+import type { Gesture, TechniqueKind } from "./editor.ts";
 
 /** Command on a Mac, Control elsewhere. */
 export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
 
 type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"> &
-  Partial<Pick<KeyboardEvent, "isComposing" | "repeat">>;
+  Partial<Pick<KeyboardEvent, "defaultPrevented" | "isComposing" | "repeat">>;
+
+export const TECHNIQUE_SHORTCUTS: Readonly<Partial<Record<TechniqueKind, string>>> = { dead: "X", setLetRing: "I" };
 
 /** Cyrillic, Greek and other layouts keep the letters of the keys, as shortcuts do everywhere. */
 function latin({ key, code }: Key): string {
@@ -16,6 +18,29 @@ function latin({ key, code }: Key): string {
 export function isSaveShortcut(event: Key & Pick<KeyboardEvent, "isComposing">, mac = isMac): boolean {
   const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return command && !event.isComposing && !event.altKey && !event.shiftKey && latin(event).toLowerCase() === "s";
+}
+
+/** The sheet must resolve these shortcuts against its current tone before creating an edit. */
+export function techniqueShortcut(event: Key): TechniqueKind | null {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    event.repeat ||
+    event.defaultPrevented
+  ) {
+    return null;
+  }
+  switch (latin(event).toUpperCase()) {
+    case TECHNIQUE_SHORTCUTS.dead:
+      return "dead";
+    case TECHNIQUE_SHORTCUTS.setLetRing:
+      return "setLetRing";
+    default:
+      return null;
+  }
 }
 
 /**

@@ -50,13 +50,14 @@ import {
   revisionAtLeast,
   SHEET_WRITES,
   selectedNote,
+  techniqueEdit,
   techniqueTarget,
   tieGesture,
 } from "./editor.ts";
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
-import { gestureFor } from "./keys.ts";
+import { gestureFor, techniqueShortcut } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
 import {
   type PrintedSection,
@@ -543,17 +544,28 @@ export function Score({
   );
 
   const writtenPositionVisible = useCallback(
-    (target: EditorState, note: DynamicGesture["note"]) => {
+    (target: EditorState, note: DynamicGesture["note"], requireUncovered = false) => {
       const outer = sheet.current;
       const inner = host.current;
       if (!outer || !inner || !current || targetHidden() || !acknowledgesDrawing(target)) return false;
       const client = sheetClient(outer);
       const origin = inner.getBoundingClientRect();
-      const visible = (box: Box) =>
-        origin.x + box.x + box.width > client.x &&
-        origin.x + box.x < client.x + client.width &&
-        origin.y + box.y + box.height > client.y &&
-        origin.y + box.y < client.y + client.height;
+      const visible = (box: Box) => {
+        const left = Math.max(origin.x + box.x, client.x);
+        const right = Math.min(origin.x + box.x + box.width, client.x + client.width);
+        const top = Math.max(origin.y + box.y, client.y);
+        const bottom = Math.min(origin.y + box.y + box.height, client.y + client.height);
+        const inView = left < right && top < bottom;
+        if (!inView || !requireUncovered) return inView;
+        const x = (left + right) / 2;
+        const y = (top + bottom) / 2;
+        if (!inner.contains(outer.ownerDocument.elementFromPoint(x, y))) return false;
+        // The opaque status lets pointer events pass through to the drawing.
+        const statusBox = outer
+          .querySelector(":scope > .follow-notice > [role='status']:not(:empty)")
+          ?.getBoundingClientRect();
+        return !statusBox || x < statusBox.left || x >= statusBox.right || y < statusBox.top || y >= statusBox.bottom;
+      };
       if (note !== null) {
         const ink = toneInk(target, note);
         return ink !== undefined && visible(ink);
@@ -890,6 +902,24 @@ export function Score({
       if (event.repeat || !live) return;
       const tie = tieGesture(live);
       if (tie && readyForInput(live, tie)) void performInScore(tie, live);
+      return;
+    }
+    const technique = techniqueShortcut(event);
+    if (technique) {
+      if (!live) return;
+      const edit = techniqueEdit(live, technique);
+      if (!edit || !editor.canSetTechnique(edit)) return;
+      const outer = event.currentTarget;
+      const placed = (target: EditorState) =>
+        sheet.current === outer &&
+        outer.ownerDocument.activeElement === outer &&
+        inputGate.current === readyForInput &&
+        !chooserOpen(editor, target) &&
+        readyForInput(target, edit) &&
+        writtenPositionVisible(target, edit.note, true);
+      if (!placed(live)) return;
+      event.preventDefault();
+      void editor.perform(edit, live.page.score, placed);
       return;
     }
     if (gesture) {

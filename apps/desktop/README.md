@@ -116,6 +116,8 @@ On a wide window the first rhythm row places seven written lengths from whole to
 
 The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
 
+With the sheet focused, select a fretted note and press **I** to let it ring or **X** to make it a dead note. Press the same key again to clear the mark. On a chord, check the selected string in Track before applying the mark. To switch techniques, clear the existing one first. The keys require a visible tone and a finished fret. They leave a whole-bar selection unchanged.
+
 ## Tie two notes
 
 In a blank guitar score enter **0**, **Right**, **0**. Select the first open string on the staff or in TAB. Choose **Tie** in Rhythm or press **T**. The two quarters now sound as one sustained note. The arc appears in both views and each fret remains selectable. Press **T** on the first note again to separate the attacks. Undo restores the connection.
@@ -330,6 +332,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `Alt+↑` `Alt+↓` | The same pitch on the next string |
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
 | Both | `R`, `Delete` | A rest, or remove the note when no bar range is selected |
+| Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |

@@ -18,6 +18,7 @@ import {
   techniqueEdit,
   tieGesture,
 } from "../editor/editor.ts";
+import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
@@ -484,6 +485,7 @@ export function Palette({
             <h3 id="technique-heading">Playing techniques</h3>
             {techniqueKinds.map((kind) => {
               const gesture = techniqueEdit(state, kind);
+              const hint = TECHNIQUE_SHORTCUTS[kind];
               const namedMark = kind === "setLetRing" || kind === "setPalmMute";
               return (
                 <Tool
@@ -491,6 +493,7 @@ export function Palette({
                   label={TECHNIQUES[kind]}
                   pressed={mark === kind}
                   disabled={!techniqueReady || gesture === null}
+                  {...(hint && { hint })}
                   {...(namedMark && { className: "palette-wide-symbol" })}
                   onUse={() => {
                     if (gesture) perform(gesture)();
