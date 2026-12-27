@@ -40,6 +40,12 @@ The detailed grid shows the current window of at most 16 measures, with absolute
 
 The rate comes from the Rust performance map. Equal quarter-note rates at different change points still have one exact value. Distinct rates have no single display value. Imported written tempo markings remain subject to the existing [import policy](s3-import.md). The [MIDI preview](song-preview.md) level and mute act on the normalized local preview bus. They survive switching examples within the window and do not write to the project. Changing the live level uses a 15 ms gain ramp. The project mix, instrument settings and export remain separate.
 
+## Written bar checks
+
+[Check Bar Duration](../../apps/desktop/README.md#check-bar-duration) uses the existing local session read. The window visits up to 16 measures at a time in written order. The [voice projection](../../apps/desktop/session/src/page.rs) includes a cell count and the result of the core gap lookup. A check requires both fields and compares them with the received cells. It does not substitute the nominal time signature for a pickup’s length. Update the host and the desktop together. Render-only fixtures can still omit these fields.
+
+The [reader](../../apps/desktop/src/editor/bar-duration.ts) checks the active session, revision, ordered parts, staves, voices and visible overlap. Missing or contradictory data cannot yield a full result. A new score retires the report. The five-second deadline limits the wait for feedback. An outstanding host read can still finish later. Its answer cannot replace a newer result. The window allows at most two unsettled reads including a retired request.
+
 ## Reproduction and qualification
 
 **UI-01 and the first UI-08 checks.** From the wide setup select **Track** and Guitar 2 at bar 1. Change its opening high E to fret 2, press Enter, then use Alt+Down. Hide and restore the palette. The same note shows written F♯5, sounding F♯4 and string 2 at fret 7. Both signs remain selected. One Undo returns to string 1 at fret 2. Guitar 1 stays on E. The [mounted checks](../../apps/desktop/test/workspace.chrome.ts) exercise both pixel densities, the visible map rows, keyboard focus and the pane thresholds. The [keyboard walkthrough](../../apps/desktop/test/window.chrome.ts) crosses the status field and returns to the score.

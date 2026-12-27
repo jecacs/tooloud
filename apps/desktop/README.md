@@ -145,6 +145,12 @@ Open **Guitar duo, 20 bars**. Select the first open E on Guitar 2 in TAB or on t
 
 Save the project to keep the written dynamics. Read the [storage and playback notes](../../docs/compatibility/written-dynamics.md) before switching to an older build.
 
+## Check bar duration
+
+Focus the score and press **F4**. The report identifies the first incomplete written bar, track and voice. On an instrument with several staves, check the staff as well. Choose **OK** or press **Escape** to return to the same position.
+
+A written rest occupies time. A chord occupies one rhythmic position, regardless of its number of notes. An empty bar or a gap between notes needs more music or an explicit rest. The check looks across the score, including other tracks and bars outside the visible window. It does not insert rests, move the caret or add an Undo step. The editor already rejects overlapping events and durations that would overrun a bar.
+
 ## Enter an eighth-note triplet
 
 Open a blank guitar bar. In **Rhythm**, choose **Eighth** and then **Triplet**. Focus the sheet, enter fret **3**, press **Right**, enter **5**, press **Right**, enter **7** and press **Right** again. The caret reaches beat 2. Three equal notes have filled one quarter. Toggle **Triplet** again for regular eighths.
@@ -340,6 +346,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `R`, `Delete` | A rest, or remove the note when no bar range is selected |
 | Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone |
 | Score | `Ctrl+Alt+←` / `→` on Linux, `Option+Command+←` / `→` on macOS | Move to the previous or next marked bar |
+| Score | `F4` | Check the duration of written bars |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |

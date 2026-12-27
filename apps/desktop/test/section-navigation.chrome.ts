@@ -164,3 +164,41 @@ test("an offscreen range end is checked without moving the caret, and an oversiz
     await window.page.close();
   }
 });
+
+test("duration checking waits for an offscreen section jump to finish", async () => {
+  const window = await desk.open({ width: 1668, height: 1014 });
+  const { page } = window;
+  let release = () => {};
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await window.choose("guitarDuo");
+    await window.togglePane("Global view");
+    await mark(window, 17, "Bridge");
+    await window.goTo(1);
+    await sheet(window).focus();
+    const check = page.getByRole("dialog", { name: "Check Bar Duration" });
+    await page.route("**/session", async (route) => {
+      if (route.request().postDataJSON().call === "overview") await wait;
+      await route.continue();
+    });
+    const requested = page.waitForRequest((r) => r.url().endsWith("/session") && r.postDataJSON().call === "overview");
+    const calls = sessionCalls(window);
+    await page.keyboard.press(next);
+    await requested;
+    await page.keyboard.press("F4");
+    const opened = await check.isVisible();
+    release();
+    await window.settle();
+    expect(opened).toBe(false);
+    expect(calls).toEqual(["overview", "read"]);
+    expect(await window.text()).toMatch(/^Bar 17, beat 1,/);
+    await window.press("F4");
+    expect(await check.isVisible()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    release();
+    await page.close();
+  }
+});

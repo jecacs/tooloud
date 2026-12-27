@@ -68,6 +68,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **Next selection check · P0.** The current keyboard range covers whole bars. Give a passage its own beat boundaries before changing this gesture. Start with a bar of four attacks and select only beats 2–4 across staff and TAB. Verify that copying, clearing and marking the passage leave beat 1 and the next bar intact. An unavailable operation must leave the entire project intact. Preserve explicit whole-bar selection, part and voice scope, the active chord tone and one Undo. Exercise reverse selection and a triplet at a window boundary.
 
+[Check Bar Duration](../../apps/desktop/README.md#check-bar-duration) reads written pages in bounded windows. Keep the [first gap](../../apps/desktop/test/bar-duration.chrome.ts) distinct from a written rest and discard results when the active score changes.
+
 **04a** Replace the four-column rhythm grid and two-column technique list with eight aligned positions across the main symbol rows. Keep wider actions and short rows. Separate groups with thin rules. Preserve Staff and TAB input, navigation and keyboard shortcuts. The editing tools must stay reachable when the palette is shorter than its contents.
 
 | Order | Group | First action or dependency |

@@ -529,6 +529,9 @@ export class Editor {
 
   songInformationAvailable = (): boolean => !this.#dialogDraft && !this.#dialogEditBlock("song information");
 
+  barDurationAvailable = (): boolean =>
+    !this.#sectionReading && !this.#dialogDraft && !this.#dialogEditBlock("bar duration");
+
   sectionAvailable = (): boolean =>
     !this.#dialogDraft &&
     !this.#dialogEditBlock("the section marker") &&

@@ -1,0 +1,71 @@
+.bar-duration-check {
+  width: min(295px, calc(100vw - 24px));
+  padding: 18px;
+  border: 1px solid var(--panel-rule);
+  border-radius: 12px;
+  background: var(--panel-deep);
+  color: var(--text);
+  color-scheme: dark;
+  box-shadow: 0 8px 26px rgb(0 0 0 / 35%);
+}
+
+.bar-duration-check::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.bar-duration-check[open] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 5px 12px;
+}
+
+.bar-duration-info {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--accent-hover);
+  color: var(--accent-ink);
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.bar-duration-check h2,
+.bar-duration-check p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.bar-duration-check p {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.bar-duration-check form {
+  grid-column: 2;
+  justify-self: end;
+  margin-top: 9px;
+}
+
+.bar-duration-check button {
+  min-width: 46px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bar-duration-check button:hover {
+  background: var(--accent-hover);
+}
+
+.bar-duration-check button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

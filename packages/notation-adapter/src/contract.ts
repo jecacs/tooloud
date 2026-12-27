@@ -98,7 +98,14 @@ export interface BarView {
    * high. Place 0 is the bottom line, 1 the space above it.
    */
   readonly ladder: readonly { readonly place: number; readonly pitch: Pitch }[];
-  readonly voices: readonly { readonly voice: number; readonly cells: readonly Cell[] }[];
+  readonly voices: readonly {
+    readonly voice: number;
+    readonly cells: readonly Cell[];
+    /** Number of projected cells before sending. May be absent in render-only data. */
+    readonly cellCount?: number;
+    /** Result of the Rust gap projection. An absent value gives no completion evidence. */
+    readonly hasGap?: boolean;
+  }[];
   /** Explicit marks, including marks without a note attack. Absent when unmarked. */
   readonly dynamics?: readonly DynamicMark[];
 }

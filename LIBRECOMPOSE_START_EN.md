@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Check bar duration.** Run [Check Bar Duration](apps/desktop/README.md#check-bar-duration) on a blank guitar and on the 256-bar riff. Verify that dismissing the report keeps the caret in place.
+
 **27 December 2026 · Written section navigation.** [Jump between sections](apps/desktop/README.md#jump-between-sections) on either side of a page boundary. Double-click a marked bar number and check the written selection before copying.
 
 **27 December 2026 · Single-tone shortcuts.** Use [I and X on the sheet](apps/desktop/README.md#use-the-editing-palette) to toggle Let ring and Dead note. Verify one member of a chord, Undo and the unchanged neighboring tone.

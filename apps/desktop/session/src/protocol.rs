@@ -858,9 +858,15 @@ pub struct LadderStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VoiceView {
     pub voice: u8,
     pub cells: Vec<Cell>,
+    /// Number of projected cells before the page is sent.
+    pub cell_count: usize,
+    /// The core found empty time in this voice. Absent if the gap projection is incomplete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_gap: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

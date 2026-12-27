@@ -287,7 +287,7 @@ pub(crate) fn page(
                         .events()
                         .iter()
                         .filter(|event| event.position().measure() == measure.id());
-                    let cells = cells(project, names, slot, measure, events, &notes);
+                    let (cells, has_gap) = cells(project, names, slot, measure, events, &notes);
                     if slot == active {
                         let bar = first + offset;
                         let keep = match wanted {
@@ -307,6 +307,8 @@ pub(crate) fn page(
                     }
                     voices.push(VoiceView {
                         voice: voice.number().get(),
+                        cell_count: cells.len(),
+                        has_gap,
                         cells: cells.into_iter().map(|timed| timed.cell).collect(),
                     });
                 }
@@ -457,7 +459,7 @@ fn finding(diagnostic: &Diagnostic) -> String {
 }
 
 /// Lists the events of one voice in one measure and the empty time between
-/// them.
+/// them, with the result of the core gap check when the projection completes.
 fn cells<'a>(
     project: &Project,
     names: &mut Names,
@@ -465,7 +467,7 @@ fn cells<'a>(
     measure: &Measure,
     events: impl Iterator<Item = &'a Event>,
     notes: &HashMap<NoteId, NoteView>,
-) -> Vec<TimedCell> {
+) -> (Vec<TimedCell>, Option<bool>) {
     let mut cells: Vec<TimedCell> = events
         .map(|event| {
             let onset = event.position().offset().value();
@@ -496,8 +498,10 @@ fn cells<'a>(
             }
         })
         .collect();
-    for gap in project.measure_gaps(slot, measure.id()).unwrap_or_default() {
-        let _ = visit_spaces(gap.start.value(), gap.end.value(), |onset, end, value| {
+    let gaps = project.measure_gaps(slot, measure.id());
+    let mut has_gap = gaps.as_ref().map(|gaps| !gaps.is_empty());
+    for gap in gaps.unwrap_or_default() {
+        let projected = visit_spaces(gap.start.value(), gap.end.value(), |onset, end, value| {
             cells.push(TimedCell {
                 onset,
                 end,
@@ -508,9 +512,12 @@ fn cells<'a>(
             });
             Some(())
         });
+        if projected.is_none() {
+            has_gap = None;
+        }
     }
     cells.sort_by_key(|cell| cell.onset);
-    cells
+    (cells, has_gap)
 }
 
 /// Cuts empty time at every quarter note so a blank bar keeps even room.
@@ -887,6 +894,70 @@ mod tests {
                     .find(|entry| entry.place == place)
                     .is_none_or(|entry| entry.pitch != expected.into())
             );
+        }
+    }
+
+    #[test]
+    fn read_reports_projected_cells_and_gaps_for_a_filled_pickup_and_partial_bar() {
+        use librecompose_project_core::{EventId, Score, Staff, TimeSignature, Timeline, Voice};
+
+        let blank = scores::project(ScoreChoice::Guitar).unwrap();
+        let source = &blank.score().unwrap().parts()[0];
+        let [first, second, ..] = blank.timeline().measures() else {
+            panic!("the score must have at least two measures");
+        };
+        let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
+        let pickup = Measure::pickup(
+            first.id(),
+            quarter.length(),
+            TimeSignature::new(4, 4).unwrap(),
+        )
+        .unwrap();
+        let written = [first, second]
+            .into_iter()
+            .enumerate()
+            .map(|(index, measure)| {
+                Event::rest(
+                    EventId::new((index + 1) as u128).unwrap(),
+                    MeasurePosition::new(measure.id(), LocalOffset::ZERO),
+                    quarter,
+                )
+                .unwrap()
+            });
+        let voice = Voice::new(VoiceNumber::new(1).unwrap(), written).unwrap();
+        let staff = Staff::new(source.staves()[0].id(), [voice]).unwrap();
+        let part = Part::new(source.id(), source.instrument().clone(), [staff]).unwrap();
+        let timeline = Timeline::new([pickup, *second]).unwrap();
+        let project =
+            Project::new(blank.id(), timeline, Some(Score::new([part]).unwrap())).unwrap();
+        let request = json!({
+            "first": 1, "count": 2, "voice": 1,
+            "step": {"base": "quarter", "dots": 0, "tuplet": null}
+        });
+        let mut host = Host::default();
+        let initial = host
+            .open_project(project, &serde_json::from_value(request.clone()).unwrap())
+            .unwrap();
+        let read = json!({"call": "read", "session": initial.score.session, "page": request});
+        let answer: Value = serde_json::from_str(&host.answer(&read.to_string())).unwrap();
+        let bars = &answer["ok"]["score"]["parts"][0]["staves"][0]["bars"];
+        for (index, (has_gap, kinds)) in [
+            (false, &["rest"][..]),
+            (true, &["rest", "space", "space", "space"][..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let voice = &bars[index]["voices"][0];
+            assert_eq!(voice["cellCount"], kinds.len());
+            assert_eq!(voice["hasGap"], has_gap);
+            let projected: Vec<_> = voice["cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cell| cell["kind"].as_str().unwrap())
+                .collect();
+            assert_eq!(projected, kinds);
         }
     }
 

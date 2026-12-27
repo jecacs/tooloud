@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Check bar duration.** [Check bar duration](../apps/desktop/README.md#check-bar-duration) inspects written voices across the score. It reports gaps without filling them or changing history.
+
 **27 December 2026 · Written section navigation.** Use [adjacent section shortcuts and range selection](../apps/desktop/README.md#jump-between-sections) across written bars. Section names can repeat. Playback order and written range remain separate.
 
 **27 December 2026 · Single-tone shortcuts.** [Single-tone keys](../apps/desktop/README.md#use-the-editing-palette) share the palette commands and the selected note identity. Beat ranges and incoming tie editing remain separate.
