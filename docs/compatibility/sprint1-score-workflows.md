@@ -12,7 +12,7 @@ Choose **Import score…** and read the review. Accepting a supported import cre
 
 | File | Current coverage |
 |---|---|
-| MusicXML, MXL | The [earlier import matrix](s3-import.md) still describes the written notation and archive checks for these formats. |
+| MusicXML, MXL | The [numbered guitar profile](s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl) requires voice 1 and accepts complete written voices 2 through 4 in their original slots. |
 | GP5, GPX | [Legacy import](import-legacy.md) checks the source fields and guitar setup. GPX is the Guitar Pro 6 filesystem format. |
 | GP7, GP8 | [Modern import](import-modern.md) checks the container and score declarations, including supported static playback data and independently sounded notes under diagrams. |
 

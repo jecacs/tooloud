@@ -4,7 +4,9 @@
 
 ## Current checkpoint
 
-**27 December 2026 · Guitar tracks, voices and full capo.** On Linux, [add a guitar and change its order](../apps/desktop/README.md#manage-guitar-tracks), [write in a second voice](../apps/desktop/README.md#write-in-a-second-voice) and [set a capo](../apps/desktop/README.md#set-a-capo). Check the same notes on the staff and in TAB after Undo, Save and reopen. [Scope and version compatibility](compatibility/track-editor.md#changing-the-guitar-ensemble). Multiple-voice file import, partial capos and native Apple Silicon qualification remain open.
+**27 December 2026 · Numbered guitar voices on import.** Linux opens [complete MusicXML and MXL guitar voices](compatibility/s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl) in their original numbered slots. Try the linked staff and TAB edit in voice 4, Undo, Redo and a fresh reopen. Guitar Pro admission stays on the separately checked source paths.
+
+**27 December 2026 · Guitar tracks, voices and full capo.** On Linux, [add a guitar and change its order](../apps/desktop/README.md#manage-guitar-tracks), [write in a second voice](../apps/desktop/README.md#write-in-a-second-voice) and [set a capo](../apps/desktop/README.md#set-a-capo). Check the same notes on the staff and in TAB after Undo, Save and reopen. [Scope and version compatibility](compatibility/track-editor.md#changing-the-guitar-ensemble). Multiple-voice Guitar Pro import, partial capos and native Apple Silicon qualification remain open.
 
 **27 December 2026 · Local tied guitar import.** [Open an ordinary tie](compatibility/tie-import.md) from MusicXML, MXL or an explicitly qualified GP7 or GP8 score. Check the continuing string, independent neighbors, review approval and a fresh reopen. Mac import qualification remains open.
 

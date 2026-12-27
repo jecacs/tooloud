@@ -918,6 +918,16 @@ fn incomplete_rhythm(candidate: &mut Candidate, location: Option<Location>) {
     );
 }
 
+fn written_measures(events: &[EventData], count: usize) -> Vec<bool> {
+    let mut present = vec![false; count];
+    for event in events.iter().filter(|event| event.grace.is_none()) {
+        if let Some(slot) = present.get_mut(usize::from(event.bar)) {
+            *slot = true;
+        }
+    }
+    present
+}
+
 fn core<T>(result: Result<T, impl std::fmt::Display>) -> Result<T, Issue> {
     result.map_err(|error| Issue::new("coreValidation", error.to_string()))
 }
@@ -1522,10 +1532,11 @@ pub(in crate::import) fn project(
             ));
         }
         let instrument = instrument(&part, electric)?;
+        let standard_setup = instrument.fretted().is_some_and(|fretted| {
+            fretted.capo().fret() == 0 && fretted.tuning() == &Tuning::standard_guitar()
+        });
         let editable_guitar = instrument.fretted().is_some_and(|fretted| {
-            if !electric
-                && (fretted.capo().fret() != 0 || fretted.tuning() != &Tuning::standard_guitar())
-            {
+            if !electric && !standard_setup {
                 candidate.loss(
                     "tuningDisplay",
                     "The capo and alternate tuning are preserved. The editor does not draw them.",
@@ -1535,31 +1546,31 @@ pub(in crate::import) fn project(
             (electric || fretted.tuning().open_strings().len() == 6)
                 && fretted.transposition() == Transposition::OCTAVE_DOWN
         });
-        if !editable_guitar
-            || part.staves.len() != 1
-            || part
-                .staves
-                .iter()
-                .any(|staff| staff.voices.len() != 1 || !staff.voices.contains_key(&1))
-        {
-            candidate.loss(
-                "editorProfile",
-                "Editing requires a supported octave-transposing guitar setup on one staff in voice 1.",
-                None,
-            );
+        let single_staff = part.staves.len() == 1;
+        let numbered_xml = !gp_source && !multipart && standard_setup;
+        let editable_voices = single_staff && {
+            let voices = &part.staves[0].voices;
+            voices.contains_key(&1)
+                && (voices.len() == 1
+                    || numbered_xml
+                        && voices.iter().all(|(&voice, events)| {
+                            voice == 1
+                                || (2..=4).contains(&voice)
+                                    && events.iter().any(|event| event.grace.is_none())
+                        }))
+        };
+        if !editable_guitar || !editable_voices {
+            let message = if gp_source {
+                "Editing requires a supported octave-transposing guitar setup on one staff in voice 1."
+            } else {
+                "Editing requires a supported octave-transposing guitar setup on one staff, with voice 1 and written events in any additional voices 2 through 4."
+            };
+            candidate.loss("editorProfile", message, None);
         }
-        if editable_guitar && part.staves.len() == 1 {
-            let first_voice = part.staves[0].voices.get(&1);
-            let mut occupied = vec![false; data.bars.len()];
-            for event in first_voice
-                .into_iter()
-                .flatten()
-                .filter(|event| event.grace.is_none())
-            {
-                if let Some(slot) = occupied.get_mut(usize::from(event.bar)) {
-                    *slot = true;
-                }
-            }
+        if editable_guitar && single_staff {
+            let voices = &part.staves[0].voices;
+            let first_voice = voices.get(&1).map_or(&[][..], Vec::as_slice);
+            let occupied = written_measures(first_voice, data.bars.len());
             for (index, _) in occupied.iter().enumerate().filter(|&(index, occupied)| {
                 !occupied && blank_start.is_none_or(|start| index < start)
             }) {
@@ -1575,6 +1586,27 @@ pub(in crate::import) fn project(
                     "Every editable measure needs explicit notes or written rests.",
                     Some(location),
                 );
+            }
+            if numbered_xml && editable_voices {
+                for (&voice, events) in voices.range(2..) {
+                    for (index, present) in written_measures(events, data.bars.len())
+                        .into_iter()
+                        .enumerate()
+                    {
+                        // Core fill diagnostics cover partial lanes with events.
+                        // An omitted lane leaves no event to diagnose in this bar.
+                        if !present {
+                            incomplete_rhythm(
+                                candidate,
+                                Some(Location {
+                                    voice,
+                                    measure: index as u16 + 1,
+                                    ..Location::default()
+                                }),
+                            );
+                        }
+                    }
+                }
             }
         }
         let mut staves = Vec::new();
