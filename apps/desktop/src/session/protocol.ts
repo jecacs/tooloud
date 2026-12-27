@@ -80,6 +80,13 @@ export type Edit =
       readonly preserve: RetunePolicy;
       readonly choices: readonly RetuneChoice[];
     }
+  | {
+      readonly do: "setCapo";
+      readonly part: Name;
+      readonly capo: number;
+      readonly preserve: RetunePolicy;
+      readonly choices: readonly RetuneChoice[];
+    }
   | { readonly do: "insertFret"; readonly at: Place; readonly value: WrittenValue; readonly stop: Stop }
   | {
       readonly do: "insertWritten";
@@ -162,7 +169,16 @@ export interface BeatClipboard {
   readonly count: number;
 }
 
+export type GuitarPreset = "guitar" | "electricGuitar6" | "electricGuitar7" | "electricGuitar8" | "electricGuitar9";
+
+export type StructureAction =
+  | { readonly do: "addGuitar"; readonly part: Name; readonly preset: GuitarPreset }
+  | { readonly do: "movePart"; readonly part: Name; readonly direction: "up" | "down" }
+  | { readonly do: "deletePart"; readonly part: Name; readonly confirmed: boolean }
+  | { readonly do: "addVoice"; readonly staff: Name; readonly voice: number };
+
 export type Action =
+  | StructureAction
   | { readonly do: "edit"; readonly edits: readonly Edit[] }
   | { readonly do: "undo" }
   | { readonly do: "redo" }

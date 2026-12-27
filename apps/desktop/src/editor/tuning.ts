@@ -1,38 +1,51 @@
-import type { Clef, Instrument, Pitch } from "@too-loud/notation-adapter";
+import type { Instrument, Pitch } from "@too-loud/notation-adapter";
 
 export const ELECTRIC_HIGHEST_FRET = 24;
 export const MAX_RETUNE_CHOICES = 256;
 
-/** The visible profile. Rust checks the complete instrument before editing. */
-export function editableElectricTuning(instrument: Instrument | undefined, clef: Clef) {
-  return instrument?.kind === "fretted" &&
-    instrument.electricGuitar === true &&
-    instrument.capo === 0 &&
-    (instrument.highestFret === 22 || instrument.highestFret === ELECTRIC_HIGHEST_FRET) &&
-    instrument.strings.length >= 6 &&
-    instrument.strings.length <= 9 &&
-    clef === "trebleOctaveDown"
+export type FrettedInstrument = Extract<Instrument, { kind: "fretted" }>;
+
+/** The projected setup. Rust checks the part's transposition and all hidden project restrictions. */
+export function guitarSetup(instrument: Instrument | undefined): FrettedInstrument | null {
+  if (
+    instrument?.kind !== "fretted" ||
+    (instrument.highestFret !== 22 && instrument.highestFret !== ELECTRIC_HIGHEST_FRET) ||
+    !Number.isInteger(instrument.capo) ||
+    instrument.capo < 0 ||
+    instrument.capo > instrument.highestFret ||
+    !Array.isArray(instrument.strings) ||
+    instrument.strings.length < 6 ||
+    instrument.strings.length > 9 ||
+    !instrument.strings.every(
+      (wire, index) =>
+        wire?.string === index + 1 && validPitch(wire.open, "sounding") && wire.midi === pitchMidi(wire.open),
+    )
+  )
+    return null;
+
+  return instrument.electricGuitar === true ||
+    (instrument.strings.length === 6 && currentTuningPreset(instrument.strings.map(({ open }) => open)) === "standard")
     ? instrument
     : null;
 }
 
-type FrettedInstrument = Extract<Instrument, { kind: "fretted" }>;
+export function editableElectricTuning(instrument: Instrument | undefined): FrettedInstrument | null {
+  return instrument?.kind === "fretted" && instrument.electricGuitar === true ? guitarSetup(instrument) : null;
+}
 
-export function electricNeckChanged(before: Instrument | undefined, after: Instrument | undefined): boolean {
-  const electric = (instrument: Instrument | undefined): instrument is FrettedInstrument =>
-    instrument?.kind === "fretted" && instrument.electricGuitar === true;
+export function frettedNeckChanged(before: Instrument | undefined, after: Instrument | undefined): boolean {
+  if (before === after) return false;
+  if (before?.kind !== "fretted" || after?.kind !== "fretted")
+    return before?.kind === "fretted" || after?.kind === "fretted";
   return (
-    before !== after &&
-    (electric(before) || electric(after)) &&
-    (!electric(before) ||
-      !electric(after) ||
-      before.capo !== after.capo ||
-      before.highestFret !== after.highestFret ||
-      before.strings.length !== after.strings.length ||
-      before.strings.some(({ string, open }, index) => {
-        const next = after.strings[index];
-        return !next || next.string !== string || !samePitch(open, next.open);
-      }))
+    before.electricGuitar !== after.electricGuitar ||
+    before.capo !== after.capo ||
+    before.highestFret !== after.highestFret ||
+    before.strings.length !== after.strings.length ||
+    before.strings.some(({ string, open }, index) => {
+      const next = after.strings[index];
+      return !next || next.string !== string || !samePitch(open, next.open);
+    })
   );
 }
 
@@ -74,7 +87,7 @@ export const samePitch = (a: Pitch, b: Pitch): boolean =>
 export const sameTuning = (a: readonly Pitch[], b: readonly Pitch[]): boolean =>
   a.length === b.length && a.every((pitch, index) => !!b[index] && samePitch(pitch, b[index]));
 
-const midi = ({ step, alteration, octave }: Pitch): number => (octave + 1) * 12 + STEPS[step] + alteration;
+export const pitchMidi = ({ step, alteration, octave }: Pitch): number => (octave + 1) * 12 + STEPS[step] + alteration;
 
 export function validPitch(pitch: Pitch | undefined, limit: "open" | "sounding"): pitch is Pitch {
   if (
@@ -85,7 +98,7 @@ export function validPitch(pitch: Pitch | undefined, limit: "open" | "sounding")
     Math.abs(pitch.alteration) > (limit === "open" ? 1 : 2)
   )
     return false;
-  const number = midi(pitch);
+  const number = pitchMidi(pitch);
   return number >= 0 && number <= (limit === "open" ? MAX_OPEN_MIDI : 127);
 }
 
@@ -105,7 +118,7 @@ function namePitch(number: number, style: AccidentalStyle): string {
 }
 
 export function respellOpenPitch(pitch: Pitch, style: AccidentalStyle): string | undefined {
-  return pitch.alteration === 0 ? undefined : namePitch(midi(pitch), style);
+  return pitch.alteration === 0 ? undefined : namePitch(pitchMidi(pitch), style);
 }
 
 export function stepOpenPitch(
@@ -113,7 +126,7 @@ export function stepOpenPitch(
   semitone: -1 | 1,
   style: AccidentalStyle = pitch.alteration < 0 || (pitch.alteration === 0 && semitone < 0) ? "flats" : "sharps",
 ): string | undefined {
-  const next = midi(pitch) + semitone;
+  const next = pitchMidi(pitch) + semitone;
   if (next < 0 || next > MAX_OPEN_MIDI) return;
   return namePitch(next, style);
 }

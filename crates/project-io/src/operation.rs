@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_OPERATION_BYTES: usize = 128 * 1024;
 const MAX_BATCH: usize = 256;
+const MAX_GUITAR_PARTS: usize = 8;
 const MAX_RETUNE_CHOICES: usize = 256;
 const MAX_ELECTRIC_STRINGS: usize = 9;
 const ELECTRIC_RETUNE_FRETS: u8 = 24;
@@ -106,6 +107,17 @@ pub enum Edit {
     },
     /// Deletes an existing measure.
     DeleteMeasure { measure: MeasureId },
+    /// Appends a supported guitar with one staff and initial voice 1.
+    AddPart { instrument: FrettedInstrument },
+    /// Removes an existing part, including its music, while keeping at least one part.
+    DeletePart { part: PartId },
+    /// Moves a part before an existing anchor or to the end of the score.
+    MovePart {
+        part: PartId,
+        before: Option<PartId>,
+    },
+    /// Creates an empty voice numbered 2 through 4 on an existing staff.
+    AddVoice { staff: StaffId, voice: VoiceNumber },
     /// Places a rest or chord of literal notes in an existing or earlier inserted measure.
     PlaceEvent {
         voice: VoiceSlot,
@@ -215,6 +227,14 @@ impl From<Edit> for Command {
                 form: MeasureFormPlacement::InForm,
             },
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
+            Edit::AddPart { instrument } => Self::AddPart {
+                instrument: InstrumentAssignment::Fretted(instrument),
+                staves: 1,
+                voices_per_staff: 1,
+            },
+            Edit::DeletePart { part } => Self::DeletePart { part },
+            Edit::MovePart { part, before } => Self::MovePart { part, before },
+            Edit::AddVoice { staff, voice } => Self::AddVoice { staff, voice },
             Edit::PlaceEvent {
                 voice,
                 measure,
@@ -349,6 +369,16 @@ impl TryFrom<&Command> for Edit {
                 form: MeasureFormPlacement::InForm,
             } if length == meter.nominal_length() => Self::InsertMeasure { before, meter },
             Command::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
+            Command::AddPart {
+                instrument: InstrumentAssignment::Fretted(ref instrument),
+                staves: 1,
+                voices_per_staff: 1,
+            } => Self::AddPart {
+                instrument: instrument.clone(),
+            },
+            Command::DeletePart { part } => Self::DeletePart { part },
+            Command::MovePart { part, before } => Self::MovePart { part, before },
+            Command::AddVoice { staff, voice } => Self::AddVoice { staff, voice },
             Command::PlaceEvent {
                 voice,
                 measure,
@@ -422,6 +452,16 @@ pub enum Intent {
         /// The existing electric guitar part being retuned.
         part: PartId,
         /// The complete electric guitar specification after the retune.
+        instrument: FrettedInstrument,
+        /// How existing notes adapt, including any explicit string choices.
+        policy: RetunePolicy,
+    },
+    /// Changes a supported guitar's setup as a standalone strict edit.
+    /// Electric 24-fret targets at capo zero use [`Self::RetuneElectric`].
+    RetuneSetup {
+        /// The existing guitar part whose setup is changing.
+        part: PartId,
+        /// The complete guitar specification after the edit.
         instrument: FrettedInstrument,
         /// How existing notes adapt, including any explicit string choices.
         policy: RetunePolicy,
@@ -506,10 +546,21 @@ impl Request {
                 {
                     return Err(Error::Limit("electric retune choices"));
                 }
-                Intent::RetuneElectric {
-                    part: *part,
-                    instrument: instrument.clone(),
-                    policy: policy.clone(),
+                let part = *part;
+                let instrument = instrument.clone();
+                let policy = policy.clone();
+                if legacy_retune_target(&instrument) {
+                    Intent::RetuneElectric {
+                        part,
+                        instrument,
+                        policy,
+                    }
+                } else {
+                    Intent::RetuneSetup {
+                        part,
+                        instrument,
+                        policy,
+                    }
                 }
             }
             Action::Undo => Intent::Undo,
@@ -535,6 +586,11 @@ impl Request {
                 part,
                 instrument,
                 policy,
+            }
+            | Intent::RetuneSetup {
+                part,
+                instrument,
+                policy,
             } => Action::Edit {
                 commands: vec![Command::RetunePart {
                     part: *part,
@@ -557,28 +613,51 @@ impl Request {
     }
 
     pub(crate) fn validate_source(&self, project: &Project) -> Result<(), Error> {
-        let Intent::RetuneElectric {
-            part,
-            instrument,
-            policy,
-        } = &self.intent
-        else {
-            return Ok(());
+        let (part, instrument, policy, legacy) = match &self.intent {
+            Intent::Edit(edits) => {
+                return match (edits.as_slice(), project.score()) {
+                    ([Edit::AddPart { .. }], Some(score))
+                        if score.parts().len() >= MAX_GUITAR_PARTS =>
+                    {
+                        Err(Error::Limit("guitar parts"))
+                    }
+                    ([Edit::DeletePart { part }], Some(score))
+                        if score.parts().len() == 1 && score.part(*part).is_some() =>
+                    {
+                        Err(Error::Invalid("cannot delete the last part"))
+                    }
+                    _ => Ok(()),
+                };
+            }
+            Intent::RetuneElectric {
+                part,
+                instrument,
+                policy,
+            } => (*part, instrument, policy, true),
+            Intent::RetuneSetup {
+                part,
+                instrument,
+                policy,
+            } => (*part, instrument, policy, false),
+            _ => return Ok(()),
         };
         let part = project
             .score()
-            .and_then(|score| score.part(*part))
-            .ok_or(Error::Invalid("electric retune part"))?;
+            .and_then(|score| score.part(part))
+            .ok_or(Error::Invalid(if legacy {
+                "electric retune part"
+            } else {
+                "guitar setup part"
+            }))?;
         let source = part
             .instrument()
             .fretted()
-            .filter(|source| {
-                electric_setup_profile(source)
-                    && matches!(source.highest_fret().get(), 22 | ELECTRIC_RETUNE_FRETS)
-                    && source.tuning().open_strings().len()
-                        == instrument.tuning().open_strings().len()
-            })
-            .ok_or(Error::Invalid("electric retune source"))?;
+            .filter(|source| supports_setup_change(source, instrument))
+            .ok_or(Error::Invalid(if legacy {
+                "electric retune source"
+            } else {
+                "guitar setup source"
+            }))?;
         if let RetunePolicy::PreservePitches { choices } = policy
             && !choices.is_empty()
         {
@@ -600,6 +679,10 @@ pub struct Transaction {
 /// An entity allocated by a successful batch command, in command order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Assigned {
+    /// The new part, issued before its only staff.
+    Part(PartId),
+    /// The new staff, issued immediately after its part.
+    Staff(StaffId),
     /// A note and its event were inserted.
     Note(EventId, NoteId),
     /// A written rest was inserted.
@@ -668,6 +751,12 @@ impl Receipt {
                 let mut assigned = Vec::new();
                 for result in results {
                     match *result {
+                        CommandResult::PartAdded { part, ref staves } => {
+                            let [staff] = staves.as_slice() else {
+                                return Err(Error::Invalid("edit receipt assignments"));
+                            };
+                            assigned.extend([Assigned::Part(part), Assigned::Staff(*staff)]);
+                        }
                         CommandResult::NoteInserted { event, note } => {
                             assigned.push(Assigned::Note(event, note));
                         }
@@ -742,6 +831,7 @@ pub(crate) struct Envelope {
 enum Endpoint {
     Edit(List<EditRecord, MAX_BATCH>),
     RetuneElectric(ElectricRetuneRecord),
+    RetuneSetup(RetuneSetupRecord),
     Undo,
     Redo,
     Restore(VersionWire),
@@ -791,60 +881,123 @@ impl ElectricRetuneRecord {
         instrument: &FrettedInstrument,
         policy: &RetunePolicy,
     ) -> Result<Self, Error> {
-        if !electric_setup_profile(instrument)
-            || instrument.highest_fret().get() != ELECTRIC_RETUNE_FRETS
-        {
+        if !legacy_retune_target(instrument) {
             return Err(Error::Invalid("electric retune target"));
         }
-        let opens = instrument.tuning().open_strings();
-        if opens.iter().any(|pitch| {
-            pitch.midi() > MAX_OPEN_MIDI
-                || matches!(
-                    pitch.alteration(),
-                    Alteration::DoubleFlat | Alteration::DoubleSharp
-                )
-        }) {
-            return Err(Error::Invalid("electric retune open pitch"));
+        validate_electric_opens(instrument)?;
+        Ok(Self {
+            part: Hex(part.to_bytes()),
+            instrument: FrettedRecord::from_fretted(instrument)?,
+            policy: RetunePolicyRecord::from_policy(policy, instrument)?,
+        })
+    }
+
+    fn into_intent(self) -> Result<Intent, Error> {
+        let policy = self.policy.into_policy()?;
+        Ok(Intent::RetuneElectric {
+            part: PartId::from_bytes(self.part.0)?,
+            instrument: self.instrument.into_fretted(true)?,
+            policy,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetuneSetupRecord {
+    part: Id,
+    instrument: GuitarRecord,
+    policy: RetunePolicyRecord,
+}
+
+impl RetuneSetupRecord {
+    fn new(
+        part: PartId,
+        instrument: &FrettedInstrument,
+        policy: &RetunePolicy,
+    ) -> Result<Self, Error> {
+        if !guitar_setup_profile(instrument) || legacy_retune_target(instrument) {
+            return Err(Error::Invalid("guitar setup target"));
         }
-        let policy = match policy {
+        if instrument.is_electric_guitar() {
+            validate_electric_opens(instrument)?;
+        }
+        Ok(Self {
+            part: Hex(part.to_bytes()),
+            instrument: GuitarRecord::from_instrument(instrument)?,
+            policy: RetunePolicyRecord::from_policy(policy, instrument)?,
+        })
+    }
+
+    fn into_intent(self) -> Result<Intent, Error> {
+        Ok(Intent::RetuneSetup {
+            part: PartId::from_bytes(self.part.0)?,
+            instrument: self.instrument.into_instrument()?,
+            policy: self.policy.into_policy()?,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum GuitarRecord {
+    Fretted(FrettedRecord<MAX_ELECTRIC_STRINGS>),
+    ElectricGuitar(FrettedRecord<MAX_ELECTRIC_STRINGS>),
+}
+
+impl GuitarRecord {
+    fn from_instrument(instrument: &FrettedInstrument) -> Result<Self, Error> {
+        let record = FrettedRecord::from_fretted(instrument)?;
+        Ok(if instrument.is_electric_guitar() {
+            Self::ElectricGuitar(record)
+        } else {
+            Self::Fretted(record)
+        })
+    }
+
+    fn into_instrument(self) -> Result<FrettedInstrument, Error> {
+        match self {
+            Self::Fretted(record) => record.into_fretted(false),
+            Self::ElectricGuitar(record) => record.into_fretted(true),
+        }
+    }
+}
+
+impl RetunePolicyRecord {
+    fn from_policy(policy: &RetunePolicy, instrument: &FrettedInstrument) -> Result<Self, Error> {
+        match policy {
             RetunePolicy::PreserveFrets { fallback_key } if fallback_key.fifths() == 0 => {
-                RetunePolicyRecord::PreserveFrets(0)
+                Ok(Self::PreserveFrets(0))
             }
             RetunePolicy::PreserveFrets { .. } => {
-                return Err(Error::Invalid("electric retune fallback key"));
+                Err(Error::Invalid("electric retune fallback key"))
             }
             RetunePolicy::PreservePitches { choices } => {
                 if choices.len() > MAX_RETUNE_CHOICES {
                     return Err(Error::Limit("electric retune choices"));
                 }
                 let mut notes = HashSet::with_capacity(choices.len());
+                let count = instrument.tuning().open_strings().len();
                 let choices = choices
                     .iter()
                     .map(|choice| {
-                        if !notes.insert(choice.note)
-                            || usize::from(choice.string.get()) > opens.len()
-                        {
+                        if !notes.insert(choice.note) || usize::from(choice.string.get()) > count {
                             return Err(Error::Invalid("electric retune choice"));
                         }
                         Ok((Hex(choice.note.to_bytes()), choice.string.get()))
                     })
                     .collect::<Result<_, _>>()?;
-                RetunePolicyRecord::PreservePitches(List(choices))
+                Ok(Self::PreservePitches(List(choices)))
             }
-        };
-        Ok(Self {
-            part: Hex(part.to_bytes()),
-            instrument: FrettedRecord::from_fretted(instrument)?,
-            policy,
-        })
+        }
     }
 
-    fn into_intent(self) -> Result<Intent, Error> {
-        let policy = match self.policy {
-            RetunePolicyRecord::PreserveFrets(fifths) => RetunePolicy::PreserveFrets {
+    fn into_policy(self) -> Result<RetunePolicy, Error> {
+        Ok(match self {
+            Self::PreserveFrets(fifths) => RetunePolicy::PreserveFrets {
                 fallback_key: KeySignature::new(fifths)?,
             },
-            RetunePolicyRecord::PreservePitches(choices) => RetunePolicy::PreservePitches {
+            Self::PreservePitches(choices) => RetunePolicy::PreservePitches {
                 choices: choices
                     .0
                     .into_iter()
@@ -856,20 +1009,73 @@ impl ElectricRetuneRecord {
                     })
                     .collect::<Result<_, Error>>()?,
             },
-        };
-        Ok(Intent::RetuneElectric {
-            part: PartId::from_bytes(self.part.0)?,
-            instrument: self.instrument.into_fretted(true)?,
-            policy,
         })
     }
 }
 
-fn electric_setup_profile(instrument: &FrettedInstrument) -> bool {
+fn legacy_retune_target(instrument: &FrettedInstrument) -> bool {
     instrument.is_electric_guitar()
+        && guitar_setup_profile(instrument)
         && instrument.capo() == Capo::NONE
-        && instrument.transposition() == Transposition::OCTAVE_DOWN
-        && (6..=MAX_ELECTRIC_STRINGS).contains(&instrument.tuning().open_strings().len())
+        && instrument.highest_fret().get() == ELECTRIC_RETUNE_FRETS
+}
+
+fn guitar_setup_profile(instrument: &FrettedInstrument) -> bool {
+    instrument.transposition() == Transposition::OCTAVE_DOWN
+        && matches!(instrument.highest_fret().get(), 22 | ELECTRIC_RETUNE_FRETS)
+        && if instrument.is_electric_guitar() {
+            (6..=MAX_ELECTRIC_STRINGS).contains(&instrument.tuning().open_strings().len())
+        } else {
+            *instrument.tuning() == Tuning::standard_guitar()
+        }
+}
+
+fn validate_new_guitar(instrument: &FrettedInstrument) -> Result<(), Error> {
+    if !(legacy_retune_target(instrument)
+        || (!instrument.is_electric_guitar()
+            && guitar_setup_profile(instrument)
+            && instrument.capo() == Capo::NONE
+            && instrument.highest_fret().get() == 22))
+    {
+        return Err(Error::Invalid("new guitar instrument"));
+    }
+    if instrument.is_electric_guitar() {
+        validate_electric_opens(instrument)?;
+    }
+    Ok(())
+}
+
+fn validate_electric_opens(instrument: &FrettedInstrument) -> Result<(), Error> {
+    if instrument.tuning().open_strings().iter().any(|pitch| {
+        pitch.midi() > MAX_OPEN_MIDI
+            || matches!(
+                pitch.alteration(),
+                Alteration::DoubleFlat | Alteration::DoubleSharp
+            )
+    }) {
+        return Err(Error::Invalid("electric retune open pitch"));
+    }
+    Ok(())
+}
+
+fn supports_setup_change(source: &FrettedInstrument, target: &FrettedInstrument) -> bool {
+    if !guitar_setup_profile(source)
+        || source.is_electric_guitar() != target.is_electric_guitar()
+        || source.tuning().open_strings().len() != target.tuning().open_strings().len()
+    {
+        return false;
+    }
+    let same_tuning = source.tuning() == target.tuning();
+    let same_neck = source.highest_fret() == target.highest_fret();
+    if source.capo() != target.capo() {
+        return same_tuning && same_neck;
+    }
+    // An unchanged clamp permits the existing electric tuning upgrade.
+    // The legacy zero-capo operation also permits the neck upgrade alone.
+    (same_tuning && same_neck)
+        || (target.is_electric_guitar()
+            && target.highest_fret().get() == ELECTRIC_RETUNE_FRETS
+            && (!same_tuning || target.capo() == Capo::NONE))
 }
 
 fn validate_retune_choices(
@@ -896,7 +1102,9 @@ fn validate_retune_choices(
             .ok_or_else(invalid)?;
         // Compare pitch and stop as the core does even when the legacy stop
         // is beyond the old neck. A valid new stop can repair that finding.
-        let old_pitch = u16::from(old_open.midi()) + u16::from(original.fret().get());
+        let old_pitch = u16::from(old_open.midi())
+            + u16::from(source.capo().fret())
+            + u16::from(original.fret().get());
         let stops = target.fingerings_for(midi);
         if old_pitch != u16::from(midi)
             || stops.iter().any(|stop| stop.string() == original.string())
@@ -932,6 +1140,10 @@ enum EditRecord {
     DeleteEvent(Id),
     InsertMeasure(Option<Id>, (u8, u8)),
     DeleteMeasure(Id),
+    AddPart(GuitarRecord),
+    DeletePart(Id),
+    MovePart(Id, PartDestination),
+    AddVoice(Slot),
     PlaceEvent(
         Slot,
         MeasureReference,
@@ -945,6 +1157,13 @@ enum EditRecord {
     SetWrittenKey(Id, Id, i8),
     SetDynamic(Id, Position, Option<u8>, Level),
     RemoveDynamic(Id, Position, Option<u8>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum PartDestination {
+    Before(Id),
+    Append,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1098,6 +1317,18 @@ impl EditRecord {
                 (meter.numerator(), meter.denominator()),
             ),
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure(Hex(measure.to_bytes())),
+            Edit::AddPart { instrument } => {
+                Self::AddPart(GuitarRecord::from_instrument(&instrument)?)
+            }
+            Edit::DeletePart { part } => Self::DeletePart(Hex(part.to_bytes())),
+            Edit::MovePart { part, before } => Self::MovePart(
+                Hex(part.to_bytes()),
+                match before {
+                    Some(anchor) => PartDestination::Before(Hex(anchor.to_bytes())),
+                    None => PartDestination::Append,
+                },
+            ),
+            Edit::AddVoice { staff, voice } => Self::AddVoice(slot(VoiceSlot::new(staff, voice))),
             Edit::PlaceEvent {
                 voice,
                 measure,
@@ -1227,6 +1458,26 @@ impl EditRecord {
             Self::DeleteMeasure(measure) => Edit::DeleteMeasure {
                 measure: MeasureId::from_bytes(measure.0)?,
             },
+            Self::AddPart(instrument) => Edit::AddPart {
+                instrument: instrument.into_instrument()?,
+            },
+            Self::DeletePart(part) => Edit::DeletePart {
+                part: PartId::from_bytes(part.0)?,
+            },
+            Self::MovePart(part, destination) => Edit::MovePart {
+                part: PartId::from_bytes(part.0)?,
+                before: match destination {
+                    PartDestination::Before(anchor) => Some(PartId::from_bytes(anchor.0)?),
+                    PartDestination::Append => None,
+                },
+            },
+            Self::AddVoice(voice) => {
+                let slot = slot(voice)?;
+                Edit::AddVoice {
+                    staff: slot.staff(),
+                    voice: slot.voice(),
+                }
+            }
             Self::PlaceEvent(voice, measure, offset, value, notes) => Edit::PlaceEvent {
                 voice: slot(voice)?,
                 measure: measure.into_reference()?,
@@ -1278,6 +1529,22 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
     let mut identities = 0;
     for (index, edit) in edits.iter().enumerate() {
         let issued = match edit {
+            Edit::AddPart { instrument } => {
+                validate_single_structure_edit(edits)?;
+                validate_new_guitar(instrument)?;
+                2
+            }
+            Edit::AddVoice { voice, .. } => {
+                validate_single_structure_edit(edits)?;
+                if !(2..=4).contains(&voice.get()) {
+                    return Err(Error::Invalid("new guitar voice number"));
+                }
+                0
+            }
+            Edit::DeletePart { .. } | Edit::MovePart { .. } => {
+                validate_single_structure_edit(edits)?;
+                0
+            }
             Edit::InsertNote { .. } => 2,
             Edit::InsertRest { .. } | Edit::AddChordTone { .. } | Edit::InsertMeasure { .. } => 1,
             Edit::PlaceEvent { measure, notes, .. } => {
@@ -1302,6 +1569,13 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
         if identities > MAX_ASSIGNED {
             return Err(Error::Limit("edit assigned identities"));
         }
+    }
+    Ok(())
+}
+
+fn validate_single_structure_edit(edits: &[Edit]) -> Result<(), Error> {
+    if edits.len() != 1 {
+        return Err(Error::Invalid("guitar structure edit must stand alone"));
     }
     Ok(())
 }
@@ -1334,7 +1608,7 @@ fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Er
     let mismatch = || Error::Invalid("edit receipt assignments");
     let edits = match intent {
         Intent::Edit(edits) => edits.as_slice(),
-        Intent::RetuneElectric { .. } | Intent::Restore(_) => &[],
+        Intent::RetuneElectric { .. } | Intent::RetuneSetup { .. } | Intent::Restore(_) => &[],
         _ => return Err(mismatch()),
     };
     let mut assigned = assigned.iter().copied();
@@ -1348,6 +1622,20 @@ fn validate_assignments(intent: &Intent, assigned: &[Assigned]) -> Result<(), Er
     };
     for edit in edits {
         match edit {
+            Edit::AddPart { .. } => {
+                let (Some(Assigned::Part(part)), Some(Assigned::Staff(staff))) =
+                    (assigned.next(), assigned.next())
+                else {
+                    return Err(mismatch());
+                };
+                if u128::from_be_bytes(part.to_bytes()).checked_add(1)
+                    != Some(u128::from_be_bytes(staff.to_bytes()))
+                {
+                    return Err(mismatch());
+                }
+                issued(part.to_bytes())?;
+                issued(staff.to_bytes())?;
+            }
             Edit::InsertNote { .. } => {
                 let Some(Assigned::Note(event, note)) = assigned.next() else {
                     return Err(mismatch());
@@ -1418,6 +1706,11 @@ impl Envelope {
                 instrument,
                 policy,
             } => Endpoint::RetuneElectric(ElectricRetuneRecord::new(*part, instrument, policy)?),
+            Intent::RetuneSetup {
+                part,
+                instrument,
+                policy,
+            } => Endpoint::RetuneSetup(RetuneSetupRecord::new(*part, instrument, policy)?),
             Intent::Undo => Endpoint::Undo,
             Intent::Redo => Endpoint::Redo,
             Intent::Restore(version) => Endpoint::Restore((*version).into()),
@@ -1459,6 +1752,7 @@ impl Envelope {
                         .collect::<Result<_, _>>()?,
                 ),
                 Endpoint::RetuneElectric(retune) => retune.into_intent()?,
+                Endpoint::RetuneSetup(retune) => retune.into_intent()?,
                 Endpoint::Undo => Intent::Undo,
                 Endpoint::Redo => Intent::Redo,
                 Endpoint::Restore(version) => Intent::Restore(version.into_version()?),
@@ -1495,6 +1789,8 @@ enum EffectRecord {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum AssignedRecord {
+    Part(Id),
+    Staff(Id),
     Note(Id, Id),
     Rest(Id),
     ChordTone(Id, Id),
@@ -1506,6 +1802,8 @@ enum AssignedRecord {
 impl From<Assigned> for AssignedRecord {
     fn from(assigned: Assigned) -> Self {
         match assigned {
+            Assigned::Part(part) => Self::Part(Hex(part.to_bytes())),
+            Assigned::Staff(staff) => Self::Staff(Hex(staff.to_bytes())),
             Assigned::Note(event, note) => Self::Note(Hex(event.to_bytes()), Hex(note.to_bytes())),
             Assigned::Rest(event) => Self::Rest(Hex(event.to_bytes())),
             Assigned::ChordTone(event, note) => {
@@ -1523,6 +1821,8 @@ impl From<Assigned> for AssignedRecord {
 impl AssignedRecord {
     fn into_assigned(self) -> Result<Assigned, Error> {
         Ok(match self {
+            Self::Part(part) => Assigned::Part(PartId::from_bytes(part.0)?),
+            Self::Staff(staff) => Assigned::Staff(StaffId::from_bytes(staff.0)?),
             Self::Note(event, note) => {
                 Assigned::Note(EventId::from_bytes(event.0)?, NoteId::from_bytes(note.0)?)
             }
@@ -1595,6 +1895,10 @@ impl Recorded {
             })
         };
         let effect = match (&request.intent, result.effect) {
+            (Intent::Edit(edits), EffectRecord::Edited(..)) if matches!(edits.as_slice(), [Edit::MovePart { part, before: Some(anchor) }] if part == anchor) =>
+            {
+                return Err(Error::Invalid("edited self-anchored part move"));
+            }
             // A batch cannot recreate a deleted measure or directly delete an
             // identity it just issued. Removing a placed event with its
             // containing measure still changes the grid.
@@ -1605,6 +1909,9 @@ impl Recorded {
                         Edit::InsertMeasure { .. }
                             | Edit::DeleteMeasure { .. }
                             | Edit::PlaceEvent { .. }
+                            | Edit::AddPart { .. }
+                            | Edit::DeletePart { .. }
+                            | Edit::AddVoice { .. }
                     )
                 }) =>
             {
@@ -1620,11 +1927,26 @@ impl Recorded {
                 return Err(Error::Invalid("unchanged electric retune with choices"));
             }
             (
-                Intent::Edit(_) | Intent::RetuneElectric { .. } | Intent::Restore(_),
+                Intent::RetuneSetup {
+                    policy: RetunePolicy::PreservePitches { choices },
+                    ..
+                },
+                EffectRecord::Unchanged,
+            ) if !choices.is_empty() => {
+                return Err(Error::Invalid("unchanged guitar setup with choices"));
+            }
+            (
+                Intent::Edit(_)
+                | Intent::RetuneElectric { .. }
+                | Intent::RetuneSetup { .. }
+                | Intent::Restore(_),
                 EffectRecord::Unchanged,
             ) => Effect::Unchanged,
             (
-                Intent::Edit(_) | Intent::RetuneElectric { .. } | Intent::Restore(_),
+                Intent::Edit(_)
+                | Intent::RetuneElectric { .. }
+                | Intent::RetuneSetup { .. }
+                | Intent::Restore(_),
                 EffectRecord::Edited(id, assigned),
             ) => {
                 let assigned: Vec<_> = assigned
@@ -1715,6 +2037,352 @@ mod tests {
             expected: Revision::INITIAL,
             intent: Intent::Edit(edits),
         }
+    }
+
+    #[test]
+    fn guitar_structure_receipts_require_the_exact_shape_and_consecutive_assignments() {
+        let instrument = FrettedInstrument::standard_guitar(Capo::NONE).unwrap();
+        let add = request(vec![Edit::AddPart { instrument }]);
+        let wire = String::from_utf8(add.to_bytes().unwrap()).unwrap();
+        let transaction = Transaction {
+            session: add.session,
+            id: TransactionId::new(1).unwrap(),
+        };
+        let part = |value| Assigned::Part(PartId::new(value).unwrap());
+        let staff = |value| Assigned::Staff(StaffId::new(value).unwrap());
+        let correct = [part(9), staff(10)];
+        let edited = Receipt::at(
+            &add,
+            2,
+            Revision::new(1),
+            Effect::Edited(transaction, correct.to_vec()),
+        );
+        assert_eq!(
+            Recorded::new(wire.as_bytes().to_vec(), &edited)
+                .unwrap()
+                .validate()
+                .unwrap(),
+            (add.clone(), edited.clone())
+        );
+
+        for assignments in [
+            vec![],
+            vec![part(9)],
+            vec![staff(9), part(10)],
+            vec![part(9), staff(9)],
+            vec![part(10), staff(9)],
+            vec![part(9), staff(11)],
+            vec![part(u128::MAX), staff(1)],
+            vec![part(9), staff(10), staff(11)],
+        ] {
+            let forged = Receipt::at(
+                &add,
+                2,
+                Revision::new(1),
+                Effect::Edited(transaction, assignments),
+            );
+            assert!(matches!(
+                Recorded::new(wire.as_bytes().to_vec(), &forged)
+                    .unwrap()
+                    .validate(),
+                Err(Error::Invalid("edit receipt assignments"))
+            ));
+        }
+        let mut record = Recorded::new(wire.as_bytes().to_vec(), &edited).unwrap();
+        let result = String::from_utf8(record.result).unwrap();
+        record.result = result
+            .replace(
+                r#""part":"00000000000000000000000000000009""#,
+                r#""part":"00000000000000000000000000000000""#,
+            )
+            .into_bytes();
+        assert_ne!(record.result, result.as_bytes());
+        record.checksum = record_digest(&record.envelope, &record.result);
+        assert!(matches!(
+            record.validate(),
+            Err(Error::Value(ValueError::NilIdentity))
+        ));
+
+        for (old, bad) in [
+            (r#""highest":22"#, r#""highest":24"#),
+            (r#""highest":22"#, r#""highest":22,"voices":1"#),
+            (r#""highest":22"#, r#""highest":22,"highest":22"#),
+            (r#""capo":0"#, r#""capo":1"#),
+            (r#""transpose":[-7,-12]"#, r#""transpose":[0,0]"#),
+            (r#""e","natural",4"#, r#""e","flat",4"#),
+            (r#""add_part":{"fretted""#, r#""add_part":{"piano""#),
+        ] {
+            let forged = wire.replacen(old, bad, 1);
+            assert_ne!(forged, wire);
+            let error = Recorded::new(forged.into_bytes(), &edited)
+                .unwrap()
+                .validate()
+                .unwrap_err();
+            assert!(!matches!(error, Error::Invalid("receipt checksum")));
+        }
+
+        let existing = PartId::new(5).unwrap();
+        let deleted = request(vec![Edit::DeletePart { part: existing }]);
+        let voice = request(vec![Edit::AddVoice {
+            staff: StaffId::new(6).unwrap(),
+            voice: VoiceNumber::new(4).unwrap(),
+        }]);
+        for intent in [&add, &deleted, &voice] {
+            let unchanged = Receipt::at(intent, 2, Revision::INITIAL, Effect::Unchanged);
+            assert!(matches!(
+                Recorded::new(intent.to_bytes().unwrap(), &unchanged)
+                    .unwrap()
+                    .validate(),
+                Err(Error::Invalid("unchanged structural edit receipt"))
+            ));
+        }
+        let bad_revision = Receipt::at(
+            &add,
+            2,
+            Revision::new(2),
+            Effect::Edited(transaction, correct.to_vec()),
+        );
+        assert!(matches!(
+            Recorded::new(add.to_bytes().unwrap(), &bad_revision)
+                .unwrap()
+                .validate(),
+            Err(Error::Invalid("receipt revision or generation"))
+        ));
+
+        let self_anchor = request(vec![Edit::MovePart {
+            part: existing,
+            before: Some(existing),
+        }]);
+        let moved = Receipt::at(
+            &self_anchor,
+            2,
+            Revision::new(1),
+            Effect::Edited(transaction, vec![]),
+        );
+        assert!(matches!(
+            Recorded::new(self_anchor.to_bytes().unwrap(), &moved)
+                .unwrap()
+                .validate(),
+            Err(Error::Invalid("edited self-anchored part move"))
+        ));
+        let append = request(vec![Edit::MovePart {
+            part: existing,
+            before: None,
+        }]);
+        let appended = Receipt::at(&append, 2, Revision::INITIAL, Effect::Unchanged);
+        let wire = String::from_utf8(append.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            Recorded::new(wire.as_bytes().to_vec(), &appended)
+                .unwrap()
+                .validate()
+                .unwrap(),
+            (append, appended.clone())
+        );
+        for bad in [
+            "",
+            ",null",
+            ",[\"append\"]",
+            ",\"append\",null",
+            ",{\"before\":null}",
+        ] {
+            let forged = wire.replacen(",\"append\"", bad, 1);
+            assert_ne!(forged, wire);
+            let error = Recorded::new(forged.into_bytes(), &appended)
+                .unwrap()
+                .validate()
+                .unwrap_err();
+            assert!(!matches!(error, Error::Invalid("receipt checksum")));
+        }
+    }
+
+    #[test]
+    fn a_setup_target_has_one_envelope_and_setup_receipts_are_strict() {
+        let electric = |capo| {
+            FrettedInstrument::electric_guitar(
+                Tuning::standard_guitar(),
+                Fret::new(24),
+                Capo::at_fret(capo),
+                Transposition::OCTAVE_DOWN,
+            )
+            .unwrap()
+        };
+        let mut request = request(vec![]);
+        let part = PartId::new(5).unwrap();
+        let policy = RetunePolicy::PreservePitches {
+            choices: vec![RetuneChoice {
+                note: NoteId::new(7).unwrap(),
+                string: StringNumber::new(2).unwrap(),
+            }],
+        };
+        request.intent = Intent::RetuneSetup {
+            part,
+            instrument: electric(2),
+            policy: policy.clone(),
+        };
+        let setup = String::from_utf8(request.to_bytes().unwrap()).unwrap();
+        let transaction = Transaction {
+            session: request.session,
+            id: TransactionId::new(1).unwrap(),
+        };
+        let edited = Receipt::at(
+            &request,
+            2,
+            Revision::new(1),
+            Effect::Edited(transaction, vec![]),
+        );
+        let record = |wire: &str, receipt: &Receipt| {
+            Recorded::new(wire.as_bytes().to_vec(), receipt).unwrap()
+        };
+        assert_eq!(
+            record(&setup, &edited).validate().unwrap(),
+            (request.clone(), edited.clone())
+        );
+        let unchanged = Receipt::at(&request, 2, Revision::INITIAL, Effect::Unchanged);
+        assert!(matches!(
+            record(&setup, &unchanged).validate(),
+            Err(Error::Invalid("unchanged guitar setup with choices"))
+        ));
+
+        let legacy_target_in_setup = setup.replacen(r#""capo":2"#, r#""capo":0"#, 1);
+        assert!(matches!(
+            record(&legacy_target_in_setup, &edited).validate(),
+            Err(Error::Invalid("guitar setup target"))
+        ));
+        request.intent = Intent::RetuneElectric {
+            part,
+            instrument: electric(0),
+            policy,
+        };
+        let legacy = String::from_utf8(request.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            record(&legacy, &edited).validate().unwrap(),
+            (request, edited.clone())
+        );
+        let capo_in_legacy = legacy.replacen(r#""capo":0"#, r#""capo":2"#, 1);
+        assert!(matches!(
+            record(&capo_in_legacy, &edited).validate(),
+            Err(Error::Invalid("electric retune target"))
+        ));
+
+        for (old, bad) in [
+            (r#""capo":2"#, r#""capo":2,"extra":false"#),
+            (r#""capo":2"#, r#""capo":2,"capo":2"#),
+            (r#""capo":2"#, r#""capo":25"#),
+            (r#""highest":24"#, r#""highest":25"#),
+            (
+                r#""instrument":{"electric_guitar""#,
+                r#""instrument":{"piano""#,
+            ),
+            (
+                r#""policy":{"preserve_pitches""#,
+                r#""policy":{"preserve_frets":0,"preserve_pitches""#,
+            ),
+            (r#"",2]]"#, r#"",2,3]]"#),
+            (
+                r#""endpoint":{"retune_setup""#,
+                r#""endpoint":{"edit":[],"retune_setup""#,
+            ),
+        ] {
+            let forged = setup.replacen(old, bad, 1);
+            assert_ne!(forged, setup);
+            let error = record(&forged, &edited).validate().unwrap_err();
+            assert!(!matches!(error, Error::Invalid("receipt checksum")));
+        }
+    }
+
+    #[test]
+    fn a_post_allocation_guitar_refusal_durably_retires_both_ids() {
+        use crate::codec::{MAX_SNAPSHOT, Snapshot};
+
+        let measure = MeasureId::new(1).unwrap();
+        let staff = StaffId::new(2).unwrap();
+        let voice = VoiceNumber::new(1).unwrap();
+        let guitar = FrettedInstrument::standard_guitar(Capo::NONE).unwrap();
+        let length = OrdinaryLength::new(Rational::new(70_000, 1).unwrap()).unwrap();
+        let timeline = Timeline::new([Measure::new(measure, length)]).unwrap();
+        let make = |count: i64| {
+            let events = (0..count).map(|quarter| {
+                let offset = LocalOffset::new(Rational::new(quarter, 1).unwrap()).unwrap();
+                Event::rest(
+                    EventId::new(u128::try_from(quarter).unwrap() + 100).unwrap(),
+                    MeasurePosition::new(measure, offset),
+                    fixture::quarter(),
+                )
+                .unwrap()
+            });
+            let part = Part::new(
+                PartId::new(3).unwrap(),
+                InstrumentAssignment::Fretted(guitar.clone()),
+                [Staff::new(staff, [Voice::new(voice, events).unwrap()]).unwrap()],
+            )
+            .unwrap();
+            Project::new(
+                ProjectId::new(1).unwrap(),
+                timeline.clone(),
+                Some(Score::new([part]).unwrap()),
+            )
+            .unwrap()
+        };
+        // Fixed-width serial IDs and equal-width offsets make these size steps constant.
+        let first = Snapshot::new(make(10_000)).unwrap().payload.len();
+        let second = Snapshot::new(make(10_001)).unwrap().payload.len();
+        let fits = 10_000 + i64::try_from((MAX_SNAPSHOT - first) / (second - first)).unwrap();
+        let path = fixture::TempProject::new().unwrap();
+        let initial = make(fits - 1);
+        let initial_mark = u128::from_be_bytes(initial.identity_watermark());
+        let mut writer = Writer::create(path.path(), initial.clone(), &[]).unwrap();
+        fixture::save(&mut writer, 1);
+        let new_voice = writer.request(
+            fixture::op(2),
+            Intent::Edit(vec![Edit::AddVoice {
+                staff,
+                voice: VoiceNumber::new(4).unwrap(),
+            }]),
+        );
+        writer.submit(&new_voice).unwrap();
+        writer
+            .submit(&writer.request(fixture::op(3), Intent::Undo))
+            .unwrap();
+        let add = Intent::Edit(vec![Edit::AddPart { instrument: guitar }]);
+        let over = writer.request(fixture::op(4), add.clone());
+        let revision = writer.current().unwrap().revision();
+        let generation = writer.generation();
+        assert!(matches!(
+            writer.submit(&over),
+            Err(Error::Limit("record bytes"))
+        ));
+        assert!(writer.lookup(&over).unwrap().is_none());
+        assert_eq!(writer.current(), Some(&initial));
+        assert_eq!(writer.current().unwrap().revision(), revision);
+        assert_eq!(writer.generation(), generation + 1);
+        assert_eq!(writer.history(), (0, 1));
+        let retired = (initial_mark + 2).to_be_bytes();
+        assert_eq!(writer.current().unwrap().identity_watermark(), retired);
+        writer.close_clean().unwrap();
+
+        let mut writer = Writer::open(path.path()).unwrap();
+        assert!(writer.lookup(&over).unwrap().is_none());
+        assert_eq!(writer.current().unwrap().identity_watermark(), retired);
+        assert_eq!(writer.history(), (0, 0));
+        let edits = (100..105)
+            .map(|id| Edit::DeleteEvent {
+                event: EventId::new(id).unwrap(),
+            })
+            .collect();
+        writer
+            .submit(&writer.request(fixture::op(5), Intent::Edit(edits)))
+            .unwrap();
+        let accepted = writer.submit(&writer.request(fixture::op(6), add)).unwrap();
+        let Effect::Edited(_, ids) = accepted.effect else {
+            panic!("the smaller score has room for a new guitar");
+        };
+        assert_eq!(
+            ids,
+            [
+                Assigned::Part(PartId::new(initial_mark + 3).unwrap()),
+                Assigned::Staff(StaffId::new(initial_mark + 4).unwrap())
+            ]
+        );
     }
 
     #[test]

@@ -976,6 +976,21 @@ impl CommandService {
                 }) {
                     return Err(CommandError::Denied);
                 }
+                // Even a move that changes nothing can reveal a named part's
+                // existence. Check the delegate's scope before resolving IDs.
+                if let Some(grant) = delegate
+                    && commands
+                        .iter()
+                        .any(|command| matches!(command, Command::MovePart { .. }))
+                {
+                    self.within(
+                        grant,
+                        &self.snapshot,
+                        &self.snapshot,
+                        &[Dependency::ScoreStructure],
+                        &[],
+                    )?;
+                }
                 let (checked, issued) = build(&self.snapshot, commands, *playability);
                 // A proposal reserves its identities in the same record: they
                 // stay retired whatever happens to the proposal.

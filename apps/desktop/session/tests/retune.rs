@@ -641,20 +641,43 @@ fn old_clipboard_cannot_overwrite_or_insert_under_a_changed_setup() {
     let initial =
         done(&mut host, edit(&blank, 1, vec![fret(&blank, 0, "0", 6, 0)]))["page"].clone();
     let copied = done(&mut host, bars(&initial, 2, "copy", 1, false, false))["page"].clone();
+    let first = json!({
+        "bar":{"measure":copied["score"]["measures"][0]["measure"],"number":1},
+        "onset":"0","event":cell(&copied, 0, 0)["event"]
+    });
+    let beat_copy = submit(
+        &copied,
+        9,
+        json!({"do":"beats","passage":{
+            "command":"copy","previous":null,
+            "range":{
+                "part":copied["score"]["parts"][0]["part"],"staff":copied["staff"],
+                "voice":1,"from":first,"to":first
+            }
+        }}),
+    );
+    let beat_clipboard = done(&mut host, beat_copy)["beatClipboard"].clone();
+    assert!(beat_clipboard["token"].is_string());
     let retune = setup(&copied, "frets", &[(6, pitch("D", 0, 2))]);
     let changed = done(&mut host, edit(&copied, 3, vec![retune]))["page"].clone();
     assert_eq!(changed["clipboard"], copied["clipboard"]);
+    let caret = json!({"measure":changed["score"]["measures"][1]["measure"],"onset":"2"});
+    let mut request = window();
+    request["staff"] = changed["staff"].clone();
+    request["caret"] = caret.clone();
+    let at_caret = read(&mut host, &changed, request);
+    assert_eq!(
+        at_caret["stops"][at_caret["caret"].as_u64().unwrap() as usize]["onset"],
+        "2"
+    );
     for (op, command, number, replace) in [
         (4, "paste", 1, true),
         (5, "paste", 2, false),
         (6, "pasteInsert", 1, false),
     ] {
-        refused(
-            &mut host,
-            bars(&changed, op, command, number, true, replace),
-            &changed,
-            "clipboardTuningChanged",
-        );
+        let mut paste = bars(&changed, op, command, number, true, replace);
+        paste["page"]["caret"] = caret.clone();
+        refused(&mut host, paste, &at_caret, "clipboardTuningChanged");
     }
     let undone = done(&mut host, submit(&changed, 7, json!({"do":"undo"})))["page"].clone();
     assert_eq!(undone["clipboard"], copied["clipboard"]);
@@ -662,6 +685,22 @@ fn old_clipboard_cannot_overwrite_or_insert_under_a_changed_setup() {
     let pasted = done(&mut host, bars(&undone, 8, "paste", 2, true, false))["page"].clone();
     assert_note(note(&pasted, 1, 0), 6, 0, 40, pitch("E", 0, 3));
     assert_ne!(note(&pasted, 1, 0)["note"], note(&initial, 0, 0)["note"]);
+    let beat_paste = submit(
+        &pasted,
+        10,
+        json!({"do":"beats","passage":{
+            "command":"paste","clipboard":beat_clipboard["token"],"replace":false,
+            "at":{
+                "part":pasted["score"]["parts"][0]["part"],"staff":pasted["staff"],"voice":1,
+                "bar":{"measure":pasted["score"]["measures"][2]["measure"],"number":3},
+                "onset":"0"
+            }
+        }}),
+    );
+    let beat_pasted = done(&mut host, beat_paste);
+    assert_eq!(beat_pasted["beatClipboard"], beat_clipboard);
+    assert_eq!(beat_pasted["page"]["clipboard"], copied["clipboard"]);
+    assert_note(note(&beat_pasted["page"], 2, 0), 6, 0, 40, pitch("E", 0, 3));
 }
 
 #[test]

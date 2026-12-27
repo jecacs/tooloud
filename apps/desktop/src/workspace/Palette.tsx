@@ -19,6 +19,7 @@ import {
   type TechniqueKind,
   techniqueEdit,
   tieGesture,
+  voiceNumbers,
 } from "../editor/editor.ts";
 import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
@@ -26,6 +27,7 @@ import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
 import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
+import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
 const techniqueGlyphs = {
@@ -137,6 +139,10 @@ export function Palette({
   passageReady = !editingBlocked,
   onPassage,
   onEditSection,
+  voiceReady = false,
+  addVoiceReady = false,
+  canAddVoice = false,
+  onVoice,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
   readonly editor: Editor;
@@ -150,6 +156,10 @@ export function Palette({
   readonly passageReady?: boolean;
   readonly onPassage?: (technique: TechniqueKind) => void;
   readonly onEditSection?: () => void;
+  readonly voiceReady?: boolean;
+  readonly addVoiceReady?: boolean;
+  readonly canAddVoice?: boolean;
+  readonly onVoice?: (voice: number, button: HTMLButtonElement) => void;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
   const perform = (gesture: Gesture) => () => {
@@ -173,6 +183,7 @@ export function Palette({
           : tie
             ? "Wait for the selected tone to be ready"
             : "Select a tone with an eligible next note";
+  const voices = voiceNumbers(state);
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
   const triplet = isTriplet(value);
@@ -345,7 +356,15 @@ export function Palette({
           <fieldset className="palette-voice-strip" aria-label="Voices">
             {[1, 2, 3, 4].map((voice) => {
               const current = voice === state.page.voice;
-              const description = current ? "Current editing voice" : "Voice switching is unavailable";
+              const exists = voices.includes(voice);
+              const creates = !exists && voice > 1 && canAddVoice;
+              const description = current
+                ? "Current editing voice"
+                : creates
+                  ? "Create an empty voice and make it active"
+                  : exists
+                    ? "Switch to this editing voice"
+                    : "This voice is unavailable";
               return (
                 <button
                   key={voice}
@@ -354,9 +373,16 @@ export function Palette({
                   aria-current={current || undefined}
                   aria-description={description}
                   title={`Voice ${voice} · ${description}`}
-                  disabled
+                  disabled={current || !(exists ? voiceReady : creates && addVoiceReady)}
+                  onKeyDown={ignoreRepeatedActivation}
+                  onClick={(event) => onVoice?.(voice, event.currentTarget)}
                 >
                   {voice}
+                  {creates && (
+                    <span className="voice-create" aria-hidden="true">
+                      +
+                    </span>
+                  )}
                 </button>
               );
             })}

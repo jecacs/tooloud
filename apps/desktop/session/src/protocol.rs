@@ -354,10 +354,45 @@ pub enum Action {
     Beats {
         passage: Box<crate::passage::Passage>,
     },
+    AddGuitar {
+        part: Name,
+        #[serde(deserialize_with = "string_tag")]
+        preset: GuitarPreset,
+    },
+    MovePart {
+        part: Name,
+        #[serde(deserialize_with = "string_tag")]
+        direction: PartDirection,
+    },
+    DeletePart {
+        part: Name,
+        confirmed: bool,
+    },
+    AddVoice {
+        staff: Name,
+        voice: u8,
+    },
     #[serde(deserialize_with = "without_action_fields")]
     Undo,
     #[serde(deserialize_with = "without_action_fields")]
     Redo,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum GuitarPreset {
+    Guitar,
+    ElectricGuitar6,
+    ElectricGuitar7,
+    ElectricGuitar8,
+    ElectricGuitar9,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum PartDirection {
+    Up,
+    Down,
 }
 
 fn without_action_fields<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
@@ -468,11 +503,16 @@ pub enum Edit {
     SetDynamic(SetDynamicEdit),
     RemoveDynamic(RemoveDynamicEdit),
     RetuneElectric(RetuneElectricEdit),
+    SetCapo(SetCapoEdit),
 }
 
 impl Edit {
     pub(crate) fn is_dynamic(&self) -> bool {
         matches!(self, Self::SetDynamic(_) | Self::RemoveDynamic(_))
+    }
+
+    pub(crate) fn is_setup(&self) -> bool {
+        matches!(self, Self::RetuneElectric(_) | Self::SetCapo(_))
     }
 }
 
@@ -484,6 +524,17 @@ pub struct RetuneElectricEdit {
     pub part: Name,
     #[serde(deserialize_with = "retune_objects::<_, _, 9>")]
     pub tuning: Vec<TuningPitch>,
+    #[serde(deserialize_with = "string_tag")]
+    pub preserve: RetunePreserve,
+    #[serde(deserialize_with = "retune_objects::<_, _, MAX_RETUNE_CHOICES>")]
+    pub choices: Vec<RetuneStringChoice>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetCapoEdit {
+    pub part: Name,
+    pub capo: u8,
     #[serde(deserialize_with = "string_tag")]
     pub preserve: RetunePreserve,
     #[serde(deserialize_with = "retune_objects::<_, _, MAX_RETUNE_CHOICES>")]

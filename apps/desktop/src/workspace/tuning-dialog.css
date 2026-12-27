@@ -7,7 +7,7 @@
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.inspector .track-tuning button {
+.inspector :is(.track-tuning button, .edit-capo) {
   display: flex;
   align-items: center;
   min-height: 25px;
@@ -30,16 +30,22 @@
   border-radius: 0 var(--control-radius) var(--control-radius) 0;
 }
 
-.inspector .track-tuning button:where(:hover:not([aria-disabled="true"])) {
+.inspector :is(.track-tuning button, .edit-capo):where(:hover:not([aria-disabled="true"])) {
   background: var(--panel-hover);
 }
 
-.inspector .track-tuning button[aria-disabled="true"] {
+.inspector :is(.track-tuning button, .edit-capo)[aria-disabled="true"] {
   opacity: 0.65;
 }
 
 .inspector .track-tuning p {
   margin: 5px 0 0;
+}
+
+.inspector .edit-capo {
+  margin: 4px 12px 6px;
+  padding-inline: 8px;
+  border-radius: var(--control-radius);
 }
 
 .song-information-dialog.tuning-dialog {
@@ -60,6 +66,36 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 2px 3px 2px 0;
+}
+
+.capo-settings,
+.capo-policies {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.capo-settings label {
+  grid-template-columns: max-content minmax(0, 5em);
+  align-items: center;
+  gap: 8px;
+}
+
+.capo-settings :is(input, output) {
+  font-variant-numeric: tabular-nums;
+}
+
+.capo-policies {
+  margin-block-start: 4px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--panel-line);
+}
+
+.capo-dialog .song-information-status {
+  max-height: min(25dvh, 10em);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
 }
 
 .tuning-library,

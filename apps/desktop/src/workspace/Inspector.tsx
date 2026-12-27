@@ -117,12 +117,14 @@ export function Inspector({
   activateTrack,
   songInformation,
   tuneElectric,
+  trackActions,
   selection,
 }: {
   readonly state: EditorState;
   readonly activateTrack?: ActivateTrack;
   readonly songInformation?: ReactNode;
   readonly tuneElectric?: ReactNode;
+  readonly trackActions?: ReactNode;
   readonly selection?: { readonly page: InspectorPage; readonly select: (page: InspectorPage) => void };
 }) {
   const facts = inspectorFacts(state);
@@ -186,7 +188,7 @@ export function Inspector({
             (name === "Track" ? (
               <>
                 {activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
-                <Track facts={facts} tuneElectric={tuneElectric} />
+                <Track facts={facts} tuneElectric={tuneElectric} trackActions={trackActions} />
               </>
             ) : (
               <>
@@ -200,7 +202,15 @@ export function Inspector({
   );
 }
 
-function Track({ facts, tuneElectric }: { readonly facts: InspectorFacts; readonly tuneElectric?: ReactNode }) {
+function Track({
+  facts,
+  tuneElectric,
+  trackActions,
+}: {
+  readonly facts: InspectorFacts;
+  readonly tuneElectric?: ReactNode;
+  readonly trackActions?: ReactNode;
+}) {
   const { note, tuning } = facts;
   const mark = markedTechnique(note);
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
@@ -212,6 +222,7 @@ function Track({ facts, tuneElectric }: { readonly facts: InspectorFacts; readon
           <strong>{facts.instrumentLabel}</strong>
           <small>Track {facts.trackNumber}</small>
         </div>
+        {trackActions}
       </div>
       {tuning && (
         <Section label="Tuning">

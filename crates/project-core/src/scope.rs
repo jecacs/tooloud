@@ -70,8 +70,8 @@ pub enum Target {
     /// The measure grid, measure lengths/meters, repeat markers and authored
     /// bar-relative tempo marks.
     Grid,
-    /// The parts of the score with their staves and voices, and adding or
-    /// deleting them.
+    /// The ordered parts of the score with their staves and voices, including
+    /// adding or deleting structure and reordering parts.
     ScoreStructure,
 }
 
@@ -94,7 +94,8 @@ pub struct WorkScope {
     /// needs the instrument of that part here, unless the version added the
     /// part: no measure stands for such a part, and without the right the copy
     /// is refused like one that names no existing part. A copy that reaches no
-    /// voice at all is refused whatever stands here.
+    /// voice at all is refused whatever stands here. Moving a part needs
+    /// [`Target::ScoreStructure`] in both `read` and `edit`.
     pub read: Vec<Target>,
     /// Where the holder may change the project. Deleting a measure, a part
     /// or a staff needs everything here that it can hold, whether it holds

@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
     Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
-    MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan,
-    SpelledPitch, StaffId, Step, TempoMap, Transposition, TupletRatio, VoiceNumber, VoiceSlot,
-    WrittenValue,
+    MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, Score,
+    SpelledPitch, Staff, StaffId, Step, TempoMap, Transposition, TupletRatio, VoiceNumber,
+    VoiceSlot, WrittenValue,
 };
 
 use crate::names::Names;
@@ -49,6 +49,42 @@ enum RequestedCaret {
     },
 }
 
+/// The source slot and its row at acceptance, needed if a retry loses the lane.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Source {
+    slot: VoiceSlot,
+    row: usize,
+    implicit_staff: bool,
+}
+
+impl Source {
+    fn repair(self, score: &Score) -> VoiceSlot {
+        if score.voice(self.slot).is_some() {
+            return self.slot;
+        }
+
+        let staff = staves(score)
+            .find(|staff| staff.id() == self.slot.staff())
+            .or_else(|| {
+                let mut rows = staves(score);
+                let last = rows.clone().count() - 1;
+                rows.nth(self.row.min(last))
+            })
+            .expect("an editable score has at least one staff");
+        first_voice(staff)
+    }
+}
+
+fn staves(score: &Score) -> impl Iterator<Item = &Staff> + Clone {
+    score.parts().iter().flat_map(Part::staves)
+}
+
+pub(crate) fn first_voice(staff: &Staff) -> VoiceSlot {
+    let one = VoiceNumber::new(1).expect("voice 1 is valid");
+    let voice = staff.voice(one).unwrap_or(&staff.voices()[0]);
+    VoiceSlot::new(staff.id(), voice.number())
+}
+
 /// A page request that this score can answer.
 ///
 /// An action is applied only after its page request was read, so a mistake in
@@ -56,6 +92,7 @@ enum RequestedCaret {
 pub(crate) struct Wish {
     step: Rational,
     active: VoiceSlot,
+    source: Source,
     requested_first: usize,
     requested_count: usize,
     requested_caret: RequestedCaret,
@@ -71,6 +108,15 @@ impl Wish {
         names: &Names,
         request: &PageRequest,
     ) -> Result<Self, CallError> {
+        Self::read_submit(project, names, request, None)
+    }
+
+    pub(crate) fn read_submit(
+        project: &Project,
+        names: &Names,
+        request: &PageRequest,
+        accepted_source: Option<Source>,
+    ) -> Result<Self, CallError> {
         let step = WrittenValue::try_from(request.step)
             .map_err(|error| CallError::new("badValue", error.to_string()))?
             .length()
@@ -78,15 +124,36 @@ impl Wish {
         let score = project
             .score()
             .ok_or_else(|| CallError::new("noScore", "This project has no score."))?;
+        let unknown_voice = || CallError::new("unknownVoice", "The staff has no such voice.");
         let staff = match &request.staff {
             Some(name) => names.staves.find(name).ok_or_else(|| unknown(name))?,
             None => score.parts()[0].staves()[0].id(),
         };
-        let active = VoiceNumber::new(request.voice)
-            .ok()
-            .map(|voice| VoiceSlot::new(staff, voice))
-            .filter(|slot| score.voice(*slot).is_some())
-            .ok_or_else(|| CallError::new("unknownVoice", "The staff has no such voice."))?;
+        let voice = VoiceNumber::new(request.voice).map_err(|_| unknown_voice())?;
+        let requested = VoiceSlot::new(staff, voice);
+        let source = if let Some(source) = accepted_source.filter(|source| {
+            source.slot.voice() == voice
+                && if request.staff.is_none() {
+                    source.implicit_staff
+                } else {
+                    source.slot.staff() == staff
+                }
+                && score.voice(source.slot).is_none()
+        }) {
+            source
+        } else {
+            if score.voice(requested).is_none() {
+                return Err(unknown_voice());
+            }
+            Source {
+                slot: requested,
+                row: staves(score)
+                    .position(|own| own.id() == staff)
+                    .expect("the staff of a live voice exists"),
+                implicit_staff: request.staff.is_none(),
+            }
+        };
+        let active = source.repair(score);
         let mut requested_caret = match &request.caret {
             None => RequestedCaret::WindowStart,
             Some(CaretRequest::InBar { number, onset }) => RequestedCaret::InBar {
@@ -121,6 +188,7 @@ impl Wish {
         Ok(Self {
             step,
             active,
+            source,
             requested_first: request.first,
             requested_count: request.count,
             requested_caret,
@@ -134,6 +202,14 @@ impl Wish {
 
     pub(crate) fn active(&self) -> VoiceSlot {
         self.active
+    }
+
+    pub(crate) fn source(&self) -> Source {
+        self.source
+    }
+
+    pub(crate) fn activate(&mut self, voice: VoiceSlot) {
+        self.active = voice;
     }
 
     pub(crate) fn tie_command(
@@ -151,14 +227,19 @@ impl Wish {
         )
     }
 
-    /// Rebuilds the bounds against the current grid before any projection.
-    pub(crate) fn reclamp(&mut self, project: &Project) {
+    /// Rebuilds the bounds and reports whether the original lane needed repair.
+    pub(crate) fn reclamp(&mut self, project: &Project) -> bool {
+        let score = project.score().expect("an editable project has a score");
+        if score.voice(self.active).is_none() {
+            self.active = self.source.repair(score);
+        }
         self.window = Window::resolve(
             project.timeline().measures(),
             self.requested_first,
             self.requested_count,
             &mut self.requested_caret,
         );
+        self.active != self.source.slot
     }
 
     /// Starts a completed bar action at its new written position.
@@ -174,7 +255,12 @@ impl Wish {
     /// Puts the caret where an action changed the music.
     pub(crate) fn follow(&mut self, project: &Project, span: &RegionSpan) {
         let mut measures = project.timeline().measures().iter();
-        if let Some(bar) = measures.position(|measure| measure.id() == span.measure) {
+        if project
+            .score()
+            .and_then(|score| score.voice(span.voice))
+            .is_some()
+            && let Some(bar) = measures.position(|measure| measure.id() == span.measure)
+        {
             self.active = span.voice;
             self.window.wanted = Wanted::At(span.start.value());
             self.window.move_to(bar);
@@ -768,7 +854,7 @@ fn ladder(
     let Some(key) = key.or_else(|| KeySignature::new(0).ok()) else {
         return Vec::new();
     };
-    let mut electric_endpoints = [None, None];
+    let mut endpoints = [None, None];
     let (low, high) = match instrument.fretted() {
         None => (bottom - 10, bottom + 18),
         Some(fretted) => {
@@ -781,15 +867,18 @@ fn ladder(
                 .open_strings()
                 .iter()
                 .map(|open| open.midi());
-            let lowest = open.clone().min().and_then(written);
+            let lowest = open
+                .clone()
+                .min()
+                .and_then(|open| written(open.checked_add(fretted.capo().fret())?));
             let highest = open
                 .max()
                 .and_then(|open| written(open.checked_add(fretted.highest_fret().get())?));
-            if fretted.is_electric_guitar()
-                && fretted.capo().fret() == 0
-                && fretted.transposition() == Transposition::OCTAVE_DOWN
+            if fretted.capo().fret() != 0
+                || (fretted.is_electric_guitar()
+                    && fretted.transposition() == Transposition::OCTAVE_DOWN)
             {
-                electric_endpoints = [lowest, highest];
+                endpoints = [lowest, highest];
             }
             (
                 lowest.map_or(bottom, height),
@@ -805,17 +894,23 @@ fn ladder(
             // A signature accidental can step above the top fret or hide
             // a lower open pitch at the same place. Keep that stop reachable.
             // Retain a lower valid signature spelling, as on a blank C♯1 string.
-            let endpoint = electric_endpoints
+            let endpoint = endpoints
                 .into_iter()
                 .flatten()
                 .find(|pitch| height(*pitch) == position);
             let pitch = match endpoint {
                 Some(endpoint) => in_key
                     .filter(|pitch| {
-                        pitch.midi() <= endpoint.midi()
-                            && Transposition::OCTAVE_DOWN
-                                .sounding_from_written(*pitch)
-                                .is_some()
+                        instrument.fretted().is_some_and(|fretted| {
+                            let sounding = fretted.transposition().sounding_from_written(*pitch);
+                            if fretted.capo().fret() == 0 {
+                                pitch.midi() <= endpoint.midi() && sounding.is_some()
+                            } else {
+                                sounding.is_some_and(|sounding| {
+                                    !fretted.fingerings_for(sounding.midi()).is_empty()
+                                })
+                            }
+                        })
                     })
                     .unwrap_or(endpoint),
                 None => in_key?,

@@ -670,11 +670,14 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   expect(await button("String above").isDisabled()).toBe(true);
   expect(await button("Add chord tone").isDisabled()).toBe(true);
   expect(await button("Tie").isEnabled()).toBe(true);
+  expect(await button("Voice 1").isDisabled()).toBe(true);
 
   const first = [
     track,
     panel,
+    button("Track actions"),
     tuning,
+    button("Edit capo"),
     caret,
     button("Last bar in the score"),
     button("Mute track 1 (Guitar)"),
@@ -712,6 +715,9 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     button("Save project"),
     library,
     ...[
+      "Voice 2",
+      "Voice 3",
+      "Voice 4",
       "Staff input",
       "TAB input",
       "Whole",
@@ -780,7 +786,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     const summary = songPanel.locator("summary").filter({ hasText: new RegExp(`^${section}$`) });
     expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
   }
-  await window.press("Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "End", "Tab", "Tab", "Space");
+  await window.press("Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "End", "Tab", "Tab", "Tab", "Space");
   expect(await tuning.evaluate((summary) => summary === document.activeElement)).toBe(true);
   expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(false);
   await window.press("Space");

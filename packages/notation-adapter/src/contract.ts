@@ -188,6 +188,8 @@ export interface CellBox {
   readonly x: number;
   /** Where the next cell or the bar line begins. */
   readonly end: number;
+  /** Measured body and dot rectangles of an explicit written rest, when painted. */
+  readonly restInk?: readonly { readonly view: View; readonly box: Box }[];
 }
 
 /** The lines of one bar in one view. */

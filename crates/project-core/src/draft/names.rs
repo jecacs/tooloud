@@ -150,6 +150,10 @@ impl Draft<'_> {
             Command::AddPart { .. } | Command::AddStaff { .. } | Command::AddVoice { .. } => {
                 name(Access::Edit, Dependency::ScoreStructure)
             }
+            Command::MovePart { .. } => {
+                name(Access::Read, Dependency::ScoreStructure)
+                    && name(Access::Edit, Dependency::ScoreStructure)
+            }
             // A source is known through a track that plays it. A link shows
             // where its pass starts, which the form and the grid decide.
             Command::AddClip {

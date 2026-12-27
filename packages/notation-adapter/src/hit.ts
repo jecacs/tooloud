@@ -1,4 +1,4 @@
-import type { CellBox, Geometry, LinesBox, Name, NoteBox } from "./contract.ts";
+import type { CellBox, Geometry, LinesBox, Name, NoteBox, View } from "./contract.ts";
 
 /** How far a click may lie above or below the lines and their ledger lines, in distances between two lines. */
 const REACH = 5;
@@ -68,6 +68,24 @@ export function noteAt(geometry: Geometry, x: number, y: number): NoteBox | null
     }
   }
   return nearest ?? numberBetween(geometry, x, y);
+}
+
+/** Finds the explicit written rests whose painted bodies or dots contain the point. */
+export function restsAt(geometry: Geometry, x: number, y: number): readonly { cell: CellBox; view: View }[] {
+  const hits: { cell: CellBox; view: View }[] = [];
+  for (const cell of geometry.cells) {
+    for (const { view, box } of cell.restInk ?? []) {
+      if (
+        x >= box.x &&
+        x <= box.x + box.width &&
+        y >= box.y &&
+        y <= box.y + box.height &&
+        !hits.some((hit) => hit.cell === cell && hit.view === view)
+      )
+        hits.push({ cell, view });
+    }
+  }
+  return hits;
 }
 
 /**

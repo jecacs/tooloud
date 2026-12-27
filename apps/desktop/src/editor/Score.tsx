@@ -11,6 +11,7 @@ import {
   type PartView,
   placeAt,
   type Renderer,
+  restsAt,
   roomOf,
   type ScoreWindow,
   type Shown,
@@ -74,6 +75,7 @@ import {
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
+import { voiceForStaff } from "./guitar-structure.ts";
 import { gestureFor, techniqueShortcut } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
 import {
@@ -96,6 +98,8 @@ export const drawingOf = (score: ScoreWindow, part: string): string => `${score.
 export function scoreForTrack(score: ScoreWindow, part: PartView): ScoreWindow {
   return score.parts.length === 1 ? score : { ...score, parts: [part] };
 }
+
+export type StructurePlacement = (target: EditorState) => boolean;
 
 export type ScoreInputGate = (target: EditorState, gesture: Gesture, noteOnly?: boolean) => boolean;
 
@@ -229,21 +233,95 @@ function unplayable(score: ScoreWindow): Set<string> {
   return new Set(notes.filter(({ diagnostics }) => diagnostics.length > 0).map(({ note }) => note));
 }
 
-/** Finds what lies under the pointer, in the names of the drawing on the screen. */
-function clickAt({ layout }: Shown, { page }: EditorState, x: number, y: number): Click | null {
-  const { score } = page;
-  const { geometry } = layout;
-  // Ledger lines carry a note far from its staff, so the note itself comes first.
+const FOREIGN_INK = Symbol("inactive voice ink");
+type SheetClick = Click & { readonly ink?: "note" | "rest" };
+
+function pointedNote(geometry: Geometry, page: EditorState["page"], x: number, y: number) {
   const hit = noteAt(geometry, x, y);
   const home = hit && geometry.cells.find(({ event }) => event === hit.event);
-  if (hit && home) {
-    const { staff, measure, onset } = home;
-    return { score, view: hit.view, staff, measure, onset, inside: null, string: null, place: null, note: hit.note };
+  if (!hit || !home) return null;
+  const voice = voiceForStaff(page.score, home.staff, page.voice);
+  if (home.voice === voice) return { hit, home, active: true };
+
+  // A genuinely overlapping head in the intended voice remains clickable.
+  const cells = geometry.cells.filter(
+    (cell) => cell.staff === home.staff && cell.measure === home.measure && cell.voice === voice,
+  );
+  const events = new Map(cells.map((cell) => [cell.event, cell]));
+  const notes = geometry.notes.filter(
+    ({ event, view, box }) =>
+      view === hit.view &&
+      events.has(event) &&
+      x >= box.x &&
+      x <= box.x + box.width &&
+      y >= box.y &&
+      y <= box.y + box.height,
+  );
+  const overlap = noteAt({ ...geometry, notes }, x, y);
+  const owner = overlap && events.get(overlap.event);
+  return overlap && owner ? { hit: overlap, home: owner, active: true } : { hit, home, active: false };
+}
+
+/** Finds what lies under the pointer, in the names of the drawing on the screen. */
+function clickAt(
+  { layout }: Shown,
+  { page }: EditorState,
+  x: number,
+  y: number,
+): SheetClick | typeof FOREIGN_INK | null {
+  const { score } = page;
+  const { geometry } = layout;
+  // A note on ledger lines and a displaced rest can lie outside the ordinary staff lane.
+  const target = pointedNote(geometry, page, x, y);
+  if (target?.active) {
+    const {
+      hit,
+      home: { staff, measure, onset },
+    } = target;
+    return {
+      score,
+      view: hit.view,
+      staff,
+      measure,
+      onset,
+      inside: null,
+      string: null,
+      place: null,
+      note: hit.note,
+      ink: "note",
+    };
   }
+  const rests = restsAt(geometry, x, y);
+  const rest = rests.find(
+    ({ cell, view }) =>
+      (!target ||
+        (target.home.staff === cell.staff && target.home.measure === cell.measure && target.hit.view === view)) &&
+      cell.voice === voiceForStaff(score, cell.staff, page.voice),
+  );
+  if (rest) {
+    const {
+      cell: { staff, measure, onset },
+      view,
+    } = rest;
+    const line = geometry.lines.find((line) => line.staff === staff && line.measure === measure && line.view === view);
+    return {
+      score,
+      view,
+      staff,
+      measure,
+      onset,
+      inside: null,
+      string: line ? stringAt(line, y) : null,
+      place: line ? placeAt(line, y) : null,
+      note: null,
+      ink: "rest",
+    };
+  }
+  if (target || rests.length) return FOREIGN_INK;
   const lines = linesAt(geometry, x, y);
   if (!lines) return null;
   const { staff, measure, view } = lines;
-  const cell = cellAt(geometry, staff, page.voice, measure, x);
+  const cell = cellAt(geometry, staff, voiceForStaff(score, staff, page.voice), measure, x);
   if (!cell) return null;
   const [string, place] = [stringAt(lines, y), placeAt(lines, y)];
   // Beside numbers that share the string, the nearer one is meant.
@@ -265,25 +343,11 @@ function clickAt({ layout }: Shown, { page }: EditorState, x: number, y: number)
 }
 
 /** The start and end of a drag need written ink in the currently active voice. */
-function beatHit(shown: Shown, live: EditorState, hit: Click, x: number, y: number): boolean {
-  if (hit.staff !== live.page.staff) return false;
-  const { geometry } = shown.layout;
+function beatHit(live: EditorState, hit: SheetClick): boolean {
+  if (hit.staff !== live.page.staff || !hit.ink) return false;
   const index = live.page.stops.findIndex(({ measure, onset }) => measure === hit.measure && onset === hit.onset);
   const beat = writtenBeat(live.page, index);
-  if (!beat) return false;
-  if (hit.note !== null) return noteAt(geometry, x, y)?.note === hit.note;
-  if (beat.cell.kind !== "rest") return false;
-  const line = geometry.lines.find(
-    ({ staff, measure, view }) => staff === hit.staff && measure === hit.measure && view === hit.view,
-  );
-  const rest = geometry.cells.find(({ event }) => event === beat.cell.event);
-  return Boolean(
-    rest &&
-      line &&
-      Math.abs(rest.x - x) <= line.gap &&
-      y >= line.top - line.gap / 2 &&
-      y <= line.top + (line.count - 0.5) * line.gap,
-  );
+  return beat?.cell.kind === (hit.ink === "rest" ? "rest" : "notes");
 }
 
 const at = ({ x, y, width, height }: Box) => ({ left: x, top: y, width, height });
@@ -302,6 +366,8 @@ interface Props {
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
+  readonly structurePlacement: RefObject<StructurePlacement | null>;
+  readonly onStructureReady: (state: EditorState | null) => void;
   readonly passageDrawing: RefObject<PassageDrawing | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
@@ -355,6 +421,8 @@ export function Score({
   createRenderer,
   onMeasureContext,
   drawingGate,
+  structurePlacement,
+  onStructureReady,
   passageDrawing,
   inputGate,
   revealHiddenDraft,
@@ -410,6 +478,7 @@ export function Score({
     focus: BeatRange["focus"] | null;
   } | null>(null);
   const blockClick = useRef(false);
+  const heldPointer = useRef<number | null>(null);
   const passageDrag = useRef<{
     readonly pointer: number;
     readonly shown: Shown;
@@ -634,12 +703,14 @@ export function Score({
   const acknowledgesDrawing = useCallback(
     (target: EditorState) =>
       !away &&
+      target.page.staff === state.page.staff &&
+      target.page.voice === state.page.voice &&
       !editor.follow()?.page &&
       current !== null &&
       stage?.shown === current &&
       host.current?.clientWidth === request.width &&
       drawingOf(target.page.score, activeTrack(target).part.part) === drawing,
-    [away, current, drawing, editor, request.width, stage],
+    [away, current, drawing, editor, request.width, stage, state.page.staff, state.page.voice],
   );
 
   const toneInk = useCallback(
@@ -724,6 +795,8 @@ export function Score({
       if (targetHidden()) return navigates(gesture) && !target.typed && !question && !navigationPending();
       if (gesture.do === "undo" || gesture.do === "redo" || gesture.do === "cancel") return true;
       if (noteOnly && (marked.range || target.range)) return false;
+      if (SHEET_WRITES.has(gesture.do) && target.page.voice !== marked.page.voice && !acknowledgesDrawing(target))
+        return false;
       if (SHEET_WRITES.has(gesture.do) && (marked.range?.kind === "beats" || editor.beatCommandsBlocked()))
         return false;
       if (gesture.do === "extendBeats") return !navigationPending() && acknowledgesDrawing(target);
@@ -779,6 +852,54 @@ export function Score({
     (target: EditorState) => !navigationPending() && acknowledgesDrawing(target),
     [acknowledgesDrawing, navigationPending],
   );
+
+  const structureIsDrawn = useCallback<StructurePlacement>(
+    (target) => {
+      const outer = sheet.current;
+      return (
+        target === state &&
+        target === editor.state() &&
+        Boolean(outer?.isConnected && !outer.closest("[inert]") && outer.getClientRects().length) &&
+        document.visibilityState === "visible" &&
+        heldPointer.current === null &&
+        passageDrag.current === null &&
+        acknowledgesDrawing(target) &&
+        caretVisible()
+      );
+    },
+    [state, editor, acknowledgesDrawing, caretVisible],
+  );
+  const syncStructure = useCallback(() => {
+    onStructureReady(structureIsDrawn(state) ? state : null);
+  }, [onStructureReady, structureIsDrawn, state]);
+
+  useLayoutEffect(() => {
+    structurePlacement.current = (target) => !navigationPending() && structureIsDrawn(target);
+    return () => {
+      structurePlacement.current = null;
+    };
+  }, [navigationPending, structureIsDrawn, structurePlacement]);
+
+  useLayoutEffect(() => {
+    const released = (event: globalThis.PointerEvent) => {
+      if (event.pointerId !== heldPointer.current) return;
+      clear();
+    };
+    const clear = () => {
+      heldPointer.current = null;
+      syncStructure();
+    };
+    window.addEventListener("pointerup", released);
+    window.addEventListener("pointercancel", released);
+    window.addEventListener("blur", clear);
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      window.removeEventListener("pointerup", released);
+      window.removeEventListener("pointercancel", released);
+      window.removeEventListener("blur", clear);
+      document.removeEventListener("visibilitychange", clear);
+    };
+  }, [syncStructure]);
 
   const readyForPassage = useCallback(
     (target: EditorState) => {
@@ -1000,7 +1121,8 @@ export function Score({
   useLayoutEffect(() => {
     syncWrittenTools();
     syncPassage();
-  }, [height, room, syncWrittenTools, syncPassage]);
+    syncStructure();
+  }, [height, room, syncWrittenTools, syncPassage, syncStructure]);
 
   function caretInSight() {
     const mark = caret.current;
@@ -1292,6 +1414,10 @@ export function Score({
     if (onHeading(event.target) || passageDrag.current) return;
     contextTicket.current += 1;
     blockClick.current = away;
+    if (event.button === 0 && event.isPrimary && heldPointer.current === null) {
+      heldPointer.current = event.pointerId;
+      syncStructure();
+    }
     if (away) {
       // A hit on playback ink has no editing target, even when it reveals the edit page.
       if (event.pointerType === "touch") return;
@@ -1302,16 +1428,22 @@ export function Score({
     if (event.button !== 0) return;
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
+    const { shown, live, x, y } = pointer;
+    const geometry = shown.layout.geometry;
+    const hit = clickAt(shown, live, x, y);
+    if (hit === FOREIGN_INK) {
+      event.preventDefault();
+      blockClick.current = true;
+      return;
+    }
     if (follow?.enabled) {
       keepBrowsing();
       editor.setFollowing(false);
     }
-    const { shown, live, x, y } = pointer;
-    const geometry = shown.layout.geometry;
-    const hit = clickAt(shown, live, x, y);
     // The thin end barline is a separate whole-measure target.
     const barline =
       !hit?.note &&
+      hit?.ink !== "rest" &&
       geometry.lines.find(
         ({ right, top, gap, count }) =>
           Math.abs(x - right) <= Math.min(4, gap / 2) && y >= top - gap / 2 && y <= top + (count - 0.5) * gap,
@@ -1337,7 +1469,7 @@ export function Score({
       !event.metaKey &&
       !live.typed &&
       !chooserOpen(editor, live) &&
-      beatHit(shown, live, hit, x, y)
+      beatHit(live, hit)
     ) {
       event.preventDefault();
       event.currentTarget.focus({ preventScroll: true });
@@ -1377,13 +1509,17 @@ export function Score({
     }
     moveBeatDrag(event);
     passageDrag.current = null;
+    const { shown, live, x, y } = pointer;
+    const hit = clickAt(shown, live, x, y);
+    if (hit === FOREIGN_INK) {
+      blockClick.current = true;
+      return;
+    }
     if (!drag.moved) {
       void editor.perform({ do: "click", click: drag.anchor });
       return;
     }
-    const { shown, live, x, y } = pointer;
-    const hit = clickAt(shown, live, x, y);
-    if (hit && beatHit(shown, live, hit, x, y)) editor.selectBeats(drag.anchor, hit);
+    if (hit && beatHit(live, hit)) editor.selectBeats(drag.anchor, hit);
   }
 
   function openMeasureContext(
@@ -1471,7 +1607,9 @@ export function Score({
     const pointer = pointerOnDrawing(event);
     if (!pointer) return;
     const { shown, live, x, y } = pointer;
-    const hit = clickAt(shown, live, x, y) ?? linesAt(shown.layout.geometry, x, y);
+    const click = clickAt(shown, live, x, y);
+    if (click === FOREIGN_INK) return;
+    const hit = click ?? linesAt(shown.layout.geometry, x, y);
     const point = shown.score.measures.find(({ measure }) => measure === hit?.measure);
     if (!point) return;
     openMeasureContext(point, live.page.score, event.currentTarget, event.clientX, event.clientY, { x, y });
@@ -1537,6 +1675,7 @@ export function Score({
         syncEditing();
         syncWrittenTools();
         syncPassage();
+        syncStructure();
       }}
       data-following={follow?.enabled || undefined}
     >

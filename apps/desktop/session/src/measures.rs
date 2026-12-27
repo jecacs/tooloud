@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Action, Capo, Command, Event, EventRef, FrettedInstrument, InstrumentAssignment, LocalOffset,
     Measure, MeasureFormPlacement, MeasureId, MeasureKind, MeasurePosition, MeasureRef,
-    NoteContent, NoteRef, Occurrence, Part, PartId, Playability, Project, Staff, Tie,
-    TimeSignature, Timeline, Transposition, Tuning, VoiceSlot, WrittenValue,
+    NoteContent, NoteRef, Occurrence, Part, PartId, Playability, Project, Staff, StaffId, Tie,
+    TimeSignature, Timeline, Transposition, Tuning, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::ties;
@@ -16,7 +16,7 @@ const MAX_BARS: usize = 64;
 const MAX_COMMANDS: usize = 256;
 const MAX_NEW_IDS: usize = 1_024;
 const MAX_CHORD_TONES: usize = 16;
-const MAX_GUITAR_PARTS: usize = 8;
+pub(crate) const MAX_GUITAR_PARTS: usize = 8;
 
 /// One session's private buffer. It holds values, never original event or note IDs.
 #[derive(Debug)]
@@ -36,10 +36,45 @@ impl Clipboard {
 
 #[derive(Debug)]
 struct Capture {
-    electric_setups: Vec<(PartId, FrettedInstrument)>,
+    parts: HashMap<PartId, CapturedPart>,
     bars: Vec<CapturedBar>,
     ties: Vec<(CapturedTone, CapturedTone)>,
     new_ids: usize,
+}
+
+#[derive(Debug)]
+struct CapturedPart {
+    instrument: InstrumentAssignment,
+    staves: HashMap<StaffId, HashSet<VoiceNumber>>,
+}
+
+impl CapturedPart {
+    fn read(part: &Part) -> Self {
+        Self {
+            instrument: part.instrument().clone(),
+            staves: part
+                .staves()
+                .iter()
+                .map(|staff| {
+                    let voices = staff.voices().iter().map(|voice| voice.number()).collect();
+                    (staff.id(), voices)
+                })
+                .collect(),
+        }
+    }
+
+    fn matches_staves(&self, part: &Part) -> bool {
+        self.staves.len() == part.staves().len()
+            && part.staves().iter().all(|staff| {
+                self.staves.get(&staff.id()).is_some_and(|voices| {
+                    voices.len() == staff.voices().len()
+                        && staff
+                            .voices()
+                            .iter()
+                            .all(|voice| voices.contains(&voice.number()))
+                })
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -141,16 +176,7 @@ pub(crate) fn plan(
                     )
                 })?
                 .capture;
-            if !selection.electric_setups().eq(capture
-                .electric_setups
-                .iter()
-                .map(|(part, guitar)| (*part, guitar)))
-            {
-                return Err(refuse(
-                    "clipboardTuningChanged",
-                    "Copy the bars again in the current electric guitar setup before pasting.",
-                ));
-            }
+            capture.check_parts(selection.parts)?;
             let received = capture.bars.len();
             if action.command == BarCommand::PasteInsert
                 || (selection.bars.len() == 1 && received > 1)
@@ -269,7 +295,7 @@ impl<'a> Selection<'a> {
         if parts.len() != 1 && !matched_guitars(parts) {
             return Err(refuse(
                 "unsupportedBarScore",
-                "Whole-bar editing in a multipart score requires up to eight standard guitars with no capo, octave-down transposition, one staff and voice 1 per guitar.",
+                "Whole-bar editing supports up to eight guitars with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
             ));
         }
         if !ties::linear(timeline) {
@@ -313,13 +339,6 @@ impl<'a> Selection<'a> {
                     Some((index, slot, event))
                 })
             })
-        })
-    }
-
-    fn electric_setups(&self) -> impl Iterator<Item = (PartId, &FrettedInstrument)> {
-        self.parts.iter().filter_map(|part| {
-            let guitar = part.instrument().fretted()?;
-            guitar.is_electric_guitar().then_some((part.id(), guitar))
         })
     }
 
@@ -381,9 +400,10 @@ impl<'a> Selection<'a> {
             return Err(bar_limit());
         }
         Ok(Capture {
-            electric_setups: self
-                .electric_setups()
-                .map(|(part, guitar)| (part, guitar.clone()))
+            parts: self
+                .parts
+                .iter()
+                .map(|part| (part.id(), CapturedPart::read(part)))
                 .collect(),
             bars,
             ties,
@@ -510,22 +530,71 @@ impl<'a> Selection<'a> {
 }
 
 fn matched_guitars(parts: &[Part]) -> bool {
-    if !(2..=MAX_GUITAR_PARTS).contains(&parts.len()) {
+    (2..=MAX_GUITAR_PARTS).contains(&parts.len()) && parts.iter().all(supports_bar_guitar_part)
+}
+
+fn supports_bar_guitar_part(part: &Part) -> bool {
+    supports_guitar_part(part)
+        || guitar_staff(part).is_some_and(|(guitar, staff)| {
+            // Earlier whole-bar editing allowed other neck lengths in standard setup.
+            !matches!(guitar.highest_fret().get(), 22 | 24)
+                && guitar.tuning() == &Tuning::standard_guitar()
+                && guitar.capo() == Capo::NONE
+                && matches!(staff.voices(), [voice] if voice.number().get() == 1)
+        })
+}
+
+/// The desktop profile shared by whole-bar and guitar structure edits.
+pub(crate) fn supports_guitar_part(part: &Part) -> bool {
+    let Some((guitar, staff)) = guitar_staff(part) else {
         return false;
-    }
-    let standard_tuning = Tuning::standard_guitar();
-    parts.iter().all(|part| {
-        let (Some(guitar), [staff]) = (part.instrument().fretted(), part.staves()) else {
-            return false;
-        };
-        guitar.tuning() == &standard_tuning
-            && guitar.capo() == Capo::NONE
-            && guitar.transposition() == Transposition::OCTAVE_DOWN
-            && matches!(staff.voices(), [voice] if voice.number().get() == 1)
-    })
+    };
+    let tuning = guitar.tuning();
+    let supported_tuning = if guitar.is_electric_guitar() {
+        (6..=9).contains(&tuning.open_strings().len())
+    } else {
+        tuning == &Tuning::standard_guitar()
+    };
+    matches!(guitar.highest_fret().get(), 22 | 24)
+        && supported_tuning
+        && staff.voices().iter().any(|voice| voice.number().get() == 1)
+        && staff.voices().iter().all(|voice| voice.number().get() <= 4)
+}
+
+fn guitar_staff(part: &Part) -> Option<(&FrettedInstrument, &Staff)> {
+    let (Some(guitar), [staff]) = (part.instrument().fretted(), part.staves()) else {
+        return None;
+    };
+    (guitar.transposition() == Transposition::OCTAVE_DOWN).then_some((guitar, staff))
 }
 
 impl Capture {
+    fn check_parts(&self, parts: &[Part]) -> Result<(), Refusal> {
+        if self.parts.len() != parts.len()
+            || parts.iter().any(|part| {
+                !self
+                    .parts
+                    .get(&part.id())
+                    .is_some_and(|source| source.matches_staves(part))
+            })
+        {
+            return Err(refuse(
+                "clipboardStructureChanged",
+                "The copied bars belong to different tracks, staves or voices. Copy the bars again before pasting.",
+            ));
+        }
+        if parts
+            .iter()
+            .any(|part| &self.parts[&part.id()].instrument != part.instrument())
+        {
+            return Err(refuse(
+                "clipboardTuningChanged",
+                "Copy the bars again in the current instrument setup before pasting.",
+            ));
+        }
+        Ok(())
+    }
+
     fn insert(
         &self,
         commands: &mut Vec<Command>,
@@ -711,3 +780,6 @@ fn bar_limit() -> Refusal {
         "Select fewer bars or a less dense range. One action can use up to 64 bars, 256 commands and 1,024 new items.",
     )
 }
+
+#[cfg(test)]
+mod tests;

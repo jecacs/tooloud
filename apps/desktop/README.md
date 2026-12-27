@@ -131,9 +131,17 @@ Each overview page holds up to 256 bars and 4,096 track cells. Larger scores hav
 
 On a wide window the first rhythm row places seven written lengths from whole to sixty-fourth and the rest in eight columns. The next row has both dot controls, Triplet and the 128th note. Narrower palettes wrap into shorter rows. Scroll within the palette to reach lower groups. Point at a symbol for its name. Keyboard Tab moves only through available actions.
 
-The amber number identifies the current voice. Voice changes, multivoice and spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
+The amber number identifies the current voice. On a supported guitar, use the numbered buttons to [select or add a voice](#write-in-a-second-voice). Simultaneous editing across voices, spacing tools, Lyrics and Chords, and reserved notation, effect and automation symbols are disabled. Their hints explain availability. Use the existing Staff or TAB input, rhythm, note and movement tools. In **Playing techniques** choose Let ring, Palm mute (P.M.), Dead note, Staccato, Accent, Heavy accent or Tenuto for a selected tone. Clear its active mark before changing techniques. The [palette checks](test/palette-layout.chrome.ts) cover a scrollable window, an imported chord and Undo.
 
 With the sheet focused, select a fretted note and press **I** to let it ring or **X** to make it a dead note. Press the same key again to clear the mark. On a chord, check the selected string in Track before applying the mark. To switch techniques, clear the existing one first. The keys require a visible tone and a finished fret. They leave a whole-bar selection unchanged.
+
+## Write in a second voice
+
+In **Guitar duo, 20 bars**, choose the second guitar in **Track**. At the top of **Editing palette**, a plus beside a number offers to create that voice. Select **4+**. This adds one empty voice and selects it. Voices 2 and 3 remain unused. Move to string 2 and enter **3**. The first voice keeps its open high E.
+
+Use **1** and **4** to switch between the two parts of the rhythm. The amber number shows where you will write. Switching voices keeps the written position when possible and adds no Undo step. Creation and note entry are separate edits. To work on a tone from another voice, choose that voice first. Beat selections stay in one voice. Whole-bar commands cover every eligible voice, including silent ones.
+
+Finish a pending fret or choice, clear any selection and stop preview before changing voices. A track change keeps the voice number if it exists on the destination staff. Otherwise a supported guitar opens on voice 1. See the [linked voice checks](test/voice-window.chrome.ts).
 
 ## Tie two notes
 
@@ -231,6 +239,17 @@ Click the bottom TAB line and enter **0**. The ninth string sounds C♯1 and app
 
 The nine-string limit applies to instruments explicitly marked as electric guitars. The [project codec](../../crates/project-io/src/codec.rs) keeps the existing representation for generic fretted instruments and writes a distinct electric guitar variant. Older builds can refuse these new projects. This local score choice uses the existing preview sound. The tuning dialog applies to electric parts. These presets do not extend the [guitar import profile](../../docs/compatibility/import-modern.md).
 
+## Set a capo
+
+Enter **0** on string 1 of a standard guitar. Under **Track**, select **Edit capo** and set **Capo fret** to **2**. The capo covers every string. TAB numbers start at the capo, so a 22-fret neck now reaches relative fret 20.
+
+| Choose | Result for that high E |
+| --- | --- |
+| **Keep the Fingering** | The note stays on string 1 at relative fret 0. It now sounds F♯4. |
+| **Adjust the Fingering** | The note still sounds E4. Choose string 2 at relative fret 3 when asked, then confirm. |
+
+Use **Undo** before trying the other choice. A note that still fits stays on its original string when preserving pitch. If the remaining strings cannot accommodate the music, the change is refused as a whole. Enter **0** to remove the capo. The open pitches shown for the guitar are its tuning at the nut. Changing the capo leaves this tuning and the physical neck unchanged. See [setup limits](../../docs/compatibility/electric-tuning.md#full-capo).
+
 ## Retune an electric guitar
 
 Choose **Electric guitar, 6 strings** in **Open a score**. Click the bottom string in TAB and enter **0**. Click the tuning above the score or the tuning strip in **Track**. Choose **Drop D** from the preset list. Use one of the two buttons at the bottom of the **Tuning** window to confirm the change.
@@ -246,9 +265,19 @@ Use Undo on the toolbar to try the other button. If an original string can no lo
 - Set each open string to a **sounding** pitch with octave, such as **D2**, **F#1** or **Bb1**. Use the arrows on a numbered row to change that string by a semitone. **Standard** restores the starting tuning for this string count. The flat and sharp buttons change spelling without changing pitch.
 - The **Strings** summary reads from the last string to the first. **Detail** shows the numbered rows with string 1 at the top. Use the play buttons to hear a string or the tuning before confirming. Opening the window alone starts no sound.
 - Either confirmation changes the active guitar in one edit. **Cancel** or **Escape** leaves the score alone. Save the project to keep the change.
-- An older 22-fret electric score keeps its saved neck when opened. Confirming a tuning moves that guitar to 24 frets, even if its pitches are unchanged. Undo restores 22.
+- An older 22-fret electric score keeps its saved neck when opened. A tuning change moves it to 24 frets while preserving its capo. With no capo, confirming unchanged tuning also upgrades the neck. With a capo fitted, unchanged tuning preserves the original 22 frets. Undo reverses an applied change.
 
 Read [tuning and compatibility](../../docs/compatibility/electric-tuning.md) for pitch limits, copied bars and older builds.
+
+## Manage guitar tracks
+
+In the **Track** inspector, open **Track actions**. Choose **Guitar preset**, then **Add guitar**. A blank track opens in the same score, with the same bars, sections and tempo. Use the standard six-string guitar or an electric guitar with six to nine strings. You can have up to eight guitar tracks.
+
+- **Move up** and **Move down** move the selected guitar by one row. Follow its music and listening settings in **Global view**.
+- **Delete track** asks you to confirm the named track. **Cancel** or **Escape** keeps the music. **Delete** removes that track's music across the entire song, including bars outside the window. Other tracks keep their bars. The last track cannot be removed.
+- **Undo** restores the deleted music. Its listening controls start at their defaults. Mute, solo, volume and pan are preview settings.
+
+Use these controls on a score of supported guitars in written order with no audio tracks or media. Finish the current selection or edit and stop playback first. If an answer is lost, use **Check edit result** to resolve that same action. [Track and voice behavior](../../docs/compatibility/track-editor.md#changing-the-guitar-ensemble) covers save, recovery and older builds.
 
 ## Edit two guitars
 
@@ -427,6 +456,7 @@ The native window has its own checks. Run them in `apps/desktop` after `npm run 
 | Command | What it covers |
 |---|---|
 | `src-tauri/linux/headless.sh --software node src-tauri/linux/import-check.mjs` | Native file input, reviewed XML/MXL import, linked editing, loss reporting and scoped IPC checks on a private software compositor |
+| `src-tauri/linux/headless.sh --software node src-tauri/linux/capo-check.mjs` | Native capo cancellation, pointer and keyboard Apply, and immediate Undo |
 | `src-tauri/linux/headless.sh node src-tauri/linux/webview.mjs 0 2 Enter Alt+Down Ctrl+Z Ctrl+Y` | Types real keys and prints what the window says after each |
 | `src-tauri/linux/headless.sh node src-tauri/linux/click-check.mjs` | Clicks where signs stand close together: a dense bar, two numbers on one string, the gap between them beside a number of the next string, a far ledger line, and a refused fret below a dense bar |
 | `src-tauri/linux/headless.sh node src-tauri/linux/shell-check.mjs` | What the page may not do, and a clean start and end |

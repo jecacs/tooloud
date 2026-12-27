@@ -99,6 +99,36 @@ impl Draft<'_> {
         Ok(())
     }
 
+    pub(super) fn move_part(
+        &mut self,
+        part: PartId,
+        before: Option<PartId>,
+    ) -> Result<(), Rejection> {
+        let position = |id| {
+            self.parts
+                .iter()
+                .position(|held| held.id() == id && !self.created_parts.contains(&id))
+                .ok_or(Rejection::UnknownPart(id))
+        };
+        let current = position(part)?;
+        let destination = match before.map(position).transpose()? {
+            Some(anchor) if current < anchor => anchor - 1,
+            Some(anchor) => anchor,
+            None => self.parts.len() - 1,
+        };
+        self.read(Dependency::Document);
+        self.read(Dependency::ScoreStructure);
+        if current < destination {
+            self.parts[current..=destination].rotate_left(1);
+            self.index = None;
+        } else if current > destination {
+            self.parts[destination..=current].rotate_right(1);
+            self.index = None;
+        }
+        self.results.push(CommandResult::PartMoved { part, before });
+        Ok(())
+    }
+
     pub(super) fn add_staff(&mut self, part_id: PartId, voices_count: u8) -> Result<(), Rejection> {
         if self.created_parts.contains(&part_id) {
             return Err(Rejection::UnknownPart(part_id));

@@ -6,7 +6,7 @@ use librecompose_project_core::{
 
 use crate::Error;
 
-/// Checks the changed candidate of a strict electric guitar setup edit.
+/// Checks the changed candidate of a strict guitar setup edit.
 ///
 /// The core checks diagnostics about affected notes. A setup change also
 /// requires any untouched notes on the retuned part to be playable, even

@@ -10,10 +10,11 @@ use std::{
 };
 
 use librecompose_project_core::{
-    Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId, Fret, InstrumentAssignment,
-    KeyChange, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, NoteValue,
-    OperationId, Part, PartId, Project, ProjectId, Rational, Score, Staff, StaffId, TimeSignature,
-    Timeline, Transposition, Tuning, Voice, VoiceNumber, WrittenValue,
+    Alteration, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId, Fret,
+    FrettedInstrument, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
+    MeasureId, MeasurePosition, NoteValue, OperationId, Part, PartId, Project, ProjectId, Rational,
+    Score, SpelledPitch, Staff, StaffId, Step, TimeSignature, Timeline, Transposition, Tuning,
+    Voice, VoiceNumber, WrittenValue,
 };
 use librecompose_project_io::{SaveStart, Writer};
 use serde_json::{Value as Json, json};
@@ -150,7 +151,17 @@ fn bar(page: &Json, track: usize, number: usize) -> &Json {
 }
 
 fn music(page: &Json, track: usize, number: usize) -> Vec<&Json> {
-    bar(page, track, number)["voices"][0]["cells"]
+    voice_music(page, track, number, 1)
+}
+
+fn voice_music(page: &Json, track: usize, number: usize, voice: u8) -> Vec<&Json> {
+    let lane = bar(page, track, number)["voices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["voice"] == voice)
+        .unwrap();
+    lane["cells"]
         .as_array()
         .unwrap()
         .iter()
@@ -159,7 +170,11 @@ fn music(page: &Json, track: usize, number: usize) -> Vec<&Json> {
 }
 
 fn material(page: &Json, track: usize, number: usize) -> Vec<Json> {
-    music(page, track, number)
+    voice_material(page, track, number, 1)
+}
+
+fn voice_material(page: &Json, track: usize, number: usize, voice: u8) -> Vec<Json> {
+    voice_music(page, track, number, voice)
         .into_iter()
         .map(|cell| {
             let mut cell = cell.clone();
@@ -590,6 +605,12 @@ fn guitar() -> InstrumentAssignment {
     InstrumentAssignment::standard_guitar(Capo::NONE).unwrap()
 }
 
+fn drop_d_strings() -> Vec<SpelledPitch> {
+    let mut pitches = Tuning::standard_guitar().open_strings().to_vec();
+    pitches[5] = SpelledPitch::new(Step::D, Alteration::Natural, 2).unwrap();
+    pitches
+}
+
 fn make_staff(id: u128, voices: &[u8]) -> Staff {
     Staff::new(
         StaffId::new(id).unwrap(),
@@ -641,6 +662,126 @@ fn make_saved_score(library: &Library, parts: Vec<Part>, bars: u8) {
 fn open_saved(wire: &mut Wire) -> Json {
     let scratch = ok(wire.call(open("guitar")));
     ok(wire.call(project(&scratch, json!({"action":"open","id":"1"}))))["page"].clone()
+}
+
+#[test]
+fn whole_bars_preserve_numbered_voices_and_capo_setups() {
+    let library = Library::new();
+    let mut strings = drop_d_strings();
+    strings.extend(
+        [(Step::A, 1), (Step::E, 1), (Step::B, 0)]
+            .map(|(step, octave)| SpelledPitch::new(step, Alteration::Natural, octave).unwrap()),
+    );
+    let electric = InstrumentAssignment::Fretted(
+        FrettedInstrument::electric_guitar(
+            Tuning::new(strings).unwrap(),
+            Fret::new(24),
+            Capo::at_fret(3),
+            Transposition::OCTAVE_DOWN,
+        )
+        .unwrap(),
+    );
+    make_saved_score(
+        &library,
+        vec![
+            make_part(
+                1,
+                InstrumentAssignment::standard_guitar(Capo::at_fret(2)).unwrap(),
+                [make_staff(1, &[1])],
+            ),
+            make_part(2, electric, [make_staff(2, &[4, 2, 1])]),
+        ],
+        4,
+    );
+    let mut wire = Wire::start(Some(&library.0), FIRST);
+    let mut source = open_saved(&mut wire);
+    let notes = [
+        (0, 1, "0", 1, 0, 66),
+        (1, 1, "0", 1, 2, 69),
+        (1, 2, "1", 6, 0, 41),
+        (1, 4, "2", 9, 0, 26),
+    ];
+    for (index, (track, voice, onset, string, fret, midi)) in notes.into_iter().enumerate() {
+        let mut change = insert_fret(&source, track, 1, fret);
+        change["at"]["voice"] = json!(voice);
+        change["at"]["onset"] = json!(onset);
+        change["stop"]["string"] = json!(string);
+        source = wire.done(edit(&source, index as u128 + 2, change, 1))["page"].clone();
+        assert_eq!(
+            voice_music(&source, track, 1, voice)[0]["notes"][0]["midi"],
+            midi
+        );
+    }
+    assert_eq!(
+        bar(&source, 1, 1)["voices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|lane| lane["voice"].as_u64().unwrap())
+            .collect::<Vec<_>>(),
+        [4, 2, 1]
+    );
+    let original_staffs = [staff(&source, 0).clone(), staff(&source, 1).clone()];
+    let original = |track, voice| voice_music(&source, track, 1, voice)[0];
+    let material = |page: &Json, number| {
+        notes.map(|(track, voice, ..)| voice_material(page, track, number, voice))
+    };
+    let copied = wire.done(bars(&source, 6, "copy", 1, 1))["page"].clone();
+    assert_eq!(copied["clipboard"], json!({"token":op(6),"count":1}));
+    let mut rest = insert_rest(&copied, 1, 2);
+    rest["at"]["voice"] = json!(4);
+    let rested = wire.done(edit(&copied, 7, rest, 2))["page"].clone();
+    assert_eq!(voice_music(&rested, 1, 2, 4)[0]["kind"], "rest");
+    assert_eq!(rested["staff"], original_staffs[0]);
+    assert_eq!(
+        wire.refused(
+            paste(&rested, 8, "paste", 2, 2, 6, false),
+            "replaceRequired"
+        ),
+        rested
+    );
+
+    let replace = paste(&rested, 8, "paste", 2, 2, 6, true);
+    let result = wire.done(replace.clone());
+    let pasted = &result["page"];
+    assert_eq!(material(pasted, 2), material(&source, 1));
+    for (track, voice, ..) in notes {
+        assert_eq!(staff(pasted, track), &original_staffs[track]);
+        let placed = voice_music(pasted, track, 2, voice)[0];
+        assert_ne!(placed["event"], original(track, voice)["event"]);
+        assert_ne!(
+            placed["notes"][0]["note"],
+            original(track, voice)["notes"][0]["note"]
+        );
+    }
+    let undone = wire.done(submit(pasted, 9, json!({"do":"undo"}), 2))["page"].clone();
+    assert_eq!(undone["score"]["parts"], rested["score"]["parts"]);
+    let retry = wire.done(replace);
+    assert_eq!(retry["reply"], result["reply"]);
+    assert_eq!(retry["page"]["score"], undone["score"]);
+    assert_eq!(retry["page"]["canRedo"], true);
+    let redone = wire.done(submit(&undone, 10, json!({"do":"redo"}), 2))["page"].clone();
+    assert_eq!(redone["score"]["parts"], pasted["score"]["parts"]);
+
+    let active = ok(wire.call(read(&redone, &original_staffs[0], 1)));
+    let duplicated = wire.done(bars(&active, 11, "duplicate", 1, 1))["page"].clone();
+    assert_eq!(material(&duplicated, 2), material(&source, 1));
+    assert_eq!(
+        measure(&duplicated, 3)["measure"],
+        measure(pasted, 2)["measure"]
+    );
+    let cut = wire.done(bars(&duplicated, 12, "cut", 1, 1))["page"].clone();
+    assert!(material(&cut, 1).iter().all(Vec::is_empty));
+    let cleared = wire.done(bars(&cut, 13, "clear", 2, 2))["page"].clone();
+    assert!(material(&cleared, 2).iter().all(Vec::is_empty));
+    assert_eq!(cleared["clipboard"], cut["clipboard"]);
+    let inserted = wire.done(paste(&cleared, 14, "pasteInsert", 2, 2, 12, false))["page"].clone();
+    assert_eq!(material(&inserted, 2), material(&source, 1));
+    assert!(material(&inserted, 3).iter().all(Vec::is_empty));
+    assert_eq!(
+        measure(&inserted, 3)["measure"],
+        measure(&cleared, 2)["measure"]
+    );
 }
 
 #[test]
@@ -733,16 +874,7 @@ fn insert_and_delete_move_the_shared_grid_and_inherit_every_staff_context() {
 #[test]
 fn multipart_refuses_any_sibling_outside_the_guitar_profile() {
     let standard = Tuning::standard_guitar();
-    let drop_d = {
-        let mut pitches = standard.open_strings().to_vec();
-        pitches[5] = librecompose_project_core::SpelledPitch::new(
-            librecompose_project_core::Step::D,
-            librecompose_project_core::Alteration::Natural,
-            2,
-        )
-        .unwrap();
-        Tuning::new(pitches).unwrap()
-    };
+    let drop_d = Tuning::new(drop_d_strings()).unwrap();
     let variants = [
         (
             "piano",
@@ -755,14 +887,9 @@ fn multipart_refuses_any_sibling_outside_the_guitar_profile() {
             vec![make_staff(2, &[1])],
         ),
         (
-            "capo",
-            InstrumentAssignment::standard_guitar(Capo::at_fret(2)).unwrap(),
-            vec![make_staff(2, &[1])],
-        ),
-        (
             "concert pitch",
             InstrumentAssignment::fretted_instrument(
-                standard,
+                standard.clone(),
                 Fret::new(22),
                 Capo::NONE,
                 Transposition::CONCERT,
@@ -776,7 +903,18 @@ fn multipart_refuses_any_sibling_outside_the_guitar_profile() {
             vec![make_staff(2, &[1]), make_staff(3, &[1])],
         ),
         ("voice 2", guitar(), vec![make_staff(2, &[2])]),
-        ("extra voice", guitar(), vec![make_staff(2, &[1, 2])]),
+        ("voice 5", guitar(), vec![make_staff(2, &[1, 5])]),
+        (
+            "21-fret neck with capo",
+            InstrumentAssignment::guitar(standard.clone(), Fret::new(21), Capo::at_fret(2))
+                .unwrap(),
+            vec![make_staff(2, &[1])],
+        ),
+        (
+            "21-fret neck with extra voice",
+            InstrumentAssignment::guitar(standard, Fret::new(21), Capo::NONE).unwrap(),
+            vec![make_staff(2, &[1, 2])],
+        ),
     ];
     for (name, instrument, staves) in variants {
         let library = Library::new();
@@ -797,6 +935,39 @@ fn multipart_refuses_any_sibling_outside_the_guitar_profile() {
         assert!(music(&undone, 0, 1).is_empty(), "{name}");
         assert_eq!(undone["canUndo"], false, "{name}");
         assert_eq!(undone["canRedo"], true, "{name}");
+    }
+}
+
+#[test]
+fn multipart_accepts_capo_sparse_voices_and_the_original_one_voice_neck() {
+    let variants = [
+        (
+            InstrumentAssignment::standard_guitar(Capo::at_fret(2)).unwrap(),
+            vec![1],
+        ),
+        (guitar(), vec![1, 2]),
+        (guitar(), vec![4, 1]),
+        (
+            InstrumentAssignment::guitar(Tuning::standard_guitar(), Fret::new(21), Capo::NONE)
+                .unwrap(),
+            vec![1],
+        ),
+    ];
+    for (instrument, voices) in variants {
+        let library = Library::new();
+        make_saved_score(
+            &library,
+            vec![
+                make_part(1, guitar(), [make_staff(1, &[1])]),
+                make_part(2, instrument, [make_staff(2, &voices)]),
+            ],
+            3,
+        );
+        let mut wire = Wire::start(Some(&library.0), FIRST);
+        let page = open_saved(&mut wire);
+        let copied = wire.done(bars(&page, 2, "copy", 1, 1))["page"].clone();
+        assert_eq!(copied["score"], page["score"]);
+        assert_eq!(copied["clipboard"], json!({"token":op(2),"count":1}));
     }
 }
 

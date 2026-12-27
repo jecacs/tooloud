@@ -131,8 +131,10 @@ export function TuningDialog({
   readonly basis: TuningDraft;
   readonly stillPainted: () => boolean;
   readonly onClose: () => void;
-  readonly restoreFocus: () => void;
+  readonly restoreFocus: (outcome?: "capo-applied") => void;
 }) {
+  const isCapo = basis.mode === "capo";
+  const [capoText, setCapoText] = useState(() => String(basis.capo));
   const [values, setValues] = useState<readonly string[]>(() => basis.tuning.map(pitchText));
   const [accidentalStyle, setAccidentalStyle] = useState(() => tuningAccidentalStyle(basis.tuning));
   const [detail, setDetail] = useState(true);
@@ -143,10 +145,11 @@ export function TuningDialog({
   const [decisions, setDecisions] = useState<readonly RetuneDecision[]>([]);
   const [picked, setPicked] = useState<ReadonlyMap<string, number>>(() => new Map());
   const dialog = useRef<HTMLDialogElement>(null);
-  const firstPitch = useRef<HTMLInputElement>(null);
+  const firstInput = useRef<HTMLInputElement>(null);
   const firstChoice = useRef<HTMLSelectElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const submittedPolicy = useRef<RetunePolicy | null>(null);
+  const capoApplied = useRef(false);
   const submitting = useRef(false);
   const composing = useRef(false);
   const heading = useId();
@@ -159,8 +162,11 @@ export function TuningDialog({
   const available = useSyncExternalStore(editor.subscribeTextEditAvailability, () =>
     editor.tuningDraftAvailable(basis),
   );
-  const { play, reset: cancelAudition, message: audioMessage } = useTuningPreview(editor, available && !locked);
-  const upgrade = basis.highestFret !== ELECTRIC_HIGHEST_FRET;
+  const {
+    play,
+    reset: cancelAudition,
+    message: audioMessage,
+  } = useTuningPreview(editor, !isCapo && available && !locked);
   const parsed = values.map(parseOpenPitch);
   const lowered = parsed.map((pitch) => pitch && stepOpenPitch(pitch, -1, accidentalStyle));
   const raised = parsed.map((pitch) => pitch && stepOpenPitch(pitch, 1, accidentalStyle));
@@ -168,28 +174,37 @@ export function TuningDialog({
   const raiseAll = raised.every((pitch) => pitch !== undefined) ? raised : null;
   const tuning = parsed.every((pitch) => pitch !== undefined) ? parsed : null;
   const preset = currentTuningPreset(tuning);
-  const hasChanges = !!tuning && (upgrade || !sameTuning(tuning, basis.tuning));
+  const tuningChanged = tuning !== null && !sameTuning(tuning, basis.tuning);
+  const upgrade = !isCapo && basis.highestFret < ELECTRIC_HIGHEST_FRET && (basis.capo === 0 || tuningChanged);
+  const value = Number(capoText);
+  const capo = /^[0-9]+$/u.test(capoText) && value <= basis.highestFret ? value : null;
+  const hasChanges = isCapo ? capo !== null && capo !== basis.capo : tuning !== null && (upgrade || tuningChanged);
   const canKeep = hasChanges && rejectedPolicy !== "frets";
   const canAdjust = hasChanges && rejectedPolicy !== "pitches" && decisions.every(({ note }) => picked.has(note));
 
   useLayoutEffect(() => {
     const element = dialog.current;
+    if (isCapo && element) {
+      const opener = element.closest(".window")?.querySelector<HTMLButtonElement>(".inspector button.edit-capo");
+      // The application restores this opener only while its score authority is current.
+      if (opener && element.ownerDocument.activeElement === opener) opener.blur();
+    }
     element?.showModal();
-    firstPitch.current?.focus();
+    firstInput.current?.focus();
     return () => {
       const focused = document.activeElement;
       const ownedFocus = focused === document.body || Boolean(element?.contains(focused));
       element?.close();
-      if (ownedFocus) restoreFocus();
+      if (ownedFocus) restoreFocus(capoApplied.current ? "capo-applied" : undefined);
     };
-  }, [restoreFocus]);
+  }, [isCapo, restoreFocus]);
 
   useLayoutEffect(() => {
-    if (decisions.length) firstChoice.current?.focus();
+    if (decisions.length && dialog.current?.contains(document.activeElement)) firstChoice.current?.focus();
   }, [decisions]);
 
   function close() {
-    if (!submitting.current && editor.finishTuning(basis)) {
+    if (!submitting.current && !uncertain && editor.finishTuning(basis)) {
       cancelAudition();
       onClose();
     }
@@ -201,15 +216,25 @@ export function TuningDialog({
     setPicked(new Map());
   }
 
-  function changeTuning(next: readonly string[], style?: AccidentalStyle) {
-    if (locked || submitting.current) return;
-    if (style) setAccidentalStyle(style);
-    if (next.every((value, index) => values[index] === value)) return;
+  function resetProposal() {
     cancelAudition();
     clearChoices();
     setResult(null);
     setRejectedPolicy(null);
     setDrawingError(null);
+  }
+
+  function changeCapo(text: string) {
+    if (locked || submitting.current || text === capoText) return;
+    resetProposal();
+    setCapoText(text);
+  }
+
+  function changeTuning(next: readonly string[], style?: AccidentalStyle) {
+    if (locked || submitting.current) return;
+    if (style) setAccidentalStyle(style);
+    if (next.every((value, index) => values[index] === value)) return;
+    resetProposal();
     setValues(next);
   }
 
@@ -235,9 +260,9 @@ export function TuningDialog({
     const check = policy === null;
     if (submitting.current || composing.current || retired || Boolean(uncertain) !== check) return;
     if (!check) {
-      if (!tuning || (policy === "frets" ? !canKeep : !canAdjust)) return;
+      if (policy === "frets" ? !canKeep : !canAdjust) return;
       if (!stillPainted()) {
-        setDrawingError("Wait for the current score drawing before applying tuning.");
+        setDrawingError(`Wait for the current score drawing before applying ${basis.mode}.`);
         return;
       }
     }
@@ -246,7 +271,7 @@ export function TuningDialog({
     if (policy === "frets") clearChoices();
     submitting.current = true;
     setPending(true);
-    setResult(null);
+    if (!check) setResult(null);
     setDrawingError(null);
     status.current?.focus();
     try {
@@ -260,18 +285,32 @@ export function TuningDialog({
       const answer =
         policy === null
           ? await editor.checkTuning(basis)
-          : tuning && (await editor.applyTuning(basis, tuning, policy, choices));
+          : isCapo
+            ? capo !== null && (await editor.applyCapo(basis, capo, policy, choices))
+            : tuning && (await editor.applyTuning(basis, tuning, policy, choices));
       if (!answer) return;
-      if (answer.kind === "applied" && editor.finishTuning(basis)) onClose();
-      else if (answer.kind !== "applied") {
+      if (answer.kind === "applied") {
+        if (editor.finishTuning(basis)) {
+          capoApplied.current = isCapo;
+          onClose();
+        }
+      } else {
         setResult(answer);
         if (answer.kind === "refused") {
-          setRejectedPolicy(answer.retuneChoices ? null : submittedPolicy.current);
-          if (answer.retuneChoices) {
-            setDecisions(answer.retuneChoices);
-            setPicked(new Map());
+          const offered = answer.retuneChoices;
+          setRejectedPolicy(offered ? null : submittedPolicy.current);
+          if (offered) {
+            setDecisions(offered);
+            setPicked((previous) => {
+              const next = new Map<string, number>();
+              for (const { note, stops } of offered) {
+                const selected = previous.get(note);
+                if (selected !== undefined && stops.some(({ string }) => string === selected)) next.set(note, selected);
+              }
+              return next;
+            });
           }
-        }
+        } else if (answer.kind !== "uncertain") clearChoices();
       }
     } finally {
       submitting.current = false;
@@ -279,15 +318,14 @@ export function TuningDialog({
     }
   }
 
-  const message = pending
-    ? "Checking tuning…"
-    : (result?.message ??
-      drawingError ??
-      (!tuning ? "Enter sounding pitches from C-1 through G6, such as E2, F♯1 or B♭1." : null));
+  const validation = isCapo
+    ? capo === null && `Enter a whole capo fret from 0 through ${basis.highestFret}.`
+    : !tuning && "Enter sounding pitches from C-1 through G6, such as E2, F♯1 or B♭1.";
+  const message = pending ? `Checking ${basis.mode}…` : (result?.message ?? drawingError ?? validation);
 
   return (
     <dialog
-      className="song-information-dialog tuning-dialog"
+      className={`song-information-dialog tuning-dialog${isCapo ? " capo-dialog" : ""}`}
       ref={dialog}
       aria-labelledby={heading}
       aria-describedby={neck}
@@ -316,158 +354,193 @@ export function TuningDialog({
     >
       <form onSubmit={(event) => event.preventDefault()}>
         <div className="tuning-heading">
-          <h2 id={heading}>Tuning</h2>
+          <h2 id={heading}>{isCapo ? "Capo" : "Tuning"}</h2>
           <p id={neck} className="tuning-neck">
-            {upgrade
-              ? `Confirming extends this neck from ${basis.highestFret} to ${ELECTRIC_HIGHEST_FRET} frets.`
-              : "24 frets"}
+            {isCapo
+              ? `Physical neck limit ${basis.highestFret}`
+              : upgrade
+                ? `Confirming extends this neck from ${basis.highestFret} to ${ELECTRIC_HIGHEST_FRET} frets.`
+                : `${basis.highestFret} frets`}
           </p>
         </div>
         <div className="tuning-content">
-          <div className="tuning-library">
-            <span>Library</span>
-            <span className="tuning-family">{values.length} strings</span>
-            <span className="tuning-family">Guitar</span>
-            <select
-              aria-label="Tuning preset"
-              disabled={locked}
-              value={preset}
-              onChange={(event) => {
-                const choice = event.currentTarget.value;
-                if (choice === "standard" || (choice === "dropD" && values.length === 6)) {
-                  const next = presetTuning(values.length, choice);
-                  changeTuning(next, tuningAccidentalStyle(next.map(parseOpenPitch)));
-                }
-              }}
-            >
-              <option value="standard">Standard</option>
-              {values.length === 6 && <option value="dropD">Drop D</option>}
-              {preset === "custom" && <option value="custom">Custom</option>}
-            </select>
-          </div>
-          <div className="tuning-summary">
-            <span>Strings</span>
-            <output className="tuning-summary-pitches" aria-label="Open string pitches">
-              {parsed
-                .map((pitch) => (pitch ? pitchText(pitch) : "—"))
-                .reverse()
-                .join(" ")}
-            </output>
-            <button type="button" aria-expanded={detail} aria-controls={rows} onClick={() => setDetail(!detail)}>
-              Detail <span aria-hidden="true">{detail ? "▴" : "▾"}</span>
-            </button>
-            <button
-              type="button"
-              className="tuning-play"
-              aria-label="Play tuning"
-              disabled={locked || !available || !tuning}
-              onClick={() => tuning && preview([...tuning].reverse())}
-            >
-              <Icon name="play" />
-            </button>
-          </div>
-          <fieldset
-            id={rows}
-            className="tuning-strings"
-            aria-label="Sounding pitches"
-            disabled={locked}
-            hidden={!detail}
-          >
-            <div className="tuning-segments tuning-group-steps">
-              <button
-                type="button"
-                aria-label="Lower all strings"
-                title="Lower every string by one semitone"
-                disabled={!lowerAll}
-                onClick={() => lowerAll && changeTuning(lowerAll)}
-              />
-              <button
-                type="button"
-                aria-label="Raise all strings"
-                title="Raise every string by one semitone"
-                disabled={!raiseAll}
-                onClick={() => raiseAll && changeTuning(raiseAll)}
-              />
+          {isCapo ? (
+            <div className="capo-settings">
+              <p>Current capo {basis.capo}. Enter 0 to remove the capo.</p>
+              <label>
+                Capo fret
+                <input
+                  ref={firstInput}
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={capo === null}
+                  aria-describedby={capo === null ? feedback : undefined}
+                  disabled={locked}
+                  value={capoText}
+                  onChange={(event) => changeCapo(event.currentTarget.value)}
+                />
+              </label>
+              <p>
+                Highest relative fret{" "}
+                <output aria-label="Highest relative fret">{capo === null ? "—" : basis.highestFret - capo}</output>
+              </p>
+              <p>Nut tuning, low to high</p>
+              <p className="tuning-summary-pitches">{[...basis.tuning].reverse().map(pitchText).join(" ")}</p>
+              <div className="capo-policies">
+                <p>Keep the Fingering preserves the string and relative fret. The sounding pitches may change.</p>
+                <p>Adjust the Fingering preserves the sounding pitches. You may need to choose a different string.</p>
+              </div>
             </div>
-            {values.map((value, index) => {
-              const string = index + 1;
-              const pitch = parsed[index];
-              const lower = lowered[index];
-              const raise = raised[index];
-              return (
-                <div className="tuning-string" key={string}>
-                  <label htmlFor={`${heading}-string-${string}`}>{string}</label>
-                  <input
-                    ref={index === 0 ? firstPitch : null}
-                    id={`${heading}-string-${string}`}
-                    aria-label={`String ${string} pitch`}
-                    aria-invalid={!pitch}
-                    aria-describedby={!pitch ? feedback : undefined}
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={value}
-                    onChange={(event) => changeString(index, event.currentTarget.value)}
-                  />
-                  <div className="tuning-steps">
-                    <button
-                      type="button"
-                      aria-label={`Raise string ${string}`}
-                      disabled={!raise}
-                      onClick={() => raise && changeString(index, raise)}
-                    >
-                      ▴
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Lower string ${string}`}
-                      disabled={!lower}
-                      onClick={() => lower && changeString(index, lower)}
-                    >
-                      ▾
-                    </button>
-                  </div>
-                  <span
-                    className="tuning-wire"
-                    aria-hidden="true"
-                    style={{ "--tuning-stroke": `${1 + index * 0.5}px` } as CSSProperties}
+          ) : (
+            <>
+              <div className="tuning-library">
+                <span>Library</span>
+                <span className="tuning-family">{values.length} strings</span>
+                <span className="tuning-family">Guitar</span>
+                <select
+                  aria-label="Tuning preset"
+                  disabled={locked}
+                  value={preset}
+                  onChange={(event) => {
+                    const choice = event.currentTarget.value;
+                    if (choice === "standard" || (choice === "dropD" && values.length === 6)) {
+                      const next = presetTuning(values.length, choice);
+                      changeTuning(next, tuningAccidentalStyle(next.map(parseOpenPitch)));
+                    }
+                  }}
+                >
+                  <option value="standard">Standard</option>
+                  {values.length === 6 && <option value="dropD">Drop D</option>}
+                  {preset === "custom" && <option value="custom">Custom</option>}
+                </select>
+              </div>
+              <div className="tuning-summary">
+                <span>Strings</span>
+                <output className="tuning-summary-pitches" aria-label="Open string pitches">
+                  {parsed
+                    .map((pitch) => (pitch ? pitchText(pitch) : "—"))
+                    .reverse()
+                    .join(" ")}
+                </output>
+                <button type="button" aria-expanded={detail} aria-controls={rows} onClick={() => setDetail(!detail)}>
+                  Detail <span aria-hidden="true">{detail ? "▴" : "▾"}</span>
+                </button>
+                <button
+                  type="button"
+                  className="tuning-play"
+                  aria-label="Play tuning"
+                  disabled={locked || !available || !tuning}
+                  onClick={() => tuning && preview([...tuning].reverse())}
+                >
+                  <Icon name="play" />
+                </button>
+              </div>
+              <fieldset
+                id={rows}
+                className="tuning-strings"
+                aria-label="Sounding pitches"
+                disabled={locked}
+                hidden={!detail}
+              >
+                <div className="tuning-segments tuning-group-steps">
+                  <button
+                    type="button"
+                    aria-label="Lower all strings"
+                    title="Lower every string by one semitone"
+                    disabled={!lowerAll}
+                    onClick={() => lowerAll && changeTuning(lowerAll)}
                   />
                   <button
                     type="button"
-                    className="tuning-play"
-                    aria-label={`Play string ${string}`}
-                    disabled={!available || !pitch}
-                    onClick={() => pitch && preview([pitch])}
+                    aria-label="Raise all strings"
+                    title="Raise every string by one semitone"
+                    disabled={!raiseAll}
+                    onClick={() => raiseAll && changeTuning(raiseAll)}
+                  />
+                </div>
+                {values.map((value, index) => {
+                  const string = index + 1;
+                  const pitch = parsed[index];
+                  const lower = lowered[index];
+                  const raise = raised[index];
+                  return (
+                    <div className="tuning-string" key={string}>
+                      <label htmlFor={`${heading}-string-${string}`}>{string}</label>
+                      <input
+                        ref={index === 0 ? firstInput : null}
+                        id={`${heading}-string-${string}`}
+                        aria-label={`String ${string} pitch`}
+                        aria-invalid={!pitch}
+                        aria-describedby={!pitch ? feedback : undefined}
+                        type="text"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={value}
+                        onChange={(event) => changeString(index, event.currentTarget.value)}
+                      />
+                      <div className="tuning-steps">
+                        <button
+                          type="button"
+                          aria-label={`Raise string ${string}`}
+                          disabled={!raise}
+                          onClick={() => raise && changeString(index, raise)}
+                        >
+                          ▴
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Lower string ${string}`}
+                          disabled={!lower}
+                          onClick={() => lower && changeString(index, lower)}
+                        >
+                          ▾
+                        </button>
+                      </div>
+                      <span
+                        className="tuning-wire"
+                        aria-hidden="true"
+                        style={{ "--tuning-stroke": `${1 + index * 0.5}px` } as CSSProperties}
+                      />
+                      <button
+                        type="button"
+                        className="tuning-play"
+                        aria-label={`Play string ${string}`}
+                        disabled={!available || !pitch}
+                        onClick={() => pitch && preview([pitch])}
+                      >
+                        <Icon name="play" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </fieldset>
+              <div className="tuning-alteration">
+                <span>Alteration</span>
+                <div className="tuning-segments">
+                  <button
+                    type="button"
+                    aria-label="Flats"
+                    aria-pressed={accidentalStyle === "flats"}
+                    disabled={locked}
+                    onClick={() => respell("flats")}
                   >
-                    <Icon name="play" />
+                    ♭
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Sharps"
+                    aria-pressed={accidentalStyle === "sharps"}
+                    disabled={locked}
+                    onClick={() => respell("sharps")}
+                  >
+                    ♯
                   </button>
                 </div>
-              );
-            })}
-          </fieldset>
-          <div className="tuning-alteration">
-            <span>Alteration</span>
-            <div className="tuning-segments">
-              <button
-                type="button"
-                aria-label="Flats"
-                aria-pressed={accidentalStyle === "flats"}
-                disabled={locked}
-                onClick={() => respell("flats")}
-              >
-                ♭
-              </button>
-              <button
-                type="button"
-                aria-label="Sharps"
-                aria-pressed={accidentalStyle === "sharps"}
-                disabled={locked}
-                onClick={() => respell("sharps")}
-              >
-                ♯
-              </button>
-            </div>
-          </div>
+              </div>
+            </>
+          )}
           {decisions.length > 0 && (
             <fieldset className="tuning-decisions" disabled={locked}>
               <legend>Choose fingerings</legend>

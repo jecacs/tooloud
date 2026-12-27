@@ -440,6 +440,14 @@ pub enum Command {
         /// The part to delete.
         part: PartId,
     },
+    /// Moves an existing part in score order, preserving its identity and music.
+    /// A part already at the requested position, including its own anchor, stays in place.
+    MovePart {
+        /// The part to move.
+        part: PartId,
+        /// The anchor part, or `None` to move to the end of the score.
+        before: Option<PartId>,
+    },
     /// Adds a new source staff with initial empty voices to an existing part.
     AddStaff {
         /// The owning part.
@@ -893,6 +901,13 @@ pub enum CommandResult {
     PartDeleted {
         /// The deleted part identity.
         part: PartId,
+    },
+    /// A part order command was processed, including an unchanged position.
+    PartMoved {
+        /// The part named by the command.
+        part: PartId,
+        /// The requested anchor, or `None` for the end of the score.
+        before: Option<PartId>,
     },
     /// A new source staff was added to a part.
     StaffAdded {

@@ -24,6 +24,7 @@ mod protocol;
 mod refusal;
 mod retune;
 mod scores;
+mod structure;
 mod ties;
 
 use std::collections::HashMap;
@@ -45,7 +46,7 @@ pub use import_session::{
 };
 use measures::Clipboard;
 use names::Names;
-use page::{Wish, unknown};
+use page::{Source, Wish, unknown};
 pub use passage::Passage;
 use passage_host::PassageClipboard;
 pub use preview::{Preview, PreviewCall};
@@ -143,21 +144,45 @@ impl Host {
             .sessions
             .get_mut(&call.intent.session)
             .ok_or_else(documents::closed_session)?;
-        let mut wish = session.wish(&call.page)?;
+        let operation = operation(&call.intent.operation)?;
+        let expected = revision(&call.intent.expected)?;
+        let source = session
+            .accepted
+            .get(&operation)
+            .filter(|accepted| accepted.intent == call.intent)
+            .map(|accepted| accepted.source)
+            .or_else(|| {
+                session
+                    .copies
+                    .get(&operation)
+                    .filter(|accepted| accepted.intent == call.intent)
+                    .map(|accepted| accepted.source)
+            });
+        let mut wish = Wish::read_submit(session.snapshot(), &session.names, &call.page, source)?;
         let beats = matches!(call.intent.action, Action::Beats { .. });
         let bar = match &call.intent.action {
             Action::Bars(action) => action.location(),
             _ => None,
         };
         let before = session.revision();
-        let (reply, restored) = session.submit(call.intent, &wish, &mut self.beat_clipboard)?;
-        wish.reclamp(session.snapshot());
-        if let Some(span) = restored {
-            wish.follow(session.snapshot(), &span);
-        } else if let Some(number) = bar
-            && matches!(&reply, Reply::Done { revision, .. } if *revision == session.revision().get().to_string())
-        {
-            wish.follow_bar(session.snapshot(), number);
+        let (reply, focus) = session.submit(
+            call.intent,
+            operation,
+            expected,
+            &wish,
+            &mut self.beat_clipboard,
+        )?;
+        let repaired = wish.reclamp(session.snapshot());
+        match focus {
+            Some(Focus::Created(voice)) => wish.activate(voice),
+            Some(Focus::Restored(span)) if !repaired => wish.follow(session.snapshot(), &span),
+            _ => {
+                if let Some(number) = bar
+                    && matches!(&reply, Reply::Done { revision, .. } if *revision == session.revision().get().to_string())
+                {
+                    wish.follow_bar(session.snapshot(), number);
+                }
+            }
         }
         session.update_scratch_dirty(before);
         let page = session.page(&wish);
@@ -240,14 +265,26 @@ struct Session {
     names: Names,
     last_operation: Option<String>,
     /// Live receipts survive adoption, so retries never reapply scratch edits.
-    accepted: HashMap<OperationId, (Intent, Receipt)>,
+    accepted: HashMap<OperationId, Accepted<Receipt>>,
     clipboard: Option<Clipboard>,
-    copies: HashMap<OperationId, (Intent, Reply)>,
+    copies: HashMap<OperationId, Accepted<Reply>>,
     project_operations: HashMap<OperationId, ProjectOperation>,
     imported: Option<import_session::ImportedSource>,
     /// The latest file selection admitted or fenced in this session.
     import_generation: u64,
     tab: Option<Tab>,
+}
+
+#[derive(Debug)]
+struct Accepted<T> {
+    intent: Intent,
+    result: T,
+    source: Source,
+}
+
+enum Focus {
+    Created(VoiceSlot),
+    Restored(RegionSpan),
 }
 
 /// Why an action did not become a request to the core.
@@ -351,23 +388,23 @@ impl Session {
     fn submit(
         &mut self,
         intent: Intent,
+        operation: OperationId,
+        expected: Revision,
         wish: &Wish,
         beat_clipboard: &mut Option<PassageClipboard>,
-    ) -> Result<(Reply, Option<RegionSpan>), CallError> {
+    ) -> Result<(Reply, Option<Focus>), CallError> {
         self.editor.ensure_available()?;
-        let operation = operation(&intent.operation)?;
-        let expected = revision(&intent.expected)?;
         let current = self.revision();
-        if let Some((first, reply)) = self.copies.get(&operation) {
-            let reply = if *first == intent {
-                reply.clone()
+        if let Some(accepted) = self.copies.get(&operation) {
+            let reply = if accepted.intent == intent {
+                accepted.result.clone()
             } else {
                 conflicting_edit(operation)
             };
             return Ok((reply, None));
         }
         let receipt = match self.accepted.get(&operation) {
-            Some((first, receipt)) if *first == intent => receipt.clone(),
+            Some(accepted) if accepted.intent == intent => accepted.result.clone(),
             Some(_) => return Ok((conflicting_edit(operation), None)),
             None if self.project_operations.contains_key(&operation) => {
                 return Ok((conflicting_edit(operation), None));
@@ -393,7 +430,14 @@ impl Session {
                         change: Change::Unchanged,
                     };
                     clipboard.publish(&mut self.clipboard, beat_clipboard);
-                    self.copies.insert(operation, (intent, reply.clone()));
+                    self.copies.insert(
+                        operation,
+                        Accepted {
+                            intent,
+                            result: reply.clone(),
+                            source: wish.source(),
+                        },
+                    );
                     return Ok((reply, None));
                 }
                 Ok(SubmissionPlan::Change(action, clipboard)) => {
@@ -536,8 +580,19 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_))
+                            if structure::is_request(&intent.action) =>
+                        {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "guitarStructureStorageLimit",
+                                "This track or voice change exceeds a local project limit.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::OperationConflict)
                             if retuning
+                                || structure::is_request(&intent.action)
                                 || matches!(
                                     intent.action,
                                     Action::Bars(_) | Action::Beats { .. }
@@ -553,28 +608,57 @@ impl Session {
                             clipboard.publish(&mut self.clipboard, beat_clipboard);
                         }
                     }
-                    self.accepted
-                        .insert(operation, (intent.clone(), receipt.clone()));
+                    self.accepted.insert(
+                        operation,
+                        Accepted {
+                            intent: intent.clone(),
+                            result: receipt.clone(),
+                            source: wish.source(),
+                        },
+                    );
                     receipt
                 }
                 Err(Refused::Call(error)) => return Err(error),
                 Err(Refused::Action(refusal)) => return Ok((Reply::Refused { refusal }, None)),
             },
         };
-        let restored = match &receipt.outcome {
-            Outcome::Undone { region, .. } | Outcome::Redone { region, .. }
-                if receipt.revision == self.revision() =>
-            {
-                region.first().copied()
-            }
-            _ => None,
-        };
+        let focus = self.submission_focus(&receipt);
         let reply = Reply::Done {
             operation: intent.operation,
             revision: receipt.revision.get().to_string(),
             change: self.change(&receipt),
         };
-        Ok((reply, restored))
+        Ok((reply, focus))
+    }
+
+    fn submission_focus(&self, receipt: &Receipt) -> Option<Focus> {
+        let project = self.snapshot();
+        if receipt.revision != project.revision() {
+            return None;
+        }
+        let score = project.score()?;
+        match &receipt.outcome {
+            Outcome::Edited { results, .. } => {
+                let voice = match results.as_slice() {
+                    [CommandResult::PartAdded { part, .. }] => {
+                        let staff = score.part(*part)?.staves().first()?;
+                        page::first_voice(staff)
+                    }
+                    [CommandResult::VoiceAdded { voice }] => *voice,
+                    _ => return None,
+                };
+                score.voice(voice).map(|_| Focus::Created(voice))
+            }
+            Outcome::Undone { region, .. } | Outcome::Redone { region, .. } => region
+                .iter()
+                .find(|span| {
+                    score.voice(span.voice).is_some()
+                        && project.timeline().measure(span.measure).is_some()
+                })
+                .copied()
+                .map(Focus::Restored),
+            _ => None,
+        }
     }
 
     /// Offers the strings that can play a pitch, except those that another
@@ -684,8 +768,17 @@ impl Session {
                 )
                 .map_err(Refused::Action);
             }
+            Action::AddGuitar { .. }
+            | Action::MovePart { .. }
+            | Action::DeletePart { .. }
+            | Action::AddVoice { .. } => {
+                structure::plan(self.snapshot(), &self.names, wish.staff(), &intent.action)
+                    .map_err(Refused::Action)?
+            }
             Action::Edit { edits } => {
-                if let [Edit::RetuneElectric(edit)] = edits.as_slice() {
+                if let [edit] = edits.as_slice()
+                    && edit.is_setup()
+                {
                     return retune::plan(
                         self.editor.snapshot(),
                         &mut self.names,
@@ -695,13 +788,10 @@ impl Session {
                     .map(|action| SubmissionPlan::Change(action, None))
                     .map_err(Refused::Action);
                 }
-                if edits
-                    .iter()
-                    .any(|edit| matches!(edit, Edit::RetuneElectric(_)))
-                {
+                if edits.iter().any(Edit::is_setup) {
                     return Err(Refused::Action(refuse(
                         "mixedRetuneEdits",
-                        "Apply a tuning change in a separate edit.",
+                        "Apply a tuning or capo change in a separate edit.",
                     )));
                 }
                 if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::SetTie(_))) {
@@ -747,7 +837,7 @@ impl Session {
 
     fn command(&self, edit: &Edit, before: &[Command], wish: &Wish) -> Result<Command, Refused> {
         Ok(match edit {
-            Edit::RetuneElectric(_) => unreachable!("retuning is a separate edit"),
+            Edit::RetuneElectric(_) | Edit::SetCapo(_) => unreachable!("setup is a separate edit"),
             Edit::InsertFret { at, value, stop } => {
                 let (voice, position) = self.place(at)?;
                 Command::InsertNote {

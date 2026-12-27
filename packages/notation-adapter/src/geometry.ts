@@ -1,5 +1,5 @@
 import type { model, rendering, Settings } from "@coderline/alphatab/core";
-import type { CellBox, Geometry, Layout, LinesBox, NoteBox, NoteView, View } from "./contract.ts";
+import type { Box, CellBox, Geometry, Layout, LinesBox, NoteBox, NoteView, View } from "./contract.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
 
 interface ChordLimits {
@@ -34,7 +34,7 @@ export function readGeometry(
   const ties: TieAnchor[] = [];
   const staves = new Set<model.Bar>();
   const { scale } = settings.display;
-  let painted: ReadonlyMap<number, readonly number[]> | null = null;
+  let painted: ReadonlyMap<number, PaintedBeat> | null = null;
   const reported = lookup.staffSystems.flatMap(({ bars }) => bars.flatMap(({ bars }) => bars));
   for (const bounds of reported) {
     const drawn = drawing.bars.get(bounds.bar);
@@ -44,14 +44,17 @@ export function readGeometry(
     staves.add(bounds.bar);
     const line = linesOf(drawn, bounds, view, settings);
     lines.push(line);
-    if (view === "staff") cells.push(...cellsOf(drawn, bounds));
+    if (view === "staff") {
+      const hasRest = drawn.bar.voices.some(({ cells }) => cells.some(({ kind }) => kind === "rest"));
+      if (hasRest || bounds.bar.isMultiVoice) painted ??= readInk(pieces, settings);
+      cells.push(...cellsOf(drawn, bounds, hasRest && painted ? restInkOf(drawn, painted) : undefined));
+    }
     for (const beat of bounds.beats) {
       const first = notes.length;
       let chord: ChordLimits | undefined;
       let shift = 0;
       if (view === "staff" && bounds.bar.isMultiVoice) {
-        painted ??= readHeads(pieces);
-        shift = shiftOf(beat, painted.get(beat.beat.id) ?? []);
+        shift = shiftOf(beat, painted?.get(beat.beat.id)?.heads ?? []);
       }
       for (const { note, noteHeadBounds: box } of beat.notes ?? []) {
         const known = drawing.notes.get(note);
@@ -134,7 +137,13 @@ function linesOf(drawn: DrawnBar, bounds: rendering.BarBounds, view: View, setti
   };
 }
 
-function cellsOf(drawn: DrawnBar, bounds: rendering.BarBounds): CellBox[] {
+type RestInk = NonNullable<CellBox["restInk"]>;
+
+function cellsOf(
+  drawn: DrawnBar,
+  bounds: rendering.BarBounds,
+  rests: ReadonlyMap<model.Beat, RestInk> | undefined,
+): CellBox[] {
   const places = new Map(bounds.beats.map(({ beat, onNotesX }) => [beat, onNotesX]));
   const placeOf = (beat: model.Beat): number => {
     const x = places.get(beat);
@@ -142,10 +151,13 @@ function cellsOf(drawn: DrawnBar, bounds: rendering.BarBounds): CellBox[] {
     return x;
   };
   return drawn.bar.voices.flatMap(({ voice, cells }, voiceIndex) => {
-    const starts = (drawn.beats[voiceIndex] ?? []).map(placeOf);
+    const beats = drawn.beats[voiceIndex] ?? [];
+    const starts = beats.map(placeOf);
     return cells.flatMap((cell, index) => {
       const x = starts[index];
-      if (x === undefined) return [];
+      const beat = beats[index];
+      if (x === undefined || !beat) return [];
+      const restInk = rests?.get(beat);
       return [
         {
           staff: drawn.staff.staff,
@@ -156,6 +168,7 @@ function cellsOf(drawn: DrawnBar, bounds: rendering.BarBounds): CellBox[] {
           event: cell.kind === "space" ? null : cell.event,
           x,
           end: starts[index + 1] ?? bounds.realBounds.x + bounds.realBounds.w,
+          ...(restInk && { restInk }),
         },
       ];
     });
@@ -173,27 +186,102 @@ function shiftOf({ notes }: rendering.BeatBounds, painted: readonly number[]): n
   return Math.min(...painted) - Math.min(...notes.map(({ noteHeadBounds }) => noteHeadBounds.x));
 }
 
-/** Reads the left edges of all noteheads from the drawing, by the number of their beat. */
-function readHeads(pieces: Layout["pieces"]): Map<number, readonly number[]> {
-  const beats = new Map<number, number[]>();
+interface PaintedBeat {
+  readonly heads: number[];
+  readonly bodies: Box[];
+  readonly dots: Box[];
+}
+
+const AUGMENTATION_DOT = 0xe1e7;
+const REST_WHOLE = 0xe4e3;
+const REST_128TH = 0xe4ea;
+
+/** Reads the visible signs inside each alphaTab beat group. */
+function readInk(pieces: Layout["pieces"], { display }: Settings): Map<number, PaintedBeat> {
+  const {
+    scale,
+    resources: {
+      engravingSettings: { glyphTop, glyphWidths, glyphHeights },
+    },
+  } = display;
+  const beats = new Map<number, PaintedBeat>();
   for (const { box, svg } of pieces) {
-    let heads: number[] = [];
-    for (const [, beat, x, code] of svg.matchAll(PAINTED)) {
-      if (beat) {
-        heads = beats.get(Number(beat)) ?? [];
-        beats.set(Number(beat), heads);
-      } else if (isNotehead(Number(code))) {
-        heads.push(Number(x) + box.x);
+    const groups: { id: number; depth: number }[] = [];
+    let depth = 0;
+    for (const [markup, beatId, x, y, symbol] of svg.matchAll(PAINTED)) {
+      if (markup === "</g>") {
+        if (groups.at(-1)?.depth === depth) groups.pop();
+        depth -= 1;
+        continue;
+      }
+      if (!markup.endsWith("/>")) depth += 1;
+      if (beatId !== undefined) {
+        groups.push({ id: Number(beatId), depth });
+        continue;
+      }
+      const beat = groups.at(-1);
+      const code = Number(symbol);
+      const head = code >= 0xe0a0 && code <= 0xe0ff;
+      const body = code >= REST_WHOLE && code <= REST_128TH;
+      const dot = code === AUGMENTATION_DOT;
+      if (!beat || !(head || body || dot)) continue;
+      const ink = beats.get(beat.id) ?? { heads: [], bodies: [], dots: [] };
+      beats.set(beat.id, ink);
+      if (head) {
+        ink.heads.push(box.x + Number(x));
+      } else {
+        const top = glyphTop.get(code);
+        const width = glyphWidths.get(code);
+        const height = glyphHeights.get(code);
+        if (
+          top === undefined ||
+          width === undefined ||
+          height === undefined ||
+          width <= 0 ||
+          height <= 0 ||
+          ![top, width, height, Number(x), Number(y)].every(Number.isFinite)
+        )
+          throw new Error("alphaTab reported invalid rest glyph geometry.");
+        (body ? ink.bodies : ink.dots).push({
+          x: box.x + Number(x),
+          y: box.y + Number(y) - top * scale,
+          width: width * scale,
+          height: height * scale,
+        });
       }
     }
   }
   return beats;
 }
 
-/** The start of a beat or one sign of the music font. */
-const PAINTED = /<g class="b(\d+)">|<g transform="translate\((\S+) \S+\)" class="at" ><text[^>]*>&#(\d+);/g;
+/** Beat groups, translated Bravura signs, and the intervening SVG group boundaries. */
+const PAINTED =
+  /<g class="b(\d+)">|<g transform="translate\((\S+) (\S+)\)" class="at" ><text[^>]*>&#(\d+);|<g\b[^>]*>|<\/g>/g;
 
-/** SMuFL keeps one range for all noteheads. */
-function isNotehead(code: number): boolean {
-  return code >= 0xe0a0 && code <= 0xe0ff;
+function restInkOf(drawn: DrawnBar, painted: ReadonlyMap<number, PaintedBeat>): ReadonlyMap<model.Beat, RestInk> {
+  const rests = new Map<model.Beat, RestInk>();
+  const visible = new Map<string, RestInk | null>();
+  const suppressed: { beat: model.Beat; key: string }[] = [];
+  for (const [voiceIndex, voice] of drawn.bar.voices.entries()) {
+    for (const [index, cell] of voice.cells.entries()) {
+      if (cell.kind !== "rest") continue;
+      const beat = drawn.beats[voiceIndex]?.[index];
+      if (!beat) continue;
+      const key = `${cell.onset}:${beat.playbackDuration}`;
+      const ink = painted.get(beat.id);
+      if (!ink?.bodies.length) {
+        suppressed.push({ beat, key });
+        continue;
+      }
+      const marks: RestInk = [...ink.bodies, ...ink.dots].map((box) => ({ view: "staff", box }));
+      rests.set(beat, marks);
+      visible.set(key, visible.has(key) || ink.bodies.length !== 1 ? null : marks);
+    }
+  }
+  // alphaTab coalesces equal renderer durations at one time. Share only one unambiguous printed body.
+  for (const { beat, key } of suppressed) {
+    const marks = visible.get(key);
+    if (marks) rests.set(beat, marks);
+  }
+  return rests;
 }

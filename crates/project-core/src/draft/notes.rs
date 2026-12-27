@@ -917,6 +917,7 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         | Command::SetRepeatMarkers { .. }
         | Command::AddPart { .. }
         | Command::DeletePart { .. }
+        | Command::MovePart { .. }
         | Command::AddStaff { .. }
         | Command::DeleteStaff { .. }
         | Command::AddVoice { .. }

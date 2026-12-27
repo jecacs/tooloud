@@ -12,28 +12,33 @@ import {
 } from "react";
 import { selectedBeats } from "./editor/beat-selection.ts";
 import {
+  capoTarget,
   currentBar,
   currentStop,
   type Editor,
   type EditorState,
   electricTuningTarget,
   type Gesture,
+  guitarStructureSupported,
   isFretted,
   isTechnique,
   type SectionDraft,
   type SongInformationDraft,
+  type StructureDraft,
   TECHNIQUES,
   type TechniqueKind,
+  type TextEditResult,
   type TuningDraft,
+  voiceNumbers,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import type { PrintedSectionTarget } from "./editor/PrintedSections.tsx";
 import { samePassagePlacement } from "./editor/passage-target.ts";
-import { Score, type ScoreInputGate } from "./editor/Score.tsx";
+import { Score, type ScoreInputGate, type StructurePlacement } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
-import type { ScoreChoice } from "./session/protocol.ts";
+import type { ScoreChoice, StructureAction } from "./session/protocol.ts";
 import {
   type BarDrawingGate,
   BarMenus,
@@ -63,7 +68,8 @@ import { type PassageDrawing, passagePlacement } from "./workspace/passage-contr
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { SCORES } from "./workspace/score-examples.ts";
-import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
+import { TrackActionsDialog } from "./workspace/TrackActions.tsx";
+import { type ActivateTrack, ignoreRepeatedActivation, TrackButtons } from "./workspace/TrackButtons.tsx";
 import { ScoreTuningButton, TrackTuning, TuningDialog } from "./workspace/TuningDialog.tsx";
 import { ZoomMenu } from "./workspace/ZoomMenu.tsx";
 import "./workspace/frame.css";
@@ -121,6 +127,34 @@ interface AppProps {
   readonly createRenderer?: () => Renderer;
 }
 
+function structureControlVisible(button: HTMLButtonElement): boolean {
+  if (!button.isConnected || button.closest("[inert]") || !button.getClientRects().length) return false;
+  const panel = button.closest(".editing-palette, .inspector-page")?.getBoundingClientRect();
+  const bounds = button.getBoundingClientRect();
+  return (
+    bounds.bottom > Math.max(0, panel?.top ?? 0) &&
+    bounds.top < Math.min(window.innerHeight, panel?.bottom ?? window.innerHeight) &&
+    bounds.right > Math.max(0, panel?.left ?? 0) &&
+    bounds.left < Math.min(window.innerWidth, panel?.right ?? window.innerWidth)
+  );
+}
+
+interface TrackMenu {
+  readonly editor: Editor;
+  readonly source: EditorState;
+  readonly button: HTMLButtonElement;
+  readonly stillActive: () => boolean;
+  readonly stillPlaced: StructurePlacement;
+}
+
+interface StructureFeedback {
+  readonly basis: StructureDraft;
+  readonly editor: Editor;
+  readonly phase: "pending" | "uncertain" | "failed";
+  readonly message: string;
+  readonly checking?: boolean;
+}
+
 export function App({ editor, documents, createRenderer = createAlphaTabRenderer }: AppProps) {
   const desk = documents?.desk;
   const active = documents?.view.active;
@@ -154,11 +188,25 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       (Object.keys(TECHNIQUES) as TechniqueKind[]).some((kind) => editor.canPassage(kind)),
   );
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
+  const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
+  const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
+  const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
+  const [structureReady, setStructureReady] = useState<EditorState | null>(null);
+  const structurePlacement = useRef<StructurePlacement | null>(null);
+  const [trackMenu, setTrackMenu] = useState<TrackMenu | null>(null);
+  const [structureFeedback, setStructureFeedback] = useState<StructureFeedback | null>(null);
+  const checkingStructure = useRef(false);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
   const sectionOpener = useRef<PrintedSectionTarget | null>(null);
-  const tuningOpener = useRef<HTMLButtonElement | null>(null);
+  const tuningOpener = useRef<{
+    button: HTMLButtonElement;
+    basis: TuningDraft;
+    source: EditorState;
+    editor: Editor;
+    stillActive: () => boolean;
+  } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
@@ -222,6 +270,136 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     }
   };
 
+  const structureBusy = structureFeedback?.phase === "pending" || structureFeedback?.phase === "uncertain";
+  const openingScore = Boolean(documents?.view.opening || documents?.view.checkingOpen);
+  const structureBlocked = closeBlocked || openingScore || importPanelOpen || structureBusy || context !== null;
+  const commandReady = Boolean(state && state === structureReady && !structureBlocked && !trackMenu);
+  const showTrackActions = state !== null && guitarStructureSupported(state);
+
+  const activeInteraction = () => {
+    const clock = activation.current;
+    const ticket = clock.ticket;
+    const documentActivation = desk?.state().activation;
+    return () =>
+      clock === activation.current && clock.ticket === ticket && desk?.state().activation === documentActivation;
+  };
+
+  const focusAfterEdit = () => {
+    const stillActive = activeInteraction();
+    const clock = activation.current;
+    const focus = clock.focus;
+    const origin = document.activeElement;
+    return (session: string) => {
+      const current = editor.state();
+      if (
+        stillActive() &&
+        clock.focus === focus &&
+        document.hasFocus() &&
+        (document.activeElement === origin || document.activeElement === document.body) &&
+        current?.page.score.session === session &&
+        !scoreDialogOpen(editor, current)
+      ) {
+        focusScore();
+      }
+    };
+  };
+
+  const captureStructurePlacement = (source: EditorState, stillActive: () => boolean): StructurePlacement | null => {
+    const check = structurePlacement.current;
+    if (!check?.(source)) return null;
+    return (live) =>
+      stillActive() &&
+      live === source &&
+      structurePlacement.current === check &&
+      check(live) &&
+      !chooserOpen(editor, live);
+  };
+
+  const guardCommand = (button: HTMLButtonElement) =>
+    state &&
+    commandReady &&
+    state === editor.state() &&
+    structureControlVisible(button) &&
+    !scoreDialogOpen(editor, state) &&
+    !document.querySelector('[role="menu"]');
+
+  const runStructure = async (basis: StructureDraft, placed: StructurePlacement | null, owner: Editor) => {
+    if (checkingStructure.current) return;
+    checkingStructure.current = true;
+    const restore = focusAfterEdit();
+    setStructureFeedback({
+      basis,
+      editor: owner,
+      phase: "pending",
+      message: "Checking the score edit…",
+      checking: placed === null,
+    });
+    let answer: TextEditResult;
+    try {
+      answer = placed ? await owner.applyStructure(basis, placed) : await owner.checkStructure(basis);
+    } catch {
+      answer = { kind: "uncertain", message: "The edit result is unknown. Check the same edit before continuing." };
+    } finally {
+      checkingStructure.current = false;
+    }
+    if (answer.kind === "uncertain") {
+      setStructureFeedback({ basis, editor: owner, phase: "uncertain", message: answer.message });
+      return;
+    }
+    owner.finishStructure(basis);
+    if (answer.kind === "applied") {
+      setStructureFeedback(null);
+      restore(basis.session);
+    } else {
+      setStructureFeedback({ basis, editor: owner, phase: "failed", message: answer.message });
+    }
+  };
+
+  const activateVoice = (voice: number, button: HTMLButtonElement) => {
+    const source = state;
+    if (!source || voice === source.page.voice || !guardCommand(button)) return;
+    if (voiceNumbers(source).includes(voice)) {
+      if (!editor.voiceAvailable() || !structurePlacement.current?.(source)) return;
+      const restore = focusAfterEdit();
+      void duringNavigation(() => editor.selectVoice(voice, source)).then((selected) => {
+        if (selected) restore(source.page.score.session);
+      });
+      return;
+    }
+    const placed = captureStructurePlacement(source, activeInteraction());
+    if (!placed || !editor.structureAvailable()) return;
+    const basis = editor.beginStructure(source, { do: "addVoice", staff: source.page.staff, voice });
+    if (basis) void runStructure(basis, placed, editor);
+  };
+
+  const openTrackActions = (button: HTMLButtonElement) => {
+    const source = state;
+    if (!source || !guardCommand(button) || !editor.structureAvailable()) return;
+    const stillActive = activeInteraction();
+    const stillPlaced = captureStructurePlacement(source, stillActive);
+    if (stillPlaced) setTrackMenu({ editor, source, button, stillActive, stillPlaced });
+  };
+
+  const acquireTrackAction = (menu: TrackMenu, action: StructureAction) =>
+    menu.editor === editor && menu.stillPlaced(menu.source) ? editor.beginStructure(menu.source, action) : null;
+
+  const closeTrackActions = (menu: TrackMenu, applied: boolean) => {
+    setTrackMenu(null);
+    const focused = document.activeElement;
+    if (
+      applied ||
+      !menu.stillActive() ||
+      editor.state() !== menu.source ||
+      (focused !== document.body && focused !== menu.button)
+    )
+      return;
+    if (structureControlVisible(menu.button)) {
+      menu.button.focus({ preventScroll: true });
+    } else if (!scoreDialogOpen(editor, menu.source)) {
+      document.querySelector<HTMLElement>("#toggle-inspector")?.focus({ preventScroll: true });
+    }
+  };
+
   const restoreFromTextDraft = useCallback(() => {
     const current = editor.state();
     if (current && !chooserOpen(editor, current)) focusScore();
@@ -280,18 +458,72 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     );
   };
   const tuningTarget = state && electricTuningTarget(state);
-  const editTuning = (button: HTMLButtonElement) => {
-    if (!state || state !== editor.state() || !tuningPainted()) return;
-    const draft = editor.beginTuning(state);
+  const showCapo = state && capoTarget(state);
+  const capoBlocked = sectionBlocked || !capoAvailable || !commandReady;
+  const editSetup = (button: HTMLButtonElement, mode: TuningDraft["mode"]) => {
+    if (!state || state !== editor.state() || scoreDialogOpen(editor, state) || !tuningPainted()) return;
+    if (mode === "capo" && (capoBlocked || !guardCommand(button) || !structurePlacement.current?.(state))) return;
+    const draft = mode === "capo" ? editor.beginCapo(state) : editor.beginTuning(state);
     if (!draft) return;
-    tuningOpener.current = button;
+    const clock = activation.current;
+    const ticket = clock.ticket;
+    const documentActivation = desk?.state().activation;
+    tuningOpener.current = {
+      button,
+      basis: draft,
+      source: state,
+      editor,
+      stillActive: () =>
+        clock === activation.current && clock.ticket === ticket && desk?.state().activation === documentActivation,
+    };
     setTuningDraft(draft);
   };
-  const restoreFromTuning = useCallback(() => {
-    const opener = tuningOpener.current;
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
-    else restoreFromTextDraft();
-  }, [restoreFromTextDraft]);
+  const editTuning = (button: HTMLButtonElement) => editSetup(button, "tuning");
+  const restoreFromTuning = useCallback(
+    (outcome?: "capo-applied") => {
+      const opener = tuningOpener.current;
+      if (!opener || opener.basis !== tuningDraft) return;
+      const { button, basis, editor, source } = opener;
+      const current = editor.state();
+      if (basis.mode === "tuning") {
+        tuningOpener.current = null;
+        if (!opener.stillActive() || !current || current.page.score.session !== basis.session) return;
+        if (button.isConnected) button.focus({ preventScroll: true });
+        else if (!chooserOpen(editor, current)) focusScore();
+        return;
+      }
+
+      const checkedScore = current?.page.score;
+      const clock = activation.current;
+      const focus = clock.focus;
+      // WebKit can keep the closing dialog's input focused until it is removed.
+      queueMicrotask(() => {
+        if (tuningOpener.current !== opener) return;
+        tuningOpener.current = null;
+        const live = editor.state();
+        const focused = document.activeElement;
+        if (
+          !opener.stillActive() ||
+          clock.focus !== focus ||
+          !document.hasFocus() ||
+          (focused !== document.body && focused !== button) ||
+          !live ||
+          live.page.score !== checkedScore ||
+          live.page.score.session !== basis.session ||
+          scoreDialogOpen(editor, live) ||
+          live.page.staff !== source.page.staff ||
+          live.page.voice !== source.page.voice ||
+          capoTarget(live)?.part !== basis.part
+        )
+          return;
+        if (outcome === "capo-applied") focusScore();
+        else if (live.page.score.revision === basis.revision && structureControlVisible(button)) {
+          button.focus({ preventScroll: true });
+        }
+      });
+    },
+    [tuningDraft],
+  );
 
   const navigate = async (gesture: Gesture, onReveal?: () => void) => {
     if (revealHiddenDraft.current?.()) {
@@ -348,7 +580,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   }, []);
 
   const activateTrack: ActivateTrack = (staff, state, point) => {
-    if (revealHiddenDraft.current?.()) return;
+    if (structureBusy || trackMenu || revealHiddenDraft.current?.()) return;
     editor.setFollowing(false);
     const source = state.page.score;
     const clock = activation.current;
@@ -615,7 +847,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         importPanelOpen={importPanelOpen}
         cancelImport={cancelImport}
         documents={documents}
-        draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null}
+        draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null || structureBusy}
       />
       {state && palette && (
         <Palette
@@ -630,6 +862,10 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           dynamicBarReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked || closeBlocked}
           {...(!sectionBlocked && { onEditSection: editSection })}
+          voiceReady={commandReady && voiceAvailable}
+          addVoiceReady={commandReady && structureAvailable}
+          canAddVoice={showTrackActions}
+          onVoice={activateVoice}
           onUse={onPaletteInput}
         />
       )}
@@ -646,6 +882,8 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             createRenderer={createRenderer}
             onMeasureContext={setContext}
             drawingGate={drawingGate}
+            structurePlacement={structurePlacement}
+            onStructureReady={setStructureReady}
             passageDrawing={passageDrawing}
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
@@ -671,6 +909,30 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
               )
             }
           />
+        )}
+        {structureFeedback?.editor === editor && (
+          <div className="document-feedback structure-feedback">
+            <span role={structureFeedback.phase === "failed" ? "alert" : "status"}>{structureFeedback.message}</span>
+            {(structureFeedback.phase === "uncertain" || structureFeedback.phase === "pending") && (
+              <button
+                type="button"
+                hidden={structureFeedback.phase === "pending" && !structureFeedback.checking}
+                aria-disabled={structureFeedback.phase === "pending"}
+                onKeyDown={ignoreRepeatedActivation}
+                onClick={() => {
+                  if (structureFeedback.phase === "uncertain")
+                    void runStructure(structureFeedback.basis, null, structureFeedback.editor);
+                }}
+              >
+                Check edit result
+              </button>
+            )}
+            {structureFeedback.phase === "failed" && (
+              <button type="button" onClick={() => setStructureFeedback(null)}>
+                Dismiss
+              </button>
+            )}
+          </div>
         )}
         {documents?.view.error && (
           <div className="document-feedback" role="alert">
@@ -701,16 +963,47 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           state={state}
           selection={{ page: inspectorPage, select: setInspectorPage }}
           activateTrack={activateTrack}
-          tuneElectric={
-            tuningTarget && (
-              <TrackTuning
-                editor={editor}
-                disabled={sectionBlocked}
-                strings={tuningTarget.instrument.strings}
-                onEdit={editTuning}
-                stillPainted={() => state === editor.state() && tuningPainted()}
-              />
+          trackActions={
+            showTrackActions && (
+              <button
+                type="button"
+                className="track-actions-opener"
+                aria-haspopup="dialog"
+                aria-label="Track actions"
+                aria-expanded={trackMenu !== null}
+                title="Track actions"
+                aria-disabled={!commandReady || !structureAvailable}
+                onKeyDown={ignoreRepeatedActivation}
+                onClick={(event) => openTrackActions(event.currentTarget)}
+              >
+                <span aria-hidden="true">⋯</span>
+              </button>
             )
+          }
+          tuneElectric={
+            <>
+              {tuningTarget && (
+                <TrackTuning
+                  editor={editor}
+                  disabled={sectionBlocked}
+                  strings={tuningTarget.instrument.strings}
+                  onEdit={editTuning}
+                  stillPainted={() => state === editor.state() && tuningPainted()}
+                />
+              )}
+              {showCapo && (
+                <button
+                  type="button"
+                  className="edit-capo"
+                  aria-disabled={capoBlocked}
+                  onClick={(event) => {
+                    if (!capoBlocked) editSetup(event.currentTarget, "capo");
+                  }}
+                >
+                  Edit capo
+                </button>
+              )}
+            </>
           }
           songInformation={
             <SongInformation
@@ -757,9 +1050,23 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         <TuningDialog
           editor={editor}
           basis={tuningDraft}
-          stillPainted={tuningPainted}
+          stillPainted={() =>
+            tuningPainted() && (tuningDraft.mode !== "capo" || Boolean(state && structurePlacement.current?.(state)))
+          }
           onClose={() => setTuningDraft(null)}
           restoreFocus={restoreFromTuning}
+        />
+      )}
+      {trackMenu?.editor === editor && (
+        <TrackActionsDialog
+          editor={editor}
+          source={trackMenu.source}
+          acquire={(action) => acquireTrackAction(trackMenu, action)}
+          onDismiss={() => closeTrackActions(trackMenu, false)}
+          onApply={(basis) => {
+            closeTrackActions(trackMenu, true);
+            void runStructure(basis, trackMenu.stillPlaced, editor);
+          }}
         />
       )}
       {state?.barDecision && !editor.project().prompt && (
@@ -930,16 +1237,17 @@ function DocumentStrip({
         <select
           aria-label="Open a score"
           value={desk ? "" : (state?.score ?? "guitar")}
-          aria-disabled={desk && tabsDisabled ? true : undefined}
+          aria-disabled={tabsDisabled || undefined}
           onPointerDown={(event) => {
-            if (desk && tabsDisabled) event.preventDefault();
+            if (tabsDisabled) event.preventDefault();
             byPointer.current = true;
           }}
           onKeyDown={(event) => {
-            if (desk && tabsDisabled && event.key !== "Tab" && event.key !== "Escape") event.preventDefault();
+            if (tabsDisabled && event.key !== "Tab" && event.key !== "Escape") event.preventDefault();
             byPointer.current = false;
           }}
           onChange={(event) => {
+            if (tabsDisabled) return;
             const choice = event.target.value as ScoreChoice;
             if (desk) {
               if (!tabsDisabled && choice) void desk.open(choice, byPointer.current);
@@ -978,7 +1286,7 @@ function DocumentStrip({
           cancelForNativeClose={desk ? cancelImport : undefined}
           editor={editor}
           port={editor.imports}
-          ready={state !== null && !checkingOpen}
+          ready={state !== null && !checkingOpen && !draftingText}
           session={state?.page.score.session}
           revision={state?.page.score.revision}
           managed={Boolean(project)}

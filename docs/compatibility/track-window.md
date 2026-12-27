@@ -8,6 +8,10 @@ Track buttons in **Inspector** and **Global view** keep the current musical posi
 
 Note entry resumes when the requested track and bar window are drawn. A redraw of the same bar window during ordinary note edits keeps rapid input available.
 
+## Manage the active track
+
+[Add, reorder or remove a guitar](../../apps/desktop/README.md#manage-guitar-tracks) in the Track inspector. The map follows the new order. Listening settings follow a surviving part across a move. Deleting its row removes its preview controls, including any active solo. Undo restores the music with fresh default controls for that part. [The window checks](../../apps/desktop/test/track-window.chrome.ts) exercise track actions on the same score.
+
 ## Work with the whole score
 
 A track displays all its staves together with the linked TAB where available. Note edits follow the active staff. Select a bar number or drag across the map to select a range on all tracks. The **Edit** and **Bar** menus show that scope for whole-bar commands. Each accepted operation uses one history entry, and replacing occupied bars requires confirmation even when the occupied bar is on another track.

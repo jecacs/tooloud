@@ -1,9 +1,9 @@
-//! Checks the desktop electric guitar setup against the active part.
+//! Plans a checked tuning or full-capo change on the active guitar.
 
 use std::collections::HashMap;
 
 use librecompose_project_core::{
-    Action as CoreAction, Capo, Command, CommandError, Diagnostic, Fingering, Fret,
+    Action as CoreAction, Alteration, Capo, Command, CommandError, Diagnostic, Fingering, Fret,
     FrettedInstrument, MeasurePosition, Note, NoteContent, NoteId, Part, Playability, Project,
     Receipt, Request, RetuneChoice, RetunePolicy, SpelledPitch, StaffId, StringNumber,
     Transposition, Tuning,
@@ -12,8 +12,9 @@ use librecompose_project_core::{
 use librecompose_project_io::{Error, check_electric_retune_candidate};
 
 use crate::{
-    Action, Document, Edit, MAX_RETUNE_CHOICES, Names, Pitch, Refusal, RetuneElectricEdit,
-    RetuneNoteChoice, RetunePreserve, Stop, refuse, scores,
+    Action, Document, Edit, MAX_RETUNE_CHOICES, Names, Pitch, Refusal, RetuneNoteChoice,
+    RetunePreserve, RetuneStringChoice, Stop, TuningPitch, measures::supports_guitar_part, refuse,
+    scores,
 };
 
 pub(crate) const ELECTRIC_HIGHEST_FRET: Fret = Fret::new(24);
@@ -23,95 +24,75 @@ const MAX_STRINGS: usize = 9;
 const HIGHEST_OPEN_MIDI: u8 = 91;
 
 pub(crate) fn is_request(action: &Action) -> bool {
-    matches!(action, Action::Edit { edits } if matches!(edits.as_slice(), [Edit::RetuneElectric(_)]))
+    matches!(action, Action::Edit { edits } if matches!(edits.as_slice(), [edit] if edit.is_setup()))
+}
+
+enum Setup<'a> {
+    Tuning(&'a [TuningPitch]),
+    Capo(u8),
 }
 
 pub(crate) fn plan(
     project: &Project,
     names: &mut Names,
     staff: StaffId,
-    edit: &RetuneElectricEdit,
+    edit: &Edit,
 ) -> Result<CoreAction, Refusal> {
+    let (name, setup, preserve, choices) = match edit {
+        Edit::RetuneElectric(edit) => (
+            &edit.part,
+            Setup::Tuning(&edit.tuning),
+            edit.preserve,
+            edit.choices.as_slice(),
+        ),
+        Edit::SetCapo(edit) => (
+            &edit.part,
+            Setup::Capo(edit.capo),
+            edit.preserve,
+            edit.choices.as_slice(),
+        ),
+        _ => unreachable!("setup is a separate edit"),
+    };
     let part = names
         .parts
-        .find(&edit.part)
+        .find(name)
         .and_then(|id| project.score()?.part(id))
         .filter(|part| part.staves().iter().any(|own| own.id() == staff))
-        .ok_or_else(|| {
-            refuse(
-                "invalidRetunePart",
-                "Select the active electric guitar track.",
-            )
-        })?;
+        .ok_or_else(|| refuse("invalidRetunePart", "Select the active guitar track."))?;
     let old = part
         .instrument()
         .fretted()
-        .filter(|guitar| {
-            guitar.is_electric_guitar()
-                && guitar.capo() == Capo::NONE
-                && guitar.transposition() == Transposition::OCTAVE_DOWN
-                && matches!(
-                    guitar.highest_fret(),
-                    LEGACY_HIGHEST_FRET | ELECTRIC_HIGHEST_FRET
-                )
-                && (6..=MAX_STRINGS).contains(&guitar.tuning().open_strings().len())
+        .filter(|guitar| match setup {
+            Setup::Capo(_) => supports_guitar_part(part),
+            Setup::Tuning(_) => supported_electric(guitar),
         })
         .ok_or_else(|| {
             refuse(
                 "unsupportedRetuneInstrument",
-                "This track does not have a supported electric guitar setup.",
+                "This track does not have a supported guitar setup for this change.",
             )
         })?;
-    if old.tuning().open_strings().len() != edit.tuning.len() {
-        return Err(refuse(
-            "invalidRetuneTuning",
-            "Enter one open pitch per existing string.",
-        ));
+    let target = match setup {
+        Setup::Capo(fret) => capo_target(old, fret)?,
+        Setup::Tuning(tuning) => tuning_target(old, tuning)?,
+    };
+    if target.tuning().open_strings().iter().any(|pitch| {
+        pitch.midi() > HIGHEST_OPEN_MIDI
+            || matches!(
+                pitch.alteration(),
+                Alteration::DoubleFlat | Alteration::DoubleSharp
+            )
+    }) {
+        return Err(invalid_open_pitch());
     }
-    let open = edit
-        .tuning
-        .iter()
-        .map(|entry| {
-            Pitch {
-                step: entry.step,
-                alteration: entry.alteration,
-                octave: entry.octave,
-            }
-            .spelled()
-            .filter(|pitch| {
-                entry.alteration.unsigned_abs() <= 1 && pitch.midi() <= HIGHEST_OPEN_MIDI
-            })
-            .ok_or_else(|| {
-                refuse(
-                    "invalidRetunePitch",
-                    "Use an open pitch from C−1 through G6 with at most one sharp or flat.",
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let target = Tuning::new(open)
-        .and_then(|tuning| {
-            FrettedInstrument::electric_guitar(
-                tuning,
-                ELECTRIC_HIGHEST_FRET,
-                old.capo(),
-                old.transposition(),
-            )
-        })
-        .map_err(|_| {
-            refuse(
-                "invalidRetuneTuning",
-                "These open pitches do not fit this guitar.",
-            )
-        })?;
 
-    let policy = match edit.preserve {
-        RetunePreserve::Frets if edit.choices.is_empty() => RetunePolicy::PreserveFrets {
+    let policy = match preserve {
+        RetunePreserve::Frets if choices.is_empty() => RetunePolicy::PreserveFrets {
             fallback_key: scores::no_sharps_or_flats(),
         },
         RetunePreserve::Frets => return Err(invalid_choice()),
         RetunePreserve::Pitches if *old == target => {
-            if !edit.choices.is_empty() {
+            if !choices.is_empty() {
                 return Err(invalid_choice());
             }
             RetunePolicy::PreservePitches {
@@ -119,7 +100,7 @@ pub(crate) fn plan(
             }
         }
         RetunePreserve::Pitches => RetunePolicy::PreservePitches {
-            choices: pitch_choices(project, names, part, old, &target, edit)?,
+            choices: pitch_choices(project, names, part, old, &target, choices)?,
         },
     };
 
@@ -131,6 +112,82 @@ pub(crate) fn plan(
         }],
         playability: Playability::Require,
     })
+}
+
+fn supported_electric(guitar: &FrettedInstrument) -> bool {
+    guitar.is_electric_guitar()
+        && guitar.transposition() == Transposition::OCTAVE_DOWN
+        && matches!(
+            guitar.highest_fret(),
+            LEGACY_HIGHEST_FRET | ELECTRIC_HIGHEST_FRET
+        )
+        && (6..=MAX_STRINGS).contains(&guitar.tuning().open_strings().len())
+}
+
+fn capo_target(old: &FrettedInstrument, fret: u8) -> Result<FrettedInstrument, Refusal> {
+    let build = if old.is_electric_guitar() {
+        FrettedInstrument::electric_guitar
+    } else {
+        FrettedInstrument::new
+    };
+    build(
+        old.tuning().clone(),
+        old.highest_fret(),
+        Capo::at_fret(fret),
+        old.transposition(),
+    )
+    .map_err(|_| {
+        refuse(
+            "invalidCapo",
+            "Choose a capo fret from zero through the highest physical fret.",
+        )
+    })
+}
+
+fn tuning_target(
+    old: &FrettedInstrument,
+    pitches: &[TuningPitch],
+) -> Result<FrettedInstrument, Refusal> {
+    if old.tuning().open_strings().len() != pitches.len() {
+        return Err(refuse(
+            "invalidRetuneTuning",
+            "Enter one open pitch per existing string.",
+        ));
+    }
+    let open = pitches
+        .iter()
+        .map(|entry| {
+            Pitch {
+                step: entry.step,
+                alteration: entry.alteration,
+                octave: entry.octave,
+            }
+            .spelled()
+            .ok_or_else(invalid_open_pitch)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Tuning::new(open)
+        .and_then(|tuning| {
+            let neck = if old.capo() != Capo::NONE && &tuning == old.tuning() {
+                old.highest_fret()
+            } else {
+                ELECTRIC_HIGHEST_FRET
+            };
+            FrettedInstrument::electric_guitar(tuning, neck, old.capo(), old.transposition())
+        })
+        .map_err(|_| {
+            refuse(
+                "invalidRetuneTuning",
+                "These open pitches do not fit this guitar.",
+            )
+        })
+}
+
+fn invalid_open_pitch() -> Refusal {
+    refuse(
+        "invalidRetunePitch",
+        "Use an open pitch from C−1 through G6 with at most one sharp or flat.",
+    )
 }
 
 pub(crate) fn submit(editor: &mut Document, request: Request) -> Result<Option<Receipt>, Error> {
@@ -203,10 +260,9 @@ fn pitch_choices(
     part: &Part,
     old: &FrettedInstrument,
     target: &FrettedInstrument,
-    edit: &RetuneElectricEdit,
+    choices: &[RetuneStringChoice],
 ) -> Result<Vec<RetuneChoice>, Refusal> {
-    let choices = edit
-        .choices
+    let choices = choices
         .iter()
         .map(|choice| {
             Ok(RetuneChoice {
@@ -248,7 +304,10 @@ fn pitch_choices(
                 .open_strings()
                 .get(usize::from(original.get() - 1))
                 .is_none_or(|open| {
-                    u16::from(open.midi()) + u16::from(stop.fret().get()) != u16::from(pitch.midi())
+                    u16::from(open.midi())
+                        + u16::from(old.capo().fret())
+                        + u16::from(stop.fret().get())
+                        != u16::from(pitch.midi())
                 })
             {
                 return Err(unplayable());

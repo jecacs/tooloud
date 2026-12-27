@@ -378,7 +378,9 @@ impl Writer {
         let service = self.service.as_mut().ok_or(Error::NoDocument)?;
         let mut prepared = None;
         let check = |candidate: &Project| {
-            if let Intent::RetuneElectric { part, .. } = request.intent {
+            if let Intent::RetuneElectric { part, .. } | Intent::RetuneSetup { part, .. } =
+                request.intent
+            {
                 check_electric_retune_candidate(candidate, part)?;
             }
             prepared = Some(Snapshot::new(candidate.clone())?);

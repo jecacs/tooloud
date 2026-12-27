@@ -328,6 +328,7 @@ impl<'a> Draft<'a> {
                 voices_per_staff,
             } => self.add_part(instrument.clone(), staves, voices_per_staff),
             Command::DeletePart { part } => self.delete_part(part),
+            Command::MovePart { part, before } => self.move_part(part, before),
             Command::AddStaff { part, voices } => self.add_staff(part, voices),
             Command::DeleteStaff { staff } => self.delete_staff(staff),
             Command::AddVoice { staff, voice } => self.add_voice(staff, voice),

@@ -1,0 +1,102 @@
+.palette-voice-strip .voice-create {
+  margin-inline-start: 1px;
+  color: var(--muted);
+  font-size: 0.75em;
+  line-height: 1;
+}
+
+.inspector .track-actions-opener,
+.structure-feedback button {
+  min-height: 24px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-raised);
+  color: var(--text);
+  font: inherit;
+}
+
+.structure-feedback button {
+  margin-block: 3px;
+  padding-inline: 8px;
+}
+
+.inspector .track-actions-opener {
+  flex: 0 0 28px;
+  margin-inline-start: auto;
+  padding: 0;
+  font-size: 17px;
+  line-height: 1;
+}
+
+.inspector .track-actions-opener[aria-disabled="true"],
+.structure-feedback button[aria-disabled="true"] {
+  opacity: 0.6;
+}
+
+.inspector .track-actions-opener:hover:not([aria-disabled="true"]),
+.structure-feedback button:where(:hover:not([aria-disabled="true"])) {
+  background: var(--panel-hover);
+}
+
+.track-actions-dialog {
+  width: min(335px, calc(100vw - 24px));
+  overflow: auto;
+}
+
+.track-action-options {
+  display: grid;
+  gap: 9px;
+}
+
+.track-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.track-preset {
+  display: grid;
+  gap: 4px;
+}
+
+.track-action-options select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 27px;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  color: inherit;
+  font: inherit;
+}
+
+.track-action-options select:focus-visible,
+.structure-feedback button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.track-action-options .delete-track-confirm {
+  border-color: #e0857c;
+}
+
+.document-feedback.structure-feedback {
+  max-width: calc(100% - 16px);
+  overflow-wrap: anywhere;
+}
+
+.document-strip .track-buttons {
+  flex: 0 1 auto;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: min(45%, 27rem);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+}
+
+.document-strip .track-buttons .track-button {
+  flex: none;
+}

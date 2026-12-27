@@ -13,7 +13,7 @@ use librecompose_project_core::{
 };
 use librecompose_project_core::{Alteration, StructureError, ValueError};
 
-use crate::protocol::{CallError, ScoreChoice};
+use crate::protocol::{CallError, GuitarPreset, ScoreChoice};
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
 /// Identities start here, far above what a JavaScript number can hold.
@@ -63,6 +63,23 @@ pub(crate) fn no_sharps_or_flats() -> KeySignature {
 }
 
 fn electric_guitar(strings: usize) -> Built<Project> {
+    let instrument = electric_guitar_instrument(strings)?;
+    let key = KeySignature::new(1)?;
+    blank(8, instrument, &[(Clef::TrebleOctaveDown, Some(key))])
+}
+
+pub(crate) fn guitar_instrument(preset: GuitarPreset) -> Built<InstrumentAssignment> {
+    let strings = match preset {
+        GuitarPreset::Guitar => return Ok(InstrumentAssignment::standard_guitar(Capo::NONE)?),
+        GuitarPreset::ElectricGuitar6 => 6,
+        GuitarPreset::ElectricGuitar7 => 7,
+        GuitarPreset::ElectricGuitar8 => 8,
+        GuitarPreset::ElectricGuitar9 => 9,
+    };
+    electric_guitar_instrument(strings)
+}
+
+fn electric_guitar_instrument(strings: usize) -> Built<InstrumentAssignment> {
     let standard = Tuning::standard_guitar();
     let low_strings = [
         pitch(Step::B, 0, 1)?,
@@ -83,12 +100,7 @@ fn electric_guitar(strings: usize) -> Built<Project> {
         Capo::NONE,
         Transposition::OCTAVE_DOWN,
     )?;
-    let key = KeySignature::new(1)?;
-    blank(
-        8,
-        InstrumentAssignment::Fretted(instrument),
-        &[(Clef::TrebleOctaveDown, Some(key))],
-    )
+    Ok(InstrumentAssignment::Fretted(instrument))
 }
 
 /// A standard six-string guitar in 4/4, with 22 frets and no capo. The key has

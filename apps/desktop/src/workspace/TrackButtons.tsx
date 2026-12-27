@@ -6,9 +6,13 @@ import { activeTrack, trackName } from "./overview.ts";
 
 export type ActivateTrack = (staff: Name, source: EditorState, point?: BarPoint) => void;
 
-/** Repeated Enter must not restart a pending track activation. */
+/** Native button activation may start from one deliberate, non-composing key press. */
 export function ignoreRepeatedActivation(event: KeyboardEvent<HTMLButtonElement>) {
-  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  if (
+    (event.repeat || event.nativeEvent.isComposing || event.keyCode === 229) &&
+    (event.key === "Enter" || event.key === " ")
+  )
+    event.preventDefault();
 }
 
 export function trackStaff(staves: readonly Name[], active: Name): Name | undefined {

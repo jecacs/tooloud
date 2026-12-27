@@ -719,6 +719,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetMeasureLength { .. }
         | Command::AddPart { .. }
         | Command::DeletePart { .. }
+        | Command::MovePart { .. }
         | Command::AddStaff { .. }
         | Command::DeleteStaff { .. }
         | Command::AddVoice { .. }
@@ -776,6 +777,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::RepeatMarkersSet { .. }
         | CommandResult::PartAdded { .. }
         | CommandResult::PartDeleted { .. }
+        | CommandResult::PartMoved { .. }
         | CommandResult::StaffAdded { .. }
         | CommandResult::StaffDeleted { .. }
         | CommandResult::VoiceAdded { .. }

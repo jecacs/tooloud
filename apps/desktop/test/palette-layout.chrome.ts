@@ -338,11 +338,18 @@ test("the palette clears the lower stroke of the mixed chord and keeps its linke
       if (body?.call === "submit") writes.push(body.intent);
     });
     expect(await button("Voice 1").getAttribute("aria-current")).toBe("true");
-    for (const name of ["Heavy accent", "Voice 2", "Lyrics", "Slide"]) {
+    for (const name of ["Heavy accent", "Lyrics", "Slide"]) {
       const control = button(name);
       expect(await control.isDisabled(), name).toBe(true);
       await control.evaluate((element: HTMLButtonElement) => element.click());
     }
+    expect(await button("Voice 2").isEnabled()).toBe(true);
+    expect(await button("Voice 2").getAttribute("aria-description")).toContain("Create an empty voice");
+    await button("Staff input").focus();
+    await window.press("Shift+Tab");
+    expect(await button("Voice 4").evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+    await window.press("Shift+Tab", "Shift+Tab");
+    expect(await button("Voice 2").evaluate((element) => element.matches(":focus-visible"))).toBe(true);
     await button("TAB input").focus();
     await window.press("Tab");
     expect(await button("Whole").evaluate((element) => element.matches(":focus-visible"))).toBe(true);
