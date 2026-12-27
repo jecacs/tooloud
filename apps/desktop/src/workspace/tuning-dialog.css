@@ -99,19 +99,76 @@
 }
 
 .tuning-dialog .tuning-strings {
+  --tuning-number-width: 20px;
+  --tuning-row-gap: 5px;
   gap: 4px;
+}
+
+.tuning-segments {
+  display: inline-flex;
+}
+
+.tuning-dialog .tuning-segments button {
+  display: grid;
+  place-items: center;
+  min-width: 25px;
+  padding: 0 5px;
+}
+
+.tuning-dialog .tuning-segments button:where(:first-child) {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.tuning-dialog .tuning-segments button:where(:last-child) {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 0;
+}
+
+.tuning-dialog .tuning-segments button:where([aria-pressed="true"]) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tuning-group-steps {
+  justify-self: start;
+  margin-inline-start: calc(var(--tuning-number-width) + var(--tuning-row-gap));
+}
+
+.tuning-dialog .tuning-group-steps button {
+  min-height: 20px;
+}
+
+.tuning-group-steps button::before {
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  content: "";
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.tuning-group-steps button:last-child::before {
+  transform: translateY(2px) rotate(225deg);
 }
 
 .tuning-string {
   display: grid;
-  grid-template-columns: 19px minmax(45px, 60px) 25px minmax(17px, 1fr) 25px;
+  grid-template-columns: var(--tuning-number-width) minmax(45px, 60px) 25px minmax(17px, 1fr) 25px;
   align-items: center;
-  gap: 5px;
+  gap: var(--tuning-row-gap);
 }
 
 .tuning-dialog .tuning-string label {
-  text-align: center;
-  color: var(--muted);
+  place-items: center;
+  justify-self: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--panel-raised);
+  font-variant-numeric: tabular-nums;
 }
 
 .tuning-dialog .tuning-string input {

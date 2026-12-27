@@ -39,6 +39,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **01b** Order the pane toggles as palette, global view and inspector. Preserve user choices across resize. Cover widths 919/920 and 1119/1120, heights 609/610 and the 720 × 480 window. On a fresh compact launch the sheet has priority. Open one temporary side pane at a time and return focus when it closes.
 - Replace superseded size and DOM-order assertions deliberately. Keep checks for the usable score area, keyboard traversal, pending digits, accessible names, visible edit scope and zero outer scroll. No panel operation writes music or changes the revision.
 
+**01c** Use [F2, F5, F6 and F8](../compatibility/score-workspace.md#pane-shortcuts) to reach each pane. A pending digit stays at its original beat. Reopening the inspector from the toolbar restores the selected page.
+
 ### UI-02
 
 **Sheet, zoom and navigation.** Own [Score.tsx](../../apps/desktop/src/editor/Score.tsx), its scroll and follow helpers and the [notation adapter](../../packages/notation-adapter/src/alphatab.ts).
@@ -62,6 +64,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 ### UI-04
 
 **Editing palette.** Own [Palette.tsx](../../apps/desktop/src/workspace/Palette.tsx), [Icons.tsx](../../apps/desktop/src/workspace/Icons.tsx) and palette styles. Route existing actions through the [editor queue](../../apps/desktop/src/editor/editor.ts).
+
+**Next selection check · P0.** The current keyboard range covers whole bars. Give a passage its own beat boundaries before changing this gesture. Start with a bar of four attacks and select only beats 2–4 across staff and TAB. Verify that copying, clearing and marking the passage leave beat 1 and the next bar intact. An unavailable operation must leave the entire project intact. Preserve explicit whole-bar selection, part and voice scope, the active chord tone and one Undo. Exercise reverse selection and a triplet at a window boundary.
 
 **04a** Replace the four-column rhythm grid and two-column technique list with eight aligned positions across the main symbol rows. Keep wider actions and short rows. Separate groups with thin rules. Preserve Staff and TAB input, navigation and keyboard shortcuts. The editing tools must stay reachable when the palette is shorter than its contents.
 
@@ -91,6 +95,8 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **05b** Start editable metadata with a title. Follow with artist and credits. Define fields in the project model, validate a typed edit, project the accepted value to tab, inspector and page, then verify Undo, exact retry, old records and reopening. Do not write a generated display label into the score. For tuning and capo, expose the choice of preserving fingering or pitch and refuse impossible changes atomically. Mastering requires a real sound path.
 
 **Linux checkpoint.** [Inspect the score and track](../../apps/desktop/README.md#inspect-the-score-and-track). [Edit song information](../../apps/desktop/README.md#edit-song-information) covers the title, artist and music credit. [New electric guitars](../../apps/desktop/README.md#start-an-electric-guitar-score) offer six through nine strings. [Change an electric tuning](../../apps/desktop/README.md#retune-an-electric-guitar) with a 24-fret neck and an explicit choice of keeping frets or pitches. Capo editing and mastering remain separate.
+
+**05c** [Step all strings together](../compatibility/electric-tuning.md#move-all-strings). Exercise both directions with crossed strings and the two pitch limits. For future capo editing, test a full capo at fret 2 with a partial capo at fret 5 on strings 1–3. Sound open strings 1–3 five semitones higher and all other open strings two higher. Verify the same string numbers in the inspector, heading, playback and reopened project before enabling the action.
 
 ### UI-06
 

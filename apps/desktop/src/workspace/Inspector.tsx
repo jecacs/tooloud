@@ -1,5 +1,5 @@
 import type { Clef, Name, WrittenValue } from "@too-loud/notation-adapter";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef } from "react";
 import {
   currentBar,
   currentCell,
@@ -13,6 +13,7 @@ import {
   TECHNIQUES,
 } from "../editor/editor.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
+import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { activeTrack, trackName } from "./overview.ts";
 import { type ActivateTrack, TrackButtons } from "./TrackButtons.tsx";
@@ -105,9 +106,8 @@ export function inspectorFacts(state: EditorState) {
 
 type InspectorFacts = ReturnType<typeof inspectorFacts>;
 const PAGES = ["Song", "Track"] as const;
-type PageName = (typeof PAGES)[number];
 
-const PAGE_GLYPHS: Readonly<Record<PageName, string>> = {
+const PAGE_GLYPHS: Readonly<Record<InspectorPage, string>> = {
   Song: "M3.5 2h5l2 2v8h-7zM5 6.5h4M5 9h4",
   Track: "M3 2v3m0 3v4M7 2v6m0 3v1m4-10v1m0 3v6M1.5 5h3v3h-3zm4 3h3v3h-3zm4-5h3v3h-3z",
 };
@@ -117,15 +117,17 @@ export function Inspector({
   activateTrack,
   songInformation,
   tuneElectric,
+  selection,
 }: {
   readonly state: EditorState;
   readonly activateTrack?: ActivateTrack;
   readonly songInformation?: ReactNode;
   readonly tuneElectric?: ReactNode;
+  readonly selection?: { readonly page: InspectorPage; readonly select: (page: InspectorPage) => void };
 }) {
   const facts = inspectorFacts(state);
-  const [page, setPage] = useState<PageName>("Track");
-  const tabs = useRef<Partial<Record<PageName, HTMLButtonElement>>>({});
+  const page = selection?.page ?? "Track";
+  const tabs = useRef<Partial<Record<InspectorPage, HTMLButtonElement>>>({});
   const id = useId();
 
   return (
@@ -142,8 +144,10 @@ export function Inspector({
             role="tab"
             aria-selected={page === name}
             aria-controls={`${id}-${name}`}
+            aria-keyshortcuts={INSPECTOR_KEYS[name]}
+            title={`${name} (${INSPECTOR_KEYS[name]})`}
             tabIndex={page === name ? 0 : -1}
-            onClick={() => setPage(name)}
+            onClick={() => selection?.select(name)}
             onKeyDown={(event) => {
               if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
               const direction = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
@@ -157,7 +161,7 @@ export function Inspector({
                       : undefined;
               if (!target) return;
               event.preventDefault();
-              setPage(target);
+              selection?.select(target);
               tabs.current[target]?.focus();
             }}
           >

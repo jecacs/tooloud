@@ -1,5 +1,5 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   currentBar,
   currentStop,
@@ -21,7 +21,16 @@ import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
 import { type BarDrawingGate, BarMenus, chooserOpen, type MeasureContext } from "./workspace/BarMenus.tsx";
-import { command, option, PaneToggles, Tool, usePanes } from "./workspace/Frame.tsx";
+import {
+  command,
+  INSPECTOR_KEYS,
+  type InspectorPage,
+  option,
+  PaneToggles,
+  paneShortcut,
+  Tool,
+  usePanes,
+} from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { boundsOf } from "./workspace/MeasureSelection.tsx";
 import { activeTrackName } from "./workspace/overview.ts";
@@ -124,7 +133,10 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
   }, []);
   const [importPanelOpen, setImportPanelOpen] = useState(false);
   const clearContext = useCallback(() => setContext(null), []);
-  const panes = usePanes();
+  const { layout, toggle } = usePanes();
+  const { palette, inspector, global, overlay } = layout;
+  const [inspectorPage, setInspectorPage] = useState<InspectorPage>("Track");
+  const sessionReady = state !== null;
   const activation = useRef({ ticket: 0, pending: 0, focus: 0 });
   const navigationPending = useCallback(() => activation.current.pending > 0, []);
   const duringNavigation = async <T,>(run: () => Promise<T>): Promise<T> => {
@@ -322,7 +334,51 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
     return () => window.removeEventListener("mousedown", keepFocus);
   }, []);
 
-  const { palette, inspector, global, overlay } = panes.layout;
+  useLayoutEffect(() => {
+    if (!sessionReady) return;
+    function paneInputBlocked({ target }: KeyboardEvent) {
+      return (
+        chooserOpen(editor, editor.state()) ||
+        Boolean(document.querySelector('dialog[open], [role="menu"]')) ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable || target.matches("input:read-write, textarea:read-write, select")))
+      );
+    }
+
+    function protectBrowserDefault(event: KeyboardEvent) {
+      if (!paneShortcut(event)) return;
+      // A focused control or dialog may stop propagation before the workspace can handle F5.
+      if (event.repeat || (event.key === INSPECTOR_KEYS.Song && paneInputBlocked(event))) event.preventDefault();
+    }
+
+    function switchPane(event: KeyboardEvent) {
+      const shortcut = paneShortcut(event);
+      if (!shortcut || event.repeat || paneInputBlocked(event)) return;
+      event.preventDefault();
+      if (shortcut.pane !== "inspector") {
+        toggle(shortcut.pane, shortcut.pane === "palette" ? palette : global);
+        return;
+      }
+      if (inspector && inspectorPage !== shortcut.page) {
+        // Both tabs are visible and can receive focus before the current page is removed.
+        document.activeElement
+          ?.closest(".inspector")
+          ?.querySelector<HTMLButtonElement>(`[aria-keyshortcuts="${event.key}"]`)
+          ?.focus({ preventScroll: true });
+      } else {
+        toggle("inspector", inspector);
+      }
+      setInspectorPage(shortcut.page);
+    }
+
+    window.addEventListener("keydown", protectBrowserDefault, true);
+    window.addEventListener("keydown", switchPane);
+    return () => {
+      window.removeEventListener("keydown", protectBrowserDefault, true);
+      window.removeEventListener("keydown", switchPane);
+    };
+  }, [editor, global, inspector, inspectorPage, palette, sessionReady, toggle]);
+
   const trackCount = state?.page.score.parts.length ?? 0;
   const allTracks = trackCount > 1;
   const history = (gesture: "undo" | "redo") => {
@@ -390,7 +446,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             drawingGate={drawingGate}
             editingBlocked={barActionsBlocked}
           />
-          <PaneToggles {...panes} />
+          <PaneToggles layout={layout} toggle={toggle} />
           <fieldset className="tools size" aria-label="Size">
             <Tool label="Smaller" hint={`${command}−`} disabled={size === 0} onUse={() => setSize(smaller)}>
               <Icon name="minus" />
@@ -507,6 +563,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       {state && inspector && (
         <Inspector
           state={state}
+          selection={{ page: inspectorPage, select: setInspectorPage }}
           activateTrack={activateTrack}
           tuneElectric={
             tuningTarget && (

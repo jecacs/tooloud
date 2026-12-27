@@ -9,6 +9,12 @@ Enter each string’s sounding pitch, starting at string 1. Equal pitches and cr
 - **Keep the Fingering** retains the string and fret of each note. The open pitch and fret determine the new sounding MIDI number. The active key determines its spelling. Two previously matching notes on different strings can cease to match. Remove the tie before applying such a change or choose **Adjust the Fingering**.
 - **Adjust the Fingering** retains each spelled sounding pitch and uses its original string whenever possible. A different string requires an explicit choice. For example, raising string 1 to F4 leaves the previous open E4 playable on string 2 at fret 5. The original low E2 cannot be preserved if all six strings start above E2.
 
+## Move all strings
+
+With **Detail** open, the paired arrows above string 1 step the complete draft down or up by one semitone. Every row must have a valid pitch. The up arrow stops at G6 and the down arrow at C−1 on any string. Other single-string controls can still repair the draft. The alteration buttons choose how subsequent steps spell accidentals, including after a row reaches a natural note.
+
+On a standard nine-string guitar, choose sharps and lower twice. String 9 passes through C1 to B0. **Keep the Fingering** leaves a note on string 9 at fret 24 and changes its sounding pitch from C♯3 to B2. One Undo restores the previous tuning. **Cancel** discards every unconfirmed step. The [group controls](../../apps/desktop/test/tuning-group.chrome.ts) share the same retune action and decision checks as individual edits.
+
 ## Audition
 
 Open the same tuning window from the score heading or the Track inspector. The inspector previews the current tuning. The window previews the draft. The [audition](../../apps/desktop/src/playback/tuning-audition.ts) plays a short software tone for one string or a sequence in reverse string-number order. Preview level and part listening settings apply. Audition is started by a button, writes no score edit and does not start the transport. Changing the draft or closing the window retires the sound.

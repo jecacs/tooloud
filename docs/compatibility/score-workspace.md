@@ -15,6 +15,12 @@ The [guitar track view](track-window.md) keeps every part in the Rust session. T
 | Inspector | [Inspect the score and track](../../apps/desktop/README.md#inspect-the-score-and-track), tuning and selection | [Inspector](../../apps/desktop/src/workspace/Inspector.tsx) reads the active staff and actual note identities |
 | Global view | Navigate the projected measures and adjust MIDI preview level | [Track overview](../../apps/desktop/src/workspace/GlobalView.tsx) reads projected events and the separate playback clock |
 
+## Pane shortcuts
+
+Press **F5**, **F5**, **F6** to see Song, close the inspector and see Track. From a visible page the opposite key switches tabs directly. A tab click always selects that page. **F2** and **F8** toggle the editing palette and Global view independently on a wide screen. Compact screens retain the existing side-pane limit.
+
+The [keyboard exercise](../../apps/desktop/test/pane-shortcuts.chrome.ts) checks these transitions against the toolbar and the musical caret. Pane visibility and tab choice belong to the window. They require no project command or history entry. Text entry and modal decisions take precedence. Function keys must reach the application for these shortcuts to work.
+
 ## Wide and compact windows
 
 From left to right, the pane controls are **Editing palette**, **Global view** and **Inspector**. This is also the Tab order. The [pane model](../../apps/desktop/src/workspace/Frame.tsx) keeps explicit choices for the window. At widths below 1120 the inspector starts closed. Below 920 the palette starts closed too. At heights below 610 the overview starts closed. Escape in a temporary side pane closes it and returns focus to its toggle. Resizing leaves focus alone when the control stays visible.

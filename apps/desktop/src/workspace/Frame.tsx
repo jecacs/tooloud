@@ -39,16 +39,44 @@ export function Tool({ label, hint, pressed, disabled, disabledReason, id, class
   );
 }
 
+const PALETTE_KEY = "F2";
+const GLOBAL_KEY = "F8";
+export const INSPECTOR_KEYS = { Song: "F5", Track: "F6" } as const;
+export type InspectorPage = keyof typeof INSPECTOR_KEYS;
+
 const PANES = [
-  { id: "palette", label: "Editing palette", region: ".editing-palette" },
-  { id: "global", label: "Global view", region: ".global-view" },
-  { id: "inspector", label: "Inspector", region: ".inspector" },
+  { id: "palette", label: "Editing palette", region: ".editing-palette", hint: PALETTE_KEY },
+  { id: "global", label: "Global view", region: ".global-view", hint: GLOBAL_KEY },
+  {
+    id: "inspector",
+    label: "Inspector",
+    region: ".inspector",
+    hint: `Song ${INSPECTOR_KEYS.Song} · Track ${INSPECTOR_KEYS.Track}`,
+  },
 ] as const;
 
 type Pane = (typeof PANES)[number]["id"];
 type SidePane = Exclude<Pane, "global">;
 type Room = "wide" | "medium" | "narrow";
 type Preferences = Partial<Record<Pane, boolean>>;
+
+type PaneShortcut =
+  { readonly pane: Exclude<Pane, "inspector"> } | { readonly pane: "inspector"; readonly page: InspectorPage };
+
+export function paneShortcut(event: KeyboardEvent): PaneShortcut | undefined {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    return;
+  switch (event.key) {
+    case PALETTE_KEY:
+      return { pane: "palette" };
+    case GLOBAL_KEY:
+      return { pane: "global" };
+    case INSPECTOR_KEYS.Song:
+      return { pane: "inspector", page: "Song" };
+    case INSPECTOR_KEYS.Track:
+      return { pane: "inspector", page: "Track" };
+  }
+}
 
 /** Side panes share the available width. A narrow window remembers one temporary side pane. */
 export function paneLayout(room: Room, short: boolean, choices: Preferences, narrow: SidePane | null) {
@@ -142,8 +170,15 @@ export function usePanes() {
 export function PaneToggles({ layout, toggle }: ReturnType<typeof usePanes>) {
   return (
     <fieldset className="tools pane-toggles" aria-label="Workspace panes">
-      {PANES.map(({ id, label }) => (
-        <Tool key={id} id={toggleId(id)} label={label} pressed={layout[id]} onUse={() => toggle(id, layout[id])}>
+      {PANES.map(({ id, label, hint }) => (
+        <Tool
+          key={id}
+          id={toggleId(id)}
+          label={label}
+          hint={hint}
+          pressed={layout[id]}
+          onUse={() => toggle(id, layout[id])}
+        >
           <Icon name={id} />
         </Tool>
       ))}

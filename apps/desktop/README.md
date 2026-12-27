@@ -42,6 +42,8 @@ If the window stays blank on X11 with an NVIDIA card, start it with `WEBKIT_DISA
 
 The editor opens one document. Use the three pane controls at the top left, in order, to show or hide **Editing palette**, **Global view** and **Inspector**. Tab follows the same order. Blue marks an active control. The amber voice label identifies the current voice. In a narrow window some panes start closed so there is still room to write. The document strip keeps the active score, example chooser, import, Save and library actions together.
 
+From the score, press **F2** for the palette or **F8** for Global view. Press **F5** for Song or **F6** for Track. Press the same key again to hide that pane. Switch directly between Song and Track with the other key. Reopening the inspector with the toolbar restores its last page.
+
 - Use the top row for history, zoom, bar navigation, Play, Stop and looping. The display reads the quarter-note rate from the Rust timeline. A changing rate has no single numeric value.
 - Use the palette for note length, a dot, a rest, pitch and position changes. The staff and TAB buttons change where input goes. They preserve the linked notation and fingering.
 - The inspector has **Song** on the left and **Track** on the right. [Inspect the score and track](#inspect-the-score-and-track) without moving the caret.
@@ -209,6 +211,7 @@ Choose **Electric guitar, 6 strings** in **Open a score**. Click the bottom stri
 
 Use Undo on the toolbar to try the other button. If an original string can no longer play a note, choose a new string from the offered fingerings and confirm with **Adjust the Fingering**. If no fingering works, the editor leaves the project unchanged. A tuning that would break a tie or force two chord tones onto the same string can also be refused.
 
+- To move the entire tuning, expand **Detail**. Use the down or up arrow above the pitch fields. Each click moves every string by one semitone. Select **♯** and lower standard tuning once to get **D♯2 G♯2 C♯3 F♯3 A♯3 D♯4** in the summary. Use **♭** to see the same pitches with flats. Only confirmation writes an edit.
 - Set each open string to a **sounding** pitch with octave, such as **D2**, **F#1** or **Bb1**. Use the arrows on a numbered row to change that string by a semitone. **Standard** restores the starting tuning for this string count. The flat and sharp buttons change spelling without changing pitch.
 - The **Strings** summary reads from the last string to the first. **Detail** shows the numbered rows with string 1 at the top. Use the play buttons to hear a string or the tuning before confirming. Opening the window alone starts no sound.
 - Either confirmation changes the active guitar in one edit. **Cancel** or **Escape** leaves the score alone. Save the project to keep the change.
@@ -303,6 +306,9 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 
 | Where | Keys | Effect |
 |---|---|---|
+| Workspace | `F2`, `F8` | Toggle the editing palette or Global view |
+| Workspace | `F5`, `F6` | Show Song or Track, or hide the current inspector page |
+| Score | `Shift+←`, `Shift+→` | Extend a selection by **whole bars**. Delete clears the selected bars within the displayed scope. |
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
 | TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Another editing or navigation gesture enters it first. |
 | TAB | `↑` `↓` | Another string |
@@ -315,7 +321,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `Ctrl+↑` `Ctrl+↓` | To the staff, to the TAB |
 | Both | `Alt+↑` `Alt+↓` | The same pitch on the next string |
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
-| Both | `R`, `Delete` | A rest, or remove the note |
+| Both | `R`, `Delete` | A rest, or remove the note when no bar range is selected |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |

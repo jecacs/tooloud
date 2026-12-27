@@ -6,6 +6,7 @@ import {
   respellOpenPitch,
   sameTuning,
   stepOpenPitch,
+  tuningAccidentalStyle,
 } from "../src/editor/tuning.ts";
 
 test("tuning input preserves spelling with ASCII and musical accidental glyphs", () => {
@@ -37,10 +38,27 @@ test("semitone steps stop at the range limits and start from the spelled input",
     return value;
   };
   expect(stepOpenPitch(pitch("E2"), -1)).toBe("E♭2");
+  expect(stepOpenPitch(pitch("E2"), -1, "sharps")).toBe("D♯2");
   expect(stepOpenPitch(pitch("E♭2"), -1)).toBe("D2");
+  expect(stepOpenPitch(pitch("D2"), 1, "flats")).toBe("E♭2");
   expect(stepOpenPitch(pitch("B1"), 1)).toBe("C2");
+  expect(stepOpenPitch(pitch("C♯1"), -1, "sharps")).toBe("C1");
+  expect(stepOpenPitch(pitch("C1"), -1, "sharps")).toBe("B0");
+  expect(stepOpenPitch(pitch("B0"), 1, "sharps")).toBe("C1");
   expect(stepOpenPitch(pitch("C-1"), -1)).toBeUndefined();
+  expect(stepOpenPitch(pitch("C-1"), -1, "sharps")).toBeUndefined();
   expect(stepOpenPitch(pitch("G6"), 1)).toBeUndefined();
+  expect(stepOpenPitch(pitch("G6"), 1, "flats")).toBeUndefined();
+});
+
+test("the starting spelling prefers sharps only when they are the sole accidentals", () => {
+  const sharp = parseOpenPitch("F♯1");
+  const flat = parseOpenPitch("B♭1");
+  const natural = parseOpenPitch("E4");
+  expect(tuningAccidentalStyle([natural])).toBe("flats");
+  expect(tuningAccidentalStyle([sharp, natural])).toBe("sharps");
+  expect(tuningAccidentalStyle([flat, natural])).toBe("flats");
+  expect(tuningAccidentalStyle([sharp, flat, natural])).toBe("flats");
 });
 
 test("electric preset matching uses ordered spellings and offers Drop D only for six strings", () => {

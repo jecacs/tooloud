@@ -3,6 +3,7 @@ import { type CSSProperties, useCallback, useId, useLayoutEffect, useRef, useSta
 import type { Editor, TuningDraft, TuningEditResult } from "../editor/editor.ts";
 import { isSaveShortcut } from "../editor/keys.ts";
 import {
+  type AccidentalStyle,
   currentTuningPreset,
   ELECTRIC_HIGHEST_FRET,
   parseOpenPitch,
@@ -10,6 +11,7 @@ import {
   respellOpenPitch,
   sameTuning,
   stepOpenPitch,
+  tuningAccidentalStyle,
 } from "../editor/tuning.ts";
 import { pitchText } from "../editor/words.ts";
 import { auditionTuning } from "../playback/tuning-audition.ts";
@@ -132,6 +134,7 @@ export function TuningDialog({
   readonly restoreFocus: () => void;
 }) {
   const [values, setValues] = useState<readonly string[]>(() => basis.tuning.map(pitchText));
+  const [accidentalStyle, setAccidentalStyle] = useState(() => tuningAccidentalStyle(basis.tuning));
   const [detail, setDetail] = useState(true);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<Exclude<TuningEditResult, { kind: "applied" }> | null>(null);
@@ -159,6 +162,10 @@ export function TuningDialog({
   const { play, reset: cancelAudition, message: audioMessage } = useTuningPreview(editor, available && !locked);
   const upgrade = basis.highestFret !== ELECTRIC_HIGHEST_FRET;
   const parsed = values.map(parseOpenPitch);
+  const lowered = parsed.map((pitch) => pitch && stepOpenPitch(pitch, -1, accidentalStyle));
+  const raised = parsed.map((pitch) => pitch && stepOpenPitch(pitch, 1, accidentalStyle));
+  const lowerAll = lowered.every((pitch) => pitch !== undefined) ? lowered : null;
+  const raiseAll = raised.every((pitch) => pitch !== undefined) ? raised : null;
   const tuning = parsed.every((pitch) => pitch !== undefined) ? parsed : null;
   const preset = currentTuningPreset(tuning);
   const hasChanges = !!tuning && (upgrade || !sameTuning(tuning, basis.tuning));
@@ -194,8 +201,10 @@ export function TuningDialog({
     setPicked(new Map());
   }
 
-  function changeTuning(next: readonly string[]) {
-    if (locked || submitting.current || next.every((value, index) => values[index] === value)) return;
+  function changeTuning(next: readonly string[], style?: AccidentalStyle) {
+    if (locked || submitting.current) return;
+    if (style) setAccidentalStyle(style);
+    if (next.every((value, index) => values[index] === value)) return;
     cancelAudition();
     clearChoices();
     setResult(null);
@@ -208,12 +217,13 @@ export function TuningDialog({
     changeTuning(values.map((old, i) => (index === i ? value : old)));
   }
 
-  function respell(style: "flats" | "sharps") {
+  function respell(style: AccidentalStyle) {
     changeTuning(
       values.map((value, index) => {
         const pitch = parsed[index];
         return (pitch && respellOpenPitch(pitch, style)) ?? value;
       }),
+      style,
     );
   }
 
@@ -324,8 +334,10 @@ export function TuningDialog({
               value={preset}
               onChange={(event) => {
                 const choice = event.currentTarget.value;
-                if (choice === "standard" || (choice === "dropD" && values.length === 6))
-                  changeTuning(presetTuning(values.length, choice));
+                if (choice === "standard" || (choice === "dropD" && values.length === 6)) {
+                  const next = presetTuning(values.length, choice);
+                  changeTuning(next, tuningAccidentalStyle(next.map(parseOpenPitch)));
+                }
               }}
             >
               <option value="standard">Standard</option>
@@ -361,11 +373,27 @@ export function TuningDialog({
             disabled={locked}
             hidden={!detail}
           >
+            <div className="tuning-segments tuning-group-steps">
+              <button
+                type="button"
+                aria-label="Lower all strings"
+                title="Lower every string by one semitone"
+                disabled={!lowerAll}
+                onClick={() => lowerAll && changeTuning(lowerAll)}
+              />
+              <button
+                type="button"
+                aria-label="Raise all strings"
+                title="Raise every string by one semitone"
+                disabled={!raiseAll}
+                onClick={() => raiseAll && changeTuning(raiseAll)}
+              />
+            </div>
             {values.map((value, index) => {
               const string = index + 1;
               const pitch = parsed[index];
-              const lower = pitch && stepOpenPitch(pitch, -1);
-              const raise = pitch && stepOpenPitch(pitch, 1);
+              const lower = lowered[index];
+              const raise = raised[index];
               return (
                 <div className="tuning-string" key={string}>
                   <label htmlFor={`${heading}-string-${string}`}>{string}</label>
@@ -402,7 +430,7 @@ export function TuningDialog({
                   <span
                     className="tuning-wire"
                     aria-hidden="true"
-                    style={{ "--tuning-stroke": `${1 + index * 0.4}px` } as CSSProperties}
+                    style={{ "--tuning-stroke": `${1 + index * 0.5}px` } as CSSProperties}
                   />
                   <button
                     type="button"
@@ -419,12 +447,26 @@ export function TuningDialog({
           </fieldset>
           <div className="tuning-alteration">
             <span>Alteration</span>
-            <button type="button" aria-label="Flats" disabled={locked} onClick={() => respell("flats")}>
-              ♭
-            </button>
-            <button type="button" aria-label="Sharps" disabled={locked} onClick={() => respell("sharps")}>
-              ♯
-            </button>
+            <div className="tuning-segments">
+              <button
+                type="button"
+                aria-label="Flats"
+                aria-pressed={accidentalStyle === "flats"}
+                disabled={locked}
+                onClick={() => respell("flats")}
+              >
+                ♭
+              </button>
+              <button
+                type="button"
+                aria-label="Sharps"
+                aria-pressed={accidentalStyle === "sharps"}
+                disabled={locked}
+                onClick={() => respell("sharps")}
+              >
+                ♯
+              </button>
+            </div>
           </div>
           {decisions.length > 0 && (
             <fieldset className="tuning-decisions" disabled={locked}>

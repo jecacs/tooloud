@@ -43,7 +43,13 @@ const STANDARD = ["E4", "B3", "G3", "D3", "A2", "E2", "B1", "F♯1", "C♯1"] as
 const MAX_OPEN_MIDI = 91;
 
 export type TuningPreset = "standard" | "dropD";
-type AccidentalStyle = "flats" | "sharps";
+export type AccidentalStyle = "flats" | "sharps";
+
+export function tuningAccidentalStyle(pitches: readonly (Pitch | undefined)[]): AccidentalStyle {
+  const hasSharps = pitches.some((pitch) => pitch?.alteration === 1);
+  const hasFlats = pitches.some((pitch) => pitch?.alteration === -1);
+  return hasSharps && !hasFlats ? "sharps" : "flats";
+}
 
 export function presetTuning(strings: number, preset: TuningPreset): readonly string[] {
   const values = STANDARD.slice(0, strings);
@@ -102,9 +108,12 @@ export function respellOpenPitch(pitch: Pitch, style: AccidentalStyle): string |
   return pitch.alteration === 0 ? undefined : namePitch(midi(pitch), style);
 }
 
-export function stepOpenPitch(pitch: Pitch, semitone: -1 | 1): string | undefined {
+export function stepOpenPitch(
+  pitch: Pitch,
+  semitone: -1 | 1,
+  style: AccidentalStyle = pitch.alteration < 0 || (pitch.alteration === 0 && semitone < 0) ? "flats" : "sharps",
+): string | undefined {
   const next = midi(pitch) + semitone;
   if (next < 0 || next > MAX_OPEN_MIDI) return;
-  const style = pitch.alteration < 0 || (pitch.alteration === 0 && semitone < 0) ? "flats" : "sharps";
   return namePitch(next, style);
 }

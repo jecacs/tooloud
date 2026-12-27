@@ -120,6 +120,15 @@ function findTool(node: ReactNode, label: string): ComponentProps<typeof Tool> |
   return undefined;
 }
 
+test.each([
+  { name: "Editing palette", hint: "F2" },
+  { name: "Global view", hint: "F8" },
+  { name: "Inspector", hint: "Song F5 · Track F6" },
+])("the $name toolbar control shows its pane keys", ({ name, hint }) => {
+  const toolbar = PaneToggles({ layout: paneLayout("wide", false, {}, null), toggle: vi.fn() });
+  expect(findTool(toolbar, name)).toMatchObject({ label: name, hint, pressed: true });
+});
+
 let rust: RustPort | undefined;
 afterEach(() => {
   rust?.end();
