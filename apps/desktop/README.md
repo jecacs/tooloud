@@ -176,7 +176,7 @@ In empty time the controls set the next input step. On an existing note, chord o
 | Double-dotted | Use two dots instead of one. Press again to clear both. |
 | Triplet | Fit three of this value in the time of two. Toggle off to return to the ordinary value. |
 
-A double-dotted eighth lasts seven eighths of a quarter. A sixty-fourth and a 128th last one sixteenth and one thirty-second of a quarter respectively. A triplet applies to the current value only. Enter each member separately. Other tuplet ratios and automatic regrouping remain outside this control. The [rhythm checks](test/rhythm-tools.chrome.ts) follow exact positions, a marked chord, copying and saved versions. Existing import restrictions still apply. The session keeps exact rhythmic fractions. The drawing uses integer ticks internally, so spacing for very short mixed values can be approximate. Use the caret for the exact position.
+A double-dotted eighth lasts seven eighths of a quarter. A sixty-fourth and a 128th last one sixteenth and one thirty-second of a quarter respectively. A triplet applies to the current value only. Enter each member separately. Other tuplet ratios and automatic regrouping remain outside this control. The [rhythm checks](test/rhythm-tools.chrome.ts) follow exact positions, a marked chord, copying and saved versions. Existing import restrictions still apply. The session keeps exact rhythmic fractions. The drawing aligns supported written rhythms in staff and TAB. Spacing for irregular empty gaps can be approximate. The caret shows the exact position.
 
 ## Follow the preview display
 
@@ -335,6 +335,8 @@ cargo build --manifest-path apps/desktop/session/Cargo.toml --locked --offline -
 ```
 
 Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/import/guitar.musicxml) or [guitar.mxl](../../tests/fixtures/import/guitar.mxl). The current score stays available while the worker checks the file. **Decline** keeps the score and its history. **Open imported score** adds a tab with a fresh history. The previous score, including unsaved edits, remains open. Click the open E on the staff and TAB, enter `2` `Enter`, then use Undo and Redo to move between E and F♯.
+
+A supported score can open with ordinary written notes and rests from whole notes through 128ths, including single dots, double dots and 3:2 triplets. Double-dotted 128ths open in ordinary time and as 3:2 triplets. The review also blocks other ratios, three or more dots and explicit MusicXML tuplet grouping. See [written rhythm coverage](../../docs/compatibility/s3-import.md#editable-written-rhythm-on-linux).
 
 Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 

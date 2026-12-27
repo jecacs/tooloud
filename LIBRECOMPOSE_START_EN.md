@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Written rhythm import.** Run the [Linux import exercise](docs/compatibility/s3-import.md#editable-written-rhythm-on-linux). Inspect the triplets and short values across bars 16 and 17, then edit a fret, undo, redo, save and reopen. Check both forms of double-dotted 128ths and the following selectable notes after a redraw.
+
 **27 December 2026 · Document tabs.** [Open two scores](apps/desktop/README.md#work-with-several-scores), edit both, undo on the first and return to the second. Cancel Close all at the second question. Verify that both scores are still available.
 
 **27 December 2026 · Written beats.** [Mark a passage and copy it to another tab](apps/desktop/README.md#edit-a-passage). Hold a drag over a new range and press Delete. Release, then press Delete again. Only the newly selected notes become rests. One Undo restores the entire change. Verify the other track and both neighboring attacks.

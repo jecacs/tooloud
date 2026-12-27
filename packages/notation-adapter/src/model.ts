@@ -11,6 +11,7 @@ import type {
   Pitch,
   ScoreWindow,
   StaffView,
+  WrittenValue,
 } from "./contract.ts";
 import { FretRows } from "./rows.ts";
 
@@ -134,6 +135,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
           const voice = new RoomyVoice();
           bar.addVoice(voice);
           const voiceDynamics = dynamics?.get(voiceView.voice);
+          let exactSpaceGrid: boolean | undefined;
           const built = voiceView.cells.map((cell) => {
             const beat = buildBeat(cell, part.instrument, notes);
             voice.addBeat(beat);
@@ -148,9 +150,17 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
               }
             }
             if (cell.kind === "space" && cell.value.tuplet) {
-              // alphaTab truncates to MIDI ticks. A shorter gap still needs a column.
-              beat.updateDurations();
-              if (beat.displayDuration === 0) beat.overrideDisplayDuration = 1;
+              const steps = spaceGridSteps(cell.value.tuplet);
+              const hasHalfTick = steps % 2 === 1;
+              // Check the whole lane once before retaining any half tick.
+              if (hasHalfTick) exactSpaceGrid ??= canUseExactSpaces(voiceView.cells);
+              if (hasHalfTick && exactSpaceGrid) {
+                beat.overrideDisplayDuration = steps * 2.5;
+              } else {
+                // alphaTab truncates to MIDI ticks. A shorter gap still needs a column.
+                beat.updateDurations();
+                if (beat.displayDuration === 0) beat.overrideDisplayDuration = 1;
+              }
             }
             return beat;
           });
@@ -327,6 +337,62 @@ function dressBar(bar: model.Bar, view: BarView, window: ScoreWindow, index: num
   bar.barLineRight = isLast ? model.BarLineStyle.LightHeavy : model.BarLineStyle.Regular;
 }
 
+type Tuplet = NonNullable<WrittenValue["tuplet"]>;
+
+function isTriplet({ actual, normal }: Tuplet): boolean {
+  return actual === 3 && normal === 2;
+}
+
+/** At 960 ticks per quarter, a 128th spans twelve 2.5-tick steps. */
+function spaceGridSteps({ actual, normal }: Tuplet): number {
+  if (normal <= 0 || normal >= actual) return 0;
+  const steps = (12 * normal) / actual;
+  return Number.isInteger(steps) && steps >= 1 && steps <= 11 ? steps : 0;
+}
+
+const GRID_STEPS_PER_QUARTER = 384;
+
+function cellGridSteps({ kind, value }: Cell): number {
+  const { base, dots, tuplet } = value;
+  if (kind === "space") {
+    if (dots !== 0) return 0;
+    if (tuplet) return base === "hundredTwentyEighth" ? spaceGridSteps(tuplet) : 0;
+  }
+  if (!Number.isInteger(dots) || dots < 0 || dots > 2 || (tuplet && !isTriplet(tuplet))) return 0;
+  const baseSteps = (4 * GRID_STEPS_PER_QUARTER) / DURATIONS[base];
+  const writtenSteps = baseSteps * (2 - 0.5 ** dots);
+  return tuplet ? (writtenSteps * 2) / 3 : writtenSteps;
+}
+
+/** Formats an independently accumulated origin in the projection's reduced notation. */
+function gridOrigin(steps: number): string {
+  let divisor = GRID_STEPS_PER_QUARTER;
+  let remainder = steps;
+  while (remainder !== 0) [divisor, remainder] = [remainder, divisor % remainder];
+  const numerator = steps / divisor;
+  const denominator = GRID_STEPS_PER_QUARTER / divisor;
+  return denominator === 1 ? String(numerator) : `${numerator}/${denominator}`;
+}
+
+/** Exact spacers need a plain double-dotted 128th and a whole lane on the written grid. */
+function canUseExactSpaces(cells: readonly Cell[]): boolean {
+  let hasPlainDoubleDotted128th = false;
+  let origin = 0;
+  for (const cell of cells) {
+    // An ordinary 128th space can be a placeholder for a different length.
+    // Compare the opaque origin to the position implied by the typed values.
+    if (cell.onset !== gridOrigin(origin)) return false;
+    const steps = cellGridSteps(cell);
+    if (!Number.isSafeInteger(steps) || steps <= 0) return false;
+    origin += steps;
+    const { base, dots, tuplet } = cell.value;
+    if (cell.kind !== "space" && base === "hundredTwentyEighth" && dots === 2 && !tuplet) {
+      hasPlainDoubleDotted128th = true;
+    }
+  }
+  return hasPlainDoubleDotted128th;
+}
+
 function buildBeat(
   cell: Cell,
   instrument: Instrument,
@@ -335,11 +401,18 @@ function buildBeat(
   const beat = new model.Beat();
   // Leaving this unset lets alphaTab infer a glyph at the first note of a window.
   beat.showDynamics = false;
-  beat.duration = DURATIONS[cell.value.base];
-  beat.dots = cell.value.dots;
-  if (cell.value.tuplet) {
-    beat.tupletNumerator = cell.value.tuplet.actual;
-    beat.tupletDenominator = cell.value.tuplet.normal;
+  const { base, dots, tuplet } = cell.value;
+  beat.duration = DURATIONS[base];
+  beat.dots = dots;
+  if (tuplet) {
+    beat.tupletNumerator = tuplet.actual;
+    beat.tupletDenominator = tuplet.normal;
+  }
+  if (cell.kind !== "space" && base === "hundredTwentyEighth" && dots === 2) {
+    // At alphaTab's pinned 960 ticks per quarter, 7/128 and 7/192 quarters
+    // take 52.5 and 35 ticks. Its dot arithmetic truncates them to 51 and 34.
+    if (!tuplet) beat.overrideDisplayDuration = 52.5;
+    else if (isTriplet(tuplet)) beat.overrideDisplayDuration = 35;
   }
   if (cell.kind === "space") beat.isEmpty = true;
   if (cell.kind === "notes") {

@@ -30,6 +30,14 @@ impl Node {
         matches!(self.attributes.as_slice(), [(key, _)] if key == name)
     }
 
+    pub(super) fn has_exact_attributes(&self, names: &[&str]) -> bool {
+        self.attributes.len() == names.len()
+            && self
+                .attributes
+                .iter()
+                .all(|(name, _)| names.contains(&name.as_str()))
+    }
+
     pub fn attribute(&self, name: &str) -> Option<&str> {
         self.attributes
             .iter()

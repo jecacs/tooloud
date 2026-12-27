@@ -211,29 +211,73 @@ fn value_length(value: Value) -> Result<Rational, Issue> {
         .map_err(|error| invalid("unsupportedWrittenValue", error.to_string()))
 }
 
+fn read_tuplet(node: &Node, base: Option<Base>, dots: u8) -> Result<Tuplet, Issue> {
+    only_attributes(node, &[])?;
+    only_children(
+        node,
+        &["actual-notes", "normal-notes", "normal-type", "normal-dot"],
+    )?;
+    let actual = required(node, "actual-notes")?;
+    let normal = required(node, "normal-notes")?;
+    only_attributes(actual, &[])?;
+    only_attributes(normal, &[])?;
+    let normal_type = singleton(node, "normal-type")?
+        .map(|field| {
+            only_attributes(field, &[])?;
+            note_base(scalar(field)?)
+        })
+        .transpose()?;
+    for dot in node.named("normal-dot") {
+        only_attributes(dot, &[])?;
+        empty_marker(dot)?;
+    }
+    let normal_dots = node.named("normal-dot").count();
+    let matching_unit = match normal_type {
+        Some(normal_base) => Some(normal_base) == base && normal_dots == usize::from(dots),
+        None => normal_dots == 0,
+    };
+    if !matching_unit {
+        return Err(invalid(
+            "rhythmMismatch",
+            "A declared normal tuplet value must match the note type and augmentation dots.",
+        ));
+    }
+    Ok(Tuplet {
+        actual: number(actual)?,
+        normal: number(normal)?,
+    })
+}
+
 fn written_value(note: &Node, length: Rational, measure_rest: bool) -> Result<Value, Issue> {
     for dot in note.named("dot") {
+        only_attributes(
+            dot,
+            &[
+                "placement",
+                "color",
+                "default-x",
+                "default-y",
+                "relative-x",
+                "relative-y",
+                "font-family",
+                "font-size",
+                "font-style",
+                "font-weight",
+            ],
+        )?;
         empty_marker(dot)?;
     }
     let count = note.named("dot").count();
     let dots = u8::try_from(count)
         .map_err(|_| invalid("unsupportedWrittenValue", "Too many augmentation dots."))?;
-    let tuplet = singleton(note, "time-modification")?
+    let explicit = singleton(note, "type")?
         .map(|node| {
-            only_children(
-                node,
-                &["actual-notes", "normal-notes", "normal-type", "normal-dot"],
-            )?;
-            for dot in node.named("normal-dot") {
-                empty_marker(dot)?;
-            }
-            let actual = number(required(node, "actual-notes")?)?;
-            let normal = number(required(node, "normal-notes")?)?;
-            Ok::<_, Issue>(Tuplet { actual, normal })
+            only_attributes(node, &["size"])?;
+            note_base(scalar(node)?)
         })
         .transpose()?;
-    let explicit = singleton(note, "type")?
-        .map(|node| note_base(scalar(node)?))
+    let tuplet = singleton(note, "time-modification")?
+        .map(|node| read_tuplet(node, explicit, dots))
         .transpose()?;
     if let Some(base) = explicit {
         return Ok(Value { base, dots, tuplet });
@@ -370,6 +414,11 @@ impl PartState {
             .ok_or_else(|| invalid("missingStaff", "The source references an undeclared staff."))
     }
 
+    fn duration(&self, node: &Node) -> Result<Rational, Issue> {
+        only_attributes(node, &[])?;
+        self.ticks(node)
+    }
+
     fn ticks(&self, node: &Node) -> Result<Rational, Issue> {
         let div = self.divisions.ok_or_else(|| missing("divisions"))?;
         let reciprocal = Rational::new(
@@ -462,6 +511,7 @@ fn attributes(
         ],
     )?;
     if let Some(value) = singleton(node, "divisions")? {
+        only_attributes(value, &[])?;
         if cursor != Rational::ZERO {
             return Err(invalid(
                 "divisionsChange",
@@ -999,7 +1049,7 @@ fn measure_note(
         .transpose()?;
     let length = match (grace, singleton(node, "duration")?) {
         (Some(_), None) => Rational::ZERO,
-        (None, Some(value)) => part.ticks(value)?,
+        (None, Some(value)) => part.duration(value)?,
         _ => {
             return Err(invalid(
                 "invalidDuration",
@@ -1129,7 +1179,7 @@ fn move_cursor(part: &mut PartState, measure: &mut MeasureState, node: &Node) ->
                 .or_default();
         }
     }
-    let duration = part.ticks(required(node, "duration")?)?;
+    let duration = part.duration(required(node, "duration")?)?;
     if duration <= Rational::ZERO {
         return Err(invalid(
             "invalidDuration",

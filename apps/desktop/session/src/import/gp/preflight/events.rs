@@ -372,13 +372,26 @@ fn named_beat_effect(node: &Node) -> Option<&'static str> {
 fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhythm, Issue> {
     #[cfg(test)]
     tests::record_read(tests::DefinitionRead::Rhythm);
+    if !node.has_only_attribute("id") || !node.text().is_empty() {
+        return Err(problem(
+            "gpRhythm",
+            "A GP rhythm definition must have only an ID and rhythm fields.",
+        ));
+    }
     extras(
         node,
         &["NoteValue", "PrimaryTuplet", "AugmentationDot"],
         losses,
         "GP compound notation values outside ordinary rhythms and primary tuplets are excluded.",
     );
-    let base = match required(node, "NoteValue")?.text() {
+    let value = required(node, "NoteValue")?;
+    if !plain_field(value) {
+        return Err(problem(
+            "gpRhythm",
+            "A GP note value must be a plain scalar.",
+        ));
+    }
+    let base = match value.text() {
         "Whole" => 1,
         "Half" => 2,
         "Quarter" => 4,
@@ -401,15 +414,35 @@ fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhyth
             .ok_or_else(|| problem("gpRhythm", "A GP rhythm modifier is invalid."))
     };
     let dots = optional(node, "AugmentationDot")?
-        .map(|element| read(element, "count"))
+        .map(|element| {
+            if !element.has_only_attribute("count") || !empty_rhythm_marker(element) {
+                return Err(problem(
+                    "gpRhythm",
+                    "A GP augmentation dot needs only its count.",
+                ));
+            }
+            read(element, "count")
+        })
         .transpose()?
         .unwrap_or(0);
     let dots = u8::try_from(dots)
         .map_err(|_| problem("gpRhythm", "A GP augmentation-dot count is invalid."))?;
     let tuplet = optional(node, "PrimaryTuplet")?
-        .map(|element| -> Result<_, Issue> { Ok([read(element, "num")?, read(element, "den")?]) })
+        .map(|element| {
+            if !element.has_exact_attributes(&["num", "den"]) || !empty_rhythm_marker(element) {
+                return Err(problem(
+                    "gpRhythm",
+                    "A GP primary tuplet needs only its two counts.",
+                ));
+            }
+            Ok([read(element, "num")?, read(element, "den")?])
+        })
         .transpose()?;
     Ok(Rhythm { base, dots, tuplet })
+}
+
+fn empty_rhythm_marker(node: &Node) -> bool {
+    node.children.is_empty() && node.text().is_empty()
 }
 
 fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Result<Note, Issue> {

@@ -9,7 +9,7 @@ use librecompose_project_core::{
     MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId, PercussionKit,
     PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount, RepeatMarker,
     Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie, TimeSignature,
-    Timeline, Transposition, Tuning, Voice, VoiceNumber, WrittenTempo, WrittenValue,
+    Timeline, Transposition, Tuning, TupletRatio, Voice, VoiceNumber, WrittenTempo, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,13 @@ pub(in crate::import) const BAR_LIMIT: usize = 1024;
 pub(in crate::import) const GP_TRACK_LIMIT: usize = 8;
 const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
+
+fn editable_written_value(value: WrittenValue) -> bool {
+    value.dots() <= 2
+        && value
+            .tuplet()
+            .is_none_or(|ratio| ratio == TupletRatio::TRIPLET)
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub(in crate::import) struct Fraction(i64, u64);
@@ -1223,20 +1230,15 @@ fn voices(
                     }),
                 );
             }
-            if matches!(
-                event.value.base,
-                Base::SixtyFourth | Base::HundredTwentyEighth
-            ) || event.value.dots > 1
-                || event.value.tuplet.is_some()
-            {
+            let value = core(WrittenValue::try_from(event.value))?;
+            if !editable_written_value(value) {
                 candidate.loss(
                     "rhythmEdit",
-                    "The written value is preserved. Its duration is outside the editor keyboard profile.",
+                    "The written value is preserved for review. The editor cannot edit and display this rhythm faithfully.",
                     Some(Location { measure, voice: number, ..Location::default() }),
                 );
             }
             let at = position(measure, event.onset)?;
-            let value = core(WrittenValue::try_from(event.value))?;
             let event_id = if event.grace.is_none() {
                 Some(core(EventId::new(alloc.id()))?)
             } else {

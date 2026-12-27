@@ -4,6 +4,21 @@ This page records the earlier S3 baseline. For the current Linux guitar profile 
 
 Local Linux candidate on `s3-score-import`. The S3-R2 corrections build on `e2b47e74f486487173189781e348b0268023f1e5`. S3-R1 followed the original import `e69467941b07eac356248e63a2a8de37eaa0066f` and the editor correction `5d68fd763e88095adb9b48febc77c62952761564`. S3 and the native macOS gate remain open. The editor uses the same Rust project and history for built-in and accepted imported scores.
 
+## Editable written rhythm on Linux
+
+A score within its source format's guitar profile can open with notes, rests and chord tones written as whole notes through 128ths, with up to two dots and either ordinary timing or the exact 3:2 triplet ratio. Rust retains each value and rational onset, including spelling and recorded string and fret. Double-dotted 128ths have exact timing in ordinary time and as 3:2 triplets. The current renderer aligns subsequent events in supported written passages. Irregular empty gaps can still use approximate spacing. Other ratios, including 6:4, and three or more dots also block editing. The editor keeps its limit of 128 events per voice in a bar.
+
+MusicXML and MXL accept per-note `time-modification`. A declared normal unit must match the note type and dot count. Explicit tuplet grouping and contradictory or malformed rhythm fields block editing. GP sources must pass their own checked reading path before the shared profile applies. This covers the qualified GP5, GPX, GP7 and GP8 subsets and preserves the existing rules for Guitar Pro files with no version declaration.
+
+The synthetic Linux checks open original exercises for explicit approval, compare the written values across adjacent bars and select across the score window in linked staff and TAB. A second exercise selects the notes following both forms of the double-dotted 128th before and after a redraw. The checks edit one fret, undo, redo, save and reopen the same music. Saved projects use the existing written-value format and require no migration. Use matched session and renderer builds. A build that rolls back the renderer alignment correction must also restore the earlier review-only rule for both double-dotted 128ths.
+
+```sh
+m=apps/desktop/session/Cargo.toml
+cargo test --manifest-path "$m" --locked --offline --test import_rhythm
+cargo build --manifest-path "$m" --locked --offline --bins
+npm run test:chrome -- apps/desktop/test/import-rhythm.chrome.ts
+```
+
 ## First runnable example
 
 From the repository root with the locked desktop dependencies installed, reproduce the held request over a replaced preview host. The test reopens Piano at the original Guitar revision, requires Rust to refuse the delayed start with `closedSession` and opens a fresh review for Piano.

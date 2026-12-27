@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
@@ -6,10 +7,12 @@ import type { Box, FrettedArticulation, Layout, NoteView, ScoreWindow } from "..
 import { noteAt } from "../src/index.ts";
 import type {} from "./chrome/page.ts";
 import { alternating, blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
+import { denseRhythm, gappedRhythms, mixedRhythm } from "./short-rhythm.ts";
 
 let server: ViteDevServer;
 let browser: Browser;
 let page: Page;
+const evidence = process.env.TOO_LOUD_DRAWING_EVIDENCE;
 
 beforeAll(async () => {
   server = await createServer({
@@ -172,11 +175,16 @@ const notesOf = ({ parts }: ScoreWindow): Map<string, NoteView> => {
   return new Map(tones.map((tone) => [tone.note, tone]));
 };
 
-/** Shows a score and photographs each head and each fret number on its own. */
-async function paint(score: ScoreWindow, scale: number, width = 980 * scale) {
-  const show = ([score, width, scale]: readonly [ScoreWindow, number, number]) => window.lab.show(score, width, scale);
-  const layout = await page.evaluate(show, [score, width, scale] as const);
-  await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+async function show(score: ScoreWindow, width: number, scale: number): Promise<Layout> {
+  return page.evaluate(([score, width, scale]) => window.lab.show(score, width, scale), [score, width, scale] as const);
+}
+
+async function screenshot(name: string) {
+  if (evidence) await page.screenshot({ path: join(evidence, name) });
+}
+
+/** Photographs each head and fret number on its own in the current viewport. */
+async function photographInk(scale: number) {
   const reach = 22 * scale;
   const groups = await page.evaluate((reach) => window.lab.group(reach), reach);
   const painted: { text: string; box: Box }[] = [];
@@ -186,11 +194,25 @@ async function paint(score: ScoreWindow, scale: number, width = 980 * scale) {
     const find = ([index, reach, png]: readonly [number, number, string]) => window.lab.ink(index, reach, png);
     painted.push(...(await page.evaluate(find, [index, reach, png] as const)));
   }
-  return { layout, painted };
+  return painted;
+}
+
+/** Shows the whole layout before photographing every head and fret number. */
+async function paint(score: ScoreWindow, scale: number, width = 980 * scale, screenshotName?: string) {
+  const layout = await show(score, width, scale);
+  await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+  if (screenshotName) await screenshot(screenshotName);
+  return { layout, painted: await photographInk(scale) };
 }
 
 /** Compares every box with the ink of its note, and leaves no ink without a box. */
-function expectInkInBoxes(score: ScoreWindow, layout: Layout, painted: { text: string; box: Box }[], scale: number) {
+function expectInkInBoxes(
+  score: ScoreWindow,
+  layout: Layout,
+  painted: { text: string; box: Box }[],
+  scale: number,
+  checkHits = false,
+) {
   const tones = notesOf(score);
   const unused = new Set(painted);
   for (const { note, event, view, box } of layout.geometry.notes) {
@@ -214,7 +236,7 @@ function expectInkInBoxes(score: ScoreWindow, layout: Layout, painted: { text: s
       expect(Math.abs(left - right) / 2, where).toBeLessThan(0.6);
       expect(Math.abs(top - bottom) / 2, where).toBeLessThan(1.6 * scale);
     }
-    if (tone?.articulation) {
+    if (checkHits || tone?.articulation) {
       const ink = nearest.box;
       const hit = noteAt(layout.geometry, ink.x + ink.width / 2, ink.y + ink.height / 2);
       expect(hit, where).toMatchObject({ note, event, view });
@@ -281,4 +303,118 @@ test("a bar wider than the page is painted in full", async () => {
     expect((before?.x ?? 0) + (before?.width ?? 0)).toBeLessThan(x);
     if (after) expect(after.x).toBeGreaterThan(x);
   }
+});
+
+test("redraws a mixed short rhythm with the same heads and fret numbers at both scales", async () => {
+  expect(
+    await page.evaluate(() =>
+      [...document.fonts].some(({ family, status }) => family === "Bravura" && status === "loaded"),
+    ),
+  ).toBe(true);
+  const headWidths: number[] = [];
+  for (const [width, scale] of [
+    [980, 1],
+    [390, 1.25],
+  ] as const) {
+    const { layout, painted } = await paint(mixedRhythm, scale, width, `short-rhythm-${width}.png`);
+    const head = layout.geometry.notes.find(({ note, view }) => note === "written-landmark-note" && view === "staff");
+    if (!head) throw new Error("Missing the written landmark's notehead.");
+    headWidths.push(head.box.width);
+    const signs = await page.locator("#host svg g.at text").allTextContents();
+    expect(signs.filter((sign) => sign === "\uE1E7")).toHaveLength(7);
+    expect(signs.filter((sign) => sign === "\uE4E6")).toHaveLength(1);
+    expect(signs.filter((sign) => sign === "\uE883")).toHaveLength(2);
+    expectInkInBoxes(mixedRhythm, layout, painted, scale, true);
+    const targets = layout.geometry.cells.filter(({ event }) => event?.endsWith("-landmark"));
+    expect(targets.map(({ staff, onset }) => [staff, onset])).toEqual([
+      ["written", "1"],
+      ["reference", "1"],
+    ]);
+    const [left, right] = targets;
+    if (!left || !right) throw new Error("Missing the paired quarter-note landmark.");
+    expect(Math.abs(left.x - right.x)).toBeLessThan(0.1);
+  }
+  const [normal, enlarged] = headWidths;
+  if (normal === undefined) throw new Error("Missing the unscaled head.");
+  expect(enlarged).toBeCloseTo(normal * 1.25);
+});
+
+test("scrolls compact dense triplets to the actual last heads and fret numbers", async () => {
+  const width = 390;
+  const height = 640;
+  const scale = 1.25;
+  await page.setViewportSize({ width, height });
+  const host = page.locator("#host");
+  await host.evaluate((element, height) => {
+    element.style.height = `${height}px`;
+    element.style.overflow = "auto";
+  }, height);
+  try {
+    const layout = await show(denseRhythm, width, scale);
+    expect(layout.width).toBeGreaterThan(width);
+    expect(await host.evaluate((element) => element.scrollLeft)).toBe(0);
+    await screenshot("dense-triplets-start.png");
+    const scroll = await host.evaluate((element) => {
+      element.scrollLeft = element.scrollWidth;
+      return { x: element.scrollLeft, end: element.scrollWidth - element.clientWidth, width: element.clientWidth };
+    });
+    expect(scroll.width).toBe(width);
+    expect(scroll.x).toBeGreaterThan(0);
+    expect(scroll.x).toBe(scroll.end);
+    await screenshot("dense-triplets-end.png");
+    const ink = (await photographInk(scale))
+      .filter(({ box }) => box.width > 0 && box.height > 0)
+      .map(({ text, box }) => ({ text, box: { ...box, x: box.x + scroll.x } }));
+    for (const [staff, fret] of [
+      ["written", "3"],
+      ["reference", "1"],
+    ] as const) {
+      const event = `${staff}-landmark`;
+      const cell = layout.geometry.cells.filter((cell) => cell.staff === staff).at(-1);
+      expect(cell).toMatchObject({ event, onset: "7/2" });
+      const positions = layout.geometry.notes.filter((position) => position.event === event);
+      expect(positions.map(({ note, view }) => [note, view])).toEqual([
+        [`${event}-note`, "staff"],
+        [`${event}-note`, "tab"],
+      ]);
+      for (const { note, view, box } of positions) {
+        expect(box.x).toBeGreaterThan(scroll.x);
+        expect(box.x + box.width).toBeLessThan(scroll.x + width);
+        const [painted, ...others] = ink.filter((mark) => meets(box, mark.box));
+        if (!painted) throw new Error(`No visible ${view} ink for ${event}.`);
+        expect(others).toHaveLength(0);
+        expect(painted.text).toBe(view === "staff" ? "\uE0A4" : fret);
+        const point = painted.box;
+        const hit = noteAt(layout.geometry, point.x + point.width / 2, point.y + point.height / 2);
+        expect(hit).toMatchObject({ note, event, view });
+      }
+    }
+    const [left, right] = layout.geometry.cells.filter(({ onset }) => onset === "7/2");
+    if (!left || !right) throw new Error("Missing the paired endpoint landmark.");
+    expect(Math.abs(left.x - right.x)).toBeLessThan(0.1);
+  } finally {
+    await host.evaluate((element) => element.removeAttribute("style"));
+  }
+});
+
+test.each([
+  [980, 1],
+  [390, 1.25],
+])("paints aligned landmark heads and fret numbers after a short gap at %i px, scale %s", async (width, scale) => {
+  const example = gappedRhythms.find(({ ticks }) => ticks === 7.5);
+  if (!example) throw new Error("Missing the short gap fixture.");
+  const { score } = example;
+  const { layout, painted } = await paint(score, scale, width, `shortened-quarter-${width}.png`);
+  const signs = await page.locator("#host svg g.at text").allTextContents();
+  expect(signs.filter((sign) => sign === "\uE1E7")).toHaveLength(2);
+  expect(signs.filter((sign) => sign === "\uE0A4")).toHaveLength(2);
+  expectInkInBoxes(score, layout, painted, scale, true);
+  const targets = layout.geometry.cells.filter(({ onset }) => onset === "1");
+  expect(targets.map(({ staff, event }) => [staff, event])).toEqual([
+    ["written", "written-landmark"],
+    ["reference", "reference-landmark"],
+  ]);
+  const [written, reference] = targets;
+  if (!written || !reference) throw new Error("Missing the paired quarter-note landmark.");
+  expect(Math.abs(written.x - reference.x)).toBeLessThan(0.1);
 });

@@ -215,7 +215,11 @@ impl<'a> Reachability<'a> {
         let reference = required(beat, "Rhythm")?;
         let rhythm = reference
             .attribute("ref")
-            .filter(|_| reference.text().is_empty() && reference.children.is_empty())
+            .filter(|_| {
+                reference.has_only_attribute("ref")
+                    && reference.text().is_empty()
+                    && reference.children.is_empty()
+            })
             .ok_or_else(|| problem("gpRhythm", "A GP beat is missing a plain rhythm reference."))?;
         let rhythm_node = lookup(&definitions.rhythms, rhythm)?;
         self.rhythms.insert(rhythm);
