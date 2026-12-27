@@ -442,7 +442,7 @@ When a string cannot play a pitch, the window lists the strings that can. `↑` 
 
 | Command, from the root | What it covers | Needs |
 |---|---|---|
-| `./scripts/check-desktop.sh` | Format, lints and tests of the Rust session, types and lints of the TypeScript, its tests against the real session, and the build | `npm ci` |
+| `./scripts/check-desktop.sh` | [WebView driver lifecycle tests with stand-ins](src-tauri/linux/webview.test.mjs), Rust session checks, TypeScript checks and tests against the real session, the build, notices and desktop permissions | `npm ci` |
 | `npm run test:chrome` | The window and the drawings in a real browser | Google Chrome |
 | `npm run build && node apps/desktop/test/cost.ts` | Time from a key to the new drawing | Google Chrome |
 | `cargo run --release --locked --manifest-path apps/desktop/session/Cargo.toml --example cost` | Time inside of the Rust session | |

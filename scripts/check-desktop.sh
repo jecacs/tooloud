@@ -6,6 +6,10 @@ set -euo pipefail
 CDPATH= cd -- "$(dirname -- "$0")/.."
 
 export RUSTUP_AUTO_INSTALL=0 CARGO_NET_OFFLINE=true
+
+# Inherited Node test filters can silently skip these cases.
+NODE_OPTIONS= node apps/desktop/src-tauri/linux/webview.test.mjs
+
 session=apps/desktop/session/Cargo.toml
 cargo fmt --manifest-path "$session" --check
 cargo clippy --manifest-path "$session" --all-targets --locked -- -D warnings
