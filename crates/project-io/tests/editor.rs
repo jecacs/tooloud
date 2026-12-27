@@ -204,6 +204,53 @@ fn adoption_refusals_leave_the_editor_and_destination_usable() {
 }
 
 #[test]
+fn prepared_adoption_can_be_abandoned_or_retried_with_live_history() {
+    let destination = TempProject::new().unwrap();
+    let occupied = TempProject::new().unwrap();
+    let artifact = occupied.path().join("keep");
+    std::fs::write(&artifact, b"existing data").unwrap();
+
+    let mut live = editor(score_only());
+    let session = live.session();
+    for (number, action) in [(1, fret(1)), (2, fret(2)), (3, Action::Undo)] {
+        live.submit(request(live.snapshot(), session, number, action))
+            .unwrap();
+    }
+    let before = live.snapshot().clone();
+    let mut editor = Some(live);
+    let assert_editor_retained = |editor: &Option<CommandService>| {
+        let live = editor.as_ref().unwrap();
+        assert_eq!(live.session(), session);
+        assert_eq!(live.snapshot(), &before);
+        assert_eq!(live.undo_stack().len(), 1);
+        assert_eq!(live.redo_stack().len(), 1);
+    };
+
+    drop(Writer::prepare_adoption(&mut editor).unwrap());
+    assert_editor_retained(&editor);
+    assert_eq!(std::fs::read_dir(destination.path()).unwrap().count(), 0);
+
+    let prepared = Writer::prepare_adoption(&mut editor).unwrap();
+    assert!(matches!(
+        prepared.finish(occupied.path()),
+        Err(Error::Invalid(_))
+    ));
+    assert_editor_retained(&editor);
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"existing data");
+    assert_eq!(std::fs::read_dir(occupied.path()).unwrap().count(), 1);
+
+    let prepared = Writer::prepare_adoption(&mut editor).unwrap();
+    assert_eq!(std::fs::read_dir(destination.path()).unwrap().count(), 0);
+    let writer = prepared.finish(destination.path()).unwrap();
+    assert!(editor.is_none());
+    assert_eq!(writer.session(), session);
+    assert_eq!(writer.current(), Some(&before));
+    assert_eq!(writer.history(), (1, 1));
+    assert!(writer.current_version().is_none());
+    assert!(writer.is_dirty());
+}
+
+#[test]
 fn edited_batch_and_exact_envelopes_survive_recovery() {
     let directory = TempProject::new().unwrap();
     let mut writer = Writer::adopt(directory.path(), &mut Some(editor(score_only()))).unwrap();

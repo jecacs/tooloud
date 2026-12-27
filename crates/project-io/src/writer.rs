@@ -143,6 +143,34 @@ pub struct Writer {
     pending: Option<Pending>,
 }
 
+/// A checked snapshot and exclusive borrow of its live editor.
+///
+/// The caller may allocate a destination while holding this preparation.
+/// Dropping it leaves the live editor with the caller.
+pub struct PreparedAdoption<'a> {
+    editor: &'a mut Option<CommandService>,
+    work: Snapshot,
+    session: SessionId,
+}
+
+impl PreparedAdoption<'_> {
+    /// Initializes an existing empty private directory with the checked snapshot.
+    ///
+    /// Success transfers the editor and its session history to the writer as
+    /// unsaved work. Failure leaves the editor with the caller. Preserve any
+    /// initialization artifacts and reconcile uncertainty before trying again.
+    pub fn finish(self, path: impl AsRef<Path>) -> Result<Writer, Error> {
+        let (database, loaded) =
+            Database::create(path.as_ref(), self.work, &[], Some(self.session))?;
+        Ok(Writer::from_loaded(
+            database,
+            loaded,
+            false,
+            self.editor.take(),
+        ))
+    }
+}
+
 impl Writer {
     /// Initializes a fresh empty private directory with confirmed unsaved work.
     pub fn create(
@@ -170,6 +198,17 @@ impl Writer {
         path: impl AsRef<Path>,
         editor: &mut Option<CommandService>,
     ) -> Result<Self, Error> {
+        Self::prepare_adoption(editor)?.finish(path)
+    }
+
+    /// Checks a live media-free score against the snapshot format without disk access.
+    ///
+    /// The preparation borrows the editor exclusively to bind the checked
+    /// snapshot and session to the handoff. The caller retains pre-adoption
+    /// retry records as described by [Self::adopt].
+    pub fn prepare_adoption(
+        editor: &mut Option<CommandService>,
+    ) -> Result<PreparedAdoption<'_>, Error> {
         let live = editor.as_ref().ok_or(Error::NoDocument)?;
         let project = live.snapshot();
         if project.score().is_none() {
@@ -178,9 +217,13 @@ impl Writer {
         if !project.media().sources().is_empty() || !project.media().tracks().is_empty() {
             return Err(Error::Unsupported("editor projects with media"));
         }
+        let session = live.session();
         let work = Snapshot::new(project.clone())?;
-        let (database, loaded) = Database::create(path.as_ref(), work, &[], Some(live.session()))?;
-        Ok(Self::from_loaded(database, loaded, false, editor.take()))
+        Ok(PreparedAdoption {
+            editor,
+            work,
+            session,
+        })
     }
 
     /// Reopens an existing project and verifies the state under a durable barrier.

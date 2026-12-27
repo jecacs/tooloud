@@ -1059,10 +1059,7 @@ fn adopt(library: &Library, service: &mut Option<CommandService>) -> Result<Docu
             ),
         )
     };
-    let (id, path) = library
-        .allocate()
-        .map_err(|error| creation_failed(error.message))?;
-    let writer = Writer::adopt(path, service).map_err(|error| {
+    let adoption_failed = |error: Error| {
         let detail = match error {
             Error::Limit("record bytes") => format!(
                 "This score exceeds the {SNAPSHOT_LIMIT} local project snapshot limit. Reduce the score before saving again."
@@ -1070,7 +1067,12 @@ fn adopt(library: &Library, service: &mut Option<CommandService>) -> Result<Docu
             _ => error.to_string(),
         };
         creation_failed(detail)
-    })?;
+    };
+    let prepared = Writer::prepare_adoption(service).map_err(adoption_failed)?;
+    let (id, path) = library
+        .allocate()
+        .map_err(|error| creation_failed(error.message))?;
+    let writer = prepared.finish(path).map_err(adoption_failed)?;
     Ok(Managed::document(id, writer))
 }
 

@@ -15,7 +15,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use librecompose_desktop_session::{Host, import::parse_xml_or_mxl};
 use librecompose_project_core::{Alteration, Step};
-use librecompose_project_io::Writer;
+use librecompose_project_io::{Digest, Writer};
 use serde_json::{Value as Json, json};
 
 const XML: &[u8] = include_bytes!("../../../../tests/fixtures/import/guitar.musicxml");
@@ -246,11 +246,12 @@ fn import_guitar(wire: &mut Wire) -> Json {
         .clone()
 }
 
+fn save_request(page: &Json, op: u128) -> Json {
+    project(page, json!({"action":"save","operation":operation(op)}))
+}
+
 fn save(wire: &mut Wire, page: &Json, op: u128) -> Json {
-    ok(wire.call(project(
-        page,
-        json!({"action":"save","operation":operation(op)}),
-    )))
+    ok(wire.call(save_request(page, op)))
 }
 
 #[test]
@@ -889,6 +890,19 @@ fn dense_rest_score(bars: usize) -> String {
     xml
 }
 
+fn import_dense_rests(call: &mut impl FnMut(Json) -> Json, bars: usize) -> Json {
+    let blank = ok(call(example("guitar")));
+    let xml = dense_rest_score(bars);
+    let token = import_review(call, &blank, "dense-rests.musicxml", xml.as_bytes());
+    let accepted = ok(call(json!({
+        "call":"importAccept","token":token,"operation":operation(1)
+    })));
+    let page = &accepted["page"];
+    assert_eq!(page["score"]["measureCount"], bars);
+    assert_eq!(rest_cells(page).count(), 1024);
+    page.clone()
+}
+
 fn first_staff(page: &Json) -> &Json {
     &page["score"]["parts"][0]["staves"][0]
 }
@@ -912,6 +926,198 @@ fn edit(wire: &mut Wire, page: &Json, op: u128, edits: Vec<Json>) -> Json {
     let outcome = ok(wire.call(submit(page, op, json!({"do":"edit","edits":edits}))));
     assert_eq!(outcome["reply"]["result"], "done", "{}", outcome["reply"]);
     outcome
+}
+
+fn assert_first_save_size_refusal(answer: &Json) {
+    assert_eq!(
+        answer["error"]["reason"], "projectCreationFailed",
+        "{answer}"
+    );
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("8 MiB") && message.contains("scratch score remains editable"));
+}
+
+fn assert_library_slots(wire: &mut Wire, library: &Library, page: &Json, ids: &[&str]) {
+    let listed = ok(wire.call(project(page, json!({"action":"list"}))));
+    assert_eq!(listed["ids"], json!(ids), "first Save library inventory");
+    let mut on_disk: Vec<_> = fs::read_dir(library.path())
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            assert!(entry.file_type().unwrap().is_dir());
+            entry.file_name().into_string().unwrap()
+        })
+        .collect();
+    on_disk.sort_unstable();
+    assert_eq!(on_disk, ids, "first Save on-disk slots");
+}
+
+fn first_saved_digest(library: &Library, saved: &Json) -> Digest {
+    assert_eq!(saved["project"], json!({"id":"1","dirty":false}));
+    let writer = Writer::open(library.path().join("1")).unwrap();
+    assert!(writer.recovery_offer().is_none());
+    let version = writer.current_version().unwrap();
+    assert_eq!(writer.versions(None, 2).unwrap(), [version]);
+    let bytes: String = version
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(saved["version"], bytes);
+    writer.version(version).unwrap().digest
+}
+
+fn assert_reopened_rests(library: &Library, before: &Json) {
+    let mut wire = Wire::start(Some(library.path()), SECOND);
+    let scratch = ok(wire.call(example("guitar")));
+    let reopened = ok(wire.call(project(&scratch, json!({"action":"open","id":"1"}))));
+    assert_eq!(reopened["kind"], "opened");
+    let page = &reopened["page"];
+    assert_eq!(page["project"], json!({"id":"1","dirty":false}));
+    assert_eq!(
+        page["score"]["measureCount"],
+        before["score"]["measureCount"]
+    );
+    assert_eq!(page["songMetadata"], before["songMetadata"]);
+    assert_ne!(page["score"]["session"], before["score"]["session"]);
+    assert_eq!(page["canUndo"], false);
+    assert_eq!(page["canRedo"], false);
+    let first_bars = |page: &Json| {
+        first_staff(page)["bars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bar| {
+                bar["voices"][0]["cells"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|cell| json!([cell["kind"], cell["onset"], cell["value"]]))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(first_bars(page), first_bars(before));
+    assert_eq!(rest_cells(page).count(), rest_cells(before).count());
+    for ((_, actual), (_, prior)) in rest_cells(page).zip(rest_cells(before)) {
+        assert_ne!(actual["event"], prior["event"]);
+    }
+}
+
+#[test]
+fn refused_first_save_keeps_the_library_empty_and_scratch_history_live() {
+    let library = Library::new();
+    let mut wire = Wire::start(Some(library.path()), FIRST);
+    let original = import_dense_rests(&mut |call| wire.call(call), 954);
+    let title = |title| vec![json!({"do":"setSongMetadata","title":title,"artist":"","author":""})];
+    let first_title = edit(&mut wire, &original, 2, title("First"));
+    let second_title = edit(&mut wire, &first_title["page"], 3, title("Second"));
+    let undone = ok(wire.call(submit(&second_title["page"], 4, json!({"do":"undo"}))));
+    let page = &undone["page"];
+    assert_eq!(page["canUndo"], true);
+    assert_eq!(page["canRedo"], true);
+    assert_eq!(page["songMetadata"]["title"], "First");
+    assert_library_slots(&mut wire, &library, page, &[]);
+
+    let original_save = save_request(page, 5);
+    let refused = wire.call(original_save.clone());
+    assert_first_save_size_refusal(&refused);
+    assert_library_slots(&mut wire, &library, page, &[]);
+    assert_eq!(wire.call(original_save.clone()), refused);
+    assert_library_slots(&mut wire, &library, page, &[]);
+    assert_first_save_size_refusal(&wire.call(save_request(page, 6)));
+    assert_library_slots(&mut wire, &library, page, &[]);
+    assert_eq!(ok(wire.call(read(page))), *page);
+
+    let undone = ok(wire.call(submit(page, 7, json!({"do":"undo"}))));
+    assert_eq!(undone["reply"]["change"]["kind"], "undone");
+    assert_eq!(undone["page"]["songMetadata"], original["songMetadata"]);
+    let redone = ok(wire.call(submit(&undone["page"], 8, json!({"do":"redo"}))));
+    assert_eq!(redone["reply"]["change"]["kind"], "redone");
+    assert_eq!(redone["page"]["songMetadata"]["title"], "First");
+    let redone = ok(wire.call(submit(&redone["page"], 9, json!({"do":"redo"}))));
+    assert_eq!(redone["reply"]["change"]["kind"], "redone");
+    let page = &redone["page"];
+    assert_eq!(page["songMetadata"]["title"], "Second");
+    assert_eq!(rest_cells(page).count(), 1024);
+    assert_eq!(page["score"]["measureCount"], 954);
+
+    let remove = rest_cells(page)
+        .take(200)
+        .map(|(_, rest)| json!({"do":"deleteEvent","event":rest["event"]}))
+        .collect();
+    let reduced = edit(&mut wire, page, 10, remove);
+    let page = &reduced["page"];
+    assert_eq!(page["score"]["measureCount"], 954);
+    assert_eq!(rest_cells(page).count(), 824);
+    error(wire.call(original_save), "staleRevision");
+    error(wire.call(save_request(page, 5)), "operationConflict");
+    assert_library_slots(&mut wire, &library, page, &[]);
+    let first = save(&mut wire, page, 11);
+    assert_eq!(save(&mut wire, page, 11), first);
+    assert_library_slots(&mut wire, &library, page, &["1"]);
+    assert_eq!(ok(wire.call(read(page)))["project"], first["project"]);
+    drop(wire);
+
+    first_saved_digest(&library, &first);
+    assert_reopened_rests(&library, page);
+}
+
+#[test]
+fn near_limit_first_save_survives_later_refusals_in_the_same_library() {
+    let library = Library::new();
+    let mut wire = Wire::start(Some(library.path()), FIRST);
+    let near_limit = import_dense_rests(&mut |call| wire.call(call), 950);
+    let saved = save(&mut wire, &near_limit, 2);
+    assert_eq!(save(&mut wire, &near_limit, 2), saved);
+    assert_library_slots(&mut wire, &library, &near_limit, &["1"]);
+    drop(wire);
+    let digest = first_saved_digest(&library, &saved);
+    let database = library.path().join("1/project.sqlite3");
+    let before = fs::read(&database).unwrap();
+
+    let mut wire = Wire::start(Some(library.path()), SECOND);
+    let over_limit = import_dense_rests(&mut |call| wire.call(call), 954);
+    assert_library_slots(&mut wire, &library, &over_limit, &["1"]);
+    for op in [2, 3] {
+        assert_first_save_size_refusal(&wire.call(save_request(&over_limit, op)));
+        assert_library_slots(&mut wire, &library, &over_limit, &["1"]);
+    }
+    assert_eq!(ok(wire.call(read(&over_limit))), over_limit);
+    drop(wire);
+    assert!(
+        fs::read(database).unwrap() == before,
+        "the closed project database changed"
+    );
+    assert_eq!(first_saved_digest(&library, &saved), digest);
+    assert_reopened_rests(&library, &near_limit);
+}
+
+#[test]
+fn refused_first_save_leaves_an_uncreated_native_library_absent() {
+    let library = Library::new();
+    let absent = library.path().join("projects");
+    let mut host = Host::default();
+    let page = import_dense_rests(&mut |call| direct(&mut host, call), 954);
+    error(
+        direct(&mut host, save_request(&page, 2)),
+        "projectLibraryUnavailable",
+    );
+
+    let mut host = host.with_native_library(absent.clone());
+    assert!(!absent.exists());
+    assert_first_save_size_refusal(&direct(&mut host, save_request(&page, 3)));
+    assert!(
+        !absent.exists(),
+        "first Save created the native library root"
+    );
+
+    let blocked = library.path().join("blocked");
+    fs::write(&blocked, b"existing data").unwrap();
+    let mut host = host.with_native_library(blocked.clone());
+    assert_first_save_size_refusal(&direct(&mut host, save_request(&page, 4)));
+    assert_eq!(fs::read(blocked).unwrap(), b"existing data");
+    assert_eq!(ok(direct(&mut host, read(&page))), page);
 }
 
 #[test]

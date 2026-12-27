@@ -23,8 +23,8 @@ pub use operation::{
 };
 pub use retune::check_electric_retune_candidate;
 pub use writer::{
-    EventChange, NoteChange, RecoveryOffer, SaveClose, SaveStart, SaveTicket, SavedVersion,
-    VersionDiff, Writer, WrittenEvent,
+    EventChange, NoteChange, PreparedAdoption, RecoveryOffer, SaveClose, SaveStart, SaveTicket,
+    SavedVersion, VersionDiff, Writer, WrittenEvent,
 };
 
 #[cfg(test)]
