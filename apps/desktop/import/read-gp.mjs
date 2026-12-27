@@ -8,6 +8,7 @@ const MAX_OUTPUT = 16 * 1024 * 1024;
 const MAX_PROJECTION = 65536;
 const MAX_TRACKS = 8;
 const MAX_BARS = 1024;
+const MAX_ELECTRIC_STRINGS = 9;
 
 const IMPORTER = { gp5: "Guitar Pro 3-5", gpx: "Guitar Pro 6", gpif: "Guitar Pro 7-8" };
 
@@ -132,7 +133,8 @@ function project(score, mode) {
     events += amount;
     insist(events <= MAX_PROJECTION, "The GP projection exceeds its event limit.", location);
   };
-  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count, mode));
+  const allowExtended = mode === "gpif" && score.tracks.length === 1;
+  return score.tracks.map((track, index) => projectTrack(score.masterBars, track, index, count, mode, allowExtended));
 }
 
 // A voice added by ModelUtils.appendPlaceholderVoice is marked empty, but
@@ -185,7 +187,7 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
-function projectTrack(masterBars, track, index, count, mode) {
+function projectTrack(masterBars, track, index, count, mode, allowExtended) {
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(track.index === index, "The GP reader changed the track order.", part);
   insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
@@ -197,9 +199,12 @@ function projectTrack(masterBars, track, index, count, mode) {
     "The selected GP track must identify a guitar instrument.",
     part,
   );
+  // Rust independently admits extended GPIF setups and checks every pitch.
+  const strings = staff.tuning.length;
+  const extended = allowExtended && track.playbackInfo.program === 29 && strings > 6 && strings <= MAX_ELECTRIC_STRINGS;
   insist(
-    staff.tuning.length === 6 && staff.transpositionPitch === 0 && staff.displayTranspositionPitch === -12,
-    "A six-string guitar with octave-down written transposition is required.",
+    (strings === 6 || extended) && staff.transpositionPitch === 0 && staff.displayTranspositionPitch === -12,
+    "A supported guitar tuning with octave-down written transposition is required.",
     staffLocation,
   );
   insist(staff.bars.length === masterBars.length, "The GP stave and master bar counts disagree.", staffLocation);
@@ -242,12 +247,12 @@ function projectTrack(masterBars, track, index, count, mode) {
             tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
             notes: beat.notes.map((note) => {
               insist(
-                note.isStringed && note.string >= 1 && note.string <= staff.tuning.length,
+                note.isStringed && note.string >= 1 && note.string <= strings,
                 "A GP note has no valid guitar string.",
                 location,
               );
               return {
-                string: staff.tuning.length + 1 - note.string,
+                string: strings + 1 - note.string,
                 fret: note.fret,
                 sounding: note.realValue,
                 written: note.displayValue,

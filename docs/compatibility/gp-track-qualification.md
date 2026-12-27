@@ -1,6 +1,8 @@
 # Guitar Pro track qualification
 
-The desktop can open one to eight qualified GP7 or GP8 guitar tracks as one editable score after the musician accepts the import review. Multipart sources need a matching explicit GPIF version. Each guitar has standard six-string tuning, zero capo, one octave-transposing treble staff and one voice of ordinary notes and explicit rests. Every staff uses the shared measure grid and opening playback tempo. The track order comes from the source master track. The existing single-guitar profiles remain available.
+The desktop can open one to eight qualified GP7 or GP8 guitar tracks as one editable score after the musician accepts the import review. Multipart sources need a matching explicit GPIF version. In a multipart score each guitar has standard six-string tuning, zero capo, one octave-transposing treble staff and one voice of ordinary notes and explicit rests. Every staff uses the shared measure grid and opening playback tempo. The track order comes from the source master track. The existing single-guitar profiles remain available.
+
+For one explicitly identified GP8 track, the [electric setup checks](import-modern.md#electric-guitars-with-six-to-nine-strings) also allow a 24-fret neck with six to nine strings. The multipart rules below still apply when the score has several tracks.
 
 ## What the host checks
 

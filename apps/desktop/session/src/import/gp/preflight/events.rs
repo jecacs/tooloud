@@ -174,6 +174,18 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let mut notes = Vec::with_capacity(source.notes.len());
         for &(id, node) in &source.notes {
             let parsed = self.note(id, node, losses, review, location)?;
+            if parsed.physical_string(track.guitar.tuning.len()).is_none() {
+                return Err(problem(
+                    "gpStop",
+                    "A GP note addresses an unavailable source string.",
+                ));
+            }
+            if track.guitar.checked_electric && parsed.fret > ELECTRIC_HIGHEST_FRET.get() {
+                return Err(problem(
+                    "gpStop",
+                    "A GP note exceeds the checked 24-fret neck.",
+                ));
+            }
             if gpx && parsed.concert.is_none() && parsed.written.is_none() {
                 modern::omit(
                     review,
@@ -512,10 +524,9 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
             .transpose()?
             .ok_or_else(|| problem("gpStop", "A GP note is missing its string or fret."))
     };
-    let string = 6u8
-        .checked_sub(stop("String")?)
-        .filter(|string| *string > 0)
-        .ok_or_else(|| problem("gpStop", "A GP note lies outside its six strings."))?;
+    // Keep the GPIF index in the shared definition. Its physical string is
+    // checked for each track that references it.
+    let source_string = stop("String")?;
     let fret = stop("Fret")?;
     let midi = property(properties, "Midi")?
         .map(|node| {
@@ -539,7 +550,7 @@ fn read_note(node: &Node, losses: &mut BTreeSet<&'static str>, gpx: bool) -> Res
         losses.insert("The GP source omits an explicit written or concert spelling.");
     }
     Ok(Note {
-        string,
+        source_string,
         fret,
         midi,
         concert,

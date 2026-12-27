@@ -173,7 +173,8 @@ pub(super) fn read(
     };
     let tuning_field = property(properties, "Tuning")?
         .ok_or_else(|| problem("missingTuning", "GP guitar has no explicit tuning."))?;
-    let tuning = required(tuning_field, "Pitches")?
+    let pitches = required(tuning_field, "Pitches")?;
+    let tuning = pitches
         .text()
         .split_whitespace()
         .map(str::parse::<u8>)
@@ -181,23 +182,36 @@ pub(super) fn read(
         .map_err(|_| {
             problem(
                 "invalidTuning",
-                "The GP tuning must name MIDI values for six open strings.",
+                "The GP tuning must name a MIDI value for every open string.",
             )
         })?;
-    if tuning.len() != 6 || tuning.iter().any(|pitch| *pitch > 127) {
+    let capo_field = property(properties, "CapoFret")?;
+    let fret_field = property(properties, "FretCount")?;
+    let checked_electric = !multipart
+        && overdrive_preset
+        && GpElectricSetup::supports_tuning(&tuning)
+        && !properties.has_attributes()
+        && properties.text().is_empty()
+        && tuning_field.has_only_attribute("name")
+        && plain_field(pitches)
+        && setup_setting(capo_field, "Fret") == Some("0")
+        && setup_setting(fret_field, "Number") == Some("24")
+        && setup_setting(property(properties, "PartialCapoFret")?, "Fret") == Some("0")
+        && setup_setting(property(properties, "PartialCapoStringFlags")?, "Bitset")
+            .is_some_and(|mask| GpElectricSetup::zero_mask(mask, tuning.len()));
+    if !checked_electric && (tuning.len() != 6 || tuning.iter().any(|pitch| *pitch > 127)) {
         return Err(problem(
             "invalidTuning",
-            "The GP tuning must name MIDI values for six open strings.",
+            "The GP tuning needs six MIDI pitches or a checked GP8 electric setup with seven to nine strings.",
         ));
     }
+    let strings = tuning.len();
     let tuning = tuning.into_iter().rev().collect();
-    let capo = property(properties, "CapoFret")?
+    let capo = capo_field
         .map(|node| integer(node, "Fret"))
         .transpose()?
         .unwrap_or(0);
-    let fret_count = property(properties, "FretCount")?
-        .map(|node| integer(node, "Number"))
-        .transpose()?;
+    let fret_count = fret_field.map(|node| integer(node, "Number")).transpose()?;
     let mut property_names = BTreeSet::new();
     for field in &properties.children {
         let name = field.attribute("name");
@@ -213,7 +227,7 @@ pub(super) fn read(
                 !identified || modern::tuning(field, &mut review, staff_location)
             }
             Some("CapoFret") if field.name == "Property" => plain_property(field, "Fret"),
-            _ if identified && modern::staff_property(field, fret_count) => {
+            _ if identified && modern::staff_property(field, fret_count, strings) => {
                 modern::omit(
                     &mut review,
                     "gpStaffLayout",
@@ -236,7 +250,7 @@ pub(super) fn read(
         .at(staff_location));
     }
     let diagrams = if identified {
-        modern::diagrams(properties)?
+        modern::diagrams(properties, strings)?
     } else {
         BTreeSet::new()
     };
@@ -252,6 +266,7 @@ pub(super) fn read(
             tuning,
             capo,
             program,
+            checked_electric,
             pickup: false,
             bars: Vec::new(),
             review,
@@ -264,6 +279,13 @@ pub(super) fn read(
             .map(|message| (message, track_location))
             .collect(),
     })
+}
+
+fn setup_setting<'a>(property: Option<&'a Node>, field: &str) -> Option<&'a str> {
+    property
+        .filter(|node| node.has_only_attribute("name") && plain_property(node, field))
+        .and_then(|node| node.child(field))
+        .map(Node::text)
 }
 
 fn program(

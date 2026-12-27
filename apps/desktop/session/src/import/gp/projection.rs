@@ -11,7 +11,7 @@ use crate::Stop;
 
 use super::super::{
     CANDIDATE_LIMIT, Issue, Location,
-    build::{BAR_LIMIT, GpMark},
+    build::{BAR_LIMIT, GpElectricSetup, GpMark},
 };
 use super::{
     GP_TRACK_LIMIT, MAX_PROJECTION, Pitch,
@@ -154,10 +154,13 @@ pub(super) fn score_xml(
             ..Location::default()
         };
         let track = source.map(|tracks| &tracks[index]);
-        if score.tuning.len() != 6 || score.bars.is_empty() || score.bars.len() > BAR_LIMIT {
+        let supported_width = score.tuning.len() == 6
+            || track.is_some_and(|track| track.checked_electric)
+                && GpElectricSetup::supports_tuning(&score.tuning);
+        if !supported_width || score.bars.is_empty() || score.bars.len() > BAR_LIMIT {
             return Err(problem(
                 "gpStructure",
-                "A GP track needs six tuning pitches and a bounded bar count.",
+                "A GP track needs a supported string count and a bounded bar count.",
             )
             .at(location));
         }
@@ -337,7 +340,11 @@ fn measure(
         bar.meter[1]
     );
     if first_bar {
-        xml.push_str("<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><staff-details><staff-lines>6</staff-lines>");
+        let _ = write!(
+            xml,
+            "<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><staff-details><staff-lines>{}</staff-lines>",
+            score.tuning.len()
+        );
         for (index, midi) in score.tuning.iter().rev().enumerate() {
             let Pitch {
                 step,
@@ -408,13 +415,21 @@ fn measure(
         let marked_chord = marks != MarkProjection::Legacy
             && (beat.notes.iter().any(|note| !note.matches_mark(None))
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
-        let mut source_by_string = [None; 6];
+        let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
         if marked_chord && let Some(raw) = raw {
             for tone in &raw.notes {
-                if source_by_string[usize::from(tone.string) - 1]
-                    .replace(tone)
-                    .is_some()
-                {
+                let slot = tone
+                    .physical_string(score.tuning.len())
+                    .and_then(|string| string.checked_sub(1))
+                    .and_then(|index| source_by_string.get_mut(usize::from(index)))
+                    .ok_or_else(|| {
+                        problem(
+                            "gpString",
+                            "A GP chord tone addresses an unavailable source string.",
+                        )
+                        .at(location)
+                    })?;
+                if slot.replace(tone).is_some() {
                     return Err(problem(
                         "gpStringConflict",
                         "A GP chord assigns two source tones to the same string.",
@@ -587,7 +602,8 @@ fn written_note(
     let Some(source) = source else {
         return infer_pitch(key, note.written, note.accidental);
     };
-    if (source.string, source.fret) != (note.string, note.fret)
+    if source.physical_string(score.tuning.len()) != Some(note.string)
+        || source.fret != note.fret
         || source.midi.is_some_and(|midi| midi != note.sounding)
     {
         return Err(problem(
@@ -786,7 +802,11 @@ mod tests {
         let zip = Archive::read_gp(MIXED).unwrap();
         let tree = xml::read_tree(zip.get("Content/score.gpif").unwrap()).unwrap();
         let source = preflight::check(&tree, SourceFormat::Gp8).unwrap();
-        assert_eq!(source[0].bars[0].beats[0].notes[0].string, 6);
+        let track = &source[0];
+        assert_eq!(
+            track.bars[0].beats[0].notes[0].physical_string(track.tuning.len()),
+            Some(6)
+        );
         // The reader projection here orders the high tone first. The raw
         // exercise references the low tone first.
         let mut read = [Score {

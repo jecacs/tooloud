@@ -301,6 +301,12 @@ Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `
 
 A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before replacing the current score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
 
+### Open an electric guitar
+
+On Linux, choose **Import score…** and select a [supported GP8 electric guitar](../../docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). Confirm the omissions, then choose **Open imported score**. Check **Track** for the string count, open pitches and highest fret. The editor keeps the recorded stops and opens the saved tuning directly. There is no need to transpose the notes a second time.
+
+For a nine-string example with B0 on string 9, select fret 24 on that string. It sounds B2. [Raise string 9](#retune-an-electric-guitar) to C1 and choose **Keep the Fingering**. The same fret now sounds C3. Undo, redo, save and reopen the project to check the change.
+
 ## Play and reopen a guitar score
 
 The import walkthrough runs on Linux. For a manual control, start with the empty guitar and type `0` on string 1 before step 2. Manual entry, MIDI preview and project storage still need native Apple Silicon qualification.

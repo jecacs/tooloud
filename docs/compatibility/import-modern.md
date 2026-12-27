@@ -20,6 +20,16 @@ Review lists omitted presentation, sound and routing information. Acceptance pre
 
 The [worker and project tests](../../apps/desktop/session/tests/import_modern.rs) exercise a standard open first string with three rests. The note sounds E4 and appears as E5 on the staff. Negative cases cover missing and conflicting settings, malformed or active flags and unsupported musical data.
 
+## Electric guitars with six to nine strings
+
+The Linux importer can also open a single six- through nine-string electric guitar with an alternate tuning. The score must explicitly declare GP8, the [checked electric instrument and static factory preset](#standard-guitar-with-overdrive), 24 frets, zero capo and zero partial capo, and one inactive partial-capo flag per string. The profile uses one treble staff written an octave above sound and one voice. All other musical checks still apply. The open pitches must lie between MIDI 0 and 91 so that fret 24 fits both views. The same setup also identifies an electric guitar in standard tuning. A preset name or MIDI program alone cannot do so.
+
+The [source check](../../apps/desktop/session/src/import/gp/preflight/track.rs) and [second reader](../../apps/desktop/import/read-gp.mjs) verify ordered tuning and physical string references. On a nine-string guitar the lowest source index maps to string 9. The mapping follows position even when two strings have the same pitch or their pitches cross. The [projection](../../apps/desktop/session/src/import/gp/projection.rs) keeps the staff lines, chord tones, rests and independent attacks. Populated chord diagrams on extended necks remain outside this profile.
+
+The worker includes optional electric setup evidence with its internal qualification record. The [session](../../apps/desktop/session/src/import/build.rs) checks the source identity, declared version, setup, tuning, staff and stops against the projected music before granting electric editing. A different tuning on an unused string is still a mismatch. The report retains sound and display omissions. Acceptance uses the existing electric instrument and [project history](electric-tuning.md#saved-projects). No saved-project format change is needed.
+
+[Regression cases](../../apps/desktop/session/tests/import_modern.rs) include Drop D, seven, eight and nine strings, duplicate and crossed pitches, chord membership and both outside strings at fret 24. A partial capo, an out-of-range stop or contradictory setup cannot gain editing through this path. Multipart guitar setup still requires standard six-string tuning.
+
 ## Linux evidence
 
 | Input | Score found | Import and edit checks |

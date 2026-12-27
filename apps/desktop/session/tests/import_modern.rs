@@ -197,7 +197,9 @@ fn gp8_overdrive_keeps_written_score_and_discloses_static_omissions() {
     }
 
     let project = result.project.unwrap();
-    let events = project.score().unwrap().parts()[0].staves()[0].voices()[0].events();
+    let part = &project.score().unwrap().parts()[0];
+    assert!(!part.instrument().fretted().unwrap().is_electric_guitar());
+    let events = part.staves()[0].voices()[0].events();
     assert_eq!(events.len(), 4);
     let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
     for (index, event) in events.iter().enumerate() {
@@ -399,6 +401,464 @@ fn gp8_overdrive_does_not_authorize_unsupported_tuning_or_technique() {
             element: 1,
         }),
     );
+}
+
+fn checked_electric(tuning: &str, mask: &str) -> String {
+    let high_string = tuning.split_whitespace().count() - 1;
+    overdrive("8.1.5")
+        .replace("40 45 50 55 59 64", tuning)
+        .replace(
+            "<String>5</String>",
+            &format!("<String>{high_string}</String>"),
+        )
+        .replace(
+            "</Properties></Staff>",
+            &format!(
+                concat!(
+                    r#"<Property name="FretCount"><Number>24</Number></Property>"#,
+                    r#"<Property name="PartialCapoFret"><Fret>0</Fret></Property>"#,
+                    r#"<Property name="PartialCapoStringFlags"><Bitset>{}</Bitset></Property>"#,
+                    "</Properties></Staff>"
+                ),
+                mask,
+            ),
+        )
+}
+
+#[test]
+fn gp8_checked_electric_drop_d_preserves_the_open_stop() {
+    let xml = checked_electric("38 45 50 55 59 64", "000000")
+        .replace("<String>5</String>", "<String>0</String>")
+        .replace("<Number>64</Number>", "<Number>38</Number>")
+        .replace("<Step>E</Step>", "<Step>D</Step>")
+        .replace("<Octave>5</Octave>", "<Octave>3</Octave>")
+        .replace("<Octave>6</Octave>", "<Octave>4</Octave>");
+    let wire = worker(&package(&xml));
+    assert!(wire["score"].is_object(), "{}", wire["report"]);
+    assert_eq!(wire["report"]["fatal"], 0, "{}", wire["report"]);
+
+    let result = prepared(wire);
+    assert!(result.report.editable, "{:?}", result.report);
+    for code in ["gpStaticSound", "gpMidiProgram", "gpSoundLabel"] {
+        report_has(&result, code);
+    }
+    let project = result.project.unwrap();
+    let part = &project.score().unwrap().parts()[0];
+    let guitar = part.instrument().fretted().unwrap();
+    assert!(guitar.is_electric_guitar());
+    assert_eq!(guitar.highest_fret().get(), 24);
+    assert_eq!(guitar.tuning().open_strings()[5].midi(), 38);
+    let note = project.describe_notes().next().unwrap();
+    let stop = note.fingering().unwrap();
+    assert_eq!((stop.string().get(), stop.fret().get()), (6, 0));
+    assert_eq!(note.midi(), Some(38));
+    assert_eq!(note.note, result.associations[0].note);
+}
+
+#[test]
+fn gp8_checked_electric_standard_tuning_still_needs_explicit_setup_for_identity() {
+    let xml = checked_electric("40 45 50 55 59 64", "000000");
+    for (xml, electric) in [
+        (xml.clone(), true),
+        (
+            xml.replace("<Bitset>000000</Bitset>", "<Flags>0</Flags>"),
+            false,
+        ),
+        (
+            xml.replace(r#"<Property name="CapoFret"><Fret>0</Fret></Property>"#, ""),
+            false,
+        ),
+        (
+            xml.replace(
+                r#"<Property name="PartialCapoFret"><Fret>0</Fret></Property>"#,
+                "",
+            ),
+            false,
+        ),
+    ] {
+        let result = prepared(worker(&package(&xml)));
+        assert!(result.report.editable, "{:?}", result.report);
+        let project = result.project.unwrap();
+        let guitar = project.score().unwrap().parts()[0]
+            .instrument()
+            .fretted()
+            .unwrap();
+        assert_eq!(guitar.is_electric_guitar(), electric);
+    }
+}
+
+fn fret_24_note(id: u8, string: u8, midi: u8, pitch: (&str, &str, u8), mark: &str) -> String {
+    let (step, accidental, octave) = pitch;
+    let pitch = |octave| {
+        format!(
+            "<Pitch><Step>{step}</Step><Accidental>{accidental}</Accidental><Octave>{octave}</Octave></Pitch>"
+        )
+    };
+    format!(
+        concat!(
+            "<Note id='{id}'>{mark}<Properties>",
+            "<Property name='String'><String>{string}</String></Property>",
+            "<Property name='Fret'><Fret>24</Fret></Property>",
+            "<Property name='Midi'><Number>{midi}</Number></Property>",
+            "<Property name='ConcertPitch'>{concert}</Property>",
+            "<Property name='TransposedPitch'>{written}</Property></Properties></Note>"
+        ),
+        id = id,
+        mark = mark,
+        string = string,
+        midi = midi,
+        concert = pitch(octave),
+        written = pitch(octave + 1),
+    )
+}
+
+#[test]
+fn gp8_checked_electric_seven_to_nine_keep_complete_ordered_tunings_and_occurrences() {
+    let cases = [
+        (
+            "35 40 45 50 55 59 64",
+            &[64, 59, 55, 50, 45, 40, 35][..],
+            59,
+            Step::B,
+            Alteration::Natural,
+            "B",
+            "",
+        ),
+        (
+            "30 35 40 45 55 50 59 64",
+            &[64, 59, 50, 55, 45, 40, 35, 30][..],
+            54,
+            Step::F,
+            Alteration::Sharp,
+            "F",
+            "#",
+        ),
+        (
+            "25 30 35 40 45 50 55 55 64",
+            &[64, 55, 55, 50, 45, 40, 35, 30, 25][..],
+            49,
+            Step::C,
+            Alteration::Sharp,
+            "C",
+            "#",
+        ),
+    ];
+    for (tuning, open, low_midi, step, alter, gp_step, gp_alter) in cases {
+        let strings = open.len() as u8;
+        let xml = checked_electric(tuning, &"0".repeat(open.len()))
+            .replace("</Pitches>", "</Pitches><Label>Practice tuning</Label><LabelVisible>true</LabelVisible>")
+            .replace("</Properties></Staff>", concat!(
+                "<Property name='DiagramCollection'><Items/></Property>",
+                "<Property name='DiagramWorkingSet'><Items/></Property></Properties></Staff>"
+            ))
+            .replace("<Program>29</Program></GeneralMidi>", "<Program>29</Program><PrimaryChannel>3</PrimaryChannel></GeneralMidi>")
+            .replace("</MasterTrack>", concat!(
+                "<Automations><Automation><Type>Tempo</Type><Linear>false</Linear><Bar>0</Bar>",
+                "<Position>0</Position><Visible>true</Visible><Value>90 2</Value></Automation></Automations></MasterTrack>"
+            ))
+            .replace("<Notes>0</Notes></Beat>", "<Notes>1 0</Notes><Dynamic>F</Dynamic></Beat>")
+            .replace("<Beat id=\"1\"><Rhythm ref=\"0\" /></Beat>", "<Beat id='1'><Rhythm ref='0'/><Notes>1</Notes><Dynamic>F</Dynamic></Beat>");
+        let from = xml.find("<Notes><Note id=").unwrap();
+        let after = xml.find("</Note></Notes>").unwrap() + "</Note></Notes>".len();
+        let low = fret_24_note(1, 0, low_midi, (gp_step, gp_alter, 4), "<LetRing/>");
+        let high = fret_24_note(0, strings - 1, 88, ("E", "", 7), "");
+        let xml = format!(
+            "{}<Notes>{low}{high}</Notes>{}",
+            &xml[..from],
+            &xml[after..]
+        );
+
+        let result = prepared(worker(&package(&xml)));
+        assert!(result.report.editable, "{strings}: {:?}", result.report);
+        assert_eq!(result.report.source.version.as_deref(), Some("8.1.5"));
+        for code in [
+            "gpTuningDisplay",
+            "gpMidiRouting",
+            "gpStaticSound",
+            "gpSoundLabel",
+            "gpTempoAppearance",
+            "gpDynamicsAppearance",
+        ] {
+            report_has(&result, code);
+        }
+        let project = result.project.unwrap();
+        let part = &project.score().unwrap().parts()[0];
+        let guitar = part.instrument().fretted().unwrap();
+        assert!(guitar.is_electric_guitar());
+        assert_eq!(guitar.highest_fret().get(), 24);
+        assert_eq!(guitar.capo().fret(), 0);
+        assert_eq!(
+            guitar
+                .tuning()
+                .open_strings()
+                .iter()
+                .map(|pitch| pitch.midi())
+                .collect::<Vec<_>>(),
+            open
+        );
+        assert_eq!(
+            project.timeline().tempo().changes()[0]
+                .mark()
+                .quarters_per_minute(),
+            Rational::new(90, 1).unwrap()
+        );
+        let staff = &part.staves()[0];
+        assert_eq!(
+            staff
+                .dynamics()
+                .iter()
+                .map(|mark| mark.dynamic())
+                .collect::<Vec<_>>(),
+            [Dynamic::F, Dynamic::F]
+        );
+        let events = staff.voices()[0].events();
+        assert_eq!(events.len(), 4);
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(
+                event.position().offset().value(),
+                Rational::new(index as i64, 1).unwrap()
+            );
+            assert_eq!(event.length().value(), Rational::new(1, 1).unwrap());
+            assert_eq!(event.notes().len(), [2, 1, 0, 0][index]);
+        }
+        assert_eq!(result.associations.len(), 3);
+        let mut observed = Vec::new();
+        let mut ids = std::collections::HashSet::new();
+        for association in &result.associations {
+            assert!(ids.insert(association.note));
+            let note = project.describe_note(association.note).unwrap();
+            assert_eq!(Some(note.event), association.event);
+            let at = association.location;
+            assert_eq!((at.part, at.staff, at.voice, at.measure), (1, 1, 1, 1));
+            let stop = note.fingering().unwrap();
+            assert_eq!(stop.fret().get(), 24);
+            let written = note.written().unwrap();
+            let expected = if stop.string().get() == 1 {
+                (Step::E, Alteration::Natural, 7, false)
+            } else {
+                (step, alter, 4, true)
+            };
+            assert_eq!(
+                (
+                    written.step(),
+                    written.alteration(),
+                    written.octave(),
+                    note.let_ring()
+                ),
+                expected
+            );
+            observed.push((at.element, stop.string().get(), note.midi().unwrap()));
+        }
+        observed.sort_unstable();
+        assert_eq!(
+            observed,
+            [(1, 1, 88), (1, strings, low_midi), (2, strings, low_midi)]
+        );
+    }
+}
+
+#[test]
+fn gp8_checked_electric_refuses_unsupported_source_setups_and_stops() {
+    let xml = checked_electric("25 30 35 40 45 50 55 59 64", "000000000");
+    let track = Location {
+        part: 1,
+        ..Location::default()
+    };
+    for (tuning, mask) in [
+        ("35 40 45 50 64", "00000"),
+        ("23 25 30 35 40 45 50 55 59 64", "0000000000"),
+    ] {
+        assert_gp_refusal(&checked_electric(tuning, mask), "invalidTuning", track);
+    }
+    for (old, new) in [
+        ("8.1.5", "7.2"),
+        ("<GPVersion>8.1.5</GPVersion>", GP8_ENCODING),
+        (ELECTRIC_SET, ""),
+        (
+            OVERDRIVE_SOUND,
+            "<Sound><MIDI><Program>29</Program></MIDI></Sound>",
+        ),
+        ("<Role>Factory</Role>", "<Role>User</Role>"),
+        ("E03_OverdriveScreamer", "E03_Unknown"),
+        ("25 30 35 40 45 50 55 59 64", "25 30 35 40 45 50 55 59 92"),
+        ("<Bitset>000000000</Bitset>", "<Bitset>00000000</Bitset>"),
+        ("<Bitset>000000000</Bitset>", "<Bitset>000000001</Bitset>"),
+        ("<Bitset>000000000</Bitset>", "<Flags>0</Flags>"),
+        (
+            "<Bitset>000000000</Bitset>",
+            "<Bitset active='true'>000000000</Bitset>",
+        ),
+        (r#"name="CapoFret"><Fret>0"#, r#"name="CapoFret"><Fret>2"#),
+        (
+            r#"name="PartialCapoFret"><Fret>0"#,
+            r#"name="PartialCapoFret"><Fret>2"#,
+        ),
+        ("<Number>24</Number>", "<Number>25</Number>"),
+    ] {
+        assert!(xml.contains(old), "{old}");
+        assert_gp_refusal(&xml.replace(old, new), "invalidTuning", track);
+    }
+    let beat = Location {
+        part: 1,
+        staff: 1,
+        voice: 1,
+        measure: 1,
+        element: 1,
+    };
+    let marked = xml.replace(
+        "<Notes><Note id=\"0\"><Properties>",
+        "<Notes><Note id='0'><LetRing/><Properties>",
+    );
+    assert_gp_refusal(
+        &marked.replace("<String>8</String>", "<String>9</String>"),
+        "gpStop",
+        beat,
+    );
+    assert_gp_refusal(
+        &marked.replace(r#"name="Fret"><Fret>0"#, r#"name="Fret"><Fret>25"#),
+        "gpStop",
+        beat,
+    );
+    assert_gp_refusal(
+        &marked.replace("<Number>64</Number>", "<Number>65</Number>"),
+        "gpFingeringConflict",
+        beat,
+    );
+    assert_gp_refusal(
+        &marked.replace("<Octave>6</Octave>", "<Octave>7</Octave>"),
+        "gpPitchConflict",
+        beat,
+    );
+    assert_gp_refusal(
+        &marked.replace("<LetRing/>", "<Accent>32</Accent>"),
+        "gpAccent",
+        beat,
+    );
+    assert_review_only(
+        &xml.replace(
+            "</Properties></Note>",
+            r#"<Property name="Slide"><Flags>1</Flags></Property></Properties></Note>"#,
+        ),
+        "gpSlide",
+        Some(beat),
+    );
+    let with_diagram = xml.replace(
+        "</Properties></Staff>",
+        &format!("{DIAGRAM}</Properties></Staff>"),
+    );
+    assert_gp_refusal(&with_diagram, "gpChordReference", track);
+    assert_review_only(
+        &with_diagram.replace("DiagramCollection", "DiagramWorkingSet"),
+        "gpProfile",
+        Some(track),
+    );
+    let conflicting_frets = xml.replace(
+        "<Number>24</Number></Property>",
+        "<Number>24</Number></Property><Property name='FretCount'><Number>22</Number></Property>",
+    );
+    assert_gp_refusal(&conflicting_frets, "gpStructure", track);
+}
+
+#[test]
+fn gp8_checked_electric_host_rechecks_evidence_without_tempo_or_dynamics() {
+    let xml = checked_electric("25 30 35 40 45 50 55 55 64", "000000000");
+    let wire = worker(&package(&xml));
+    assert!(prepared(wire.clone()).report.editable);
+    assert!(wire["gp_qualification"]["opening_quarter_bpm"].is_null());
+    assert!(wire["gp_qualification"]["dynamics"].is_null());
+
+    let mut missing = wire.clone();
+    missing["gp_qualification"]
+        .as_object_mut()
+        .unwrap()
+        .remove("electric_setup");
+    let result = prepared(missing);
+    assert!(!result.report.editable, "{:?}", result.report);
+    assert!(
+        !result.project.unwrap().score().unwrap().parts()[0]
+            .instrument()
+            .fretted()
+            .unwrap()
+            .is_electric_guitar()
+    );
+
+    for (path, value) in [
+        ("/report/source/version", Json::Null),
+        ("/gp_qualification/electric_setup/version", json!("8.1.6")),
+        (
+            "/gp_qualification/electric_setup/content_id",
+            json!("another source"),
+        ),
+        ("/gp_qualification/electric_setup/program", json!(24)),
+        ("/gp_qualification/electric_setup/fret_count", json!(22)),
+        ("/gp_qualification/electric_setup/capo", json!(1)),
+        (
+            "/gp_qualification/electric_setup/partial_capo_fret",
+            json!(1),
+        ),
+        (
+            "/gp_qualification/electric_setup/partial_capo_mask",
+            json!("00000000"),
+        ),
+        ("/gp_qualification/electric_setup/tuning/8", json!(23)),
+        (
+            "/gp_qualification/electric_setup/tuning",
+            json!([64, 55, 55, 50, 45, 40, 35, 30]),
+        ),
+        (
+            "/score/parts/0/tuning/2",
+            json!({"step": "A", "alteration": 0, "octave": 3}),
+        ),
+        ("/score/parts/0/capo", json!(1)),
+        ("/score/parts/0/transpose", json!([-7, -11])),
+        (
+            "/score/parts/0/staves/0/voices/1/0/notes/0/location/part",
+            json!(2),
+        ),
+        (
+            "/score/parts/0/staves/0/voices/1/0/notes/0/stop/string",
+            json!(0),
+        ),
+        (
+            "/score/parts/0/staves/0/voices/1/0/notes/0/stop/string",
+            json!(10),
+        ),
+        (
+            "/score/parts/0/staves/0/voices/1/0/notes/0/stop/string",
+            json!(2),
+        ),
+        (
+            "/score/parts/0/staves/0/voices/1/0/notes/0/stop/fret",
+            json!(25),
+        ),
+    ] {
+        let mut changed = wire.clone();
+        *changed
+            .pointer_mut(path)
+            .unwrap_or_else(|| panic!("Missing {path}")) = value;
+        let result = prepared(changed);
+        assert!(
+            !result.report.editable && result.project.is_none(),
+            "{path}: {:?}",
+            result.report
+        );
+        report_has(&result, "gpElectricProof");
+    }
+    let mut reordered = wire.clone();
+    reordered["score"]["parts"][0]["tuning"]
+        .as_array_mut()
+        .unwrap()
+        .swap(7, 8);
+    let result = prepared(reordered);
+    assert!(!result.report.editable && result.project.is_none());
+    report_has(&result, "gpElectricProof");
+
+    let mut extra = wire.clone();
+    extra["gp_qualification"]["electric_setup"]["unverified"] = json!(true);
+    assert!(serde_json::from_value::<Candidate>(extra).is_err());
+    let mut wrong_profile = wire;
+    wrong_profile["gp_qualification"]["electric_setup"]["profile"] = json!("GenericGuitar");
+    assert!(serde_json::from_value::<Candidate>(wrong_profile).is_err());
 }
 
 fn descriptor(bytes: &[u8]) -> usize {

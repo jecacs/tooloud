@@ -190,6 +190,7 @@ fn load(
                 additional_dynamics: Vec::new(),
                 marks: None,
                 blank_suffix: None,
+                electric_setup: None,
             })
         } else {
             None
@@ -338,7 +339,7 @@ fn finish_gpif(
     let scores = alpha_tab(mode, canonical)?;
     // Keep an independent source loss ahead of qualification diagnostics.
     let mut qualification =
-        qualify_tracks(source.format, &inspected, review).filter(|_| review.losses.is_empty());
+        qualify_tracks(source, &inspected, review).filter(|_| review.losses.is_empty());
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
     let gpx = source.format == SourceFormat::Gp6;
@@ -447,14 +448,14 @@ fn finish_gpif(
 }
 
 fn qualify_tracks(
-    format: SourceFormat,
+    source: &Source,
     tracks: &[preflight::Gpif],
     review: &mut Review,
 ) -> Option<GpQualification> {
     let proofs: Vec<_> = tracks
         .iter()
         .enumerate()
-        .map(|(index, track)| track.qualification(format, index as u16 + 1, review))
+        .map(|(index, track)| track.qualification(source, index as u16 + 1, review))
         .collect();
     let mut proofs = proofs.into_iter();
     let mut proof = proofs.next()??;

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use librecompose_project_core::{
     BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
-    Fingering, Fret, FrettedArticulation, FrettedNote, GraceEvent, GraceEventId, GraceKind,
-    InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure, MeasureId,
+    Fingering, Fret, FrettedArticulation, FrettedInstrument, FrettedNote, GraceEvent, GraceEventId,
+    GraceKind, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure, MeasureId,
     MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId, PercussionKit,
     PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount, RepeatMarker,
     Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie, TimeSignature,
@@ -13,6 +13,7 @@ use librecompose_project_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::retune::ELECTRIC_HIGHEST_FRET;
 use crate::{Base, Pitch, Stop, Value};
 
 use super::{
@@ -505,6 +506,100 @@ fn blank_proof_issue(location: Option<Location>) -> Issue {
     }
 }
 
+/// A checked GPIF declaration, matched to the reader's setup before import.
+/// Factory sound parameters are deliberately absent from this evidence.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::import) struct GpElectricSetup {
+    pub version: String,
+    pub content_id: String,
+    pub profile: GpElectricProfile,
+    pub program: u8,
+    /// Sounding MIDI, in physical string order starting with string 1.
+    pub tuning: Vec<u8>,
+    pub fret_count: u8,
+    pub capo: u8,
+    pub partial_capo_fret: u8,
+    pub partial_capo_mask: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(in crate::import) enum GpElectricProfile {
+    PitchedElectricFactoryOverdrive,
+}
+
+impl GpElectricSetup {
+    pub const MAX_STRINGS: usize = 9;
+
+    pub fn supports_tuning(tuning: &[u8]) -> bool {
+        (6..=Self::MAX_STRINGS).contains(&tuning.len())
+            // Leave room for the highest stop and the written octave.
+            && tuning.iter().all(|&pitch| pitch <= 127 - 12 - ELECTRIC_HIGHEST_FRET.get())
+    }
+
+    pub fn zero_mask(mask: &str, strings: usize) -> bool {
+        mask.len() == strings && mask.bytes().all(|bit| bit == b'0')
+    }
+
+    fn matches_source(&self, source: &Source) -> bool {
+        let matches_profile = match self.profile {
+            GpElectricProfile::PitchedElectricFactoryOverdrive => {
+                source.format == SourceFormat::Gp8 && self.program == 29
+            }
+        };
+        matches_profile
+            && source.modern_gp_version() == Some(self.version.as_str())
+            && source.content_id == self.content_id
+            && Self::supports_tuning(&self.tuning)
+            && self.fret_count == ELECTRIC_HIGHEST_FRET.get()
+            && self.capo == 0
+            && self.partial_capo_fret == 0
+            && Self::zero_mask(&self.partial_capo_mask, self.tuning.len())
+    }
+
+    fn check_track(&self, part: &PartData, events: &[EventData]) -> Result<(), Option<Location>> {
+        if !part.needs_tuning
+            || !part
+                .tuning
+                .iter()
+                .map(|pitch| pitch.spelled().map(SpelledPitch::midi))
+                .eq(self.tuning.iter().copied().map(Some))
+        {
+            return Err(None);
+        }
+        for note in events.iter().flat_map(|event| &event.notes) {
+            let written_at_stop = note.stop.and_then(|stop| {
+                if stop.fret > self.fret_count {
+                    return None;
+                }
+                let open = self.tuning.get(usize::from(stop.string.checked_sub(1)?))?;
+                Some(open + stop.fret + 12)
+            });
+            if written_at_stop.is_none()
+                || written_at_stop
+                    != note
+                        .written
+                        .and_then(Pitch::spelled)
+                        .map(SpelledPitch::midi)
+            {
+                return Err(Some(note.location));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn electric_proof_issue(location: Option<Location>) -> Issue {
+    let issue = Issue::new(
+        "gpElectricProof",
+        "An editable GP electric guitar needs matching source evidence for its setup, stops and ordinary score profile.",
+    );
+    match location {
+        Some(location) => issue.at(location),
+        None => issue,
+    }
+}
+
 /// Positive source facts from GP preflight. The build rechecks that the
 /// validated wire score supports their narrow performance representation.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -520,6 +615,8 @@ pub(in crate::import) struct GpQualification {
     pub marks: Option<GpMarks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blank_suffix: Option<GpBlankSuffix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electric_setup: Option<GpElectricSetup>,
 }
 
 impl GpQualification {
@@ -532,6 +629,10 @@ impl GpQualification {
         if !candidate.report.editable
             || source.format != self.format
             || additional.len() != self.additional_dynamics.len()
+            || self
+                .electric_setup
+                .as_ref()
+                .is_some_and(|setup| multipart || !setup.matches_source(source))
             || (multipart
                 && (data.parts.len() > GP_TRACK_LIMIT
                     || !matches!(self.format, SourceFormat::Gp7 | SourceFormat::Gp8)
@@ -589,12 +690,17 @@ impl GpQualification {
         Self::check_track(
             first,
             self.dynamics,
-            (multipart || self.marks.is_some() || self.blank_suffix.is_some()).then_some(1),
+            (multipart
+                || self.marks.is_some()
+                || self.blank_suffix.is_some()
+                || self.electric_setup.is_some())
+            .then_some(1),
+            self.electric_setup.as_ref(),
         )?;
         for (index, (part, dynamics)) in
             additional.iter().zip(&self.additional_dynamics).enumerate()
         {
-            Self::check_track(part, *dynamics, Some(index as u16 + 2))?;
+            Self::check_track(part, *dynamics, Some(index as u16 + 2), None)?;
         }
         Ok(())
     }
@@ -621,6 +727,7 @@ impl GpQualification {
         part: &PartData,
         dynamics: Option<(DynamicData, u32)>,
         part_ordinal: Option<u16>,
+        electric: Option<&GpElectricSetup>,
     ) -> Result<(), Option<Location>> {
         let [staff] = part.staves.as_slice() else {
             return Err(None);
@@ -632,11 +739,12 @@ impl GpQualification {
             || part.capo != 0
             || !part.sounds.is_empty()
             || part.transpose != Some([-7, -12])
-            || !part.tuning.iter().copied().eq(Tuning::standard_guitar()
-                .open_strings()
-                .iter()
-                .copied()
-                .map(Pitch::from))
+            || electric.is_none()
+                && !part.tuning.iter().copied().eq(Tuning::standard_guitar()
+                    .open_strings()
+                    .iter()
+                    .copied()
+                    .map(Pitch::from))
             || staff.clefs.as_slice() != [(0, Fraction::ZERO, ClefData::TrebleOctaveDown)]
             || events.iter().any(|event| {
                 event.grace.is_some()
@@ -653,6 +761,9 @@ impl GpQualification {
         }
         if let Some(part) = part_ordinal {
             Self::check_locations(events, part)?;
+        }
+        if let Some(setup) = electric {
+            setup.check_track(part, events)?;
         }
         if !Self::dynamics_match(dynamics, staff, events) {
             return Err(None);
@@ -918,7 +1029,7 @@ fn timeline(
     core(timeline.with_written_tempos(tempos))
 }
 
-fn instrument(part: &PartData) -> Result<InstrumentAssignment, Issue> {
+fn instrument(part: &PartData, electric: bool) -> Result<InstrumentAssignment, Issue> {
     let transpose = part
         .transpose
         .map_or(Transposition::CONCERT, |[diatonic, chromatic]| {
@@ -946,10 +1057,21 @@ fn instrument(part: &PartData) -> Result<InstrumentAssignment, Issue> {
                     .ok_or_else(|| Issue::new("invalidTuning", "A tuning pitch is out of range."))
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let tuning = core(Tuning::new(open))?;
+        let capo = Capo::at_fret(part.capo);
+        if electric {
+            return core(FrettedInstrument::electric_guitar(
+                tuning,
+                ELECTRIC_HIGHEST_FRET,
+                capo,
+                transpose,
+            ))
+            .map(InstrumentAssignment::Fretted);
+        }
         return core(InstrumentAssignment::fretted_instrument(
-            core(Tuning::new(open))?,
+            tuning,
             Fret::new(24),
-            Capo::at_fret(part.capo),
+            capo,
             transpose,
         ));
     }
@@ -1328,6 +1450,9 @@ pub(in crate::import) fn project(
             Ok(()) => Some(proof),
             Err(location) if blank_start.is_some() => return Err(blank_proof_issue(location)),
             Err(location) if marked_proof.is_some() => return Err(mark_proof_issue(location)),
+            Err(location) if proof.electric_setup.is_some() => {
+                return Err(electric_proof_issue(location));
+            }
             Err(_) => None,
         },
         None => None,
@@ -1353,6 +1478,7 @@ pub(in crate::import) fn project(
         .flatten();
     let qualified =
         qualification.is_some_and(|proof| !proof.final_trailing_gap || tail_measure.is_some());
+    let electric = qualification.is_some_and(|proof| proof.electric_setup.is_some());
     let mut deferred = DeferredGpDisplay::default();
     let timeline = timeline(&data, candidate, qualified.then_some(&mut deferred))?;
     if defer_part_display {
@@ -1367,16 +1493,18 @@ pub(in crate::import) fn project(
                 "A part must have between 1 and 8 staves.",
             ));
         }
-        let instrument = instrument(&part)?;
+        let instrument = instrument(&part, electric)?;
         let editable_guitar = instrument.fretted().is_some_and(|fretted| {
-            if fretted.capo().fret() != 0 || fretted.tuning() != &Tuning::standard_guitar() {
+            if !electric
+                && (fretted.capo().fret() != 0 || fretted.tuning() != &Tuning::standard_guitar())
+            {
                 candidate.loss(
                     "tuningDisplay",
                     "The capo and alternate tuning are preserved. The editor does not draw them.",
                     None,
                 );
             }
-            fretted.tuning().open_strings().len() == 6
+            (electric || fretted.tuning().open_strings().len() == 6)
                 && fretted.transposition() == Transposition::OCTAVE_DOWN
         });
         if !editable_guitar
@@ -1388,7 +1516,7 @@ pub(in crate::import) fn project(
         {
             candidate.loss(
                 "editorProfile",
-                "Only a six-string octave-transposing guitar on one staff in voice 1 is editable.",
+                "Editing requires a supported octave-transposing guitar setup on one staff in voice 1.",
                 None,
             );
         }

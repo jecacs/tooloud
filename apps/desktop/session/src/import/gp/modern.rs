@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::super::{Issue, Location, SourceFormat, xml::Node};
+use super::super::{Issue, Location, SourceFormat, build::GpElectricSetup, xml::Node};
 use super::{
     Review,
     preflight::{by_id, optional, plain_field},
@@ -324,7 +324,7 @@ pub(super) fn tuning(node: &Node, review: &mut Review, location: Location) -> bo
     supported
 }
 
-pub(super) fn staff_property(node: &Node, fret_count: Option<u8>) -> bool {
+pub(super) fn staff_property(node: &Node, fret_count: Option<u8>, strings: usize) -> bool {
     if node.name == "Name" {
         return plain_field(node);
     }
@@ -341,7 +341,7 @@ pub(super) fn staff_property(node: &Node, fret_count: Option<u8>) -> bool {
             }
             Some("PartialCapoFret") => field.name == "Fret" && scalar(field, &["0"]),
             Some("PartialCapoStringFlags") => match field.name.as_str() {
-                "Bitset" => scalar(field, &["000000"]),
+                "Bitset" => plain_field(field) && GpElectricSetup::zero_mask(field.text(), strings),
                 "Flags" => scalar(field, &["0"]),
                 _ => false,
             },
@@ -352,6 +352,7 @@ pub(super) fn staff_property(node: &Node, fret_count: Option<u8>) -> bool {
             Some("ChordWorkingSet" | "DiagramWorkingSet") => {
                 field.name == "Items"
                     && container(field)
+                    && (strings == 6 || field.children.is_empty())
                     && field
                         .children
                         .iter()
@@ -361,7 +362,7 @@ pub(super) fn staff_property(node: &Node, fret_count: Option<u8>) -> bool {
         }
 }
 
-pub(super) fn diagrams(properties: &Node) -> Result<BTreeSet<&str>, Issue> {
+pub(super) fn diagrams(properties: &Node, strings: usize) -> Result<BTreeSet<&str>, Issue> {
     let mut ids = BTreeSet::new();
     for property in &properties.children {
         if property.name != "Property"
@@ -381,7 +382,7 @@ pub(super) fn diagrams(properties: &Node) -> Result<BTreeSet<&str>, Issue> {
         for (id, item) in by_id(items, "Item")? {
             // Different numeric spellings must not give the same identifier
             // different meanings in downstream readers.
-            if !bounded_id(id) || !ids.insert(id) || !diagram(item) {
+            if strings != 6 || !bounded_id(id) || !ids.insert(id) || !diagram(item) {
                 return Err(problem(
                     "gpChordReference",
                     "A GP chord diagram has an invalid or ambiguous definition.",

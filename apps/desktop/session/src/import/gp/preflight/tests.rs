@@ -52,6 +52,7 @@ fn explicit_gp7_and_gp8_follow_the_master_order() {
     for (version, format) in [("7", SourceFormat::Gp7), ("8.1.4", SourceFormat::Gp8)] {
         let version = format!("<GPVersion>{version}</GPVersion>");
         let input = exercise(&version, "9 3", &guitar(3, 25), "0 1");
+        let source = Source::new(format, "exercise.gp", input.as_bytes());
         let tracks = inspect(&input, format).unwrap();
         assert_eq!(tracks.len(), 2);
         assert_eq!((tracks[0].program, tracks[1].program), (24, 25));
@@ -64,14 +65,14 @@ fn explicit_gp7_and_gp8_follow_the_master_order() {
         ));
         assert_eq!(
             tracks[0]
-                .qualification(format, 1, &mut Review::default())
+                .qualification(&source, 1, &mut Review::default())
                 .unwrap()
                 .dynamics,
             Some((DynamicData::P, 1))
         );
         assert_eq!(
             tracks[1]
-                .qualification(format, 2, &mut Review::default())
+                .qualification(&source, 2, &mut Review::default())
                 .unwrap()
                 .dynamics,
             Some((DynamicData::F, 2))
@@ -222,12 +223,14 @@ fn written_time_and_master_tempo_are_complete() {
             &format!("{}</MasterTrack>", tempo(position)),
         )
     };
-    let tracks = inspect(&source("0"), SourceFormat::Gp7).unwrap();
+    let opening = source("0");
+    let uploaded = Source::new(SourceFormat::Gp7, "exercise.gp", opening.as_bytes());
+    let tracks = inspect(&opening, SourceFormat::Gp7).unwrap();
     for (index, track) in tracks.iter().enumerate() {
         assert_eq!(track.bars[0].tempos[0].bpm, 96);
         assert_eq!(
             track
-                .qualification(SourceFormat::Gp7, index as u16 + 1, &mut Review::default())
+                .qualification(&uploaded, index as u16 + 1, &mut Review::default())
                 .unwrap()
                 .opening_quarter_bpm,
             Some(96)

@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Electric score import.** Start with [a checked 24-fret guitar](docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). After review, select an outer string in TAB, edit its fret, undo and change one open pitch. Save and reopen. Keep capo and multipart setup restrictions in place.
+
 **27 December 2026 · Check bar duration.** Run [Check Bar Duration](apps/desktop/README.md#check-bar-duration) on a blank guitar and on the 256-bar riff. Verify that dismissing the report keeps the caret in place.
 
 **27 December 2026 · Written section navigation.** [Jump between sections](apps/desktop/README.md#jump-between-sections) on either side of a page boundary. Double-click a marked bar number and check the written selection before copying.

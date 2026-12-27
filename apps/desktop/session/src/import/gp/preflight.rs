@@ -6,13 +6,17 @@ use librecompose_project_core::{NoteValue, Rational, TimeSignature, TupletRatio,
 
 use super::super::{
     Issue, Location, Source, SourceFormat,
-    build::{DynamicData, GP_TRACK_LIMIT, GpMark, GpMarkedTone, GpQualification},
+    build::{
+        DynamicData, GP_TRACK_LIMIT, GpElectricProfile, GpElectricSetup, GpMark, GpMarkedTone,
+        GpQualification,
+    },
     gpif_major, modern_gp_major,
     xml::Node,
 };
 use super::modern::BarLayer;
 use super::{MAX_PROJECTION, Pitch, Review, modern, problem};
 use crate::Stop;
+use crate::retune::ELECTRIC_HIGHEST_FRET;
 
 mod events;
 mod references;
@@ -22,6 +26,7 @@ pub(super) struct Gpif {
     pub tuning: Vec<u8>,
     pub capo: u8,
     pub program: u8,
+    pub checked_electric: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -30,13 +35,31 @@ pub(super) struct Gpif {
 impl Gpif {
     pub(super) fn qualification(
         &self,
-        format: SourceFormat,
+        source: &Source,
         part: u16,
         review: &mut Review,
     ) -> Option<GpQualification> {
-        if !modern::identified(format) || self.capo != 0 || self.tuning != track::STANDARD_TUNING {
+        if !modern::identified(source.format)
+            || self.capo != 0
+            || (!self.checked_electric && self.tuning != track::STANDARD_TUNING)
+        {
             return None;
         }
+        let electric_setup = if self.checked_electric {
+            Some(GpElectricSetup {
+                version: source.modern_gp_version()?.to_owned(),
+                content_id: source.content_id.clone(),
+                profile: GpElectricProfile::PitchedElectricFactoryOverdrive,
+                program: self.program,
+                tuning: self.tuning.clone(),
+                fret_count: ELECTRIC_HIGHEST_FRET.get(),
+                capo: self.capo,
+                partial_capo_fret: 0,
+                partial_capo_mask: "0".repeat(self.tuning.len()),
+            })
+        } else {
+            None
+        };
         let tempos = self
             .bars
             .iter()
@@ -47,13 +70,14 @@ impl Gpif {
             .uniform_dynamics(part)
             .map_err(|issue| review.losses.push(issue));
         Some(GpQualification {
-            format,
+            format: source.format,
             opening_quarter_bpm: opening_quarter_bpm.ok()?,
             dynamics: dynamics.ok()?,
             additional_dynamics: Vec::new(),
             final_trailing_gap: false,
             marks: None,
             blank_suffix: None,
+            electric_setup,
         })
     }
 
@@ -105,6 +129,8 @@ impl Gpif {
                 .enumerate()
                 .flat_map(move |(beat, source)| {
                     source.notes.iter().filter_map(move |note| {
+                        let string = note.physical_string(self.tuning.len())?;
+                        let open = *self.tuning.get(usize::from(string.checked_sub(1)?))?;
                         Some(GpMarkedTone {
                             kind: note.mark?,
                             location: Location {
@@ -115,10 +141,10 @@ impl Gpif {
                                 element: beat as u32 + 1,
                             },
                             stop: Stop {
-                                string: note.string,
+                                string,
                                 fret: note.fret,
                             },
-                            written_midi: u16::from(self.tuning[usize::from(note.string) - 1])
+                            written_midi: u16::from(open)
                                 + u16::from(self.capo)
                                 + u16::from(note.fret)
                                 + 12,
@@ -184,12 +210,20 @@ impl Rhythm {
 
 #[derive(Clone, Copy)]
 pub(super) struct Note {
-    pub string: u8,
+    pub source_string: u8,
     pub fret: u8,
     pub midi: Option<u8>,
     pub concert: Option<Pitch>,
     pub written: Option<Pitch>,
     pub mark: Option<GpMark>,
+}
+
+impl Note {
+    pub fn physical_string(self, string_count: usize) -> Option<u8> {
+        u8::try_from(string_count.checked_sub(usize::from(self.source_string))?)
+            .ok()
+            .filter(|&string| string != 0)
+    }
 }
 
 #[derive(Clone, Copy)]
