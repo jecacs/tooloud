@@ -279,6 +279,8 @@ Select **Import score…** and choose [guitar.musicxml](../../tests/fixtures/imp
 
 Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
 
+A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before replacing the current score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
+
 ## Play and reopen a guitar score
 
 The import walkthrough runs on Linux. For a manual control, start with the empty guitar and type `0` on string 1 before step 2. Manual entry, MIDI preview and project storage still need native Apple Silicon qualification.

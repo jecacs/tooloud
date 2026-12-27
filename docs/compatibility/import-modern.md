@@ -10,6 +10,16 @@ Changes in written tempo or dynamics, tempo ramps, active playback preferences, 
 
 See [track qualification](gp-track-qualification.md) for the later multipart checks.
 
+## Standard guitar with Overdrive
+
+An explicitly declared GP8 score can contain a static electric guitar preset with MIDI program 29. The [preset reader](../../apps/desktop/session/src/import/gp/modern/sound.rs) checks the pitched electric instrument, one factory sound, its path, zero bank, pickup settings and an ordered three-effect chain together. The gain, amp and EQ values must be finite and in range. An opening sound selection must identify that same sound. A missing setting, contradictory instrument or later sound change cannot qualify through this profile.
+
+The [score reader](../../apps/desktop/session/src/import/gp/modern.rs) accepts a plain zero in the inactive multivoice display field for an explicit GP8 score. It still checks how many voices each bar contains. A second populated voice prevents an editable import even when the display flag is off.
+
+Review lists omitted presentation, sound and routing information. Acceptance preserves supported notation and fingering. The editor uses its own preview instrument. A score that parses successfully can still be review-only when the session cannot faithfully edit its rhythm, tuning or markings. The original source stays intact.
+
+The [worker and project tests](../../apps/desktop/session/tests/import_modern.rs) exercise a standard open first string with three rests. The note sounds E4 and appears as E5 on the staff. Negative cases cover missing and conflicting settings, malformed or active flags and unsupported musical data.
+
 ## Linux evidence
 
 | Input | Score found | Import and edit checks |

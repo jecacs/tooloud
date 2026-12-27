@@ -13,7 +13,7 @@ use librecompose_desktop_session::{
         parse_xml_or_mxl,
     },
 };
-use librecompose_project_core::{Dynamic, Rational};
+use librecompose_project_core::{Alteration, Dynamic, NoteValue, Rational, Step, WrittenValue};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
@@ -31,6 +31,39 @@ const DIAGRAM: &str = r#"<Property name="DiagramCollection"><Items>
     <Item id="0" name="Open E example"><Diagram stringCount="6" baseFret="0" fretCount="5">
     <Fret string="5" fret="0"/></Diagram></Item></Items></Property>"#;
 const DYNAMIC: &str = "<Dynamic>F</Dynamic>";
+const GP8_ENCODING: &str = "<Encoding><EncodingDescription>GP8</EncodingDescription></Encoding>";
+const INACTIVE_LAYOUT: &str = "<Score><MultiVoice>0</MultiVoice></Score>";
+const ELECTRIC_SET: &str = r#"<InstrumentSet><Name>Electric Guitar</Name>
+    <Type>electricGuitar</Type><LineCount>5</LineCount>
+    <Elements><Element><Name>Pitched</Name><Type>pitched</Type><SoundbankName/>
+    <Articulations><Articulation><Name/><StaffLine>0</StaffLine>
+    <Noteheads>noteheadBlack noteheadHalf noteheadWhole</Noteheads>
+    <TechniquePlacement>outside</TechniquePlacement><TechniqueSymbol/><InputMidiNumbers/>
+    <OutputRSESound/><OutputMidiNumber>0</OutputMidiNumber></Articulation></Articulations>
+    </Element></Elements></InstrumentSet>"#;
+const OVERDRIVE_SOUND: &str = r#"<Sound><Name>Factory practice tone</Name><Label>Practice</Label>
+    <Path>Stringed/Electric Guitars/Overdrive Guitar</Path><Role>Factory</Role>
+    <MIDI><Program>29</Program><MSB>0</MSB><LSB>0</LSB></MIDI>
+    <RSE><SoundbankPatch>Strat-Guitar</SoundbankPatch><Pickups><OverloudPosition>4</OverloudPosition>
+    <Tones>1 1</Tones><Volumes>1 1</Volumes></Pickups><ElementsSettings/>
+    <EffectChain>
+    <Effect id="E03_OverdriveScreamer"><Parameters>0.22 0.41 0.19</Parameters></Effect>
+    <Effect id="A05_StackBritishVintage"><Parameters>1 0.75 0.5 0.25 0</Parameters></Effect>
+    <Effect id="E30_EqGEq"><Parameters>0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8</Parameters></Effect>
+    </EffectChain></RSE></Sound>"#;
+const OPENING_SOUND: &str = r#"<Automations><Automation><Type>Sound</Type><Bar>0</Bar>
+    <Position>0</Position><Linear>false</Linear>
+    <Value><![CDATA[Stringed/Electric Guitars/Overdrive Guitar;Factory practice tone;Factory]]></Value>
+    </Automation></Automations>"#;
+
+fn overdrive(version: &str) -> String {
+    source(GUITAR, version)
+        .replace("<Program>24</Program>", "<Program>29</Program>")
+        .replace(
+            "</Track>",
+            &format!("{ELECTRIC_SET}<Sounds>{OVERDRIVE_SOUND}</Sounds></Track>"),
+        )
+}
 
 fn source(input: &[u8], version: &str) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(input)).unwrap();
@@ -102,6 +135,269 @@ fn report_has(result: &Prepared, code: &str) {
             .any(|issue| issue.code == code),
         "Expected {code}, got {:?}",
         result.report.diagnostics
+    );
+}
+
+fn assert_review_only(xml: &str, code: &str, location: Option<Location>) {
+    let wire = worker(&package(xml));
+    assert!(wire["score"].is_object(), "{}", wire["report"]);
+    assert_eq!(wire["report"]["fatal"], 0, "{}", wire["report"]);
+    assert_eq!(wire["report"]["editable"], false, "{}", wire["report"]);
+    let result = prepared(wire);
+    assert!(!result.report.editable, "{:?}", result.report);
+    assert!(result.project.is_some());
+    let cause = &result.report.diagnostics[0];
+    assert!(cause.review_only_cause, "{:?}", result.report);
+    assert_eq!(
+        (cause.code.as_str(), cause.location),
+        (code, location),
+        "{cause:?}"
+    );
+}
+
+fn assert_gp_refusal(xml: &str, code: &str, location: Location) {
+    let wire = worker(&package(xml));
+    assert!(wire["score"].is_null(), "{}", wire["report"]);
+    let result = prepared(wire);
+    assert!(!result.report.editable, "{:?}", result.report);
+    assert_eq!(result.report.fatal, 1, "{:?}", result.report);
+    assert!(result.project.is_none());
+    let issue = &result.report.diagnostics[0];
+    assert_eq!(
+        (issue.code.as_str(), issue.location),
+        (code, Some(location)),
+        "{issue:?}"
+    );
+}
+
+#[test]
+fn gp8_overdrive_keeps_written_score_and_discloses_static_omissions() {
+    let plain = prepared(worker(GUITAR));
+    assert!(plain.report.editable, "{:?}", plain.report);
+    assert_eq!(plain.report.losses, 0, "{:?}", plain.report);
+    assert!(plain.project.is_some());
+
+    let xml = overdrive("8.1.5").replace("</GPIF>", &format!("{INACTIVE_LAYOUT}</GPIF>"));
+    let wire = worker(&package(&xml));
+    assert!(wire["score"].is_object(), "{}", wire["report"]);
+    assert_eq!(wire["report"]["fatal"], 0, "{}", wire["report"]);
+    assert_eq!(wire["report"]["editable"], true, "{}", wire["report"]);
+
+    let result = prepared(wire);
+    assert!(result.report.editable, "{:?}", result.report);
+    assert_eq!(result.report.source.format, SourceFormat::Gp8);
+    assert_eq!(result.report.source.version.as_deref(), Some("8.1.5"));
+    for code in [
+        "gpScoreLayout",
+        "gpStaticSound",
+        "gpMidiProgram",
+        "gpSoundLabel",
+    ] {
+        report_has(&result, code);
+    }
+
+    let project = result.project.unwrap();
+    let events = project.score().unwrap().parts()[0].staves()[0].voices()[0].events();
+    assert_eq!(events.len(), 4);
+    let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
+    for (index, event) in events.iter().enumerate() {
+        assert_eq!(
+            event.position().offset().value(),
+            Rational::new(index as i64, 1).unwrap()
+        );
+        assert_eq!(event.written_value(), quarter);
+        assert_eq!(event.is_rest(), index != 0);
+    }
+    let notes: Vec<_> = project.describe_notes().collect();
+    let [note] = notes.as_slice() else {
+        panic!("Expected one sounded note, got {notes:?}");
+    };
+    let written = note.written().unwrap();
+    assert_eq!(
+        (written.step(), written.alteration(), written.octave()),
+        (Step::E, Alteration::Natural, 5)
+    );
+    assert_eq!(note.midi(), Some(64));
+    let stop = note.fingering().unwrap();
+    assert_eq!((stop.string().get(), stop.fret().get()), (1, 0));
+    assert_eq!(note.note, result.associations[0].note);
+}
+
+#[test]
+fn gp8_inactive_multivoice_requires_an_explicit_version_and_one_actual_voice() {
+    let plain = source(GUITAR, "8.1.5");
+    let with_layout = |xml: &str, layout: &str| xml.replace("</GPIF>", &format!("{layout}</GPIF>"));
+    let result = prepared(worker(&package(&with_layout(&plain, INACTIVE_LAYOUT))));
+    assert!(result.report.editable, "{:?}", result.report);
+    report_has(&result, "gpScoreLayout");
+
+    for layout in [
+        "<Score><MultiVoice>1</MultiVoice></Score>",
+        "<Score><MultiVoice><Int>0</Int></MultiVoice></Score>",
+        "<Score><MultiVoice active='true'>0</MultiVoice></Score>",
+        "<Score><MultiVoice>0</MultiVoice><MultiVoice>0</MultiVoice></Score>",
+        "<Score><MultiVoice>0</MultiVoice></Score><Score><MultiVoice>0</MultiVoice></Score>",
+    ] {
+        assert_review_only(&with_layout(&plain, layout), "gpProfile", None);
+    }
+
+    let implicit_gp8 = source(GUITAR, "").replace("<GPIF>", &format!("<GPIF>{GP8_ENCODING}"));
+    for xml in [source(GUITAR, "7"), implicit_gp8, source(GUITAR, "")] {
+        assert_review_only(&with_layout(&xml, INACTIVE_LAYOUT), "gpProfile", None);
+    }
+    for flag in ["<MultiVoice/>", "<MultiVoice>0&gt;</MultiVoice>"] {
+        let gp7 = with_layout(&source(GUITAR, "7"), &format!("<Score>{flag}</Score>"));
+        let result = prepared(worker(&package(&gp7)));
+        assert!(result.report.editable, "{:?}", result.report);
+        report_has(&result, "gpScoreLayout");
+    }
+
+    let extra_voice = with_layout(&plain, INACTIVE_LAYOUT)
+        .replace("0 -1 -1 -1", "0 1 -1 -1")
+        .replace(
+            "</Voice></Voices>",
+            "</Voice><Voice id='1'><Beats>1 0 2 3</Beats></Voice></Voices>",
+        );
+    assert_gp_refusal(
+        &extra_voice,
+        "gpVoice",
+        Location {
+            part: 1,
+            staff: 1,
+            measure: 1,
+            ..Location::default()
+        },
+    );
+}
+
+#[test]
+fn gp8_overdrive_requires_complete_matching_static_facts() {
+    let track = Location {
+        part: 1,
+        ..Location::default()
+    };
+    let xml = overdrive("8.1.5");
+    let opening = xml.replace("</Track>", &format!("{OPENING_SOUND}</Track>"));
+    for source in [
+        xml.clone(),
+        opening.clone(),
+        xml.replace("<Label>Practice</Label>", "")
+            .replace("<ElementsSettings/>", ""),
+    ] {
+        let result = prepared(worker(&package(&source)));
+        assert!(result.report.editable, "{:?}", result.report);
+        for code in ["gpStaticSound", "gpMidiProgram", "gpSoundLabel"] {
+            report_has(&result, code);
+        }
+        assert!(result.project.is_some());
+    }
+
+    let drive_effect =
+        r#"<Effect id="E03_OverdriveScreamer"><Parameters>0.22 0.41 0.19</Parameters></Effect>"#;
+    for (from, to) in [
+        ("<GPVersion>8.1.5</GPVersion>", GP8_ENCODING),
+        ("<GPVersion>8.1.5</GPVersion>", "<GPVersion>7</GPVersion>"),
+        ("<GPVersion>8.1.5</GPVersion>", ""),
+        ("<Type>electricGuitar</Type>", "<Type>steelGuitar</Type>"),
+        (ELECTRIC_SET, ""),
+        ("<Type>pitched</Type>", ""),
+        ("<TechniqueSymbol/>", ""),
+        ("<Name>Factory practice tone</Name>", "<Name/>"),
+        ("<Name>Factory practice tone</Name>", ""),
+        ("<Role>Factory</Role>", "<Role>User</Role>"),
+        ("<Role>Factory</Role>", ""),
+        ("Overdrive Guitar", "Clean Guitar"),
+        ("Strat-Guitar", "D-Steel"),
+        ("<Program>29</Program>", "<Program>28</Program>"),
+        ("<MSB>0</MSB>", "<MSB>1</MSB>"),
+        ("<MSB>0</MSB>", ""),
+        ("<LSB>0</LSB>", ""),
+        (
+            "<OverloudPosition>4</OverloudPosition>",
+            "<OverloudPosition>2</OverloudPosition>",
+        ),
+        ("<Tones>1 1</Tones>", ""),
+        ("<Volumes>1 1</Volumes>", ""),
+        ("<Volumes>1 1</Volumes>", "<Volumes>1 0.5</Volumes>"),
+        (
+            "<ElementsSettings/>",
+            "<ElementsSettings><Other/></ElementsSettings>",
+        ),
+        ("<EffectChain>", "<EffectChain><Effect/>"),
+        ("E03_OverdriveScreamer", "E04_Unknown"),
+        ("E30_EqGEq", "E03_OverdriveScreamer"),
+        ("0.22 0.41 0.19", "0.22 0.41"),
+        ("0.22 0.41 0.19", "0.22 1.01 0.19"),
+        ("0.22 0.41 0.19", "0.22 NaN 0.19"),
+        (drive_effect, ""),
+    ] {
+        assert!(xml.contains(from), "{from}");
+        assert_review_only(&xml.replace(from, to), "gpProfile", Some(track));
+    }
+    for source in [
+        opening.replace(OPENING_SOUND, &format!("{OPENING_SOUND}{OPENING_SOUND}")),
+        opening.replace(OPENING_SOUND, &format!("{OPENING_SOUND}<Automations/>")),
+        xml.replace(ELECTRIC_SET, &format!("{ELECTRIC_SET}{ELECTRIC_SET}")),
+        xml.replace(&format!("<Sounds>{OVERDRIVE_SOUND}</Sounds>"), ""),
+        xml.replace("</Sounds>", &format!("{OVERDRIVE_SOUND}</Sounds>")),
+        xml.replace(drive_effect, "")
+            .replace("</EffectChain>", &format!("{drive_effect}</EffectChain>")),
+        xml.replace("<EffectChain>", "<EffectsChain>")
+            .replace("</EffectChain>", "</EffectsChain>"),
+        opening.replace(";Factory practice tone;Factory", ";Other tone;Factory"),
+        opening.replace("<Position>0</Position>", "<Position>0.5</Position>"),
+    ] {
+        assert_review_only(&source, "gpProfile", Some(track));
+    }
+    assert_gp_refusal(
+        &xml.replace(
+            "<GeneralMidi><Program>29</Program>",
+            "<GeneralMidi><Program>24</Program>",
+        ),
+        "gpInstrument",
+        track,
+    );
+}
+
+#[test]
+fn gp8_overdrive_cardinality_does_not_change_plain_midi_eligibility() {
+    let plain = source(GUITAR, "8.1.5")
+        .replace("<Program>24</Program>", "<Program>29</Program>")
+        .replace(
+            "</Track>",
+            concat!(
+                "<Sounds><Sound><MIDI><Program>29</Program></MIDI></Sound></Sounds>",
+                "<Automations/><Automations/></Track>",
+            ),
+        );
+    let result = prepared(worker(&package(&plain)));
+    assert!(result.report.editable, "{:?}", result.report);
+    report_has(&result, "gpMidiProgram");
+    assert!(result.project.is_some());
+}
+
+#[test]
+fn gp8_overdrive_does_not_authorize_unsupported_tuning_or_technique() {
+    let xml = overdrive("8.1.5");
+    let alternate = xml.replace("40 45 50 55 59 64", "38 45 50 55 59 64");
+    let result = prepared(worker(&package(&alternate)));
+    assert!(!result.report.editable, "{:?}", result.report);
+    assert!(result.project.is_some());
+    report_has(&result, "tuningDisplay");
+    let slide = xml.replace(
+        "</Properties></Note>",
+        r#"<Property name="Slide"><Flags>1</Flags></Property></Properties></Note>"#,
+    );
+    assert_review_only(
+        &slide,
+        "gpSlide",
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 1,
+            element: 1,
+        }),
     );
 }
 

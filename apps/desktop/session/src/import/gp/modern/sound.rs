@@ -5,6 +5,9 @@ use std::collections::BTreeSet;
 use super::{container, empty, fields, no_content, plain_field, scalar, unique_fields};
 use crate::import::{SourceFormat, xml::Node};
 
+const CLEAN_PATH: &str = "Stringed/Electric Guitars/Clean Guitar";
+const OVERDRIVE_PATH: &str = "Stringed/Electric Guitars/Overdrive Guitar";
+
 pub(super) fn master(node: &Node) -> bool {
     container(node)
         && matches!(node.children.as_slice(), [master] if master.name == "Master"
@@ -28,24 +31,29 @@ pub(super) fn track(node: &Node, format: SourceFormat) -> bool {
         })
 }
 
-pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> bool {
-    let electric = format == SourceFormat::Gp7
-        && sound
-            .child("Path")
-            .is_some_and(|field| scalar(field, &["Stringed/Electric Guitars/Clean Guitar"]));
-    let (program, path, patch, position, effects) = if electric {
-        if !matches!(track.child("InstrumentSet"), Some(set) if instrument(set, "electricGuitar")) {
-            return false;
-        }
-        (
+pub(super) fn modern_sound(
+    sound: &Node,
+    track: &Node,
+    format: SourceFormat,
+    allow_overdrive: bool,
+) -> bool {
+    let path = sound.child("Path").filter(|field| plain_field(field));
+    let (program, path, patch, position, effects) = match (format, path.map(Node::text)) {
+        (SourceFormat::Gp7, Some(CLEAN_PATH)) => (
             "27",
-            "Stringed/Electric Guitars/Clean Guitar",
+            CLEAN_PATH,
             "Strat-Guitar",
             "2",
             EffectProfile::CleanElectric,
-        )
-    } else {
-        (
+        ),
+        (SourceFormat::Gp8, Some(OVERDRIVE_PATH)) if allow_overdrive => (
+            "29",
+            OVERDRIVE_PATH,
+            "Strat-Guitar",
+            "4",
+            EffectProfile::OverdriveElectric,
+        ),
+        _ => (
             "25",
             "Stringed/Acoustic Guitars/Steel Guitar",
             "D-Steel",
@@ -53,8 +61,20 @@ pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> 
             EffectProfile::Steel {
                 gp7_hall: format == SourceFormat::Gp7,
             },
-        )
+        ),
     };
+    let electric = matches!(
+        effects,
+        EffectProfile::CleanElectric | EffectProfile::OverdriveElectric
+    );
+    let overdrive = matches!(effects, EffectProfile::OverdriveElectric);
+    if electric
+        && !track
+            .child("InstrumentSet")
+            .is_some_and(|set| instrument(set, "electricGuitar", overdrive))
+    {
+        return false;
+    }
     let (Some(midi), Some(rse)) = (sound.child("MIDI"), sound.child("RSE")) else {
         return false;
     };
@@ -71,20 +91,41 @@ pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> 
                 .child("Pickups")
                 .and_then(|node| node.child("OverloudPosition"))
                 .is_some_and(|node| scalar(node, &[position])))
+        && (!overdrive
+            || (sound.child("Name").is_some()
+                && sound.child("Role").is_some()
+                && rse.child("EffectChain").is_some()))
         && container(sound)
         && unique_fields(sound, |field| match field.name.as_str() {
+            "MIDI" if overdrive => {
+                field.children.len() == 3
+                    && fields(field, &["Program", "MSB", "LSB"], |setting| {
+                        setting.text()
+                            == if setting.name == "Program" {
+                                program
+                            } else {
+                                "0"
+                            }
+                    })
+            }
             "MIDI" => fields(field, &["Program", "MSB", "LSB"], |setting| {
                 setting.text().parse::<u8>().is_ok_and(|value| value <= 127)
             }),
+            "Name" if overdrive => plain_field(field) && !field.text().is_empty(),
             "Name" | "Label" => plain_field(field),
             "Path" => scalar(field, &[path]),
+            "Role" if overdrive => scalar(field, &["Factory"]),
             "Role" => scalar(field, &["Factory", "User"]),
             "RSE" => {
                 container(field)
                     && unique_fields(field, |setting| match setting.name.as_str() {
-                        "EffectsChain" | "EffectChain" => effect_chain(setting, effects),
+                        "EffectChain" => effect_chain(setting, effects),
+                        "EffectsChain" if !overdrive => effect_chain(setting, effects),
                         "SoundbankPatch" => scalar(setting, &[patch]),
-                        "Pickups" => pickups(setting, position),
+                        "Pickups" => {
+                            (!overdrive || setting.children.len() == 3)
+                                && pickups(setting, position)
+                        }
                         "ElementsSettings" => empty(setting),
                         _ => false,
                     })
@@ -96,17 +137,55 @@ pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> 
 }
 
 pub(super) fn electric_equipment(track: &Node) -> bool {
-    track
-        .child("InstrumentSet")
-        .is_some_and(|node| instrument(node, "electricGuitar"))
-        && matches!(
-            track.child("Sounds").map(|sounds| sounds.children.as_slice()),
-            Some([sound]) if modern_sound(sound, track, SourceFormat::Gp7)
-                && sound.child("Path").is_some_and(|node| node.text() == "Stringed/Electric Guitars/Clean Guitar")
-        )
+    matches!(
+        track.child("Sounds").map(|sounds| sounds.children.as_slice()),
+        Some([sound]) if sound.child("Path").is_some_and(|node| scalar(node, &[CLEAN_PATH]))
+            && modern_sound(sound, track, SourceFormat::Gp7, false)
+    )
 }
 
-pub(super) fn instrument(node: &Node, equipment: &str) -> bool {
+pub(super) fn repeated_overdrive_settings(track: &Node) -> bool {
+    let Some([sound]) = track
+        .child("Sounds")
+        .map(|sounds| sounds.children.as_slice())
+    else {
+        return false;
+    };
+    if sound.name != "Sound"
+        || !sound
+            .child("Path")
+            .is_some_and(|field| scalar(field, &[OVERDRIVE_PATH]))
+        || !sound
+            .child("MIDI")
+            .and_then(|midi| midi.child("Program"))
+            .is_some_and(|field| scalar(field, &["29"]))
+    {
+        return false;
+    }
+
+    let mut instrument = false;
+    let mut automations = false;
+    track
+        .children
+        .iter()
+        .any(|field| match field.name.as_str() {
+            "InstrumentSet" => std::mem::replace(&mut instrument, true),
+            "Automations" => std::mem::replace(&mut automations, true),
+            _ => false,
+        })
+}
+
+pub(super) fn instrument(node: &Node, equipment: &str, complete: bool) -> bool {
+    const ARTICULATION_FIELDS: &[&str] = &[
+        "InputMidiNumbers",
+        "Name",
+        "TechniqueSymbol",
+        "OutputRSESound",
+        "StaffLine",
+        "OutputMidiNumber",
+        "Noteheads",
+        "TechniquePlacement",
+    ];
     if node.child("Type").map(Node::text) != Some(equipment)
         || equipment == "electricGuitar"
             && !["Name", "LineCount", "Elements"]
@@ -123,15 +202,16 @@ pub(super) fn instrument(node: &Node, equipment: &str) -> bool {
             "Elements" => {
                 container(field)
                     && matches!(field.children.as_slice(), [element]
-                    if element.name == "Element" && container(element) && unique_fields(element, |setting| match setting.name.as_str() {
+                    if element.name == "Element" && container(element)
+                    && (!complete || element.children.len() == 4)
+                    && unique_fields(element, |setting| match setting.name.as_str() {
                         "Name" => scalar(setting, &["Pitched"]),
                         "Type" => scalar(setting, &["pitched"]),
                         "SoundbankName" => empty(setting),
                         "Articulations" => container(setting) && matches!(setting.children.as_slice(), [articulation]
-                            if articulation.name == "Articulation" && fields(articulation, &[
-                                "InputMidiNumbers", "Name", "TechniqueSymbol", "OutputRSESound", "StaffLine",
-                                "OutputMidiNumber", "Noteheads", "TechniquePlacement",
-                            ], |field| match field.name.as_str() {
+                            if articulation.name == "Articulation"
+                            && (!complete || articulation.children.len() == ARTICULATION_FIELDS.len())
+                            && fields(articulation, ARTICULATION_FIELDS, |field| match field.name.as_str() {
                                 "StaffLine" | "OutputMidiNumber" => field.text() == "0",
                                 "Noteheads" => field.text() == "noteheadBlack noteheadHalf noteheadWhole",
                                 "TechniquePlacement" => field.text() == "outside",
@@ -193,6 +273,7 @@ enum EffectProfile {
     Master,
     Steel { gp7_hall: bool },
     CleanElectric,
+    OverdriveElectric,
 }
 
 fn effect_chain(node: &Node, profile: EffectProfile) -> bool {
@@ -200,16 +281,22 @@ fn effect_chain(node: &Node, profile: EffectProfile) -> bool {
 }
 
 fn effects(node: &Node, profile: EffectProfile) -> bool {
-    if node.children.len() > 8 {
+    const OVERDRIVE: [(&str, usize); 3] = [
+        ("E03_OverdriveScreamer", 3),
+        ("A05_StackBritishVintage", 5),
+        ("E30_EqGEq", 8),
+    ];
+    let overdrive = matches!(profile, EffectProfile::OverdriveElectric);
+    if node.children.len() > 8 || overdrive && node.children.len() != OVERDRIVE.len() {
         return false;
     }
     let mut ids = BTreeSet::new();
-    node.children.iter().all(|effect| {
+    node.children.iter().enumerate().all(|(index, effect)| {
         if effect.name != "Effect" || !effect.text().is_empty() {
             return false;
         }
         let Some(id) = effect.attribute("id") else {
-            return empty(effect);
+            return !overdrive && empty(effect);
         };
         let count = match (profile, id) {
             (EffectProfile::Master, "M06_DynamicAnalogDynamic") => 8,
@@ -221,6 +308,11 @@ fn effects(node: &Node, profile: EffectProfile) -> bool {
             (EffectProfile::Steel { .. }, "M04_StudioReverbRoomAmbience") => 5,
             (EffectProfile::Steel { gp7_hall: true }, "M01_StudioReverbHallConcertHall") => 6,
             (EffectProfile::CleanElectric, "A01_ComboTop30") => 8,
+            (EffectProfile::OverdriveElectric, id)
+                if effect.has_only_attribute("id") && id == OVERDRIVE[index].0 =>
+            {
+                OVERDRIVE[index].1
+            }
             _ => return false,
         };
         ids.insert(id)

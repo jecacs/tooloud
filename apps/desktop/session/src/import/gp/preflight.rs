@@ -267,6 +267,19 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
 
 pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issue> {
     let identified = modern::identified(format);
+    let version = optional(root, "GPVersion")?;
+    let explicit_modern_version = modern_gp_major(format).is_some_and(|major| {
+        version.is_some_and(|node| plain_field(node) && gpif_major(node.text()) == Some(major))
+    });
+    let allow_inactive_layout = format == SourceFormat::Gp8
+        && explicit_modern_version
+        && root
+            .children
+            .iter()
+            .filter(|node| node.name == "Score")
+            .take(2)
+            .count()
+            == 1;
     let mut losses = BTreeSet::new();
     let mut review = Review::default();
     extras_with(
@@ -287,7 +300,7 @@ pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issu
         &mut losses,
         "The GPIF contains score metadata, presentation or assets outside the editable profile.",
         |field| {
-            if identified && modern::root(field) {
+            if identified && modern::root(field, allow_inactive_layout) {
                 modern::omit(
                     &mut review,
                     "gpScoreLayout",
@@ -320,13 +333,21 @@ pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issu
             }
         },
     );
-    read_tracks(root, master, format, losses, review)
+    read_tracks(
+        root,
+        master,
+        format,
+        explicit_modern_version,
+        losses,
+        review,
+    )
 }
 
 fn read_tracks(
     root: &Node,
     master: &Node,
     format: SourceFormat,
+    explicit_modern_version: bool,
     mut losses: BTreeSet<&'static str>,
     mut review: Review,
 ) -> Result<Vec<Gpif>, Issue> {
@@ -341,10 +362,6 @@ fn read_tracks(
     }
     let multipart = count > 1;
     let modern_major = modern_gp_major(format);
-    let version = optional(root, "GPVersion")?;
-    let explicit_modern_version = modern_major.is_some_and(|major| {
-        version.is_some_and(|node| plain_field(node) && gpif_major(node.text()) == Some(major))
-    });
     if multipart && modern_major.is_none() {
         return Err(problem(
             "gpTrack",
@@ -373,7 +390,7 @@ fn read_tracks(
         }
         let track = lookup(&track_nodes, id).map_err(|issue| issue.at(location))?;
         tracks.push(
-            track::read(track, location, format, multipart)
+            track::read(track, location, format, explicit_modern_version, multipart)
                 .map_err(|issue| located(issue, location))?,
         );
     }

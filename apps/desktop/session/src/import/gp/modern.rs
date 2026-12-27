@@ -167,7 +167,7 @@ struct ViewPreferences {
     _global_view_current_track_focus_factor: Option<f64>,
 }
 
-pub(super) fn root(node: &Node) -> bool {
+pub(super) fn root(node: &Node, allow_inactive_layout: bool) -> bool {
     match node.name.as_str() {
         "AudioTracks" => empty(node),
         "ScoreViews" => {
@@ -181,7 +181,9 @@ pub(super) fn root(node: &Node) -> bool {
         "Score" => {
             container(node)
                 && unique_fields(node, |field| match field.name.as_str() {
-                    "MultiVoice" => scalar(field, &["", "0>"]),
+                    "MultiVoice" => {
+                        scalar(field, &["", "0>"]) || allow_inactive_layout && scalar(field, &["0"])
+                    }
                     "ScoreSystemsLayout" => plain_field(field) && uints(field),
                     "ScoreSystemsDefaultLayout" => {
                         plain_field(field) && field.text().parse::<u16>().is_ok()
@@ -222,7 +224,13 @@ pub(super) fn master(node: &Node) -> bool {
     node.name == "RSE" && sound::master(node)
 }
 
-pub(super) fn track(node: &Node, track: &Node, format: SourceFormat, program: u8) -> bool {
+pub(super) fn track(
+    node: &Node,
+    track: &Node,
+    format: SourceFormat,
+    overdrive_preset: bool,
+    program: u8,
+) -> bool {
     match node.name.as_str() {
         "Color" => {
             plain_field(node)
@@ -259,8 +267,9 @@ pub(super) fn track(node: &Node, track: &Node, format: SourceFormat, program: u8
                 && node.attribute("ref") == Some("s-gtr6")
         }
         "InstrumentSet" => match (format, program) {
-            (_, 25) => sound::instrument(node, "steelGuitar"),
+            (_, 25) => sound::instrument(node, "steelGuitar", false),
             (SourceFormat::Gp7, 27) => sound::electric_equipment(track),
+            (SourceFormat::Gp8, 29) => overdrive_preset,
             _ => false,
         },
         "Automations" => sound::opening_sound(node, track),
@@ -269,8 +278,17 @@ pub(super) fn track(node: &Node, track: &Node, format: SourceFormat, program: u8
     }
 }
 
-pub(super) fn modern_sound(sound: &Node, track: &Node, format: SourceFormat) -> bool {
-    sound::modern_sound(sound, track, format)
+pub(super) fn modern_sound(
+    sound: &Node,
+    track: &Node,
+    format: SourceFormat,
+    allow_overdrive: bool,
+) -> bool {
+    sound::modern_sound(sound, track, format, allow_overdrive)
+}
+
+pub(super) fn repeated_overdrive_settings(track: &Node) -> bool {
+    sound::repeated_overdrive_settings(track)
 }
 
 pub(super) fn track_layout(name: &str) -> bool {

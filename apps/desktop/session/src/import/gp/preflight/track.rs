@@ -16,6 +16,7 @@ pub(super) fn read(
     track: &Node,
     track_location: Location,
     format: SourceFormat,
+    explicit_modern_version: bool,
     multipart: bool,
 ) -> Result<Track<'_>, Issue> {
     let identified = modern::identified(format);
@@ -39,7 +40,17 @@ pub(super) fn read(
             ));
         }
     }
-    let program = program(track, &mut losses, &mut review, track_location, format)?;
+    let explicit_gp8 = format == SourceFormat::Gp8 && explicit_modern_version;
+    let repeated_overdrive_settings = explicit_gp8 && modern::repeated_overdrive_settings(track);
+    let (program, modern_preset) = program(
+        track,
+        &mut losses,
+        &mut review,
+        track_location,
+        format,
+        explicit_gp8 && !repeated_overdrive_settings,
+    )?;
+    let overdrive_preset = explicit_gp8 && program == 29 && modern_preset;
     extras_with(
         track,
         &[
@@ -59,7 +70,11 @@ pub(super) fn read(
             if gpx && field.name == "Properties" {
                 return true;
             }
-            if !identified || !modern::track(field, track, format, program) {
+            if !identified
+                || repeated_overdrive_settings
+                    && matches!(field.name.as_str(), "InstrumentSet" | "Automations")
+                || !modern::track(field, track, format, overdrive_preset, program)
+            {
                 return false;
             }
             if modern::track_layout(&field.name) {
@@ -257,7 +272,8 @@ fn program(
     review: &mut Review,
     location: Location,
     format: SourceFormat,
-) -> Result<u8, Issue> {
+    allow_overdrive: bool,
+) -> Result<(u8, bool), Issue> {
     let mut declared = BTreeSet::new();
     let mut nondefault_route = false;
     for name in ["GeneralMidi", "MidiConnection", "MIDISettings"] {
@@ -319,6 +335,7 @@ fn program(
             );
         }
     }
+    let mut modern_preset = false;
     if let Some(sounds) = optional(track, "Sounds")? {
         for sound in &sounds.children {
             if sound.name == "Sound"
@@ -328,10 +345,11 @@ fn program(
             }
         }
         if !plain_sound_metadata(sounds, review, location)? {
-            let modern_preset = modern::identified(format)
+            modern_preset = modern::identified(format)
                 && !sounds.has_attributes()
                 && sounds.text().is_empty()
-                && matches!(sounds.children.as_slice(), [sound] if sound.name == "Sound" && modern::modern_sound(sound, track, format));
+                && matches!(sounds.children.as_slice(), [sound] if sound.name == "Sound"
+                    && modern::modern_sound(sound, track, format, allow_overdrive));
             if modern_preset {
                 if sounds.children[0].children.iter().any(|field| {
                     matches!(field.name.as_str(), "Name" | "Label") && !field.text().is_empty()
@@ -378,7 +396,7 @@ fn program(
             .at(location),
         );
     }
-    Ok(program)
+    Ok((program, modern_preset))
 }
 
 fn plain_sound_metadata(

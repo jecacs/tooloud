@@ -475,6 +475,42 @@ fn clean_electric_preset_needs_matching_static_facts() {
 }
 
 #[test]
+fn steel_preset_retains_the_existing_effect_profile() {
+    let steel = guitar(3, 25).replace(
+        "</Track>",
+        r#"<InstrumentSet><Type>steelGuitar</Type></InstrumentSet>
+        <Sounds><Sound><Name>Steel practice</Name>
+        <Path>Stringed/Acoustic Guitars/Steel Guitar</Path><Role>Factory</Role>
+        <MIDI><Program>25</Program></MIDI>
+        <RSE><SoundbankPatch>D-Steel</SoundbankPatch><EffectChain>
+        <Effect id="M07_DynamicClassicDynamic"><Parameters>0.5 0.6 0.7</Parameters></Effect>
+        </EffectChain></RSE></Sound></Sounds></Track>"#,
+    );
+    for (version, format) in [("7", SourceFormat::Gp7), ("8", SourceFormat::Gp8)] {
+        let version = format!("<GPVersion>{version}</GPVersion>");
+        let xml = exercise(&version, "9 3", &steel, "0 1");
+        let tracks = inspect(&xml, format).unwrap();
+        assert!(tracks[1].review.losses.is_empty());
+        assert_eq!(tracks[1].program, 25);
+        assert!(
+            tracks[1].review.warnings.iter().any(|issue| {
+                issue.code == "gpStaticSound" && issue.location.unwrap().part == 2
+            })
+        );
+
+        let hall = xml.replace(
+            "</EffectChain>",
+            r#"<Effect id="M01_StudioReverbHallConcertHall"><Parameters>0 0 0.5 0.5 1 1</Parameters></Effect></EffectChain>"#,
+        );
+        let tracks = inspect(&hall, format).unwrap();
+        assert_eq!(
+            tracks[1].review.losses.is_empty(),
+            format == SourceFormat::Gp7
+        );
+    }
+}
+
+#[test]
 fn part_configuration_discloses_only_actual_slash_parts() {
     let mut config = vec![
         0, 0, 0, 3, // score view count
