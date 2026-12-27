@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Direct score zoom.** Open the [zoom menu](apps/desktop/README.md#choose-a-zoom-level), highlight 200% while 125% remains checked and cancel. Check the same note in both views after a committed change.
+
 **27 December 2026 · Linux guitar import.** [Review a standard guitar with a static Overdrive preset](docs/compatibility/import-modern.md#standard-guitar-with-overdrive). Confirm the omissions, open the score and change a fret. Repeat with a different voice or sound automation and verify that the current project stays intact. The Linux session still makes the final eligibility decision.
 
 **27 December 2026 · Workspace and tuning.** Start in [Electric guitar](apps/desktop/README.md#retune-an-electric-guitar). Press F5 twice, then F6 to open Track. Lower all strings by a semitone, keep the fingering and undo once. Check [pane shortcuts](docs/compatibility/score-workspace.md#pane-shortcuts) with a pending digit and [tuning bounds](docs/compatibility/electric-tuning.md#move-all-strings) on the outer strings. The next selection check in [UI-04](docs/plan/ui.md#ui-04) separates beats from whole bars. Native Mac verification remains open.

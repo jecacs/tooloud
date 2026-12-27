@@ -40,6 +40,7 @@ import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { type ActivateTrack, TrackButtons } from "./workspace/TrackButtons.tsx";
 import { ScoreTuningButton, TrackTuning, TuningDialog } from "./workspace/TuningDialog.tsx";
+import { ZoomMenu } from "./workspace/ZoomMenu.tsx";
 import "./workspace/frame.css";
 
 const SCORES = [
@@ -451,7 +452,15 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
             <Tool label="Smaller" hint={`${command}−`} disabled={size === 0} onUse={() => setSize(smaller)}>
               <Icon name="minus" />
             </Tool>
-            <output aria-label="Size of the score">{percent} %</output>
+            <ZoomMenu
+              key={state?.page.score.session}
+              sizes={SIZES}
+              size={size}
+              onSelect={setSize}
+              disabled={Boolean(
+                songDraft || sectionDraft || tuningDraft || importPanelOpen || chooserOpen(editor, state),
+              )}
+            />
             <Tool
               label="Larger"
               hint={`${command}+`}

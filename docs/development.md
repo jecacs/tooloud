@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Direct score zoom.** The [score zoom menu](../apps/desktop/README.md#choose-a-zoom-level) uses the same six sizes as the toolbar steps. Fit modes and custom percentages remain open.
+
 **27 December 2026 · S3 on Linux.** Check [GP8 static electric sound settings](compatibility/import-modern.md#standard-guitar-with-overdrive) against written notes, strings and frets. Continue to require full session approval. Unqualified tunings, additional voices and changing sounds retain their existing restrictions. Native Mac import remains open.
 
 **27 December 2026 · Workspace and tuning.** [Switch panes from the score](compatibility/score-workspace.md#pane-shortcuts) and [transpose an electric guitar tuning](compatibility/electric-tuning.md#move-all-strings). These pane and draft controls are local to the window. Confirmation uses the existing checked retune command. The first open [UI-04 selection check](plan/ui.md#ui-04) protects adjacent beats before partial-range changes.

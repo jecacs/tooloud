@@ -159,6 +159,12 @@ The display shows the active instrument, the current bar and the total written l
 
 On a wide display the time reading uses the same sample clock as the playhead. It gives elapsed time in the full performance and total duration. Starting later in the score and wrapping a loop use that same timeline. The reading disappears on Stop or if a valid timing map is missing. In a compact window the display favors the instrument, position, scope and meter. The [display tests](test/transport-display.chrome.ts) exercise both supported test rates, loop boundaries, narrow windows and interrupted playback.
 
+## Choose a zoom level
+
+Click the percentage between the minus and plus buttons. A check shows the current scale. Move the pointer or press Up and Down to highlight another size. Click a value or press Enter to apply it. Escape closes the list without changing the score.
+
+Choose 60%, 80%, 100%, 125%, 160% or 200%. The toolbar buttons and zoom keys use those same steps. Try selecting a note at 100%, changing to 200% and returning to 100%. The same note should remain selected on the staff and in TAB.
+
 ## Pan a fixed page
 
 The sheet starts in flowing mode. The **Fixed page width** button next to **Larger** keeps a fixed engraving width while the surrounding panes open or close. It belongs to this window. It does not change the score or add an Undo step. The width is 1280 CSS pixels at 100%, 1600 at 125% and 2560 at 200%. Dense measures may need additional space.

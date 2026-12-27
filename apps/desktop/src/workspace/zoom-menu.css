@@ -1,0 +1,46 @@
+.score-zoom {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+.size .zoom-readout {
+  width: 39px;
+}
+
+.size .zoom-readout:where([aria-expanded="true"]) {
+  background: var(--panel-deep);
+  border-color: var(--panel-rule);
+}
+
+.zoom-menu {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-start: 0;
+  width: 85px;
+  padding: 3px;
+  border: 1px solid var(--panel-rule);
+  border-radius: 4px;
+  background: var(--panel-deep);
+  box-shadow: 0 4px 12px rgb(23 26 29 / 40%);
+}
+
+.size .zoom-menu button {
+  display: flex;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 23px;
+  padding-inline: 5px;
+  border: 0;
+  background: transparent;
+}
+
+.size .zoom-menu button:focus {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.zoom-check {
+  width: 13px;
+  font-weight: 700;
+}

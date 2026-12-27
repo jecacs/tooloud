@@ -606,6 +606,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Global view",
       "Inspector",
       "Smaller",
+      "Size of the score",
       "Larger",
       "Fixed page width",
       "Undo",
