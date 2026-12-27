@@ -11,7 +11,7 @@ import {
 } from "react";
 import { currentStop, type Editor } from "../editor/editor.ts";
 import { gestureFor } from "../editor/keys.ts";
-import type { OverviewChannel } from "../session/overview.ts";
+import type { OverviewChannel, OverviewMeasure } from "../session/overview.ts";
 import type { BarPoint } from "../session/protocol.ts";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { containsBar } from "./MeasureSelection.tsx";
@@ -37,6 +37,17 @@ interface Drag {
 
 const mapTarget = (element: EventTarget | null) =>
   element instanceof Element ? element.closest<HTMLButtonElement>("button[data-map-bar]") : null;
+
+function plainClick(event: MouseEvent): boolean {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey
+  );
+}
 
 export function GlobalView({
   editor,
@@ -115,6 +126,13 @@ export function GlobalView({
   function select(point: BarPoint, extend: boolean) {
     const anchor = extend ? (state.range?.anchor ?? { measure: stop.measure, number: stop.number }) : point;
     selectRange(anchor, point, score);
+  }
+
+  function selectSection(marker: OverviewMeasure) {
+    const origin = document.activeElement;
+    void editor.selectSection(marker, score).then((selected) => {
+      if (selected && document.activeElement === origin) focusScore();
+    });
   }
 
   function pointFor(button: HTMLButtonElement | null) {
@@ -341,7 +359,13 @@ export function GlobalView({
                       aria-description={marker}
                       aria-pressed={Boolean(state.range && containsBar(state.range, number))}
                       title={marker === undefined ? label : `${label} · ${marker}`}
-                      onClick={(event) => select(point, event.shiftKey)}
+                      onClick={(event) => {
+                        if (section !== undefined && event.detail > 1 && plainClick(event)) return;
+                        select(point, event.shiftKey);
+                      }}
+                      onDoubleClick={(event) => {
+                        if (section !== undefined && plainClick(event)) selectSection({ ...point, section });
+                      }}
                     >
                       {number}
                     </button>

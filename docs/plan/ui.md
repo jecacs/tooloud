@@ -111,6 +111,8 @@ The [single-tone keyboard checks](../../apps/desktop/test/technique-keys.chrome.
 
 **Linux checkpoint.** [Read the track map](../../apps/desktop/README.md#read-the-track-map). [Jump across a song](../../apps/desktop/README.md#jump-across-a-song) uses bounded per-track activity and checked navigation. [Mix the preview](../../apps/desktop/README.md#mix-the-preview) covers per-track mute, solo, volume and pan. [Section markers](../../apps/desktop/README.md#mark-a-section) identify written bars on the sheet and map. Track creation, reordering and persisted mix settings remain open.
 
+[Section navigation](../../apps/desktop/test/section-navigation.chrome.ts) uses written marker positions and a checked view of bars outside the current drawing. Test the next and previous shortcuts with the map hidden. Select a written section without changing the playback range already in use.
+
 ### UI-07
 
 **Score page and typography.** Share the layout contract from UI-02. Coordinate with UI-05 for metadata. Own the page presentation and notation adapter changes in a separate turn from UI-02.

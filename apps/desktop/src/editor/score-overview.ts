@@ -13,6 +13,24 @@ import { sectionLabelError } from "./section-label.ts";
 
 export const OVERVIEW_WAIT_MS = 5000;
 
+export async function requestOverview(port: Pick<SessionPort, "overview">, request: OverviewCall): Promise<Overview> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = port.overview?.(request, abort.signal);
+    if (!answer) throw new Error("Score overview is unavailable.");
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("No score overview came."));
+        abort.abort();
+      }, OVERVIEW_WAIT_MS);
+    });
+    return await Promise.race([answer, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const sameScore = (key: OverviewCall, score: ScoreWindow): boolean =>
   key.session === score.session && key.revision === score.revision;
 
@@ -57,7 +75,7 @@ function isSection(value: unknown): value is string {
 
 const isCount = (value: number): boolean => Number.isSafeInteger(value) && value >= 0;
 
-function verifiedOverview(data: Overview, key: OverviewCall, score: ScoreWindow): Overview | null {
+export function verifiedOverview(data: Overview, key: OverviewCall, score: ScoreWindow): Overview | null {
   const length = Math.min(key.count, score.measureCount - key.first + 1);
   if (
     !data ||
@@ -216,19 +234,9 @@ export class ScoreOverview implements OverviewChannel {
   }
 
   async #read(wanted: OverviewState): Promise<void> {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const { session, revision, first, count } = wanted;
-      const answer = this.port.overview?.({ session, revision, first, count }, abort.signal);
-      if (!answer) throw new Error("Score overview is unavailable.");
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error("No score overview came."));
-          abort.abort();
-        }, OVERVIEW_WAIT_MS);
-      });
-      const reply = await Promise.race([answer, deadline]);
+      const reply = await requestOverview(this.port, { session, revision, first, count });
       const score = this.live();
       if (this.#state !== wanted || !score || !sameScore(wanted, score)) return;
       const data = verifiedOverview(reply, wanted, score);
@@ -236,7 +244,6 @@ export class ScoreOverview implements OverviewChannel {
     } catch {
       if (this.#state === wanted) this.#publish({ ...wanted, status: "error", data: null });
     } finally {
-      clearTimeout(timer);
       this.#reading = false;
       this.#pump();
     }

@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**27 December 2026 · Written section navigation.** Use [adjacent section shortcuts and range selection](../apps/desktop/README.md#jump-between-sections) across written bars. Section names can repeat. Playback order and written range remain separate.
+
 **27 December 2026 · Single-tone shortcuts.** [Single-tone keys](../apps/desktop/README.md#use-the-editing-palette) share the palette commands and the selected note identity. Beat ranges and incoming tie editing remain separate.
 
 **27 December 2026 · Direct score zoom.** The [score zoom menu](../apps/desktop/README.md#choose-a-zoom-level) uses the same six sizes as the toolbar steps. Fit modes and custom percentages remain open.

@@ -66,6 +66,7 @@ import {
   printedSections,
 } from "./PrintedSections.tsx";
 import { ScoreHeading } from "./ScoreHeading.tsx";
+import { sectionDirection } from "./section-navigation.ts";
 import { describe, pitchText } from "./words.ts";
 
 const placementOf = ({ session, measures }: ScoreWindow, part: string): string =>
@@ -884,6 +885,14 @@ export function Score({
     if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.key === "Process") return;
     contextTicket.current += 1;
     const live = editor.state();
+    const direction = sectionDirection(event);
+    if (direction) {
+      event.preventDefault();
+      if (live && live === state && !event.repeat && !targetHidden() && readyForBars(live)) {
+        void editor.jumpSection(live, direction);
+      }
+      return;
+    }
     if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !event.repeat && current) {
       if (targetHidden()) {
         event.preventDefault();

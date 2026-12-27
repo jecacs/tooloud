@@ -19,7 +19,7 @@ import { type PlaybackState, Player } from "../playback/player.ts";
 import type { TrackMix } from "../playback/track-mix.ts";
 import { MAX_BAR_RANGE } from "../playback/transport.ts";
 import { startScore } from "../session/import.ts";
-import type { Overview, OverviewChannel } from "../session/overview.ts";
+import type { Overview, OverviewChannel, OverviewMeasure } from "../session/overview.ts";
 import { CallError } from "../session/port.ts";
 import {
   type Action,
@@ -50,8 +50,9 @@ import {
 
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
-import { overviewAgreesWithPage, ScoreOverview } from "./score-overview.ts";
+import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
+import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
 import {
   ELECTRIC_HIGHEST_FRET,
@@ -434,6 +435,7 @@ export class Editor {
   #queued = 0;
   /** Includes work already removed from the gesture queue but still awaiting its answer. */
   #pending = 0;
+  #sectionReading = false;
   #importGeneration = 0n;
   #importDecision: { readonly token: string; readonly operation: string } | null = null;
   #accepting = false;
@@ -1948,6 +1950,110 @@ export class Editor {
     return this.#enqueueNavigation(source, staff);
   }
 
+  /** Places the caret at the first stop of the adjacent written marker on the current staff. */
+  jumpSection(source: EditorState, direction: SectionDirection): Promise<boolean> {
+    return this.#withSectionRead(source, async (current) => {
+      const { score, staff } = source.page;
+      const limit = direction === 1 ? score.measureCount : 1;
+      for await (const { bars, summary } of this.#sectionWindows(score, currentStop(source).number, limit, current)) {
+        if (!current()) return false;
+        const marker = bars.find(({ section }) => section !== undefined);
+        if (!marker) continue;
+        const moved = summary
+          ? await this.#navigateOverview(source, staff, marker, summary, () => !current())
+          : await this.#navigate(source, staff, marker, () => !current(), false);
+        if (moved) this.#lostTargetThrough = 0;
+        return moved;
+      }
+      return false;
+    });
+  }
+
+  /** Selects a written section without moving the caret or showing another page. */
+  selectSection(point: OverviewMeasure, score: ScoreWindow): Promise<boolean> {
+    const source = this.#state;
+    const anchor = score.measures.find((bar) => sameBar(bar, point));
+    if (!source || source.page.score !== score || anchor?.section === undefined || anchor.section !== point.section) {
+      return Promise.resolve(false);
+    }
+    return this.#withSectionRead(source, async (current) => {
+      const limit = Math.min(score.measureCount, anchor.number + MAX_BAR_RANGE);
+      let focus: BarPoint = anchor;
+      let through = anchor.number;
+      const summaries: Overview[] = [];
+      scan: for await (const { bars, summary } of this.#sectionWindows(score, anchor.number, limit, current)) {
+        if (!current()) return false;
+        if (summary) summaries.push(summary);
+        for (const bar of bars) {
+          through = bar.number;
+          if (bar.section !== undefined) break scan;
+          focus = bar;
+        }
+      }
+      if (!current()) return false;
+      if (summaries.length && !(await this.#verifySectionPages(source, summaries, through, current))) return false;
+      if (!current()) return false;
+      if (focus.number - anchor.number >= MAX_BAR_RANGE) {
+        this.#barNotice(`Select up to ${MAX_BAR_RANGE} bars.`);
+        return false;
+      }
+      this.#setRange(anchor, focus);
+      return true;
+    });
+  }
+
+  /** Check every offscreen bar through the claimed boundary, including the terminating marker. */
+  async #verifySectionPages(
+    source: EditorState,
+    summaries: readonly Overview[],
+    through: number,
+    current: () => boolean,
+  ): Promise<boolean> {
+    const bars = summaries.flatMap(({ measures }) => measures.filter(({ number }) => number <= through));
+    for (let offset = 0; offset < bars.length; offset += WINDOW) {
+      const point = bars[offset];
+      if (!point || !current()) return false;
+      const request = {
+        ...this.#request({ number: point.number, onset: "first" }),
+        first: point.number,
+        count: Math.min(WINDOW, bars.length - offset),
+      };
+      const checked = await this.#readOverviewPage(source, request, point, summaries, () => !current());
+      if (!checked || !current()) return false;
+    }
+    return true;
+  }
+
+  async #withSectionRead(source: EditorState, work: (current: () => boolean) => Promise<boolean>): Promise<boolean> {
+    const current = () =>
+      this.#state === source &&
+      !source.barDecision &&
+      (!source.problem || source.problem.kind === "refused") &&
+      !this.#inputBlock("using a section") &&
+      !this.#barBlock(false);
+    if (this.#sectionReading || !current()) return false;
+    this.#sectionReading = true;
+    try {
+      return await work(current);
+    } catch {
+      if (current()) this.#barNotice(STALE_BARS);
+      return false;
+    } finally {
+      this.#sectionReading = false;
+    }
+  }
+
+  #sectionWindows(score: ScoreWindow, origin: number, limit: number, current: () => boolean) {
+    return writtenBarWindows(score, origin, limit, async (call) => {
+      if (!current()) return null;
+      const reply = await requestOverview(this.#port, call);
+      if (!current()) return null;
+      const summary = verifiedOverview(reply, call, score);
+      if (!summary) throw new Error(STALE_BARS);
+      return summary;
+    });
+  }
+
   #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
     const page = this.#state?.page;
     if (!page) return Promise.resolve(false);
@@ -1991,7 +2097,13 @@ export class Editor {
           }
           move.placed =
             offPage && summary
-              ? await this.#navigateOverview(before, target, offPage, summary, () => interrupted)
+              ? await this.#navigateOverview(
+                  before,
+                  target,
+                  offPage,
+                  summary,
+                  () => interrupted || this.#overview.target(source, target, offPage) !== summary,
+                )
               : await this.#navigate(before, target, bar, () => interrupted, guardDraft);
           if (move.placed) this.#lostTargetThrough = 0;
         } finally {
@@ -2014,30 +2126,33 @@ export class Editor {
     summary: Overview,
     interrupted: () => boolean,
   ): Promise<boolean> {
-    const { page } = before;
-    const { score } = page;
     const wanted = this.#request({ number: point.number, onset: "first" }, point.number);
-    const first = Math.min(wanted.first, Math.max(1, score.measureCount - wanted.count + 1));
+    const first = Math.min(wanted.first, Math.max(1, before.page.score.measureCount - wanted.count + 1));
     const request = { ...wanted, first, staff };
-    const reply = await withinProjectWait(() => this.#port.read(score.session, request), "No score page came.");
-    if (
-      interrupted() ||
-      this.#barBlock(false) ||
-      this.#now().page !== page ||
-      this.#overview.target(score, staff, point) !== summary
-    ) {
-      return false;
-    }
-    if (!overviewNavigationPage(reply, page, request, point, summary)) {
-      this.#barNotice(STALE_BARS);
-      return false;
-    }
+    const next = await this.#readOverviewPage(before, request, point, [summary], interrupted);
+    if (!next || interrupted() || this.#barBlock(false) || this.#now().page !== before.page) return false;
     this.#barConfirmation = null;
-    // Like a local track switch, a read cannot change project or history metadata.
-    const next = { ...page, score: reply.score, staff, stops: reply.stops, caret: reply.caret };
     if (!this.#show(next, next.caret, { range: null, barDecision: null, barNotice: null })) return false;
     this.#select();
     return true;
+  }
+
+  async #readOverviewPage(
+    before: EditorState,
+    request: PageRequest,
+    point: BarPoint,
+    summaries: readonly Overview[],
+    interrupted: () => boolean,
+  ): Promise<Page | null> {
+    const { page } = before;
+    const reply = await withinProjectWait(() => this.#port.read(page.score.session, request), "No score page came.");
+    if (interrupted() || this.#barBlock(false) || this.#now().page !== page) return null;
+    if (!overviewNavigationPage(reply, page, request, point, summaries)) {
+      this.#barNotice(STALE_BARS);
+      return null;
+    }
+    // Like a local track switch, a read cannot change project or history metadata.
+    return { ...page, score: reply.score, staff: reply.staff, stops: reply.stops, caret: reply.caret };
   }
 
   async #navigate(
@@ -3257,13 +3372,13 @@ function navigationPage(
   return navigationPlacement(page, score, active, point, onset, step);
 }
 
-/** A checked overview jump may install a new projection of the same accepted score. */
+/** Check a projection of the same accepted score against its overview evidence. */
 function overviewNavigationPage(
   page: Page,
   before: Page,
   request: PageRequest,
   point: BarPoint,
-  summary: Overview,
+  summaries: readonly Overview[],
 ): boolean {
   const score = page?.score;
   const source = before.score;
@@ -3289,7 +3404,9 @@ function overviewNavigationPage(
     if (
       names.has(head.measure) ||
       (matching &&
-        (matching.measure !== head.measure || JSON.stringify(matching.meter) !== JSON.stringify(head.meter))) ||
+        (matching.measure !== head.measure ||
+          matching.section !== head.section ||
+          JSON.stringify(matching.meter) !== JSON.stringify(head.meter))) ||
       (previousIndex !== undefined && source.measures[previousIndex]?.number !== head.number)
     ) {
       return false;
@@ -3342,7 +3459,7 @@ function overviewNavigationPage(
   const active = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
   return (
     !!active &&
-    overviewAgreesWithPage(summary, score) &&
+    summaries.every((summary) => overviewAgreesWithPage(summary, score)) &&
     navigationPlacement(page, score, active, point, null, request.step)
   );
 }

@@ -102,6 +102,12 @@ Return to the first bar. Point at **Verse** on the sheet to highlight the name i
 
 Marks stay with their measures when earlier bars are inserted. Save the project to keep them. Read [section storage and editing](../../docs/compatibility/sections.md) before opening the project in an older build.
 
+## Jump between sections
+
+With the score focused, press **Ctrl+Alt+Right** on Linux or **Option+Command+Right** on macOS to go to the next section. Use Left with the same modifiers to go back. A jump uses the next or previous marked bar in written order, even when two names match or Global view is hidden. At the ends, the cursor stays put. The operating system may reserve a key combination.
+
+In the detailed Global view grid, double-click a marked bar number to select that section. With markers at bars 1, 5 and 17, double-click 5 to select bars 5–16. The last section ends at the end of the score. The existing limit of 64 selected bars applies. Check the displayed track scope before editing. Selecting a section does not start a loop.
+
 ## Jump across a song
 
 Choose **Guitar riff, 256 bars**. In **Global view**, find the thin colored lanes above the detailed grid. The outline shows the bars on the sheet. Point at a lane to inspect the track, bar and counts. Click bar 17 to bring bars 9–24 onto the sheet. Click the last bar to reach 256, then the first to return. In **Guitar duo, 20 bars**, click bar 17 in the lower lane to go directly to Guitar 2.
@@ -320,7 +326,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Workspace | `F5`, `F6` | Show Song or Track, or hide the current inspector page |
 | Score | `Shift+←`, `Shift+→` | Extend a selection by **whole bars**. Delete clears the selected bars within the displayed scope. |
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
-| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Another editing or navigation gesture enters it first. |
+| TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Ordinary beat navigation enters the digit. Finish it with Enter or cancel with Escape before using a section shortcut. |
 | TAB | `↑` `↓` | Another string |
 | Staff | `A`–`G` | Write the nearest pitch of that name in the key |
 | Staff | `↑` `↓`, `Enter` | Pick a line or a space, then write its pitch or give it to the selected note |
@@ -333,6 +339,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
 | Both | `R`, `Delete` | A rest, or remove the note when no bar range is selected |
 | Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone |
+| Score | `Ctrl+Alt+←` / `→` on Linux, `Option+Command+←` / `→` on macOS | Move to the previous or next marked bar |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |
 | Window | `Ctrl+=` `Ctrl+-` `Ctrl+0` | Size of the score |
