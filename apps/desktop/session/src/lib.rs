@@ -16,6 +16,8 @@ mod measures;
 mod names;
 mod overview;
 mod page;
+mod passage;
+mod passage_host;
 mod preview;
 mod project;
 mod protocol;
@@ -41,9 +43,11 @@ pub use import_session::{
     ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall, ImportSelectionCall,
     ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall,
 };
-use measures::{Clipboard, Plan};
+use measures::Clipboard;
 use names::Names;
 use page::{Wish, unknown};
+pub use passage::Passage;
+use passage_host::PassageClipboard;
 pub use preview::{Preview, PreviewCall};
 use project::{
     CheckedClose, CloseBinding, Document, Library, PendingRecovery, ProjectOperation,
@@ -67,6 +71,8 @@ pub struct Host {
     imports: Imports,
     library: Option<Library>,
     recovery: Option<PendingRecovery>,
+    /// Captured musical values remain available after their source tab closes.
+    beat_clipboard: Option<PassageClipboard>,
 }
 
 /// One call as a line of JSON.
@@ -133,14 +139,18 @@ impl Host {
     /// Hands one action to the core and shows the score as it is afterwards.
     pub fn submit(&mut self, call: SubmitCall) -> Result<Submitted, CallError> {
         self.imports.expire_idle();
-        let session = self.session(&call.intent.session)?;
+        let session = self
+            .sessions
+            .get_mut(&call.intent.session)
+            .ok_or_else(documents::closed_session)?;
         let mut wish = session.wish(&call.page)?;
+        let beats = matches!(call.intent.action, Action::Beats { .. });
         let bar = match &call.intent.action {
             Action::Bars(action) => action.location(),
             _ => None,
         };
         let before = session.revision();
-        let (reply, restored) = session.submit(call.intent, &wish)?;
+        let (reply, restored) = session.submit(call.intent, &wish, &mut self.beat_clipboard)?;
         wish.reclamp(session.snapshot());
         if let Some(span) = restored {
             wish.follow(session.snapshot(), &span);
@@ -154,7 +164,16 @@ impl Host {
         if session.revision() != before {
             self.invalidate_choices(&page.score.session);
         }
-        Ok(Submitted { reply, page })
+        let beat_clipboard = self
+            .beat_clipboard
+            .as_ref()
+            .filter(|_| beats)
+            .map(PassageClipboard::status);
+        Ok(Submitted {
+            reply,
+            page,
+            beat_clipboard,
+        })
     }
 
     /// Plans MIDI preview from the exact committed revision.
@@ -237,6 +256,25 @@ enum Refused {
     Action(Refusal),
 }
 
+enum SubmissionPlan {
+    Copy(ClipboardUpdate),
+    Change(CoreAction, Option<ClipboardUpdate>),
+}
+
+enum ClipboardUpdate {
+    Bars(Clipboard),
+    Beats(PassageClipboard),
+}
+
+impl ClipboardUpdate {
+    fn publish(self, bars: &mut Option<Clipboard>, beats: &mut Option<PassageClipboard>) {
+        match self {
+            Self::Bars(capture) => *bars = Some(capture),
+            Self::Beats(capture) => *beats = Some(capture),
+        }
+    }
+}
+
 impl From<CallError> for Refused {
     fn from(error: CallError) -> Self {
         Self::Call(error)
@@ -314,6 +352,7 @@ impl Session {
         &mut self,
         intent: Intent,
         wish: &Wish,
+        beat_clipboard: &mut Option<PassageClipboard>,
     ) -> Result<(Reply, Option<RegionSpan>), CallError> {
         self.editor.ensure_available()?;
         let operation = operation(&intent.operation)?;
@@ -342,8 +381,9 @@ impl Session {
                     None,
                 ));
             }
-            None => match self.plan(&intent, wish) {
-                Ok(Plan::Copy(clipboard)) => {
+            // Only a new intent checks the current window clipboard.
+            None => match self.plan(&intent, wish, beat_clipboard.as_ref()) {
+                Ok(SubmissionPlan::Copy(clipboard)) => {
                     if self.editor.clipboard_operation_used(operation)? {
                         return Ok((conflicting_edit(operation), None));
                     }
@@ -352,11 +392,11 @@ impl Session {
                         revision: current.get().to_string(),
                         change: Change::Unchanged,
                     };
-                    self.clipboard = Some(clipboard);
+                    clipboard.publish(&mut self.clipboard, beat_clipboard);
                     self.copies.insert(operation, (intent, reply.clone()));
                     return Ok((reply, None));
                 }
-                Ok(Plan::Change(action, clipboard)) => {
+                Ok(SubmissionPlan::Change(action, clipboard)) => {
                     let request = Request {
                         project: self.snapshot().id(),
                         session: self.editor.session(),
@@ -486,8 +526,22 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_))
+                            if matches!(intent.action, Action::Beats { .. }) =>
+                        {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "beatStorageLimit",
+                                "This edit exceeds a local project limit. Select fewer beats or remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::OperationConflict)
-                            if retuning || matches!(intent.action, Action::Bars(_)) =>
+                            if retuning
+                                || matches!(
+                                    intent.action,
+                                    Action::Bars(_) | Action::Beats { .. }
+                                ) =>
                         {
                             return Ok((conflicting_edit(operation), None));
                         }
@@ -495,9 +549,9 @@ impl Session {
                     };
                     if self.revision() != current {
                         self.last_operation = Some(intent.operation.clone());
-                    }
-                    if let Some(clipboard) = clipboard {
-                        self.clipboard = Some(clipboard);
+                        if let Some(clipboard) = clipboard {
+                            clipboard.publish(&mut self.clipboard, beat_clipboard);
+                        }
                     }
                     self.accepted
                         .insert(operation, (intent.clone(), receipt.clone()));
@@ -592,7 +646,12 @@ impl Session {
         Some(instrument.fingerings_for(sounding.midi()))
     }
 
-    fn plan(&mut self, intent: &Intent, wish: &Wish) -> Result<Plan, Refused> {
+    fn plan(
+        &mut self,
+        intent: &Intent,
+        wish: &Wish,
+        beat_clipboard: Option<&PassageClipboard>,
+    ) -> Result<SubmissionPlan, Refused> {
         let action = match &intent.action {
             Action::Undo => CoreAction::Undo,
             Action::Redo => CoreAction::Redo,
@@ -604,6 +663,25 @@ impl Session {
                     &intent.operation,
                     self.clipboard.as_ref(),
                 )
+                .map(|plan| match plan {
+                    measures::Plan::Copy(capture) => {
+                        SubmissionPlan::Copy(ClipboardUpdate::Bars(capture))
+                    }
+                    measures::Plan::Change(action, capture) => {
+                        SubmissionPlan::Change(action, capture.map(ClipboardUpdate::Bars))
+                    }
+                })
+                .map_err(Refused::Action);
+            }
+            Action::Beats { passage } => {
+                return passage_host::plan(
+                    self.snapshot(),
+                    &self.names,
+                    wish.active(),
+                    intent,
+                    passage,
+                    beat_clipboard,
+                )
                 .map_err(Refused::Action);
             }
             Action::Edit { edits } => {
@@ -614,7 +692,7 @@ impl Session {
                         wish.staff(),
                         edit,
                     )
-                    .map(|action| Plan::Change(action, None))
+                    .map(|action| SubmissionPlan::Change(action, None))
                     .map_err(Refused::Action);
                 }
                 if edits
@@ -664,7 +742,7 @@ impl Session {
                 }
             }
         };
-        Ok(Plan::Change(action, None))
+        Ok(SubmissionPlan::Change(action, None))
     }
 
     fn command(&self, edit: &Edit, before: &[Command], wish: &Wish) -> Result<Command, Refused> {

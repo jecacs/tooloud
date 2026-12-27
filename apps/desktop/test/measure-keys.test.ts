@@ -25,7 +25,16 @@ test.each([false, true])("bar commands use the platform shortcut modifier (mac=%
     expect(gestureFor(key(letter, { ...command, isComposing: true }), mac)).toBeNull();
     expect(gestureFor(key(letter, { ctrlKey: true, metaKey: true }), mac)).toBeNull();
   }
-  expect(gestureFor(key("C", { ...command, shiftKey: true }), mac)).toBeNull();
+  for (const [letter, action] of [
+    ["C", "copy"],
+    ["X", "cut"],
+  ] as const) {
+    const chord = key(letter, { ...command, shiftKey: true });
+    expect(gestureFor(chord, mac)).toEqual({ do: "bars", command: action });
+    expect(gestureFor(chord, mac, "map")).toBeNull();
+    expect(gestureFor({ ...chord, repeat: true }, mac)).toBeNull();
+    expect(gestureFor({ ...chord, isComposing: true }, mac)).toBeNull();
+  }
   expect(gestureFor(key("м", { ...command, code: "KeyV" }), mac)).toEqual({ do: "bars", command: "paste" });
   expect(gestureFor(key("V", { ...command, shiftKey: true }), mac)).toEqual({ do: "bars", command: "pasteInsert" });
   expect(gestureFor(key("a", command), mac)).toEqual({ do: "selectAllBars" });

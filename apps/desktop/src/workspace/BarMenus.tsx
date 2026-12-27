@@ -3,6 +3,13 @@ import { currentStop, type Editor, type EditorState } from "../editor/editor.ts"
 import { isMac } from "../editor/keys.ts";
 import type { BarCommand } from "../session/protocol.ts";
 import { command } from "./Frame.tsx";
+import {
+  type EditPassageCommand,
+  editPassageCommand,
+  type PassageDrawing,
+  passagePlacement,
+  samePassageTarget,
+} from "./passage-controls.ts";
 import "./bar-menu.css";
 
 const EDIT = [
@@ -14,11 +21,19 @@ const EDIT = [
   { id: "clear", label: "Clear contents", hint: "Delete" },
 ] as const;
 
+const WHOLE_BAR_TRANSFERS = [
+  { id: "cut", label: "Cut bars", hint: isMac ? "⇧⌘X" : "Ctrl+Shift+X", wholeBars: true },
+  { id: "copy", label: "Copy bars", hint: isMac ? "⇧⌘C" : "Ctrl+Shift+C", wholeBars: true },
+] as const;
+
 const BAR = [
   { id: "insertBefore", label: "Insert bar before", hint: isMac ? "" : "Insert" },
   { id: "insertAfter", label: "Insert bar after", hint: "" },
   { id: "delete", label: "Delete bars", hint: isMac ? "⌃−" : "Ctrl+Delete" },
 ] as const;
+
+type Item = { readonly id: BarCommand; readonly label: string; readonly hint: string; readonly wholeBars?: boolean };
+const EDIT_AT_CARET: readonly Item[] = [...EDIT, ...WHOLE_BAR_TRANSFERS];
 
 const TITLES = ["Edit", "Bar"] as const;
 type Title = (typeof TITLES)[number];
@@ -48,21 +63,76 @@ export const chooserOpen = (editor: Editor, state: EditorState | null) =>
   Boolean(state.barDecision || (state.problem && state.problem.kind !== "refused") || editor.project().prompt) ||
   Boolean(document.querySelector(".import-review"));
 
-/** A menu binds its choices to the same score and selection until dismissed. */
+export const scoreDialogOpen = (editor: Editor, state: EditorState | null) =>
+  chooserOpen(editor, state) || Boolean(document.querySelector("dialog[open]"));
+
+/** Give an unanswered action's Enter key back to its sheet while the originating focus still belongs to it. */
+export function withPassageRecoveryFocus(
+  editor: Editor,
+  drawing: RefObject<PassageDrawing | null>,
+  run: (onRetryReady?: () => void) => Promise<void>,
+): Promise<void> {
+  const initial = drawing.current;
+  if (!initial || initial.editor !== editor) return run();
+  const { sheet } = initial;
+  const doc = sheet.ownerDocument;
+  const origin = doc.activeElement;
+  let owned = true;
+  const retire = () => {
+    owned = false;
+    doc.removeEventListener("pointerdown", retire, true);
+    doc.removeEventListener("focusin", moved, true);
+    doc.defaultView?.removeEventListener("blur", retire);
+  };
+  const moved = ({ target }: FocusEvent) => {
+    if (target !== origin && target !== doc.body) retire();
+  };
+  doc.addEventListener("pointerdown", retire, true);
+  doc.addEventListener("focusin", moved, true);
+  doc.defaultView?.addEventListener("blur", retire);
+  return run(() => {
+    const current = drawing.current;
+    const focused = doc.activeElement;
+    if (
+      owned &&
+      current?.editor === editor &&
+      current.sheet === sheet &&
+      sheet.isConnected &&
+      !sheet.closest("[inert]") &&
+      doc.hasFocus() &&
+      (focused === origin || focused === doc.body) &&
+      !scoreDialogOpen(editor, editor.state())
+    ) {
+      sheet.focus({ preventScroll: true });
+    }
+  }).finally(retire);
+}
+
+function usePassageCommand(editor: Editor, command: EditPassageCommand): boolean {
+  return useSyncExternalStore(editor.subscribeBeatAvailability, () => editor.canPassage(command));
+}
+
+/** A menu binds its choices to the opening score and exact editing target. */
 export function BarMenus({
   editor,
   state,
   context,
   clearContext,
   drawingGate,
+  passageDrawing,
+  passageReady,
   editingBlocked = false,
+  blocked = false,
 }: {
   readonly editor: Editor;
   readonly state: EditorState | null;
   readonly context: MeasureContext | null;
   readonly clearContext: () => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
+  readonly passageDrawing: RefObject<PassageDrawing | null>;
+  readonly passageReady: boolean;
   readonly editingBlocked?: boolean;
+  readonly blocked?: boolean;
 }) {
   const [toolbar, setToolbar] = useState<{ source: EditorState; menu: Menu; bottom: boolean } | null>(null);
   const [active, setActive] = useState(0);
@@ -73,10 +143,37 @@ export function BarMenus({
     : toolbar;
   const source = opened?.source;
   const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
-  const canUse = !beatBlocked && (context?.drawingGate ? context.drawingGate(state) : !editingBlocked);
-  const menu =
-    canUse && opened && sameBarTarget(opened.source, state) && !chooserOpen(editor, state) ? opened.menu : null;
-  const items = menu?.kind === "Edit" ? EDIT : menu?.kind === "Bar" ? BAR : [...EDIT, ...BAR];
+  const beatClipboardPreferred = useSyncExternalStore(editor.subscribeBeatAvailability, () =>
+    editor.hasPassageClipboard(),
+  );
+  const barPasteReady = useSyncExternalStore(editor.subscribeBeatAvailability, () => editor.canPasteBars());
+  const canPassage = {
+    cut: usePassageCommand(editor, "cut"),
+    copy: usePassageCommand(editor, "copy"),
+    paste: usePassageCommand(editor, "paste"),
+    clear: usePassageCommand(editor, "clear"),
+  };
+  const titleEnabled = (title: Title) =>
+    Boolean(
+      !blocked &&
+        state &&
+        (state.range?.kind === "beats" ? title === "Edit" && passageReady : !beatBlocked && !editingBlocked),
+    );
+  const canUse =
+    !blocked &&
+    (context
+      ? !beatBlocked && (context.drawingGate ? context.drawingGate(state) : !editingBlocked)
+      : toolbar && toolbar.menu.kind !== "Measure" && titleEnabled(toolbar.menu.kind));
+  const sameTarget = opened?.menu.kind === "Edit" ? samePassageTarget : sameBarTarget;
+  const menu = canUse && opened && sameTarget(opened.source, state) && !chooserOpen(editor, state) ? opened.menu : null;
+  const items: readonly Item[] =
+    menu?.kind === "Edit"
+      ? state?.range?.kind === "bars"
+        ? EDIT
+        : EDIT_AT_CARET
+      : menu?.kind === "Bar"
+        ? BAR
+        : [...EDIT, ...BAR];
   const itemCount = items.length;
   const bottom = !context && Boolean(toolbar?.bottom);
 
@@ -88,8 +185,9 @@ export function BarMenus({
 
   function openTitle(kind: Title, from: HTMLButtonElement, bottom = false) {
     const source = editor.state();
-    if (!source || editor.beatCommandsBlocked() || chooserOpen(editor, source)) return;
-    if (!drawingGate.current?.(source)) {
+    if (!source || !titleEnabled(kind) || scoreDialogOpen(editor, source)) return;
+    const placed = source.range?.kind === "beats" ? passageDrawing.current?.ready : drawingGate.current;
+    if (!placed?.(source)) {
       close(true);
       return;
     }
@@ -147,19 +245,28 @@ export function BarMenus({
     };
   }, [kind, menuX, menuY]);
 
-  function use(command: BarCommand) {
+  function use(item: Item, passage: EditPassageCommand | null) {
     const live = editor.state();
-    const gate = context?.drawingGate ?? drawingGate.current;
-    const current =
-      source &&
-      !editor.beatCommandsBlocked() &&
-      sameBarTarget(source, live) &&
-      !chooserOpen(editor, live) &&
-      gate?.(live);
+    if (!live || !source || !menu?.from.isConnected || !sameTarget(source, live) || scoreDialogOpen(editor, live)) {
+      close(true);
+      return;
+    }
+    const currentPassage =
+      menu.kind === "Edit" && !item.wholeBars ? editPassageCommand(live, item.id, editor.hasPassageClipboard()) : null;
     close(true);
-    if (current) {
+    if (passage !== currentPassage) return;
+    if (passage) {
+      const placed = passagePlacement(passageDrawing, editor, source);
+      if (placed(live) && editor.canPassage(passage)) {
+        void withPassageRecoveryFocus(editor, passageDrawing, (onRetryReady) =>
+          editor.passage(passage, placed, onRetryReady),
+        );
+      }
+    } else {
+      const gate = context?.drawingGate ?? drawingGate.current;
+      if (editor.beatCommandsBlocked() || !gate?.(live)) return;
       editor.setFollowing(false);
-      void editor.bars(command);
+      void editor.bars(item.id);
     }
   }
 
@@ -218,7 +325,7 @@ export function BarMenus({
             aria-haspopup="menu"
             aria-expanded={menu?.kind === title}
             aria-controls={menu?.kind === title ? "score-commands" : undefined}
-            disabled={!state || editingBlocked || beatBlocked}
+            disabled={!titleEnabled(title)}
             onClick={(event) => {
               if (menu?.kind === title) close(true);
               else openTitle(title, event.currentTarget);
@@ -248,25 +355,36 @@ export function BarMenus({
           aria-label={menu.kind === "Measure" ? "Measure actions" : menu.kind}
           onKeyDown={menuKey}
         >
-          {items.map(({ id, label, hint }, index) => {
-            const unavailable = (id === "paste" || id === "pasteInsert") && !state?.page.clipboard;
-            const action = state && state.page.score.parts.length > 1 ? `${label} on all tracks` : label;
+          {items.map((item, index) => {
+            const { id, wholeBars } = item;
+            const clearAtCaret = menu.kind === "Edit" && id === "clear" && state?.range === null;
+            const label = clearAtCaret ? "Clear bar contents" : item.label;
+            const hint = clearAtCaret ? "" : item.hint;
+            const passage =
+              menu.kind === "Edit" && state && !wholeBars
+                ? editPassageCommand(state, id, beatClipboardPreferred)
+                : null;
+            const unavailable = passage
+              ? !passageReady || !canPassage[passage]
+              : beatBlocked || ((id === "paste" || id === "pasteInsert") && !barPasteReady);
+            const action = !passage && state && state.page.score.parts.length > 1 ? `${label} on all tracks` : label;
+            const key = wholeBars ? `${id}-bars` : id;
             return (
               <button
-                key={id}
+                key={key}
                 type="button"
                 role="menuitem"
                 aria-label={action}
-                aria-describedby={hint ? `score-key-${id}` : undefined}
+                aria-describedby={hint ? `score-key-${key}` : undefined}
                 aria-disabled={unavailable || undefined}
                 tabIndex={active === index ? 0 : -1}
                 onClick={() => {
-                  if (!unavailable) use(id);
+                  if (!unavailable) use(item, passage);
                 }}
                 onFocus={() => setActive(index)}
               >
                 {action}
-                {hint && <kbd id={`score-key-${id}`}>{hint}</kbd>}
+                {hint && <kbd id={`score-key-${key}`}>{hint}</kbd>}
               </button>
             );
           })}

@@ -1,11 +1,5 @@
-import type { Cell, Exact, Name } from "@too-loud/notation-adapter";
-import type { BarPoint, CaretStop, Page } from "../session/protocol.ts";
-
-interface BeatEndpoint {
-  readonly bar: BarPoint;
-  readonly onset: Exact;
-  readonly event: Name;
-}
+import type { Cell, Name } from "@too-loud/notation-adapter";
+import type { BeatEndpoint, CaretStop, Page, PassageRange } from "../session/protocol.ts";
 
 export interface BeatRange {
   readonly kind: "beats";
@@ -18,9 +12,10 @@ export interface BeatRange {
   readonly focus: BeatEndpoint;
 }
 
-export const BEAT_COMMANDS_UNAVAILABLE = "Editing, clipboard and playback commands are unavailable for selected beats.";
+export const BEAT_COMMANDS_UNAVAILABLE = "This command is unavailable for selected beats.";
+export const MAX_CLIPBOARD_EVENTS = 256;
 
-const endpointOf = ({ measure, number, onset }: CaretStop, event: Name): BeatEndpoint => ({
+export const endpointOf = ({ measure, number, onset }: CaretStop, event: Name): BeatEndpoint => ({
   bar: { measure, number },
   onset,
   event,
@@ -83,7 +78,7 @@ export function beatRange(page: Page, anchor: number, focus: number): BeatRange 
 }
 
 /** Resolve from the supplied projection, rejecting gaps, unknown endpoints and changed authority. */
-export function selectedBeats(page: Page, range: BeatRange): readonly WrittenBeat[] {
+export function selectedBeats(page: Page, range: BeatRange, limit = Number.POSITIVE_INFINITY): readonly WrittenBeat[] {
   const { session, revision, parts } = page.score;
   if (
     range.session !== session ||
@@ -99,6 +94,7 @@ export function selectedBeats(page: Page, range: BeatRange): readonly WrittenBea
   if (anchor < 0 || focus < 0) return [];
   const first = Math.min(anchor, focus);
   const last = Math.max(anchor, focus);
+  if (last - first + 1 > limit || Math.abs(range.anchor.bar.number - range.focus.bar.number) >= 16) return [];
   const beats: WrittenBeat[] = [];
   for (let i = first; i <= last; i++) {
     const beat = writtenBeat(page, i);
@@ -117,4 +113,19 @@ export function selectedBeats(page: Page, range: BeatRange): readonly WrittenBea
     beats.push(beat);
   }
   return beats;
+}
+
+/** The transport always names the range in written order, independent of its direction. */
+export function passageRange(range: BeatRange, beats: readonly WrittenBeat[]): PassageRange | null {
+  const first = beats[0];
+  const last = beats.at(-1);
+  if (!first || !last) return null;
+  const { part, staff, voice } = range;
+  return {
+    part,
+    staff,
+    voice,
+    from: endpointOf(first.stop, first.cell.event),
+    to: endpointOf(last.stop, last.cell.event),
+  };
 }

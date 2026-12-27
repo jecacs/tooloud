@@ -10,7 +10,7 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 **27 December 2026 · Document tabs.** [Open two scores](apps/desktop/README.md#work-with-several-scores), edit both, undo on the first and return to the second. Cancel Close all at the second question. Verify that both scores are still available.
 
-**27 December 2026 · Written beats.** [Select beats 2–4](apps/desktop/README.md#select-written-beats) and press Delete. Check both guitars. Escape clears the selection. Use the bar numbers in Global view for a whole-bar action.
+**27 December 2026 · Written beats.** [Mark a passage and copy it to another tab](apps/desktop/README.md#edit-a-passage). Hold a drag over a new range and press Delete. Release, then press Delete again. Only the newly selected notes become rests. One Undo restores the entire change. Verify the other track and both neighboring attacks.
 
 **27 December 2026 · Electric score import.** Start with [a checked 24-fret guitar](docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). After review, select an outer string in TAB, edit its fret, undo and change one open pitch. Save and reopen. Keep capo and multipart setup restrictions in place.
 

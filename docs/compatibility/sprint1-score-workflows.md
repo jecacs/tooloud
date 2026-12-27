@@ -2,9 +2,9 @@
 
 ## First playable example
 
-On Linux, build the [editor and worker](../../apps/desktop/README.md#review-an-imported-score). Import [the single-note guitar fixture](../../tests/fixtures/import/guitar.musicxml). Accept the review, click the open string in the first bar of the TAB and press Ctrl+C to copy the bar. Type 2, press Enter, then Save. Choose **Edit → Duplicate**. The second bar contains the edited F♯. Select bar 2 in the number row and choose **Edit → Paste**. Cancel once to keep both F♯ notes. Paste again and approve replacement. Bar 1 keeps F♯ and bar 2 plays the original E. Undo and Redo change only the second bar. Save, reopen the project and play it again.
+On Linux, build the [editor and worker](../../apps/desktop/README.md#review-an-imported-score). Import [the single-note guitar fixture](../../tests/fixtures/import/guitar.musicxml). Accept the review, click the open string in the first bar of the TAB and press Ctrl+Shift+C to copy the bar. Type 2, press Enter, then Save. Choose **Edit → Duplicate**. The second bar contains the edited F♯. Select bar 2 in the number row and choose **Edit → Paste**. Cancel once to keep both F♯ notes. Paste again and approve replacement. Bar 1 keeps F♯ and bar 2 plays the original E. Undo and Redo change only the second bar. Save, reopen the project and play it again.
 
-The example exercises three different lifetimes. The saved project retains the music. The open session retains the clipboard and Undo history across Save. Reopening starts a new session with an empty clipboard and fresh history. Sound comes from the local MIDI preview. Guitar presets and effects require separate support.
+The example exercises three different lifetimes. The saved project retains the music. The open session retains the whole-bar clipboard and Undo history across Save. Reopening starts a new session with an empty whole-bar clipboard and fresh history. Sound comes from the local MIDI preview. Guitar presets and effects require separate support.
 
 ## Import coverage
 
@@ -31,10 +31,10 @@ Select a bar number in **Global view**. Shift-click another number or extend the
 | **Edit → Paste** (V with the modifier) | Replace an equal number of bars with matching meters. Occupied bars require confirmation. A longer copy at a single bar inserts before it. |
 | **Edit → Paste before** (Shift and V with the modifier) | Insert new bars ahead of the selection. |
 | **Edit → Duplicate** (D with the modifier) | Insert an independent copy after the range. |
-| **Edit → Clear contents** | Clear the events and retain the measures and clipboard. |
+| **Edit → Clear contents** | Clear the events in explicitly selected bars and retain the measures and clipboard. |
 | **Bar** menu | Insert a bar before or after the target, or confirm deletion of whole bars. At least one bar must remain. |
 
-Right-click for the measure menu. Escape dismisses the menu. A range can span multiple visible staff systems. A command without a range targets the caret's bar. The selection highlight covers linked notation and TAB. The note outline still identifies the active note.
+Right-click for the measure menu. Escape dismisses the menu. A range can span multiple visible staff systems. At a bare caret, **Edit → Clear bar contents** addresses the bar and shows the all-tracks scope when applicable. Delete at a written caret addresses the current note or event. To copy or cut the entire current bar without selecting it, hold Shift with the platform modifier and C or X. An ordinary Copy on a written event takes just [that event](../../apps/desktop/README.md#edit-a-passage). The selection highlight covers linked notation and TAB. The note outline still identifies the active note.
 
 ## Editing contract
 

@@ -244,10 +244,11 @@ export class DocumentDesk {
     const targets = id === null ? [...this.#documents] : this.#documents.filter((document) => document.id === id);
     if (targets.length === 0) return;
     for (const document of targets) {
-      const blocked = document.editor.documentCloseBlock();
+      const blocked = document.editor.documentBlock("close");
       if (blocked) {
-        this.#activate(document, true);
-        this.#refuse(`${titleOf(document)}. ${blocked}`);
+        this.#activate(document, true, blocked.kind === "passage");
+        if (blocked.kind === "other") this.#refuse(`${titleOf(document)}. ${blocked.message}`);
+        else document.editor.reportPendingPassage();
         return;
       }
     }
@@ -373,7 +374,7 @@ export class DocumentDesk {
     this.#attach(editor, defaultTitle, activate);
   }
 
-  #activate(document: ScoreDocument, focus: boolean): void {
+  #activate(document: ScoreDocument, focus: boolean, preserveError = false): void {
     const old = this.#active;
     if (old === document) return;
     if (old) {
@@ -386,7 +387,7 @@ export class DocumentDesk {
     this.#active = document;
     this.#activation += 1;
     this.#focusScore = focus;
-    this.#error = null;
+    if (!preserveError) this.#error = null;
     this.#publish();
   }
 
@@ -415,12 +416,14 @@ export class DocumentDesk {
     if (this.#quit || this.#close || this.#opening) return false;
     const blocked = this.#changeBlock(nativeClose);
     if (!blocked) return true;
-    this.#refuse(blocked);
+    if (blocked.kind === "other") this.#refuse(blocked.message);
+    else this.#active?.editor.reportPendingPassage();
     return false;
   }
 
-  #changeBlock(nativeClose: boolean): string | null | undefined {
-    return this.#windowBlock?.(nativeClose) ?? this.#active?.editor.documentSwitchBlock();
+  #changeBlock(nativeClose: boolean) {
+    const blocked = this.#windowBlock?.(nativeClose);
+    return blocked ? ({ kind: "other", message: blocked } as const) : this.#active?.editor.documentBlock("switch");
   }
 
   #refuse(error: string): void {

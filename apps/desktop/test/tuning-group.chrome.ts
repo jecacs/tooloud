@@ -259,8 +259,20 @@ test("Keep commits one undoable group move that survives Save, and Adjust preser
   ];
   try {
     await window.choose("electricGuitar6");
+    const { page } = window;
+    const sheet = page.getByRole("application", { name: "Score", exact: true });
+    await page.getByRole("tab", { name: "Electric 6", exact: true, selected: true }).waitFor();
+    await expect.poll(() => window.hasFocus()).toBe(true);
+    await sheet.locator(".caret").waitFor({ state: "visible" });
+    await expect.poll(() => window.caretInSight()).toBe(true);
+    expect(await window.text()).toMatch(/^Bar 1, beat 1, string 1:/);
     await window.press(...Array(5).fill("ArrowDown"));
+    expect(await window.text()).toMatch(/^Bar 1, beat 1, string 6:/);
     const before = (await window.change("0")).page;
+    const cell = before.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells[0];
+    expect(cell?.kind).toBe("notes");
+    if (cell?.kind !== "notes") throw new Error("Missing the first written attack.");
+    expect(cell.notes).toHaveLength(1);
     const original = firstNote(before);
     expect(original).toMatchObject({ midi: 40, stop: { string: 6, fret: 0 } });
     const requests = watchSubmissions(window);

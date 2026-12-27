@@ -252,6 +252,9 @@ test.each(["cancel", "escape", "stale", "malformed", "timeout", "valid"] as cons
       await editor.perform({ do: "digit", digit: 7 });
       await editor.perform({ do: "bars", command: "cut" });
       await editor.bars("copy");
+      expect(editor.canPassage("copy")).toBe(false);
+      await editor.passage("copy");
+      await editor.passage("clear");
       if (mode === "cancel") editor.cancelBeatExtension();
       if (mode === "escape") await editor.perform({ do: "cancel" });
       if (mode === "timeout") {

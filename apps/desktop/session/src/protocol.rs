@@ -211,10 +211,102 @@ pub struct OverviewCall {
     pub count: usize,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct SubmitCall {
     pub intent: Intent,
     pub page: PageRequest,
+}
+
+impl<'de> Deserialize<'de> for SubmitCall {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            intent: Object<Intent>,
+            #[serde(deserialize_with = "submit_page")]
+            page: PageRequest,
+        }
+
+        let Fields {
+            intent: Object(intent),
+            page,
+        } = object(input)?;
+        Ok(Self { intent, page })
+    }
+}
+
+/// Submit accepts named records only. Leave the other calls' page decoding independent.
+fn submit_page<'de, D: Deserializer<'de>>(input: D) -> Result<PageRequest, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SubmitPage {
+        first: usize,
+        count: usize,
+        step: Object<SubmitStep>,
+        staff: Option<Name>,
+        voice: u8,
+        caret: Option<Object<SubmitCaret>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SubmitStep {
+        #[serde(deserialize_with = "name_of")]
+        base: Base,
+        dots: u8,
+        tuplet: Option<Object<SubmitTuplet>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SubmitTuplet {
+        actual: u16,
+        normal: u16,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged, deny_unknown_fields)]
+    enum SubmitCaret {
+        At {
+            measure: Name,
+            onset: String,
+        },
+        InBar {
+            number: usize,
+            #[serde(deserialize_with = "name_of")]
+            onset: Edge,
+        },
+    }
+
+    let SubmitPage {
+        first,
+        count,
+        step: Object(step),
+        staff,
+        voice,
+        caret,
+    } = object(input)?;
+    Ok(PageRequest {
+        first,
+        count,
+        step: Value {
+            base: step.base,
+            dots: step.dots,
+            tuplet: step
+                .tuplet
+                .map(|Object(SubmitTuplet { actual, normal })| Tuplet { actual, normal }),
+        },
+        staff,
+        voice,
+        caret: caret.map(|Object(caret)| match caret {
+            SubmitCaret::At { measure, onset } => CaretRequest::At { measure, onset },
+            SubmitCaret::InBar { number, onset } => CaretRequest::InBar { number, onset },
+        }),
+    })
+}
+
+fn name_of<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(input)?.into_deserializer())
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -242,23 +334,39 @@ pub enum Edge {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Intent {
     pub session: Name,
     pub expected: String,
     pub operation: String,
+    #[serde(deserialize_with = "tagged_object")]
     pub action: Action,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
-#[serde(tag = "do", rename_all = "camelCase")]
+#[serde(tag = "do", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Action {
     Edit {
         #[serde(deserialize_with = "edit_objects")]
         edits: Vec<Edit>,
     },
     Bars(BarAction),
+    Beats {
+        passage: Box<crate::passage::Passage>,
+    },
+    #[serde(deserialize_with = "without_action_fields")]
     Undo,
+    #[serde(deserialize_with = "without_action_fields")]
     Redo,
+}
+
+fn without_action_fields<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    // Internally tagged unit variants otherwise consume arbitrary extra fields.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+
+    object::<_, Empty>(input).map(|_| ())
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -424,10 +532,6 @@ where
         }
 
         fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Vec<T>, S::Error> {
-            #[derive(Deserialize)]
-            #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
-            struct Object<T>(#[serde(deserialize_with = "object")] T);
-
             let mut values = Vec::new();
             while let Some(Object(value)) = seq.next_element()? {
                 if values.len() == MAX {
@@ -442,10 +546,14 @@ where
     input.deserialize_seq(Objects::<T, MAX>(PhantomData))
 }
 
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
-    struct Object<T>(PhantomData<T>);
+#[derive(Deserialize)]
+#[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
+struct Object<T>(#[serde(deserialize_with = "object")] T);
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+    struct ObjectVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
         type Value = T;
 
         fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -457,7 +565,7 @@ fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T,
         }
     }
 
-    input.deserialize_map(Object(PhantomData))
+    input.deserialize_map(ObjectVisitor(PhantomData))
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq)]
@@ -623,7 +731,7 @@ fn articulation_tag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Articu
 fn edit_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Edit>, D::Error> {
     #[derive(Deserialize)]
     #[serde(transparent)]
-    struct WireEdit(#[serde(deserialize_with = "edit_object")] Edit);
+    struct WireEdit(#[serde(deserialize_with = "tagged_object")] Edit);
 
     Ok(Vec::<WireEdit>::deserialize(deserializer)?
         .into_iter()
@@ -631,32 +739,36 @@ fn edit_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Edit>,
         .collect())
 }
 
-fn edit_object<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Edit, D::Error> {
-    struct EditObject;
+fn tagged_object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct TaggedObject<T>(PhantomData<T>);
 
-    impl<'de> Visitor<'de> for EditObject {
-        type Value = Edit;
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for TaggedObject<T> {
+        type Value = T;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an edit object with a string do field")
+            formatter.write_str("an object with a string do field")
         }
 
-        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Edit, M::Error> {
-            Edit::deserialize(MapAccessDeserializer::new(EditFields { map, tag: false }))
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(TaggedFields { map, tag: false }))
         }
     }
 
-    deserializer.deserialize_map(EditObject)
+    deserializer.deserialize_map(TaggedObject(PhantomData))
 }
 
 // Serde accepts ordinals for internally tagged enums. Read the wire tag as
-// text while leaving the variant's fields and duplicate detection to Edit.
-struct EditFields<M> {
+// text while leaving field validation and duplicate detection to the enum.
+struct TaggedFields<M> {
     map: M,
     tag: bool,
 }
 
-impl<'de, M: MapAccess<'de>> MapAccess<'de> for EditFields<M> {
+impl<'de, M: MapAccess<'de>> MapAccess<'de> for TaggedFields<M> {
     type Error = M::Error;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(
@@ -929,6 +1041,9 @@ pub struct Submitted {
     /// The current score. Undo and Redo follow the changed region when their
     /// receipt still describes the current revision.
     pub page: Page,
+    /// The current window passage clipboard on beat submissions.
+    #[serde(rename = "beatClipboard", skip_serializing_if = "Option::is_none")]
+    pub beat_clipboard: Option<ClipboardStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

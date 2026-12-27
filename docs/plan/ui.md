@@ -68,7 +68,7 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **Written beats on Linux.** [Select attacks or rests](../../apps/desktop/README.md#select-written-beats) with Shift and the horizontal arrows or drag in one staff and voice. The [mounted checks](../../apps/desktop/test/beat-selection.chrome.ts) distinguish this highlight from explicit whole bars. The [editor checks](../../apps/desktop/test/beat-selection.test.ts) cover exact onsets, reversal, read cancellation and the 16-bar limit. Keep the chosen chord member and the previous clipboard.
 
-**Next selection check · P0.** Define the scope of each passage operation before enabling it. For beats 2–4 of four attacks, verify that copying, clearing and marking preserve beat 1, all other voices and the next bar. Require a single Undo per edit and an unchanged project on refusal. Include a triplet at a window boundary.
+**Selection edits on Linux.** [Copy an event, clear beats 2–4 or mark a passage](../../apps/desktop/README.md#edit-a-passage). Verify that the first attack, the next bar and other voices keep their identities. The [passage checks](../../apps/desktop/test/passage-edit.chrome.ts) hold the pointer through an editing chord, then release and check one fresh Clear and one Undo. The [visibility checks](../../apps/desktop/test/technique-keys.chrome.ts) exercise covered targets, a visible edge and replacement after a redraw. [Tab transfers](../../apps/desktop/test/passage-tabs.chrome.ts) use a separate window clipboard. Multi-voice selection, insertion that shifts later events and splitting events at bar lines remain open.
 
 [Check Bar Duration](../../apps/desktop/README.md#check-bar-duration) reads written pages in bounded windows. Keep the [first gap](../../apps/desktop/test/bar-duration.chrome.ts) distinct from a written rest and discard results when the active score changes.
 
@@ -88,7 +88,7 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **04b** For each symbol record its musical target, accessible name, shortcut if assigned, tooltip, pressed state, availability and command. Preserve the place of an unavailable action with a disabled state and an explanation. Record the missing operation against its group when reporting UI-04 progress. For a symbol with options, preview the choice, dismiss with Escape or commit once. Keyboard navigation must work without hover.
 
-The [single-tone keyboard checks](../../apps/desktop/test/technique-keys.chrome.ts) cover Let ring and Dead note. Keep those actions bound to the selected tone across redraws. A future passage action must identify its complete target before changing any tone.
+The [single-tone keyboard checks](../../apps/desktop/test/technique-keys.chrome.ts) cover Let ring and Dead note. Keep those actions bound to the selected tone across redraws. For a selected passage, check every tone before changing any mark. A rest contributes time and receives no mark.
 
 **04c** Deliver missing musical operations one family at a time. For each, check Rust validation, projection, editing, copy, Undo, Save and reopen. Record performance and import support separately. A multi-voice operation must respect the current [measure restrictions](../../apps/desktop/session/src/measures.rs). Test the [marked chord](../../tests/fixtures/import/articulation/mixed.gp) on Linux. Clearing the lower Dead stroke restores its fret while the upper Heavy accent stays in place. A disabled control cannot submit an edit.
 

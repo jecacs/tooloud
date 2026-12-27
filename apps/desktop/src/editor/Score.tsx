@@ -33,16 +33,29 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { BarPoint } from "../session/protocol.ts";
-import { type BarDrawingGate, chooserOpen, type MeasureContext, sameBarTarget } from "../workspace/BarMenus.tsx";
+import {
+  type BarDrawingGate,
+  chooserOpen,
+  type MeasureContext,
+  sameBarTarget,
+  scoreDialogOpen,
+} from "../workspace/BarMenus.tsx";
 import type { DocumentView } from "../workspace/DocumentDesk.ts";
 import { containsBar, MeasureSelection } from "../workspace/MeasureSelection.tsx";
 import { activeTrack, trackName } from "../workspace/overview.ts";
+import {
+  editPassageCommand,
+  type PassageDrawing,
+  passagePlacement,
+  samePassageTarget,
+} from "../workspace/passage-controls.ts";
 import { BeatSelection } from "./BeatSelection.tsx";
 import { type BeatRange, writtenBeat } from "./beat-selection.ts";
 import type { DynamicGesture } from "./dynamics.ts";
 import {
   type Click,
   currentBar,
+  currentCell,
   currentStop,
   dynamicGesture,
   type Editor,
@@ -50,6 +63,7 @@ import {
   type Gesture,
   hasRemovableBarDynamic,
   isTechnique,
+  type PassageCommand,
   revisionAtLeast,
   SHEET_WRITES,
   selectedNote,
@@ -87,6 +101,35 @@ export type ScoreInputGate = (target: EditorState, gesture: Gesture, noteOnly?: 
 
 /** The horizontal place of a caret stop inside of its cell. */
 const xOf = (geometry: Geometry, cell: CellBox, within: number): number => cell.x + within * roomOf(geometry, cell);
+
+function inkInSight(mark: Element, { x, y, width, height }: Box): boolean {
+  const box = mark.getBoundingClientRect();
+  return (
+    box.width > 0 && box.height > 0 && box.bottom > y && box.top < y + height && box.right > x && box.left < x + width
+  );
+}
+
+/** Check visible ink in the active view. The playback notice lets pointer events pass through. */
+function passageInSight(outer: HTMLElement, drawing: Element, mark: Element, view: Box): boolean {
+  const box = mark.getBoundingClientRect();
+  const left = Math.max(box.left, view.x);
+  const right = Math.min(box.right, view.x + view.width);
+  const top = Math.max(box.top, view.y);
+  const bottom = Math.min(box.bottom, view.y + view.height);
+  if (left >= right || top >= bottom) return false;
+  const notice = outer.querySelector(":scope > .follow-notice > [role='status']:not(:empty)")?.getBoundingClientRect();
+  const visible = (x: number, y: number) => {
+    if (notice && x >= notice.left && x < notice.right && y >= notice.top && y < notice.bottom) return false;
+    const hit = outer.ownerDocument.elementFromPoint(x, y);
+    return drawing.contains(hit) || Boolean(hit?.closest("#score-commands"));
+  };
+  if (visible((left + right) / 2, (top + bottom) / 2)) return true;
+  // A range may extend past the edge of a panel, leaving only part of its ink in view.
+  if (!mark.classList.contains("beat-selection")) return false;
+  const dx = Math.min(1, (right - left) / 2);
+  const dy = Math.min(1, (bottom - top) / 2);
+  return [left + dx, right - dx].some((x) => visible(x, top + dy) || visible(x, bottom - dy));
+}
 
 /** The box around one string of the TAB. */
 const onString = (lines: LinesBox, string: number, x: number, width = lines.gap * 1.7): Box => {
@@ -259,11 +302,13 @@ interface Props {
   readonly createRenderer: () => Renderer;
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
+  readonly passageDrawing: RefObject<PassageDrawing | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
   readonly onDynamicReady: (state: EditorState, attack: boolean, bar: boolean) => void;
   readonly onTieReady: (state: EditorState | null) => void;
   readonly onTechniqueReady: (state: EditorState | null) => void;
+  readonly onPassageReady: (state: EditorState | null) => void;
   readonly onEditingBlocked: (blocked: boolean) => void;
   readonly onBarActionsBlocked: (blocked: boolean) => void;
   readonly navigationPending: () => boolean;
@@ -310,11 +355,13 @@ export function Score({
   createRenderer,
   onMeasureContext,
   drawingGate,
+  passageDrawing,
   inputGate,
   revealHiddenDraft,
   onDynamicReady,
   onTieReady,
   onTechniqueReady,
+  onPassageReady,
   onEditingBlocked,
   onBarActionsBlocked,
   navigationPending,
@@ -378,7 +425,10 @@ export function Score({
     blockClick.current = true;
   }, []);
   useLayoutEffect(() => {
-    const stop = editor.subscribeBeatAvailability(retireBeatDrag);
+    const stop = editor.subscribeBeatAvailability(() => {
+      // Availability can change without retiring the drawing or resolving a moved pointer.
+      if (!passageDrag.current?.moved) retireBeatDrag();
+    });
     return () => {
       stop();
       retireBeatDrag();
@@ -460,7 +510,6 @@ export function Score({
 
   useLayoutEffect(() => {
     const forget = (event: globalThis.KeyboardEvent) => {
-      if (event.type === "keydown") retireBeatDrag();
       if (event.type === "keyup" || !event.repeat || event.target !== sheet.current) {
         admittedKeys.current.delete(event.code || event.key);
       }
@@ -731,6 +780,46 @@ export function Score({
     [acknowledgesDrawing, navigationPending],
   );
 
+  const readyForPassage = useCallback(
+    (target: EditorState) => {
+      const outer = sheet.current;
+      const ink = host.current?.firstElementChild;
+      if (
+        !outer?.isConnected ||
+        !ink ||
+        outer.closest("[inert]") ||
+        passageDrag.current?.moved ||
+        target !== editor.state() ||
+        !drawingAccepts(target) ||
+        !samePassageTarget(marked, target)
+      ) {
+        return false;
+      }
+      const visible = sheetClient(outer);
+      if (target.range?.kind === "beats") {
+        return Array.from(outer.querySelectorAll(`.beat-selection[data-view="${target.view}"]`)).some((mark) =>
+          passageInSight(outer, ink, mark, visible),
+        );
+      }
+      return (
+        target.range?.kind !== "bars" && caret.current !== null && passageInSight(outer, ink, caret.current, visible)
+      );
+    },
+    [drawingAccepts, editor, marked],
+  );
+  useLayoutEffect(() => {
+    const outer = sheet.current;
+    if (!outer) return;
+    passageDrawing.current = { editor, sheet: outer, ready: readyForPassage };
+    return () => {
+      passageDrawing.current = null;
+    };
+  }, [editor, passageDrawing, readyForPassage]);
+
+  const syncPassage = useCallback(() => {
+    onPassageReady(readyForPassage(state) ? state : null);
+  }, [onPassageReady, readyForPassage, state]);
+
   const sectionsDisabled = !current || failure !== null || sectionBlocked || editingBlocked || !sectionAvailable;
   useLayoutEffect(() => {
     sectionGate.current = (from, section, target, button) => {
@@ -908,20 +997,16 @@ export function Score({
   ]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a viewport resize can change visibility without settling a new drawing
-  useLayoutEffect(syncWrittenTools, [height, room, syncWrittenTools]);
+  useLayoutEffect(() => {
+    syncWrittenTools();
+    syncPassage();
+  }, [height, room, syncWrittenTools, syncPassage]);
 
   function caretInSight() {
     const mark = caret.current;
     const outer = sheet.current;
     if (!mark || !outer) return false;
-    const box = mark.getBoundingClientRect();
-    const client = sheetClient(outer);
-    return (
-      box.bottom > client.y &&
-      box.top < client.y + client.height &&
-      box.right > client.x &&
-      box.left < client.x + client.width
-    );
+    return inkInSight(mark, sheetClient(outer));
   }
 
   function reveal(ink: FollowInk, origin: HTMLElement) {
@@ -995,11 +1080,47 @@ export function Score({
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.key === "Process") return;
+    const direction = sectionDirection(event);
+    const gesture = gestureFor({ ...event, repeat: false });
+    const technique = techniqueShortcut(event);
+    const context = event.key === "ContextMenu" || (event.shiftKey && event.key === "F10");
+    const space = event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
+    const drag = passageDrag.current;
+    if (drag && (gesture || technique || direction || context)) {
+      if (drag.moved && gesture?.do !== "cancel") {
+        event.preventDefault();
+        return;
+      }
+      if (!event.repeat) retireBeatDrag();
+    }
     contextTicket.current += 1;
     const live = editor.state();
     const beatProtected =
       marked.range?.kind === "beats" || state.range?.kind === "beats" || editor.beatCommandsBlocked();
-    const direction = sectionDirection(event);
+    const runPassage = (command: PassageCommand) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      if (
+        !live ||
+        event.repeat ||
+        event.currentTarget.ownerDocument.activeElement !== event.currentTarget ||
+        scoreDialogOpen(editor, live)
+      ) {
+        return;
+      }
+      const onSheet = passagePlacement(passageDrawing, editor, live);
+      const placed = (target: EditorState) => {
+        if (!onSheet(target)) return false;
+        if (command !== "setPalmMute" || target.range) return true;
+        // A free string can address the chord, but an obscured tone cannot authorize a mark.
+        const cell = currentCell(target);
+        if (cell.kind !== "notes") return false;
+        return target.selected
+          ? writtenPositionVisible(target, target.selected, true)
+          : cell.notes.some(({ note }) => writtenPositionVisible(target, note, true));
+      };
+      if (placed(live)) void editor.passage(command, placed);
+    };
     if (direction) {
       event.preventDefault();
       if (live && live === state && !event.repeat && !targetHidden() && readyForBars(live)) {
@@ -1007,7 +1128,7 @@ export function Score({
       }
       return;
     }
-    if ((event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) && !event.repeat && current) {
+    if (context && !event.repeat && current) {
       event.preventDefault();
       if (beatProtected || targetHidden()) return;
       const position = caret.current?.getBoundingClientRect();
@@ -1016,7 +1137,6 @@ export function Score({
       }
       return;
     }
-    const gesture = gestureFor({ ...event, repeat: false });
     if (gesture?.do === "toggleTie") {
       event.preventDefault();
       if (event.repeat || !live || beatProtected) return;
@@ -1024,8 +1144,11 @@ export function Score({
       if (tie && readyForInput(live, tie)) void performInScore(tie, live);
       return;
     }
-    const technique = techniqueShortcut(event);
     if (technique) {
+      if (technique === "setPalmMute" || live?.range?.kind === "beats") {
+        runPassage(technique);
+        return;
+      }
       if (beatProtected) event.preventDefault();
       if (!live || beatProtected) return;
       const edit = techniqueEdit(live, technique);
@@ -1044,6 +1167,21 @@ export function Score({
       return;
     }
     if (gesture) {
+      if (beatProtected && event.shiftKey && (gesture.do === "delete" || gesture.do === "eraseDigit")) {
+        event.preventDefault();
+        return;
+      }
+      const command =
+        live &&
+        (gesture.do === "bars" && !event.shiftKey
+          ? editPassageCommand(live, gesture.command, editor.hasPassageClipboard())
+          : (gesture.do === "delete" || gesture.do === "eraseDigit") && live.range?.kind === "beats"
+            ? "clear"
+            : null);
+      if (command) {
+        runPassage(command);
+        return;
+      }
       event.preventDefault();
       const press = event.code || event.key;
       if (event.repeat && !admittedKeys.current.has(press)) return;
@@ -1117,12 +1255,15 @@ export function Score({
       if (barWait) setBarWait(false);
       if (gesture.do === "extendBeats") void editor.perform(gesture, live.page.score);
       else void performInScore(gesture, live);
-    } else if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    } else if (space) {
       event.preventDefault();
+      if (drag && !drag.moved) retireBeatDrag();
       const { phase } = editor.playback();
       if (
         !event.repeat &&
-        (!beatProtected || editor.beatCommandsBlocked() || phase === "playing" || phase === "starting")
+        (phase === "playing" ||
+          phase === "starting" ||
+          (!drag?.moved && (!beatProtected || editor.beatCommandsBlocked())))
       ) {
         editor.togglePlayback();
       }
@@ -1148,10 +1289,9 @@ export function Score({
   }
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (onHeading(event.target)) return;
+    if (onHeading(event.target) || passageDrag.current) return;
     contextTicket.current += 1;
     blockClick.current = away;
-    passageDrag.current = null;
     if (away) {
       // A hit on playback ink has no editing target, even when it reveals the edit page.
       if (event.pointerType === "touch") return;
@@ -1224,6 +1364,7 @@ export function Score({
     const pointer = pointerOnDrawing(event);
     if (
       event.type !== "pointerup" ||
+      event.button !== 0 ||
       ownerDocument.visibilityState !== "visible" ||
       ownerDocument.activeElement !== event.currentTarget ||
       !pointer ||
@@ -1395,6 +1536,7 @@ export function Score({
         }
         syncEditing();
         syncWrittenTools();
+        syncPassage();
       }}
       data-following={follow?.enabled || undefined}
     >

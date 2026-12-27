@@ -47,7 +47,7 @@ Enter fret **5** on the first guitar. Click **+** and enter **7** on the new gui
 - A dot indicates changes. Save or close from the tab. **Cancel** during the sequence of close questions keeps all tabs open. Requested saves run before discards. If a save fails, the scores stay available. Resolve an unknown result with the displayed check action before retrying the operation.
 - Closing the last score or using **Close all** leaves an empty guitar. Closing the native window exits after resolving all documents. Save before refreshing a browser page. Tabs and undo history last for this window. Reopen saved work from the library after restarting.
 
-The clipboard for whole bars belongs to one score. Each project keeps its own preview mix. Master level and the surrounding panes belong to the window.
+Copied [written beats](#edit-a-passage) can travel between tabs in the same window. The clipboard for whole bars belongs to one score. Each project keeps its own preview mix. Master level and the surrounding panes belong to the window.
 
 ## Score workspace
 
@@ -296,16 +296,34 @@ Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mar
 Open **Guitar duo, 20 bars** and select the second guitar in Global view. On the sheet, enter quarter notes on beats 3 and 4 of the first bar. Move back to the second attack and press **Shift+Right** twice. The blue highlight runs from beat 2 through beat 4 on the staff and TAB. The footer identifies both ends, the track and the voice. The cursor stays on the original tone, even within a chord.
 
 - Press **Shift+Left** to move the far end back. Returning to the starting beat selects just that event. Continue past it to reverse direction. **Escape** clears the highlight.
-- Drag from a written note or rest to another in the same staff and voice on the displayed sheet. Each chord counts as one event. The keyboard can extend across a page boundary if the selection fits in a window of 16 bars.
-- This selection is for inspection. Clear it before editing, using the clipboard, starting playback or changing the loop. Delete and Backspace leave every track intact. You can still stop a running preview.
+- Drag from a written note or rest to another in the same staff and voice on the displayed sheet. Release to select the new range, then use an editing key. Press Escape to cancel the drag and clear the selection. Each chord counts as one event. The keyboard can extend across a page boundary if the selection fits in a window of 16 bars.
+- You can [edit this passage](#edit-a-passage). Clear the selection before starting playback or changing the loop. Stop remains available during preview.
 
 For a whole-bar edit, use **Ctrl+Shift+Left** or **Ctrl+Shift+Right** on Linux, **Command+Shift+Left** or **Command+Shift+Right** on macOS, or the bar numbers in Global view. Check the scope in the footer before clearing a range.
+
+## Edit a passage
+
+In **Guitar duo, 20 bars**, choose the second guitar. Add a tone to beat 2 on another string. Enter a chord on beat 3 and a quarter rest on beat 4. Select beats 2–4 and check the track and voice in the footer.
+
+1. Press **Shift+P**. Palm mute applies to all tones of the two chords. The rest stays in place. Press **Ctrl+C** on Linux or **Command+C** on macOS to copy the passage.
+2. Click **+**. Enter a note on beat 1 of the new guitar, advance to beat 2, then paste with **Ctrl+V** or **Command+V**. Check both chord fingerings and the written rest. Undo once. Only the note on beat 1 remains. Redo restores the entire passage.
+3. Return to the first score. With the passage still selected, press **Delete**. The two chords become quarter rests. Both guitars keep their timing. Undo restores the original notes and their marks in one step.
+
+**Copy, Cut and Clear.** On the sheet, Copy or Cut without a range takes the written event under the cursor, including every note of a chord. Cut copies the passage and fills the cleared notes with equal-duration rests. Plain Delete and Backspace over a visible beat range clear its sounding events and preserve the clipboard. The copied values survive work on the source and closing its tab. They expire with the window.
+
+**Paste.** Start in free time at the cursor or select a destination with exactly the same total length. The earlier end of a reversed selection is the start. Confirm **Replace contents** to overwrite existing notes or rests. Cancel keeps the music and selection. Paste can continue at the next bar line when an event ends there. It cannot split an event, insert bars or extend the score. Use compatible instruments with matching transposition. Fretted parts also need matching tuning and capo, with every fingering playable at the destination. Ties must stay inside the passage. Staff markings and section labels stay in their original positions.
+
+**Guitar techniques.** With beats selected, use Let ring, Palm mute, Dead note, Staccato, Accent, Heavy accent or Tenuto in the palette. The command fills missing marks, or clears the mark if every tone already has it. Rests are skipped. A conflicting mark or an unsupported tone blocks the whole change. Clear a conflicting mark first. With no range, **I** and **X** still affect the selected tone. **Shift+P** acts on the whole chord.
+
+If a beat action's result is unknown, wait for the score to offer Enter to check the same action. A menu action returns focus to its sheet for recovery when focus stayed with that interaction. When earlier requests fill all four places, wait for a reply or for an attempt to settle before retrying. An unanswered write can keep Close and dependent actions blocked until the session confirms the result or the score session is lost. Check the pending beat action before starting an import or opening a newly reviewed score from that tab.
 
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
 
-Try the [single-bar example](../../docs/compatibility/sprint1-score-workflows.md#first-playable-example) or see [range controls and shortcuts](../../docs/compatibility/sprint1-score-workflows.md#choose-and-edit-a-range). The clipboard belongs to the current session. It survives Save and expires on reopening the project.
+With just a caret, **Edit → Clear bar contents** clears its bar. In a score with several tracks the menu says **Clear bar contents on all tracks**. Use **Delete** at a written caret to remove the targeted note or event.
+
+Try the [single-bar example](../../docs/compatibility/sprint1-score-workflows.md#first-playable-example) or see [range controls and shortcuts](../../docs/compatibility/sprint1-score-workflows.md#choose-and-edit-a-range). The whole-bar clipboard belongs to the current session. It survives Save and expires on reopening the project.
 
 ## Review an imported score
 
@@ -357,7 +375,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 |---|---|---|
 | Workspace | `F2`, `F8` | Toggle the editing palette or Global view |
 | Workspace | `F5`, `F6` | Show Song or Track, or hide the current inspector page |
-| Score | `Shift+←`, `Shift+→` | Extend a read-only selection of written events in one staff and voice |
+| Score | `Shift+←`, `Shift+→` | Extend a selection of written events in one staff and voice |
 | Score | `Ctrl+Shift+←`, `Ctrl+Shift+→` | Select whole bars. Delete clears the bars within the displayed scope. |
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
 | TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Ordinary beat navigation enters the digit. Finish it with Enter or cancel with Escape before using a section shortcut. |
@@ -372,8 +390,12 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `Alt+↑` `Alt+↓` | The same pitch on the next string |
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
 | Both | `R`, `Delete` | A rest, or remove the note when no range is selected |
-| Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone |
+| Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone or passage |
 | Score | `Ctrl+Alt+←` / `→` on Linux, `Option+Command+←` / `→` on macOS | Move to the previous or next marked bar |
+| Score | `Ctrl+C`, `Ctrl+X`, `Ctrl+V` | Copy, cut or paste the current event or selection. Use Command on macOS. |
+| Score | `Ctrl+Shift+C`, `Ctrl+Shift+X` | Copy or cut whole bars after clearing a beat selection. Use Command on macOS. |
+| Beat selection | `Delete`, `Backspace` | Replace selected sounding events with rests |
+| Fretted beat or passage | `Shift+P` | Toggle Palm mute on every tone |
 | Score | `F4` | Check the duration of written bars |
 | Score | `Space` | Start or stop MIDI preview when the score has focus |
 | Window | `Ctrl+S` | Save the current project |

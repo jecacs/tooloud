@@ -200,7 +200,7 @@ impl Host {
     }
 }
 
-fn closed_session() -> CallError {
+pub(super) fn closed_session() -> CallError {
     CallError::new(
         "closedSession",
         "This score is no longer open. Open it again.",

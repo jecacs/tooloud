@@ -7,7 +7,11 @@ export const isMac = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? ""
 type Key = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey"> &
   Partial<Pick<KeyboardEvent, "defaultPrevented" | "isComposing" | "repeat">>;
 
-export const TECHNIQUE_SHORTCUTS: Readonly<Partial<Record<TechniqueKind, string>>> = { dead: "X", setLetRing: "I" };
+export const TECHNIQUE_SHORTCUTS: Readonly<Partial<Record<TechniqueKind, string>>> = {
+  dead: "X",
+  setLetRing: "I",
+  setPalmMute: "Shift+P",
+};
 
 /** Cyrillic, Greek and other layouts keep the letters of the keys, as shortcuts do everywhere. */
 function latin({ key, code }: Key): string {
@@ -20,20 +24,14 @@ export function isSaveShortcut(event: Key & Pick<KeyboardEvent, "isComposing">, 
   return command && !event.isComposing && !event.altKey && !event.shiftKey && latin(event).toLowerCase() === "s";
 }
 
-/** The sheet must resolve these shortcuts against its current tone before creating an edit. */
+/** The sheet resolves the shortcut against its current tone or written beats. */
 export function techniqueShortcut(event: Key): TechniqueKind | null {
-  if (
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey ||
-    event.isComposing ||
-    event.repeat ||
-    event.defaultPrevented
-  ) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.repeat || event.defaultPrevented) {
     return null;
   }
-  switch (latin(event).toUpperCase()) {
+  const key = latin(event).toUpperCase();
+  if (event.shiftKey) return key === "P" ? "setPalmMute" : null;
+  switch (key) {
     case TECHNIQUE_SHORTCUTS.dead:
       return "dead";
     case TECHNIQUE_SHORTCUTS.setLetRing:
@@ -90,9 +88,9 @@ export function gestureFor(
       case "end":
         return shift ? { do: "extendBarsTo", to: "last" } : { do: "goto", bar: Number.MAX_SAFE_INTEGER };
       case "c":
-        return !shift && !event.repeat ? { do: "bars", command: "copy" } : null;
+        return (!shift || context === "score") && !event.repeat ? { do: "bars", command: "copy" } : null;
       case "x":
-        return !shift && !event.repeat ? { do: "bars", command: "cut" } : null;
+        return (!shift || context === "score") && !event.repeat ? { do: "bars", command: "cut" } : null;
       case "v":
         return event.repeat ? null : { do: "bars", command: shift ? "pasteInsert" : "paste" };
       case "d":

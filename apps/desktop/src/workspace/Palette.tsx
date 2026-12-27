@@ -1,5 +1,6 @@
 import type { NoteBase } from "@too-loud/notation-adapter";
 import { type ReactNode, useSyncExternalStore } from "react";
+import { selectedBeats } from "../editor/beat-selection.ts";
 import {
   BASES,
   currentBar,
@@ -133,6 +134,8 @@ export function Palette({
   dynamicBarReady = false,
   editingBlocked = false,
   beatBlocked = editor.beatCommandsBlocked(),
+  passageReady = !editingBlocked,
+  onPassage,
   onEditSection,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
@@ -144,6 +147,8 @@ export function Palette({
   readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
   readonly beatBlocked?: boolean;
+  readonly passageReady?: boolean;
+  readonly onPassage?: (technique: TechniqueKind) => void;
   readonly onEditSection?: () => void;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
@@ -181,7 +186,22 @@ export function Palette({
   };
   const cell = currentCell(state);
   const note = selectedNote(state);
-  const mark = markedTechnique(note);
+  const passage = state.range?.kind === "beats" ? state.range : null;
+  const passageMarks = passage
+    ? selectedBeats(state.page, passage).flatMap(({ cell }) =>
+        cell.kind === "notes" ? cell.notes.filter(({ stop }) => stop).map(markedTechnique) : [],
+      )
+    : [];
+  const existingMarks = new Set(passageMarks.filter((kind) => kind !== null));
+  const mark = passage
+    ? existingMarks.size === 1
+      ? existingMarks.values().next().value
+      : null
+    : markedTechnique(note);
+  const conflictHelp =
+    existingMarks.size > 1
+      ? "Select beats with the same playing technique to clear their marks."
+      : mark && `Clear ${TECHNIQUES[mark]} to switch techniques.`;
   const instrument = state.page.score.parts.find(({ staves }) =>
     staves.some(({ staff }) => staff === state.page.staff),
   )?.instrument;
@@ -298,9 +318,9 @@ export function Palette({
     },
     { label: "Next measure", key: `${command}→`, icon: "nextBar", gesture: { do: "bar", by: 1 }, enabled: after },
   ];
-  const tools = (actions: Action[]) =>
+  const tools = (actions: Action[], blocked = false) =>
     actions.map(({ label, key, icon, gesture, enabled }) => (
-      <Tool key={label} label={label} hint={key} disabled={!enabled} onUse={perform(gesture)}>
+      <Tool key={label} label={label} hint={key} disabled={blocked || !enabled} onUse={perform(gesture)}>
         <Icon name={icon} />
       </Tool>
     ));
@@ -467,10 +487,10 @@ export function Palette({
         <fieldset
           className="palette-grid"
           aria-label="Edit notes"
-          disabled={editingBlocked || beatBlocked}
-          aria-describedby={mark ? "technique-help" : undefined}
+          disabled={editingBlocked && !passage}
+          aria-describedby={conflictHelp ? "technique-help" : undefined}
         >
-          {tools(edit)}
+          {tools(edit, beatBlocked || editingBlocked)}
           <DynamicTools
             editor={editor}
             state={state}
@@ -494,19 +514,28 @@ export function Palette({
           <fieldset className="palette-techniques" aria-labelledby="technique-heading">
             <h3 id="technique-heading">Playing techniques</h3>
             {techniqueKinds.map((kind) => {
-              const gesture = techniqueEdit(state, kind);
-              const hint = TECHNIQUE_SHORTCUTS[kind];
+              const gesture = passage ? null : techniqueEdit(state, kind);
+              const hint = kind === "setPalmMute" && !passage ? undefined : TECHNIQUE_SHORTCUTS[kind];
               const namedMark = kind === "setLetRing" || kind === "setPalmMute";
+              const pressed = passage
+                ? passageMarks.length > 0 && passageMarks.every((mark) => mark === kind)
+                : mark === kind;
+              const conflicts = existingMarks.size > 1 || (existingMarks.size === 1 && !existingMarks.has(kind));
+              const disabled = passage
+                ? conflicts || !passageReady || !editor.canPassage(kind)
+                : beatBlocked || !techniqueReady || gesture === null;
               return (
                 <Tool
                   key={kind}
                   label={TECHNIQUES[kind]}
-                  pressed={mark === kind}
-                  disabled={!techniqueReady || gesture === null}
+                  pressed={pressed}
+                  disabled={disabled}
                   {...(hint && { hint })}
                   {...(namedMark && { className: "palette-wide-symbol" })}
                   onUse={() => {
-                    if (gesture) perform(gesture)();
+                    if (disabled) return;
+                    if (passage) onPassage?.(kind);
+                    else if (gesture) perform(gesture)();
                   }}
                 >
                   {namedMark ? (
@@ -518,7 +547,7 @@ export function Palette({
               );
             })}
             {planned(playingTools, "This playing technique is unavailable")}
-            {mark && <p id="technique-help">Clear {TECHNIQUES[mark]} to switch techniques.</p>}
+            {conflictHelp && <p id="technique-help">{conflictHelp}</p>}
           </fieldset>
         </fieldset>
       </div>

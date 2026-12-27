@@ -132,6 +132,10 @@ impl Wish {
         self.active.staff()
     }
 
+    pub(crate) fn active(&self) -> VoiceSlot {
+        self.active
+    }
+
     pub(crate) fn tie_command(
         &self,
         project: &Project,

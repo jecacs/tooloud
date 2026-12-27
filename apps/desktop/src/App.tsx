@@ -1,6 +1,7 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
 import {
   type MutableRefObject,
+  type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -21,16 +22,26 @@ import {
   isTechnique,
   type SectionDraft,
   type SongInformationDraft,
+  TECHNIQUES,
+  type TechniqueKind,
   type TuningDraft,
 } from "./editor/editor.ts";
 import { isMac } from "./editor/keys.ts";
 import type { PrintedSectionTarget } from "./editor/PrintedSections.tsx";
+import { samePassagePlacement } from "./editor/passage-target.ts";
 import { Score, type ScoreInputGate } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice } from "./session/protocol.ts";
-import { type BarDrawingGate, BarMenus, chooserOpen, type MeasureContext } from "./workspace/BarMenus.tsx";
+import {
+  type BarDrawingGate,
+  BarMenus,
+  chooserOpen,
+  type MeasureContext,
+  scoreDialogOpen,
+  withPassageRecoveryFocus,
+} from "./workspace/BarMenus.tsx";
 import { type DeskState, type DocumentDesk, NORMAL_SIZE } from "./workspace/DocumentDesk.ts";
 import { DocumentTabs } from "./workspace/DocumentTabs.tsx";
 import {
@@ -48,6 +59,7 @@ import { boundsOf } from "./workspace/MeasureSelection.tsx";
 import { activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
+import { type PassageDrawing, passagePlacement } from "./workspace/passage-controls.ts";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { SCORES } from "./workspace/score-examples.ts";
@@ -135,6 +147,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
+  const passageTechniquesReady = useSyncExternalStore(
+    editor.subscribeBeatAvailability,
+    () =>
+      editor.state()?.range?.kind === "beats" &&
+      (Object.keys(TECHNIQUES) as TechniqueKind[]).some((kind) => editor.canPassage(kind)),
+  );
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
@@ -144,12 +162,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [failure, setFailure] = useState<string | null>(null);
   const [context, setContext] = useState<MeasureContext | null>(null);
   const drawingGate = useRef<BarDrawingGate | null>(null);
+  const passageDrawing = useRef<PassageDrawing | null>(null);
   const inputGate = useRef<ScoreInputGate | null>(null);
   const revealHiddenDraft = useRef<(() => boolean) | null>(null);
   const [editingBlocked, setEditingBlocked] = useState(false);
   const [barActionsBlocked, setBarActionsBlocked] = useState(false);
   const [tieReady, setTieReady] = useState<EditorState | null>(null);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
+  const [passageReady, setPassageReady] = useState<EditorState | null>(null);
   const [dynamicReady, setDynamicReady] = useState<{ state: EditorState; attack: boolean; bar: boolean } | null>(null);
   const onDynamicReady = useCallback((state: EditorState, attack: boolean, bar: boolean) => {
     setDynamicReady((previous) =>
@@ -445,6 +465,23 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     editor.setFollowing(false);
     void editor.perform({ do: gesture });
   };
+  const onPalettePassage = (kind: TechniqueKind) => {
+    const live = editor.state();
+    if (
+      !live ||
+      live !== state ||
+      live.range?.kind !== "beats" ||
+      closeBlocked ||
+      importPanelOpen ||
+      scoreDialogOpen(editor, live)
+    ) {
+      return;
+    }
+    const placed = passagePlacement(passageDrawing, editor, live);
+    if (!placed(live) || !editor.canPassage(kind)) return;
+    void editor.passage(kind, placed);
+    focusScore();
+  };
   const onPaletteInput = (gesture: Gesture) => {
     if (closeBlocked) return;
     const live = editor.state();
@@ -504,7 +541,11 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             context={context}
             clearContext={clearContext}
             drawingGate={drawingGate}
-            editingBlocked={barActionsBlocked || closeBlocked}
+            passageDrawing={passageDrawing}
+            // A notice or confirmation leaves the passage in place. Keep the menu trigger focusable.
+            passageReady={Boolean(state && passageReady && samePassagePlacement(state, passageReady))}
+            editingBlocked={barActionsBlocked}
+            blocked={closeBlocked || importPanelOpen}
           />
           <PaneToggles layout={layout} toggle={toggle} />
           <fieldset className="tools size" aria-label="Size">
@@ -580,6 +621,8 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         <Palette
           editor={editor}
           beatBlocked={beatBlocked}
+          passageReady={!closeBlocked && !importPanelOpen && passageReady === state && passageTechniquesReady}
+          onPassage={onPalettePassage}
           state={state}
           techniqueReady={!closeBlocked && techniqueAvailable && techniqueReady === state && !importPanelOpen}
           tieReady={!closeBlocked && tieAvailable && tieReady === state && !importPanelOpen}
@@ -603,10 +646,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             createRenderer={createRenderer}
             onMeasureContext={setContext}
             drawingGate={drawingGate}
+            passageDrawing={passageDrawing}
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
             onTieReady={setTieReady}
             onTechniqueReady={setTechniqueReady}
+            onPassageReady={setPassageReady}
             onDynamicReady={onDynamicReady}
             onEditingBlocked={setEditingBlocked}
             onBarActionsBlocked={setBarActionsBlocked}
@@ -718,7 +763,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         />
       )}
       {state?.barDecision && !editor.project().prompt && (
-        <BarDecision editor={editor} decision={state.barDecision} allTracks={allTracks} />
+        <BarDecision
+          editor={editor}
+          decision={state.barDecision}
+          allTracks={allTracks}
+          passageDrawing={passageDrawing}
+        />
       )}
     </div>
   );
@@ -738,7 +788,7 @@ export function BarStatus({ state }: { readonly state: EditorState }) {
     return (
       <output className="bar-status beat-status" aria-label="Beat selection scope">
         <span className="bar-action-target">{`${label} · ${activeTrackName(state)} · Voice ${state.range.voice}`}</span>
-        <span className="bar-notice">{state.barNotice ?? "Read-only beat selection"}</span>
+        {state.barNotice && <span className="bar-notice">{state.barNotice}</span>}
       </output>
     );
   }
@@ -761,14 +811,17 @@ function BarDecision({
   editor,
   decision,
   allTracks,
+  passageDrawing,
 }: {
   readonly editor: Editor;
   readonly decision: NonNullable<EditorState["barDecision"]>;
   readonly allTracks: boolean;
+  readonly passageDrawing: RefObject<PassageDrawing | null>;
 }) {
   const [shown, setShown] = useState({ decision, generation: 0 });
   if (shown.decision !== decision) setShown({ decision, generation: shown.generation + 1 });
-  const paste = decision.command === "paste";
+  const pasteBeats = decision.command === "pasteBeats";
+  const paste = decision.command !== "delete";
   function resolve(accept: boolean) {
     void editor.resolveBars(accept, decision);
   }
@@ -777,13 +830,28 @@ function BarDecision({
       key={shown.generation}
       restoreFocus
       title={
-        paste
-          ? `Replace bar contents${allTracks ? " on all tracks" : ""}?`
-          : `Delete selected bars${allTracks ? " on all tracks" : ""}?`
+        pasteBeats
+          ? "Replace selected beats?"
+          : paste
+            ? `Replace bar contents${allTracks ? " on all tracks" : ""}?`
+            : `Delete selected bars${allTracks ? " on all tracks" : ""}?`
       }
       cancel={() => resolve(false)}
       actions={
-        <button type="button" onClick={() => resolve(true)}>
+        <button
+          type="button"
+          onClick={(event) => {
+            // Remove the modal backdrop before verifying the destination is still visible.
+            if (pasteBeats) {
+              event.currentTarget.closest("dialog")?.close();
+              void withPassageRecoveryFocus(editor, passageDrawing, (onRetryReady) =>
+                editor.resolveBars(true, decision, onRetryReady),
+              );
+            } else {
+              resolve(true);
+            }
+          }}
+        >
           {paste ? "Replace contents" : "Delete bars"}
         </button>
       }

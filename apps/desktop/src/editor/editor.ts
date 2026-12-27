@@ -25,6 +25,7 @@ import {
   type Action,
   type BarCommand,
   type BarPoint,
+  type BeatClipboard,
   type CaretRequest,
   type CaretStop,
   type Edit,
@@ -35,6 +36,7 @@ import {
   type Intent,
   type Page,
   type PageRequest,
+  type Passage,
   type Place,
   type ProjectCall,
   type ProjectResult,
@@ -53,11 +55,20 @@ import {
   type BeatRange,
   beatIndex,
   beatRange,
+  MAX_CLIPBOARD_EVENTS,
   selectedBeats,
   writtenBeat,
 } from "./beat-selection.ts";
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
+import { type ClipboardTransfer, passageClipboard } from "./passage-clipboard.ts";
+import {
+  type PassageCommand,
+  type PassageTarget,
+  type PasteTarget,
+  passageTarget,
+  samePassagePlacement,
+} from "./passage-target.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
@@ -70,6 +81,8 @@ import {
   sameTuning,
   validPitch,
 } from "./tuning.ts";
+
+export type { PassageCommand } from "./passage-target.ts";
 
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
@@ -114,7 +127,7 @@ interface BarRange {
 }
 
 interface BarDecision {
-  readonly command: "paste" | "delete";
+  readonly command: "paste" | "delete" | "pasteBeats";
   readonly message: string;
 }
 
@@ -223,7 +236,7 @@ interface BarTarget extends Authority {
 }
 
 interface BarConfirmation {
-  readonly decision: BarDecision;
+  readonly decision: BarDecision & { command: "paste" | "delete" };
   readonly target: BarTarget;
   readonly clipboard: string | null;
 }
@@ -234,6 +247,7 @@ interface BarSubmission {
   readonly intent: Intent & { readonly action: BarAction };
   readonly request: PageRequest;
   readonly target: BarTarget;
+  readonly transfer: BarTransfer | null;
   pending: number;
   reading: boolean;
   uncertain: boolean;
@@ -241,9 +255,27 @@ interface BarSubmission {
   storageError: CallError | null;
 }
 
-type BarTransfer = { token: string | null };
+type BarTransfer = ClipboardTransfer & { token: string | null };
 type BarAnswer = Submitted | "malformed";
 type BarRecovery = BarAnswer | CallError | null;
+
+interface PassageConfirmation {
+  readonly decision: BarDecision;
+  readonly target: PasteTarget;
+}
+
+interface PassageSubmission {
+  readonly target: PassageTarget;
+  readonly intent: Intent & { action: { do: "beats"; passage: Passage } };
+  readonly request: PageRequest;
+  readonly transfer: ClipboardTransfer | null;
+  pending: number;
+  attempts: number;
+  waiting: boolean;
+  answer: Submitted | CallError | null;
+}
+
+type DocumentBlock = { readonly kind: "passage" | "other"; readonly message: string };
 
 export interface EditorState {
   /** Which score is open. */
@@ -343,8 +375,31 @@ const STALE_BARS = "The score or bar selection changed. Select the bars again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
 const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
 const BAR_ATTEMPTS = 3;
+const RETRY_PASSAGE = "The beat action result is unknown. Press Enter to check the same action.";
+const PASSAGE_WAITING = "The beat action result is unknown. Waiting for the current request.";
+const PASSAGE_SATURATED = "Previous beat action requests are still pending. No further request was issued.";
+const CLIPBOARD_PENDING = "Wait for the current Copy or Cut to finish.";
+const CLIPBOARD_CHANGED = "Copied beats changed. Select the destination and try Paste again.";
+const PASSAGE_CALL_REFUSALS = new Set([
+  "badCall",
+  "badOnset",
+  "badOperation",
+  "badRevision",
+  "badValue",
+  "noScore",
+  "unknownName",
+  "unknownVoice",
+  "projectBusy",
+  "projectStorageFailed",
+  "projectUnsupported",
+  "projectUnavailable",
+]);
 // Keep one slot for an explicit retry after the automatic attempts time out.
 const MAX_PENDING_BAR_ATTEMPTS = BAR_ATTEMPTS + 1;
+function passageWait(submission: PassageSubmission): string {
+  if (submission.waiting) return PASSAGE_WAITING;
+  return submission.pending >= MAX_PENDING_BAR_ATTEMPTS ? PASSAGE_SATURATED : RETRY_PASSAGE;
+}
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
 const IMPORT_REPLY_MS = 2000;
 const PROJECT_REPLY_MS = 5000;
@@ -422,6 +477,8 @@ export class ImportReplyLost extends Error {
  */
 export class Editor {
   readonly #port: SessionPort;
+  readonly #clipboard: ReturnType<typeof passageClipboard>;
+  readonly #clipboardOwner = Symbol();
   readonly #documents: DocumentLifecycle | undefined;
   #documentOpening: { readonly score: ScoreChoice; readonly operation: string } | null = null;
   #documentClose: CloseDocumentCall | null = null;
@@ -480,6 +537,9 @@ export class Editor {
   #barSubmission: BarSubmission | null = null;
   #barRecoveryQueued = false;
   #barOwnerRetired = false;
+  #passageConfirmation: PassageConfirmation | null = null;
+  #passageQueued = false;
+  #passageSubmission: PassageSubmission | null = null;
 
   constructor(
     port: SessionPort,
@@ -487,6 +547,7 @@ export class Editor {
     documents?: DocumentLifecycle,
   ) {
     this.#port = port;
+    this.#clipboard = passageClipboard(port);
     this.#documents = documents;
     this.#follow = new PlaybackFollow(port, WINDOW);
     this.#overview = new ScoreOverview(port, () => this.#state?.page.score ?? null);
@@ -518,11 +579,20 @@ export class Editor {
 
   subscribeFollowAvailability = this.#subscribeInputAvailability;
 
-  subscribeBeatAvailability = this.#subscribeInputAvailability;
+  /** Observe both editor availability and transfers initiated by another tab. */
+  subscribeBeatAvailability = (listener: () => void): (() => void) => {
+    const stopInput = this.#subscribeInputAvailability(listener);
+    const stopClipboard = this.#clipboard.subscribe(listener);
+    return () => {
+      stopInput();
+      stopClipboard();
+    };
+  };
 
   beatCommandsBlocked = (): boolean => this.#beatBlock() !== null;
 
   #beatBlock(): string | null {
+    if (this.#passageSubmission) return passageWait(this.#passageSubmission);
     if (this.#state?.range?.kind === "beats") return BEAT_COMMANDS_UNAVAILABLE;
     return this.#beatRead ? BEAT_PENDING : null;
   }
@@ -1111,6 +1181,7 @@ export class Editor {
   }
 
   #inputBlock(action: string, allowRetired = false, allowedPending = 0): string | null {
+    if (this.#passageSubmission) return passageWait(this.#passageSubmission);
     if (this.#barSubmission) return "Check the previous bar action before continuing.";
     if (this.#barOwnerRetired && !allowRetired) return this.#closedBarsMessage();
     if (this.#state?.typed) return `Press Enter to finish the fret or Escape to cancel it before ${action}.`;
@@ -1499,6 +1570,8 @@ export class Editor {
       this.#state.typed !== "" ||
       this.#importDecision ||
       this.#barSubmission ||
+      this.#passageQueued ||
+      this.#passageSubmission ||
       this.#barOwnerRetired ||
       this.#project.prompt
     )
@@ -1580,6 +1653,7 @@ export class Editor {
       this.#projectBlock() ??
       this.#replacementBlock() ??
       (this.#barSubmission ? "Check the previous bar action before opening another score." : null) ??
+      (this.#passageSubmission ? passageWait(this.#passageSubmission) : null) ??
       (this.#state?.page.project ? this.#inputBlock("opening another score", true) : null);
     if (blocked || this.#project.prompt) {
       const error = blocked ?? "Decide how to leave the current project first.";
@@ -1622,7 +1696,24 @@ export class Editor {
     this.#showOpened(score, page);
   }
 
-  documentSwitchBlock(): string | null {
+  documentBlock(action: "switch" | "close"): DocumentBlock | null {
+    const submission = this.#passageSubmission;
+    if (submission && submission.intent.action.passage.command !== "copy") {
+      return { kind: "passage", message: passageWait(submission) };
+    }
+    if (this.#passageQueued && !submission) return { kind: "passage", message: PASSAGE_WAITING };
+    const switching = this.#documentSwitchMessage();
+    if (switching) return { kind: "other", message: switching };
+    if (action === "switch") return null;
+    if (this.#project.status === "retrySave") {
+      return { kind: "other", message: "Check the pending Save result before closing." };
+    }
+    if (submission) return { kind: "passage", message: passageWait(submission) };
+    const closing = this.#inputBlock("closing the score", true);
+    return closing ? { kind: "other", message: closing } : null;
+  }
+
+  #documentSwitchMessage(): string | null {
     if (this.#dialogDraft) return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
     if (this.#project.prompt) return "Finish the open project decision first.";
     if (this.#projectOpen) return `Check the pending Open for Project ${this.#projectOpen.id} first.`;
@@ -1632,13 +1723,20 @@ export class Editor {
     return null;
   }
 
+  documentSwitchBlock(): string | null {
+    return this.documentBlock("switch")?.message ?? null;
+  }
+
   documentCloseBlock(): string | null {
-    return (
-      this.documentSwitchBlock() ??
-      (this.#project.status === "retrySave"
-        ? "Check the pending Save result before closing."
-        : this.#inputBlock("closing the score", true))
-    );
+    return this.documentBlock("close")?.message ?? null;
+  }
+
+  /** A refused tab change or Close uses the current passage notice in its owning sheet. */
+  reportPendingPassage(): void {
+    const submission = this.#passageSubmission;
+    if (!submission && !this.#passageQueued) return;
+    const message = submission ? passageWait(submission) : PASSAGE_WAITING;
+    if (this.#state?.barNotice !== message) this.#barNotice(message);
   }
 
   get closeResultUnknown(): boolean {
@@ -1718,6 +1816,7 @@ export class Editor {
     this.#lostTargetThrough = 0;
     this.#waitingUndo = null;
     this.#barConfirmation = null;
+    this.#passageConfirmation = null;
     this.#pendingTransfer = null;
     this.#barSubmission = null;
     this.#barOwnerRetired = false;
@@ -1755,6 +1854,13 @@ export class Editor {
     admittedWindow?: ScoreWindow,
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
+    if (this.#passageQueued || this.#passageSubmission) {
+      if (gesture.do === "confirm" && this.#passageSubmission) return this.#retryPassage();
+      this.#barNotice(
+        this.#passageSubmission ? passageWait(this.#passageSubmission) : "Wait for the current beat action to finish.",
+      );
+      return Promise.resolve();
+    }
     if (gesture.do === "extendBeats") return this.#extendBeats(gesture.by, admittedWindow);
     if (gesture.do === "bars") return this.bars(gesture.command);
     // Enter belongs to the waiting navigation question, not to note entry.
@@ -1995,8 +2101,11 @@ export class Editor {
     if (previous?.session !== next.session || previous.revision !== next.revision) {
       this.#invalidateList();
       this.stopPlayback();
-      state = { ...state, range: null, barDecision: null, barNotice: null };
+      const range =
+        !newSession && state.range?.kind === "beats" && sameAuthority(state.range, next) ? state.range : null;
+      state = { ...state, range, barDecision: null, barNotice: null };
       this.#barConfirmation = null;
+      this.#passageConfirmation = null;
     } else if (
       this.#barConfirmation &&
       (!sameBarTarget(state, this.#barConfirmation.target) ||
@@ -2004,6 +2113,10 @@ export class Editor {
     ) {
       state = { ...state, barDecision: null };
       this.#barConfirmation = null;
+    }
+    if (this.#passageConfirmation && !samePassagePlacement(state, this.#passageConfirmation.target.source)) {
+      state = { ...state, barDecision: null };
+      this.#passageConfirmation = null;
     }
     // Returning to the same part and bars starts a new presentation.
     if (
@@ -2103,7 +2216,7 @@ export class Editor {
     }
     if (gesture.do === "cancel") {
       if (typed) return this.#update({ typed: "" });
-      if (this.#barConfirmation) return this.#cancelBarDecision();
+      if (this.#barConfirmation || this.#passageConfirmation) return this.#cancelBarDecision();
       return this.clearRange();
     }
     if (typed !== "") {
@@ -2303,6 +2416,270 @@ export class Editor {
     this.#placeClick(before, anchor, start, range);
   }
 
+  /** Selects Paste routing. During a beat transfer the route stays on beats, but Paste is disabled. */
+  hasPassageClipboard = (): boolean => this.#clipboard.prefersBeats;
+
+  /** A mounted control must also check its live drawing before invoking passage. */
+  canPassage = (command: PassageCommand): boolean => {
+    const state = this.#state;
+    if (!state || this.#passageBlock(command)) return false;
+    const target = passageTarget(state, command, this.#clipboard.beats, this.#clipboard.previous);
+    return target !== null && typeof target !== "string";
+  };
+
+  /** Binds the command to the initiating score, caret or range, and optional mounted drawing gate. */
+  passage(
+    command: PassageCommand,
+    stillPlaced?: (state: EditorState) => boolean,
+    onRetryReady?: () => void,
+  ): Promise<void> {
+    const state = this.#state;
+    if (!state) return Promise.resolve();
+    const blocked = this.#passageBlock(command);
+    if (blocked) return Promise.resolve(this.#barNotice(blocked));
+    const target = passageTarget(state, command, this.#clipboard.beats, this.#clipboard.previous, stillPlaced);
+    if (typeof target === "string") return Promise.resolve(this.#barNotice(target));
+    if (!target || (stillPlaced && !stillPlaced(state))) {
+      const message = target ? STALE_BEATS : "Choose written beats in the active staff and voice for this action.";
+      return Promise.resolve(this.#barNotice(message));
+    }
+    const transfer =
+      command === "copy" || command === "cut" ? ({ kind: "beats", owner: this.#clipboardOwner } as const) : null;
+    return this.#enqueuePassage(target, transfer, onRetryReady);
+  }
+
+  #passageBlock(command: PassageCommand, ownWork = false, transfer: ClipboardTransfer | null = null): string | null {
+    const state = this.#now();
+    const pending = this.#clipboard.pending;
+    return (
+      this.#barBlock(false, ownWork) ??
+      this.#inputBlock("editing beats", false, ownWork ? 1 : 0) ??
+      (this.#documentClose ? "Check the pending Close result first." : null) ??
+      (this.#beatRead ? BEAT_PENDING : null) ??
+      (this.#sectionReading ? "Wait for the current section action to finish." : null) ??
+      (state.barDecision ? "Finish or cancel the current score confirmation." : null) ??
+      (state.problem && state.problem.kind !== "refused" ? "Resolve the current score question first." : null) ??
+      (this.#follow.snapshot()?.page ? "Return to editing to edit beats." : null) ??
+      (state.range?.kind === "bars" ? "Use the whole-bar commands for a bar selection." : null) ??
+      (pending && pending !== transfer && (command === "copy" || command === "cut" || command === "paste")
+        ? CLIPBOARD_PENDING
+        : null) ??
+      (command === "paste" && (!this.hasPassageClipboard() || !this.#clipboard.beats)
+        ? "Copy or Cut beats before pasting."
+        : null)
+    );
+  }
+
+  #passageStillPlaced(target: PassageTarget): boolean {
+    const state = this.#now();
+    return samePassagePlacement(state, target.source) && (!target.stillPlaced || target.stillPlaced(state));
+  }
+
+  #enqueuePassage(target: PassageTarget, transfer: ClipboardTransfer | null, onRetryReady?: () => void): Promise<void> {
+    this.#passageQueued = true;
+    if (transfer && !this.#clipboard.begin(transfer)) {
+      this.#passageQueued = false;
+      return Promise.resolve(this.#barNotice(CLIPBOARD_PENDING));
+    }
+    return this.#enqueue(async () => {
+      try {
+        const { passage } = target;
+        const blocked = this.#passageBlock(
+          passage.command === "technique" ? passage.technique : passage.command,
+          true,
+          transfer,
+        );
+        if (blocked) return this.#barNotice(blocked);
+        if (!this.#passageStillPlaced(target)) return this.#barNotice(STALE_BEATS);
+        const token = this.#clipboard.beats?.token ?? null;
+        if (
+          ("previous" in passage && passage.previous !== this.#clipboard.previous) ||
+          ("clipboard" in passage && passage.clipboard !== token)
+        ) {
+          return this.#barNotice(CLIPBOARD_CHANGED);
+        }
+        const { session, revision } = target.source.page.score;
+        const { bar, onset } = target.landing;
+        const submission: PassageSubmission = {
+          target,
+          intent: { session, expected: revision, operation: newOperation(), action: { do: "beats", passage } },
+          request: this.#request({ measure: bar.measure, onset }),
+          transfer,
+          pending: 0,
+          attempts: 0,
+          waiting: false,
+          answer: null,
+        };
+        this.#passageSubmission = submission;
+        await this.#deliverPassage(submission);
+        if (this.#passageSubmission === submission && submission.pending < MAX_PENDING_BAR_ATTEMPTS) {
+          onRetryReady?.();
+        }
+      } finally {
+        this.#passageQueued = false;
+        if (transfer && this.#passageSubmission?.transfer !== transfer) this.#clipboard.finish(transfer);
+      }
+    });
+  }
+
+  #resolvePassage(accept: boolean, decision: BarDecision, onRetryReady?: () => void): Promise<void> {
+    const confirmation = this.#passageConfirmation;
+    if (!confirmation || confirmation.decision !== decision) return Promise.resolve();
+    this.#cancelBarDecision();
+    if (!accept) return Promise.resolve();
+    const { target } = confirmation;
+    const blocked = this.#passageBlock("paste");
+    if (blocked) return Promise.resolve(this.#barNotice(blocked));
+    if (!this.#passageStillPlaced(target)) return Promise.resolve(this.#barNotice(STALE_BEATS));
+    if (target.passage.clipboard !== this.#clipboard.beats?.token) {
+      return Promise.resolve(this.#barNotice(CLIPBOARD_CHANGED));
+    }
+    return this.#enqueuePassage({ ...target, passage: { ...target.passage, replace: true } }, null, onRetryReady);
+  }
+
+  #retryPassage(): Promise<void> {
+    const submission = this.#passageSubmission;
+    if (!submission || this.#pending) return Promise.resolve();
+    return this.#enqueue(() => this.#deliverPassage(submission));
+  }
+
+  async #deliverPassage(submission: PassageSubmission): Promise<void> {
+    if (this.#passageSubmission !== submission) return;
+    if (this.#takePassageAnswer(submission)) return;
+    if (submission.pending < MAX_PENDING_BAR_ATTEMPTS) {
+      const { intent, request } = submission;
+      submission.waiting = true;
+      if (submission.attempts) this.#barNotice(PASSAGE_WAITING);
+      await withinProjectWait(async () => {
+        submission.pending += 1;
+        submission.attempts += 1;
+        try {
+          const answer = await this.#port.submit(intent, request);
+          if (this.#passageSubmission === submission && verifiedPassageAnswer(submission, answer)) {
+            // A receipt beats a refusal from an overlapping attempt. Late replies only supply evidence.
+            const previous = submission.answer;
+            if (
+              !(previous instanceof CallError) &&
+              (answer.reply.result === "done" ||
+                (previous?.reply.result !== "done" &&
+                  (answer.reply.result === "stale" || previous?.reply.result !== "stale")))
+            )
+              submission.answer = answer;
+          }
+        } catch (error) {
+          if (
+            this.#passageSubmission === submission &&
+            error instanceof CallError &&
+            (error.reason === "projectUncertain" ||
+              (!(submission.answer instanceof CallError && submission.answer.reason === "projectUncertain") &&
+                (error.reason === "closedSession" || error.reason === "sessionUnavailable")) ||
+              (!submission.answer && submission.attempts === 1 && PASSAGE_CALL_REFUSALS.has(error.reason)))
+          )
+            submission.answer = error;
+        } finally {
+          const wasSaturated = submission.pending >= MAX_PENDING_BAR_ATTEMPTS;
+          submission.pending -= 1;
+          // Finish after any current delivery has finished checking its own result.
+          // A parked Copy still belongs to its original editor.
+          if (this.#passageSubmission === submission && (wasSaturated || submission.answer)) {
+            void this.#queue
+              .then(() => {
+                if (this.#passageSubmission !== submission || this.#takePassageAnswer(submission)) return;
+                const message = passageWait(submission);
+                if (this.#state?.barNotice !== message) this.#barNotice(message);
+              })
+              .catch(() => {});
+          }
+        }
+      }, RETRY_PASSAGE).catch(() => undefined);
+      submission.waiting = false;
+      if (this.#takePassageAnswer(submission)) return;
+    }
+    this.#barNotice(passageWait(submission));
+  }
+
+  #takePassageAnswer(submission: PassageSubmission): boolean {
+    const { answer, intent, target, transfer } = submission;
+    if (!answer || this.#passageSubmission !== submission) return false;
+    const before = this.#now();
+    if (!sameAuthority(before.page.score, target.source.page.score)) return false;
+    if (answer instanceof CallError) {
+      const closed = answer.reason === "closedSession" || answer.reason === "sessionUnavailable";
+      if (transfer && submission.attempts > 1) this.#clipboard.fenceBeatPaste();
+      this.#finishPassage(submission);
+      if (closed) this.#loseBarAuthority();
+      else if (answer.reason === "projectUncertain") {
+        this.#projectUncertain(answer.message);
+        this.#barNotice(answer.message);
+      } else this.#barNotice(answer.message);
+      return true;
+    }
+    const { reply, page, beatClipboard } = answer;
+    if (reply.result === "refused" && submission.pending > 0) return false;
+    const passage = intent.action.passage;
+    const newer = page.score.revision !== intent.expected;
+    let range: BeatRange | null = null;
+    if (reply.result === "done" && passage.command === "technique" && reply.revision === page.score.revision) {
+      const original = target.source.range;
+      range = original?.kind === "beats" ? { ...original, revision: reply.revision } : null;
+    }
+    const resolved =
+      reply.result === "done" &&
+      transfer &&
+      beatClipboard?.token === `${intent.session}:${intent.operation}` &&
+      beatClipboard.count === target.count
+        ? beatClipboard
+        : undefined;
+    if (newer && !this.#show(page, page.caret, { range })) return false;
+    if (newer) this.#select(passage.command === "technique" || passage.command === "copy" ? before.selected : null);
+    if (reply.result === "refused" && reply.refusal.reason === "beatClipboardChanged") {
+      if ("previous" in passage) this.#clipboard.observe(passage.previous, beatClipboard ?? null);
+      if ("clipboard" in passage) this.#clipboard.observe(passage.clipboard, beatClipboard ?? null);
+    } else if (reply.result === "done" && "previous" in passage && !resolved) {
+      this.#clipboard.observe(passage.previous, beatClipboard ?? null);
+      this.#clipboard.fenceBeatPaste();
+    }
+    this.#finishPassage(submission, resolved);
+
+    if (reply.result === "stale") this.#barNotice(STALE_BEATS);
+    else if (reply.result === "refused") {
+      if (
+        passage.command === "paste" &&
+        !passage.replace &&
+        reply.refusal.reason === "beatReplacementRequired" &&
+        beatClipboard?.token === passage.clipboard &&
+        this.#clipboard.beats?.token === passage.clipboard &&
+        !this.#clipboard.pending &&
+        this.hasPassageClipboard() &&
+        this.#passageStillPlaced(target)
+      ) {
+        const decision = Object.freeze({
+          command: "pasteBeats",
+          message: "Replace the notes and rests covered by this passage in the current voice?",
+        } as const);
+        this.#passageConfirmation = { decision, target: { ...target, passage } };
+        this.#update({ barDecision: decision, barNotice: null });
+      } else {
+        this.#barNotice(reply.refusal.message);
+      }
+    } else if (transfer) {
+      this.#barNotice(
+        resolved
+          ? `${passage.command === "copy" ? "Copied" : "Cut"} ${target.count} ${target.count === 1 ? "beat" : "beats"}.`
+          : "The beat transfer finished, but its clipboard token is no longer current.",
+      );
+    } else {
+      this.#update({ barNotice: null });
+    }
+    return true;
+  }
+
+  #finishPassage(submission: PassageSubmission, installed?: BeatClipboard): void {
+    this.#waitingUndo = null;
+    this.#passageSubmission = null;
+    if (submission.transfer) this.#clipboard.finish(submission.transfer, installed);
+  }
+
   // Whole written bars. Local selections hold only names from Rust pages.
 
   selectBars(anchor: BarPoint, focus: BarPoint, source: ScoreWindow): Promise<void> {
@@ -2323,9 +2700,10 @@ export class Editor {
 
   clearRange(): void {
     this.cancelBeatExtension();
-    if (this.#barSubmission?.uncertain) return;
+    if (this.#barSubmission?.uncertain || this.#passageQueued || this.#passageSubmission) return;
     if (this.#state?.range || this.#state?.barNotice || this.#state?.barDecision) {
       this.#barConfirmation = null;
+      this.#passageConfirmation = null;
       this.#update({ range: null, barNotice: null, barDecision: null });
     }
   }
@@ -2680,7 +3058,10 @@ export class Editor {
     const paste = command === "paste" || command === "pasteInsert";
     const dependency = this.#pendingTransfer;
     const clipboard = state.page.clipboard?.token ?? null;
-    const transfer: BarTransfer | null = command === "copy" || command === "cut" ? { token: null } : null;
+    const pasteBlocked = this.#barPasteBlock(target, clipboard, dependency);
+    if (paste && pasteBlocked) return Promise.resolve(this.#barRefusal(command, pasteBlocked));
+    const transfer: BarTransfer | null =
+      command === "copy" || command === "cut" ? { kind: "bars", owner: this.#clipboardOwner, token: null } : null;
     return this.#enqueueBars(
       async () => {
         const current = this.#now();
@@ -2690,8 +3071,10 @@ export class Editor {
         }
         if (!sameBarTarget(current, target)) return this.#barRefusal(command, STALE_BARS);
         if (current.barDecision) return this.#barRefusal(command, "Finish or cancel the current bar confirmation.");
-        if (paste && !(dependency?.token ?? clipboard))
-          return this.#barRefusal(command, "Copy or Cut bars before pasting.");
+        const token = dependency?.token ?? clipboard;
+        const pasteBlocked = this.#barPasteBlock(target, token);
+        if (paste && pasteBlocked) return this.#barRefusal(command, pasteBlocked);
+        if (paste && !token) return this.#barRefusal(command, "Copy or Cut bars before pasting.");
         if (paste && (dependency?.token ?? clipboard) !== current.page.clipboard?.token) {
           return this.#barRefusal(command, "Copied bars changed. Try Paste again.");
         }
@@ -2703,15 +3086,36 @@ export class Editor {
           this.#confirmBars("delete", target, clipboard, `Delete ${barQuantity(barCount(target))} from ${scope}?`);
           return;
         }
-        const token = paste ? (dependency?.token ?? clipboard) : null;
-        const installed = await this.#sendBars(command, target, token);
+        const installed = await this.#sendBars(command, target, paste ? token : null, false, transfer);
         if (transfer) transfer.token = installed;
       },
       { command, transfer },
     );
   }
 
-  resolveBars(accept: boolean, decision: NonNullable<EditorState["barDecision"]>): Promise<void> {
+  /** Observe with subscribeBeatAvailability to include window clipboard ownership changes. */
+  canPasteBars = (): boolean => {
+    const state = this.#state;
+    if (!state?.page.clipboard || this.beatCommandsBlocked()) return false;
+    const target = barTarget(state);
+    return !!target && !this.#barPasteBlock(target, state.page.clipboard.token);
+  };
+
+  #barPasteBlock(target: BarTarget, token: string | null, dependency: BarTransfer | null = null): string | null {
+    const pending = this.#clipboard.pending;
+    if (pending && pending !== dependency) return CLIPBOARD_PENDING;
+    if (!dependency && !target.range && !this.#clipboard.allowsBareBars(this.#clipboardOwner, target.session, token)) {
+      return "Copy or Cut bars in this score before pasting here.";
+    }
+    return null;
+  }
+
+  resolveBars(
+    accept: boolean,
+    decision: NonNullable<EditorState["barDecision"]>,
+    onRetryReady?: () => void,
+  ): Promise<void> {
+    if (decision.command === "pasteBeats") return this.#resolvePassage(accept, decision, onRetryReady);
     const confirmation = this.#barConfirmation;
     if (!confirmation || confirmation.decision !== decision) return Promise.resolve();
     if (!accept) {
@@ -2719,6 +3123,7 @@ export class Editor {
       return Promise.resolve();
     }
     if (this.#refuseBeatCommand()) return Promise.resolve();
+    const { command } = confirmation.decision;
     return this.#enqueueBars(
       async () => {
         if (this.#refuseBeatCommand()) return;
@@ -2731,18 +3136,20 @@ export class Editor {
         )
           return;
         this.#cancelBarDecision();
-        await this.#sendBars(
-          decision.command,
-          target,
-          decision.command === "paste" ? clipboard : null,
-          decision.command === "paste",
-        );
+        const blocked = command === "paste" && this.#barPasteBlock(target, clipboard);
+        if (blocked) return this.#barRefusal(command, blocked);
+        await this.#sendBars(command, target, command === "paste" ? clipboard : null, command === "paste");
       },
-      { command: decision.command },
+      { command },
     );
   }
 
-  #confirmBars(command: BarDecision["command"], target: BarTarget, clipboard: string | null, message: string): void {
+  #confirmBars(
+    command: BarConfirmation["decision"]["command"],
+    target: BarTarget,
+    clipboard: string | null,
+    message: string,
+  ): void {
     this.#protectWaitingUndo();
     const decision = Object.freeze({ command, message });
     this.#barConfirmation = { decision, target, clipboard };
@@ -2751,6 +3158,7 @@ export class Editor {
 
   #cancelBarDecision(): void {
     this.#barConfirmation = null;
+    this.#passageConfirmation = null;
     this.#update({ barDecision: null, barNotice: null });
   }
 
@@ -2763,7 +3171,9 @@ export class Editor {
     this.#barNotice(message);
   }
 
-  #barBlock(navigation: boolean): string | null {
+  #barBlock(navigation: boolean, passageWork = false): string | null {
+    if (this.#passageSubmission) return passageWait(this.#passageSubmission);
+    if (this.#passageQueued && !passageWork) return "Wait for the current beat action to finish.";
     if (this.#answer) return "Answer or cancel the current score question first.";
     if (!navigation && this.#state?.typed) return "Press Enter to finish the fret or Escape to cancel it first.";
     return (
@@ -2795,7 +3205,10 @@ export class Editor {
       return Promise.resolve();
     }
     if (this.#barSubmission?.uncertain) return this.#queueBarRecovery(false);
-    if (transfer) this.#pendingTransfer = transfer;
+    if (transfer) {
+      if (!this.#clipboard.begin(transfer)) return Promise.resolve(this.#barRefusal(command, CLIPBOARD_PENDING));
+      this.#pendingTransfer = transfer;
+    }
     const score = this.#state.page.score;
     const moves = this.#lostMoves;
     const click = this.#pendingClick;
@@ -2810,6 +3223,7 @@ export class Editor {
         await work();
       } finally {
         if (transfer && this.#pendingTransfer === transfer) this.#pendingTransfer = null;
+        if (transfer && this.#barSubmission?.transfer !== transfer) this.#clipboard.finish(transfer);
       }
     }).catch(() => {});
     return this.idle();
@@ -2820,6 +3234,7 @@ export class Editor {
     target: BarTarget,
     clipboard: string | null,
     replace = false,
+    transfer: BarTransfer | null = null,
   ): Promise<string | null> {
     const { session, revision, from, to } = target;
     const action: BarAction = {
@@ -2837,6 +3252,7 @@ export class Editor {
           ? this.#request(this.#caretRequest())
           : this.#request({ number: from.number, onset: "first" }),
       target,
+      transfer,
       pending: 0,
       reading: false,
       uncertain: false,
@@ -2922,7 +3338,7 @@ export class Editor {
       page.lastOperation !== intent.operation &&
       page.clipboard?.token !== intent.operation
     ) {
-      this.#barSubmission = null;
+      this.#finishBars(submission);
       this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null } });
       if (
         command === "paste" &&
@@ -2965,12 +3381,15 @@ export class Editor {
     if (command === "copy" || command === "cut") {
       const installed = page.clipboard;
       if (!installed || installed.token !== intent.operation || installed.count !== barCount(target)) {
+        this.#finishBars(submission);
         this.#barRefusal(command, "The copied bars changed before this action finished.");
         return null;
       }
+      this.#finishBars(submission, installed.token);
       this.#barNotice(`${command === "copy" ? "Copied" : "Cut"} ${barQuantity(installed.count)}.`);
       return installed.token;
     }
+    this.#finishBars(submission);
     this.#update({ barNotice: null });
     return null;
   }
@@ -3021,7 +3440,13 @@ export class Editor {
         this.#barNotice(RETRY_BARS);
         return;
       }
-      this.#barSubmission = null;
+      const installed =
+        submission.transfer &&
+        page.clipboard?.token === intent.operation &&
+        page.clipboard.count === barCount(submission.target)
+          ? page.clipboard.token
+          : undefined;
+      this.#finishBars(submission, installed);
       if (page.score.revision === revision) {
         this.#update({ page: { ...before.page, clipboard: page.clipboard ?? null }, barNotice: message });
       } else {
@@ -3044,9 +3469,16 @@ export class Editor {
     }
   }
 
+  #finishBars(submission: BarSubmission, token?: string): void {
+    this.#barSubmission = null;
+    if (submission.transfer) {
+      this.#clipboard.finish(submission.transfer, token ? { session: submission.intent.session, token } : undefined);
+    }
+  }
+
   #checkBarStorage(submission: BarSubmission): void {
     if (!submission.storageError) return;
-    this.#barSubmission = null;
+    this.#finishBars(submission);
     throw submission.storageError;
   }
 
@@ -3058,7 +3490,7 @@ export class Editor {
 
   #loseBarAuthority(): void {
     this.stopPlayback();
-    this.#barSubmission = null;
+    if (this.#barSubmission) this.#finishBars(this.#barSubmission);
     this.#barOwnerRetired = true;
     this.#barConfirmation = null;
     this.#update({
@@ -4248,6 +4680,111 @@ function verifiedPage(page: Page | undefined, session: Name, revision: string): 
         Number.isSafeInteger(clipboard.count) &&
         clipboard.count >= 1 &&
         clipboard.count <= MAX_BAR_RANGE))
+  );
+}
+
+function verifiedPassageAnswer(submission: PassageSubmission, answer: Submitted): boolean {
+  const { intent, request, target } = submission;
+  const { reply, page, beatClipboard } = answer;
+  const before = target.source.page;
+  if (
+    !reply ||
+    !verifiedPage(page, intent.session, intent.expected) ||
+    (before.tabbed && !validDocumentPage(page)) ||
+    page.staff !== request.staff ||
+    page.voice !== request.voice ||
+    activePart(page)?.part !== target.landing.part ||
+    page.project?.id !== before.project?.id ||
+    page.tabbed !== before.tabbed ||
+    (beatClipboard != null &&
+      (!/^[^:]+:[0-9a-f]{32}$/.test(beatClipboard.token) ||
+        !Number.isSafeInteger(beatClipboard.count) ||
+        beatClipboard.count < 1 ||
+        beatClipboard.count > MAX_CLIPBOARD_EVENTS))
+  )
+    return false;
+  const { revision } = page.score;
+  const sameGrid =
+    page.score.measureCount === before.score.measureCount &&
+    sameMeasureWindow(page.score.measures, before.score.measures);
+  if (reply.result === "refused") {
+    return (
+      revision === intent.expected &&
+      sameGrid &&
+      page.lastOperation === before.lastOperation &&
+      typeof reply.refusal?.reason === "string" &&
+      typeof reply.refusal.message === "string" &&
+      Array.isArray(reply.refusal.choices)
+    );
+  }
+  if (reply.result === "stale") {
+    return (
+      reply.current === revision &&
+      revision !== intent.expected &&
+      page.lastOperation !== intent.operation &&
+      beatClipboard?.token !== `${intent.session}:${intent.operation}`
+    );
+  }
+  if (
+    reply.result !== "done" ||
+    reply.operation !== intent.operation ||
+    !revisionAtLeast(reply.revision, intent.expected) ||
+    !revisionAtLeast(revision, reply.revision)
+  )
+    return false;
+  const { command } = intent.action.passage;
+  if (command === "copy" || command === "cut") {
+    if (
+      !beatClipboard ||
+      (beatClipboard.token === `${intent.session}:${intent.operation}` && beatClipboard.count !== target.count)
+    )
+      return false;
+  }
+  if (command === "copy") {
+    return (
+      reply.change?.kind === "unchanged" &&
+      reply.revision === intent.expected &&
+      (revision !== intent.expected ||
+        (sameGrid &&
+          page.lastOperation === before.lastOperation &&
+          page.canUndo === before.canUndo &&
+          page.canRedo === before.canRedo &&
+          page.scratchDirty === before.scratchDirty &&
+          page.project?.dirty === before.project?.dirty))
+    );
+  }
+  const change = reply.change;
+  if (
+    change?.kind !== "edited" ||
+    typeof change.transaction !== "string" ||
+    !change.transaction ||
+    !Array.isArray(change.notes) ||
+    !change.notes.every((id) => typeof id === "string" && id) ||
+    !Array.isArray(change.events) ||
+    !change.events.every((id) => typeof id === "string" && id) ||
+    reply.revision !== String(BigInt(intent.expected) + 1n)
+  )
+    return false;
+  // Replayed receipts can accompany a newer projection. Never give that page an old selection.
+  if (reply.revision !== revision) return true;
+  if (!sameGrid) return false;
+  const stop = page.stops[page.caret];
+  const { bar, onset } = target.landing;
+  const written = writtenBeat(page, page.caret);
+  if (command === "technique") {
+    const { range, selected } = target.source;
+    if (range?.kind === "beats" && selectedBeats(page, { ...range, revision }).length !== target.count) return false;
+    if (selected && (written?.cell.kind !== "notes" || !written.cell.notes.some(({ note }) => note === selected)))
+      return false;
+  }
+  return (
+    page.lastOperation === intent.operation &&
+    page.canUndo &&
+    !page.canRedo &&
+    sameBar(stop, bar) &&
+    stop?.onset === onset &&
+    !!written &&
+    ((command !== "clear" && command !== "cut") || written.cell.kind === "rest")
   );
 }
 

@@ -66,7 +66,7 @@ async function drag(window: Window, from: Point, to: Point) {
   await window.settle();
 }
 
-test("draws the two-guitar passage on staff and TAB and refuses every mounted write route", async () => {
+test("draws the two-guitar passage on staff and TAB and keeps unsupported actions blocked", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
   const { page, shortcuts } = window;
   await window.choose("guitarDuo");
@@ -106,26 +106,30 @@ test("draws the two-guitar passage on staff and TAB and refuses every mounted wr
   expect(await scope(window).innerText()).toContain("Selected beats 1.2–1.4 · Guitar 2 · Voice 1");
   expect(await window.text()).toBe(anchor);
   await observeSelection(window);
-  for (const name of ["Edit", "Bar", "Play MIDI preview", "Loop bar", "Let ring", "Tie", "Delete note or rest"]) {
+  for (const name of ["Bar", "Play MIDI preview", "Loop bar", "Tie"]) {
     expect(await button(name).isDisabled()).toBe(true);
   }
   expect(await button("Loop bar").getAttribute("aria-pressed")).toBe("true");
+  expect(await button("Let ring").isEnabled()).toBe(true);
+  await button("Edit").click();
+  const edit = page.getByRole("menu", { name: "Edit", exact: true });
+  for (const name of ["Cut", "Copy", "Clear contents"]) {
+    expect(await edit.getByRole("menuitem", { name, exact: true }).isEnabled()).toBe(true);
+  }
+  expect(await edit.getByRole("menuitem", { name: "Paste", exact: true }).isDisabled()).toBe(true);
+  await window.press("Escape");
+  await page.getByRole("application", { name: "Score" }).focus();
   await window.press(
-    "Backspace",
-    "Delete",
     shortcuts.cutBars,
     shortcuts.copyBars,
     shortcuts.pasteBars,
     shortcuts.pasteBefore,
     shortcuts.duplicateBars,
-    "i",
-    "x",
     "t",
     "1",
     "Space",
     "Shift+F10",
   );
-  expect(await scope(window).innerText()).toContain("unavailable");
   const neighboring = await fret(window, "6");
   await page.mouse.click(neighboring.x, neighboring.y, { button: "right" });
   expect(await page.getByRole("menu").count()).toBe(0);
@@ -188,7 +192,7 @@ test("links the first written attack and rest of an imported score", async () =>
   expect(await scope(window).innerText()).toContain("Selected beats 1.1–1.2");
   expect(await page.locator(".beat-selection").count()).toBe(2);
   expect(await window.text()).toBe(anchor);
-  await window.press("Delete", "Escape", "ArrowRight");
+  await window.press("Escape", "ArrowRight");
   expect(await window.text()).toMatch(/^Bar 1, beat 2,.*rest/i);
   expect(window.complaints).toEqual([]);
 });
@@ -242,7 +246,62 @@ test("a held tone click cannot commit a newer fret draft or move its caret", asy
   expect(submits).toEqual([]);
   expect(await window.text()).toBe(draft);
   expect(await page.locator(".caret.typing").innerText()).toBe("2");
+  const command = window.shortcuts.undo.split("+")[0];
+  await window.press(`${command}+c`, `${command}+x`);
+  expect(submits).toEqual([]);
+  expect(await window.text()).toBe(draft);
+  expect(await page.locator(".caret.typing").innerText()).toBe("2");
   expect(window.complaints).toEqual([]);
+});
+
+test("a moved drag is retired on pointer cancellation or a tab change", async () => {
+  const window = await threeWrittenBeats();
+  const { page } = window;
+  const { mouse } = page;
+  const sheet = page.getByRole("application", { name: "Score" });
+  try {
+    await window.press(selectForward);
+    const begin = async () => {
+      const from = await fret(window, "4");
+      const to = await fret(window, "5");
+      await mouse.move(from.x, from.y);
+      await mouse.down();
+      await mouse.move(to.x, to.y, { steps: 6 });
+    };
+    await sheet.evaluate((element) => {
+      element.addEventListener("pointerdown", (event) => {
+        element.setAttribute("data-test-pointer", String((event as PointerEvent).pointerId));
+      });
+    });
+    await begin();
+    await sheet.evaluate((element) => {
+      const pointerId = Number(element.getAttribute("data-test-pointer"));
+      element.dispatchEvent(new PointerEvent("pointercancel", { pointerId, bubbles: true }));
+    });
+    await mouse.up();
+    await window.settle();
+    expect(await scope(window).innerText()).toContain("Selected beats 1.1–1.2");
+
+    await begin();
+    // Programmatic activation changes the document while Chrome still holds the button down.
+    await page.getByRole("button", { name: "New score", exact: true }).evaluate((element) => {
+      (element as HTMLButtonElement).click();
+    });
+    await window.settle();
+    await mouse.up();
+    await sheet.focus();
+    await window.change("7");
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["7"]);
+    await page.getByRole("tablist", { name: "Open scores" }).getByRole("tab").first().click();
+    await window.settle();
+    await sheet.focus();
+    expect(await scope(window).innerText()).toContain("Selected beats 1.1–1.2");
+    await window.change("Backspace");
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["5"]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
 });
 
 test("same-page extension reveals the endpoint after manual scrolling pauses Follow", async () => {

@@ -237,7 +237,7 @@ test("technique keys require the selected tone to be visible and uncovered", asy
     });
     await window.settle();
     expect((await window.frets())[0]?.y).toBeLessThan((await window.sheetClient()).y);
-    await window.press("i", "x");
+    await window.press("i", "x", "Shift+p");
     expect(actions).toEqual([]);
 
     await sheet(window).evaluate((element, top) => {
@@ -259,7 +259,7 @@ test("technique keys require the selected tone to be visible and uncovered", asy
       document.body.append(cover);
     }, fret);
     expect(await window.hasFocus()).toBe(true);
-    await window.press("i", "x");
+    await window.press("i", "x", "Shift+p");
     expect(actions).toEqual([]);
     await page.locator("#test-cover").evaluate((cover) => cover.remove());
     const set = await window.change("i");
@@ -275,6 +275,7 @@ test("technique keys require the selected tone to be visible and uncovered", asy
 test.each([
   ["x", "Dead note"],
   ["i", "Let ring"],
+  ["Shift+p", "Palm mute"],
 ])("%s waits until the playback notice leaves the selected tone", async (key, label) => {
   const window = await desk.open({ width: 1440, height: 900 });
   try {
@@ -377,5 +378,132 @@ test("an older drawing cannot admit either key after a fret change", async () =>
     expect(window.complaints).toEqual([]);
   } finally {
     await window.page.close();
+  }
+});
+
+test("passage commands require visible ink in the active view, including a one-beat range", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page, shortcuts } = window;
+  try {
+    const frets = async () => (await window.frets()).map(({ text }) => text);
+    const first = await window.change("3");
+    expect(first.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(first.page.stops[first.page.caret]).toMatchObject({ number: 1, onset: "0" });
+    expect(tones(first.page)?.map(({ stop }) => stop)).toEqual([{ string: 1, fret: 3 }]);
+    await expect.poll(frets).toEqual(["3"]);
+    await window.press("ArrowRight");
+    expect(await window.text()).toMatch(/^Bar 1, beat 2, string 1:/);
+    const second = await window.change("5");
+    expect(second.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(second.page.stops[second.page.caret]).toMatchObject({ number: 1, onset: "1" });
+    expect(tones(second.page)?.map(({ stop }) => stop)).toEqual([
+      { string: 1, fret: 3 },
+      { string: 1, fret: 5 },
+    ]);
+    await expect.poll(frets).toEqual(["3", "5"]);
+    await window.press("ArrowLeft");
+    expect(await window.hasFocus()).toBe(true);
+    expect(await window.text()).toMatch(/^Bar 1, beat 1, string 1:/);
+    expect(await window.caretInSight()).toBe(true);
+
+    const scope = page.getByRole("status", { name: "Beat selection scope", exact: true });
+    await window.press("Shift+ArrowRight");
+    expect(await scope.innerText()).toContain("Selected beats 1.1–1.2");
+    await window.press("Shift+ArrowLeft");
+    expect(await scope.innerText()).toContain("Selected beat 1.1");
+    const selection = page.locator('.beat-selection[data-view="tab"]');
+    await selection.waitFor();
+    await page.locator('.beat-selection[data-view="staff"]').waitFor();
+    const { actions } = watchSubmissions(window);
+    const cover = async (target: string, inside = false) => {
+      await page.locator(target).evaluate((element, inside) => {
+        const box = element.getBoundingClientRect();
+        const panel = document.createElement("div");
+        panel.id = "passage-cover";
+        Object.assign(panel.style, {
+          position: "fixed",
+          left: `${box.x - 1}px`,
+          top: `${box.y - 1}px`,
+          width: `${box.width + 2}px`,
+          height: `${box.height + 2}px`,
+          background: "black",
+          zIndex: "99",
+        });
+        (inside ? element.closest(".sheet") : document.body)?.append(panel);
+      }, inside);
+    };
+    const panel = page.locator("#passage-cover");
+    await cover('.beat-selection[data-view="tab"]');
+    await window.press("Delete", "i", "Shift+p");
+    expect(actions).toEqual([]);
+    expect(await selection.count()).toBe(1);
+    await panel.evaluate((node) => node.remove());
+
+    const palm = button(window, "Palm mute");
+    const edit = button(window, "Edit");
+    await expect.poll(() => palm.isEnabled()).toBe(true);
+    await edit.click();
+    const clear = page.getByRole("menuitem", { name: "Clear contents", exact: true });
+    await clear.waitFor();
+    await cover('.beat-selection[data-view="tab"]', true);
+    const hits = () =>
+      selection.evaluate((element) => {
+        const { left, right, y, height } = element.getBoundingClientRect();
+        return [(left + right) / 2, right - 1].map(
+          (x) => document.elementFromPoint(x, y + height / 2)?.id === "passage-cover",
+        );
+      });
+    expect(await hits()).toEqual([true, true]);
+    await clear.click();
+    await window.settle();
+    expect(actions).toEqual([]);
+    await palm.evaluate((element) => (element as HTMLButtonElement).click());
+    await sheet(window).focus();
+    await window.press("Delete", "Shift+p");
+    expect(actions).toEqual([]);
+    expect(await selection.count()).toBe(1);
+
+    // Keep an opaque cover over the center and uncover only a narrow edge.
+    await panel.evaluate((node) => {
+      if (node instanceof HTMLElement) node.style.width = `${node.getBoundingClientRect().width - 3}px`;
+    });
+    expect(await hits()).toEqual([true, false]);
+    const copy = shortcuts.undo.startsWith("Meta") ? "Meta+c" : "Control+c";
+    const copied = await window.change(copy);
+    expect(copied.reply.result).toBe("done");
+    expect(copied.beatClipboard?.count).toBe(1);
+    await panel.evaluate((node) => node.remove());
+    expect(await hits()).toEqual([false, false]);
+    expect((await window.change(copy)).beatClipboard?.count).toBe(1);
+    await window.press("Escape", "ArrowRight");
+    await cover(".caret");
+    await window.press(shortcuts.undo.startsWith("Meta") ? "Meta+x" : "Control+x", shortcuts.pasteBars);
+    expect(actions).toHaveLength(2);
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    await panel.evaluate((node) => node.remove());
+    await window.press(shortcuts.pasteBars);
+    await page.getByRole("dialog", { name: "Replace selected beats?" }).waitFor();
+    expect(actions).toHaveLength(3);
+    await cover(".caret", true);
+    await page.getByRole("button", { name: "Replace contents", exact: true }).click();
+    await window.settle();
+    expect(actions).toHaveLength(3);
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["3", "5"]);
+    await panel.evaluate((node) => node.remove());
+    await sheet(window).focus();
+    await window.press(shortcuts.pasteBars);
+    await page.getByRole("dialog", { name: "Replace selected beats?" }).waitFor();
+    const drawing = await page.locator(".drawing > div").elementHandle();
+    if (!drawing) throw new Error("Missing drawing during the replacement question.");
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await expect.poll(() => drawing.evaluate((node) => node.isConnected)).toBe(false);
+    await page.getByRole("button", { name: "Replace contents", exact: true }).click();
+    await window.settle();
+    expect(actions).toHaveLength(5);
+    expect(actions.at(-1)).toMatchObject({ do: "beats", passage: { command: "paste", replace: true } });
+    expect((await window.frets()).map(({ text }) => text)).toEqual(["3", "3"]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
   }
 });

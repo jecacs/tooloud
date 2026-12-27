@@ -118,10 +118,55 @@ export interface BarPoint {
   readonly number: number;
 }
 
+export interface BeatEndpoint {
+  readonly bar: BarPoint;
+  readonly onset: Exact;
+  readonly event: Name;
+}
+
+interface BeatScope {
+  readonly part: Name;
+  readonly staff: Name;
+  readonly voice: number;
+}
+
+export interface PassageRange extends BeatScope {
+  readonly from: BeatEndpoint;
+  readonly to: BeatEndpoint;
+}
+
+export interface PassageCaret extends BeatScope {
+  readonly bar: BarPoint;
+  readonly onset: Exact;
+}
+
+export type Passage =
+  | { readonly command: "copy" | "cut"; readonly range: PassageRange; readonly previous: string | null }
+  | { readonly command: "clear"; readonly range: PassageRange }
+  | {
+      readonly command: "paste";
+      readonly at: PassageCaret;
+      readonly range?: PassageRange;
+      readonly clipboard: string;
+      readonly replace: boolean;
+    }
+  | {
+      readonly command: "technique";
+      readonly range: PassageRange;
+      readonly technique: "setLetRing" | "setPalmMute" | FrettedArticulation;
+      readonly enabled: boolean;
+    };
+
+export interface BeatClipboard {
+  readonly token: string;
+  readonly count: number;
+}
+
 export type Action =
   | { readonly do: "edit"; readonly edits: readonly Edit[] }
   | { readonly do: "undo" }
   | { readonly do: "redo" }
+  | { readonly do: "beats"; readonly passage: Passage }
   | {
       readonly do: "bars";
       readonly command: BarCommand;
@@ -252,6 +297,8 @@ export type Reply =
 
 export interface Submitted {
   readonly reply: Reply;
+  /** Current window clipboard metadata on a beat response. Musical values stay in Rust. */
+  readonly beatClipboard?: BeatClipboard | null;
   /**
    * The current score. Undo and Redo follow the changed region when their
    * receipt still describes the current revision.
