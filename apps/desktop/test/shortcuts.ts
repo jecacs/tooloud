@@ -21,7 +21,7 @@ export function editorShortcuts(platform: string) {
     pasteBefore: `Shift+${command}+v`,
     duplicateBars: `${command}+d`,
     selectAllBars: `${command}+a`,
-    extendBars: "Shift+ArrowRight",
+    extendBars: `Shift+${command}+ArrowRight`,
     extendToStart: `Shift+${command}+Home`,
     extendToEnd: `Shift+${command}+End`,
     deleteBars: mac ? "Control+-" : "Control+Delete",

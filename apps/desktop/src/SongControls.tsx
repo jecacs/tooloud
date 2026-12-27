@@ -33,6 +33,7 @@ export function Transport({
   const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
   const following = follow?.enabled ?? false;
   const canFollow = useSyncExternalStore(editor.subscribeFollowAvailability, editor.followAvailable);
+  const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
   const target = loopTarget ?? (state ? barTarget(state) : null);
   const multipleBars = target && target.from.number !== target.to.number;
   const loopBars = target && (multipleBars ? `${target.from.number}–${target.to.number}` : `${target.from.number}`);
@@ -91,7 +92,8 @@ export function Transport({
               className="play"
               label={active ? "Stop MIDI preview" : "Play MIDI preview"}
               hint="Space when the score has focus"
-              disabled={!state}
+              disabled={!state || (beatBlocked && !active)}
+              {...(beatBlocked && { disabledReason: "Playback is unavailable for selected beats" })}
               onUse={() => editor.togglePlayback()}
             >
               <Icon name={active ? "stop" : "play"} />
@@ -169,7 +171,8 @@ export function Transport({
               label={loopLabel}
               hint={loopHint}
               pressed={loop}
-              disabled={!state || active}
+              disabled={!state || active || beatBlocked}
+              {...(beatBlocked && { disabledReason: "Loop is unavailable for selected beats" })}
               onUse={() => editor.toggleLoop()}
             >
               <Icon name="loop" />

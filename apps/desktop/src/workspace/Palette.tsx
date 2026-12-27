@@ -12,6 +12,7 @@ import {
   isTriplet,
   markedTechnique,
   pitchAtCaret,
+  SHEET_WRITES,
   selectedNote,
   TECHNIQUES,
   type TechniqueKind,
@@ -131,6 +132,7 @@ export function Palette({
   dynamicAttackReady = false,
   dynamicBarReady = false,
   editingBlocked = false,
+  beatBlocked = editor.beatCommandsBlocked(),
   onEditSection,
   onUse = (gesture) => void editor.perform(gesture),
 }: {
@@ -141,10 +143,12 @@ export function Palette({
   readonly dynamicAttackReady?: boolean;
   readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
+  readonly beatBlocked?: boolean;
   readonly onEditSection?: () => void;
   readonly onUse?: (gesture: Gesture) => void;
 }) {
   const perform = (gesture: Gesture) => () => {
+    if (editor.beatCommandsBlocked() && SHEET_WRITES.has(gesture.do)) return;
     if (gesture.do === "delete" && (state.range || editor.state()?.range)) return;
     onUse(gesture);
   };
@@ -153,20 +157,26 @@ export function Palette({
     if (active && active.view !== view) onUse({ do: "view", view });
   };
   const tie = tieGesture(state);
-  const tieUnavailable = state.page.score.tieEditingUnavailable
-    ? "Tie editing is unavailable in this score"
-    : state.typed
-      ? "Finish or cancel the pending fret"
-      : state.range
-        ? "Clear the bar selection to edit one tie"
-        : tie
-          ? "Wait for the selected tone to be ready"
-          : "Select a tone with an eligible next note";
+  const tieUnavailable = beatBlocked
+    ? "Tie editing is unavailable for selected beats"
+    : state.page.score.tieEditingUnavailable
+      ? "Tie editing is unavailable in this score"
+      : state.typed
+        ? "Finish or cancel the pending fret"
+        : state.range
+          ? "Clear the bar selection to edit one tie"
+          : tie
+            ? "Wait for the selected tone to be ready"
+            : "Select a tone with an eligible next note";
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
   const triplet = isTriplet(value);
   const rhythmAvailability = (reason?: string) => {
-    const disabledReason = editingBlocked ? "The score position is unavailable for editing" : reason;
+    const disabledReason = beatBlocked
+      ? "Editing is unavailable for selected beats"
+      : editingBlocked
+        ? "The score position is unavailable for editing"
+        : reason;
     return disabledReason ? { disabled: true, disabledReason } : { disabled: false };
   };
   const cell = currentCell(state);
@@ -383,7 +393,7 @@ export function Palette({
           className="palette-grid"
           aria-label="Note length"
           aria-description={`Current length: ${valueText(value)}`}
-          disabled={editingBlocked}
+          disabled={editingBlocked || beatBlocked}
         >
           {BASES.slice(0, -1).map(baseTool)}
           <Tool
@@ -457,15 +467,15 @@ export function Palette({
         <fieldset
           className="palette-grid"
           aria-label="Edit notes"
-          disabled={editingBlocked}
+          disabled={editingBlocked || beatBlocked}
           aria-describedby={mark ? "technique-help" : undefined}
         >
           {tools(edit)}
           <DynamicTools
             editor={editor}
             state={state}
-            attackReady={dynamicAttackReady}
-            barReady={dynamicBarReady}
+            attackReady={!beatBlocked && dynamicAttackReady}
+            barReady={!beatBlocked && dynamicBarReady}
             onUse={onUse}
           >
             {unavailable(

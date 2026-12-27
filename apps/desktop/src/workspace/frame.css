@@ -714,6 +714,11 @@ header.bar {
   line-height: 16px;
 }
 
+.beat-status {
+  min-width: 0;
+  white-space: normal;
+}
+
 .bar-action-target,
 .bar-notice {
   display: block;

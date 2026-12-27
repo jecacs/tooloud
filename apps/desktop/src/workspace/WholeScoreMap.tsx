@@ -318,7 +318,7 @@ function Timeline({
                     height={height}
                     className="whole-score-window"
                   />
-                  {state.range && (
+                  {state.range?.kind === "bars" && (
                     <BarSpan
                       from={state.range.anchor.number}
                       to={state.range.focus.number}

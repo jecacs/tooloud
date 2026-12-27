@@ -31,9 +31,10 @@ test.each([false, true])("bar commands use the platform shortcut modifier (mac=%
   expect(gestureFor(key("a", command), mac)).toEqual({ do: "selectAllBars" });
 });
 
-test.each([false, true])("Shift extends in bars and keeps existing navigation bindings (mac=%s)", (mac) => {
+test.each([false, true])("Shift extends beats on the score and bars on the map (mac=%s)", (mac) => {
   const command = mac ? { metaKey: true } : { ctrlKey: true };
-  expect(gestureFor(key("ArrowLeft", { shiftKey: true }), mac)).toEqual({ do: "extendBars", by: -1 });
+  expect(gestureFor(key("ArrowLeft", { shiftKey: true }), mac)).toEqual({ do: "extendBeats", by: -1 });
+  expect(gestureFor(key("ArrowLeft", { shiftKey: true }), mac, "map")).toEqual({ do: "extendBars", by: -1 });
   expect(gestureFor(key("ArrowRight", { ...command, shiftKey: true }), mac)).toEqual({ do: "extendBars", by: 1 });
   expect(gestureFor(key("Home", { ...command, shiftKey: true }), mac)).toEqual({ do: "extendBarsTo", to: "first" });
   expect(gestureFor(key("End", { ...command, shiftKey: true }), mac)).toEqual({ do: "extendBarsTo", to: "last" });

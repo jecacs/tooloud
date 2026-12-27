@@ -164,8 +164,7 @@ test("a reversed, muted 1–17 loop keeps its target while following is paused a
   await editor.perform({ do: "extendBarsTo", to: "first" });
   // Extending to the first bar brings the edit page to 1–16 and leaves its anchor at 17.
   const range = state().range;
-  expect(range?.anchor.number).toBe(17);
-  expect(range?.focus.number).toBe(1);
+  expect(range).toMatchObject({ kind: "bars", anchor: { number: 17 }, focus: { number: 1 } });
   editor.toggleLoop();
   editor.togglePreviewMute();
   await editor.play();
@@ -480,3 +479,54 @@ test.each(["bar button", "map bar", "track", "score ink"] as const)(
     }
   },
 );
+
+test("a playback drawing cannot acquire beats or submit an offscreen fret", async () => {
+  const { editor, state, playBar, writes, reads } = fixture();
+  await editor.open("longGuitar");
+  await editor.perform({ do: "goto", bar: 16 });
+  await editor.play();
+  playBar(17);
+  await expect.poll(() => editor.follow()?.page?.score?.measures[0]?.number).toBe(17);
+  const draftVisibility = editor.bindDraftVisibility(() => false);
+  try {
+    const before = state();
+    await editor.perform({ do: "extendBeats", by: 1 }, before.page.score);
+    expect(state().range ?? null).toBeNull();
+    expect(state().page).toBe(before.page);
+    expect(state().barNotice).toBe("Return to editing to select beats.");
+    expect(reads).toHaveLength(1);
+    expect(writes).toEqual([]);
+
+    editor.setFollowing(false);
+    await editor.perform({ do: "digit", digit: 1 }, before.page.score);
+    expect(state().typed).toBe("1");
+    await editor.perform({ do: "extendBeats", by: 1 }, before.page.score);
+    await editor.perform({ do: "confirm" }, before.page.score);
+    expect(state().typed).toBe("1");
+    expect(state().range ?? null).toBeNull();
+    expect(writes).toEqual([]);
+    editor.stopPlayback();
+    expect(editor.playback().phase).toBe("idle");
+  } finally {
+    draftVisibility();
+  }
+});
+
+test("selecting a written beat during preview leaves the captured loop target and Stop available", async () => {
+  const { editor, state, playBar, starts, writes } = fixture();
+  await editor.open("longGuitar");
+  editor.toggleLoop();
+  await editor.play();
+  playBar(1);
+  const target = editor.playback().loopTarget;
+  expect(target?.from.number).toBe(1);
+  await editor.perform({ do: "extendBeats", by: 1 }, state().page.score);
+  expect(state().range?.kind).toBe("beats");
+  expect(editor.playback().loopTarget).toBe(target);
+  await editor.play();
+  expect(starts).toHaveLength(1);
+  expect(editor.playback().phase).toBe("playing");
+  editor.togglePlayback();
+  expect(editor.playback().phase).toBe("idle");
+  expect(writes).toEqual([]);
+});

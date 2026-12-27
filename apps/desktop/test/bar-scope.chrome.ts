@@ -173,7 +173,7 @@ test("shows normalized single-track ranges across a page boundary and through th
   await window.choose("longGuitar");
   await window.goTo(16);
   await checkScope(window, width, "Bar actions · Current bar 16 · 1 track");
-  await window.press("Shift+ArrowLeft");
+  await window.press(window.shortcuts.extendBars.replace("Right", "Left"));
   await checkScope(window, width, "Bar actions · Selected bars 15–16 · 1 track");
 
   await window.press("Escape", window.shortcuts.extendBars);

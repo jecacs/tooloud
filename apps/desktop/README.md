@@ -280,6 +280,16 @@ On Linux, import the [two-string exercise](../../tests/fixtures/import/articulat
 
 Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
 
+## Select written beats
+
+Open **Guitar duo, 20 bars** and select the second guitar in Global view. On the sheet, enter quarter notes on beats 3 and 4 of the first bar. Move back to the second attack and press **Shift+Right** twice. The blue highlight runs from beat 2 through beat 4 on the staff and TAB. The footer identifies both ends, the track and the voice. The cursor stays on the original tone, even within a chord.
+
+- Press **Shift+Left** to move the far end back. Returning to the starting beat selects just that event. Continue past it to reverse direction. **Escape** clears the highlight.
+- Drag from a written note or rest to another in the same staff and voice on the displayed sheet. Each chord counts as one event. The keyboard can extend across a page boundary if the selection fits in a window of 16 bars.
+- This selection is for inspection. Clear it before editing, using the clipboard, starting playback or changing the loop. Delete and Backspace leave every track intact. You can still stop a running preview.
+
+For a whole-bar edit, use **Ctrl+Shift+Left** or **Ctrl+Shift+Right** on Linux, **Command+Shift+Left** or **Command+Shift+Right** on macOS, or the bar numbers in Global view. Check the scope in the footer before clearing a range.
+
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
@@ -336,7 +346,8 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 |---|---|---|
 | Workspace | `F2`, `F8` | Toggle the editing palette or Global view |
 | Workspace | `F5`, `F6` | Show Song or Track, or hide the current inspector page |
-| Score | `Shift+←`, `Shift+→` | Extend a selection by **whole bars**. Delete clears the selected bars within the displayed scope. |
+| Score | `Shift+←`, `Shift+→` | Extend a read-only selection of written events in one staff and voice |
+| Score | `Ctrl+Shift+←`, `Ctrl+Shift+→` | Select whole bars. Delete clears the bars within the displayed scope. |
 | TAB | `0`–`9` | Enter or change a fret. `0` and `3`–`9` count at once. `1` and `2` wait for a second digit. |
 | TAB | `Enter`, `Escape`, `Backspace` | Enter the waiting digit, forget it, or correct it. Undo and Redo forget it too. Ordinary beat navigation enters the digit. Finish it with Enter or cancel with Escape before using a section shortcut. |
 | TAB | `↑` `↓` | Another string |
@@ -349,7 +360,7 @@ These keys are provisional. They wait for the opinion of musicians who tried the
 | Both | `Ctrl+↑` `Ctrl+↓` | To the staff, to the TAB |
 | Both | `Alt+↑` `Alt+↓` | The same pitch on the next string |
 | Both | `+` `-` `.` | Longer, shorter, dotted. This sets the next note, or changes the one at the caret. |
-| Both | `R`, `Delete` | A rest, or remove the note when no bar range is selected |
+| Both | `R`, `Delete` | A rest, or remove the note when no range is selected |
 | Staff and TAB | `I`, `X` | Toggle Let ring or Dead note on the selected fretted tone |
 | Score | `Ctrl+Alt+←` / `→` on Linux, `Option+Command+←` / `→` on macOS | Move to the previous or next marked bar |
 | Score | `F4` | Check the duration of written bars |

@@ -50,7 +50,11 @@ export function techniqueShortcut(event: Key): TechniqueKind | null {
  * Keys that this returns null for keep their usual meaning. Tab always leaves
  * the score, so nobody gets stuck in it.
  */
-export function gestureFor(event: Key, mac = isMac): Gesture | { readonly do: "toggleTie" } | null {
+export function gestureFor(
+  event: Key,
+  mac = isMac,
+  context: "score" | "map" = "score",
+): Gesture | { readonly do: "toggleTie" } | null {
   const { altKey: alt, shiftKey: shift } = event;
   const key = latin(event);
   const command = mac ? event.metaKey : event.ctrlKey;
@@ -110,11 +114,12 @@ export function gestureFor(event: Key, mac = isMac): Gesture | { readonly do: "t
   if (alt) return null;
   if (/^[0-9]$/.test(key)) return { do: "digit", digit: Number(key) };
   if (/^[a-gA-G]$/.test(key)) return { do: "letter", letter: key.toUpperCase() as Pitch["step"] };
+  const horizontal = shift ? (context === "map" ? "extendBars" : "extendBeats") : "time";
   switch (key) {
     case "ArrowLeft":
-      return { do: shift ? "extendBars" : "time", by: -1 };
+      return { do: horizontal, by: -1 };
     case "ArrowRight":
-      return { do: shift ? "extendBars" : "time", by: 1 };
+      return { do: horizontal, by: 1 };
     case "Home":
       return { do: "edge", to: "first" };
     case "End":

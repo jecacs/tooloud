@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Written beats.** [Select beats 2–4](apps/desktop/README.md#select-written-beats) and press Delete. Check both guitars. Escape clears the selection. Use the bar numbers in Global view for a whole-bar action.
+
 **27 December 2026 · Electric score import.** Start with [a checked 24-fret guitar](docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). After review, select an outer string in TAB, edit its fret, undo and change one open pitch. Save and reopen. Keep capo and multipart setup restrictions in place.
 
 **27 December 2026 · Check bar duration.** Run [Check Bar Duration](apps/desktop/README.md#check-bar-duration) on a blank guitar and on the 256-bar riff. Verify that dismissing the report keeps the caret in place.
@@ -20,7 +22,7 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 **27 December 2026 · Linux guitar import.** [Review a standard guitar with a static Overdrive preset](docs/compatibility/import-modern.md#standard-guitar-with-overdrive). Confirm the omissions, open the score and change a fret. Repeat with a different voice or sound automation and verify that the current project stays intact. The Linux session still makes the final eligibility decision.
 
-**27 December 2026 · Workspace and tuning.** Start in [Electric guitar](apps/desktop/README.md#retune-an-electric-guitar). Press F5 twice, then F6 to open Track. Lower all strings by a semitone, keep the fingering and undo once. Check [pane shortcuts](docs/compatibility/score-workspace.md#pane-shortcuts) with a pending digit and [tuning bounds](docs/compatibility/electric-tuning.md#move-all-strings) on the outer strings. The next selection check in [UI-04](docs/plan/ui.md#ui-04) separates beats from whole bars. Native Mac verification remains open.
+**27 December 2026 · Workspace and tuning.** Start in [Electric guitar](apps/desktop/README.md#retune-an-electric-guitar). Press F5 twice, then F6 to open Track. Lower all strings by a semitone, keep the fingering and undo once. Check [pane shortcuts](docs/compatibility/score-workspace.md#pane-shortcuts) with a pending digit and [tuning bounds](docs/compatibility/electric-tuning.md#move-all-strings) on the outer strings. [UI-04](docs/plan/ui.md#ui-04) separates written beats from whole-bar commands. Native Mac verification remains open.
 
 **26 December 2026 · Integrated Linux checkpoint.** Start with [Follow playback](docs/compatibility/playback-follow.md) and [the chord exercise](apps/desktop/README.md#shape-one-note-in-a-chord). Build the session, import worker and window together. Use a [compatible project reader](docs/compatibility/articulation-storage.md#record-compatibility). The editor and the [headless audio host](docs/compatibility/a1-score-plan.md) share the plan compiler. The window uses Web Audio for preview. Keep generated capture, the synthetic host and the project writer within their documented scopes.
 

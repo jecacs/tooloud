@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { currentStop, type Editor, type EditorState } from "../editor/editor.ts";
 import { isMac } from "../editor/keys.ts";
 import type { BarCommand } from "../session/protocol.ts";
@@ -72,7 +72,8 @@ export function BarMenus({
     ? { source: context.state, menu: { kind: "Measure", from: context.from, x: context.x, y: context.y } as const }
     : toolbar;
   const source = opened?.source;
-  const canUse = context?.drawingGate ? context.drawingGate(state) : !editingBlocked;
+  const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
+  const canUse = !beatBlocked && (context?.drawingGate ? context.drawingGate(state) : !editingBlocked);
   const menu =
     canUse && opened && sameBarTarget(opened.source, state) && !chooserOpen(editor, state) ? opened.menu : null;
   const items = menu?.kind === "Edit" ? EDIT : menu?.kind === "Bar" ? BAR : [...EDIT, ...BAR];
@@ -87,7 +88,7 @@ export function BarMenus({
 
   function openTitle(kind: Title, from: HTMLButtonElement, bottom = false) {
     const source = editor.state();
-    if (!source || chooserOpen(editor, source)) return;
+    if (!source || editor.beatCommandsBlocked() || chooserOpen(editor, source)) return;
     if (!drawingGate.current?.(source)) {
       close(true);
       return;
@@ -149,7 +150,12 @@ export function BarMenus({
   function use(command: BarCommand) {
     const live = editor.state();
     const gate = context?.drawingGate ?? drawingGate.current;
-    const current = source && sameBarTarget(source, live) && !chooserOpen(editor, live) && gate?.(live);
+    const current =
+      source &&
+      !editor.beatCommandsBlocked() &&
+      sameBarTarget(source, live) &&
+      !chooserOpen(editor, live) &&
+      gate?.(live);
     close(true);
     if (current) {
       editor.setFollowing(false);
@@ -212,7 +218,7 @@ export function BarMenus({
             aria-haspopup="menu"
             aria-expanded={menu?.kind === title}
             aria-controls={menu?.kind === title ? "score-commands" : undefined}
-            disabled={!state || editingBlocked}
+            disabled={!state || editingBlocked || beatBlocked}
             onClick={(event) => {
               if (menu?.kind === title) close(true);
               else openTitle(title, event.currentTarget);

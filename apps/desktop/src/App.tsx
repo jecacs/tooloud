@@ -1,5 +1,6 @@
 import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { selectedBeats } from "./editor/beat-selection.ts";
 import {
   currentBar,
   currentStop,
@@ -105,6 +106,7 @@ interface AppProps {
 export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProps) {
   const state = useSyncExternalStore(editor.subscribe, editor.state);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
+  const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
@@ -516,6 +518,7 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
       {state && palette && (
         <Palette
           editor={editor}
+          beatBlocked={beatBlocked}
           state={state}
           techniqueReady={techniqueAvailable && techniqueReady === state && !importPanelOpen}
           tieReady={tieAvailable && tieReady === state && !importPanelOpen}
@@ -643,7 +646,24 @@ export function App({ editor, createRenderer = createAlphaTabRenderer }: AppProp
 }
 
 export function BarStatus({ state }: { readonly state: EditorState }) {
-  const bounds = state.range && boundsOf(state.range);
+  if (state.range?.kind === "beats") {
+    const beats = selectedBeats(state.page, state.range);
+    const first = beats[0]?.stop;
+    const last = beats.at(-1)?.stop;
+    const label =
+      first && last
+        ? first === last
+          ? `Selected beat ${first.number}.${first.beat}`
+          : `Selected beats ${first.number}.${first.beat}–${last.number}.${last.beat}`
+        : "Selected beats";
+    return (
+      <output className="bar-status beat-status" aria-label="Beat selection scope">
+        <span className="bar-action-target">{`${label} · ${activeTrackName(state)} · Voice ${state.range.voice}`}</span>
+        <span className="bar-notice">{state.barNotice ?? "Read-only beat selection"}</span>
+      </output>
+    );
+  }
+  const bounds = state.range?.kind === "bars" && boundsOf(state.range);
   const target = !bounds
     ? `Current bar ${currentStop(state).number}`
     : bounds.first === bounds.last

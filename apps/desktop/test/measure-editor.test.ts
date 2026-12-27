@@ -239,6 +239,7 @@ test("selects bars 16–17 on checked windows, copies without an edit, pastes ca
     expect.objectContaining({ count: 16, caret: { number: 17, onset: "first" } }),
   );
   expect(now(editor).range).toEqual({
+    kind: "bars",
     anchor: { measure: "measure-16", number: 16 },
     focus: { measure: "measure-17", number: 17 },
   });

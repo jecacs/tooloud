@@ -66,7 +66,9 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 
 **Editing palette.** Own [Palette.tsx](../../apps/desktop/src/workspace/Palette.tsx), [Icons.tsx](../../apps/desktop/src/workspace/Icons.tsx) and palette styles. Route existing actions through the [editor queue](../../apps/desktop/src/editor/editor.ts).
 
-**Next selection check · P0.** The current keyboard range covers whole bars. Give a passage its own beat boundaries before changing this gesture. Start with a bar of four attacks and select only beats 2–4 across staff and TAB. Verify that copying, clearing and marking the passage leave beat 1 and the next bar intact. An unavailable operation must leave the entire project intact. Preserve explicit whole-bar selection, part and voice scope, the active chord tone and one Undo. Exercise reverse selection and a triplet at a window boundary.
+**Written beats on Linux.** [Select attacks or rests](../../apps/desktop/README.md#select-written-beats) with Shift and the horizontal arrows or drag in one staff and voice. The [mounted checks](../../apps/desktop/test/beat-selection.chrome.ts) distinguish this highlight from explicit whole bars. The [editor checks](../../apps/desktop/test/beat-selection.test.ts) cover exact onsets, reversal, read cancellation and the 16-bar limit. Keep the chosen chord member and the previous clipboard.
+
+**Next selection check · P0.** Define the scope of each passage operation before enabling it. For beats 2–4 of four attacks, verify that copying, clearing and marking preserve beat 1, all other voices and the next bar. Require a single Undo per edit and an unchanged project on refusal. Include a triplet at a window boundary.
 
 [Check Bar Duration](../../apps/desktop/README.md#check-bar-duration) reads written pages in bounded windows. Keep the [first gap](../../apps/desktop/test/bar-duration.chrome.ts) distinct from a written rest and discard results when the active score changes.
 

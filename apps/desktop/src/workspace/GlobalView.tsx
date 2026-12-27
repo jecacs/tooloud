@@ -58,6 +58,7 @@ export function GlobalView({
   overview,
 }: PanelProps & { readonly goToBar: (bar: number) => Promise<void>; readonly overview?: OverviewChannel }) {
   const { score } = state.page;
+  const range = state.range?.kind === "bars" ? state.range : null;
   const stop = currentStop(state);
   const active = stop.number;
   const tracks = useMemo(() => barOverview(score), [score]);
@@ -113,7 +114,7 @@ export function GlobalView({
       if (
         live?.page.score === source &&
         live.page.staff === state.page.staff &&
-        live.range &&
+        live.range?.kind === "bars" &&
         live.range !== previous &&
         live.range.anchor.measure === anchor.measure &&
         live.range.focus.measure === focus.measure &&
@@ -124,7 +125,7 @@ export function GlobalView({
   }
 
   function select(point: BarPoint, extend: boolean) {
-    const anchor = extend ? (state.range?.anchor ?? { measure: stop.measure, number: stop.number }) : point;
+    const anchor = extend ? (range?.anchor ?? { measure: stop.measure, number: stop.number }) : point;
     selectRange(anchor, point, score);
   }
 
@@ -205,7 +206,7 @@ export function GlobalView({
 
   function mapKey(event: KeyboardEvent<HTMLButtonElement>, point: BarPoint, row: Row) {
     if (event.nativeEvent.isComposing || event.key === "Process") return;
-    const gesture = gestureFor({ ...event, repeat: false });
+    const gesture = gestureFor({ ...event, repeat: false }, undefined, "map");
     if (
       gesture?.do === "bars" ||
       gesture?.do === "delete" ||
@@ -226,12 +227,13 @@ export function GlobalView({
       event.preventDefault();
       if (event.repeat) return;
       editor.setFollowing(false);
-      if ((gesture.do === "extendBars" || gesture.do === "extendBarsTo") && !state.range && point.number !== active) {
+      if ((gesture.do === "extendBars" || gesture.do === "extendBarsTo") && !range && point.number !== active) {
         void editor.selectBars(point, point, score).then(() => {
           const live = editor.state();
           if (
             live?.page.score === score &&
-            live.range?.anchor.measure === point.measure &&
+            live.range?.kind === "bars" &&
+            live.range.anchor.measure === point.measure &&
             live.range.focus.measure === point.measure
           ) {
             void editor.perform(gesture);
@@ -283,7 +285,7 @@ export function GlobalView({
       },
       "data-map-bar": number,
       "data-map-row": row ?? undefined,
-      "data-range": Boolean(state.range && containsBar(state.range, number)) || undefined,
+      "data-range": Boolean(range && containsBar(range, number)) || undefined,
       "data-drag": Boolean(drag && containsBar(drag, number)) || undefined,
       tabIndex: tabStop.number === number && tabStop.row === row ? 0 : -1,
       onFocus: () => setRoving({ session: score.session, staff: state.page.staff, active, focus: { row, number } }),
@@ -357,7 +359,7 @@ export function GlobalView({
                       type="button"
                       aria-label={label}
                       aria-description={marker}
-                      aria-pressed={Boolean(state.range && containsBar(state.range, number))}
+                      aria-pressed={Boolean(range && containsBar(range, number))}
                       title={marker === undefined ? label : `${label} · ${marker}`}
                       onClick={(event) => {
                         if (section !== undefined && event.detail > 1 && plainClick(event)) return;

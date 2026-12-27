@@ -48,6 +48,14 @@ import {
   type Submitted,
 } from "../session/protocol.ts";
 
+import {
+  BEAT_COMMANDS_UNAVAILABLE,
+  type BeatRange,
+  beatIndex,
+  beatRange,
+  selectedBeats,
+  writtenBeat,
+} from "./beat-selection.ts";
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
@@ -100,6 +108,7 @@ type Question =
 export type Problem = Question | { readonly kind: "refused"; readonly message: string };
 
 interface BarRange {
+  readonly kind: "bars";
   readonly anchor: BarPoint;
   readonly focus: BarPoint;
 }
@@ -256,7 +265,7 @@ export interface EditorState {
   /** How many typed keys wait for the open question. */
   readonly waiting: number;
   /** Endpoints from the current revision, possibly in different windows. */
-  readonly range?: BarRange | null;
+  readonly range?: BarRange | BeatRange | null;
   readonly barNotice?: string | null;
   readonly barDecision?: BarDecision | null;
   /** After a stale technique loses its tone, earlier ink cannot admit note input. */
@@ -292,6 +301,7 @@ export type Gesture =
   | TieGesture
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
+  | { readonly do: "extendBeats"; readonly by: -1 | 1 }
   | { readonly do: "extendBarsTo"; readonly to: "first" | "last" }
   | { readonly do: "selectAllBars" }
   | { readonly do: "confirm" | "addTone" | "cancel" | "eraseDigit" | "delete" | "rest" | "triplet" | "undo" | "redo" }
@@ -326,6 +336,9 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "base",
 ]);
 
+const BEAT_BOUNDARY = "Beat selection stops at unwritten time or the end of the score.";
+const BEAT_PENDING = "Wait for the beat selection to finish.";
+const STALE_BEATS = "The beat selection could not be verified on the current score.";
 const STALE_BARS = "The score or bar selection changed. Select the bars again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
 const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
@@ -436,6 +449,7 @@ export class Editor {
   /** Includes work already removed from the gesture queue but still awaiting its answer. */
   #pending = 0;
   #sectionReading = false;
+  #beatRead: { cancelled: boolean } | null = null;
   #importGeneration = 0n;
   #importDecision: { readonly token: string; readonly operation: string } | null = null;
   #accepting = false;
@@ -484,6 +498,27 @@ export class Editor {
 
   subscribeFollowAvailability = this.#subscribeInputAvailability;
 
+  subscribeBeatAvailability = this.#subscribeInputAvailability;
+
+  beatCommandsBlocked = (): boolean => this.#beatBlock() !== null;
+
+  #beatBlock(): string | null {
+    if (this.#state?.range?.kind === "beats") return BEAT_COMMANDS_UNAVAILABLE;
+    return this.#beatRead ? BEAT_PENDING : null;
+  }
+
+  /** Deactivate a presentation without dropping its acknowledged selection. */
+  cancelBeatExtension(): void {
+    if (this.#beatRead) this.#beatRead.cancelled = true;
+  }
+
+  #refuseBeatCommand(): boolean {
+    const message = this.#beatBlock();
+    if (!message) return false;
+    if (this.#state?.barNotice !== message) this.#barNotice(message);
+    return true;
+  }
+
   followAvailable = (): boolean =>
     !!this.#state &&
     !this.#opening &&
@@ -504,6 +539,7 @@ export class Editor {
   dynamicAvailable = (): boolean =>
     !!this.#state &&
     !this.#opening &&
+    !this.beatCommandsBlocked() &&
     !this.#inputBlock("editing a dynamic") &&
     !this.#projectBlock() &&
     !this.#project.prompt;
@@ -983,6 +1019,7 @@ export class Editor {
   }
 
   toggleLoop(): void {
+    if (this.#refuseBeatCommand()) return;
     if (this.#transport.phase === "starting" || this.#transport.phase === "playing") return;
     this.#showPlayback({ ...this.#transport, loop: !this.#transport.loop });
   }
@@ -994,6 +1031,7 @@ export class Editor {
 
   /** Called directly by the transport gesture so audio activation reaches the player. */
   play(): Promise<void> {
+    if (this.#refuseBeatCommand()) return Promise.resolve();
     this.#invalidateList();
     this.#clearReadyProjectFeedback();
     this.stopPlayback();
@@ -1419,6 +1457,7 @@ export class Editor {
 
   /** Opens a score and closes the one before. */
   open(score: ScoreChoice): Promise<void> {
+    this.cancelBeatExtension();
     this.#invalidateList();
     if (this.#importDecision) return Promise.reject(new ImportReplyLost());
     const blocked =
@@ -1493,6 +1532,20 @@ export class Editor {
     admittedWindow?: ScoreWindow,
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
+    if (gesture.do === "extendBeats") return this.#extendBeats(gesture.by, admittedWindow);
+    if (gesture.do === "bars") return this.bars(gesture.command);
+    // Enter belongs to the waiting navigation question, not to note entry.
+    if (gesture.do === "confirm" && this.#state?.range?.kind === "beats" && this.#state.problem?.kind === "lost") {
+      if (this.#decide(gesture)) return this.idle();
+    }
+    if (SHEET_WRITES.has(gesture.do) && this.#refuseBeatCommand()) return Promise.resolve();
+    if (this.#beatRead) {
+      if (gesture.do === "cancel") {
+        this.clearRange();
+        return Promise.resolve();
+      }
+      this.cancelBeatExtension();
+    }
     const techniqueSource = isTechnique(gesture) ? this.#state : null;
     const dynamicSource = gesture.do === "dynamic" ? this.#state : null;
     if (
@@ -1524,7 +1577,6 @@ export class Editor {
     ) {
       return Promise.resolve();
     }
-    if (gesture.do === "bars") return this.bars(gesture.command);
     if (gesture.do === "extendBars" || gesture.do === "extendBarsTo" || gesture.do === "selectAllBars") {
       return this.#extendBars(gesture);
     }
@@ -1570,6 +1622,7 @@ export class Editor {
         try {
           if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
           if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
+          if (SHEET_WRITES.has(gesture.do) && this.#refuseBeatCommand()) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
           const noteInputRevision = this.#state?.noteInputRevision;
           if (
@@ -1708,6 +1761,9 @@ export class Editor {
     const newSession = replaced || previous?.session !== next.session;
     const neckChanged =
       !!previousPage && previousPage !== state.page && changedActiveElectricNeck(previousPage, state.page);
+    if (newSession || previous?.revision !== next.revision || previousPage?.staff !== state.page.staff) {
+      this.cancelBeatExtension();
+    }
     if (newSession) this.#neckRevision = null;
     else if (neckChanged) {
       this.#neckRevision = next.revision;
@@ -1919,15 +1975,122 @@ export class Editor {
     }
   }
 
+  #beatSelectionReady(source: ScoreWindow | undefined): boolean {
+    const state = this.#state;
+    if (!state || this.#barOwnerRetired || (source && source !== state.page.score)) return false;
+    const message =
+      this.#barBlock(false) ??
+      this.#inputBlock("selecting beats") ??
+      (this.#sectionReading ? "Wait for the current section action to finish." : null) ??
+      (state.barDecision ? "Finish or cancel the current bar confirmation." : null) ??
+      (state.problem && state.problem.kind !== "refused" ? "Resolve the current score question first." : null) ??
+      (this.#follow.snapshot()?.page ? "Return to editing to select beats." : null);
+    if (message) this.#barNotice(message);
+    return message === null;
+  }
+
+  #extendBeats(by: -1 | 1, source?: ScoreWindow): Promise<void> {
+    if (!this.#beatSelectionReady(source)) return Promise.resolve();
+    const before = this.#now();
+    const { page } = before;
+    const previous = before.range?.kind === "beats" ? before.range : beatRange(page, before.caret, before.caret);
+    if (!previous || selectedBeats(page, previous).length === 0) {
+      this.#barNotice("Place the caret on a written note or rest to select beats.");
+      return Promise.resolve();
+    }
+    const focus = beatIndex(page, previous.focus);
+    if (page.stops[focus + by]) {
+      const range = beatRange(page, before.caret, focus + by);
+      if (range) this.#update({ range, barNotice: null });
+      else this.#barNotice(BEAT_BOUNDARY);
+      return Promise.resolve();
+    }
+
+    const number = previous.focus.bar.number + by;
+    if (number < 1 || number > page.score.measureCount) {
+      this.#barNotice(BEAT_BOUNDARY);
+      return Promise.resolve();
+    }
+    if (Math.abs(number - previous.anchor.bar.number) >= WINDOW) {
+      this.#barNotice(`Select beats across up to ${WINDOW} bars.`);
+      return Promise.resolve();
+    }
+
+    const pending = { cancelled: false };
+    const presentation = this.#presentation;
+    const interrupted = () => {
+      const live = this.#state;
+      return (
+        pending.cancelled ||
+        this.#barOwnerRetired ||
+        this.#presentation !== presentation ||
+        live?.page !== page ||
+        live.range !== before.range ||
+        live.caret !== before.caret ||
+        live.selected !== before.selected ||
+        live.view !== before.view ||
+        !!this.#follow.snapshot()?.page
+      );
+    };
+    const { bar, onset } = previous.anchor;
+    const first = by === 1 ? number - WINDOW + 1 : number;
+    const request = { ...this.#request({ measure: bar.measure, onset }), first };
+    this.#beatRead = pending;
+    return this.#enqueue(async () => {
+      try {
+        if (interrupted()) return;
+        const next = await this.#readOverviewPage(before, request, bar, [], interrupted);
+        if (!next || interrupted()) return;
+        const nextAnchor = beatIndex(next, previous.anchor);
+        const nextFocus = beatIndex(next, previous.focus);
+        const adjacent = next.stops[nextFocus + by];
+        const range =
+          nextAnchor === next.caret && nextFocus >= 0 && adjacent?.number === number
+            ? beatRange(next, nextAnchor, nextFocus + by)
+            : null;
+        if (!range) return this.#barNotice(adjacent?.event ? STALE_BEATS : BEAT_BOUNDARY);
+        this.#show(next, nextAnchor, { range, barDecision: null, barNotice: null });
+      } catch {
+        if (!interrupted()) this.#barNotice(STALE_BEATS);
+      } finally {
+        this.#beatRead = null;
+        this.#notifyInputAvailability();
+      }
+    }, false);
+  }
+
+  /** Select a drag on one verified drawing, keeping its starting tone as the caret. */
+  selectBeats(anchor: Click, focus: Click): void {
+    if (!this.#beatSelectionReady(anchor.score)) return;
+    const before = this.#now();
+    const { page } = before;
+    const indexOf = (hit: Click) => {
+      if (hit.score !== page.score || hit.staff !== page.staff || hit.inside !== null) return -1;
+      const index = page.stops.findIndex(({ measure, onset }) => measure === hit.measure && onset === hit.onset);
+      const beat = writtenBeat(page, index);
+      if (!beat || (hit.note === null ? beat.cell.kind !== "rest" : !hasTarget(beat.cell, hit.note, null))) return -1;
+      return index;
+    };
+    const start = indexOf(anchor);
+    const range = beatRange(page, start, indexOf(focus));
+    if (!range) {
+      this.#barNotice(BEAT_BOUNDARY);
+      return;
+    }
+    this.#placeClick(before, anchor, start, range);
+  }
+
   // Whole written bars. Local selections hold only names from Rust pages.
 
   selectBars(anchor: BarPoint, focus: BarPoint, source: ScoreWindow): Promise<void> {
+    if (source === this.#state?.page.score) this.cancelBeatExtension();
     return this.#enqueueBars(async () => {
       const state = this.#now();
+      const range = state.range?.kind === "bars" ? state.range : null;
       if (
         source !== state.page.score ||
         !listedBar(source, focus) ||
-        !(listedBar(source, anchor) || sameBar(state.range?.anchor, anchor) || sameBar(state.range?.focus, anchor))
+        !(listedBar(source, anchor) || sameBar(range?.anchor, anchor) || sameBar(range?.focus, anchor))
       ) {
         return this.#barNotice(STALE_BARS);
       }
@@ -1936,6 +2099,7 @@ export class Editor {
   }
 
   clearRange(): void {
+    this.cancelBeatExtension();
     if (this.#barSubmission?.uncertain) return;
     if (this.#state?.range || this.#state?.barNotice || this.#state?.barDecision) {
       this.#barConfirmation = null;
@@ -2060,6 +2224,7 @@ export class Editor {
   #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
     const page = this.#state?.page;
     if (!page) return Promise.resolve(false);
+    if (source === page.score) this.cancelBeatExtension();
     const target = staff ?? page.staff;
     const move = { placed: false };
     this.#pendingClick = move;
@@ -2150,8 +2315,9 @@ export class Editor {
     const { page } = before;
     const reply = await withinProjectWait(() => this.#port.read(page.score.session, request), "No score page came.");
     if (interrupted() || this.#barBlock(false) || this.#now().page !== page) return null;
-    if (!overviewNavigationPage(reply, page, request, point, summaries)) {
-      this.#barNotice(STALE_BARS);
+    const onset = request.caret && "measure" in request.caret ? request.caret.onset : null;
+    if (!overviewNavigationPage(reply, page, request, point, summaries, onset)) {
+      this.#barNotice(onset === null ? STALE_BARS : STALE_BEATS);
       return null;
     }
     // Like a local track switch, a read cannot change project or history metadata.
@@ -2214,7 +2380,8 @@ export class Editor {
       return false;
     }
     this.#barConfirmation = null;
-    const range = bar ? null : (this.#now().range ?? null);
+    const currentRange = this.#now().range;
+    const range = !bar && currentRange?.kind === "bars" ? currentRange : null;
     if (!this.#show(page, caret, { range, barDecision: null, barNotice: null })) {
       return false;
     }
@@ -2229,7 +2396,7 @@ export class Editor {
     }
     const point = ({ measure, number }: BarPoint): BarPoint => Object.freeze({ measure, number });
     this.#update({
-      range: Object.freeze({ anchor: point(anchor), focus: point(focus) }),
+      range: Object.freeze({ kind: "bars", anchor: point(anchor), focus: point(focus) }),
       barNotice: null,
     });
   }
@@ -2239,12 +2406,13 @@ export class Editor {
       const before = this.#now();
       const { score } = before.page;
       const all = gesture.do === "selectAllBars";
-      const anchor = before.range?.anchor ?? currentStop(before);
+      const range = before.range?.kind === "bars" ? before.range : null;
+      const anchor = range?.anchor ?? currentStop(before);
       const first = all ? 1 : anchor.number;
       const edge = all || (gesture.do === "extendBarsTo" && gesture.to === "last") ? score.measureCount : 1;
       const end =
         gesture.do === "extendBars"
-          ? Math.min(score.measureCount, Math.max(1, (before.range?.focus.number ?? anchor.number) + gesture.by))
+          ? Math.min(score.measureCount, Math.max(1, (range?.focus.number ?? anchor.number) + gesture.by))
           : edge;
       if (Math.abs(end - first) >= MAX_BAR_RANGE) return this.#barNotice(`Select up to ${MAX_BAR_RANGE} bars.`);
 
@@ -2283,7 +2451,9 @@ export class Editor {
   bars(command: BarCommand): Promise<void> {
     const state = this.#state;
     if (!state) return Promise.resolve();
+    if (this.#refuseBeatCommand()) return Promise.resolve();
     const target = barTarget(state);
+    if (!target) return Promise.resolve();
     const paste = command === "paste" || command === "pasteInsert";
     const dependency = this.#pendingTransfer;
     const clipboard = state.page.clipboard?.token ?? null;
@@ -2291,6 +2461,7 @@ export class Editor {
     return this.#enqueueBars(
       async () => {
         const current = this.#now();
+        if (this.#refuseBeatCommand()) return;
         if (paste && dependency && (!dependency.token || dependency.token !== current.page.clipboard?.token)) {
           return this.#barRefusal(command, "Copy or Cut those bars successfully before pasting.");
         }
@@ -2324,8 +2495,10 @@ export class Editor {
       this.#cancelBarDecision();
       return Promise.resolve();
     }
+    if (this.#refuseBeatCommand()) return Promise.resolve();
     return this.#enqueueBars(
       async () => {
+        if (this.#refuseBeatCommand()) return;
         const { target, clipboard } = confirmation;
         const state = this.#now();
         if (
@@ -2799,24 +2972,28 @@ export class Editor {
   // The caret.
 
   async #moveInTime(by: -1 | 1): Promise<void> {
-    this.clearRange();
     const state = this.#now();
     const caret = state.caret + by;
     if (state.page.stops[caret]) {
+      this.clearRange();
       this.#update({ caret });
       return this.#select();
     }
+    if (state.range?.kind !== "beats") this.clearRange();
     await this.#moveToBar(currentStop(state).number + by, by > 0 ? "first" : "last");
   }
 
   async #moveToBar(number: number, onset: "first" | "last"): Promise<void> {
-    const { page } = this.#now();
+    const { page, range } = this.#now();
     if (number < 1 || number > page.score.measureCount) return;
-    this.clearRange();
+    const preserveBeats = range?.kind === "beats";
+    if (!preserveBeats) this.clearRange();
     const inBar = page.stops.flatMap((stop, index) => (stop.number === number ? [index] : []));
     const caret = onset === "first" ? inBar[0] : inBar.at(-1);
-    if (caret !== undefined) this.#update({ caret });
-    else if (!(await this.#read({ number, onset }, number))) {
+    if (caret !== undefined) {
+      if (preserveBeats) this.clearRange();
+      this.#update({ caret });
+    } else if (!(await this.#read({ number, onset }, number))) {
       this.#lostMoves += 1;
       return;
     }
@@ -2869,17 +3046,20 @@ export class Editor {
     const { score, staff, measure, onset, inside } = click;
     const { page } = this.#now();
     const listed = page.stops.findIndex((stop) => stop.measure === measure && stop.onset === onset);
+    let targetPage = page;
     let caret: number | undefined = listed;
     if (staff !== page.staff || listed < 0) {
       // Rust lists the places of one staff at a time. It also knows which note covers the place by now.
       const bar = score.measures.find((bar) => bar.measure === measure)?.number;
-      if (!(await this.#read({ measure, onset }, bar, staff))) return false;
-      caret = this.#now().caret;
+      const next = await this.#readProjection({ measure, onset }, bar, staff);
+      if (!next) return false;
+      targetPage = next;
+      caret = next.caret;
     }
-    const now = this.#now();
     if (inside) {
-      const { stops, voice } = now.page;
-      const [then, own] = [score, now.page.score].map((score) => cellIn(score, staff, voice, measure, inside.cell));
+      const { stops, voice } = targetPage;
+      const then = cellIn(score, staff, voice, measure, inside.cell);
+      const own = cellIn(targetPage.score, staff, voice, measure, inside.cell);
       const isSame = JSON.stringify([then?.onset, then?.value]) === JSON.stringify([own?.onset, own?.value]);
       const distance = (index: number) => Math.abs((stops[index]?.within ?? 0) - inside.within);
       const places = stops.flatMap((stop, index) =>
@@ -2888,21 +3068,26 @@ export class Editor {
       caret = places.sort((a, b) => distance(a) - distance(b))[0];
     }
     if (caret === undefined) return false;
-    if (click.note !== null) {
-      const cell = currentCell({ ...now, caret });
-      if (cell.kind !== "notes" || !cell.notes.some(({ note }) => note === click.note)) return false;
-    }
+    const stop = targetPage.stops[caret];
+    if (!stop || stop.measure !== measure) return false;
+    const cell = cellIn(targetPage.score, staff, targetPage.voice, measure, stop.cell);
+    if (!cell || (click.note !== null && !hasTarget(cell, click.note, null))) return false;
+    if (targetPage !== page && !this.#show(targetPage, caret)) return false;
+    this.#placeClick(this.#now(), click, caret, null);
+    return true;
+  }
+
+  #placeClick(now: EditorState, click: Click, caret: number, range: BeatRange | null): void {
     const { ladder } = currentBar({ ...now, caret });
     this.#update({
       caret,
-      range: null,
+      range,
       barNotice: null,
       view: click.view,
       string: click.string ?? now.string,
       place: click.place === null ? now.place : nearestPlace(ladder, click.place),
     });
     this.#select(click.note ?? undefined);
-    return true;
   }
 
   /**
@@ -3125,11 +3310,16 @@ export class Editor {
     this.#select(lostTone ? undefined : before.selected);
   }
 
-  async #read(caret: CaretRequest, bar?: number, staff?: Name): Promise<boolean> {
+  async #readProjection(caret: CaretRequest, bar?: number, staff?: Name): Promise<Page | null> {
     const before = this.#now().page;
     const request = { ...this.#request(caret, bar), staff: staff ?? before.staff };
     const page = await this.#reach(() => this.#port.read(before.score.session, request));
-    return page !== null && page.staff === request.staff && page.voice === request.voice && this.#show(page);
+    return page && page.staff === request.staff && page.voice === request.voice ? page : null;
+  }
+
+  async #read(caret: CaretRequest, bar?: number): Promise<boolean> {
+    const page = await this.#readProjection(caret, bar);
+    return page !== null && this.#show(page);
   }
 
   /** Only a page for the current session can replace it, and revisions never go backwards. */
@@ -3141,19 +3331,25 @@ export class Editor {
     const before = this.#now();
     const { score } = before.page;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
+    // Only a checked beat extension supplies a beat range for its new projection.
+    const retireBeats =
+      before.range?.kind === "beats" && (before.page !== page || before.caret !== caret)
+        ? { range: null, barNotice: null }
+        : undefined;
     if (page.staff === before.page.staff) {
       const shown = { ...before, page, caret };
       const place =
         changedActiveElectricNeck(before.page, page) && !selectedNote(shown)
           ? nearestPlace(currentBar(shown).ladder, before.place)
           : before.place;
-      this.#update({ ...selection, page, caret, place });
+      this.#update({ ...retireBeats, ...selection, page, caret, place });
     } else {
       const instrument = activePart(page)?.instrument;
       if (!instrument) return false;
       const fretted = instrument.kind === "fretted";
       const bar = currentBar({ ...before, page, caret });
       this.#update({
+        ...retireBeats,
         ...selection,
         page,
         caret,
@@ -3382,6 +3578,7 @@ function overviewNavigationPage(
   request: PageRequest,
   point: BarPoint,
   summaries: readonly Overview[],
+  onset: Exact | null,
 ): boolean {
   const score = page?.score;
   const source = before.score;
@@ -3463,7 +3660,7 @@ function overviewNavigationPage(
   return (
     !!active &&
     summaries.every((summary) => overviewAgreesWithPage(summary, score)) &&
-    navigationPlacement(page, score, active, point, null, request.step)
+    navigationPlacement(page, score, active, point, onset, request.step)
   );
 }
 
@@ -3496,7 +3693,8 @@ function navigationPlacement(
   return found === page.caret && (placed.event !== null || placed.onset === onset);
 }
 
-export function barTarget(state: EditorState): BarTarget {
+export function barTarget(state: EditorState): BarTarget | null {
+  if (state.range?.kind === "beats") return null;
   const { session, revision } = state.page.score;
   const range = state.range ?? null;
   const stop = currentStop(state);
@@ -3510,6 +3708,7 @@ export function barTarget(state: EditorState): BarTarget {
 function sameBarTarget(state: EditorState, target: BarTarget): boolean {
   const current = barTarget(state);
   return (
+    current !== null &&
     sameAuthority(current, target) &&
     current.range === target.range &&
     sameBar(current.from, target.from) &&
