@@ -52,6 +52,11 @@
   align-items: end;
 }
 
+.saved-versions-restore {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .saved-versions-selection label {
   display: grid;
   flex: 1 1 100px;
@@ -116,4 +121,39 @@
 .saved-versions button[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
+}
+
+.projects > .restore-check {
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.document-strip:is(:has(> .projects[data-restore-state]), [data-tabbed="true"]:has(> .song-feedback[role="alert"])) {
+  flex-wrap: wrap;
+}
+
+.document-strip:is(:has(> .projects[data-restore-state]), [data-tabbed="true"]:has(> .song-feedback[role="alert"]))
+  > .document-tabs {
+  min-inline-size: min(170px, 100%);
+}
+
+.document-strip:is(:has(> .projects[data-restore-state]), [data-tabbed="true"]:has(> .song-feedback[role="alert"]))
+  > .song-feedback {
+  flex: 1 0 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+}
+
+@media (max-width: 880px) {
+  .document-strip:is(:has(> .projects[data-restore-state]), [data-tabbed="true"]:has(> .song-feedback[role="alert"]))
+    .document-tab-slot {
+    width: clamp(68px, calc((100cqi - var(--tab-height)) / 2), 112px);
+  }
+
+  .document-strip:is(:has(> .projects[data-restore-state]), [data-tabbed="true"]:has(> .song-feedback[role="alert"]))
+    > .select
+    > select {
+    max-inline-size: 140px;
+  }
 }

@@ -489,6 +489,7 @@ export function Score({
     readonly y: number;
     moved: boolean;
   } | null>(null);
+  useLayoutEffect(() => () => editor.setRestoreSheetPointer(false), [editor]);
   const retireBeatDrag = useCallback(() => {
     if (!passageDrag.current) return;
     passageDrag.current = null;
@@ -905,6 +906,7 @@ export function Score({
     };
     const clear = () => {
       heldPointer.current = null;
+      editor.setRestoreSheetPointer(false);
       syncStructure();
     };
     window.addEventListener("pointerup", released);
@@ -917,7 +919,7 @@ export function Score({
       window.removeEventListener("blur", clear);
       document.removeEventListener("visibilitychange", clear);
     };
-  }, [syncStructure]);
+  }, [editor, syncStructure]);
 
   const readyForPassage = useCallback(
     (target: EditorState) => {
@@ -1434,6 +1436,7 @@ export function Score({
     blockClick.current = away;
     if (event.button === 0 && event.isPrimary && heldPointer.current === null) {
       heldPointer.current = event.pointerId;
+      editor.setRestoreSheetPointer(true);
       syncStructure();
     }
     if (away) {

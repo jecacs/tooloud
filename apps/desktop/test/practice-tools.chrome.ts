@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { PreviewCall } from "../src/playback/player.ts";
+import type { ImportAccepted } from "../src/session/protocol.ts";
 import { Desk } from "./chrome.ts";
 
 let desk: Desk;
@@ -605,56 +606,185 @@ test.each([1, 2])("the practice controls fit the frame at %sx and restore keyboa
   }
 });
 
-test("the real host refuses clicks in 3/4 and the score plays with both tools off", async () => {
-  const window = await desk.open({ width: 1280, height: 800 });
-  const { page } = window;
-  try {
-    const source = await readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
-    // The fixture is a single original open E and three rests. Keep two rests at 3/4.
-    const short = source
-      .replace("<beats>4</beats>", "<beats>3</beats>")
-      .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
-    const name = "three-quarter-exercise.musicxml";
-    const [chooser] = await Promise.all([
-      page.waitForEvent("filechooser"),
-      page.getByRole("button", { name: "Import score…", exact: true }).click(),
-    ]);
-    await chooser.setFiles({ name, mimeType: "application/xml", buffer: Buffer.from(short) });
-    const review = page.getByRole("region", { name: "Review score import" });
-    await review.getByText(name, { exact: true }).waitFor();
-    await review.getByRole("button", { name: "Open imported score", exact: true }).click();
-    await window.settle();
-    const c = controls(page);
-    const meter = c.display.locator(".preview-meter");
-    await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
-    const clock = await silentClock(page, 48_000);
-    const calls = requests(page);
-    await c.metronome.click();
-    await c.play.click();
-    await expect.poll(() => page.getByRole("alert").innerText()).toContain("Bar 1 needs an explicit, full 4/4 measure");
-    expect(await c.metronome.isEnabled()).toBe(true);
-    expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
-    expect(await c.position.innerText()).toBe("Bar 1");
-    expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
+async function meterStrip(page: Page) {
+  return page.getByRole("region", { name: "Score document", exact: true }).evaluate((strip) => {
+    const measure = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      let left = Math.max(0, box.left);
+      let right = Math.min(innerWidth, box.right);
+      let top = Math.max(0, box.top);
+      let bottom = Math.min(innerHeight, box.bottom);
+      for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(ancestor);
+        const area = ancestor.getBoundingClientRect();
+        if (/^(auto|scroll|hidden|clip)$/u.test(overflowX)) {
+          left = Math.max(left, area.left + ancestor.clientLeft);
+          right = Math.min(right, area.left + ancestor.clientLeft + ancestor.clientWidth);
+        }
+        if (/^(auto|scroll|hidden|clip)$/u.test(overflowY)) {
+          top = Math.max(top, area.top + ancestor.clientTop);
+          bottom = Math.min(bottom, area.top + ancestor.clientTop + ancestor.clientHeight);
+        }
+      }
+      const x = (box.left + box.right) / 2;
+      const y = (box.top + box.bottom) / 2;
+      return {
+        x,
+        y,
+        visibleWidth: Math.max(0, right - left),
+        fullyVisible: right - left >= box.width - 1 && bottom - top >= box.height - 1,
+        hittable: element.contains(document.elementFromPoint(x, y)),
+      };
+    };
+    const alert = strip.querySelector(':scope > .song-feedback[role="alert"]');
+    return {
+      tabs: [...strip.querySelectorAll(".document-tab-list [role=tab]")].map((tab) => ({
+        ...measure(tab),
+        session: tab.getAttribute("data-document"),
+      })),
+      message: alert && {
+        ...measure(alert),
+        text: alert.textContent,
+        clipped: alert.scrollHeight > alert.clientHeight + 1,
+      },
+      noHorizontalOverflow:
+        strip.scrollWidth <= strip.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1,
+      wrap: getComputedStyle(strip).flexWrap,
+    };
+  });
+}
 
-    await c.metronome.click();
-    await c.play.click();
-    await expect.poll(() => c.stop.isVisible()).toBe(true);
-    await expect.poll(() => c.position.innerText()).toBe("Bar 1");
-    expect(await meter.getAttribute("title")).toBe("Meter 3/4");
-    expect(await page.getByRole("alert").count()).toBe(0);
-    expect(calls.previews.map(({ practice }) => practice)).toEqual([
-      { click: "metronome", percent: 100, startBar: 1, throughBar: null },
-      undefined,
-    ]);
-    expect((await clock.runs())[1]?.starts.map(({ kind }) => kind)).toEqual(["guitar"]);
-    expect(calls.writes).toEqual([]);
-    await c.stop.click();
-    expect(window.complaints).toEqual([]);
-  } finally {
-    await page.close();
-  }
-});
+test.each([
+  { width: 1280, height: 800, scale: 1 },
+  { width: 720, height: 480, scale: 1 },
+  { width: 720, height: 480, scale: 2 },
+])(
+  "the real host refuses clicks in 3/4 and the score plays with both tools off at $width px ($scale×)",
+  async (viewport) => {
+    const window = await desk.open(viewport);
+    const { page } = window;
+    try {
+      const source = await readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
+      // The fixture is a single original open E and three rests. Keep two rests at 3/4.
+      const short = source
+        .replace("<beats>4</beats>", "<beats>3</beats>")
+        .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
+      const name = "three-quarter-exercise.musicxml";
+      const original = await page
+        .locator('.document-tab-list [role=tab][aria-selected="true"]')
+        .getAttribute("data-document");
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByRole("button", { name: "Import score…", exact: true }).click(),
+      ]);
+      await chooser.setFiles({ name, mimeType: "application/xml", buffer: Buffer.from(short) });
+      const review = page.getByRole("region", { name: "Review score import" });
+      await review.getByText(name, { exact: true }).waitFor();
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === "/session/import" &&
+            response.request().postDataJSON()?.call === "importAccept",
+        ),
+        review.getByRole("button", { name: "Open imported score", exact: true }).click(),
+      ]);
+      const result = (await response.json()) as { ok?: ImportAccepted };
+      const imported = result.ok?.page?.score;
+      if (!original || !imported) throw new Error("Missing practice document identities.");
+      await window.settle();
+      const c = controls(page);
+      const meter = c.display.locator(".preview-meter");
+      await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
+      const clock = await silentClock(page, 48_000);
+      const calls = requests(page);
+      const compact = viewport.width === 720;
+      const revealTools = async () => {
+        if (compact) await c.disclosure.click();
+      };
+      const dismissTools = async () => {
+        if (compact) await page.keyboard.press("Escape");
+      };
+      const before = await meterStrip(page);
+      expect(before).toMatchObject({ wrap: "nowrap", message: null, noHorizontalOverflow: true });
+
+      await revealTools();
+      await c.metronome.click();
+      expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+      await dismissTools();
+      await c.play.click();
+      const alert = page.getByRole("region", { name: "Score document", exact: true }).getByRole("alert");
+      const expected = "Bar 1 needs an explicit, full 4/4 measure for practice clicks. Choose another start or range.";
+      await expect.poll(() => alert.innerText()).toBe(expected);
+      expect(await c.position.innerText()).toBe("Bar 1");
+      expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
+      const refused = await meterStrip(page);
+      const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
+      const prefix = `practice-meter-${viewport.width}-${viewport.scale}x`;
+      if (captures) {
+        await page.screenshot({ path: join(captures, `${prefix}-refused.png`) });
+        await writeFile(join(captures, `${prefix}-refused.json`), JSON.stringify(refused, null, 2));
+      }
+      expect(refused.tabs).toHaveLength(2);
+      expect(
+        refused.tabs.every((tab) => tab.hittable && tab.visibleWidth >= 60),
+        JSON.stringify(refused),
+      ).toBe(true);
+      expect(refused).toMatchObject({
+        ...(compact && { wrap: "wrap" }),
+        noHorizontalOverflow: true,
+        message: { text: expected, fullyVisible: true, clipped: false },
+      });
+
+      await revealTools();
+      expect(await c.metronome.isEnabled()).toBe(true);
+      expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+      await dismissTools();
+      const clickTab = async (session: string) => {
+        const tab = (await meterStrip(page)).tabs.find((item) => item.session === session);
+        if (!tab) throw new Error("Missing addressed practice tab.");
+        expect(tab.hittable).toBe(true);
+        await page.mouse.click(tab.x, tab.y);
+        await expect
+          .poll(() => page.locator(`[role=tab][data-document="${session}"]`).getAttribute("aria-selected"))
+          .toBe("true");
+        await window.settle();
+      };
+      await clickTab(original);
+      expect(await alert.count()).toBe(0);
+      await clickTab(imported.session);
+      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await alert.count()).toBe(0);
+
+      await revealTools();
+      expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+      await c.metronome.click();
+      await dismissTools();
+      await c.play.click();
+      await expect.poll(() => c.stop.isVisible()).toBe(true);
+      await expect.poll(() => c.position.innerText()).toBe("Bar 1");
+      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await alert.count()).toBe(0);
+      const legacy = { call: "preview", session: imported.session, revision: imported.revision, rate: 48_000 };
+      expect(calls.previews).toEqual([
+        { ...legacy, practice: { click: "metronome", percent: 100, startBar: 1, throughBar: null } },
+        legacy,
+      ]);
+      expect((await clock.runs())[1]?.starts.map(({ kind }) => kind)).toEqual(["guitar"]);
+      expect(calls.writes).toEqual([]);
+      await c.stop.click();
+      const recovered = await meterStrip(page);
+      expect(recovered).toMatchObject({ wrap: "nowrap", message: null, noHorizontalOverflow: true });
+      expect(recovered.tabs.every((tab) => tab.hittable && tab.visibleWidth >= 60)).toBe(true);
+      if (captures) {
+        await page.screenshot({ path: join(captures, `${prefix}-recovered.png`) });
+        await writeFile(join(captures, `${prefix}-recovered.json`), JSON.stringify(recovered, null, 2));
+      }
+      expect(window.complaints).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each([1, 2])("keyboard focus follows the practice controls across the breakpoint at %sx", async (scale) => {
   const window = await desk.open({ width: 881, height: 715, scale });

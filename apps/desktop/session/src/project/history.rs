@@ -16,7 +16,7 @@ use crate::{
 
 const PAGE_SIZE: u16 = 20;
 const SAMPLE_SIZE: usize = 32;
-const MAX_COMBINED_SNAPSHOT_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_COMBINED_SNAPSHOT_BYTES: usize = 1024 * 1024;
 const MAX_REPLY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Serialize)]
@@ -322,7 +322,7 @@ pub(super) fn hex(bytes: impl AsRef<[u8]>) -> String {
     encoded
 }
 
-fn version_id(text: Option<&str>) -> Result<VersionId, CallError> {
+pub(super) fn version_id(text: Option<&str>) -> Result<VersionId, CallError> {
     fn digit(byte: u8) -> Option<u8> {
         match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -352,7 +352,7 @@ fn bounded(result: ProjectResult) -> Result<ProjectResult, CallError> {
     Ok(result)
 }
 
-fn read_error(error: Error) -> CallError {
+pub(super) fn read_error(error: Error) -> CallError {
     match error {
         Error::Scope | Error::UnknownVersion => CallError::new(
             "unknownSavedVersion",
@@ -373,7 +373,7 @@ fn read_error(error: Error) -> CallError {
     }
 }
 
-fn bad_revision() -> CallError {
+pub(super) fn bad_revision() -> CallError {
     CallError::new("badRevision", "The requested working revision is invalid.")
 }
 

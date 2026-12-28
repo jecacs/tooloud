@@ -940,6 +940,9 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         onImportPanelChange={setImportPanelOpen}
         importPanelOpen={importPanelOpen}
         cancelImport={cancelImport}
+        restoreNavigationBlocked={() =>
+          navigationPending() || mapPointer.current !== null || context !== null || trackMenu !== null
+        }
         documents={documents}
         draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null || structureBusy}
       />
@@ -1275,6 +1278,7 @@ function DocumentStrip({
   onImportPanelChange,
   importPanelOpen,
   cancelImport,
+  restoreNavigationBlocked,
   documents,
   draftingText,
 }: {
@@ -1284,17 +1288,33 @@ function DocumentStrip({
   readonly onImportPanelChange: (open: boolean) => void;
   readonly importPanelOpen: boolean;
   readonly cancelImport: MutableRefObject<(() => boolean) | null>;
+  readonly restoreNavigationBlocked: () => boolean;
   readonly documents: Documents | undefined;
   readonly draftingText: boolean;
 }) {
   const byPointer = useRef(false);
+  const importRestoreBlocked = useRef<(() => boolean) | null>(null);
+  const tabRestoreDrag = useRef<(() => boolean) | null>(null);
+  const canRestoreInWindow = () =>
+    !draftingText &&
+    !importPanelOpen &&
+    !importRestoreBlocked.current?.() &&
+    !tabRestoreDrag.current?.() &&
+    !restoreNavigationBlocked();
   const flow = useSyncExternalStore(editor.subscribe, editor.project);
   const id = documents?.view.active?.id;
   const desk = documents?.desk;
   const checkingOpen = documents?.view.opening || documents?.view.checkingOpen;
   const closing = documents?.view.closing || documents?.view.checkingClose || documents?.view.prompt;
   const tabsDisabled = Boolean(
-    checkingOpen || closing || flow.busy || flow.prompt || flow.openRetryId || draftingText || importPanelOpen,
+    checkingOpen ||
+      closing ||
+      flow.busy ||
+      flow.status === "retryRestore" ||
+      flow.prompt ||
+      flow.openRetryId ||
+      draftingText ||
+      importPanelOpen,
   );
   const project = state?.page.project;
   const defaultTitle = project
@@ -1310,6 +1330,7 @@ function DocumentStrip({
           items={documents.view.items}
           active={id ?? ""}
           disabled={tabsDisabled}
+          restoreDrag={tabRestoreDrag}
           onSelect={(target) => {
             const focused = document.activeElement;
             const onTab = focused?.getAttribute("data-document") === target;
@@ -1384,9 +1405,16 @@ function DocumentStrip({
           key={desk ? `import-${id ?? "empty"}` : undefined}
           tabbed={Boolean(desk)}
           cancelForNativeClose={desk ? cancelImport : undefined}
+          restoreBlocked={importRestoreBlocked}
           editor={editor}
           port={editor.imports}
-          ready={state !== null && !checkingOpen && !draftingText}
+          ready={
+            state !== null &&
+            !checkingOpen &&
+            !draftingText &&
+            flow.status !== "retryRestore" &&
+            flow.status !== "restoreUnavailable"
+          }
           session={state?.page.score.session}
           revision={state?.page.score.revision}
           managed={Boolean(project)}
@@ -1414,6 +1442,7 @@ function DocumentStrip({
         ready={state !== null && !checkingOpen}
         focusScore={focusScore}
         draftingText={draftingText}
+        canRestoreInWindow={canRestoreInWindow}
       />
       {state && activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
       <SongFeedback editor={editor} />

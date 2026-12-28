@@ -280,6 +280,34 @@ type SavedVersionAction =
 
 export type SavedVersionCall = ProjectTarget & SavedVersionAction;
 
+interface RestoreVersionAction {
+  readonly action: "restoreVersion";
+  readonly id: string;
+  readonly operation: string;
+  readonly source: SavedVersionId;
+  readonly head: SavedVersionId;
+  readonly page: PageRequest;
+}
+
+/** A confirmed write to one live managed project. Every retry sends the same call. */
+export type RestoreVersionCall = ProjectTarget & RestoreVersionAction;
+
+type RestoreChange =
+  | { readonly kind: "unchanged" }
+  | {
+      readonly kind: "edited";
+      readonly transaction: Name;
+      readonly notes: readonly [];
+      readonly events: readonly [];
+    };
+
+export interface RestoreVersionResult extends Pick<RestoreVersionCall, "session" | "id" | "source" | "head"> {
+  readonly kind: "restored";
+  readonly reply: Omit<Extract<Reply, { result: "done" }>, "change"> & { readonly change: RestoreChange };
+  /** Current page, which may be newer than the receipt on a retry. */
+  readonly page: Page;
+}
+
 export interface SavedVersionList extends ProjectTarget {
   readonly kind: "versions";
   readonly head: SavedVersionId | null;
@@ -337,6 +365,7 @@ export interface SavedVersionComparison extends ProjectTarget {
 export type ProjectCall = ProjectTarget &
   (
     | SavedVersionAction
+    | RestoreVersionAction
     | { readonly action: "list" }
     | { readonly action: "leaveUncertain"; readonly operation?: string; readonly quit?: boolean }
     | { readonly action: "save"; readonly operation: string }
@@ -354,6 +383,7 @@ export type ProjectCall = ProjectTarget &
 export type ProjectResult =
   | SavedVersionList
   | SavedVersionComparison
+  | RestoreVersionResult
   | { readonly kind: "list"; readonly ids: readonly string[] }
   | { readonly kind: "saved"; readonly project: ProjectStatus; readonly version: string }
   | { readonly kind: "opened"; readonly id: string | null; readonly page: Page }

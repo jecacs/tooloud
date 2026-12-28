@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Request, Response } from "playwright-core";
+import type { Locator, Request, Response } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type { Page, ProjectResult, SavedVersionComparison, SavedVersionList } from "../src/session/protocol.ts";
 import { Desk, type Window } from "./chrome.ts";
@@ -74,6 +74,35 @@ function hold() {
     release = resolve;
   });
   return { wait, release };
+}
+
+async function scrollTo(scroller: Locator, target: "top" | "bottom", input: () => Promise<unknown>) {
+  const observation = await scroller.evaluateHandle((element, target) => {
+    const start = element.scrollTop;
+    const state = { completed: false };
+    const onEnd = (event: Event) => {
+      const current = element.scrollTop;
+      if (
+        event.target === element &&
+        current !== start &&
+        (target === "top" ? current === 0 : Math.abs(current - (element.scrollHeight - element.clientHeight)) <= 1)
+      ) {
+        state.completed = true;
+      }
+    };
+    element.addEventListener("scrollend", onEnd);
+    return { state, release: () => element.removeEventListener("scrollend", onEnd) };
+  }, target);
+  try {
+    await input();
+    await expect.poll(() => observation.evaluate(({ state }) => state.completed), { timeout: 3000 }).toBe(true);
+  } finally {
+    try {
+      await observation.evaluate(({ release }) => release());
+    } finally {
+      await observation.dispose();
+    }
+  }
 }
 
 async function showLibrary(window: Window) {
@@ -231,7 +260,7 @@ test("freshly reopened Saves compare the historical guitar note and preserve dir
     );
     await compare(window, example.first.version, example.latest.version);
     await window.page.keyboard.press(command(window, "="));
-    await expect.poll(() => window.size()).not.toBe("100 %");
+    await expect.poll(() => window.size()).toBe("125 %");
     const clipped = await panel(window)
       .getByRole("table")
       .first()
@@ -246,25 +275,44 @@ test("freshly reopened Saves compare the historical guitar note and preserve dir
 
     const scroll = window.page.getByRole("region", { name: "Project library", exact: true });
     const offset = () => scroll.evaluate((element) => element.scrollTop);
-    const allFactsVisible = () =>
+    const scrollPosition = () =>
       panel(window)
         .getByRole("table", { name: "Notes detail" })
         .evaluate((element) => {
-          const library = element.closest(".project-panel")?.getBoundingClientRect();
-          const bounds = element.getBoundingClientRect();
-          return !!library && bounds.top >= library.top && bounds.bottom <= library.bottom;
+          const library = element.closest(".project-panel");
+          if (!library) throw new Error("Missing the Project library scroll area.");
+          const panel = library.getBoundingClientRect();
+          const table = element.getBoundingClientRect();
+          const end = library.scrollHeight - library.clientHeight;
+          return {
+            offset: library.scrollTop,
+            end,
+            atEnd: end > 0 && Math.abs(library.scrollTop - end) <= 1,
+            allFactsVisible: table.top >= panel.top && table.bottom <= panel.bottom,
+            panelTop: panel.top,
+            panelBottom: panel.bottom,
+            tableTop: table.top,
+            tableBottom: table.bottom,
+          };
         });
-    await scroll.press("PageDown");
-    await expect.poll(offset).toBeGreaterThan(0);
-    expect(await allFactsVisible()).toBe(true);
+    // Reaching an offset can precede scrollend. Let each input finish before the next gesture.
+    await scrollTo(scroll, "bottom", () => scroll.press("PageDown"));
+    await expect.poll(scrollPosition).toMatchObject({ atEnd: true, allFactsVisible: true });
+    const pageDown = await scrollPosition();
     if (captures) await window.page.screenshot({ path: join(captures, "history-compact-scrolled.png") });
 
-    await scroll.press("Home");
+    await scrollTo(scroll, "top", () => scroll.press("Home"));
     await expect.poll(offset).toBe(0);
+    const home = await offset();
     await scroll.hover();
-    await window.page.mouse.wheel(0, 360);
-    await expect.poll(offset).toBeGreaterThan(0);
-    expect(await allFactsVisible()).toBe(true);
+    await scrollTo(scroll, "bottom", () => window.page.mouse.wheel(0, 360));
+    await expect.poll(scrollPosition).toMatchObject({ atEnd: true, allFactsVisible: true });
+    const wheel = await scrollPosition();
+    if (captures)
+      await writeFile(
+        join(captures, "history-compact-scroll.json"),
+        JSON.stringify({ pageDown, home, wheel }, null, 2),
+      );
 
     await button(window, "Close saved versions").click();
     expect(await focused(opener(window))).toBe(true);

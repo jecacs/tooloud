@@ -1,6 +1,6 @@
 import { useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { SavedChanges, SavedEventFacts, SavedNoteFacts, SavedVersionComparison } from "../session/protocol.ts";
-import { type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
+import { type RestoreSelection, type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
 import { pitchText, valueText } from "./words.ts";
 import "./saved-versions.css";
 
@@ -117,13 +117,18 @@ interface SavedVersionsPanelProps {
   readonly history: SavedVersions | null;
   readonly dirty: boolean;
   readonly onDismiss: () => void;
+  readonly restore?: {
+    readonly available: boolean;
+    readonly open: (selection: RestoreSelection, opener: HTMLButtonElement) => void;
+  };
 }
 
-export function SavedVersionsPanel({ id, history, dirty, onDismiss }: SavedVersionsPanelProps) {
+export function SavedVersionsPanel({ id, history, dirty, onDismiss, restore }: SavedVersionsPanelProps) {
   const title = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const entered = useRef(false);
   const state = useSyncExternalStore(history?.subscribe ?? noSubscription, history?.state ?? noState);
+  const source = restore && history?.restoreSelection();
 
   useLayoutEffect(() => {
     if (!history?.current()) return;
@@ -238,6 +243,19 @@ export function SavedVersionsPanel({ id, history, dirty, onDismiss }: SavedVersi
                 Compare Saves
               </button>
             </div>
+            {restore && source && (
+              <div className="saved-versions-restore">
+                <button
+                  type="button"
+                  disabled={!restore.available}
+                  onClick={(event) => {
+                    if (restore.available) restore.open(source, event.currentTarget);
+                  }}
+                >
+                  Restore Save {source.source.number}…
+                </button>
+              </div>
+            )}
           </>
         ))}
       {state?.comparison && <Comparison result={state.comparison} />}

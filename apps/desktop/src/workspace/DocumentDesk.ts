@@ -240,15 +240,24 @@ export class DocumentDesk {
   }
 
   async requestClose(id: string | null, quit = false): Promise<void> {
-    if (!this.#canAct(quit)) return;
     const targets = id === null ? [...this.#documents] : this.#documents.filter((document) => document.id === id);
     if (targets.length === 0) return;
+    // Do this before the window's native-close hook can cancel another tab's import.
+    for (const document of targets) {
+      const blocked = document.editor.documentBlock("close");
+      if (blocked?.kind === "restore") {
+        if (document === this.#active) document.editor.reportPendingRestore();
+        else this.#refuse(`${titleOf(document)}. ${blocked.message}`);
+        return;
+      }
+    }
+    if (!this.#canAct(quit)) return;
     for (const document of targets) {
       const blocked = document.editor.documentBlock("close");
       if (blocked) {
         this.#activate(document, true, blocked.kind === "passage");
-        if (blocked.kind === "other") this.#refuse(`${titleOf(document)}. ${blocked.message}`);
-        else document.editor.reportPendingPassage();
+        if (blocked.kind === "passage") document.editor.reportPendingPassage();
+        else this.#refuse(`${titleOf(document)}. ${blocked.message}`);
         return;
       }
     }
@@ -416,14 +425,17 @@ export class DocumentDesk {
     if (this.#quit || this.#close || this.#opening) return false;
     const blocked = this.#changeBlock(nativeClose);
     if (!blocked) return true;
-    if (blocked.kind === "other") this.#refuse(blocked.message);
-    else this.#active?.editor.reportPendingPassage();
+    if (blocked.kind === "passage") this.#active?.editor.reportPendingPassage();
+    else if (blocked.kind === "restore") this.#active?.editor.reportPendingRestore();
+    else this.#refuse(blocked.message);
     return false;
   }
 
   #changeBlock(nativeClose: boolean) {
+    const active = this.#active?.editor.documentBlock("switch");
+    if (active?.kind === "restore") return active;
     const blocked = this.#windowBlock?.(nativeClose);
-    return blocked ? ({ kind: "other", message: blocked } as const) : this.#active?.editor.documentBlock("switch");
+    return blocked ? ({ kind: "other", message: blocked } as const) : active;
   }
 
   #refuse(error: string): void {

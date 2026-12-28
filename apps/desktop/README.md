@@ -426,6 +426,15 @@ Reuse the same absolute directory to reopen these projects on a later run. A pag
 
 Use **Earlier Saves** and **Later Saves** to compare versions on different pages. A comparison is read-only. You can continue working with your existing selection, Undo and Redo. See [what is compared and the current limits](../../docs/compatibility/saved-version-review.md).
 
+## Restore a Save
+
+1. Keep the two Saves from the [comparison exercise](#compare-two-saves). Reopen the project if you want to start with an empty Undo history. Change the same note to fret 5 and leave it unsaved.
+2. Stop preview. In **Project library → Saved versions**, select **Save 1** under **Before**. Choose **Restore Save 1…**. Cancel first and check that fret 5 remains in the score.
+3. Choose the same action and confirm **Restore Save**. String 1 now shows fret 0. Undo brings back fret 5, including its unsaved status. Redo brings back fret 0. Both previous Saves are still available.
+4. Save explicitly to create **Save 3**. After reopening, check all three Saves and the open string. New sessions start with fresh Undo and Redo stacks.
+
+If the answer is delayed, **Check Restore result** checks the original operation. See the [limits and recovery guidance](../../docs/compatibility/restore-save.md).
+
 ## Keys
 
 These keys are provisional. They wait for the opinion of musicians who tried them.

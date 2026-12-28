@@ -235,8 +235,8 @@ impl<'de> Deserialize<'de> for SubmitCall {
     }
 }
 
-/// Submit accepts named records only. Leave the other calls' page decoding independent.
-fn submit_page<'de, D: Deserializer<'de>>(input: D) -> Result<PageRequest, D::Error> {
+/// Write requests use named records. Keep ordinary page reads independent.
+pub(crate) fn submit_page<'de, D: Deserializer<'de>>(input: D) -> Result<PageRequest, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct SubmitPage {
@@ -305,7 +305,9 @@ fn submit_page<'de, D: Deserializer<'de>>(input: D) -> Result<PageRequest, D::Er
     })
 }
 
-fn name_of<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+pub(crate) fn name_of<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
     T::deserialize(String::deserialize(input)?.into_deserializer())
 }
 
@@ -601,7 +603,9 @@ where
 #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
 struct Object<T>(#[serde(deserialize_with = "object")] T);
 
-fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<T, D::Error> {
+pub(crate) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<T, D::Error> {
     struct ObjectVisitor<T>(PhantomData<T>);
 
     impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {

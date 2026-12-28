@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · Restore a saved version.** Use [two explicit Saves and one unsaved edit](apps/desktop/README.md#restore-a-save) to check Cancel, Restore, Undo and Redo. Save again to keep a third durable version. [Restore and recovery](docs/compatibility/restore-save.md) have different lifetimes.
+
 **28 December 2026 · Count-in and metronome.** [Start a 4/4 loop at half speed](docs/compatibility/practice-click.md). Check Stop during the count, the first guitar attacks, the accent on every downbeat and the two settings after switching tabs.
 
 **28 December 2026 · GP7 dynamics.** [Open a score with changing levels](docs/compatibility/gp7-dynamics.md). Check the two attack glyphs and the quiet mark on a written rest, edit the later attack in TAB and reopen the saved score.

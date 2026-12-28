@@ -90,7 +90,8 @@ import {
   passageTarget,
   samePassagePlacement,
 } from "./passage-target.ts";
-import { SavedVersions } from "./saved-versions.ts";
+import { PendingRestore, type RestoreAttemptState, restoreVersionCall } from "./restore-version.ts";
+import { type RestoreSelection, SavedVersions } from "./saved-versions.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
@@ -320,7 +321,7 @@ interface PassageSubmission {
   answer: Submitted | CallError | null;
 }
 
-type DocumentBlock = { readonly kind: "passage" | "other"; readonly message: string };
+type DocumentBlock = { readonly kind: "passage" | "restore" | "other"; readonly message: string };
 
 export interface EditorState {
   /** Which score is open. */
@@ -450,6 +451,12 @@ const IMPORT_REPLY_MS = 2000;
 const SAVE_AUTHORITY_LOST =
   "The Save result remains unknown because the previous score session could not be verified. " +
   "Reopen the project library in a new window to check the project. Restart the development server if needed.";
+const RESTORE_WAIT = "Wait for the current Restore result.";
+const RESTORE_UNKNOWN = "The Restore result is unknown. Use Check Restore result to check the same request.";
+const RESTORE_RECOVERY =
+  "If the result remains unavailable, restart Too Loud and open the project to check for recovery. Recovery is not guaranteed.";
+const RESTORE_UNAVAILABLE =
+  "The score session is no longer available. Restart Too Loud and open the project to check for recovery. Recovery is not guaranteed.";
 const LAST_IMPORT_GENERATION = (1n << 64n) - 1n;
 const STOPPED: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
 type PreviewPlayer = Pick<Player, "play" | "dispose"> &
@@ -483,20 +490,37 @@ export interface DocumentLifecycle {
   existing(source: Editor, id: string, session: Name): Promise<void>;
 }
 
+interface RestoreHeadWarning {
+  readonly session: Name;
+  readonly id: string;
+  readonly head: string;
+  readonly message: string;
+}
+
 interface ProjectFlow {
-  readonly status: "ready" | "retrySave" | "uncertain";
+  readonly status: "ready" | "retrySave" | "retryRestore" | "restoreUnavailable" | "uncertain";
+  readonly restore?: "checking" | "retry" | "waiting" | null;
+  readonly restoreHeadWarning?: RestoreHeadWarning | null;
   readonly busy: boolean;
   readonly recoveryRetry?: boolean;
   readonly openRetryId?: string | null;
   readonly listing: boolean;
   readonly error: string | null;
-  readonly notice: { readonly text: string; readonly quiet?: boolean } | null;
+  readonly notice: { readonly text: string; readonly quiet?: boolean; readonly restore?: true } | null;
   readonly ids: readonly string[] | null;
   readonly prompt: { readonly kind: "close" } | { readonly kind: "recovery"; readonly offer: RecoveryOffer } | null;
 }
 
+interface EditorRestore {
+  readonly submission: PendingRestore;
+  readonly ownsTarget: () => boolean;
+  readonly number: number;
+}
+
 const PROJECT_READY: ProjectFlow = {
   status: "ready",
+  restore: null,
+  restoreHeadWarning: null,
   busy: false,
   listing: false,
   error: null,
@@ -556,6 +580,8 @@ export class Editor {
   #savedVersionEpoch = 0;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
+  #restore: EditorRestore | null = null;
+  #sheetPointerHeld = false;
   #dialogDraft: DialogDraftState | null = null;
   /** A neck change invalidates earlier ink even when Undo restores the original pitches. */
   #neckRevision: string | null = null;
@@ -1276,12 +1302,213 @@ export class Editor {
   };
 
   savedVersions(scope: string, ownsPanel: () => boolean): SavedVersions | null {
-    if (!ownsPanel() || scope !== this.savedVersionScope()) return null;
-    return new SavedVersions(
-      savedVersionReads(this.#port),
-      this.#projectTarget(),
-      () => ownsPanel() && this.savedVersionScope() === scope,
+    const current = () => ownsPanel() && this.savedVersionScope() === scope;
+    if (!current()) return null;
+    const warning = this.#project.restoreHeadWarning;
+    return new SavedVersions(savedVersionReads(this.#port), this.#projectTarget(), current, (list) => {
+      if (
+        warning &&
+        this.#project.restoreHeadWarning === warning &&
+        current() &&
+        this.#state?.page.project?.id === warning.id &&
+        list.session === warning.session &&
+        list.head &&
+        list.head.slice(0, 32) === warning.head.slice(0, 32) &&
+        list.head > warning.head
+      ) {
+        this.#showProject({ restoreHeadWarning: null });
+      }
+    });
+  }
+
+  subscribeRestoreAvailability = (listener: () => void): (() => void) => {
+    const stopInput = this.subscribeBeatAvailability(listener);
+    const stopPlayback = this.subscribePlayback(listener);
+    return () => {
+      stopInput();
+      stopPlayback();
+    };
+  };
+
+  setRestoreSheetPointer(held: boolean): void {
+    if (this.#sheetPointerHeld === held) return;
+    this.#sheetPointerHeld = held;
+    this.#notifyInputAvailability();
+  }
+
+  restoreAvailable = (): boolean =>
+    this.savedVersionScope() !== null &&
+    !this.#project.restoreHeadWarning &&
+    !this.#projectBlock() &&
+    !this.#inputBlock("restoring a Save") &&
+    !this.#state?.barDecision &&
+    !this.#clipboard.pending &&
+    !this.#passageQueued &&
+    !this.#sectionReading &&
+    !this.#voiceReading &&
+    !this.#beatRead &&
+    !this.#accepting &&
+    !this.#sheetPointerHeld &&
+    this.#transport.phase !== "starting" &&
+    this.#transport.phase !== "playing";
+
+  /** The live Editor takes the exact write before the panel's read epoch is retired. */
+  restoreSavedVersion(scope: string, selection: RestoreSelection, ownsTarget: () => boolean): Promise<boolean> {
+    const page = this.#state?.page;
+    if (
+      !page?.project ||
+      !ownsTarget() ||
+      !this.restoreAvailable() ||
+      scope !== this.savedVersionScope() ||
+      !sameAuthority(page.score, selection)
+    ) {
+      return Promise.resolve(false);
+    }
+    const request = restoreVersionCall(selection, page.project.id, newOperation(), this.#request(this.#caretRequest()));
+    const submission = new PendingRestore(
+      request,
+      page,
+      (received) =>
+        verifiedPage(received, request.session, request.revision) && (!this.#documents || validDocumentPage(received)),
+      (outcome) => this.#restoreChanged(submission, outcome),
     );
+    this.#restore = { submission, ownsTarget, number: selection.source.number };
+    return this.#runRestore(submission);
+  }
+
+  checkRestoreResult(): Promise<boolean> {
+    const submission = this.#restore?.submission;
+    const state = submission?.state();
+    if (!submission || state?.kind !== "unknown" || !state.canCheck) return Promise.resolve(false);
+    return this.#runRestore(submission);
+  }
+
+  retireRestore(): void {
+    const restore = this.#restore;
+    if (!restore) return;
+    this.#restore = null;
+    restore.submission.retire();
+    this.#showProject({ status: "restoreUnavailable", restore: null, error: RESTORE_UNAVAILABLE });
+  }
+
+  #runRestore(submission: PendingRestore): Promise<boolean> {
+    return this.#projectAction(
+      "restoring a Save",
+      async (call) => {
+        if (this.#restore?.submission !== submission) return;
+        if (!this.#restore.ownsTarget()) {
+          this.retireRestore();
+          return;
+        }
+        await submission.send(call);
+      },
+      "retryRestore",
+    );
+  }
+
+  #restoreChanged(submission: PendingRestore, outcome: RestoreAttemptState): void {
+    const restore = this.#restore;
+    if (restore?.submission !== submission) return;
+    if (!restore.ownsTarget()) {
+      this.retireRestore();
+      return;
+    }
+    if (outcome.kind === "checking") {
+      this.#showProject({ status: "retryRestore", restore: "checking" });
+    } else if (outcome.kind === "unknown") {
+      const error = outcome.canCheck
+        ? `${RESTORE_UNKNOWN} ${RESTORE_RECOVERY}`
+        : `Both Restore requests are still pending. Wait for a reply. ${RESTORE_RECOVERY}`;
+      this.#showProject({ status: "retryRestore", restore: outcome.canCheck ? "retry" : "waiting", error });
+    } else if (outcome.kind === "accepted" || outcome.kind === "refused" || outcome.kind === "unavailable") {
+      // The transport can reply after the action's local wait finishes. Only the editor queue installs its result.
+      void this.#enqueue(async () => this.#settleRestore(restore, outcome), false);
+    }
+  }
+
+  #settleRestore(restore: EditorRestore, outcome: RestoreAttemptState): void {
+    if (this.#restore !== restore) return;
+    const { request } = restore.submission;
+    const current = this.#state?.page;
+    if (!restore.ownsTarget() || current?.score.session !== request.session || current.project?.id !== request.id) {
+      this.retireRestore();
+      return;
+    }
+    this.#restore = null;
+    if (outcome.kind === "unavailable") {
+      if (outcome.error.reason === "projectUncertain") {
+        this.#projectUncertain(outcome.error.message);
+      } else {
+        this.#barOwnerRetired = true;
+        this.#showProject({ status: "restoreUnavailable", restore: null, error: RESTORE_UNAVAILABLE });
+      }
+      return;
+    }
+    if (outcome.kind === "refused") {
+      if (outcome.error.reason === "staleSavedHead") {
+        const { session, id, head } = request;
+        this.#showProject({
+          status: "ready",
+          restore: null,
+          restoreHeadWarning: { session, id, head, message: outcome.error.message },
+          error: null,
+        });
+      } else {
+        this.#showProject({ status: "ready", restore: null, error: outcome.error.message });
+      }
+      return;
+    }
+    if (outcome.kind !== "accepted") return;
+    const { page, reply } = outcome.result;
+    if (page.score.revision === current.score.revision) {
+      // A Save can update the writer at the same working revision. Keep the local editing position and history.
+      if (page.project && page.project.dirty !== current.project.dirty)
+        this.#update({ page: { ...current, project: page.project } });
+    } else if (revisionAtLeast(page.score.revision, current.score.revision)) {
+      this.#showRestoredPage(page);
+    }
+    const historical = reply.revision !== this.#state?.page.score.revision;
+    const text =
+      reply.change.kind === "edited"
+        ? `Save ${restore.number} restored.`
+        : historical
+          ? `Save ${restore.number} matched when Restore ran. The working score has since changed.`
+          : `The working score already matched Save ${restore.number}.`;
+    this.#showProject({ status: "ready", restore: null, error: null, notice: { text, restore: true } });
+  }
+
+  #showRestoredPage(page: Page): void {
+    const before = this.#now();
+    const instrument = activePart(page)?.instrument;
+    const fretted = instrument?.kind === "fretted";
+    const view = fretted ? (isFretted(before) ? before.view : "tab") : "staff";
+    const string = fretted ? Math.min(before.string, instrument.strings.length) : 1;
+    const shown = { ...before, page, caret: page.caret, view, string };
+    const position = { ...shown, place: nearestPlace(currentBar(shown).ladder, shown.place) };
+    const preferred = selectedNote(position);
+    const validString = (value: number | undefined) =>
+      fretted && instrument.strings.some(({ string }) => string === value);
+    const wanted = view === "staff" || validString(preferred?.stop?.string) ? preferred?.note : undefined;
+    const selection = caretNotePlacement(position, wanted);
+    this.#inputOwner = Symbol();
+    this.#presentation = Symbol();
+    this.#lostMoves += 1;
+    this.#lostTargetThrough = this.#lastGesture;
+    this.#pendingClick = null;
+    this.#waitingUndo = null;
+    this.#show(page, page.caret, {
+      range: null,
+      barDecision: null,
+      barNotice: null,
+      noteInputRevision: page.score.revision,
+      typed: "",
+      problem: null,
+      waiting: 0,
+      view,
+      place: position.place,
+      ...selection,
+      string: validString(selection.string) ? selection.string : string,
+    });
   }
 
   #showProject(change: Partial<ProjectFlow>): void {
@@ -1421,6 +1648,10 @@ export class Editor {
 
   /** Called directly by the transport gesture so audio activation reaches the player. */
   play(): Promise<void> {
+    if (this.#restore || this.#project.status === "retryRestore" || this.#project.status === "restoreUnavailable") {
+      this.reportPendingRestore();
+      return Promise.resolve();
+    }
     if (this.#refuseBeatCommand()) return Promise.resolve();
     this.#invalidateList();
     this.#clearReadyProjectFeedback();
@@ -1508,6 +1739,9 @@ export class Editor {
   }
 
   #projectBlock(allowed: ProjectFlow["status"] | "dialogDraft" | "projectOpen" = "ready"): string | null {
+    if (this.#project.status === "restoreUnavailable") return RESTORE_UNAVAILABLE;
+    if ((this.#restore || this.#project.status === "retryRestore") && allowed !== "retryRestore")
+      return this.#project.restore === "checking" ? RESTORE_WAIT : RESTORE_UNKNOWN;
     if (this.#dialogDraft && allowed !== "dialogDraft")
       return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
     if (this.#project.busy) return "Wait for the current project action to finish.";
@@ -1578,7 +1812,7 @@ export class Editor {
     this.#invalidateList();
     this.stopPlayback();
     this.#saveRetry = null;
-    this.#showProject({ status: "uncertain", prompt: null, error });
+    this.#showProject({ status: "uncertain", prompt: null, restore: null, error });
   }
 
   listProjects(): Promise<void> {
@@ -2013,6 +2247,11 @@ export class Editor {
   }
 
   documentBlock(action: "switch" | "close"): DocumentBlock | null {
+    if (this.#restore || this.#project.status === "retryRestore") {
+      return { kind: "restore", message: this.#project.restore === "checking" ? RESTORE_WAIT : RESTORE_UNKNOWN };
+    }
+    if (action === "close" && this.#project.status === "restoreUnavailable")
+      return { kind: "restore", message: RESTORE_UNAVAILABLE };
     const submission = this.#passageSubmission;
     if (submission && submission.intent.action.passage.command !== "copy") {
       return { kind: "passage", message: passageWait(submission) };
@@ -2046,6 +2285,12 @@ export class Editor {
 
   documentCloseBlock(): string | null {
     return this.documentBlock("close")?.message ?? null;
+  }
+
+  /** Report a blocked document action within the owning project feedback. */
+  reportPendingRestore(): void {
+    const blocked = this.documentBlock("close");
+    if (blocked?.kind === "restore" && !this.#project.error) this.#showProject({ error: blocked.message });
   }
 
   /** A refused tab change or Close uses the current passage notice in its owning sheet. */
@@ -2133,8 +2378,13 @@ export class Editor {
       this.#showPlayback({ ...this.#transport, speed: DEFAULT_PREVIEW_SPEED, countIn: false, metronome: false });
     }
     this.#saveRetry = null;
+    if (page.score.session !== this.#state?.page.score.session) {
+      this.#importGeneration = 0n;
+      const restore = this.#restore;
+      this.#restore = null;
+      restore?.submission.retire();
+    }
     this.#showProject({ ...PROJECT_READY, busy: this.#project.busy });
-    if (page.score.session !== this.#state?.page.score.session) this.#importGeneration = 0n;
     this.#lostTargetThrough = 0;
     this.#waitingUndo = null;
     this.#barConfirmation = null;
@@ -2176,6 +2426,7 @@ export class Editor {
     admittedWindow?: ScoreWindow,
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
+    if (this.#restore || this.#project.status === "restoreUnavailable") return Promise.resolve();
     if (
       this.#voiceReading ||
       (this.#dialogDraft && ("action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
@@ -4160,25 +4411,7 @@ export class Editor {
    * the wanted note, else the nearest one.
    */
   #select(wanted?: Name | null): void {
-    const state = this.#now();
-    const cell = currentCell(state);
-    const ladder = state.view === "staff" ? currentBar(state).ladder : [];
-    const at = state.view === "tab" ? state.string : state.place;
-    const electric = state.view === "staff" && isElectricPage(state.page);
-    const note = toneAtCaret(cell, ladder, state.view, at, electric, wanted);
-    if (state.view === "tab") {
-      this.#update({ selected: note?.note ?? null, string: note?.stop?.string ?? state.string });
-      return;
-    }
-    this.#update({
-      selected: note?.note ?? null,
-      place: note
-        ? (placeOf(ladder, note, electric) ?? state.place)
-        : usesFrettedStaffBounds(state.page)
-          ? nearestPlace(ladder, state.place)
-          : state.place,
-      string: note?.stop?.string ?? state.string,
-    });
+    this.#update(caretNotePlacement(this.#now(), wanted));
   }
 
   // The calls to Rust.
@@ -4516,7 +4749,22 @@ export class Editor {
   #show(
     page: Page,
     caret = page.caret,
-    selection?: Pick<EditorState, "range" | "barDecision" | "barNotice" | "noteInputRevision">,
+    selection?: Partial<
+      Pick<
+        EditorState,
+        | "range"
+        | "barDecision"
+        | "barNotice"
+        | "noteInputRevision"
+        | "selected"
+        | "typed"
+        | "problem"
+        | "waiting"
+        | "view"
+        | "string"
+        | "place"
+      >
+    >,
   ): boolean {
     const before = this.#now();
     const { score } = before.page;
@@ -4533,7 +4781,7 @@ export class Editor {
         changedActiveFrettedNeck(before.page, page) && !selectedNote(shown)
           ? nearestPlace(currentBar(shown).ladder, before.place)
           : before.place;
-      this.#update({ ...retireBeats, ...selection, page, caret, place });
+      this.#update({ ...retireBeats, page, caret, place, ...selection });
     } else {
       const instrument = activePart(page)?.instrument;
       if (!instrument) return false;
@@ -4541,13 +4789,13 @@ export class Editor {
       const bar = currentBar({ ...before, page, caret });
       this.#update({
         ...retireBeats,
-        ...selection,
         page,
         caret,
         selected: null,
         view: fretted ? (isFretted(before) ? before.view : "tab") : "staff",
         string: fretted ? Math.min(before.string, instrument.strings.length) : 1,
         place: nearestPlace(bar.ladder, before.place),
+        ...selection,
       });
     }
     return true;
@@ -5809,6 +6057,24 @@ function toneAtCaret(
   if (view === "tab") return notes.find((note) => note.stop?.string === at);
   const distance = (note: NoteView) => Math.abs((placeOf(ladder, note, electric) ?? at) - at);
   return [...notes].sort((a, b) => distance(a) - distance(b))[0];
+}
+
+function caretNotePlacement(state: EditorState, wanted?: Name | null) {
+  const cell = currentCell(state);
+  const ladder = state.view === "staff" ? currentBar(state).ladder : [];
+  const at = state.view === "tab" ? state.string : state.place;
+  const electric = state.view === "staff" && isElectricPage(state.page);
+  const note = toneAtCaret(cell, ladder, state.view, at, electric, wanted);
+  const selection = { selected: note?.note ?? null, string: note?.stop?.string ?? state.string };
+  if (state.view === "tab") return selection;
+  return {
+    ...selection,
+    place: note
+      ? (placeOf(ladder, note, electric) ?? state.place)
+      : usesFrettedStaffBounds(state.page)
+        ? nearestPlace(ladder, state.place)
+        : state.place,
+  };
 }
 
 function cellIn(score: ScoreWindow, staff: Name, voice: number, measure: Name, index: number): Cell | undefined {

@@ -58,30 +58,41 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    pub(crate) fn staff(self) -> StaffId {
+        self.slot.staff()
+    }
+
     fn repair(self, score: &Score) -> VoiceSlot {
         if score.voice(self.slot).is_some() {
             return self.slot;
         }
 
-        let staff = staves(score)
-            .find(|staff| staff.id() == self.slot.staff())
-            .or_else(|| {
-                let mut rows = staves(score);
-                let last = rows.clone().count() - 1;
-                rows.nth(self.row.min(last))
+        // Empty staves still occupy rows in the written score.
+        let (_, staff) = staves(score)
+            .enumerate()
+            .filter(|(_, staff)| !staff.voices().is_empty())
+            .min_by_key(|(row, staff)| {
+                (
+                    staff.id() != self.slot.staff(),
+                    self.row.abs_diff(*row),
+                    *row,
+                )
             })
-            .expect("an editable score has at least one staff");
+            .expect("an editable score has at least one staff with a voice");
         first_voice(staff)
     }
 }
 
-fn staves(score: &Score) -> impl Iterator<Item = &Staff> + Clone {
+fn staves(score: &Score) -> impl Iterator<Item = &Staff> {
     score.parts().iter().flat_map(Part::staves)
 }
 
 pub(crate) fn first_voice(staff: &Staff) -> VoiceSlot {
     let one = VoiceNumber::new(1).expect("voice 1 is valid");
-    let voice = staff.voice(one).unwrap_or(&staff.voices()[0]);
+    let voice = staff
+        .voice(one)
+        .or_else(|| staff.voices().first())
+        .expect("a playable staff has a voice");
     VoiceSlot::new(staff.id(), voice.number())
 }
 
@@ -953,6 +964,60 @@ mod tests {
 
     use super::*;
     use crate::{Host, ScoreChoice, scores};
+
+    #[test]
+    fn lane_repair_measures_distance_in_written_rows_and_breaks_ties_earlier() {
+        use librecompose_project_core::{Capo, PartId, Voice};
+
+        let staff = |id, numbers: &[u8]| {
+            Staff::new(
+                StaffId::new(id).unwrap(),
+                numbers
+                    .iter()
+                    .map(|number| Voice::new(VoiceNumber::new(*number).unwrap(), []).unwrap()),
+            )
+            .unwrap()
+        };
+        let empty = staff(3, &[]);
+        let left = staff(2, &[3]);
+        let right = staff(4, &[2, 1]);
+        let guitar = InstrumentAssignment::standard_guitar(Capo::NONE).unwrap();
+        let score = Score::new([
+            Part::new(
+                PartId::new(10).unwrap(),
+                guitar.clone(),
+                [staff(1, &[]), left.clone()],
+            )
+            .unwrap(),
+            Part::new(
+                PartId::new(11).unwrap(),
+                guitar,
+                [empty.clone(), right.clone()],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let slot = |staff, voice| VoiceSlot::new(staff, VoiceNumber::new(voice).unwrap());
+        let lost = Source {
+            slot: slot(empty.id(), 2),
+            row: 2,
+            implicit_staff: false,
+        };
+        assert_eq!(lost.repair(&score), slot(left.id(), 3));
+
+        let absent = Source {
+            slot: slot(StaffId::new(5).unwrap(), 2),
+            row: 3,
+            ..lost
+        };
+        assert_eq!(absent.repair(&score), slot(right.id(), 1));
+
+        let exact = Source {
+            slot: slot(right.id(), 2),
+            ..lost
+        };
+        assert_eq!(exact.repair(&score), slot(right.id(), 2));
+    }
 
     #[test]
     fn extreme_key_signatures_keep_the_electric_midi_endpoints_reachable() {

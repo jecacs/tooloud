@@ -12,6 +12,7 @@ import {
 import { barTarget, currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
 import { SavedVersionsPanel } from "./editor/SavedVersionsPanel.tsx";
+import type { RestoreConfirmation, RestoreSelection, SavedVersions } from "./editor/saved-versions.ts";
 import type { PlaybackCursor, PlaybackTime } from "./playback/player.ts";
 import { PREVIEW_SPEEDS } from "./playback/practice.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
@@ -280,8 +281,8 @@ export function Transport({
 export function SongFeedback({ editor }: { editor: Editor }) {
   const project = useSyncExternalStore(editor.subscribe, editor.project);
   const message = useSyncExternalStore(editor.subscribePlayback, () => editor.playback().message);
-  const error = project.error ?? message;
-  const text = error ?? project.notice?.text;
+  const error = [project.error ?? message, project.restoreHeadWarning?.message].filter(Boolean).join(" ");
+  const text = error || project.notice?.text;
   if (!text) return null;
   const quiet = !error && project.notice?.quiet;
   return (
@@ -297,6 +298,7 @@ interface ProjectProps {
   readonly ready: boolean;
   readonly focusScore: () => void;
   readonly draftingText: boolean;
+  readonly canRestoreInWindow: () => boolean;
   readonly documentActions?: { readonly close: () => void; readonly save: () => void };
   readonly desk?: DocumentDesk | undefined;
 }
@@ -306,6 +308,17 @@ interface HistoryOpening {
   readonly project: string;
   readonly activation: number | undefined;
   readonly opener: HTMLButtonElement;
+}
+
+interface RestoreOpening {
+  readonly owner: HistoryOpening;
+  readonly history: SavedVersions;
+  readonly scope: string;
+  readonly selection: RestoreSelection;
+  readonly confirmation: RestoreConfirmation;
+  readonly dirty: boolean;
+  readonly returnFocus: () => HTMLButtonElement | null;
+  focusOnDismiss: boolean;
 }
 
 const noDeskSubscription = () => () => {};
@@ -322,13 +335,25 @@ function historyDeskAvailable(desk: DeskState | null | undefined, editor: Editor
   );
 }
 
-export function Projects({ editor, project, ready, focusScore, draftingText, documentActions, desk }: ProjectProps) {
+export function Projects({
+  editor,
+  project,
+  ready,
+  focusScore,
+  draftingText,
+  canRestoreInWindow,
+  documentActions,
+  desk,
+}: ProjectProps) {
   const flow = useSyncExternalStore(editor.subscribe, editor.project);
   const scope = useSyncExternalStore(editor.subscribe, editor.savedVersionScope);
   const deskState = useSyncExternalStore(desk?.subscribe ?? noDeskSubscription, desk?.state ?? noDeskState);
   const [expanded, setExpanded] = useState(false);
   const [opening, setOpening] = useState<HistoryOpening | null>(null);
   const currentOpening = useRef<HistoryOpening | null>(null);
+  const [restoring, setRestoring] = useState<RestoreOpening | null>(null);
+  const currentRestore = useRef<RestoreOpening | null>(null);
+  const restoreReady = useSyncExternalStore(editor.subscribeRestoreAvailability, editor.restoreAvailable);
   const historyId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
 
@@ -372,6 +397,88 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
       stopDesk?.();
     };
   }, [desk, editor, history, opening, sameOwner]);
+
+  useLayoutEffect(() => () => editor.retireRestore(), [editor]);
+
+  const restoreOpeningIsCurrent = useCallback(
+    (opened: RestoreOpening) =>
+      currentRestore.current === opened &&
+      currentOpening.current === opened.owner &&
+      opened.confirmation.current() &&
+      sameOwner(opened.owner) &&
+      editor.savedVersionScope() === opened.scope &&
+      editor.restoreAvailable() &&
+      canRestoreInWindow(),
+    [editor, canRestoreInWindow, sameOwner],
+  );
+
+  const closeRestore = useCallback((opened: RestoreOpening, restoreFocus: boolean) => {
+    if (currentRestore.current !== opened) return;
+    opened.focusOnDismiss = restoreFocus;
+    currentRestore.current = null;
+    opened.confirmation.cancel();
+    setRestoring(null);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!restoring) return;
+    const retire = () => {
+      if (!restoreOpeningIsCurrent(restoring)) closeRestore(restoring, false);
+    };
+    const stopInput = editor.subscribeRestoreAvailability(retire);
+    const stopDesk = desk?.subscribe(retire);
+    const stopHistory = restoring.history.subscribe(retire);
+    retire();
+    return () => {
+      stopInput();
+      stopDesk?.();
+      stopHistory();
+    };
+  }, [restoring, restoreOpeningIsCurrent, closeRestore, editor, desk]);
+
+  function openRestore(selection: RestoreSelection, opener: HTMLButtonElement) {
+    const owner = currentOpening.current;
+    const page = editor.state()?.page;
+    if (
+      currentRestore.current ||
+      !owner ||
+      !sameOwner(owner) ||
+      !page?.project ||
+      !scope ||
+      editor.savedVersionScope() !== scope ||
+      !editor.restoreAvailable() ||
+      !canRestoreInWindow()
+    ) {
+      return;
+    }
+    const confirmation = history?.prepareRestore(selection);
+    if (!history || !confirmation) return;
+    const opened: RestoreOpening = {
+      owner,
+      history,
+      scope,
+      selection,
+      confirmation,
+      dirty: page.project.dirty,
+      focusOnDismiss: false,
+      returnFocus: () =>
+        opened.focusOnDismiss && sameOwner(owner) && history.current() && opener.isConnected ? opener : null,
+    };
+    currentRestore.current = opened;
+    setRestoring(opened);
+  }
+
+  function confirmRestore(opened: RestoreOpening) {
+    if (!restoreOpeningIsCurrent(opened)) {
+      closeRestore(opened, false);
+      return;
+    }
+    opened.confirmation.confirm((selection) => {
+      void editor.restoreSavedVersion(opened.scope, selection, () => sameOwner(opened.owner));
+      closeRestore(opened, false);
+      closeHistory(false);
+    });
+  }
 
   const canOpenHistory = Boolean(ready && scope && historyDeskAvailable(deskState, editor));
 
@@ -430,7 +537,10 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
   );
 
   useEffect(() => {
-    const nativeClose = () => run(() => editor.closeProject());
+    const nativeClose = () => {
+      if (currentRestore.current) return;
+      run(() => editor.closeProject());
+    };
     const saveKey = (event: KeyboardEvent) => {
       const target = event.target;
       if (
@@ -458,16 +568,25 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
   const { busy, ids, listing, openRetryId, prompt, status } = flow;
   const uncertain = status === "uncertain";
   const retry = status === "retrySave";
+  const pendingRestore = status === "retryRestore";
+  const lostRestore = status === "restoreUnavailable";
+  const restoreNotice = flow.notice?.restore && !flow.error;
   const label = project ? `Project ${project.id}` : "Unsaved score";
   const detail = uncertain
     ? "Uncertain"
     : retry
       ? "Save unknown"
-      : project?.dirty
-        ? "Edited"
-        : project
-          ? "Saved"
-          : null;
+      : pendingRestore
+        ? flow.restore === "checking"
+          ? "Restoring"
+          : "Restore unknown"
+        : lostRestore
+          ? "Unavailable"
+          : project?.dirty
+            ? "Edited"
+            : project
+              ? "Saved"
+              : null;
   const summary = detail ? `${label} · ${detail}` : label;
 
   function toggleLibrary() {
@@ -477,8 +596,32 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
   }
 
   return (
-    <section className="projects" aria-label="Projects">
-      {openRetryId ? (
+    <section
+      className="projects"
+      aria-label="Projects"
+      data-restore-state={
+        pendingRestore
+          ? "pending"
+          : lostRestore
+            ? "unavailable"
+            : flow.restoreHeadWarning
+              ? "stale-head"
+              : restoreNotice
+                ? "settled"
+                : undefined
+      }
+    >
+      {pendingRestore ? (
+        <button
+          type="button"
+          className="save-project restore-check"
+          title={flow.error ?? "Check the outcome of the same Restore"}
+          disabled={busy || flow.restore !== "retry"}
+          onClick={() => void editor.checkRestoreResult()}
+        >
+          Check Restore result
+        </button>
+      ) : lostRestore ? null : openRetryId ? (
         <button
           type="button"
           className="save-project"
@@ -569,7 +712,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
           {project && (
             <button
               type="button"
-              disabled={!ready || busy || uncertain || retry || Boolean(openRetryId)}
+              disabled={!ready || busy || uncertain || retry || pendingRestore || lostRestore || Boolean(openRetryId)}
               onClick={() => (closeDocument ? closeDocument() : run(() => editor.closeProject()))}
             >
               Close project…
@@ -593,6 +736,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
               history={history}
               dirty={project?.dirty === true}
               onDismiss={() => closeHistory(true)}
+              restore={{ available: restoreReady && canRestoreInWindow(), open: openRestore }}
             />
           )}
           {status === "ready" && (listing || ids === null) && (
@@ -607,7 +751,9 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
                 <li key={id}>
                   <button
                     type="button"
-                    disabled={!ready || busy || uncertain || retry || Boolean(openRetryId)}
+                    disabled={
+                      !ready || busy || uncertain || retry || pendingRestore || lostRestore || Boolean(openRetryId)
+                    }
                     onClick={() => run(() => editor.openProject(id))}
                   >
                     Open Project {id}
@@ -617,6 +763,23 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
             </ul>
           )}
         </section>
+      )}
+      {restoring && (
+        <ProjectDialog
+          title={`Restore Save ${restoring.selection.source.number}?`}
+          cancel={() => closeRestore(restoring, restoreOpeningIsCurrent(restoring))}
+          focusAfterCancel={restoring.returnFocus}
+          actions={
+            <button type="button" onClick={() => confirmRestore(restoring)}>
+              Restore Save
+            </button>
+          }
+        >
+          Restore Save {restoring.selection.source.number} in Project {restoring.owner.project}. This replaces the
+          working score.
+          {restoring.dirty ? " Your unsaved edits will be replaced." : ""} All saved versions are kept. You can Undo a
+          change.
+        </ProjectDialog>
       )}
       {prompt?.kind === "close" && (
         <ProjectDialog
@@ -689,6 +852,7 @@ export function ProjectDialog({
   cancelOnEscape = true,
   busy = false,
   restoreFocus = false,
+  focusAfterCancel,
 }: {
   readonly title: string;
   readonly children: ReactNode;
@@ -698,27 +862,58 @@ export function ProjectDialog({
   readonly cancelOnEscape?: boolean;
   readonly busy?: boolean;
   readonly restoreFocus?: boolean;
+  readonly focusAfterCancel?: () => HTMLButtonElement | null;
 }) {
+  const previous = useRef<Element | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const heading = useId();
   useEffect(() => {
     const element = dialog.current;
-    const previous = document.activeElement;
+    const origin = document.activeElement;
+    previous.current = origin;
     element?.showModal();
     cancelButton.current?.focus();
     return () => {
+      const focused = document.activeElement;
       element?.close();
       if (
+        focusAfterCancel &&
+        focused !== origin &&
+        document.activeElement === origin &&
+        origin instanceof HTMLElement &&
+        !focusAfterCancel()
+      ) {
+        origin.blur();
+      }
+      if (
         restoreFocus &&
-        previous instanceof HTMLElement &&
-        previous.isConnected &&
+        origin instanceof HTMLElement &&
+        origin.isConnected &&
         document.activeElement === document.body
       ) {
-        previous.focus({ preventScroll: true });
+        origin.focus({ preventScroll: true });
       }
     };
-  }, [restoreFocus]);
+  }, [restoreFocus, focusAfterCancel]);
+
+  function dismiss() {
+    const element = dialog.current;
+    const focused = document.activeElement;
+    cancel();
+    if (!focusAfterCancel || !element) return;
+    element.close();
+    const target = focusAfterCancel();
+    const active = document.activeElement;
+    if (
+      target &&
+      (focused === document.body || element.contains(focused)) &&
+      (active === document.body || active === previous.current || element.contains(active))
+    ) {
+      target.focus({ preventScroll: true });
+    }
+  }
+
   return (
     <dialog
       ref={dialog}
@@ -729,13 +924,13 @@ export function ProjectDialog({
       }}
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy && cancelOnEscape) cancel();
+        if (!busy && cancelOnEscape) dismiss();
       }}
     >
       <h2 id={heading}>{title}</h2>
       <p>{children}</p>
       <div className="project-decisions">
-        <button ref={cancelButton} type="button" disabled={busy} onClick={cancel}>
+        <button ref={cancelButton} type="button" disabled={busy} onClick={dismiss}>
           {cancelLabel}
         </button>
         {actions}

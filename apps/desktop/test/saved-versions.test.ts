@@ -523,3 +523,76 @@ describe("saved version panel state", () => {
     expect(model.state().page?.head).toBe(version(3));
   });
 });
+
+describe("selected Restore confirmation", () => {
+  it("uses only an explicit Before selection, including the latest Save from another page", async () => {
+    const { reads, calls, respond } = controlledPort();
+    const model = new SavedVersions(reads, target, () => true);
+    const first = model.refresh();
+    expect(model.restoreSelection()).toBeNull();
+    respond(0, page(23));
+    await first;
+    model.select("after", version(3));
+    expect(model.restoreSelection()).toBeNull();
+    const later = model.navigate(1);
+    respond(1, page(23, 20));
+    await later;
+    model.select("before", version(23));
+    const earlier = model.navigate(-1);
+    expect(model.restoreSelection()).toBeNull();
+    respond(2, page(23));
+    await earlier;
+
+    const chosen = model.restoreSelection();
+    expect(chosen).toEqual({ ...target, source: { id: version(23), number: 23 }, head: version(23) });
+    if (!chosen) throw new Error("Missing Restore selection.");
+    const confirm = model.prepareRestore(chosen);
+    const accept = vi.fn();
+    expect(confirm?.current()).toBe(true);
+    expect(accept).not.toHaveBeenCalled();
+    confirm?.confirm(accept);
+    confirm?.confirm(accept);
+    expect(accept).toHaveBeenCalledExactlyOnceWith(chosen);
+    expect(calls().map(({ action }) => action)).toEqual(["listVersions", "listVersions", "listVersions"]);
+  });
+
+  it("cannot confirm after Cancel, reselection, a new head, or owner retirement", async () => {
+    const { reads, calls, respond } = controlledPort();
+    let owns = true;
+    const model = new SavedVersions(reads, target, () => owns);
+    const initial = model.refresh();
+    respond(0, page(2));
+    await initial;
+    const prepare = () => {
+      const chosen = model.restoreSelection();
+      if (!chosen) throw new Error("Missing Restore selection.");
+      const confirm = model.prepareRestore(chosen);
+      if (!confirm) throw new Error("Missing Restore confirmation.");
+      return confirm;
+    };
+    model.select("before", version(1));
+    const accept = vi.fn();
+    const cancelled = prepare();
+    cancelled.cancel();
+    cancelled.confirm(accept);
+    const changed = prepare();
+    model.select("before", version(2));
+    model.select("before", version(1));
+    expect(changed.current()).toBe(false);
+    changed.confirm(accept);
+
+    const stale = prepare();
+    const refresh = model.refresh();
+    respond(1, page(3));
+    await refresh;
+    model.select("before", version(1));
+    expect(stale.current()).toBe(false);
+    stale.confirm(accept);
+    const retired = prepare();
+    owns = false;
+    expect(retired.current()).toBe(false);
+    retired.confirm(accept);
+    expect(accept).not.toHaveBeenCalled();
+    expect(calls()).toEqual([request, request]);
+  });
+});

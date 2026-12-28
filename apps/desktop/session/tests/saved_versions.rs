@@ -663,6 +663,11 @@ fn managed_reopen_rejects_registered_originals_before_checking_their_files() {
         compare(&live, &saved, &saved, &saved),
         "savedHistoryMediaUnsupported",
     );
+    error(
+        host,
+        restore_request(&live, "1", 99, &saved, &saved),
+        "savedHistoryMediaUnsupported",
+    );
     assert!(!original.exists());
     assert_eq!(read(host, &live), live);
     ok(
@@ -699,5 +704,758 @@ fn historical_empty_audio_tracks_are_refused_without_loading_originals() {
         compare(&live, &after, &before, &after),
         "savedHistoryMediaUnsupported",
     );
+    error(
+        host,
+        restore_request(&live, "1", 99, &before, &after),
+        "savedHistoryMediaUnsupported",
+    );
     assert_eq!(read(host, &live), live);
+}
+
+#[test]
+fn restores_a_save_as_one_working_edit_and_replays_its_receipt_after_undo() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let launcher = example(host, 1);
+    let at_zero = put(host, &launcher, 100);
+    let first = save(host, &at_zero, 101);
+    let slot = first["project"]["id"].as_str().unwrap();
+    let at_two = refret(host, &at_zero, 102, 2);
+    let second = save(host, &at_two, 103);
+    ok(
+        host,
+        project(
+            &at_two,
+            json!({"action":"closeProject","operation":operation(104),"discard":false}),
+        ),
+    );
+    let launcher = example(host, 2);
+    let opened = open_slot(host, &launcher, slot)["page"].clone();
+    assert_eq!(opened["canUndo"], false);
+    assert_eq!(opened["canRedo"], false);
+    let at_five = refret(host, &opened, 105, 5);
+    let request = project(
+        &at_five,
+        json!({
+            "action":"restoreVersion","id":slot,"operation":operation(106),
+            "source":first["version"],"head":second["version"],"page":page_request()
+        }),
+    );
+    let restored = ok(host, request.clone());
+    assert_eq!(restored["kind"], "restored");
+    assert_eq!(restored["session"], at_five["score"]["session"]);
+    assert_eq!(restored["id"], slot);
+    assert_eq!(restored["source"], first["version"]);
+    assert_eq!(restored["head"], second["version"]);
+    assert_eq!(restored["reply"]["result"], "done");
+    assert_eq!(restored["reply"]["operation"], operation(106));
+    let before = at_five["score"]["revision"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert_eq!(restored["reply"]["revision"], (before + 1).to_string());
+    assert_eq!(restored["reply"]["change"]["kind"], "edited");
+    assert!(restored["reply"]["change"]["transaction"].is_string());
+    let page = &restored["page"];
+    let path = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0";
+    let note = page.pointer(path).unwrap();
+    assert_eq!(note["note"], at_five.pointer(path).unwrap()["note"]);
+    assert_eq!(
+        note["written"],
+        json!({"step":"E","alteration":0,"octave":5})
+    );
+    assert_eq!(note["midi"], 64);
+    assert_eq!(note["stop"], json!({"string":1,"fret":0}));
+    assert_eq!(page["lastOperation"], operation(106));
+    assert_eq!(page["project"]["dirty"], true);
+    assert_eq!(ok(host, list(page))["head"], second["version"]);
+    assert_eq!(ok(host, request.clone()), restored);
+
+    let undone = submit(host, page, 107, json!({"do":"undo"}));
+    assert_eq!(undone.pointer(path).unwrap()["stop"]["fret"], 5);
+    assert_eq!(undone["canRedo"], true);
+    let replayed = ok(host, request.clone());
+    assert_eq!(replayed["reply"], restored["reply"]);
+    assert_eq!(replayed["page"], undone);
+    let redone = submit(host, &undone, 108, json!({"do":"redo"}));
+    assert_eq!(redone.pointer(path).unwrap()["stop"]["fret"], 0);
+    assert_eq!(ok(host, list(&redone))["head"], second["version"]);
+    let third = save(host, &redone, 109);
+    let versions = ok(host, list(&redone));
+    assert_eq!(
+        versions["versions"],
+        json!([first["version"], second["version"], third["version"]])
+    );
+    assert_eq!(ok(host, request)["reply"], restored["reply"]);
+}
+
+fn restore_request(page: &Json, id: &str, operation_id: u128, source: &Json, head: &Json) -> Json {
+    project(
+        page,
+        json!({
+            "action":"restoreVersion","id":id,"operation":operation(operation_id),
+            "source":source,"head":head,"page":page_request()
+        }),
+    )
+}
+
+fn close_request(page: &Json, id: u128, quit: bool) -> Json {
+    project(
+        page,
+        json!({"action":"closeProject","operation":operation(id),"discard":false,"quit":quit}),
+    )
+}
+
+fn bar_action(command: &str, page: &Json) -> Json {
+    let bar = json!({"measure":page["score"]["measures"][0]["measure"],"number":1});
+    json!({"do":"bars","command":command,"from":bar,"to":bar})
+}
+
+fn upload(host: &mut Host, page: &Json, generation: &str) -> Json {
+    let start = ok(
+        host,
+        json!({
+            "call":"importStart","session":page["score"]["session"],"revision":page["score"]["revision"],
+            "generation":generation,"name":"guitar.musicxml","size":1
+        }),
+    );
+    json!({"call":"importStatus","token":start["token"]})
+}
+
+#[test]
+fn unchanged_restore_keeps_both_stacks_and_an_upload_until_a_working_edit() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let blank = example(host, 1);
+    let at_zero = put(host, &blank, 100);
+    let first = save(host, &at_zero, 101);
+    let slot = first["project"]["id"].as_str().unwrap();
+    let at_two = refret(host, &at_zero, 102, 2);
+    let second = save(host, &at_two, 103);
+    let at_five = refret(host, &at_two, 104, 5);
+    let current = submit(host, &at_five, 105, json!({"do":"undo"}));
+    assert_eq!(current["canUndo"], true);
+    assert_eq!(current["canRedo"], true);
+    assert_eq!(current["project"]["dirty"], false);
+
+    let status = upload(host, &current, "1");
+    let unchanged = restore_request(&current, slot, 106, &second["version"], &second["version"]);
+    let accepted = ok(host, unchanged.clone());
+    assert_eq!(
+        accepted["reply"],
+        json!({
+            "result":"done","operation":operation(106),"revision":current["score"]["revision"],
+            "change":{"kind":"unchanged"}
+        })
+    );
+    assert_eq!(accepted["page"], current);
+    assert_eq!(ok(host, status.clone())["state"], "uploading");
+
+    let new_save = save(host, &current, 107);
+    let mut stale = restore_request(&current, slot, 108, &first["version"], &second["version"]);
+    assert_eq!(read(host, &current), current);
+    assert_eq!(ok(host, unchanged), accepted);
+    error(host, stale.clone(), "staleSavedHead");
+    stale["head"] = new_save["version"].clone();
+    assert_eq!(ok(host, stale)["reply"]["change"]["kind"], "edited");
+    error(host, status, "staleImport");
+}
+
+#[test]
+fn restore_checks_slot_page_and_operation_ownership_before_changing_work() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let blank = example(host, 1);
+    let scratch = example(host, 2);
+    let at_zero = put(host, &blank, 100);
+    let copied = submit(host, &at_zero, 101, bar_action("copy", &at_zero));
+    let first = save(host, &copied, 102);
+    let slot = first["project"]["id"].as_str().unwrap();
+    let at_five = refret(host, &copied, 103, 5);
+    let version = &first["version"];
+    let valid = restore_request(&at_five, slot, 104, version, version);
+    let unknown = format!("{}000000000000ffff", &version.as_str().unwrap()[..32]);
+
+    for (key, value, reason) in [
+        ("id", json!("01"), "badProjectId"),
+        ("id", json!("2"), "projectUnavailable"),
+        ("operation", json!(operation(100)), "operationConflict"),
+        ("operation", json!(operation(101)), "operationConflict"),
+        ("operation", json!(operation(102)), "operationConflict"),
+        ("operation", json!(operation(103)), "operationConflict"),
+        ("operation", json!(operation(0)), "badOperation"),
+        ("operation", json!("A".repeat(32)), "badOperation"),
+        ("source", json!("A".repeat(48)), "badSavedVersion"),
+        ("source", json!(unknown), "unknownSavedVersion"),
+        ("revision", json!("01"), "badRevision"),
+        (
+            "revision",
+            copied["score"]["revision"].clone(),
+            "staleRevision",
+        ),
+        (
+            "session",
+            scratch["score"]["session"].clone(),
+            "projectUnavailable",
+        ),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        error(host, bad, reason);
+    }
+    let mut bad_page = valid.clone();
+    bad_page["page"]["staff"] = scratch["staff"].clone();
+    error(host, bad_page, "unknownName");
+    let mut bad_page = valid.clone();
+    bad_page["page"]["voice"] = json!(2);
+    error(host, bad_page, "unknownVoice");
+    let mut bad_page = valid.clone();
+    bad_page["page"]["step"]["dots"] = json!(7);
+    error(host, bad_page, "badValue");
+    let mut bad_page = valid.clone();
+    bad_page["page"]["caret"] =
+        json!({"measure":scratch["score"]["measures"][0]["measure"],"onset":"0"});
+    error(host, bad_page, "unknownName");
+    assert_eq!(read(host, &at_five), at_five);
+
+    let accepted = ok(host, valid.clone());
+    let live = &accepted["page"];
+    assert_eq!(live["clipboard"], copied["clipboard"]);
+    let edit_conflict = call(
+        host,
+        json!({
+            "call":"submit",
+            "intent":{"session":live["score"]["session"],"expected":live["score"]["revision"],
+                      "operation":operation(104),"action":{"do":"undo"}},
+            "page":page_request()
+        }),
+    );
+    assert_eq!(
+        edit_conflict["ok"]["reply"]["refusal"]["reason"],
+        "operationConflict"
+    );
+    error(host, save_request(live, 104), "operationConflict");
+    for (key, value) in [
+        ("revision", live["score"]["revision"].clone()),
+        ("head", json!(unknown)),
+        ("source", json!(unknown)),
+        (
+            "page",
+            json!({"first":2,"count":7,"voice":1,"step":{"base":"quarter","dots":0}}),
+        ),
+    ] {
+        let mut changed = valid.clone();
+        changed[key] = value;
+        error(host, changed.clone(), "operationConflict");
+        changed.as_object_mut().unwrap().remove("call");
+        let native = serde_json::from_value(changed).unwrap();
+        assert_eq!(
+            host.project(native).unwrap_err().reason,
+            "operationConflict"
+        );
+    }
+    assert_eq!(ok(host, valid.clone()), accepted);
+    assert_eq!(read(host, &scratch), scratch);
+    ok(host, close_request(live, 105, false));
+    error(host, valid, "closedSession");
+}
+
+#[test]
+fn accepted_restore_replays_through_a_later_recovery_offer_and_failed_close() {
+    let library = Library::new();
+    let unfinished = library.slot("9");
+    drop(Writer::create(&unfinished, synthetic_project(Media::default()), &[]).unwrap());
+    let host = &mut library.host();
+    let a = example(host, 1);
+    let b = example(host, 2);
+    let av1 = save(host, &a, 100);
+    let bv1 = save(host, &b, 101);
+    let a = put(host, &a, 102);
+    let b = put(host, &b, 103);
+    let a_id = av1["project"]["id"].as_str().unwrap();
+    let b_id = bv1["project"]["id"].as_str().unwrap();
+    let a_version = &av1["version"];
+    let b_version = &bv1["version"];
+
+    error(
+        host,
+        restore_request(&a, a_id, 104, b_version, a_version),
+        "unknownSavedVersion",
+    );
+    error(
+        host,
+        restore_request(&a, a_id, 104, a_version, b_version),
+        "unknownSavedVersion",
+    );
+    let failed_quit = close_request(&b, 104, true);
+    error(host, failed_quit.clone(), "documentsOpen");
+    error(
+        host,
+        restore_request(&a, a_id, 104, a_version, a_version),
+        "operationConflict",
+    );
+
+    let request = restore_request(&a, a_id, 105, a_version, a_version);
+    let original = ok(host, request.clone());
+    let a = &original["page"];
+    let pending = open_slot(host, a, "9");
+    assert_eq!(pending["kind"], "recovery");
+    let failed_close = close_request(&b, 105, false);
+    error(host, failed_close.clone(), "operationConflict");
+    assert_eq!(ok(host, request.clone()), original);
+
+    let fresh_a = restore_request(a, a_id, 106, a_version, a_version);
+    error(host, fresh_a.clone(), "recoveryPending");
+    // A Restore in another managed tab leaves these choices addressable.
+    let upload_status = upload(host, a, "1");
+    assert_eq!(
+        ok(host, restore_request(&b, b_id, 107, b_version, b_version))["reply"]["change"]["kind"],
+        "edited"
+    );
+    assert_eq!(ok(host, upload_status)["state"], "uploading");
+    assert_eq!(open_slot(host, a, "9"), pending);
+    error(host, failed_quit, "documentsOpen");
+    error(host, failed_close, "operationConflict");
+    let mut discard = project(
+        a,
+        json!({
+            "action":"discardRecovery","id":"9","token":pending["token"],"operation":operation(105)
+        }),
+    );
+    error(host, discard.clone(), "operationConflict");
+    discard["operation"] = json!(operation(108));
+    assert_eq!(ok(host, discard)["kind"], "cancelled");
+    error(
+        host,
+        restore_request(a, a_id, 108, a_version, a_version),
+        "operationConflict",
+    );
+    assert_eq!(ok(host, request), original);
+    assert_eq!(ok(host, fresh_a)["reply"]["change"]["kind"], "unchanged");
+}
+
+#[test]
+fn restore_repairs_a_removed_voice_staff_and_bar_and_replays_its_original_page() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let a = example(host, 1);
+    let at_zero = put(host, &a, 100);
+    let v1 = save(host, &at_zero, 101);
+    let first_staff = at_zero["staff"].clone();
+    let slot = v1["project"]["id"].as_str().unwrap();
+    let added = submit(
+        host,
+        &at_zero,
+        102,
+        json!({"do":"addGuitar","part":at_zero["score"]["parts"][0]["part"],"preset":"guitar"}),
+    );
+    let extra_staff = added["score"]["parts"][1]["staves"][0]["staff"].clone();
+    let mut lane = page_request();
+    lane["staff"] = extra_staff.clone();
+    let voice = ok(
+        host,
+        json!({
+            "call":"submit",
+            "intent":{"session":added["score"]["session"],"expected":added["score"]["revision"],
+                      "operation":operation(103),"action":{"do":"addVoice","staff":extra_staff,"voice":2}},
+            "page":lane
+        }),
+    );
+    assert_eq!(voice["reply"]["result"], "done");
+    let voice = &voice["page"];
+    let added_bar = submit(host, voice, 104, bar_action("insertBefore", voice));
+    let extra_bar = added_bar["score"]["measures"][0]["measure"].clone();
+    assert_ne!(extra_bar, at_zero["score"]["measures"][0]["measure"]);
+    let v2 = save(host, &added_bar, 105);
+    let mut request = restore_request(&added_bar, slot, 106, &v1["version"], &v2["version"]);
+    request["page"]["staff"] = extra_staff.clone();
+    request["page"]["voice"] = json!(2);
+    request["page"]["caret"] = json!({"measure":extra_bar,"onset":"0"});
+    let restored = ok(host, request.clone());
+    let repaired = &restored["page"];
+    assert_eq!(repaired["staff"], first_staff);
+    assert_eq!(repaired["voice"], 1);
+    assert_eq!(repaired["score"]["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        repaired["score"]["measures"][0]["measure"],
+        at_zero["score"]["measures"][0]["measure"]
+    );
+    assert_eq!(ok(host, request.clone()), restored);
+
+    let undone = submit(host, repaired, 107, json!({"do":"undo"}));
+    assert_eq!(undone["project"]["dirty"], false);
+    let replayed = ok(host, request);
+    assert_eq!(replayed["reply"], restored["reply"]);
+    assert_eq!(replayed["page"]["staff"], extra_staff);
+    assert_eq!(replayed["page"]["voice"], 2);
+    assert_eq!(
+        replayed["page"]["score"]["measures"][0]["measure"],
+        extra_bar
+    );
+    assert_eq!(replayed["page"]["canRedo"], true);
+
+    let implicit = restore_request(&undone, slot, 108, &v2["version"], &v2["version"]);
+    let accepted = ok(host, implicit.clone());
+    assert_eq!(accepted["reply"]["change"]["kind"], "unchanged");
+    let reordered = submit(
+        host,
+        &undone,
+        109,
+        json!({"do":"movePart","part":undone["score"]["parts"][0]["part"],"direction":"down"}),
+    );
+    let current = read(host, &reordered);
+    assert_eq!(current["staff"], extra_staff);
+    let replayed = ok(host, implicit);
+    assert_eq!(replayed["reply"], accepted["reply"]);
+    assert_eq!(replayed["page"]["staff"], first_staff);
+    assert_eq!(
+        replayed["page"]["score"]["revision"],
+        current["score"]["revision"]
+    );
+}
+
+#[test]
+fn interrupted_restore_recovers_work_separately_and_preserves_exact_saves() {
+    use librecompose_project_io::VersionId;
+
+    let library = Library::new();
+    let mut host = library.host();
+    let launcher = example(&mut host, 1);
+    let v1_page = put(&mut host, &launcher, 100);
+    let first = save(&mut host, &v1_page, 101);
+    let v2_page = refret(&mut host, &v1_page, 102, 2);
+    let second = save(&mut host, &v2_page, 103);
+    ok(&mut host, close_request(&v2_page, 104, false));
+    let slot_id = first["project"]["id"].as_str().unwrap();
+    let slot = library.0.join(slot_id);
+    let mut writer = Writer::open(&slot).unwrap();
+    let ids = writer.versions(None, 20).unwrap();
+    assert_eq!(ids.len(), 2);
+    let stored = |writer: &Writer, id: VersionId| {
+        let version = writer.version(id).unwrap();
+        (version.digest, version.project)
+    };
+    let originals = [stored(&writer, ids[0]), stored(&writer, ids[1])];
+    writer.close_clean().unwrap();
+    drop(writer);
+
+    let launcher = example(&mut host, 2);
+    let attached = open_slot(&mut host, &launcher, slot_id)["page"].clone();
+    let request = restore_request(
+        &attached,
+        slot_id,
+        105,
+        &first["version"],
+        &second["version"],
+    );
+    let restored = ok(&mut host, request);
+    assert_eq!(restored["page"]["project"]["dirty"], true);
+    assert_eq!(restored["page"]["canUndo"], true);
+    drop(host); // Simulate exit without clean Close, Save or Discard.
+
+    let ready = &mut Host::preview("01234567-89ab-4def-8123-456789abcdee".to_owned())
+        .unwrap()
+        .with_preview_library(library.0.clone());
+    let launcher = example(ready, 1);
+    let offer = open_slot(ready, &launcher, slot_id);
+    assert_eq!(offer["kind"], "recovery");
+    assert_eq!(offer["hasSaved"], true);
+    let recovered = ok(
+        ready,
+        project(
+            &launcher,
+            json!({
+                "action":"recover","id":slot_id,"token":offer["token"]
+            }),
+        ),
+    )["page"]
+        .clone();
+    assert_eq!(recovered["project"]["dirty"], true);
+    assert_eq!(recovered["canUndo"], false);
+    assert_eq!(recovered["canRedo"], false);
+    assert_eq!(recovered["lastOperation"], Json::Null);
+    let path = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0/stop/fret";
+    assert_eq!(recovered.pointer(path).unwrap(), 0);
+    assert_eq!(ok(ready, list(&recovered))["head"], second["version"]);
+    let discarded = project(
+        &recovered,
+        json!({
+            "action":"closeProject","operation":operation(106),"discard":true
+        }),
+    );
+    ok(ready, discarded);
+    let writer = Writer::open(&slot).unwrap();
+    assert_eq!(writer.current_version(), Some(ids[1]));
+    assert_eq!(writer.versions(None, 20).unwrap(), ids);
+    assert_eq!(
+        [stored(&writer, ids[0]), stored(&writer, ids[1])],
+        originals
+    );
+    assert_eq!(writer.history(), (0, 0));
+}
+
+#[test]
+fn restore_fences_writer_drift_and_preserves_the_attached_score() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let a = example(host, 1);
+    let saved = save(host, &a, 100);
+    let dirty = put(host, &a, 101);
+    let ident = saved["project"]["id"].as_str().unwrap();
+    let version = &saved["version"];
+    let slot = library.0.join(ident);
+    let moved = library.0.join("moved");
+    fs::rename(&slot, &moved).unwrap();
+    let request = restore_request(&dirty, ident, 102, version, version);
+    error(host, request.clone(), "projectUncertain");
+    fs::rename(&moved, &slot).unwrap();
+    error(host, request, "projectUncertain");
+    assert_eq!(read(host, &dirty), dirty);
+    assert_eq!(
+        ok(
+            host,
+            project(
+                &dirty,
+                json!({"action":"leaveUncertain","operation":operation(103)})
+            )
+        )["kind"],
+        "closed"
+    );
+}
+
+#[test]
+fn restore_refuses_over_budget_saves_before_mutating_current_work() {
+    let library = Library::new();
+    let slot = library.slot("1");
+    let seed = synthetic_project(Media::default());
+    let measures = (100..8_000).map(|id| {
+        Measure::with_time_signature(MeasureId::new(id).unwrap(), TimeSignature::COMMON_TIME)
+    });
+    let large = Project::with_media(
+        seed.id(),
+        Timeline::new(measures).unwrap(),
+        seed.score().cloned(),
+        Media::default(),
+    )
+    .unwrap();
+    let mut writer = Writer::create(&slot, large, &[]).unwrap();
+    let version = direct_save(&mut writer, 1);
+    writer.close_clean().unwrap();
+    drop(writer);
+    let host = &mut library.host();
+    let launcher = example(host, 1);
+    let opened = open_slot(host, &launcher, "1");
+    let attached = read(host, &opened["page"]);
+    error(
+        host,
+        restore_request(&attached, "1", 100, &version, &version),
+        "savedComparisonTooLarge",
+    );
+    assert_eq!(read(host, &attached), attached);
+    assert_eq!(ok(host, list(&attached))["head"], version);
+}
+
+#[test]
+fn an_ordinary_restored_page_can_exceed_the_comparison_reply_limit() {
+    let library = Library::new();
+    let host = &mut library.host();
+    let blank = example(host, 1);
+    let at_zero = put(host, &blank, 100);
+    let first_part = &at_zero["score"]["parts"][0]["part"];
+    let mut expanded = at_zero.clone();
+    for id in 101..=105 {
+        expanded = submit(
+            host,
+            &expanded,
+            id,
+            json!({"do":"addGuitar","part":first_part,"preset":"guitar"}),
+        );
+    }
+    let saved = save(host, &expanded, 106);
+    let at_five = refret(host, &expanded, 107, 5);
+    let slot = saved["project"]["id"].as_str().unwrap();
+    let version = &saved["version"];
+    let request = restore_request(&at_five, slot, 108, version, version);
+    let response = host.answer(&request.to_string());
+    assert!(response.len() > 64 * 1024, "{}", response.len());
+    let reply: Json = serde_json::from_str(&response).unwrap();
+    assert_eq!(reply["ok"]["reply"]["change"]["kind"], "edited");
+    assert_eq!(reply["ok"]["page"]["project"]["dirty"], false);
+    assert_eq!(host.answer(&request.to_string()), response);
+}
+
+fn prior_two_staff_restore(voice_one_on_b: bool, undo_from_b: bool) {
+    use librecompose_project_io::{Edit, Intent};
+
+    let library = Library::new();
+    let slot = library.slot("1");
+    let seed = synthetic_project(Media::default());
+    let part = &seed.score().unwrap().parts()[0];
+    let b_id = StaffId::new(4).unwrap();
+    let voices_b = voice_one_on_b.then(|| Voice::new(VoiceNumber::new(1).unwrap(), []).unwrap());
+    let staff_b = Staff::new(b_id, voices_b).unwrap();
+    let part = Part::new(
+        part.id(),
+        part.instrument().clone(),
+        [part.staves()[0].clone(), staff_b],
+    )
+    .unwrap();
+    let original = Project::new(
+        seed.id(),
+        seed.timeline().clone(),
+        Some(Score::new([part]).unwrap()),
+    )
+    .unwrap();
+    let mut writer = Writer::create(&slot, original, &[]).unwrap();
+    let first = direct_save(&mut writer, 1);
+    let add = writer.request(
+        OperationId::new(2).unwrap(),
+        Intent::Edit(vec![Edit::AddVoice {
+            staff: b_id,
+            voice: VoiceNumber::new(2).unwrap(),
+        }]),
+    );
+    assert!(matches!(
+        writer.submit(&add).unwrap().effect,
+        Effect::Edited(..)
+    ));
+    let second = direct_save(&mut writer, 3);
+    let undo = writer.request(OperationId::new(4).unwrap(), Intent::Undo);
+    assert!(matches!(
+        writer.submit(&undo).unwrap().effect,
+        Effect::Undone(..)
+    ));
+    let saved_ids = writer.versions(None, 8).unwrap();
+    assert_eq!(saved_ids.len(), 2);
+    assert_eq!(writer.current_version(), Some(saved_ids[1]));
+    assert!(writer.is_dirty());
+    let digest = |writer: &Writer, id| writer.version(id).unwrap().digest;
+    let originals = [digest(&writer, saved_ids[0]), digest(&writer, saved_ids[1])];
+    drop(writer);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 1);
+    let offer = open_slot(&mut host, &launcher, "1");
+    assert_eq!(offer["kind"], "recovery");
+    let recovered = ok(
+        &mut host,
+        project(
+            &launcher,
+            json!({"action":"recover","id":"1","token":offer["token"]}),
+        ),
+    );
+    let recovered = &recovered["page"];
+    let staff_a = &recovered["staff"];
+    let staff_b = &recovered["score"]["parts"][0]["staves"][1]["staff"];
+    let b_voices = "/score/parts/0/staves/1/bars/0/voices";
+    let voices_before = recovered.pointer(b_voices).unwrap();
+    assert_eq!(
+        voices_before.as_array().unwrap().len(),
+        usize::from(voice_one_on_b)
+    );
+    assert_eq!(recovered["project"]["dirty"], true);
+    assert_eq!(recovered["canUndo"], false);
+    assert_eq!(recovered["canRedo"], false);
+
+    let from_a = restore_request(recovered, "1", 100, &second, &second);
+    let edited = ok(&mut host, from_a.clone());
+    let current = &edited["page"];
+    assert_eq!(edited["reply"]["change"]["kind"], "edited");
+    assert_eq!(current["project"]["dirty"], false);
+    assert_eq!(current["canUndo"], true);
+    if !voice_one_on_b {
+        error(
+            &mut host,
+            restore_request(current, "1", 103, &first, &second),
+            "projectUnsupported",
+        );
+    }
+
+    let read_lane = |host: &mut Host, staff: &Json, voice| {
+        let mut lane = page_request();
+        lane["staff"] = staff.clone();
+        lane["voice"] = json!(voice);
+        ok(
+            host,
+            json!({"call":"read","session":current["score"]["session"],"page":lane}),
+        )
+    };
+    let mut from_b = restore_request(current, "1", 101, &second, &second);
+    from_b["page"]["staff"] = staff_b.clone();
+    from_b["page"]["voice"] = json!(2);
+    let b2 = read_lane(&mut host, staff_b, 2);
+    let unchanged = ok(&mut host, from_b.clone());
+    assert_eq!(unchanged["reply"]["change"]["kind"], "unchanged");
+    assert_eq!(unchanged["reply"]["revision"], current["score"]["revision"]);
+    assert_eq!(unchanged["page"], b2);
+    assert_eq!(ok(&mut host, from_b.clone()), unchanged);
+
+    let saved_lane = if voice_one_on_b { staff_b } else { staff_a };
+    let undo_page = if undo_from_b {
+        from_b["page"].clone()
+    } else {
+        page_request()
+    };
+    let undone = ok(
+        &mut host,
+        json!({
+            "call":"submit",
+            "intent":{"session":current["score"]["session"],"expected":current["score"]["revision"],
+                      "operation":operation(102),"action":{"do":"undo"}},
+            "page":undo_page
+        }),
+    );
+    assert_eq!(undone["reply"]["change"]["kind"], "undone");
+    let undone = &undone["page"];
+    assert_eq!(
+        &undone["staff"],
+        if undo_from_b { saved_lane } else { staff_a }
+    );
+    assert_eq!(undone["voice"], 1);
+    assert_eq!(undone["project"]["dirty"], true);
+    assert_eq!(undone["canUndo"], false);
+    assert_eq!(undone["canRedo"], true);
+    assert_eq!(undone.pointer(b_voices).unwrap(), voices_before);
+    assert_ne!(undone["score"]["revision"], unchanged["reply"]["revision"]);
+
+    let replay_a = ok(&mut host, from_a);
+    assert_eq!(replay_a["reply"], edited["reply"]);
+    assert_eq!(replay_a["page"], read_lane(&mut host, staff_a, 1));
+    let replay_b = ok(&mut host, from_b);
+    assert_eq!(replay_b["reply"], unchanged["reply"]);
+    assert_eq!(replay_b["page"], read_lane(&mut host, saved_lane, 1));
+    assert_eq!(
+        replay_b["page"]["score"]["revision"],
+        undone["score"]["revision"]
+    );
+    assert_eq!(replay_b["page"]["lastOperation"], operation(102));
+    assert_eq!(replay_b["page"]["canRedo"], true);
+    assert_eq!(replay_b["page"]["project"]["dirty"], true);
+    let list = ok(&mut host, list(undone));
+    assert_eq!(list["head"], second);
+    assert_eq!(list["versions"], json!([first, second]));
+    drop(host);
+
+    let writer = Writer::open(slot).unwrap();
+    assert_eq!(writer.current_version(), Some(saved_ids[1]));
+    assert_eq!(
+        [digest(&writer, saved_ids[0]), digest(&writer, saved_ids[1])],
+        originals
+    );
+}
+
+#[test]
+fn prior_two_staff_restore_replay_repairs_an_empty_staff_after_undo_from_a() {
+    prior_two_staff_restore(false, false);
+}
+
+#[test]
+fn prior_two_staff_restore_undo_repairs_the_empty_staff_when_initiated_from_b2() {
+    prior_two_staff_restore(false, true);
+}
+
+#[test]
+fn prior_two_staff_restore_keeps_b_when_voice_one_survives() {
+    prior_two_staff_restore(true, true);
 }

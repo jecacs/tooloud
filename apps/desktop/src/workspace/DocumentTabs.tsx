@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type PointerEvent, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type MutableRefObject,
+  type PointerEvent,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { tabDestination, tabMoveBefore, tabScrollOffset } from "./document-tab-order.ts";
 import "./document-tabs.css";
 
@@ -12,6 +20,7 @@ interface DocumentTabsProps {
   readonly items: readonly DocumentTab[];
   readonly active: string;
   readonly disabled: boolean;
+  readonly restoreDrag?: MutableRefObject<(() => boolean) | null>;
   readonly onSelect: (id: string) => void;
   readonly onNew: () => void;
   readonly onClose: (id: string) => void;
@@ -56,6 +65,7 @@ export function DocumentTabs({
   items,
   active,
   disabled,
+  restoreDrag,
   onSelect,
   onNew,
   onClose,
@@ -74,6 +84,14 @@ export function DocumentTabs({
   const [menu, setMenu] = useState<TabMenu | null>(null);
   const [preview, setPreview] = useState<DropPreview | null>(null);
   const order = JSON.stringify(items.map(({ id }) => id));
+
+  useLayoutEffect(() => {
+    if (!restoreDrag) return;
+    restoreDrag.current = () => drag.current !== null;
+    return () => {
+      restoreDrag.current = null;
+    };
+  }, [restoreDrag]);
 
   const measure = useCallback(() => {
     const strip = root.current;

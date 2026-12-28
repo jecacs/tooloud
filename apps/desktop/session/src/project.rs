@@ -1,6 +1,7 @@
 //! Trusted local project library and a writer for each open managed project.
 
 mod history;
+mod restore;
 
 use std::{
     collections::hash_map::Entry,
@@ -30,7 +31,19 @@ pub(crate) const SNAPSHOT_LIMIT: &str = "8 MiB";
 static NEXT_OFFER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Deserialize)]
-pub struct ProjectCall {
+#[serde(transparent)]
+pub struct ProjectCall(ProjectCommand);
+
+// Restore requires a closed record while existing project actions keep their decoder.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ProjectCommand {
+    Restore(#[serde(deserialize_with = "crate::protocol::object")] restore::RestoreCall),
+    Existing(ExistingProjectCall),
+}
+
+#[derive(Debug, Deserialize)]
+struct ExistingProjectCall {
     session: String,
     revision: String,
     #[serde(flatten)]
@@ -86,9 +99,12 @@ impl ProjectCall {
     /// Whether this action asks the native shell to finish closing the window.
     pub fn requests_quit(&self) -> bool {
         matches!(
-            self.action,
-            ProjectAction::CloseProject { quit: true, .. }
-                | ProjectAction::LeaveUncertain { quit: true, .. }
+            self.0,
+            ProjectCommand::Existing(ExistingProjectCall {
+                action: ProjectAction::CloseProject { quit: true, .. }
+                    | ProjectAction::LeaveUncertain { quit: true, .. },
+                ..
+            })
         )
     }
 }
@@ -122,6 +138,14 @@ pub enum ProjectResult {
     Existing {
         id: String,
         session: String,
+    },
+    Restored {
+        session: String,
+        id: String,
+        source: String,
+        head: String,
+        reply: crate::Reply,
+        page: Box<Page>,
     },
     Closed {
         session: String,
@@ -322,6 +346,7 @@ pub(crate) enum ProjectOperation {
         revision: Revision,
         attempt: Option<Result<SaveAttempt, CallError>>,
     },
+    Restore(Box<restore::AcceptedRestore>),
     Close(CheckedClose),
     DiscardRecovery,
 }
@@ -409,11 +434,14 @@ impl Host {
 
     /// Performs a library action bound to the addressed score and revision.
     pub fn project(&mut self, call: ProjectCall) -> Result<ProjectResult, CallError> {
-        let ProjectCall {
+        let ExistingProjectCall {
             session: name,
             revision: expected,
             action,
-        } = call;
+        } = match call.0 {
+            ProjectCommand::Restore(call) => return self.restore_version(call),
+            ProjectCommand::Existing(call) => call,
+        };
         let tabbed = self.document_mode() == DocumentMode::Tabs;
         // Exact terminal receipts remain available after the requester advances
         // or closes. Their handlers check the revision for every new action.
@@ -858,10 +886,10 @@ impl Host {
         }
 
         let only_remaining = self.sessions.len() == 1;
-        let belongs_to_save = close.operation.is_some_and(|operation| {
-            self.sessions
-                .values()
-                .any(|session| session.has_save_operation(operation))
+        let belongs_to_project_write = close.operation.is_some_and(|operation| {
+            self.sessions.values().any(|session| {
+                session.has_save_operation(operation) || session.has_restore_operation(operation)
+            })
         });
         let session = self.session(&name)?;
         check_revision(close.revision, session.revision())?;
@@ -871,7 +899,7 @@ impl Host {
                 "Closing the window requires a close operation.",
             ));
         }
-        let outcome = if belongs_to_save {
+        let outcome = if belongs_to_project_write {
             Err(conflicting_operation())
         } else if close.quit && !only_remaining {
             session.bind_close(close)?;
@@ -920,10 +948,9 @@ impl Session {
             unreachable!("leave handled above");
         };
         self.editor.ensure_available()?;
-        if close
-            .operation
-            .is_some_and(|operation| self.accepted_edit_operation(operation))
-        {
+        if close.operation.is_some_and(|operation| {
+            self.accepted_edit_operation(operation) || self.has_restore_operation(operation)
+        }) {
             return Err(conflicting_operation());
         }
         match self.editor.managed() {

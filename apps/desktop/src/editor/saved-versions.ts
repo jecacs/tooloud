@@ -17,6 +17,18 @@ interface Selection {
   readonly number: number;
 }
 
+export interface RestoreSelection extends SavedVersionTarget {
+  readonly source: Selection;
+  readonly head: string;
+}
+
+export interface RestoreConfirmation {
+  readonly current: () => boolean;
+  readonly cancel: () => void;
+  /** Recheck the panel before the owner synchronously checks and takes the write. */
+  readonly confirm: (accept: (selection: RestoreSelection) => void) => void;
+}
+
 interface PanelState {
   readonly page: SavedVersionList | null;
   readonly pageNumber: number;
@@ -48,20 +60,59 @@ export class SavedVersions {
   readonly #reads: SavedVersionReads;
   readonly #target: SavedVersionTarget;
   readonly #ownsView: () => boolean;
+  readonly #listed: ((page: SavedVersionList) => void) | undefined;
   readonly #listeners = new Set<() => void>();
   readonly #cursors = new Map<number, string>();
   #state = EMPTY;
   #intent: AbortController | null = null;
 
-  constructor(reads: SavedVersionReads, target: SavedVersionTarget, ownsView: () => boolean) {
+  constructor(
+    reads: SavedVersionReads,
+    target: SavedVersionTarget,
+    ownsView: () => boolean,
+    listed?: (page: SavedVersionList) => void,
+  ) {
     this.#reads = reads;
     this.#target = target;
     this.#ownsView = ownsView;
+    this.#listed = listed;
   }
 
   state = (): PanelState => this.#state;
 
   current = (): boolean => this.#ownsView();
+
+  restoreSelection(): RestoreSelection | null {
+    const { page, before, loading } = this.#state;
+    if (!this.current() || !page?.head || !before || loading === "page") return null;
+    return Object.freeze({ ...this.#target, source: before, head: page.head });
+  }
+
+  prepareRestore(selection: RestoreSelection): RestoreConfirmation | null {
+    let decided = false;
+    const current = () => {
+      if (decided) return false;
+      const live = this.restoreSelection();
+      return (
+        live?.source === selection.source &&
+        live.head === selection.head &&
+        live.session === selection.session &&
+        live.revision === selection.revision
+      );
+    };
+    if (!current()) return null;
+    return {
+      current,
+      cancel: () => {
+        decided = true;
+      },
+      confirm: (accept) => {
+        const valid = current();
+        decided = true;
+        if (valid) accept(selection);
+      },
+    };
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -99,7 +150,7 @@ export class SavedVersions {
     const index = page.versions.indexOf(id);
     if (id !== "" && index < 0) return;
     this.cancel();
-    const selection = id === "" ? null : { id, number: savedVersionNumber(pageNumber, index) };
+    const selection = id === "" ? null : Object.freeze({ id, number: savedVersionNumber(pageNumber, index) });
     this.#publish({ ...this.#state, [side]: selection, loading: null, comparison: null, error: null });
   }
 
@@ -195,6 +246,7 @@ export class SavedVersions {
       if (answer.nextCursor) this.#rememberCursor(number + 1, answer.nextCursor);
       if (number === destination) {
         this.#finish({ page: answer, pageNumber: destination });
+        if (destination === 1 && this.current()) this.#listed?.(answer);
         return;
       }
       if (!answer.nextCursor || !answer.head) {

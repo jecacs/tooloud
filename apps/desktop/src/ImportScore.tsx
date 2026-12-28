@@ -24,6 +24,7 @@ interface Props {
   readonly managed: boolean;
   readonly tabbed?: boolean | undefined;
   readonly cancelForNativeClose?: MutableRefObject<(() => boolean) | null> | undefined;
+  readonly restoreBlocked?: MutableRefObject<(() => boolean) | null>;
   readonly focusScore: () => void;
   readonly onPanelChange: (open: boolean) => void;
 }
@@ -44,18 +45,34 @@ export function ImportScore({
   managed,
   tabbed,
   cancelForNativeClose,
+  restoreBlocked,
   focusScore,
   onPanelChange,
 }: Props) {
   const [view, setView] = useState<View | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const picker = useRef(false);
   const decline = useRef<HTMLButtonElement>(null);
   const active = useRef<Job | null>(null);
   const panel = useCallback((section: HTMLElement | null) => onPanelChange(section !== null), [onPanelChange]);
   const phase = view?.state;
   const deciding = phase === "accepting" || phase === "uncertain";
   const review = view && "report" in view ? view.report : null;
+
+  useLayoutEffect(() => {
+    if (!restoreBlocked) return;
+    const file = input.current;
+    const cancelled = () => {
+      picker.current = false;
+    };
+    file?.addEventListener("cancel", cancelled);
+    restoreBlocked.current = () => picker.current || active.current !== null;
+    return () => {
+      file?.removeEventListener("cancel", cancelled);
+      restoreBlocked.current = null;
+    };
+  }, [restoreBlocked]);
 
   useEffect(() => {
     const job = active.current;
@@ -195,7 +212,9 @@ export function ImportScore({
         aria-label="Import score…"
         disabled={!ready || deciding}
         onClick={() => {
-          if (canStart()) input.current?.click();
+          if (!input.current || !canStart()) return;
+          picker.current = true;
+          input.current.click();
         }}
       >
         Import score…
@@ -207,6 +226,7 @@ export function ImportScore({
         accept=".musicxml,.xml,.mxl,.gp,.gp5,.gpx,.gp7,.gp8"
         hidden
         onChange={({ currentTarget }) => {
+          picker.current = false;
           const file = currentTarget.files?.[0];
           currentTarget.value = "";
           if (file) choose(file);
