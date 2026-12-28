@@ -163,6 +163,7 @@ fn guitar_xml_fret_edit_undo_and_redo_at_both_output_rates() {
                     "rate": rate, "session": "s1", "revision": before.get().to_string(), "endFrame": end,
                     "holds": [{"part":"s1p1", "key":key, "velocity":80, "start":0, "end":release}],
                     "bars": [{"number":1,"start":0,"end":end}],
+                    "context": [{"meter":{"beats":4,"unit":4},"cuts":[[0,"120"]]}],
                     "cursor": [[["0",0,0.0],["1",release,0.25],["2",2*release,0.5],
                         ["3",3*release,0.75],["4",end,1.0]]]
                 })
@@ -515,6 +516,151 @@ fn explicit_form_and_tempo_place_occurrences_including_rests() {
 }
 
 #[test]
+fn preview_context_uses_performed_occurrences_and_exact_tempo_cuts() {
+    let tempo = |bpm| TempoMark::quarter(q(bpm).quarters()).unwrap();
+    let map = TempoMap::new([
+        TempoChange::new(q(0), tempo(120)),
+        TempoChange::new(q(2), tempo(60)),
+        TempoChange::new(q(4), tempo(90)),
+    ])
+    .unwrap();
+    let timeline = Timeline::new([
+        Measure::with_time_signature(bar(1), TimeSignature::new(4, 4).unwrap()),
+        Measure::with_time_signature(bar(2), TimeSignature::new(3, 4).unwrap()),
+    ])
+    .unwrap()
+    .with_form([bar(1), bar(2), bar(1)])
+    .unwrap()
+    .with_tempo(map);
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+        )],
+    );
+    let (mut host, page) = open(project(timeline, &[piano], &[]), 2);
+    for rate in [44_100, 48_000] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        // Two half-second quarters, two one-second quarters, then seven 2/3-second quarters.
+        let end = 23 * rate / 3;
+        assert_eq!(reply["endFrame"], end);
+        assert_eq!(
+            reply["bars"],
+            json!([
+                {"number":1,"start":0,"end":3*rate},
+                {"number":2,"start":3*rate,"end":5*rate},
+                {"number":1,"start":5*rate,"end":end},
+            ])
+        );
+        assert_eq!(
+            reply["context"],
+            json!([
+                {"meter":{"beats":4,"unit":4},"cuts":[[0,"120"],[rate,"60"]]},
+                {"meter":{"beats":3,"unit":4},"cuts":[[3*rate,"90"]]},
+                {"meter":{"beats":4,"unit":4},"cuts":[[5*rate,"90"]]},
+            ])
+        );
+        let part = &page.score.parts[0].part;
+        assert_eq!(
+            reply["holds"],
+            json!([
+                {"part":part,"key":64,"velocity":80,"start":0,"end":rate/2},
+                {"part":part,"key":64,"velocity":80,"start":5*rate,"end":17*rate/3},
+            ])
+        );
+        assert_eq!(reply["cursor"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn preview_context_preserves_unmetered_and_fractional_quarter_rate() {
+    let mark = TempoMark::new(value(NoteValue::Eighth), q(241).quarters()).unwrap();
+    let timeline = Timeline::new([Measure::new(
+        bar(1),
+        OrdinaryLength::new(q(1).quarters()).unwrap(),
+    )])
+    .unwrap()
+    .with_tempo(TempoMap::constant(mark));
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+        )],
+    );
+    let (mut host, page) = open(project(timeline, &[piano], &[]), 1);
+    for rate in [44_100, 48_000] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        // 241 eighths per minute gives 120/241 seconds per quarter. Round once.
+        assert_eq!(reply["endFrame"], (120 * rate + 120) / 241);
+        assert_eq!(
+            reply["context"],
+            json!([{"meter":null,"cuts":[[0,"241/2"]]}])
+        );
+    }
+}
+
+#[test]
+fn preview_context_at_the_performed_bar_and_tempo_change_limits() {
+    let mark = |bpm| TempoMark::quarter(q(bpm).quarters()).unwrap();
+    let changes = std::iter::once(TempoChange::new(q(0), mark(1_200))).chain((0..4095).map(|i| {
+        let at = PerformancePosition::new(Rational::new(2 * i + 1, 2).unwrap());
+        TempoChange::new(at, mark(if i % 2 == 0 { 600 } else { 1_200 }))
+    }));
+    let timeline = Timeline::new([Measure::with_time_signature(
+        bar(1),
+        TimeSignature::new(1, 4).unwrap(),
+    )])
+    .unwrap()
+    .with_form(std::iter::repeat_n(bar(1), 4096))
+    .unwrap()
+    .with_tempo(TempoMap::new(changes).unwrap());
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+        )],
+    );
+    let (mut host, page) = open(project(timeline, &[piano], &[]), 1);
+    for rate in [44_100, 48_000] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        let map = reply["context"].as_array().unwrap();
+        assert_eq!(map.len(), 4096);
+        for (index, occurrence) in map.iter().enumerate() {
+            let i = u32::try_from(index).unwrap();
+            // Alternating half-quarter segments combine to 3/40 seconds per full bar.
+            let first = (3 * rate * i + 20) / 40;
+            assert_eq!(reply["bars"][index]["start"], first);
+            assert_eq!(occurrence["meter"], json!({"beats":1,"unit":4}));
+            if i == 4095 {
+                assert_eq!(occurrence["cuts"], json!([[first, "600"]]));
+            } else {
+                let even = i % 2 == 0;
+                let second = (rate * (3 * i + if even { 1 } else { 2 }) + 20) / 40;
+                let (before, after) = if even {
+                    ("1200", "600")
+                } else {
+                    ("600", "1200")
+                };
+                assert_eq!(
+                    occurrence["cuts"],
+                    json!([[first, before], [second, after]])
+                );
+            }
+        }
+        assert_eq!(reply["holds"].as_array().unwrap().len(), 4096);
+    }
+}
+
+#[test]
 fn preview_cursor_includes_pickup_cells_from_ties_rests_and_short_spaces() {
     let meter = TimeSignature::new(4, 4).unwrap();
     let length = OrdinaryLength::new(Rational::new(3, 2).unwrap()).unwrap();
@@ -657,7 +803,7 @@ fn preview_cursor_includes_pickup_cells_from_ties_rests_and_short_spaces() {
 }
 
 #[test]
-fn preview_omits_cursor_when_an_interior_anchor_rounds_to_the_bar_start() {
+fn preview_omits_both_maps_when_an_interior_cut_rounds_to_the_bar_start() {
     let cut = PerformancePosition::new(Rational::new(1, 1_000_000).unwrap());
     let slow = TempoMark::quarter(q(60).quarters()).unwrap();
     let map = TempoMap::new([
@@ -683,6 +829,41 @@ fn preview_omits_cursor_when_an_interior_anchor_rounds_to_the_bar_start() {
         );
         assert_eq!(reply["bars"], json!([{"number":1,"start":0,"end":4*rate}]));
         assert!(reply.get("cursor").is_none());
+        assert!(reply.get("context").is_none());
+    }
+}
+
+#[test]
+fn preview_omits_both_maps_when_a_cut_rounds_to_the_exclusive_end() {
+    let cut = PerformancePosition::new(Rational::new(3_999_999, 1_000_000).unwrap());
+    let slow = TempoMark::quarter(q(60).quarters()).unwrap();
+    let map = TempoMap::new([
+        TempoChange::new(q(0), TempoMark::DEFAULT),
+        TempoChange::new(cut, slow),
+    ])
+    .unwrap();
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+        )],
+    );
+    let (mut host, page) = open(project(timeline(2).with_tempo(map), &[piano], &[]), 2);
+    for rate in [44_100, 48_000] {
+        let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, rate)).unwrap();
+        let reply = &response["ok"];
+        assert_eq!(
+            reply["holds"],
+            json!([{"part":page.score.parts[0].part,"key":64,"velocity":80,"start":0,"end":rate/2}])
+        );
+        assert_eq!(
+            reply["bars"],
+            json!([{"number":1,"start":0,"end":2*rate},{"number":2,"start":2*rate,"end":6*rate}])
+        );
+        assert!(reply.get("cursor").is_none());
+        assert!(reply.get("context").is_none());
     }
 }
 
@@ -766,6 +947,16 @@ fn preview_cursor_caps_expanded_anchors_even_when_only_one_note_is_written() {
             );
             assert_eq!(intervals(&preview)[0], (64, 0, (rate + 32) / 64));
             let line = serde_json::to_string(&preview).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            let contexts = reply["context"].as_array().unwrap();
+            assert_eq!(contexts.len(), passes);
+            for (index, entry) in contexts.iter().enumerate() {
+                let start = u32::try_from(index).unwrap() * 2 * rate;
+                assert_eq!(
+                    entry,
+                    &json!({"meter":{"beats":4,"unit":4},"cuts":[[start,"120"]]})
+                );
+            }
             if passes == 256 {
                 let cursor = preview.cursor.unwrap();
                 assert!(cursor.iter().all(|anchors| anchors.len() == 128));
@@ -780,12 +971,7 @@ fn preview_cursor_caps_expanded_anchors_even_when_only_one_note_is_written() {
                     line.len()
                 );
             } else {
-                assert!(
-                    serde_json::from_str::<Value>(&line)
-                        .unwrap()
-                        .get("cursor")
-                        .is_none()
-                );
+                assert!(reply.get("cursor").is_none());
             }
         }
     }

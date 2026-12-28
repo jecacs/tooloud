@@ -1,4 +1,11 @@
-import type { PlaybackCursor, Preview, PreviewBar, PreviewHold } from "./player.ts";
+import type {
+  PerformedContext,
+  PlaybackCursor,
+  Preview,
+  PreviewBar,
+  PreviewBarContext,
+  PreviewHold,
+} from "./player.ts";
 import type { TrackMix } from "./track-mix.ts";
 
 const LOOKAHEAD_SECONDS = 0.1;
@@ -8,9 +15,12 @@ const DEAD_STROKE_MILLISECONDS = 60;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
 const MAX_SOUNDING_PARTS = 32;
+const MAX_PERFORMED_BARS = 4_096;
+const MAX_CONTEXT_CUTS = MAX_PERFORMED_BARS + 4_096; // Rust TempoMap::MAX_CHANGES
 const MAX_CURSOR_ANCHORS = 32_768;
 // An i64 numerator and u64 denominator with a separating slash.
 const MAX_ONSET_LENGTH = 41;
+const MAX_QUARTER_TEMPO_LENGTH = 40; // Positive i64 numerator, slash, u64 denominator.
 const UNDERRUN = "MIDI preview could not schedule audio in time.";
 
 export const MAX_BAR_RANGE = 64;
@@ -26,6 +36,7 @@ interface Position {
   readonly bar: number;
   readonly progress: number;
   readonly cursor?: PlaybackCursor;
+  readonly performed?: PerformedContext;
 }
 
 /** Keeps one linear transition per gain parameter. */
@@ -89,6 +100,7 @@ export class PreviewTransport {
     mix: TrackMix | undefined,
     private readonly endFrame: number,
     private readonly cursor?: Preview["cursor"],
+    private readonly contexts?: Preview["context"],
   ) {
     this.normalizedGain = 0.12 / Math.sqrt(polyphony);
     const soloed = validateTrackMix(parts, mix);
@@ -165,9 +177,12 @@ export class PreviewTransport {
     const bar = this.bars[low];
     if (!bar || frame < bar.start) throw new Error("MIDI preview has no bar at this position.");
     const anchors = nowFrame >= this.origin ? this.cursor?.[low] : undefined;
+    const context = nowFrame >= this.origin ? this.contexts?.[low] : undefined;
+    const performed = context && performedAt(context, frame);
     return {
       bar: bar.number,
       progress: (frame - bar.start) / (bar.end - bar.start),
+      ...(performed ? { performed } : {}),
       ...(anchors
         ? {
             cursor: {
@@ -349,6 +364,7 @@ export function transportFor(
     mix,
     preview.endFrame,
     validCursor(preview.cursor, preview.bars),
+    validContexts(preview.context, preview.bars),
   );
 }
 
@@ -403,7 +419,7 @@ function validate(
     !integer(rate, 32_000, 192_000) ||
     !integer(preview.endFrame, 1, rate * 600) ||
     !integer(preview.holds.length, 1, 16_384) ||
-    !integer(preview.bars.length, 1, 4096)
+    !integer(preview.bars.length, 1, MAX_PERFORMED_BARS)
   ) {
     throw invalid();
   }
@@ -450,6 +466,91 @@ function validate(
   }
   if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
   return { holds, polyphony, parts };
+}
+
+function performedAt(context: PreviewBarContext, frame: number): PerformedContext | undefined {
+  const { meter, cuts } = context;
+  // The checked first cut is at the bar start. Search for the last cut that has occurred.
+  let low = 0;
+  let high = cuts.length;
+  while (low + 1 < high) {
+    const middle = (low + high) >>> 1;
+    const cut = cuts[middle];
+    if (cut && cut[0] <= frame) low = middle;
+    else high = middle;
+  }
+  const cut = cuts[low];
+  return cut && { meter, quarterTempo: cut[1] };
+}
+
+/** Drop a suspect projection as a unit, independently of cursor and sound. */
+function validContexts(contexts: unknown, bars: readonly PreviewBar[]): Preview["context"] {
+  if (!Array.isArray(contexts) || contexts.length !== bars.length) return undefined;
+  let remaining = MAX_CONTEXT_CUTS;
+  for (const [index, bar] of bars.entries()) {
+    const context: unknown = contexts[index];
+    if (
+      !context ||
+      typeof context !== "object" ||
+      Array.isArray(context) ||
+      !("meter" in context) ||
+      !validMeter(context.meter) ||
+      !("cuts" in context) ||
+      !Array.isArray(context.cuts) ||
+      context.cuts.length < 1 ||
+      context.cuts.length > remaining
+    ) {
+      return undefined;
+    }
+    const { cuts } = context;
+    remaining -= cuts.length;
+    let last = bar.start - 1;
+    for (const cut of cuts) {
+      if (!Array.isArray(cut) || cut.length !== 2) return undefined;
+      const [frame, quarterTempo] = cut;
+      if (!Number.isSafeInteger(frame) || frame <= last || frame >= bar.end || !validQuarterTempo(quarterTempo)) {
+        return undefined;
+      }
+      last = frame;
+    }
+    if (cuts[0][0] !== bar.start) return undefined;
+  }
+  return contexts;
+}
+
+function validMeter(meter: unknown): boolean {
+  if (meter === null) return true;
+  if (typeof meter !== "object" || Array.isArray(meter) || !("beats" in meter) || !("unit" in meter)) return false;
+  const { beats, unit } = meter;
+  return (
+    typeof beats === "number" &&
+    Number.isInteger(beats) &&
+    beats >= 1 &&
+    beats <= 255 &&
+    typeof unit === "number" &&
+    [1, 2, 4, 8, 16, 32, 64].includes(unit)
+  );
+}
+
+function validQuarterTempo(rate: unknown): boolean {
+  if (
+    typeof rate !== "string" ||
+    rate.length > MAX_QUARTER_TEMPO_LENGTH ||
+    /^[1-9][0-9]*(?:\/[1-9][0-9]*)?$/.exec(rate)?.[0] !== rate
+  ) {
+    return false;
+  }
+  const [whole, fraction] = rate.split("/");
+  if (!whole) return false;
+  let numerator = BigInt(whole);
+  if (numerator > 9_223_372_036_854_775_807n) return false;
+  if (fraction === undefined) return true;
+  let denominator = BigInt(fraction);
+  if (denominator < 2n || denominator > 18_446_744_073_709_551_615n) return false;
+  while (denominator !== 0n) {
+    [numerator, denominator] = [denominator, numerator % denominator];
+  }
+  return numerator === 1n;
 }
 
 /** A malformed or unavailable display map leaves the audio plan intact. */

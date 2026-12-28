@@ -32,6 +32,7 @@ class FakeContext {
   readonly oscillators: FakeOscillator[] = [];
   readonly gains: FakeGain[] = [];
   readonly destination = {};
+  readonly merger = { connect: vi.fn(), disconnect: vi.fn() };
   state = "suspended";
   currentTime = 0;
   onstatechange: (() => void) | null = null;
@@ -50,7 +51,7 @@ class FakeContext {
   });
 
   createChannelMerger() {
-    return { connect: vi.fn(), disconnect: vi.fn() };
+    return this.merger;
   }
 
   createGain(): FakeGain {
@@ -473,3 +474,370 @@ test.each([3, 24_000])("schedules a note one frame after the beat exactly, with 
 });
 
 const problem = { phase: "error", bar: null, progress: 0 };
+
+function performedForm(call: PreviewCall): Preview {
+  const { rate } = call;
+  const meter = { beats: 4, unit: 4 };
+  const endFrame = (23 * rate) / 3;
+  return {
+    ...call,
+    endFrame,
+    bars: [
+      { number: 1, start: 0, end: 3 * rate },
+      { number: 2, start: 3 * rate, end: 5 * rate },
+      { number: 1, start: 5 * rate, end: endFrame },
+    ],
+    holds: [
+      { part: "guitar", key: 64, velocity: 80, start: 0, end: rate / 2 },
+      { part: "guitar", key: 64, velocity: 80, start: 3 * rate, end: (7 * rate) / 2 },
+      { part: "second", key: 67, velocity: 90, start: 3 * rate, end: 4 * rate },
+      { part: "guitar", key: 64, velocity: 80, start: 5 * rate, end: (17 * rate) / 3 },
+    ],
+    context: [
+      {
+        meter,
+        cuts: [
+          [0, "120"],
+          [rate, "60"],
+        ],
+      },
+      {
+        meter: { beats: 3, unit: 4 },
+        cuts: [
+          [3 * rate, "90"],
+          [4 * rate, "241/2"],
+        ],
+      },
+      { meter, cuts: [[5 * rate, "241/2"]] },
+    ],
+  };
+}
+
+test.each([44_100, 48_000])("publishes exact cuts on the $rate Hz clock without a cursor", async (rate) => {
+  FakeContext.rate = rate;
+  const changed = vi.fn();
+  const player = new Player(async (call) => performedForm(call), changed);
+  const lead = (30 * rate) / 1000;
+  await player.play("s1", "0", 1, false);
+  const output = context();
+  await reach(output, lead - 1);
+  expect(changed).toHaveBeenLastCalledWith({ phase: "playing", bar: 1, progress: 0, message: null });
+  for (const [frame, bar, beats, quarterTempo] of [
+    [0, 1, 4, "120"],
+    [rate - 1, 1, 4, "120"],
+    [rate, 1, 4, "60"],
+    [rate + 1, 1, 4, "60"],
+    [3 * rate - 1, 1, 4, "60"],
+    [3 * rate, 2, 3, "90"],
+    [3 * rate + 1, 2, 3, "90"],
+    [4 * rate - 1, 2, 3, "90"],
+    [4 * rate, 2, 3, "241/2"],
+    [4 * rate + 1, 2, 3, "241/2"],
+    [5 * rate - 1, 2, 3, "241/2"],
+    [5 * rate, 1, 4, "241/2"],
+    [5 * rate + 1, 1, 4, "241/2"],
+    [(23 * rate) / 3 - 1, 1, 4, "241/2"],
+  ] as const) {
+    await reach(output, lead + frame);
+    expect(changed.mock.lastCall?.[0], `performance frame ${frame}`).toMatchObject({
+      phase: "playing",
+      bar,
+      performed: { meter: { beats, unit: 4 }, quarterTempo },
+    });
+    expect(changed.mock.lastCall?.[0]).not.toHaveProperty("cursor");
+  }
+  await reach(output, lead + (23 * rate) / 3);
+  expect(changed).toHaveBeenLastCalledWith({ phase: "idle", bar: null, progress: 0, message: null });
+  expect(output.close).toHaveBeenCalledOnce();
+});
+
+function graph(output: FakeContext) {
+  const nodes = [output.destination, output.merger, ...output.gains, ...output.oscillators];
+  const routes = ({ connect }: FakeGain | FakeOscillator | FakeContext["merger"]) =>
+    connect.mock.calls.map(([target, ...channels]) => [nodes.indexOf(target), ...channels]);
+  return {
+    merger: routes(output.merger),
+    gains: output.gains.map((node) => ({ level: node.gain.value, routes: routes(node) })),
+    notes: output.oscillators.map((note) => ({
+      type: note.type,
+      pitch: note.frequency.value,
+      routes: routes(note),
+      attacks: note.start.mock.calls,
+      releases: note.stop.mock.calls,
+    })),
+  };
+}
+
+test.each([44_100, 48_000])("wraps bar 2 at $rate Hz with the same schedule and stereo routes", async (rate) => {
+  FakeContext.rate = rate;
+  const lead = (30 * rate) / 1000;
+  const start = "90";
+  const later = "241/2";
+  const play = async (withContext: boolean) => {
+    const changed = vi.fn();
+    const player = new Player(async (call) => {
+      const { context: performed, ...legacy } = performedForm(call);
+      return withContext && performed ? { ...legacy, context: performed } : legacy;
+    }, changed);
+    player.setTrackMix(
+      new Map([
+        ["guitar", { muted: false, solo: false, pan: -50, volume: 100 }],
+        ["second", { muted: false, solo: false, pan: 50, volume: 100 }],
+      ]),
+    );
+    await player.play("s1", "0", 2, true);
+    const output = context();
+    const positions = [
+      [-1, undefined],
+      [0, start],
+      [1, start],
+      [rate - 1, start],
+      [rate, later],
+      [rate + 1, later],
+      [2 * rate - 1, later],
+      [2 * rate, start],
+      [2 * rate + 1, start],
+    ] as const;
+    for (const [elapsed, quarterTempo] of positions) {
+      await reach(output, lead + elapsed);
+      const progress = (Math.max(0, elapsed) % (2 * rate)) / (2 * rate);
+      expect(changed).toHaveBeenLastCalledWith({
+        phase: "playing",
+        bar: 2,
+        progress,
+        message: null,
+        ...(withContext && quarterTempo ? { performed: { meter: { beats: 3, unit: 4 }, quarterTempo } } : {}),
+      });
+    }
+    const sound = graph(output);
+    player.stop();
+    expect(output.close).toHaveBeenCalledOnce();
+    return sound;
+  };
+  const sound = await play(true);
+  expect(sound).toEqual(await play(false));
+  expect(sound.notes.map(({ attacks, releases }) => [attacks[0], releases[0]])).toEqual([
+    [[0.03], [0.53]],
+    [[0.03], [1.03]],
+    [[2.03], [2.53]],
+    [[2.03], [3.03]],
+  ]);
+  expect(sound.gains.slice(1, 5)).toEqual([
+    { level: 1, routes: [[1, 0, 0]] },
+    { level: 0.5, routes: [[1, 0, 1]] },
+    { level: 0.5, routes: [[1, 0, 0]] },
+    { level: 1, routes: [[1, 0, 1]] },
+  ]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+const fourths = { beats: 4, unit: 4 };
+const malformedContexts: readonly (readonly [string, unknown])[] = [
+  [
+    "wrong length",
+    [
+      { meter: fourths, cuts: [[0, "120"]] },
+      { meter: fourths, cuts: [[0, "120"]] },
+    ],
+  ],
+  ["missing meter", [{ cuts: [[0, "120"]] }]],
+  ["null occurrence", [null]],
+  ["object in place of map", { meter: fourths, cuts: [[0, "120"]] }],
+  ["missing first cut", [{ meter: fourths, cuts: [] }]],
+  ["too many cuts", [{ meter: fourths, cuts: new Array(8193) }]],
+  ["incorrect first frame", [{ meter: fourths, cuts: [[1, "120"]] }]],
+  [
+    "duplicate frames",
+    [
+      {
+        meter: fourths,
+        cuts: [
+          [0, "120"],
+          [0, "60"],
+        ],
+      },
+    ],
+  ],
+  [
+    "exclusive end",
+    [
+      {
+        meter: fourths,
+        cuts: [
+          [0, "120"],
+          [96_000, "60"],
+        ],
+      },
+    ],
+  ],
+  [
+    "noninteger frame",
+    [
+      {
+        meter: fourths,
+        cuts: [
+          [0, "120"],
+          [1.5, "60"],
+        ],
+      },
+    ],
+  ],
+  ["extra tuple item", [{ meter: fourths, cuts: [[0, "120", 0]] }]],
+  ["invalid beat count", [{ meter: { beats: 256, unit: 4 }, cuts: [[0, "120"]] }]],
+  ["invalid meter unit", [{ meter: { beats: 4, unit: 3 }, cuts: [[0, "120"]] }]],
+  ...[
+    120,
+    "",
+    "0",
+    "-120",
+    "0120",
+    "120.0",
+    "120\n",
+    "1e2",
+    "120/01",
+    "120/1",
+    "240/2",
+    "120/0",
+    "9223372036854775808",
+    "1/18446744073709551616",
+    "1".repeat(41),
+  ].map((value) => [JSON.stringify(value), [{ meter: fourths, cuts: [[0, value]] }]] as const),
+] as const;
+
+test.each(malformedContexts)("discards the optional map for %s and keeps the routed hold", async (_, supplied) => {
+  const changed = vi.fn();
+  const player = new Player(
+    async (call) => ({
+      ...guitar(call),
+      context: supplied as NonNullable<Preview["context"]>,
+    }),
+    changed,
+  );
+  await player.play("s1", "0", 1, false);
+  const output = context();
+  await reach(output, 1440);
+  expect(changed).toHaveBeenLastCalledWith({ phase: "playing", bar: 1, progress: 0, message: null });
+  expect(output.oscillators).toHaveLength(1);
+  expect(output.oscillators[0]?.start).toHaveBeenCalledExactlyOnceWith(0.03);
+  player.stop();
+});
+
+test.each(["late cut", "total cut limit"])("keeps a legacy cursor with no context after %s", async (fault) => {
+  const changed = vi.fn();
+  const player = new Player(async (call) => {
+    const preview = performedForm(call);
+    const cursor = preview.bars.map(
+      ({ start, end }) =>
+        [
+          ["0", start, 0],
+          ["4", end, 1],
+        ] as const,
+    );
+    const cuts = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => [from + index, "120"] as const);
+    const map: NonNullable<Preview["context"]> =
+      fault === "late cut"
+        ? [
+            { meter: fourths, cuts: [[0, "90"]] },
+            { meter: fourths, cuts: [[3 * call.rate, "90"]] },
+            {
+              meter: fourths,
+              cuts: [
+                [5 * call.rate, "90"],
+                [preview.endFrame, "60"],
+              ],
+            },
+          ]
+        : [
+            { meter: fourths, cuts: cuts(0, 4096) },
+            { meter: fourths, cuts: cuts(3 * call.rate, 4096) },
+            { meter: fourths, cuts: cuts(5 * call.rate, 1) },
+          ];
+    return { ...preview, cursor, context: map };
+  }, changed);
+  await player.play("s1", "0", 1, false);
+  await reach(context(), 1440);
+  expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", cursor: { occurrence: 0, frame: 0 } });
+  expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
+  player.stop();
+});
+
+test("keeps a legacy cursor with no context and supports the full rational domain without a cursor", async () => {
+  const changed = vi.fn();
+  const wide = "9223372036854775807/18446744073709551615";
+  const player = new Player(
+    async (call) =>
+      call.revision === "0"
+        ? {
+            ...guitar(call),
+            cursor: [
+              [
+                ["0", 0, 0],
+                ["4", 2 * call.rate, 1],
+              ],
+            ],
+          }
+        : { ...guitar(call), context: [{ meter: null, cuts: [[0, wide]] }] },
+    changed,
+  );
+
+  await player.play("s1", "0", 1, false);
+  await reach(context(), 1440);
+  expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", cursor: { occurrence: 0, frame: 0 } });
+  expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
+  await player.play("s1", "1", 1, false);
+  const output = context();
+  await reach(output, 1440);
+  expect(changed.mock.lastCall?.[0]).toMatchObject({
+    phase: "playing",
+    performed: { meter: null, quarterTempo: wide },
+  });
+  expect(changed.mock.lastCall?.[0]).not.toHaveProperty("cursor");
+  output.state = "interrupted";
+  output.onstatechange?.();
+  expect(changed).toHaveBeenLastCalledWith({ ...problem, message: "Audio output was interrupted." });
+  expect(output.close).toHaveBeenCalledOnce();
+});
+
+test.each([{ session: "stale" }, { revision: "stale" }, { rate: 44_100 }, { bars: [] }])(
+  "rejects a stale or broken timeline even with valid display context: %j",
+  async (fault) => {
+    const changed = vi.fn();
+    const player = new Player(async (call) => ({ ...performedForm(call), ...fault }), changed);
+    await player.play("s1", "0", 1, false);
+    expect(changed.mock.lastCall?.[0]).toMatchObject(problem);
+    expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
+    expect(context().gains).toHaveLength(0);
+    expect(context().oscillators).toHaveLength(0);
+    expect(context().close).toHaveBeenCalledOnce();
+  },
+);
+
+test("Stop during preparation clears display data and ignores a late answer from the previous owner", async () => {
+  const pending = deferred<Preview>();
+  const prepare = vi.fn(async (call: PreviewCall) => performedForm(call));
+  const changed = vi.fn();
+  const player = new Player(prepare, changed);
+  await player.play("s1", "0", 1, false);
+  await reach(context(), 1440);
+  expect(changed.mock.lastCall?.[0]).toHaveProperty("performed");
+
+  prepare.mockReturnValueOnce(pending.promise);
+  const starting = player.play("s1", "0", 1, false);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(changed).toHaveBeenLastCalledWith({ phase: "starting", bar: null, progress: 0, message: null });
+  const retired = context();
+  player.stop();
+  await starting;
+  expect(changed).toHaveBeenLastCalledWith({ phase: "idle", bar: null, progress: 0, message: null });
+
+  await player.play("s2", "1", 2, true);
+  pending.resolve(performedForm({ session: "s1", revision: "0", rate: 48_000 }));
+  await reach(context(), 1440);
+  expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", bar: 2, performed: { quarterTempo: "90" } });
+  expect(retired.oscillators).toHaveLength(0);
+  expect(retired.close).toHaveBeenCalledOnce();
+  player.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});

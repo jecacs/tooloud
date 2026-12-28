@@ -25,10 +25,24 @@ export interface PreviewBar {
 /** A Rust-issued local offset, its absolute score frame, and its display fraction. */
 export type PreviewAnchor = readonly [onset: string, frame: number, fraction: number];
 
+type PreviewMeter = { readonly beats: number; readonly unit: number } | null;
+type TempoCut = readonly [frame: number, quarterTempo: string];
+
+export interface PreviewBarContext {
+  readonly meter: PreviewMeter;
+  readonly cuts: readonly TempoCut[];
+}
+
+export interface PerformedContext {
+  readonly meter: PreviewMeter;
+  readonly quarterTempo: string;
+}
+
 export interface Preview extends PreviewCall {
   readonly endFrame: number;
   readonly holds: readonly PreviewHold[];
   readonly bars: readonly PreviewBar[];
+  readonly context?: readonly PreviewBarContext[];
   readonly cursor?: readonly (readonly PreviewAnchor[])[];
 }
 
@@ -46,6 +60,7 @@ export interface PlaybackState {
   readonly progress: number;
   readonly message: string | null;
   readonly cursor?: PlaybackCursor;
+  readonly performed?: PerformedContext;
 }
 
 type Timer = ReturnType<typeof setTimeout>;

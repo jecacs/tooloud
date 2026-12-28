@@ -55,16 +55,23 @@ export function Transport({
   const loopScope = loop && loopBars ? loopBars : null;
   const scope = loopScope ? `Loop ${loopScope} · All tracks` : allTracks ? "MIDI · All tracks" : "MIDI preview";
   const bar = playingBar(playback);
+  const performed = phase === "playing" ? playback.performed : undefined;
   const followScore = follow?.page?.score;
   const followedBar =
-    bar !== null && followScore && followScore.session === score?.session && followScore.revision === score?.revision
+    !performed &&
+    bar !== null &&
+    followScore &&
+    followScore.session === score?.session &&
+    followScore.revision === score?.revision
       ? followScore.measures.find(({ number }) => number === bar)
       : undefined;
   const displayedBar = active ? bar : position;
-  const meter = (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
+  const meter = performed
+    ? performed.meter
+    : (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
   const meterLabel =
     meter === undefined ? "Meter unavailable" : meter === null ? "Unmetered" : `${meter.beats}/${meter.unit}`;
-  const tempo = state?.page.constantQuarterTempo;
+  const tempo = performed?.quarterTempo ?? state?.page.constantQuarterTempo;
   const tempoLabel = tempo === undefined ? "Tempo unavailable" : tempo === null ? "Variable tempo" : `♩ = ${tempo}`;
   const time = phase === "playing" ? previewTime(cursor) : undefined;
   return (
@@ -156,7 +163,9 @@ export function Transport({
                   <span>{time}</span>
                 </span>
               )}
-              <span className="preview-tempo">{tempoLabel}</span>
+              <span className="preview-tempo" title={tempoLabel}>
+                {tempoLabel}
+              </span>
               <span className="preview-meter" title={meter === undefined ? meterLabel : `Meter ${meterLabel}`}>
                 <span className="spoken">{meter === undefined ? meterLabel : "Meter "}</span>
                 <span aria-hidden={meter === undefined ? true : undefined}>

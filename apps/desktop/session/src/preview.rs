@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::CallError;
 use crate::names::Table;
 
+mod context;
 mod cursor;
 
 const MAX_HOLDS: usize = 16_384;
@@ -37,6 +38,8 @@ pub struct Preview {
     end_frame: u32,
     holds: Vec<Hold>,
     bars: Vec<Bar>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<Vec<context::BarContext>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<cursor::Cursor>,
 }
@@ -220,6 +223,7 @@ pub(crate) fn prepare(
     if bars.iter().any(|bar| bar.start >= bar.end) {
         return Err(timing());
     }
+    let context = context::build(timeline, &plan, &bars);
     let cursor = cursor::build(project, &plan, rate, &bars);
 
     Ok(Preview {
@@ -229,6 +233,7 @@ pub(crate) fn prepare(
         end_frame,
         holds,
         bars,
+        context,
         cursor,
     })
 }

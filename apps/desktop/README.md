@@ -188,7 +188,9 @@ A double-dotted eighth lasts seven eighths of a quarter. A sixty-fourth and a 12
 
 ## Follow the preview display
 
-The display shows the active instrument, the current bar and the total written length. At rest it shows the editing beat. During playback the bar follows the performed occurrence, even if the editing caret stays elsewhere. The meter comes from the displayed bar when available. A dash means that the meter is unavailable. A score with changing tempo is labeled variable.
+The display shows the active instrument, the current bar and the total written length. At rest it shows the editing beat. During playback the bar follows the performed occurrence, even if the editing caret stays elsewhere. After the short startup lead the meter and quarter-note rate follow the music, including tempo changes between beats. Turn **Follow playback** off and let the duo reach bar 17. The reading stays at 4/4 even while your editing caret remains on bar 1. Hover over a shortened rate to read its exact value.
+
+**Unmetered** means the bar has no time signature. A dash means that the meter is unavailable. At rest or when the [performance details](../../docs/compatibility/song-preview.md) are missing, a score with changing rates shows **Variable tempo**.
 
 On a wide display the time reading uses the same sample clock as the playhead. It gives elapsed time in the full performance and total duration. Starting later in the score and wrapping a loop use that same timeline. The reading disappears on Stop or if a valid timing map is missing. In a compact window the display favors the instrument, position, scope and meter. The [display tests](test/transport-display.chrome.ts) exercise both supported test rates, loop boundaries, narrow windows and interrupted playback.
 

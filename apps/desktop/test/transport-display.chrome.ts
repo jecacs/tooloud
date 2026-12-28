@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import type { Locator } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
+import type { Preview } from "../src/playback/player.ts";
 import { Desk, type Window as TestWindow } from "./chrome.ts";
 
 let desk: Desk;
@@ -177,30 +179,7 @@ test.each([
     expect(await button("Follow playback").getAttribute("aria-pressed")).toBe("false");
     expect(await window.hasFocus()).toBe(true);
     await page.setViewportSize({ width: 720, height: 480 });
-    expect(
-      await transport.evaluate((node) => {
-        if (!node.parentElement) throw new Error("Missing toolbar.");
-        const toolbar = node.parentElement.getBoundingClientRect();
-        const rects = Array.from(node.querySelectorAll("button, .playback-position"), (element) =>
-          element.getBoundingClientRect(),
-        );
-        return {
-          clipped: rects.some((rect) => rect.left < toolbar.left || rect.right > toolbar.right + 1),
-          overlap: rects.some((rect, index) =>
-            rects
-              .slice(index + 1)
-              .some(
-                (other) =>
-                  rect.left < other.right &&
-                  other.left < rect.right &&
-                  rect.top < other.bottom &&
-                  other.top < rect.bottom,
-              ),
-          ),
-          overflow: document.documentElement.scrollWidth - innerWidth,
-        };
-      }),
-    ).toEqual({ clipped: false, overlap: false, overflow: 0 });
+    await expectTransportFit(transport);
     expect(await button("Stop MIDI preview").isVisible()).toBe(true);
     expect(await button("Stop MIDI preview").isEnabled()).toBe(true);
     expect(await display.getByText("of 20", { exact: true }).isVisible()).toBe(true);
@@ -217,11 +196,15 @@ test.each([
   }
 });
 
-test("playback outside the edit window uses the followed meter and clears the time on interruption", async () => {
+test("playback outside the edit window shows the performed meter with Follow off", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
   const { page } = window;
   try {
     await window.choose("guitarDuo");
+    const calls: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/session") calls.push(request.postDataJSON()?.call);
+    });
     const tick = await silentClock(window, 48_000);
     const transport = page.getByRole("region", { name: "MIDI preview, all tracks", exact: true });
     const display = transport.getByRole("group", { name: "Preview display", exact: true });
@@ -235,12 +218,36 @@ test("playback outside the edit window uses the followed meter and clears the ti
     await tick(1440 + 32 * 48_000);
     await display.getByText("00:32.0 / 00:40.0", { exact: true }).waitFor({ state: "visible" });
     expect(await display.locator(".playback-bar").innerText()).toBe("Bar 17");
-    expect(await display.getByText("4/4", { exact: true }).count()).toBe(0);
-    expect(await display.getByText("Meter unavailable", { exact: true }).count()).toBe(1);
+    expect(await display.locator(".preview-meter").getAttribute("title")).toBe("Meter 4/4");
+    expect(await display.getByText("♩ = 120", { exact: true }).isVisible()).toBe(true);
     expect(await window.text()).toMatch(/^Bar 1, beat 1,/);
+    expect(calls.filter((call) => call === "preview" || call === "read" || call === "submit")).toEqual(["preview"]);
+
+    const stop = transport.getByRole("button", { name: "Stop MIDI preview", exact: true });
+    await expectTransportFit(transport);
+    expect(await stop.isVisible()).toBe(true);
+    expect(await clippedReadout(display)).toEqual([]);
+    await capture(window, "duo-follow-off-wide.png");
+    await page.setViewportSize({ width: 720, height: 480 });
+    await reserveCompactToolbarSpace(window);
+    await expectTransportFit(transport);
+    expect(await stop.isVisible()).toBe(true);
+    expect(await stop.isEnabled()).toBe(true);
+    expect(await display.getByText("Bar 17", { exact: true }).isVisible()).toBe(true);
+    expect(await display.getByText("4/4", { exact: true }).isVisible()).toBe(true);
+    expect(await display.locator(".preview-time").isVisible()).toBe(false);
+    expect(await display.locator(".preview-tempo").isVisible()).toBe(false);
+    expect(await clippedReadout(display)).toEqual([]);
+    expect(await window.text()).toMatch(/^Bar 1, beat 1,/);
+    expect(calls.filter((call) => call === "preview" || call === "read" || call === "submit")).toEqual(["preview"]);
+    await capture(window, "duo-follow-off-compact.png");
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     await follow.click();
-    await display.getByText("4/4", { exact: true }).waitFor({ state: "visible" });
+    await page.locator(".playback-page .score-playhead").waitFor({ state: "visible" });
+    expect(await page.getByText("Playback view · Read only", { exact: true }).isVisible()).toBe(true);
+    expect(calls.filter((call) => call === "read")).toEqual(["read"]);
+    expect(await display.getByText("4/4", { exact: true }).isVisible()).toBe(true);
     expect(await display.locator(".playback-bar").innerText()).toBe("Bar 17");
     await page.evaluate(() => globalThis.window.transportClock.interrupt());
     await expect.poll(() => page.getByRole("alert").allTextContents()).toContain("Audio output was interrupted.");
@@ -248,11 +255,241 @@ test("playback outside the edit window uses the followed meter and clears the ti
     expect(await display.locator(".playback-bar").innerText()).toBe("Bar 1 · Beat 1");
     expect(await display.getByText("4/4", { exact: true }).count()).toBe(1);
     expect(await follow.isDisabled()).toBe(true);
+    expect(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled()).toBe(true);
+    expect(calls.filter((call) => call === "submit")).toEqual([]);
     expect(window.complaints).toEqual([]);
   } finally {
     await page.close();
   }
 });
+
+test("the mounted transport uses simulated step context across follow, end and a late preview", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  let releasePreview = () => {};
+  const latePreview = new Promise<void>((resolve) => {
+    releasePreview = resolve;
+  });
+  let releaseRead = () => {};
+  const lateRead = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  try {
+    await window.choose("guitarDuo");
+    const caret = await window.text();
+    const tick = await silentClock(window, 48_000);
+    let previews = 0;
+    let reads = 0;
+    let writes = 0;
+    let delivered = 0;
+    await page.route("**/session", async (route) => {
+      const call = route.request().postDataJSON()?.call;
+      if (call === "read") {
+        reads += 1;
+        const real = await route.fetch();
+        await lateRead;
+        await route.fulfill({ response: real });
+        return;
+      }
+      if (call === "submit") writes += 1;
+      if (call !== "preview") {
+        await route.continue();
+        return;
+      }
+      const request = ++previews;
+      const real = await route.fetch();
+      const { ok }: { ok: Preview } = await real.json();
+      // Only the meter/rate projection is simulated. The editable page and sound plan are the duo's.
+      const projection: Preview["context"] = ok.bars.map(({ start }, index) => {
+        if (index === 0 && request === 1) {
+          return {
+            meter: { beats: 3, unit: 4 },
+            cuts: [
+              [start, "90"],
+              [start + 12_000, "241/2"],
+            ],
+          };
+        }
+        return {
+          meter: index === 1 ? null : { beats: 3, unit: 4 },
+          cuts: [[start, request === 1 ? "241/2" : request === 2 ? "77" : "161/2"]],
+        };
+      });
+      if (request === 2) await latePreview;
+      await route.fulfill({ response: real, json: { ok: { ...ok, context: projection } } });
+      delivered += 1;
+    });
+
+    const transport = page.getByRole("region", { name: "MIDI preview, all tracks", exact: true });
+    const display = transport.getByRole("group", { name: "Preview display", exact: true });
+    const button = (name: string) => transport.getByRole("button", { name, exact: true });
+    const play = button("Play MIDI preview");
+    const stop = button("Stop MIDI preview");
+    const follow = button("Follow playback");
+    const position = display.locator(".playback-bar");
+    const meter = display.locator(".preview-meter");
+    const tempo = display.locator(".preview-tempo");
+    const lead = 1440;
+    const facts = async (label: string, rate: string) => {
+      await expect.poll(() => meter.getAttribute("title")).toBe(`Meter ${label}`);
+      expect(await meter.getByText(label, { exact: true }).isVisible()).toBe(true);
+      expect(await tempo.innerText()).toBe(`♩ = ${rate}`);
+      expect(await tempo.getAttribute("title")).toBe(`♩ = ${rate}`);
+    };
+
+    await facts("4/4", "120");
+    await play.click();
+    await expect.poll(() => position.innerText()).toBe("Bar 1");
+    await follow.click();
+    await tick(lead - 1);
+    await facts("4/4", "120");
+    expect(await display.locator(".preview-time").count()).toBe(0);
+    await tick(lead);
+    await facts("3/4", "90");
+    await tick(lead + 11_999);
+    await facts("3/4", "90");
+    await tick(lead + 12_000);
+    await facts("3/4", "241/2");
+    await capture(window, "simulated-step-context.png");
+    await tick(lead + 21_600);
+    await tick(lead + 96_000);
+    await expect.poll(() => position.innerText()).toBe("Bar 2");
+    await facts("Unmetered", "241/2");
+    await capture(window, "simulated-unmetered.png");
+
+    await tick(lead + 32 * 48_000);
+    await expect.poll(() => position.innerText()).toBe("Bar 17");
+    await facts("3/4", "241/2");
+    expect(reads).toBe(0);
+    await follow.click();
+    await expect.poll(() => reads).toBe(1);
+    await facts("3/4", "241/2");
+    releaseRead();
+    await page.locator(".playback-page .score-playhead").waitFor({ state: "visible" });
+    await facts("3/4", "241/2");
+    await tick(lead + 40 * 48_000);
+    await play.waitFor({ state: "visible" });
+    await facts("4/4", "120");
+    expect(await window.text()).toBe(caret);
+
+    await play.click();
+    await expect.poll(() => previews).toBe(2);
+    expect(await position.innerText()).toBe("Starting…");
+    expect(await tempo.innerText()).toBe("♩ = 120");
+    expect(await tempo.getAttribute("title")).toBe("♩ = 120");
+    await stop.click();
+    await facts("4/4", "120");
+    await play.click();
+    await expect.poll(() => position.innerText()).toBe("Bar 1");
+    await tick(lead);
+    await facts("3/4", "161/2");
+    releasePreview();
+    await expect.poll(() => delivered).toBe(3);
+    await tick(lead + 1);
+    await facts("3/4", "161/2");
+    await page.evaluate(() => globalThis.window.transportClock.interrupt());
+    await expect.poll(() => page.getByRole("alert").allTextContents()).toContain("Audio output was interrupted.");
+    await facts("4/4", "120");
+    expect(await window.text()).toBe(caret);
+    expect(writes).toBe(0);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    releaseRead();
+    releasePreview();
+    await page.close();
+  }
+});
+
+test("an ellipsized performed tempo exposes its exact label until Stop", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  const rate = "9000000000000000001/75000000000000000";
+  const label = `♩ = ${rate}`;
+  try {
+    await window.choose("guitarDuo");
+    const caret = await window.text();
+    const tick = await silentClock(window, 48_000);
+    const calls: string[] = [];
+    await page.route("**/session", async (route) => {
+      const call = route.request().postDataJSON()?.call;
+      if (call === "preview" || call === "submit") calls.push(call);
+      if (call !== "preview") {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      const { ok }: { ok: Preview } = await response.json();
+      const context: Preview["context"] = ok.bars.map(({ start }) => ({
+        meter: { beats: 4, unit: 4 },
+        cuts: [[start, rate]],
+      }));
+      await route.fulfill({ response, json: { ok: { ...ok, context } } });
+    });
+
+    const transport = page.getByRole("region", { name: "MIDI preview, all tracks", exact: true });
+    const button = (name: string) => transport.getByRole("button", { name, exact: true });
+    const tempo = transport.locator(".preview-tempo");
+    const play = button("Play MIDI preview");
+    await play.click();
+    await expect.poll(() => transport.locator(".playback-bar").innerText()).toBe("Bar 1");
+    await tick(1440);
+    await expect.poll(() => tempo.innerText()).toBe(label);
+    const { clientWidth, scrollWidth, overflow } = await tempo.evaluate((node) => ({
+      clientWidth: node.clientWidth,
+      scrollWidth: node.scrollWidth,
+      overflow: getComputedStyle(node).textOverflow,
+    }));
+    expect(await tempo.isVisible()).toBe(true);
+    expect(overflow).toBe("ellipsis");
+    expect(clientWidth).toBeGreaterThan(0);
+    expect(scrollWidth).toBeGreaterThan(clientWidth);
+    expect(await tempo.getAttribute("title"), "The ellipsized tempo must expose its exact label").toBe(label);
+    await capture(window, "simulated-long-tempo.png");
+
+    await button("Stop MIDI preview").click();
+    await play.waitFor({ state: "visible" });
+    expect(await tempo.innerText()).toBe("♩ = 120");
+    expect(await tempo.getAttribute("title")).toBe("♩ = 120");
+    expect(await tempo.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    expect(await window.text()).toBe(caret);
+    expect(calls).toEqual(["preview"]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+async function capture(window: TestWindow, name: string) {
+  const directory = process.env.TOO_LOUD_CLOCK_CAPTURES;
+  if (directory) await window.page.screenshot({ path: join(directory, name) });
+}
+
+async function expectTransportFit(transport: Locator) {
+  expect(
+    await transport.evaluate((node) => {
+      if (!node.parentElement) throw new Error("Missing toolbar.");
+      const toolbar = node.parentElement.getBoundingClientRect();
+      const rects = Array.from(node.querySelectorAll("button, .playback-position"), (element) =>
+        element.getBoundingClientRect(),
+      );
+      return {
+        clipped: rects.some((rect) => rect.left < toolbar.left || rect.right > toolbar.right + 1),
+        overlap: rects.some((rect, index) =>
+          rects
+            .slice(index + 1)
+            .some(
+              (other) =>
+                rect.left < other.right &&
+                other.left < rect.right &&
+                rect.top < other.bottom &&
+                other.top < rect.bottom,
+            ),
+        ),
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    }),
+  ).toEqual({ clipped: false, overlap: false, overflow: 0 });
+}
 
 // When the sheet-layout control is present, exercise its actual width.
 async function reserveCompactToolbarSpace(window: TestWindow) {

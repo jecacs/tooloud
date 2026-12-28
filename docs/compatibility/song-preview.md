@@ -28,6 +28,20 @@ of the score, including trailing silence. The instrument's envelope has no
 audible sample in a one-frame hold, so the preview refuses a hold that lasts
 one output frame in the selected range, including after a jump or loop cut.
 
+After the short audio lead, the transport shows the meter and exact quarter-note
+rate at the current performed frame, even when Follow is off. A tempo cut, bar
+boundary or loop wrap shows the new value on its first frame. A repeated bar
+can play at a different rate on each pass. An unmetered occurrence shows
+**Unmetered**. The meter and rate return to the editor readout when playback ends.
+
+The session sends an optional map with one entry per performed bar and up to
+8,192 tempo cuts in total. Each bar starts with the rate in force and any later
+cuts use absolute output frames. A rate is a reduced fraction or a decimal
+integer. If a rounded cut collides with another cut or with the bar's exclusive
+end, the session omits the map. A missing or invalid map leaves playback and
+the independent playhead intact. The display then uses a matching loaded
+measure's meter when available and the score's constant or variable tempo label.
+
 The sample clock drives scheduling and the playhead. The preview queues a short
 window of notes ahead of the clock. Stop, a new Play, an interruption or
 closing the view retires the graph and its output. An unavailable or interrupted
@@ -61,6 +75,9 @@ The [Rust module tests](../../apps/desktop/session/src/preview/tests.rs) check
 the imported control, play ranges, explicit form and tempo, and refusals.
 [Player unit tests](../../apps/desktop/test/preview.test.ts) exercise clock and
 output ownership with deterministic fake contexts.
+[Mounted transport tests](../../apps/desktop/test/transport-display.chrome.ts)
+check the built-in duo with Follow off and use a simulated meter and tempo map
+to exercise stepped labels and fallback in the window.
 [Offline Chrome tests](../../apps/desktop/test/preview.chrome.ts) exercise the
 same scheduled instrument with Web Audio nodes and measure finite samples,
 pitch, rest silence and bar loop boundaries. Physical output and native macOS
