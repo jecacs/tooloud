@@ -319,6 +319,12 @@ fn scaled_full_duration_is_bounded_even_for_a_short_selected_loop() {
     assert_eq!(allowed["ok"]["endFrame"], 76_800_000);
     let refused = scoped(&mut host, &page, 192_000, 25, 1, Some(1));
     assert_eq!(refused["error"]["reason"], "previewLimit");
+
+    let clicked: Value = serde_json::from_str(&host.answer(&json!({
+        "call":"preview","session":page.score.session,"revision":page.score.revision,"rate":192_000,
+        "practice":{"percent":25,"startBar":1,"throughBar":1,"click":"both"}
+    }).to_string())).unwrap();
+    assert_eq!(clicked, refused);
 }
 
 #[test]
@@ -478,4 +484,349 @@ fn oversized_full_hold_list_is_refused_before_building_the_wire_maps() {
             .contains("16,384 note holds")
     );
     assert!(reply.get("ok").is_none());
+}
+
+fn scoped_click(
+    host: &mut Host,
+    page: &Page,
+    rate: u32,
+    start: usize,
+    through: Option<usize>,
+    click: &str,
+) -> Value {
+    serde_json::from_str(
+        &host.answer(
+            &json!({
+                "call":"preview","session":page.score.session,"revision":page.score.revision,
+                "rate":rate,"practice":{"percent":100,"startBar":start,"throughBar":through,"click":click}
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap()
+}
+
+#[test]
+fn click_needs_an_explicit_full_common_time_bar() {
+    use librecompose_project_core::MeasureKind;
+
+    let meter = TimeSignature::COMMON_TIME;
+    let length = |n| OrdinaryLength::new(q(n).quarters()).unwrap();
+    let notes = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    for measure in [
+        Measure::new(bar(1), length(4)),
+        Measure::pickup(bar(1), length(1), meter).unwrap(),
+        Measure::with_meter(bar(1), length(3), meter, MeasureKind::Regular).unwrap(),
+        Measure::with_time_signature(bar(1), TimeSignature::new(2, 2).unwrap()),
+    ] {
+        let timeline = Timeline::new([measure]).unwrap();
+        let (mut host, page) = open(short_score(timeline, std::slice::from_ref(&notes), &[]), 1);
+        for rate in [44_100, 48_000] {
+            assert!(scoped(&mut host, &page, rate, 100, 1, None)["ok"].is_object());
+            for click in ["countIn", "metronome", "both"] {
+                let refused = scoped_click(&mut host, &page, rate, 1, None, click);
+                assert_eq!(refused["error"]["reason"], "previewClickMeter", "{refused}");
+                assert!(refused.get("ok").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn count_only_admits_a_later_meter_change_and_a_non_four_four_prefix() {
+    let common_time = TimeSignature::COMMON_TIME;
+    let timeline = Timeline::new([
+        Measure::with_time_signature(bar(1), common_time),
+        Measure::with_time_signature(bar(2), TimeSignature::new(3, 4).unwrap()),
+        Measure::with_time_signature(bar(3), common_time),
+    ])
+    .unwrap();
+    let notes = voice(
+        1,
+        [
+            event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)]),
+            event(2, 3, 1, NoteValue::Quarter, &[pitched(2, Step::E)]),
+        ],
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 3);
+    for (rate, first, third) in [
+        (
+            44_100,
+            [0, 22_050, 44_100, 66_150],
+            [154_350, 176_400, 198_450, 220_500],
+        ),
+        (
+            48_000,
+            [0, 24_000, 48_000, 72_000],
+            [168_000, 192_000, 216_000, 240_000],
+        ),
+    ] {
+        for through in [None, Some(2)] {
+            let count = scoped_click(&mut host, &page, rate, 1, through, "countIn");
+            assert_eq!(count["ok"]["practice"]["beats"], json!([first]), "{count}");
+            for click in ["metronome", "both"] {
+                let refused = scoped_click(&mut host, &page, rate, 1, through, click);
+                assert_eq!(refused["error"]["reason"], "previewClickMeter", "{refused}");
+                assert!(
+                    refused["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Bar 2")
+                );
+            }
+        }
+        let selected = scoped_click(&mut host, &page, rate, 3, None, "both");
+        assert_eq!(selected["ok"]["practice"]["first"], 2, "{selected}");
+        assert_eq!(selected["ok"]["practice"]["beats"], json!([third]));
+        assert_eq!(selected["ok"]["holds"][1]["start"], third[1]);
+    }
+}
+
+#[test]
+fn click_tracks_an_interior_tempo_cut_repeated_occurrences_and_a_silent_tail() {
+    let timeline = timeline(2)
+        .with_form([bar(1), bar(1), bar(2)])
+        .unwrap()
+        .with_tempo(
+            TempoMap::new(
+                [
+                    (q(0), 120),
+                    (PerformancePosition::new(Rational::new(3, 2).unwrap()), 90),
+                    (q(4), 150),
+                ]
+                .map(|(at, tempo)| {
+                    TempoChange::new(at, TempoMark::quarter(q(tempo).quarters()).unwrap())
+                }),
+            )
+            .unwrap(),
+        );
+    let notes = voice(
+        1,
+        [event(1, 1, 2, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 2);
+    // The first four onsets are 0, 1/2, 13/12 and 7/4 seconds. The
+    // repeated bar begins at 29/12 seconds, then quarters are 2/5 s.
+    for (rate, expected, end) in [
+        (
+            44_100,
+            [
+                [0, 22_050, 47_775, 77_175],
+                [106_575, 124_215, 141_855, 159_495],
+                [177_135, 194_775, 212_415, 230_055],
+            ],
+            247_695,
+        ),
+        (
+            48_000,
+            [
+                [0, 24_000, 52_000, 84_000],
+                [116_000, 135_200, 154_400, 173_600],
+                [192_800, 212_000, 231_200, 250_400],
+            ],
+            269_600,
+        ),
+    ] {
+        let reply = scoped_click(&mut host, &page, rate, 1, None, "both");
+        let plan = &reply["ok"];
+        assert_eq!(plan["practice"]["beats"], json!(expected), "{reply}");
+        assert_eq!(plan["practice"]["last"], 2);
+        assert_eq!(plan["bars"][1]["number"], 1);
+        assert_eq!(plan["bars"][2]["number"], 2);
+        assert_eq!(plan["holds"].as_array().unwrap().len(), 2);
+        assert_eq!(plan["holds"][0]["start"], expected[0][2]);
+        assert_eq!(plan["holds"][1]["start"], expected[1][2]);
+        assert_eq!(plan["endFrame"], end);
+
+        let tail = scoped_click(&mut host, &page, rate, 2, None, "metronome");
+        assert_eq!(
+            tail["ok"]["practice"]["beats"],
+            json!([expected[2]]),
+            "{tail}"
+        );
+        let silent = scoped_click(&mut host, &page, rate, 2, Some(2), "metronome");
+        assert_eq!(silent["error"]["reason"], "previewSilentLoop");
+    }
+}
+
+#[test]
+fn running_click_checks_every_pass_and_the_final_beat_width() {
+    let attack = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let tempos = short_timeline(&[4], &[(32, 10), (15, 10), (24, 10), (32, 10)]);
+    let timeline = timeline(1).with_tempo(tempos.tempo().clone());
+    let (mut host, page) = open(short_score(timeline, std::slice::from_ref(&attack), &[]), 1);
+    // First pass edges round to [0,3,5,7,10]. With the exact 10.3-frame
+    // period the next pass is [10,14,15,17,21], so its second beat shrinks.
+    let one_shot = scoped_click(&mut host, &page, 44_100, 1, None, "metronome");
+    assert_eq!(
+        one_shot["ok"]["practice"]["beats"],
+        json!([[0, 3, 5, 7]]),
+        "{one_shot}"
+    );
+    let count = scoped_click(&mut host, &page, 44_100, 1, Some(1), "countIn");
+    assert_eq!(
+        count["ok"]["practice"]["beats"],
+        json!([[0, 3, 5, 7]]),
+        "{count}"
+    );
+    assert_eq!(count["ok"]["practice"]["mode"], "fractional");
+    assert!(count["ok"]["practice"]["phase"].get("beats").is_none());
+    let running = scoped_click(&mut host, &page, 44_100, 1, Some(1), "both");
+    assert_eq!(
+        running["error"]["reason"], "previewClickTiming",
+        "{running}"
+    );
+
+    let tempos = short_timeline(&[4], &[(3, 1), (3, 1), (3, 1), (1, 1)]);
+    let bars = super::timeline(1).with_tempo(tempos.tempo().clone());
+    let (mut host, page) = open(short_score(bars, &[attack], &[]), 1);
+    for click in ["countIn", "metronome"] {
+        let refused = scoped_click(&mut host, &page, 44_100, 1, None, click);
+        assert_eq!(
+            refused["error"]["reason"], "previewClickTiming",
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_compatibility_loop_can_count_in_but_cannot_run_a_metronome() {
+    let tempos = short_timeline(
+        &[4, 4],
+        &[
+            (3, 1),
+            (3, 1),
+            (3, 1),
+            (3, 1),
+            (3, 10),
+            (13, 10),
+            (1, 1),
+            (1, 2),
+        ],
+    );
+    let timeline = timeline(2).with_tempo(tempos.tempo().clone());
+    let notes = voice(
+        1,
+        [
+            event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)]),
+            event(2, 2, 1, NoteValue::Quarter, &[pitched(2, Step::G)]),
+        ],
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 2);
+    let count = scoped_click(&mut host, &page, 44_100, 1, Some(2), "countIn");
+    let practice = &count["ok"]["practice"];
+    assert_eq!(practice["mode"], "compatibility", "{count}");
+    assert_eq!(practice["beats"], json!([[0, 3, 6, 9]]));
+    assert!(practice.get("phase").is_none());
+    for click in ["metronome", "both"] {
+        let refused = scoped_click(&mut host, &page, 44_100, 1, Some(2), click);
+        assert_eq!(
+            refused["error"]["reason"], "previewClickCompatibility",
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn click_remains_exact_when_display_cuts_collapse() {
+    let tempo = TempoMap::new([
+        TempoChange::new(q(0), TempoMark::quarter(q(661_500).quarters()).unwrap()),
+        TempoChange::new(
+            PerformancePosition::new(Rational::new(1, 10).unwrap()),
+            TempoMark::quarter(q(826_875).quarters()).unwrap(),
+        ),
+    ])
+    .unwrap();
+    let notes = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let (mut host, page) = open(short_score(timeline(1).with_tempo(tempo), &[notes], &[]), 1);
+    let reply = scoped_click(&mut host, &page, 44_100, 1, Some(1), "metronome");
+    let plan = &reply["ok"];
+    // The tempo cut at 0.4 frames is rounded to zero. Quarter edges occur
+    // at 0, 3.28, 6.48, 9.68 and 12.88 frames, with a 22/25-frame residue.
+    assert!(plan.get("context").is_none());
+    assert!(plan.get("cursor").is_none());
+    assert_eq!(plan["bars"][0]["end"], 13, "{reply}");
+    assert_eq!(plan["practice"]["beats"], json!([[0, 3, 6, 10]]));
+    let phase = &plan["practice"]["phase"];
+    assert_eq!(phase["beats"], json!([[12, 19, 24, 4]]));
+    assert_eq!(phase["increment"], 22);
+    assert_eq!(phase["denominator"], 25);
+    assert!(phase.get("context").is_none());
+    assert!(phase.get("cursor").is_none());
+}
+
+#[test]
+fn running_click_reserves_one_voice_from_the_authoritative_peak() {
+    for peak in [63, 64] {
+        let chord = [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B,
+        ]
+        .into_iter()
+        .cycle()
+        .take(peak)
+        .enumerate()
+        .map(|(i, step)| {
+            Note::pitched(
+                NoteId::new(i as u128 + 1).unwrap(),
+                SpelledPitch::new(step, Alteration::Natural, i as i8 / 7).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+        let notes = voice(
+            1,
+            [
+                event(1, 1, 0, NoteValue::Whole, &chord),
+                event(2, 2, 0, NoteValue::Quarter, &[pitched(65, Step::E)]),
+            ],
+        );
+        let (mut host, page) = open(short_score(timeline(2), &[notes], &[]), 2);
+        let count = scoped_click(&mut host, &page, 48_000, 1, Some(1), "countIn");
+        assert_eq!(count["ok"]["practice"]["peak"], peak, "{count}");
+        let running = scoped_click(&mut host, &page, 48_000, 2, Some(2), "metronome");
+        if peak == 63 {
+            assert_eq!(running["ok"]["practice"]["peak"], 63, "{running}");
+            assert_eq!(
+                running["ok"]["practice"]["beats"],
+                json!([[96_000, 120_000, 144_000, 168_000]])
+            );
+        } else {
+            assert_eq!(
+                running["error"]["reason"], "previewClickVoices",
+                "{running}"
+            );
+        }
+    }
+}
+
+#[test]
+fn running_click_keeps_the_existing_loop_bar_limit() {
+    let notes = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let (mut host, page) = open(short_score(timeline(65), &[notes], &[]), 2);
+    let allowed = scoped_click(&mut host, &page, 48_000, 1, Some(64), "both");
+    let beats = &allowed["ok"]["practice"]["beats"];
+    assert_eq!(beats.as_array().unwrap().len(), 64, "{allowed}");
+    assert_eq!(
+        beats[63],
+        json!([6_048_000, 6_072_000, 6_096_000, 6_120_000])
+    );
+    let refused = scoped_click(&mut host, &page, 48_000, 1, Some(65), "both");
+    assert_eq!(refused["error"]["reason"], "previewLoop", "{refused}");
 }

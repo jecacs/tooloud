@@ -249,8 +249,10 @@ header.bar {
 
 .playback-position {
   position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 5px;
   min-width: 0;
-  overflow: hidden;
   padding: 2px 6px 4px 8px;
   border: 1px solid var(--panel-line);
   border-inline-start: 2px solid var(--track);
@@ -273,6 +275,66 @@ header.bar {
 .preview-heading {
   margin-bottom: 1px;
   border-bottom: 1px solid var(--panel-rule);
+}
+
+.preview-details,
+.preview-compatibility {
+  grid-column: 1 / -1;
+}
+
+.practice-tools {
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.practice-tools > button {
+  width: 22px;
+  min-height: 18px;
+}
+
+.practice-tools svg {
+  width: 14px;
+  height: 14px;
+}
+
+.practice-tools button[aria-pressed="true"]:disabled,
+.practice-disclosure[data-engaged]:disabled {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.bar .practice-disclosure[data-engaged]:not(:disabled) {
+  --control-focus: var(--accent-ink);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.bar .practice-disclosure[data-engaged]:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.practice-popup {
+  position: absolute;
+  z-index: 6;
+  inset-block-start: calc(100% + 3px);
+  inset-inline-end: 0;
+  display: grid;
+  width: max-content;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+  background: var(--panel-deep);
+  box-shadow: 0 5px 16px rgb(23 26 29 / 32%);
+}
+
+.practice-popup button {
+  justify-content: flex-start;
+  width: 100%;
+  padding-inline: 5px;
+  font-size: var(--chrome-size);
 }
 
 .preview-source,
@@ -327,7 +389,8 @@ header.bar {
 }
 
 .preview-scope-short,
-.preview-loop-short {
+.preview-loop-short,
+.preview-tempo-short {
   display: none;
 }
 
@@ -857,13 +920,28 @@ footer.bar {
   }
 
   .preview-toolbar {
-    gap: 3px;
+    gap: 2px;
+  }
+
+  .preview-navigation > button:not(.play) {
+    width: 22px;
+  }
+}
+
+@media (min-width: 781px) and (max-width: 960px) {
+  .preview-toolbar {
+    gap: 4px;
+  }
+
+  .preview-navigation > button:not(.play) {
+    width: 22px;
   }
 }
 
 @media (max-width: 850px) {
   .playback-position {
-    padding: 0 4px 2px 5px;
+    column-gap: 3px;
+    padding: 0 2px 2px 3px;
     line-height: 11px;
   }
 
@@ -874,6 +952,16 @@ footer.bar {
   .preview-heading {
     margin-bottom: 1px;
     border-bottom: 0;
+  }
+
+  .practice-tools {
+    grid-area: 1 / 2 / span 2;
+    align-self: start;
+  }
+
+  .practice-tools > button {
+    width: 20px;
+    min-height: 22px;
   }
 
   .preview-source {
@@ -887,7 +975,8 @@ footer.bar {
   }
 
   /* Keep the complete scope available to assistive technology. */
-  .preview-scope-full {
+  .preview-scope-full,
+  .playback-position[data-counting] .preview-tempo-full {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -896,7 +985,8 @@ footer.bar {
     clip-path: inset(50%);
   }
 
-  .preview-scope-short {
+  .preview-scope-short,
+  .preview-tempo-short {
     display: inline;
   }
 
@@ -910,6 +1000,7 @@ footer.bar {
 
   .preview-details {
     position: relative;
+    grid-column: 1;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: repeat(2, 11px);
@@ -924,8 +1015,19 @@ footer.bar {
     grid-area: 1 / 1 / 2 / -1;
   }
 
-  .playback-position[data-active] .preview-coordinates {
+  .playback-position[data-active]:not([data-counting]) .preview-coordinates {
     padding-inline-end: 50%;
+  }
+
+  .playback-position[data-counting] .preview-details {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .playback-position[data-counting] .preview-tempo {
+    position: static;
+    grid-area: 2 / 1;
+    max-width: none;
   }
 
   .preview-navigation,

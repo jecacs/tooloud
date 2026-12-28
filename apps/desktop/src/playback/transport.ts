@@ -1,22 +1,28 @@
 import type {
   PerformedContext,
   PlaybackCursor,
+  PlaybackState,
   PlaybackTime,
   Preview,
+  PreviewAnchor,
   PreviewBar,
   PreviewBarContext,
   PreviewHold,
 } from "./player.ts";
 import {
+  type ClickTick,
+  checkedClicks,
   checkedPhase,
   DEFAULT_PREVIEW_SPEED,
   effectiveTempo,
   gcd,
+  hasClickFields,
   integer,
   invalidPractice,
   isRecord,
   MAX_BAR_RANGE,
   optionalTokens,
+  type PracticeClicks,
   type PracticeScope,
   type PreviewLoop,
   type PreviewSpeed,
@@ -30,6 +36,8 @@ const LOOKAHEAD_SECONDS = 0.1;
 const LEAD_SECONDS = 0.03;
 const LEVEL_RAMP_SECONDS = 0.015;
 const DEAD_STROKE_MILLISECONDS = 60;
+const CLICK_MILLISECONDS = 14;
+const COUNT_BEATS = [0, 1, 2, 3, 4] as const;
 const MAX_QUEUED_VOICES = 256;
 const MAX_ACTIVE_VOICES = 64;
 const MAX_SOUNDING_PARTS = 32;
@@ -45,8 +53,8 @@ export { MAX_BAR_RANGE, type PreviewLoop } from "./practice.ts";
 
 interface Voice {
   readonly source: AudioScheduledSourceNode;
-  readonly envelope: GainNode;
   readonly endFrame: number;
+  envelope?: GainNode;
 }
 
 interface Position {
@@ -56,6 +64,16 @@ interface Position {
   readonly time?: PlaybackTime;
   readonly performed?: PerformedContext;
   readonly compatibility?: true;
+}
+
+interface CountPosition {
+  readonly bar: null;
+  readonly progress: 0;
+  readonly countBeat: NonNullable<PlaybackState["countBeat"]>;
+  readonly time?: never;
+  readonly cursor?: never;
+  readonly performed?: never;
+  readonly compatibility?: never;
 }
 
 interface Timeline {
@@ -71,6 +89,7 @@ interface Timeline {
   readonly compatibility: boolean;
   readonly scoped: boolean;
   readonly clock: PreviewClock;
+  readonly clicks?: PracticeClicks;
   readonly tokens?: {
     readonly bars: readonly number[];
     readonly context: readonly (readonly number[])[] | undefined;
@@ -144,6 +163,7 @@ interface PartBus {
 
 /** One bounded graph and a rolling window on the audio sample clock. */
 export class PreviewTransport {
+  private readonly lead: number;
   private readonly origin: number;
   private readonly firstAttack: number | undefined;
   private readonly master: SmoothedGain;
@@ -152,8 +172,13 @@ export class PreviewTransport {
   private readonly buses = new Map<string, PartBus>();
   private readonly voices = new Set<Voice>();
   private stroke: AudioBuffer | undefined;
+  private clickBuffers: readonly [regular: AudioBuffer, accent: AudioBuffer] | undefined;
   private nextHold = 0;
+  private nextClick = 0;
+  private nextCount = 0;
   private connected = false;
+  private attaching = false;
+  private disposed = false;
   private queuedPass: FramePass;
   private anchored: { pass: number; occurrence: number; anchors: NonNullable<Preview["cursor"]>[number] } | undefined;
   private tempo: { authored: string; effective: string } | undefined;
@@ -183,9 +208,12 @@ export class PreviewTransport {
         right.node.connect(stereo, 0, 1);
         this.buses.set(part, { left, right });
       }
-      this.origin = checkedFrame(this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate));
+      this.lead = checkedFrame(this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate));
+      this.origin = checkedFrame(this.lead + (timeline.clicks?.count.at(-1)?.end ?? 0));
       const first = timeline.holds[0];
-      this.firstAttack = first && this.outputFrame(this.queuedPass, first.start, first.startToken);
+      this.firstAttack = timeline.clicks
+        ? this.lead
+        : first && this.outputFrame(this.queuedPass, first.start, first.startToken);
     } catch (error) {
       this.disconnectMix();
       throw error;
@@ -206,35 +234,62 @@ export class PreviewTransport {
     }
   }
 
-  update(checkOutput?: () => void): Position | undefined {
+  update(checkOutput?: () => void): Position | CountPosition | undefined {
+    this.checkLive(checkOutput);
     const nowFrame = this.clock();
     const elapsed = Math.max(0, nowFrame - this.origin);
     for (const voice of this.voices) {
       if (voice.endFrame <= nowFrame) this.forget(voice);
     }
+    this.checkLive(checkOutput);
 
-    const { holds, looping, length, clock } = this.timeline;
+    const { clicks, holds, looping, length, clock } = this.timeline;
     const horizon = checkedFrame(nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate));
-    let hold = holds[this.nextHold];
-    while (hold) {
-      const pass = this.queuedPass;
-      const start = this.outputFrame(pass, hold.start, hold.startToken);
-      if (start < nowFrame) throw new Error(UNDERRUN);
-      if (start >= horizon || this.voices.size >= MAX_QUEUED_VOICES) break;
-      const end = this.outputFrame(pass, hold.end, hold.endToken);
-      this.sound(hold, start, end, checkOutput);
-      this.nextHold += 1;
-      if (looping && this.nextHold === holds.length) {
+    for (let count = clicks?.count[this.nextCount]; count; count = clicks?.count[this.nextCount]) {
+      const start = checkedFrame(this.lead + count.start);
+      if (!this.inWindow(start, nowFrame, horizon)) break;
+      this.soundClick(count, start, checkedFrame(this.lead + count.end), checkOutput);
+      this.nextCount += 1;
+    }
+
+    while (!clicks?.count[this.nextCount]) {
+      const hold = holds[this.nextHold];
+      const click = clicks?.running[this.nextClick];
+      if (!hold && !click) {
+        if (!looping) break;
+        this.queuedPass = clock.atPass(checkedFrame(this.queuedPass.index + 1));
         this.nextHold = 0;
-        this.queuedPass = clock.atPass(checkedFrame(pass.index + 1));
+        this.nextClick = 0;
+        continue;
       }
-      hold = holds[this.nextHold];
+
+      const pass = this.queuedPass;
+      const holdStart = hold ? this.outputFrame(pass, hold.start, hold.startToken) : Number.POSITIVE_INFINITY;
+      const clickStart = click ? this.outputFrame(pass, click.start, click.token) : Number.POSITIVE_INFINITY;
+      if (!this.inWindow(Math.min(holdStart, clickStart), nowFrame, horizon)) break;
+      if (click && clickStart <= holdStart) {
+        this.soundClick(click, clickStart, this.outputFrame(pass, click.end, click.endToken), checkOutput);
+        this.nextClick += 1;
+      } else if (hold) {
+        this.soundHold(hold, holdStart, this.outputFrame(pass, hold.end, hold.endToken), checkOutput);
+        this.nextHold += 1;
+      }
     }
 
     if (!looping && elapsed >= length) return undefined;
+    if (clicks?.count.length && nowFrame < this.origin) {
+      const beat = clicks.count.findLastIndex(({ start }) => nowFrame >= this.lead + start) + 1;
+      if (!this.connected) this.attach(checkOutput);
+      return { bar: null, progress: 0, countBeat: COUNT_BEATS[beat] ?? 0 };
+    }
     const position = this.position(clock.atElapsed(elapsed), elapsed, nowFrame >= this.origin);
     if (!this.connected) this.attach(checkOutput);
     return position;
+  }
+
+  private inWindow(start: number, now: number, horizon: number): boolean {
+    if (start < now) throw new Error(UNDERRUN);
+    return start < horizon && this.voices.size < MAX_QUEUED_VOICES;
   }
 
   private attach(checkOutput?: () => void): void {
@@ -243,20 +298,29 @@ export class PreviewTransport {
     const { node } = this.master;
     this.master.silence();
     this.attachmentTime(checkOutput);
+    this.attaching = true;
     try {
       node.connect(this.context.destination);
       this.master.restore(this.attachmentTime(checkOutput));
+      this.checkLive(checkOutput);
       this.connected = true;
     } catch (error) {
-      node.disconnect();
+      if (this.disposed) {
+        node.disconnect();
+      } else {
+        this.attaching = false;
+        this.dispose();
+      }
       throw error;
+    } finally {
+      this.attaching = false;
     }
   }
 
   private attachmentTime(checkOutput?: () => void): number {
     const { currentTime, sampleRate } = this.context;
     checkedFrame(Math.round(currentTime * sampleRate));
-    checkOutput?.();
+    this.checkLive(checkOutput);
     if (this.firstAttack !== undefined && currentTime > this.firstAttack / sampleRate) {
       throw new Error(UNDERRUN);
     }
@@ -320,27 +384,23 @@ export class PreviewTransport {
       this.anchored = {
         pass: pass.index,
         occurrence,
-        anchors: anchors.map(([onset, frame, fraction], index) => {
-          const token = tokens[index];
-          if (token === undefined) throw invalidPractice();
-          return [onset, PreviewClock.within(pass, frame, token), fraction];
-        }),
+        anchors: Object.freeze(
+          anchors.map(([onset, frame, fraction], index) => {
+            const token = tokens[index];
+            if (token === undefined) throw invalidPractice();
+            return Object.freeze<PreviewAnchor>([onset, PreviewClock.within(pass, frame, token), fraction]);
+          }),
+        ),
       };
     }
     return this.anchored.anchors;
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.disconnectMix();
-    for (const voice of this.voices) {
-      try {
-        voice.source.stop();
-      } catch {
-        // The output is detached. Retire the other voices even if Stop fails.
-      } finally {
-        this.forget(voice);
-      }
-    }
+    for (const voice of this.voices) this.forget(voice, true);
   }
 
   private createGain(value: number): SmoothedGain {
@@ -350,7 +410,10 @@ export class PreviewTransport {
   }
 
   private disconnectMix(): void {
-    for (const node of this.mixNodes) node.disconnect();
+    // A reentrant Stop cannot detach a destination connection that is still in flight.
+    for (const node of this.mixNodes) {
+      if (!this.attaching || node !== this.master.node) node.disconnect();
+    }
     this.mixNodes.length = 0;
     this.buses.clear();
   }
@@ -359,7 +422,7 @@ export class PreviewTransport {
     return checkedFrame(Math.round(this.context.currentTime * this.context.sampleRate));
   }
 
-  private sound(hold: PreviewHold, startFrame: number, endFrame: number, beforeStart?: () => void): void {
+  private soundHold(hold: PreviewHold, startFrame: number, endFrame: number, checkOutput?: () => void): void {
     const bus = this.buses.get(hold.part);
     if (!bus) throw new Error("MIDI preview returned an invalid track route.");
     const { sampleRate } = this.context;
@@ -377,16 +440,16 @@ export class PreviewTransport {
     const decay = Math.min(0.075, (length - attack - release) / 2);
 
     const source = stroke ? this.context.createBufferSource() : this.context.createOscillator();
-    let envelope: GainNode | undefined;
-    let started = false;
-    try {
+    const voice: Voice = { source, endFrame };
+    this.schedule(voice, startFrame, checkOutput, () => {
       if ("frequency" in source) {
         source.type = "triangle";
         source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
       } else {
         source.buffer = stroke ?? null;
       }
-      envelope = this.context.createGain();
+      const envelope = this.context.createGain();
+      voice.envelope = envelope;
       envelope.gain.setValueAtTime(0, start);
       envelope.gain.linearRampToValueAtTime(peak, start + attack);
       envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
@@ -395,32 +458,94 @@ export class PreviewTransport {
       source.connect(envelope);
       envelope.connect(bus.left.node);
       envelope.connect(bus.right.node);
+    });
+  }
+
+  private soundClick(tick: ClickTick, startFrame: number, boundary: number, checkOutput?: () => void): void {
+    this.clickBuffers ??= [clickBuffer(this.context, 0.43), clickBuffer(this.context, 0.75)];
+    const buffer = tick.accent ? this.clickBuffers[1] : this.clickBuffers[0];
+    const naturalEnd = checkedFrame(startFrame + buffer.length);
+    const endFrame = Math.min(boundary, naturalEnd);
+    this.checkLive(checkOutput);
+    const source = this.context.createBufferSource();
+    const voice: Voice = { source, endFrame };
+    this.schedule(voice, startFrame, checkOutput, () => {
+      source.buffer = buffer;
+      if (endFrame === naturalEnd) {
+        source.connect(this.master.node);
+      } else {
+        // A very short beat can end before the buffer's natural decay.
+        const { sampleRate } = this.context;
+        const end = endFrame / sampleRate;
+        const release = Math.min(0.002, (endFrame - startFrame) / (2 * sampleRate));
+        const envelope = this.context.createGain();
+        voice.envelope = envelope;
+        envelope.gain.setValueAtTime(1, end - release);
+        envelope.gain.linearRampToValueAtTime(0, end);
+        source.connect(envelope);
+        envelope.connect(this.master.node);
+      }
+    });
+  }
+
+  private checkLive(checkOutput?: () => void): void {
+    checkOutput?.();
+    if (this.disposed) throw new Error("Audio output was interrupted.");
+  }
+
+  private schedule(voice: Voice, startFrame: number, checkOutput: (() => void) | undefined, connect: () => void): void {
+    const { source, endFrame } = voice;
+    const { sampleRate } = this.context;
+    const start = startFrame / sampleRate;
+    let attemptedStart = false;
+    try {
+      this.checkLive(checkOutput);
+      connect();
       // The audio clock may advance while this voice is being set up.
       if (this.context.currentTime > start) throw new Error(UNDERRUN);
-      beforeStart?.();
+      this.checkLive(checkOutput);
+      attemptedStart = true;
       source.start(start);
-      started = true;
-      source.stop(end);
-      const voice = { source, envelope, endFrame };
+      this.checkLive(checkOutput);
+      source.stop(endFrame / sampleRate);
+      this.checkLive(checkOutput);
       source.onended = () => this.forget(voice);
       this.voices.add(voice);
     } catch (error) {
-      try {
-        if (started) source.stop();
-      } finally {
-        source.disconnect();
-        envelope?.disconnect();
-      }
+      this.retire(voice, attemptedStart);
       throw error;
     }
   }
 
-  private forget(voice: Voice): void {
-    if (!this.voices.delete(voice)) return;
+  private forget(voice: Voice, stop = false): void {
+    if (this.voices.delete(voice)) this.retire(voice, stop);
+  }
+
+  private retire(voice: Voice, stop: boolean): void {
     voice.source.onended = null;
     voice.source.disconnect();
-    voice.envelope.disconnect();
+    voice.envelope?.disconnect();
+    if (!stop) return;
+    try {
+      voice.source.stop();
+    } catch {
+      // The voice is detached. Retire the other voices even if Stop fails.
+    }
   }
+}
+
+function clickBuffer(context: BaseAudioContext, level: number): AudioBuffer {
+  const { sampleRate } = context;
+  const length = Math.ceil((sampleRate * CLICK_MILLISECONDS) / 1000);
+  const buffer = context.createBuffer(1, length, sampleRate);
+  const samples = buffer.getChannelData(0);
+  // Two damped partials give this short percussion strike a sharp attack.
+  for (let frame = 0; frame < length; frame += 1) {
+    const seconds = frame / sampleRate;
+    const strike = 0.65 * Math.sin(2 * Math.PI * 1520 * seconds) + 0.35 * Math.sin(2 * Math.PI * 2670 * seconds);
+    samples[frame] = level * strike * (1 - frame / (length - 1)) ** 4;
+  }
+  return buffer;
 }
 
 function deadStrokeFrames(rate: number): number {
@@ -454,9 +579,15 @@ export function transportFor(
   scope?: PracticeScope,
   beforeGraph?: () => void,
 ): PreviewTransport {
-  const { holds: effectiveHolds, polyphony, parts } = validate(preview, context.sampleRate, scope !== undefined);
-  const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
-  const bar = preview.bars[firstBar];
+  const {
+    bars,
+    endFrame,
+    holds: effectiveHolds,
+    polyphony,
+    parts,
+  } = validate(preview, context.sampleRate, scope !== undefined);
+  const firstBar = bars.findIndex((bar) => bar.number === startBar);
+  const bar = bars[firstBar];
   if (!bar) throw new Error("This bar has no performed occurrence.");
   const looping = loop !== false;
   const lastNumber = typeof loop === "object" ? loop.throughBar : startBar;
@@ -467,7 +598,7 @@ export function transportFor(
   let last = firstBar;
   let to = bar.end;
   for (let offset = 1; offset < count; offset += 1) {
-    const next = preview.bars[firstBar + offset];
+    const next = bars[firstBar + offset];
     if (next?.number !== startBar + offset) {
       throw new Error(`Bars ${startBar}–${lastNumber} are not consecutive from the first performed bar ${startBar}.`);
     }
@@ -476,8 +607,8 @@ export function transportFor(
   }
   const from = bar.start;
   if (!looping) {
-    last = preview.bars.length - 1;
-    to = preview.endFrame;
+    last = bars.length - 1;
+    to = endFrame;
   }
   const holds = effectiveHolds.flatMap((hold) =>
     hold.end <= from || hold.start >= to
@@ -506,13 +637,23 @@ export function transportFor(
       : undefined;
   const length = to - from;
   const phase = received?.mode === "fractional" ? received.phase : undefined;
-  const selectedBars = preview.bars.slice(firstBar, last + 1);
+  const selectedBars = bars.slice(firstBar, last + 1);
   const projection =
     received?.mode === "fractional"
       ? checkedPhase(received.phase, selectedBars, effectiveHolds, received.peak, deadStrokeFrames(context.sampleRate))
       : undefined;
-  let cursor = validCursor(preview.cursor, preview.bars);
-  let contexts = validContexts(preview.context, preview.bars);
+  const clicks =
+    scope?.click && received
+      ? checkedClicks(
+          scope.click,
+          received.beats,
+          selectedBars,
+          phase?.beats,
+          scope.click === "countIn" ? undefined : projection,
+        )
+      : undefined;
+  let cursor = validCursor(preview.cursor, bars);
+  let contexts = validContexts(preview.context, bars);
   let tokens: Timeline["tokens"];
   if (phase && projection) {
     tokens = {
@@ -540,18 +681,19 @@ export function transportFor(
     if (!tokens.context) contexts = undefined;
   }
   const timeline: Timeline = {
-    bars: preview.bars,
+    bars,
     first: firstBar,
     last,
     from,
     length,
     looping,
     holds: projection?.holds ?? holds,
-    endFrame: preview.endFrame,
+    endFrame,
     percent: scope?.percent ?? DEFAULT_PREVIEW_SPEED,
     compatibility: received?.mode === "compatibility",
     scoped: received !== undefined,
     clock: new PreviewClock(length, projection),
+    ...(clicks ? { clicks } : {}),
     cursor,
     contexts,
     ...(tokens ? { tokens } : {}),
@@ -599,38 +741,37 @@ function trackLevels(settings: ReturnType<TrackMix["get"]>, soloed: boolean): re
   return [gain * (1 - Math.max(0, pan)), gain * (1 + Math.min(0, pan))];
 }
 
-function validate(
-  preview: Preview,
-  rate: number,
-  scoped: boolean,
-): { holds: PreviewHold[]; polyphony: number; parts: ReadonlySet<string> } {
+function validate(preview: Preview, rate: number, scoped: boolean) {
   const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
   if (
     !isRecord(preview) ||
     Object.hasOwn(preview, "phase") ||
+    hasClickFields(preview) ||
     preview.rate !== rate ||
-    !integer(rate, 32_000, 192_000) ||
-    !integer(preview.endFrame, 1, rate * 600) ||
-    !Array.isArray(preview.holds) ||
-    !integer(preview.holds.length, 1, 16_384) ||
-    !Array.isArray(preview.bars) ||
-    !integer(preview.bars.length, 1, MAX_PERFORMED_BARS)
+    !integer(rate, 32_000, 192_000)
   ) {
     throw invalid();
   }
-  let end = 0;
-  for (const bar of preview.bars) {
-    if (
-      !isRecord(bar) ||
-      bar.start !== end ||
-      !integer(bar.end, end + 1, preview.endFrame) ||
-      !integer(bar.number, 1, 65_536)
-    ) {
-      throw invalid();
-    }
-    end = bar.end;
+  const { endFrame, holds: offeredHolds, bars: offeredBars } = preview;
+  if (
+    !integer(endFrame, 1, rate * 600) ||
+    !Array.isArray(offeredHolds) ||
+    !integer(offeredHolds.length, 1, 16_384) ||
+    !Array.isArray(offeredBars) ||
+    !integer(offeredBars.length, 1, MAX_PERFORMED_BARS)
+  ) {
+    throw invalid();
   }
-  if (end !== preview.endFrame) throw invalid();
+  const bars: PreviewBar[] = [];
+  let end = 0;
+  for (const bar of offeredBars) {
+    if (!isRecord(bar)) throw invalid();
+    const { start, end: boundary, number } = bar;
+    if (start !== end || !integer(boundary, end + 1, endFrame) || !integer(number, 1, 65_536)) throw invalid();
+    bars.push({ start, end: boundary, number });
+    end = boundary;
+  }
+  if (end !== endFrame) throw invalid();
 
   // Scoped replies already cap Dead at its original attack. Older previews
   // still need the cap before slicing and normalization.
@@ -638,7 +779,7 @@ function validate(
   let priorStart = 0;
   const parts = new Set<string>();
   const holds: PreviewHold[] = [];
-  for (const hold of preview.holds) {
+  for (const hold of offeredHolds) {
     if (!isRecord(hold) || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
     const { part, key, velocity, start, end, dead } = hold;
     parts.add(part);
@@ -647,8 +788,8 @@ function validate(
       (Object.hasOwn(hold, "dead") && dead !== true) ||
       !integer(key, 0, 127) ||
       !integer(velocity, 1, 127) ||
-      !integer(start, priorStart, preview.endFrame) ||
-      !integer(end, start + 1, preview.endFrame)
+      !integer(start, priorStart, endFrame) ||
+      !integer(end, start + 1, endFrame)
     ) {
       throw invalid();
     }
@@ -672,7 +813,7 @@ function validate(
     polyphony = Math.max(polyphony, index + 1 - released);
   }
   if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
-  return { holds, polyphony, parts };
+  return { bars, endFrame, holds, polyphony, parts };
 }
 
 function performedAt(
@@ -697,24 +838,16 @@ function performedAt(
 /** Drop a suspect projection as a unit, independently of cursor and sound. */
 function validContexts(contexts: unknown, bars: readonly PreviewBar[]): Preview["context"] {
   if (!Array.isArray(contexts) || contexts.length !== bars.length) return undefined;
+  const checked: PreviewBarContext[] = [];
   let remaining = MAX_CONTEXT_CUTS;
   for (const [index, bar] of bars.entries()) {
     const context: unknown = contexts[index];
-    if (
-      !context ||
-      typeof context !== "object" ||
-      Array.isArray(context) ||
-      !("meter" in context) ||
-      !validMeter(context.meter) ||
-      !("cuts" in context) ||
-      !Array.isArray(context.cuts) ||
-      context.cuts.length < 1 ||
-      context.cuts.length > remaining
-    ) {
-      return undefined;
-    }
+    if (!isRecord(context)) return undefined;
     const { cuts } = context;
+    const meter = validMeter(context.meter);
+    if (meter === undefined || !Array.isArray(cuts) || cuts.length < 1 || cuts.length > remaining) return undefined;
     remaining -= cuts.length;
+    const checkedCuts: PreviewBarContext["cuts"][number][] = [];
     let last = bar.start - 1;
     for (const cut of cuts) {
       if (!Array.isArray(cut) || cut.length !== 2) return undefined;
@@ -728,24 +861,23 @@ function validContexts(contexts: unknown, bars: readonly PreviewBar[]): Preview[
         return undefined;
       }
       last = frame;
+      checkedCuts.push([frame, quarterTempo]);
     }
-    if (cuts[0][0] !== bar.start) return undefined;
+    if (checkedCuts[0]?.[0] !== bar.start) return undefined;
+    checked.push({ meter, cuts: checkedCuts });
   }
-  return contexts;
+  return checked;
 }
 
-function validMeter(meter: unknown): boolean {
-  if (meter === null) return true;
-  if (typeof meter !== "object" || Array.isArray(meter) || !("beats" in meter) || !("unit" in meter)) return false;
+function validMeter(meter: unknown): PreviewBarContext["meter"] | undefined {
+  if (meter === null) return null;
+  if (!isRecord(meter)) return undefined;
   const { beats, unit } = meter;
-  return (
-    typeof beats === "number" &&
-    Number.isInteger(beats) &&
-    beats >= 1 &&
-    beats <= 255 &&
-    typeof unit === "number" &&
-    [1, 2, 4, 8, 16, 32, 64].includes(unit)
-  );
+  if (!integer(beats, 1, 255) || typeof unit !== "number" || ![1, 2, 4, 8, 16, 32, 64].includes(unit)) {
+    return undefined;
+  }
+  // The transport can publish this owned meter on successive positions.
+  return Object.freeze({ beats, unit });
 }
 
 type Rational = readonly [numerator: bigint, denominator: bigint];
@@ -772,11 +904,13 @@ function wireRational(text: unknown, limit: number, allowZero: boolean): Rationa
 /** A malformed or unavailable display map leaves the audio plan intact. */
 function validCursor(cursor: unknown, bars: readonly PreviewBar[]): Preview["cursor"] {
   if (!Array.isArray(cursor) || cursor.length !== bars.length) return undefined;
+  const checked: (readonly PreviewAnchor[])[] = [];
   let remaining = MAX_CURSOR_ANCHORS;
   for (const [index, bar] of bars.entries()) {
     const anchors: unknown = cursor[index];
     if (!Array.isArray(anchors) || anchors.length < 2 || anchors.length > remaining) return undefined;
     remaining -= anchors.length;
+    const row: PreviewAnchor[] = [];
     let lastFrame = bar.start - 1;
     let lastFraction = -1;
     let previous: Rational | undefined;
@@ -802,11 +936,14 @@ function validCursor(cursor: unknown, bars: readonly PreviewBar[]): Preview["cur
       previous = rational;
       lastFrame = frame;
       lastFraction = fraction;
+      row.push(Object.freeze<PreviewAnchor>([onset, frame, fraction]));
     }
-    const first = anchors[0];
-    if (first[0] !== "0" || first[1] !== bar.start || first[2] !== 0 || lastFrame !== bar.end || lastFraction !== 1) {
+    const first = row[0];
+    if (first?.[0] !== "0" || first[1] !== bar.start || first[2] !== 0 || lastFrame !== bar.end || lastFraction !== 1) {
       return undefined;
     }
+    // Positions reuse accepted anchor rows until the audible occurrence changes.
+    checked.push(Object.freeze(row));
   }
-  return cursor;
+  return checked;
 }

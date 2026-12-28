@@ -2,6 +2,7 @@ import {
   DEFAULT_PREVIEW_SPEED,
   type PracticeReceipt,
   type PracticeScope,
+  type PreviewClick,
   type PreviewLoop,
   type PreviewSpeed,
   previewScope,
@@ -79,6 +80,7 @@ export interface PlaybackState {
   readonly time?: PlaybackTime;
   readonly performed?: PerformedContext;
   readonly compatibility?: true;
+  readonly countBeat?: 0 | 1 | 2 | 3 | 4;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -98,10 +100,19 @@ function checkDeadline(deadline: number): void {
   if (performance.now() >= deadline) throw startTimedOut();
 }
 
+function closeContext(context: AudioContext): void {
+  if (context.state !== "closed") {
+    void context.close().catch(() => {
+      // The output was already detached and its voices were disconnected.
+    });
+  }
+}
+
 /** Owns one Web Audio output for each explicit Play gesture. */
 export class Player {
   private output: Output | undefined;
   private disposed = false;
+  private activation = 0;
   private level = 1;
   private trackMix: TrackMix | undefined;
 
@@ -121,7 +132,7 @@ export class Player {
     try {
       output.transport?.setLevel(gain);
     } catch (error) {
-      this.fail(error);
+      if (this.output === output) this.fail(error);
     }
   }
 
@@ -134,7 +145,7 @@ export class Player {
     try {
       output.transport?.setTrackMix(mix);
     } catch (error) {
-      this.fail(error);
+      if (this.output === output) this.fail(error);
     }
   }
 
@@ -144,16 +155,23 @@ export class Player {
     startBar: number,
     loopBar: PreviewLoop,
     percent: PreviewSpeed = DEFAULT_PREVIEW_SPEED,
+    click?: PreviewClick,
   ): Promise<void> {
     if (this.disposed) return;
     const deadline = performance.now() + START_TIMEOUT_MS;
+    const activation = ++this.activation;
     this.release();
+    if (this.activation !== activation) return;
     let output: Output | undefined;
     try {
-      const practice = previewScope(startBar, loopBar, percent);
+      const practice = previewScope(startBar, loopBar, percent, click);
       const loop = practice?.throughBar == null ? false : { throughBar: practice.throughBar };
       if (typeof AudioContext !== "function") throw new Error("Audio output is unavailable.");
       const context = new AudioContext();
+      if (this.activation !== activation) {
+        closeContext(context);
+        return;
+      }
       let cancel = () => {};
       const cancelled = new Promise<undefined>((resolve) => {
         cancel = () => resolve(undefined);
@@ -170,6 +188,10 @@ export class Player {
       };
       // WebKit requires this call within the initiating user gesture.
       const resumed = context.resume();
+      if (this.output !== run) {
+        void resumed.catch(() => {});
+        return;
+      }
       const timeout = new Promise<never>((_, reject) => {
         run.timer = setTimeout(() => reject(startTimedOut()), Math.max(0, deadline - performance.now()));
       });
@@ -181,16 +203,12 @@ export class Player {
       if (context.state !== "running") throw new Error("Audio output could not start.");
       hasResumed = true;
 
-      const request: PreviewCall = { session, revision, rate: context.sampleRate, ...(practice ? { practice } : {}) };
+      const rate = context.sampleRate;
+      const request: PreviewCall = { session, revision, rate, ...(practice ? { practice } : {}) };
       const preview = await Promise.race([this.prepare(request), cancelled, timeout]);
       if (this.output !== run) return;
       checkDeadline(deadline);
-      if (
-        !preview ||
-        preview.session !== session ||
-        preview.revision !== revision ||
-        preview.rate !== context.sampleRate
-      ) {
+      if (!preview || preview.session !== session || preview.revision !== revision || preview.rate !== rate) {
         throw new Error("MIDI preview does not match the requested score or output rate.");
       }
 
@@ -207,17 +225,19 @@ export class Player {
       clearTimeout(run.timer);
       this.tick(run, deadline);
     } catch (error) {
-      if (this.output === output) this.fail(error);
+      if (this.activation === activation && this.output === output) this.fail(error);
     }
   }
 
   stop(): void {
+    const activation = ++this.activation;
     this.release();
-    if (!this.disposed) this.changed(idle);
+    if (this.activation === activation && !this.disposed) this.changed(idle);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.activation += 1;
     this.release();
   }
 
@@ -245,7 +265,9 @@ export class Player {
   }
 
   private fail(error: unknown): void {
+    const activation = ++this.activation;
     this.release();
+    if (this.activation !== activation) return;
     const message =
       error && typeof error === "object" && "message" in error && typeof error.message === "string"
         ? error.message
@@ -261,10 +283,6 @@ export class Player {
     output.cancel();
     output.context.onstatechange = null;
     output.transport?.dispose();
-    if (output.context.state !== "closed") {
-      void output.context.close().catch(() => {
-        // The output was already detached and its voices were disconnected.
-      });
-    }
+    closeContext(output.context);
   }
 }

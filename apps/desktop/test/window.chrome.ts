@@ -707,7 +707,7 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Fixed page width",
       "Undo",
     ].map(button),
-    ...["Play MIDI preview", "Next bar", "Loop bar"].map((name) =>
+    ...["Play MIDI preview", "Next bar", "Count-in", "Metronome", "Loop bar"].map((name) =>
       transport.getByRole("button", { name, exact: true }),
     ),
     transport.getByRole("combobox", { name: "Preview speed", exact: true }),

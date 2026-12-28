@@ -1297,10 +1297,11 @@ fn practice_step_wire_fixture() {
     });
     let before = host.answer(&read.to_string());
     let mut fixtures = Vec::new();
+    let mut click_fixtures = Vec::new();
     for (rate, percent, axis, starts, inner_cuts) in [
         (
-            44_100,
-            100,
+            44_100u32,
+            100u8,
             [57_942, 81_358, 101_556, 123_606, 145_656],
             [0, 87_714, 175_428, 263_143, 8_771_440],
             [286_559, 306_757],
@@ -1383,11 +1384,73 @@ fn practice_step_wire_fixture() {
                 expected
             );
         }
-        fixtures.push(json!({"request":request,"response":response}));
+        for click in ["countIn", "metronome", "both"] {
+            let mut request = request.clone();
+            request["practice"]["click"] = json!(click);
+            let response: Value = serde_json::from_str(&host.answer(&request.to_string())).unwrap();
+            assert!(response.get("ok").is_some(), "{response}");
+            let clicked = &response["ok"];
+            let practice = &clicked["practice"];
+            assert_eq!(practice["click"], click);
+            assert_eq!(practice["first"], 1);
+            assert_eq!(practice["last"], 1);
+            assert_eq!(practice["peak"], 1);
+            assert_eq!(practice["beats"], json!([&axis[..4]]));
+            for field in ["rate", "endFrame", "bars", "holds", "context", "cursor"] {
+                assert_eq!(clicked[field], plan[field], "{field}");
+            }
+            if click == "countIn" {
+                assert_eq!(practice["phase"], *phase);
+            } else {
+                let click_phase = &practice["phase"];
+                let beats = &click_phase["beats"][0].as_array().unwrap();
+                assert_eq!(beats.len(), 4);
+                assert_eq!(beats[0], phase["bars"][0]);
+                let mut without_beats = click_phase.clone();
+                without_beats.as_object_mut().unwrap().remove("beats");
+                assert_eq!(without_beats, *phase);
+
+                // Independently integrate the authored QPM segments with a
+                // common denominator and round exactly once at each edge.
+                let percent = u64::from(percent);
+                let units = percent * 137 * 113 * 131 * 120;
+                let quarter = |qpm| u64::from(rate) * 6_000 * (units / (percent * qpm));
+                let round = |value| (value + units / 2) / units;
+                let prefix = 3 * quarter(137);
+                let offsets = [
+                    0,
+                    quarter(113),
+                    quarter(113) + quarter(131),
+                    quarter(113) + quarter(131) + quarter(120),
+                    quarter(113) + quarter(131) + 2 * quarter(120),
+                ];
+                for pass in 0..=100 {
+                    let before_pass = prefix + pass * offsets[4];
+                    for (i, token) in beats.iter().chain([&phase["bars"][1]]).enumerate() {
+                        assert_eq!(
+                            project_edge(pass, axis[i], token),
+                            round(before_pass + offsets[i]) - round(prefix),
+                            "{rate} Hz, {percent}%, pass {pass}, edge {i}"
+                        );
+                    }
+                }
+            }
+            if percent == 70 {
+                click_fixtures.push(json!({"request":request,"response":response}));
+            }
+        }
+        let fixture = json!({"request":request,"response":response});
+        if percent == 70 {
+            click_fixtures.push(fixture.clone());
+        }
+        fixtures.push(fixture);
     }
     assert_eq!(host.answer(&read.to_string()), before);
     if let Some(path) = std::env::var_os("TOO_LOUD_PRACTICE_STEP_DTO") {
         std::fs::write(path, serde_json::to_vec(&fixtures).unwrap()).unwrap();
+    }
+    if let Some(path) = std::env::var_os("TOO_LOUD_PRACTICE_CLICK_STEP_DTO") {
+        std::fs::write(path, serde_json::to_vec(&click_fixtures).unwrap()).unwrap();
     }
 }
 

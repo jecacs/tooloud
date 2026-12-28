@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**28 December 2026 · Count-in and metronome on Linux.** Loop the opening bar of **Guitar duo** at **50%**. Turn on [both practice tools](compatibility/practice-click.md). Check [four count beats, one click at the first note and no extra count on the next pass](../apps/desktop/test/practice-tools.chrome.ts). The editor and the project keep the written tempo.
+
 **28 December 2026 · GP7 dynamics on Linux.** Import [one guitar with changing written dynamics](compatibility/gp7-dynamics.md). The editor retains the silent rest mark and displays the two attack levels. Check the [linked fret edit and saved reopen](../apps/desktop/test/import-dynamics.chrome.ts).
 
 **28 December 2026 · Incoming ties on Linux.** In a chain, [remove only the incoming tie](compatibility/tie-editing.md#remove-an-incoming-tie) on the first beat of a new page. Check the [linked staff and TAB](../apps/desktop/test/incoming-tie.chrome.ts), unchanged next tie, Undo, Redo and saved reopen.
@@ -414,7 +416,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-26 | UI-07a · Sections on Linux | [Edit a printed name](../apps/desktop/test/section-ink.chrome.ts) by pointer or keyboard while retaining the selected note | Each mark still has one text field. |
 | 2026-12-28 | UI-04b · Imported passage on Linux | [Copy a tied chord between occupied beats in voice 4](../apps/desktop/test/import-voice-passage.chrome.ts) and check the same two voices in a new process | Editing several voices at once and macOS gestures remain open |
 | 2026-12-28 | A1a · Native admission on Linux | [Check generation and written intent](compatibility/a1-score-plan.md#written-intent-at-native-start) before [worker preparation](../native/audio-host/tests/score_plan.rs) | Written playback realization and physical audio remain open |
-| 2026-12-28 | UI-03a · Relative speed on Linux | [Practise at seven fixed percentages](compatibility/practice-speed.md) with one range and clock per Play | Progressive practice, click, physical audio and Apple Silicon remain open |
+| 2026-12-28 | UI-03a · Relative speed on Linux | [Practise at seven fixed percentages](compatibility/practice-speed.md) with one range and clock per Play | Progressive practice, physical audio and Apple Silicon remain open |
+| 2026-12-28 | UI-03a · Count-in and metronome on Linux | [Practise full 4/4 bars](compatibility/practice-click.md) with one optional count and an independent recurring click | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
 | 2026-12-28 | P1 · Read-only score comparison on Linux | [Review two Saves](compatibility/saved-version-review.md), including after reopening and during further editing | Larger pairs, media, desktop restore and Apple Silicon qualification remain open |
 | 2026-12-28 | S3 · Paired GP8 voices on Linux | [Edit a second voice on one guitar](compatibility/gp8-paired-voices.md) and check scoped dynamics, pitch, timing and saved edits | More voice shapes, ensembles, techniques and Apple Silicon qualification remain open |
 | 2026-12-28 | UI-04c · Incoming ties on Linux | [Remove the incoming link in Voice 4](compatibility/tie-editing.md#remove-an-incoming-tie), preserve the outgoing link and reopen the saved score | Branching and non-linear editing remain restricted |

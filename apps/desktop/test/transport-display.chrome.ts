@@ -470,12 +470,17 @@ async function expectTransportFit(transport: Locator) {
     await transport.evaluate((node) => {
       if (!node.parentElement) throw new Error("Missing toolbar.");
       const toolbar = node.parentElement.getBoundingClientRect();
-      const rects = Array.from(node.querySelectorAll("button, select, .playback-position"), (element) =>
-        element.getBoundingClientRect(),
+      const display = node.querySelector(".playback-position");
+      if (!display) throw new Error("Missing preview display.");
+      const rect = (element: Element) => element.getBoundingClientRect();
+      const bounds = rect(display);
+      const peers = Array.from(
+        node.querySelectorAll(".preview-navigation button, .preview-practice :is(button, select), .playback-position"),
+        rect,
       );
-      return {
-        clipped: rects.some((rect) => rect.left < toolbar.left || rect.right > toolbar.right + 1),
-        overlap: rects.some((rect, index) =>
+      const practice = Array.from(display.querySelectorAll(".practice-tools > button"), rect);
+      const overlaps = (rects: DOMRect[]) =>
+        rects.some((rect, index) =>
           rects
             .slice(index + 1)
             .some(
@@ -485,7 +490,18 @@ async function expectTransportFit(transport: Locator) {
                 rect.top < other.bottom &&
                 other.top < rect.bottom,
             ),
-        ),
+        );
+      return {
+        clipped:
+          peers.some((rect) => rect.left < toolbar.left || rect.right > toolbar.right + 1) ||
+          practice.some(
+            (rect) =>
+              rect.left < bounds.left ||
+              rect.right > bounds.right ||
+              rect.top < bounds.top ||
+              rect.bottom > bounds.bottom,
+          ),
+        overlap: overlaps(peers) || overlaps(practice),
         overflow: document.documentElement.scrollWidth - innerWidth,
       };
     }),

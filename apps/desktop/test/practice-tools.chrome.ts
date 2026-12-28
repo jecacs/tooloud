@@ -1,0 +1,840 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Locator, Page } from "playwright-core";
+import { afterAll, beforeAll, expect, test } from "vitest";
+import type { PreviewCall } from "../src/playback/player.ts";
+import { Desk } from "./chrome.ts";
+
+let desk: Desk;
+let library: string;
+const priorLibrary = process.env.TOO_LOUD_PREVIEW_LIBRARY;
+beforeAll(async () => {
+  library = await mkdtemp(join(tmpdir(), "too-loud-practice-tools-"));
+  process.env.TOO_LOUD_PREVIEW_LIBRARY = library;
+  desk = await Desk.start();
+});
+afterAll(async () => {
+  try {
+    await desk?.end();
+  } finally {
+    if (priorLibrary === undefined) delete process.env.TOO_LOUD_PREVIEW_LIBRARY;
+    else process.env.TOO_LOUD_PREVIEW_LIBRARY = priorLibrary;
+    if (library) await rm(library, { recursive: true, force: true });
+  }
+});
+
+test("the open score has independent, off-by-default practice controls", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  try {
+    const display = page.getByRole("group", { name: "Preview display" });
+    const count = display.getByRole("button", { name: "Count-in", exact: true });
+    const metronome = display.getByRole("button", { name: "Metronome", exact: true });
+    expect(await count.count()).toBe(1);
+    expect(await metronome.count()).toBe(1);
+    expect(await count.getAttribute("aria-pressed")).toBe("false");
+    expect(await metronome.getAttribute("aria-pressed")).toBe("false");
+    const sheet = page.getByRole("application", { name: "Score", exact: true });
+    const draft = page.locator(".caret.typing");
+    await sheet.focus();
+    await page.keyboard.press("2");
+    await expect.poll(() => draft.innerText()).toBe("2");
+    const caret = await window.text();
+    await count.click();
+    expect(await draft.innerText()).toBe("2");
+    expect(await window.text()).toBe(caret);
+    expect(await count.getAttribute("aria-pressed")).toBe("true");
+    expect(await metronome.getAttribute("aria-pressed")).toBe("false");
+    await metronome.click();
+    await count.click();
+    expect(await count.getAttribute("aria-pressed")).toBe("false");
+    expect(await metronome.getAttribute("aria-pressed")).toBe("true");
+    const edited = await window.change("Enter");
+    expect(edited.reply.result).toBe("done");
+    expect(await count.getAttribute("aria-pressed")).toBe("false");
+    expect(await metronome.getAttribute("aria-pressed")).toBe("true");
+  } finally {
+    await page.close();
+  }
+});
+
+interface Attack {
+  readonly kind: "guitar" | "click";
+  readonly frame: number;
+  readonly amplitude: number;
+}
+
+declare global {
+  interface Window {
+    practiceToolsClock: {
+      move(frame: number): number;
+      reads(): number;
+      runs(): { starts: Attack[]; closed: boolean }[];
+    };
+  }
+}
+
+/** Instrument the application's Player without a device and without substituting the host's score. */
+async function silentClock(page: Page, rate: number) {
+  await page.evaluate((sampleRate) => {
+    const runs: Output[] = [];
+    let reads = 0;
+    const noop = () => {};
+    const node = () => ({ connect: noop, disconnect: noop });
+    class Output {
+      readonly sampleRate = sampleRate;
+      readonly destination = {};
+      readonly starts: Attack[] = [];
+      frame = 0;
+      state: AudioContextState = "suspended";
+      onstatechange: (() => void) | null = null;
+
+      constructor() {
+        runs.push(this);
+      }
+
+      get currentTime() {
+        reads += 1;
+        return this.frame / sampleRate;
+      }
+
+      async resume() {
+        this.state = "running";
+      }
+
+      async close() {
+        this.state = "closed";
+      }
+
+      createChannelMerger() {
+        return node();
+      }
+
+      createGain() {
+        return {
+          ...node(),
+          gain: {
+            value: 0,
+            cancelScheduledValues: noop,
+            setValueAtTime: noop,
+            linearRampToValueAtTime: noop,
+            exponentialRampToValueAtTime: noop,
+          },
+        };
+      }
+
+      createBuffer(_channels: number, length: number) {
+        const samples = new Float32Array(length);
+        return { length, getChannelData: () => samples };
+      }
+
+      createBufferSource() {
+        const source = {
+          ...node(),
+          buffer: null as ReturnType<Output["createBuffer"]> | null,
+          start: (seconds: number) => {
+            const amplitude = Math.max(...(source.buffer?.getChannelData() ?? []));
+            this.starts.push({ kind: "click", frame: Math.round(seconds * sampleRate), amplitude });
+          },
+          stop: noop,
+        };
+        return source;
+      }
+
+      createOscillator() {
+        return {
+          ...node(),
+          frequency: { value: 0 },
+          start: (seconds: number) =>
+            this.starts.push({ kind: "guitar", frame: Math.round(seconds * sampleRate), amplitude: 0 }),
+          stop: noop,
+        };
+      }
+    }
+    Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: Output });
+    window.practiceToolsClock = {
+      move(frame) {
+        const run = runs.at(-1);
+        if (!run) throw new Error("Missing practice output.");
+        run.frame = frame;
+        return reads;
+      },
+      reads: () => reads,
+      runs: () => runs.map(({ starts, state }) => ({ starts, closed: state === "closed" })),
+    };
+  }, rate);
+  return {
+    async tick(frame: number) {
+      const reads = await page.evaluate((at) => window.practiceToolsClock.move(at), frame);
+      await page.waitForFunction((previous) => window.practiceToolsClock.reads() > previous, reads);
+    },
+    runs: () => page.evaluate(() => window.practiceToolsClock.runs()),
+  };
+}
+
+function controls(page: Page) {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const display = page.getByRole("group", { name: "Preview display" });
+  return {
+    display,
+    count: button("Count-in"),
+    metronome: button("Metronome"),
+    disclosure: button("Practice tools"),
+    stop: button("Stop MIDI preview"),
+    play: button("Play MIDI preview"),
+    loop: button("Loop bar"),
+    follow: button("Follow playback"),
+    speed: page.getByRole("combobox", { name: "Preview speed" }),
+    position: display.locator(".playback-bar"),
+    sheet: page.getByRole("application", { name: "Score", exact: true }),
+  };
+}
+
+function requests(page: Page) {
+  const previews: PreviewCall[] = [];
+  const reads: { first: number }[] = [];
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname !== "/session") return;
+    const call = request.postDataJSON();
+    if (call.call === "preview") previews.push(call);
+    if (call.call === "read") reads.push(call.page);
+    if (call.call === "submit" || call.call === "project") writes.push(call.call);
+  });
+  return { previews, reads, writes };
+}
+
+const frames = [
+  { rate: 44_100, lead: 1_323, width: 720, height: 480, scale: 1 },
+  { rate: 48_000, lead: 1_440, width: 1668, height: 1014, scale: 2 },
+] as const;
+
+test.each(frames)(
+  "a one-bar count precedes the two guitars and one downbeat at $rate Hz and $width px",
+  async ({ rate, lead, ...viewport }) => {
+    const window = await desk.open(viewport);
+    const { page } = window;
+    try {
+      await window.choose("guitarDuo");
+      const clock = await silentClock(page, rate);
+      const c = controls(page);
+      const calls = requests(page);
+      const caret = await window.text();
+      const headerHeight = () => page.locator("header.bar").evaluate((node) => node.getBoundingClientRect().height);
+      const stoppedHeight = await headerHeight();
+      const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
+      const capture = async (label: string) => {
+        if (captures) await page.screenshot({ path: join(captures, `practice-${viewport.width}-${label}.png`) });
+      };
+
+      expect(await c.display.locator(".preview-tempo").getAttribute("title")).toBe("♩ = 120");
+      if (viewport.width === 720) await c.disclosure.click();
+      await c.count.click();
+      await c.metronome.click();
+      expect(await c.count.getAttribute("aria-pressed")).toBe("true");
+      expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+      await capture("toggles");
+      if (viewport.width === 720) await page.keyboard.press("Escape");
+      await c.loop.click();
+      await c.speed.selectOption("50");
+      await c.sheet.focus();
+      await page.keyboard.press("Space");
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      await clock.tick(lead);
+      await expect.poll(() => c.position.innerText()).toBe("Count 1 / 4");
+      await page.keyboard.press("Space");
+      await expect.poll(() => c.play.isVisible()).toBe(true);
+      expect((await clock.runs())[0]).toMatchObject({
+        starts: [expect.objectContaining({ kind: "click", frame: lead })],
+        closed: true,
+      });
+      expect(await c.position.innerText()).toBe("Bar 1 · Beat 1");
+      expect(await window.text()).toBe(caret);
+
+      await page.keyboard.press("Space");
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      const tempo = c.display.locator(".preview-tempo");
+      expect(await tempo.getAttribute("title")).toBe("Authored ♩ = 120");
+      expect(await c.stop.isEnabled()).toBe(true);
+      expect(await c.loop.isDisabled()).toBe(true);
+      expect(await c.speed.isDisabled()).toBe(true);
+      if (viewport.width === 720) {
+        expect(await c.disclosure.isDisabled()).toBe(true);
+        expect(await c.disclosure.getAttribute("aria-description")).toBe("Count-in on. Metronome on.");
+      } else {
+        expect(await c.count.isDisabled()).toBe(true);
+        expect(await c.metronome.isDisabled()).toBe(true);
+      }
+      if ((await c.follow.getAttribute("aria-pressed")) !== "true") await c.follow.click();
+      expect(await c.follow.getAttribute("aria-pressed")).toBe("true");
+      for (let beat = 0; beat < 4; beat += 1) {
+        await clock.tick(lead + beat * rate);
+        await expect.poll(() => c.position.innerText()).toBe(`Count ${beat + 1} / 4`);
+        expect(await headerHeight(), `toolbar height while counting at ${viewport.width}px`).toBe(stoppedHeight);
+        expect(await c.position.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        expect(await c.display.getByRole("progressbar").count()).toBe(0);
+        expect(await c.display.locator(".preview-time, .preview-length").count()).toBe(0);
+        expect(await page.locator(".score-playhead").count()).toBe(0);
+        expect(await page.locator(".playback-page").isVisible()).toBe(false);
+        expect(await c.display.locator(".preview-scope").getAttribute("title")).toBe("Loop 1 · All tracks");
+        expect(await c.display.locator(".preview-meter").getAttribute("title")).toBe("Count-in meter 4/4");
+        if (viewport.width === 720) {
+          expect(await tempo.innerText()).toContain("Score 120");
+          expect(await tempo.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
+      }
+      await capture("count");
+      const origin = lead + 4 * rate;
+      expect((await clock.runs())[1]?.starts.map(({ kind, frame }) => [kind, frame])).toEqual(
+        [0, 1, 2, 3].map((beat) => ["click", lead + beat * rate]),
+      );
+      await clock.tick(origin);
+      await expect.poll(() => tempo.getAttribute("title")).toBe("♩ = 60");
+      expect(await c.position.innerText()).toBe("Bar 1");
+      expect(await c.display.getByRole("progressbar").count()).toBe(1);
+      expect(await c.display.locator(".preview-meter").getAttribute("title")).toBe("Meter 4/4");
+      await capture("playing");
+      for (let beat = 1; beat <= 4; beat += 1) await clock.tick(origin + beat * rate);
+      const attacks = (await clock.runs())[1]?.starts ?? [];
+      const click = attacks.filter(({ kind }) => kind === "click");
+      expect(click.map(({ frame }) => frame)).toEqual(Array.from({ length: 9 }, (_, i) => lead + i * rate));
+      expect(click[0]?.amplitude).toBe(click[4]?.amplitude);
+      expect(click[4]?.amplitude).toBe(click[8]?.amplitude);
+      expect(click[1]?.amplitude).toBeLessThan(click[4]?.amplitude ?? 0);
+      expect(attacks.filter(({ kind }) => kind === "guitar").map(({ frame }) => frame)).toEqual([
+        origin,
+        origin,
+        origin + rate,
+        origin + 4 * rate,
+        origin + 4 * rate,
+      ]);
+      expect(await c.position.innerText()).toBe("Bar 1");
+      expect(calls.previews.map(({ practice }) => practice)).toEqual(
+        Array.from({ length: 2 }, () => ({ percent: 50, startBar: 1, throughBar: 1, click: "both" })),
+      );
+      expect(calls.reads).toEqual([]);
+      expect(calls.writes).toEqual([]);
+      await c.stop.click();
+      expect(await c.speed.inputValue()).toBe("50");
+      expect(await window.text()).toBe(caret);
+      expect((await clock.runs()).every(({ closed }) => closed)).toBe(true);
+
+      await c.speed.selectOption("100");
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      for (let beat = 0; beat <= 4; beat += 1) await clock.tick(lead + (beat * rate) / 2);
+      await expect.poll(() => tempo.getAttribute("title")).toBe("♩ = 120");
+      expect(await c.position.innerText()).toBe("Bar 1");
+      await c.stop.click();
+      expect(window.complaints).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test("explicit navigation can read a new page during the count while Follow waits", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    await window.goTo(16);
+    await window.change("0");
+    const clock = await silentClock(page, 48_000);
+    const c = controls(page);
+    const calls = requests(page);
+    const scroll = () => c.sheet.evaluate(({ scrollLeft, scrollTop }) => [scrollLeft, scrollTop]);
+    const initial = await scroll();
+    await c.count.click();
+    await c.loop.click();
+    await c.play.click();
+    await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+    if ((await c.follow.getAttribute("aria-pressed")) !== "true") await c.follow.click();
+    await clock.tick(1_440);
+    await expect.poll(() => c.position.innerText()).toBe("Count 1 / 4");
+    expect(await scroll()).toEqual(initial);
+    expect(calls.reads).toEqual([]);
+
+    await page.getByRole("button", { name: "Next bar", exact: true }).click();
+    await window.settle();
+    expect(await window.text()).toMatch(/^Bar 17, beat 1,/);
+    expect(calls.reads).toEqual([expect.objectContaining({ caret: { number: 17, onset: "first" }, count: 16 })]);
+    expect(await c.position.innerText()).toBe("Count 1 / 4");
+    expect(await c.display.locator(".preview-scope").getAttribute("title")).toBe("Loop 16 · All tracks");
+    const navigated = await scroll();
+    await clock.tick(25_440);
+    await expect.poll(() => c.position.innerText()).toBe("Count 2 / 4");
+    expect(await scroll()).toEqual(navigated);
+    expect(calls.reads).toHaveLength(1);
+    expect(await page.locator(".score-playhead").count()).toBe(0);
+    expect(await page.locator(".playback-page").isVisible()).toBe(false);
+    await c.stop.click();
+    expect(await c.position.innerText()).toBe("Bar 17 · Beat 1");
+    expect(await window.caretInSight()).toBe(true);
+    expect(calls.writes).toEqual([]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("tab activation retires the disclosure and a delayed start while keeping each score's choices", async () => {
+  const window = await desk.open({ width: 720, height: 480 });
+  const { page } = window;
+  let release = () => {};
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    const original = page.getByRole("tablist", { name: "Open scores" }).getByRole("tab", { selected: true });
+    const first = await original.getAttribute("data-document");
+    const oldTab = page.locator(`[role="tab"][data-document="${first}"]`);
+    await window.choose("guitarDuo");
+    const duo = page.getByRole("tab", { name: /Guitar duo/ });
+    const c = controls(page);
+    const clock = await silentClock(page, 48_000);
+    const calls = requests(page);
+    let fetched = false;
+    let delivered = false;
+    await page.route("**/session", async (route) => {
+      if (route.request().postDataJSON().call !== "preview") return route.continue();
+      const response = await route.fetch();
+      fetched = true;
+      await wait;
+      await route.fulfill({ response });
+      delivered = true;
+    });
+
+    await c.disclosure.click();
+    await c.count.click();
+    await oldTab.click();
+    expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(await c.disclosure.getAttribute("aria-description")).toBe("Count-in off. Metronome off.");
+    await duo.click();
+    expect(await c.disclosure.getAttribute("aria-description")).toBe("Count-in on. Metronome off.");
+    expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+    const duoCaret = await window.text();
+    await c.disclosure.click();
+    await c.play.click();
+    await expect.poll(() => fetched).toBe(true);
+    expect(await c.position.innerText()).toBe("Starting…");
+    expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(await c.disclosure.isDisabled()).toBe(true);
+
+    await oldTab.click();
+    expect(await c.disclosure.isEnabled()).toBe(true);
+    const oldCaret = await window.text();
+    release();
+    await expect.poll(() => delivered).toBe(true);
+    await window.settle();
+    expect(await window.text()).toBe(oldCaret);
+    expect(await window.hasFocus()).toBe(true);
+    expect(await c.stop.count()).toBe(0);
+    expect(await c.position.innerText()).toBe("Bar 1");
+    expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
+    expect(await page.getByRole("alert").count()).toBe(0);
+    expect(await page.locator(".score-playhead").count()).toBe(0);
+    expect(await page.locator(".playback-page").isVisible()).toBe(false);
+
+    await duo.click();
+    expect(await c.disclosure.getAttribute("aria-description")).toBe("Count-in on. Metronome off.");
+    expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(await window.text()).toBe(duoCaret);
+    expect(await window.caretInSight()).toBe(true);
+    expect(calls.previews.map(({ practice }) => practice)).toEqual([
+      { percent: 100, startBar: 1, throughBar: null, click: "countIn" },
+    ]);
+    expect(calls.writes).toEqual([]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    release();
+    await page.close();
+  }
+});
+
+function focused(control: Locator) {
+  return control.evaluate((node) => node === document.activeElement);
+}
+
+test.each([1, 2])("the practice controls fit the frame at %sx and restore keyboard focus", async (scale) => {
+  const window = await desk.open({ width: 720, height: 480, scale });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    const c = controls(page);
+    const next = page.getByRole("button", { name: "Next bar", exact: true });
+    await next.focus();
+    await page.keyboard.press("Tab");
+    expect(await focused(c.disclosure)).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await focused(c.count)).toBe(true);
+    await page.keyboard.press("Space");
+    expect(await c.count.getAttribute("aria-pressed")).toBe("true");
+    await page.keyboard.press("Tab");
+    expect(await focused(c.metronome)).toBe(true);
+    await page.keyboard.press("Space");
+    expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+    const popup = c.display.getByRole("group", { name: "Practice tools", exact: true });
+    expect(
+      await popup.evaluate((container) => {
+        const area = container.getBoundingClientRect();
+        return (
+          area.left >= 0 &&
+          area.right <= innerWidth &&
+          area.bottom <= innerHeight &&
+          Array.from(container.querySelectorAll("button")).every((button) => {
+            const box = button.getBoundingClientRect();
+            const hit = document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2);
+            return (
+              button.contains(hit) &&
+              box.left >= area.left &&
+              box.right <= area.right &&
+              box.top >= area.top &&
+              box.bottom <= area.bottom
+            );
+          })
+        );
+      }),
+    ).toBe(true);
+    await page.keyboard.press("Escape");
+    expect(await popup.count()).toBe(0);
+    expect(await focused(c.disclosure)).toBe(true);
+
+    await page.keyboard.press("Enter");
+    await c.speed.focus();
+    expect(await popup.count()).toBe(0);
+    expect(await focused(c.speed)).toBe(true);
+    await c.loop.click();
+    const widths = [720, 781, 850, 851, 960, 1280, 1668];
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width <= 880) {
+        expect(await c.disclosure.isVisible()).toBe(true);
+        expect(await c.disclosure.getAttribute("aria-description")).toBe("Count-in on. Metronome on.");
+      } else {
+        await expect.poll(() => c.count.isVisible()).toBe(true);
+        expect(await c.count.getAttribute("aria-pressed")).toBe("true");
+        expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+        await next.focus();
+        await page.keyboard.press("Tab");
+        expect(await focused(c.count)).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(c.metronome)).toBe(true);
+        await page.keyboard.press("Tab");
+        expect(await focused(c.loop)).toBe(true);
+        expect(
+          await c.count.evaluate((button) => {
+            const color = (value: string) => {
+              const channels = value
+                .match(/[\d.]+/g)
+                ?.slice(0, 3)
+                .map((part) => {
+                  const signal = Number(part) / 255;
+                  return signal <= 0.04045 ? signal / 12.92 : ((signal + 0.055) / 1.055) ** 2.4;
+                });
+              const [red, green, blue] = channels ?? [];
+              if (red === undefined || green === undefined || blue === undefined) return undefined;
+              return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+            };
+            const style = getComputedStyle(button);
+            const light = color(style.color);
+            const dark = color(style.backgroundColor);
+            if (light === undefined || dark === undefined) throw new Error("Missing practice control colors.");
+            return (Math.max(light, dark) + 0.05) / (Math.min(light, dark) + 0.05);
+          }),
+        ).toBeGreaterThan(4.5);
+      }
+      expect(
+        await c.display.evaluate((display) => {
+          const bounds = display.getBoundingClientRect();
+          return Array.from(
+            display.querySelectorAll(".practice-tools > button, .preview-source, .preview-scope"),
+          ).flatMap((child) => {
+            const box = child.getBoundingClientRect();
+            const fits =
+              box.left >= bounds.left - 0.5 &&
+              box.right <= bounds.right + 0.5 &&
+              box.top >= bounds.top - 0.5 &&
+              box.bottom <= bounds.bottom + 0.5 &&
+              child.scrollWidth <= child.clientWidth;
+            return fits
+              ? []
+              : [
+                  {
+                    name: child.getAttribute("aria-label") ?? child.className,
+                    content: [child.clientWidth, child.scrollWidth],
+                    size: [box.width, box.height],
+                    at: [box.left - bounds.left, box.top - bounds.top],
+                    display: [bounds.width, bounds.height],
+                  },
+                ];
+          });
+        }),
+        `preview display at ${width}px`,
+      ).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      expect(await c.display.locator(".preview-scope").getAttribute("title")).toBe("Loop 1 · All tracks");
+      expect(await c.display.locator(".preview-meter").getAttribute("title")).toBe("Meter 4/4");
+    }
+    expect(await c.speed.inputValue()).toBe("100");
+    const clock = await silentClock(page, 48_000);
+    await c.play.click();
+    await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+    for (const beat of [1_440, 25_440, 49_440, 73_440]) await clock.tick(beat);
+    await expect.poll(() => c.position.innerText()).toBe("Count 4 / 4");
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width <= 880) await expect.poll(() => c.disclosure.isDisabled()).toBe(true);
+      else {
+        await expect.poll(() => c.count.isDisabled()).toBe(true);
+        expect(await c.metronome.isDisabled()).toBe(true);
+      }
+      expect(await c.position.innerText()).toBe("Count 4 / 4");
+      expect(await c.position.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      expect(await c.stop.isEnabled()).toBe(true);
+      expect(await c.loop.isDisabled()).toBe(true);
+      expect(await c.speed.inputValue()).toBe("100");
+      expect(await c.display.locator(".preview-meter").getAttribute("title")).toBe("Count-in meter 4/4");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+    await c.stop.click();
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("the real host refuses clicks in 3/4 and the score plays with both tools off", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  try {
+    const source = await readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
+    // The fixture is a single original open E and three rests. Keep two rests at 3/4.
+    const short = source
+      .replace("<beats>4</beats>", "<beats>3</beats>")
+      .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
+    const name = "three-quarter-exercise.musicxml";
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("button", { name: "Import score…", exact: true }).click(),
+    ]);
+    await chooser.setFiles({ name, mimeType: "application/xml", buffer: Buffer.from(short) });
+    const review = page.getByRole("region", { name: "Review score import" });
+    await review.getByText(name, { exact: true }).waitFor();
+    await review.getByRole("button", { name: "Open imported score", exact: true }).click();
+    await window.settle();
+    const c = controls(page);
+    const meter = c.display.locator(".preview-meter");
+    await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
+    const clock = await silentClock(page, 48_000);
+    const calls = requests(page);
+    await c.metronome.click();
+    await c.play.click();
+    await expect.poll(() => page.getByRole("alert").innerText()).toContain("Bar 1 needs an explicit, full 4/4 measure");
+    expect(await c.metronome.isEnabled()).toBe(true);
+    expect(await c.metronome.getAttribute("aria-pressed")).toBe("true");
+    expect(await c.position.innerText()).toBe("Bar 1");
+    expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
+
+    await c.metronome.click();
+    await c.play.click();
+    await expect.poll(() => c.stop.isVisible()).toBe(true);
+    await expect.poll(() => c.position.innerText()).toBe("Bar 1");
+    expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+    expect(await page.getByRole("alert").count()).toBe(0);
+    expect(calls.previews.map(({ practice }) => practice)).toEqual([
+      { click: "metronome", percent: 100, startBar: 1, throughBar: null },
+      undefined,
+    ]);
+    expect((await clock.runs())[1]?.starts.map(({ kind }) => kind)).toEqual(["guitar"]);
+    expect(calls.writes).toEqual([]);
+    await c.stop.click();
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([1, 2])("keyboard focus follows the practice controls across the breakpoint at %sx", async (scale) => {
+  const window = await desk.open({ width: 881, height: 715, scale });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    const c = controls(page);
+    const calls = requests(page);
+    const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
+    const next = page.getByRole("button", { name: "Next bar", exact: true });
+    const resize = async (width: 880 | 881) => {
+      await page.setViewportSize({ width, height: 715 });
+      const label = width === 880 ? "Practice tools" : "Count-in";
+      await page.locator(`.practice-tools > button[aria-label="${label}"]`).waitFor();
+    };
+    await c.sheet.focus();
+    await page.keyboard.press("2");
+    const draft = page.locator(".caret.typing");
+    await expect.poll(() => draft.innerText()).toBe("2");
+    const caret = await window.text();
+    for (const [choice, tabs] of [
+      [c.count, 1],
+      [c.metronome, 2],
+    ] as const) {
+      await next.focus();
+      for (let tab = 0; tab < tabs; tab += 1) await page.keyboard.press("Tab");
+      expect(await focused(choice)).toBe(true);
+      await resize(880);
+      expect(await focused(c.disclosure)).toBe(true);
+      expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+      if (captures && tabs === 2) {
+        await page.screenshot({ path: join(captures, `focus-880-practice-tools-${scale}x.png`) });
+      }
+      await page.keyboard.press("Enter");
+      if (tabs === 2) await page.keyboard.press("Tab");
+      expect(await focused(choice)).toBe(true);
+      await resize(881);
+      expect(await focused(choice)).toBe(true);
+      expect(await choice.getAttribute("aria-pressed")).toBe("false");
+      if (captures && tabs === 2) {
+        await page.screenshot({ path: join(captures, `focus-881-metronome-${scale}x.png`) });
+      }
+    }
+
+    await resize(880);
+    expect(await focused(c.disclosure)).toBe(true);
+    await resize(881);
+    expect(await focused(c.count)).toBe(true);
+    for (const other of [c.speed, c.sheet]) {
+      await other.focus();
+      await resize(880);
+      expect(await focused(other)).toBe(true);
+      await resize(881);
+      expect(await focused(other)).toBe(true);
+    }
+    await resize(880);
+    expect(await draft.innerText()).toBe("2");
+    expect(await window.text()).toBe(caret);
+
+    await c.sheet.focus();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("F4");
+    const dialog = page.getByRole("dialog", { name: "Check Bar Duration", exact: true });
+    const ok = dialog.getByRole("button", { name: "OK", exact: true });
+    await expect.poll(() => focused(ok)).toBe(true);
+    await resize(881);
+    expect(await focused(ok)).toBe(true);
+    await resize(880);
+    expect(await focused(ok)).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await dialog.isVisible()).toBe(false);
+
+    await c.disclosure.focus();
+    await page.keyboard.press("Enter");
+    await next.click();
+    expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(await focused(c.disclosure)).toBe(true);
+    expect(calls.writes).toEqual([]);
+    expect(calls.previews).toEqual([]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  { width: 880, origin: "open popup" },
+  { width: 880, origin: "closed trigger" },
+  { width: 881, origin: "inline switch" },
+] as const)("pointer Play transfers owned focus from the $origin only after a start", async ({ width, origin }) => {
+  const window = await desk.open({ width, height: 715 });
+  const { page } = window;
+  let answer = () => {};
+  try {
+    await window.choose("guitarDuo");
+    const c = controls(page);
+    const owner = origin === "closed trigger" ? c.disclosure : c.count;
+    const calls = requests(page);
+    const clock = await silentClock(page, 48_000);
+    const focusOwner = async () => {
+      if (origin === "inline switch") await c.count.focus();
+      else {
+        await c.disclosure.focus();
+        if (origin === "open popup") await page.keyboard.press("Enter");
+      }
+      expect(await focused(owner)).toBe(true);
+    };
+
+    // Pending fret entry makes Play refuse before acquiring an output.
+    await c.sheet.focus();
+    await page.keyboard.press("2");
+    const draft = page.locator(".caret.typing");
+    await expect.poll(() => draft.innerText()).toBe("2");
+    await focusOwner();
+    await c.play.click();
+    await expect.poll(() => page.getByRole("alert").innerText()).toContain("finish the fret");
+    expect(await focused(owner)).toBe(true);
+    expect(await c.stop.count()).toBe(0);
+    expect(await draft.innerText()).toBe("2");
+    expect(await clock.runs()).toEqual([]);
+    await c.sheet.focus();
+    await page.keyboard.press("Escape");
+
+    let received = 0;
+    await page.route("**/session", async (route) => {
+      if (route.request().postDataJSON().call !== "preview") return route.continue();
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+        received += 1;
+      });
+      return route.fulfill({ json: { error: { reason: "previewUnavailable", message: "Preview was refused." } } });
+    });
+    const start = async (number: number) => {
+      await c.play.click();
+      await expect.poll(() => received).toBe(number);
+      expect(await c.stop.isVisible()).toBe(true);
+      expect(await c.position.innerText()).toBe("Starting…");
+    };
+
+    await focusOwner();
+    await start(1);
+    expect(await focused(c.stop)).toBe(true);
+    if (origin !== "inline switch") {
+      expect(await c.disclosure.getAttribute("aria-expanded")).toBe("false");
+      expect(await c.disclosure.isDisabled()).toBe(true);
+    }
+    await page.keyboard.press("Enter");
+    await expect.poll(() => c.play.isVisible()).toBe(true);
+    expect(await focused(c.play)).toBe(true);
+    answer();
+    await window.settle();
+    expect(await page.getByRole("alert").count()).toBe(0);
+
+    // A genuine start can report a later host error while the same button owns focus.
+    await focusOwner();
+    await start(2);
+    expect(await focused(c.stop)).toBe(true);
+    answer();
+    await expect.poll(() => page.getByRole("alert").innerText()).toContain("Preview was refused");
+    expect(await focused(c.play)).toBe(true);
+
+    // A newer focus owner wins when the pending request reports an error.
+    await focusOwner();
+    await start(3);
+    await c.sheet.focus();
+    answer();
+    await expect.poll(() => page.getByRole("alert").innerText()).toContain("Preview was refused");
+    expect(await focused(c.sheet)).toBe(true);
+
+    await start(4);
+    expect(await focused(c.sheet)).toBe(true);
+    await c.stop.click();
+    answer();
+    await window.settle();
+    expect(await focused(c.sheet)).toBe(true);
+    expect(await clock.runs()).toEqual(Array.from({ length: 4 }, () => ({ starts: [], closed: true })));
+    expect(calls.writes).toEqual([]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    answer();
+    await page.close();
+  }
+});

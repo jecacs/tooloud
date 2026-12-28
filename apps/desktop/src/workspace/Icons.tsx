@@ -13,6 +13,8 @@ const STROKES = {
   previous: "m15 6-7 6 7 6",
   next: "m9 6 7 6-7 6",
   loop: "M19 9V5m0 4h-4m4 0a7.5 7.5 0 0 0-13-1.5M5 15v4m0-4h4m-4 0a7.5 7.5 0 0 0 13 1.5",
+  countIn: "M6 4h12M6 20h12M7.5 4v3l9 10v3m0-16v3l-9 10v3",
+  metronome: "M4 20 9 5h6l5 15zM12 16l5.5-9m-4 3 4 2.5",
   staff: "M3 5h18M3 8.5h18M3 12h18M3 15.5h18M3 19h18",
   rest: "m10 3 6 8-7 4 5 6c-5-4-7-2-5 0",
   sharp: "M10 3 8 21m8-18-2 18M5 10l14-3M5 17l14-3",

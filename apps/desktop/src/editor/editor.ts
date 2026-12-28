@@ -16,7 +16,13 @@ import type {
   WrittenValue,
 } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
-import { DEFAULT_PREVIEW_SPEED, isPreviewSpeed, MAX_BAR_RANGE, type PreviewSpeed } from "../playback/practice.ts";
+import {
+  DEFAULT_PREVIEW_SPEED,
+  isPreviewSpeed,
+  MAX_BAR_RANGE,
+  type PreviewClick,
+  type PreviewSpeed,
+} from "../playback/practice.ts";
 import type { TrackMix } from "../playback/track-mix.ts";
 import { startScore } from "../session/import.ts";
 import type { Overview, OverviewChannel, OverviewMeasure } from "../session/overview.ts";
@@ -462,6 +468,8 @@ interface Transport extends PlaybackState {
   readonly speed: PreviewSpeed;
   readonly loop: boolean;
   readonly loopTarget?: BarTarget;
+  readonly countIn: boolean;
+  readonly metronome: boolean;
 }
 
 type RecoveryOffer = Extract<ProjectResult, { kind: "recovery" }>;
@@ -528,7 +536,13 @@ export class Editor {
   readonly #playbackListeners = new Set<() => void>();
   readonly #levelListeners = new Set<() => void>();
   readonly #makePlayer: MakePlayer;
-  #transport: Transport = { ...STOPPED, loop: false, speed: DEFAULT_PREVIEW_SPEED };
+  #transport: Transport = {
+    ...STOPPED,
+    loop: false,
+    speed: DEFAULT_PREVIEW_SPEED,
+    countIn: false,
+    metronome: false,
+  };
   #playback: { readonly id: number; player?: PreviewPlayer } | null = null;
   #nextPlay = 0;
   readonly #follow: PlaybackFollow;
@@ -1388,6 +1402,12 @@ export class Editor {
     this.#showPlayback({ ...current, speed });
   }
 
+  togglePracticeClick(tool: Exclude<PreviewClick, "both">): void {
+    const current = this.#transport;
+    if (!this.#state || current.phase === "starting" || current.phase === "playing") return;
+    this.#showPlayback({ ...current, [tool]: !current[tool] });
+  }
+
   toggleLoop(): void {
     if (this.#refuseBeatCommand()) return;
     if (this.#transport.phase === "starting" || this.#transport.phase === "playing") return;
@@ -1418,7 +1438,8 @@ export class Editor {
       this.#playbackError(blocked);
       return Promise.resolve();
     }
-    const { loop, speed } = this.#transport;
+    const { loop, speed, countIn, metronome } = this.#transport;
+    const click = countIn && metronome ? "both" : countIn ? "countIn" : metronome ? "metronome" : undefined;
     const target = loop ? barTarget(state) : null;
     const { session, revision } = target ?? state.page.score;
     const startBar = target?.from.number ?? currentStop(state).number;
@@ -1430,14 +1451,24 @@ export class Editor {
         const current = this.#state?.page.score;
         if (this.#playback === owner && current?.session === session && current.revision === revision) {
           const active = update.phase === "starting" || update.phase === "playing";
-          this.#showPlayback({ ...update, speed, loop, ...(active && target ? { loopTarget: target } : {}) });
+          this.#showPlayback({
+            ...update,
+            speed,
+            loop,
+            countIn,
+            metronome,
+            ...(active && target ? { loopTarget: target } : {}),
+          });
         }
       });
       owner.player = player;
       player.setTrackMix?.(this.#trackPreviews.mix);
       const gain = this.#previewGain();
       if (gain !== 1) player.setLevel?.(gain);
-      return player.play(session, revision, startBar, mode, speed).catch((error: unknown) => {
+      const playing = click
+        ? player.play(session, revision, startBar, mode, speed, click)
+        : player.play(session, revision, startBar, mode, speed);
+      return playing.catch((error: unknown) => {
         if (this.#playback === owner) this.#playbackError(messageOf(error));
       });
     } catch (error) {
@@ -1451,18 +1482,17 @@ export class Editor {
     this.#playback = null;
     old?.player?.dispose();
     if (this.#transport.phase !== "idle") {
-      this.#showPlayback({ ...STOPPED, loop: this.#transport.loop, speed: this.#transport.speed });
+      const { loop, speed, countIn, metronome } = this.#transport;
+      this.#showPlayback({ ...STOPPED, loop, speed, countIn, metronome });
     }
   }
 
   #playbackError(message: string): void {
     this.stopPlayback();
     this.#showPlayback({
-      ...STOPPED,
+      ...this.#transport,
       phase: "error",
       message,
-      loop: this.#transport.loop,
-      speed: this.#transport.speed,
     });
   }
 
@@ -2098,8 +2128,9 @@ export class Editor {
 
   #showOpened(score: EditorState["score"], page: Page): void {
     this.stopPlayback();
-    if (this.#transport.speed !== DEFAULT_PREVIEW_SPEED) {
-      this.#showPlayback({ ...this.#transport, speed: DEFAULT_PREVIEW_SPEED });
+    const { speed, countIn, metronome } = this.#transport;
+    if (speed !== DEFAULT_PREVIEW_SPEED || countIn || metronome) {
+      this.#showPlayback({ ...this.#transport, speed: DEFAULT_PREVIEW_SPEED, countIn: false, metronome: false });
     }
     this.#saveRetry = null;
     this.#showProject({ ...PROJECT_READY, busy: this.#project.busy });

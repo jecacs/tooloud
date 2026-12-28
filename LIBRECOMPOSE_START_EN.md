@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · Count-in and metronome.** [Start a 4/4 loop at half speed](docs/compatibility/practice-click.md). Check Stop during the count, the first guitar attacks, the accent on every downbeat and the two settings after switching tabs.
+
 **28 December 2026 · GP7 dynamics.** [Open a score with changing levels](docs/compatibility/gp7-dynamics.md). Check the two attack glyphs and the quiet mark on a written rest, edit the later attack in TAB and reopen the saved score.
 
 **28 December 2026 · Incoming tie editing.** [Remove a tie from the previous note](docs/compatibility/tie-editing.md#remove-an-incoming-tie). The selected continuation can be on a different page from the source. Check the remaining arc and the two attacks after the edit.

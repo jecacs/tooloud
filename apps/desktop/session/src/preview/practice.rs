@@ -3,10 +3,11 @@
 use std::cmp::{Ordering, max_by, min_by};
 
 use librecompose_playback_plan::Hold as PlannedHold;
-use librecompose_project_core::{PerformancePosition, RecurringFrames, RecurringPoint};
+use librecompose_project_core::{PerformancePosition, RecurringFrames, RecurringPoint, Timeline};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
-use super::timing::{LoopClock, PhaseGroups, Timing, minimum_width, order};
+use super::beats;
+use super::timing::{Display, LoopClock, PhaseGroups, Timing, minimum_width, order};
 use super::{Bar, CallError, Hold, MAX_VOICES, frame, limit, timing};
 
 pub(super) const MAX_BAR_NUMBER: usize = 65_536;
@@ -22,6 +23,33 @@ pub struct PracticeRequest {
     // missing field, which Serde would otherwise also deserialize as None.
     #[serde(deserialize_with = "Option::deserialize")]
     through_bar: Option<usize>,
+    #[serde(
+        default,
+        deserialize_with = "present_click",
+        skip_serializing_if = "Option::is_none"
+    )]
+    click: Option<Click>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Click {
+    CountIn,
+    Metronome,
+    Both,
+}
+
+fn present_click<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Click>, D::Error> {
+    // Default only when absent. In particular, serde's unit enum form also
+    // accepts an externally tagged object, which is not part of this wire.
+    match String::deserialize(deserializer)?.as_str() {
+        "countIn" => Ok(Some(Click::CountIn)),
+        "metronome" => Ok(Some(Click::Metronome)),
+        "both" => Ok(Some(Click::Both)),
+        _ => Err(de::Error::custom(
+            "Choose countIn, metronome or both for practice.click.",
+        )),
+    }
 }
 
 impl PracticeRequest {
@@ -81,6 +109,47 @@ pub(super) struct Practice {
     mode: Mode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) phase: Option<Phase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beats: Option<Vec<beats::Row<u32>>>,
+}
+
+impl Practice {
+    pub(super) fn project_beats(
+        &mut self,
+        timeline: &Timeline,
+        display: &Display<'_>,
+    ) -> Result<(), CallError> {
+        let Some(click) = self.request.click else {
+            return Ok(());
+        };
+        let running = matches!(click, Click::Metronome | Click::Both);
+        if running && matches!(self.mode, Mode::Compatibility) {
+            return Err(CallError::new(
+                "previewClickCompatibility",
+                "The metronome needs exact loop timing. Choose another loop or use Count-in only.",
+            ));
+        }
+        // Keep the existing whole-score and exact loop peak. A running click
+        // uses the remaining voice even if the selected loop is sparse.
+        if running && self.peak >= MAX_VOICES {
+            return Err(CallError::new(
+                "previewClickVoices",
+                "The metronome needs one of the 64 preview voices. Use Count-in only or reduce simultaneous notes.",
+            ));
+        }
+        let last = if running { self.last } else { self.first };
+        let clock = if running && matches!(self.mode, Mode::Fractional) {
+            Some(display.clock.ok_or_else(timing)?)
+        } else {
+            None
+        };
+        let grid = beats::project(timeline, display, self.first..=last, clock)?;
+        self.beats = Some(grid.frames);
+        if let Some(tokens) = grid.tokens {
+            self.phase.as_mut().ok_or_else(timing)?.beats = Some(tokens);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +167,8 @@ pub(super) struct Phase {
     denominator: u64,
     bars: Vec<u64>,
     holds: Vec<[u64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beats: Option<Vec<beats::Row<u64>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) context: Option<PhaseGroups>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +210,7 @@ pub(super) fn project(
         peak: input.peak,
         mode: Mode::Integral,
         phase: None,
+        beats: None,
     };
     if !looping {
         return Ok((practice, None));
@@ -329,6 +401,7 @@ fn fractional(
                         .map_or([0, 0], |(start, end)| [start.offset(), end.offset()])
                 })
                 .collect(),
+            beats: None,
             context: None,
             cursor: None,
         },

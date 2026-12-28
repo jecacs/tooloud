@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Preview } from "../playback/player.ts";
-import { invalidPractice, isRecord } from "../playback/practice.ts";
+import { hasClickFields, invalidPractice, isRecord } from "../playback/practice.ts";
 import type { Overview } from "./overview.ts";
 import type { ImportAccepted, ImportStatus, Page, ProjectResult, SessionPort, Submitted } from "./protocol.ts";
 
@@ -53,7 +53,7 @@ function preview(client: string): Send {
     });
     if (!response.ok) throw new Error(await response.text());
     const received: unknown = await response.json();
-    if (call === "preview" && !isRecord(received)) throw invalidPractice();
+    if (call === "preview" && (!isRecord(received) || hasClickFields(received))) throw invalidPractice();
     const answer = received as { ok: T } | { error: { reason: string; message: string } };
     if ("error" in answer) throw new CallError(answer.error.reason, answer.error.message);
     if (

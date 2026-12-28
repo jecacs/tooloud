@@ -19,6 +19,7 @@ import type { DeskState, DocumentDesk } from "./workspace/DocumentDesk.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { activeTrack, playingBar, trackName } from "./workspace/overview.ts";
+import { PracticeTools } from "./workspace/PracticeTools.tsx";
 
 function previewTime(cursor: PlaybackCursor | undefined, time: PlaybackTime | undefined): string | undefined {
   const position = time ?? (cursor?.timing && { ...cursor.timing, frame: cursor.frame });
@@ -43,7 +44,8 @@ export function Transport({
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
   const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
-  const { phase, cursor, progress, loop, loopTarget, speed, compatibility } = playback;
+  const { phase, cursor, progress, loop, loopTarget, speed, compatibility, countBeat, countIn, metronome } = playback;
+  const counting = countBeat !== undefined;
   const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
   const following = follow?.enabled ?? false;
   const canFollow = useSyncExternalStore(editor.subscribeFollowAvailability, editor.followAvailable);
@@ -83,8 +85,15 @@ export function Transport({
   const meter = performed
     ? performed.meter
     : (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
-  const meterLabel =
-    meter === undefined ? "Meter unavailable" : meter === null ? "Unmetered" : `${meter.beats}/${meter.unit}`;
+  const meterKnown = counting || meter !== undefined;
+  const meterLabel = counting
+    ? "4/4"
+    : meter === undefined
+      ? "Meter unavailable"
+      : meter === null
+        ? "Unmetered"
+        : `${meter.beats}/${meter.unit}`;
+  const meterName = counting ? "Count-in meter" : "Meter";
   const tempo = performed?.quarterTempo ?? state?.page.constantQuarterTempo;
   const tempoLabel =
     tempo === undefined
@@ -95,6 +104,7 @@ export function Transport({
           : "Variable tempo"
         : `${active && !performed ? "Authored " : ""}♩ = ${tempo}`;
   const time = phase === "playing" ? previewTime(cursor, playback.time) : undefined;
+  const positionLabel = phase === "starting" ? "Starting…" : `Bar ${displayedBar ?? "—"}`;
   return (
     <section className="transport" aria-label={allTracks ? "MIDI preview, all tracks" : "MIDI preview"}>
       <fieldset className="tools transport-tools" aria-label="Preview and bar navigation">
@@ -139,6 +149,7 @@ export function Transport({
           <div
             className="playback-position"
             data-active={active || undefined}
+            data-counting={counting || undefined}
             role="group"
             aria-label="Preview display"
             data-track={track && track.index + 1}
@@ -157,11 +168,22 @@ export function Transport({
                 </span>
               </span>
             </div>
+            <PracticeTools
+              key={score?.session}
+              editor={editor}
+              countIn={countIn}
+              metronome={metronome}
+              disabled={!state || active}
+            />
             <div className="preview-line preview-details">
               <div className="preview-location">
                 <div className="preview-coordinates">
                   <div className="playback-bar">
-                    {phase === "starting" ? "Starting…" : `Bar ${displayedBar ?? "—"}`}
+                    {counting ? (
+                      <span role="status">{countBeat === 0 ? "Count-in…" : `Count ${countBeat} / 4`}</span>
+                    ) : (
+                      positionLabel
+                    )}
                     {allTracks && !active && caret && <span> · Beat {caret.beat}</span>}
                   </div>
                   {!allTracks && !active && caret && (
@@ -171,7 +193,9 @@ export function Transport({
                     </span>
                   )}
                 </div>
-                {score && phase !== "starting" && <span className="preview-length">of {score.measureCount}</span>}
+                {score && phase !== "starting" && !counting && (
+                  <span className="preview-length">of {score.measureCount}</span>
+                )}
               </div>
               {loopScope && (
                 <span className="preview-loop-short" aria-hidden="true" title={scope}>
@@ -186,13 +210,16 @@ export function Transport({
                 </span>
               )}
               <span className="preview-tempo" title={tempoLabel}>
-                {tempoLabel}
+                <span className="preview-tempo-full">{tempoLabel}</span>
+                {counting && (
+                  <span className="preview-tempo-short" aria-hidden="true">
+                    {tempo ? `Score ${tempo}` : tempo === null ? "Varies" : "—"}
+                  </span>
+                )}
               </span>
-              <span className="preview-meter" title={meter === undefined ? meterLabel : `Meter ${meterLabel}`}>
-                <span className="spoken">{meter === undefined ? meterLabel : "Meter "}</span>
-                <span aria-hidden={meter === undefined ? true : undefined}>
-                  {meter === undefined ? "—" : meterLabel}
-                </span>
+              <span className="preview-meter" title={meterKnown ? `${meterName} ${meterLabel}` : meterLabel}>
+                <span className="spoken">{meterKnown ? `${meterName} ` : meterLabel}</span>
+                <span aria-hidden={!meterKnown || undefined}>{meterKnown ? meterLabel : "—"}</span>
               </span>
             </div>
             {compatibility && (
@@ -204,7 +231,7 @@ export function Transport({
                 <span className="spoken">. This loop uses fixed frame lengths to preserve playable notes.</span>
               </div>
             )}
-            <progress aria-label="Preview bar progress" max={1} value={progress} />
+            {!counting && <progress aria-label="Preview bar progress" max={1} value={progress} />}
           </div>
           <div className="preview-practice">
             <Tool

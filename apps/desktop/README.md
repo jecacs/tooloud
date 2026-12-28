@@ -304,6 +304,8 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
+For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a full 4/4 loop. Only the first pass has the four preliminary beats. Stop before changing either choice.
+
 To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
 
 1. Open **Guitar riff, 256 bars**. Leave the editing caret in bar 1. In **Global view**, click bar number 2 and Shift-click number 3. Check the target in the footer. Whole-bar edits such as Cut affect all tracks, including any part hidden from the sheet.

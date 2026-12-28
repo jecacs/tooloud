@@ -5,13 +5,16 @@ export type PreviewSpeed = (typeof PREVIEW_SPEEDS)[number];
 export const DEFAULT_PREVIEW_SPEED = 100;
 export const MAX_BAR_RANGE = 64;
 export type PreviewLoop = boolean | { readonly throughBar: number };
+export type PreviewClick = "countIn" | "metronome" | "both";
 
 export interface PracticeScope {
   readonly percent: PreviewSpeed;
   readonly startBar: number;
   readonly throughBar: number | null;
+  readonly click?: PreviewClick;
 }
 
+type BeatRow = readonly [number, number, number, number];
 type Tokens = readonly (readonly number[])[];
 type HoldTokens = readonly [start: number, end: number];
 
@@ -23,12 +26,14 @@ interface PhasePayload {
   readonly holds: readonly HoldTokens[];
   readonly context?: Tokens;
   readonly cursor?: Tokens;
+  readonly beats?: readonly BeatRow[];
 }
 
 export type PracticeReceipt = PracticeScope & {
   readonly first: number;
   readonly last: number;
   readonly peak: number;
+  readonly beats?: readonly BeatRow[];
 } & (
     | { readonly mode: "integral" | "compatibility"; readonly phase?: never }
     | { readonly mode: "fractional"; readonly phase: PhasePayload }
@@ -38,20 +43,33 @@ export function isPreviewSpeed(value: number): value is PreviewSpeed {
   return PREVIEW_SPEEDS.some((speed) => speed === value);
 }
 
-export function previewScope(startBar: number, loop: PreviewLoop, percent: PreviewSpeed): PracticeScope | undefined {
+export function previewScope(
+  startBar: number,
+  loop: PreviewLoop,
+  percent: PreviewSpeed,
+  click?: PreviewClick,
+): PracticeScope | undefined {
   if (!isPreviewSpeed(percent) || !integer(startBar, 1, 65_536)) throw invalidPractice();
+  if (click !== undefined && click !== "countIn" && click !== "metronome" && click !== "both") throw invalidPractice();
+  const options = click === undefined ? { percent, startBar } : { percent, startBar, click };
   if (loop === false) {
-    return percent === DEFAULT_PREVIEW_SPEED ? undefined : Object.freeze({ percent, startBar, throughBar: null });
+    return percent === DEFAULT_PREVIEW_SPEED && click === undefined
+      ? undefined
+      : Object.freeze({ ...options, throughBar: null });
   }
   const throughBar = typeof loop === "object" ? loop.throughBar : startBar;
   if (!integer(throughBar, startBar, Math.min(65_536, startBar + MAX_BAR_RANGE - 1))) {
     throw new Error(`Select between 1 and ${MAX_BAR_RANGE} bars to loop.`);
   }
-  return Object.freeze({ percent, startBar, throughBar });
+  return Object.freeze({ ...options, throughBar });
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function hasClickFields(value: object): boolean {
+  return Object.hasOwn(value, "click") || Object.hasOwn(value, "beats");
 }
 
 export function integer(value: unknown, min: number, max: number): value is number {
@@ -145,18 +163,33 @@ export function verifiedPractice(
     received.throughBar !== scope.throughBar ||
     received.first !== first ||
     received.last !== last ||
-    !integer(received.peak, fullPeak, MAX_VOICES)
+    !integer(received.peak, fullPeak, MAX_VOICES) ||
+    (scope.click === undefined
+      ? hasClickFields(received)
+      : !Object.hasOwn(received, "click") || received.click !== scope.click || !Object.hasOwn(received, "beats"))
   ) {
     throw invalidPractice();
   }
 
-  const { mode, peak, phase } = received;
+  const { mode, peak, phase, beats } = received;
+  const running = scope.click === "metronome" || scope.click === "both";
+  if (running && peak === MAX_VOICES) {
+    throw new Error("The metronome needs one voice. This score already uses the 64-voice preview limit.");
+  }
   switch (mode) {
     case "fractional":
-      if (scope.throughBar === null || !isRecord(phase)) throw invalidPractice();
-      return { mode, peak, phase } as const;
+      if (
+        scope.throughBar === null ||
+        !isRecord(phase) ||
+        Object.hasOwn(phase, "click") ||
+        Object.hasOwn(phase, "beats") !== running
+      ) {
+        throw invalidPractice();
+      }
+      return { mode, peak, phase, beats } as const;
     case "compatibility":
       if (scope.throughBar === null || scope.percent !== DEFAULT_PREVIEW_SPEED) throw invalidPractice();
+      if (running) throw new Error("The metronome is unavailable for this loop timing.");
       break;
     case "integral":
       break;
@@ -164,7 +197,60 @@ export function verifiedPractice(
       throw invalidPractice();
   }
   if (Object.hasOwn(received, "phase") || peak !== fullPeak) throw invalidPractice();
-  return { mode, peak } as const;
+  return { mode, peak, beats } as const;
+}
+
+export interface ClickTick {
+  readonly start: number;
+  readonly end: number;
+  readonly token: number;
+  readonly endToken: number;
+  readonly accent: boolean;
+}
+
+export interface PracticeClicks {
+  readonly count: readonly ClickTick[];
+  readonly running: readonly ClickTick[];
+}
+
+export function checkedClicks(
+  click: PreviewClick,
+  beats: unknown,
+  bars: readonly PreviewBar[],
+  phaseBeats: unknown,
+  phase?: { readonly tokens: readonly number[]; readonly denominator: number },
+): PracticeClicks {
+  const from = bars[0]?.start;
+  const running = click !== "countIn";
+  const rowCount = running ? bars.length : 1;
+  const phaseRows: readonly unknown[] | undefined = Array.isArray(phaseBeats) ? phaseBeats : undefined;
+  if (from === undefined || !Array.isArray(beats) || beats.length !== rowCount) throw invalidPractice();
+  if (phase && phaseRows?.length !== rowCount) throw invalidPractice();
+  const ticks: ClickTick[] = [];
+  for (let index = 0; index < rowCount; index += 1) {
+    const bar = bars[index];
+    const row: unknown = beats[index];
+    const offeredTokens = phaseRows?.[index];
+    if (!bar || !Array.isArray(row) || row.length !== 4 || row[0] !== bar.start) throw invalidPractice();
+    let tokens: readonly number[] | undefined;
+    if (phase) {
+      if (!tokenRow(offeredTokens, 4, phase.denominator) || offeredTokens[0] !== phase.tokens[index]) {
+        throw invalidPractice();
+      }
+      tokens = offeredTokens;
+    }
+    const endToken = phase?.tokens[index + 1] ?? 0;
+    for (let beat = 0; beat < 4; beat += 1) {
+      const start: unknown = row[beat];
+      const end: unknown = beat === 3 ? bar.end : row[beat + 1];
+      if (!integer(start, bar.start, bar.end - 2) || !integer(end, start + 2, bar.end)) throw invalidPractice();
+      const token = tokens?.[beat] ?? 0;
+      const nextToken = beat === 3 ? endToken : (tokens?.[beat + 1] ?? 0);
+      if (minimumWidth({ frame: start, token }, { frame: end, token: nextToken }) < 2) throw invalidPractice();
+      ticks.push({ start: start - from, end: end - from, token, endToken: nextToken, accent: beat === 0 });
+    }
+  }
+  return { count: click === "metronome" ? [] : ticks.slice(0, 4), running: running ? ticks : [] };
 }
 
 export function checkedPhase(

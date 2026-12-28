@@ -15,7 +15,7 @@ their own holds. The preview leaves the document, revision and history alone.
 
 ## Timing
 
-Choose a [relative practice speed](practice-speed.md) while stopped. The rate applies to every track and every tempo change. Play captures the percentage with the range. A later selection takes effect on the next Play.
+Choose a [relative practice speed](practice-speed.md) while stopped. The rate applies to every track and every tempo change. Play captures the percentage, range and [practice switches](practice-click.md). A later selection takes effect on the next Play. The count takes one performed bar before the score clock starts. The metronome uses the same beat positions as the score.
 
 Rust uses the exact performance form and tempo. Every played occurrence has a
 half-open sample-frame range, including bars of rests and repeated occurrences.

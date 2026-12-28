@@ -273,3 +273,122 @@ fn preparing_practice_keeps_the_saved_version_and_edit_stack() {
     assert_eq!(writer.versions(None, 2).unwrap(), [version]);
     assert!(writer.recovery_offer().is_none());
 }
+
+#[test]
+fn duo_click_modes_at_both_rates_preserve_the_score_clock() {
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    let mut controls = Vec::new();
+    for rate in [44_100, 48_000] {
+        let scoped = request(
+            &page,
+            rate,
+            json!({"percent":100,"startBar":1,"throughBar":1}),
+        );
+        let mut legacy = scoped.clone();
+        legacy.as_object_mut().unwrap().remove("practice");
+        let legacy = host.answer(&legacy.to_string());
+        let scoped = host.answer(&scoped.to_string());
+        controls.push((legacy, scoped));
+    }
+    if let Some(path) = std::env::var_os("TOO_LOUD_PRACTICE_NO_CLICK_DTO") {
+        std::fs::write(path, serde_json::to_vec(&controls).unwrap()).unwrap();
+    }
+    for (legacy, scoped) in controls {
+        let legacy: Json = serde_json::from_str(&legacy).unwrap();
+        let scoped: Json = serde_json::from_str(&scoped).unwrap();
+        assert!(legacy["ok"].is_object(), "{legacy}");
+        assert!(legacy["ok"].get("practice").is_none());
+        assert_eq!(
+            scoped["ok"]["practice"],
+            json!({"percent":100,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":2,
+                "mode":"integral"})
+        );
+    }
+
+    for (rate, percent, row, end) in [
+        (44_100, 100, [0, 22_050, 44_100, 66_150], 88_200),
+        (44_100, 50, [0, 44_100, 88_200, 132_300], 176_400),
+        (48_000, 100, [0, 24_000, 48_000, 72_000], 96_000),
+        (48_000, 50, [0, 48_000, 96_000, 144_000], 192_000),
+    ] {
+        for click in ["both", "countIn", "metronome"] {
+            let plan = ok(
+                &mut host,
+                &request(
+                    &page,
+                    rate,
+                    json!({"percent":percent,"startBar":1,"throughBar":1,"click":click}),
+                ),
+            );
+            assert_eq!(plan["rate"], rate);
+            assert_eq!(plan["bars"][0]["end"], end);
+            assert_eq!(plan["holds"][0]["start"], 0);
+            assert_eq!(plan["holds"][1]["start"], 0);
+            assert_eq!(plan["holds"][2]["start"], row[1]);
+            assert_eq!(
+                plan["practice"],
+                json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,
+                    "peak":2,"mode":"integral","click":click,"beats":[row]})
+            );
+        }
+    }
+}
+
+#[test]
+fn reserved_click_fields_are_strict_in_direct_requests_and_the_host() {
+    use librecompose_desktop_session::PreviewCall;
+
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    let practice = json!({"percent":100,"startBar":1,"throughBar":null,"click":"both"});
+    let valid = request(&page, 48_000, practice);
+    let refuse = |host: &mut Host, call: &Json| {
+        assert!(
+            serde_json::from_value::<PreviewCall>(call.clone()).is_err(),
+            "{call}"
+        );
+        let reply = answer(host, call);
+        assert_eq!(reply["error"]["reason"], "badCall", "{reply}");
+    };
+    for click in [
+        Json::Null,
+        json!({"both":null}),
+        json!(["both"]),
+        json!(true),
+        json!(3),
+        json!("unknown"),
+    ] {
+        let mut call = valid.clone();
+        call["practice"]["click"] = click;
+        refuse(&mut host, &call);
+    }
+    for key in ["click", "beats"] {
+        for value in [Json::Null, json!(["both"]), json!("both")] {
+            let mut call = valid.clone();
+            call[key] = value;
+            refuse(&mut host, &call);
+            call.as_object_mut().unwrap().remove("practice");
+            refuse(&mut host, &call);
+        }
+    }
+    let mut call = valid.clone();
+    call["practice"]["beats"] = Json::Null;
+    refuse(&mut host, &call);
+    let mut call = valid;
+    call["legacyExtra"] = json!({"ignored":true});
+    assert!(serde_json::from_value::<PreviewCall>(call.clone()).is_ok());
+    let plan = ok(&mut host, &call);
+    let last = plan["bars"].as_array().unwrap().len() - 1;
+    assert_eq!(plan["practice"]["throughBar"], Json::Null);
+    assert_eq!(plan["practice"]["last"], last);
+    assert_eq!(
+        plan["practice"]["beats"][0],
+        json!([0, 24_000, 48_000, 72_000])
+    );
+    assert_eq!(
+        plan["practice"]["beats"].as_array().unwrap().len(),
+        last + 1
+    );
+    assert!(plan["practice"].get("phase").is_none());
+}

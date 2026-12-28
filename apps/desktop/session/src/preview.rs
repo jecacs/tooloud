@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::CallError;
 use crate::names::Table;
 
+mod beats;
 mod context;
 mod cursor;
 mod practice;
@@ -32,7 +33,10 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // Frames have nine digits, authored quarter rates 40 characters and local
 // positions 41. A finite JSON float uses at most 24 bytes. A phase token has
 // at most 16 digits. Header room covers the bounded session/revision names,
-// both wrappers and all array fields. Each list has a construction bound.
+// both wrappers and all array fields. Four nine-digit frames, three inner
+// commas, brackets and an outer separator cost 42 bytes per performed bar.
+// Four sixteen-digit phase tokens cost 70 bytes per selected loop bar.
+// Each list has a construction bound.
 const _: () = assert!(
     2_048
         + 162 * MAX_HOLDS
@@ -42,17 +46,56 @@ const _: () = assert!(
         + 36 * MAX_HOLDS
         + 17 * (practice::MAX_LOOP_BARS + 1 + context::MAX_CUTS + cursor::MAX_PAIRS)
         + 6 * practice::MAX_LOOP_BARS
+        + 42 * MAX_BARS
+        + 70 * practice::MAX_LOOP_BARS
         < 8 * 1024 * 1024
 );
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub struct PreviewCall {
     pub session: String,
     pub revision: String,
     pub rate: u32,
     /// Optional captured practice scope. Omit for an ordinary linear preview.
-    #[serde(default, deserialize_with = "practice::present")]
     pub practice: Option<PracticeRequest>,
+}
+
+impl<'de> Deserialize<'de> for PreviewCall {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "PreviewCall")]
+        struct Wire {
+            session: String,
+            revision: String,
+            rate: u32,
+            #[serde(default, deserialize_with = "practice::present")]
+            practice: Option<PracticeRequest>,
+            #[serde(rename = "click", default, deserialize_with = "misplaced_click_field")]
+            _click: (),
+            #[serde(rename = "beats", default, deserialize_with = "misplaced_click_field")]
+            _beats: (),
+        }
+
+        let Wire {
+            session,
+            revision,
+            rate,
+            practice,
+            ..
+        } = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            session,
+            revision,
+            rate,
+            practice,
+        })
+    }
+}
+
+fn misplaced_click_field<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Preview click data belongs inside practice.",
+    ))
 }
 
 #[derive(Debug, Serialize)]
@@ -278,6 +321,9 @@ pub(crate) fn prepare(
         bars: &bars,
         clock: clock.as_ref(),
     };
+    if let Some(practice) = practice.as_mut() {
+        practice.project_beats(timeline, &display)?;
+    }
     let (context, context_phase) = context::build(timeline, &plan, &display).unzip();
     let (cursor, cursor_phase) = cursor::build(project, &plan, &display).unzip();
     if let Some(phase) = practice

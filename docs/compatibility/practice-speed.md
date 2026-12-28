@@ -6,7 +6,7 @@ Choose 25%, 50%, 60%, 70%, 80%, 90% or 100% while stopped. The setting also work
 
 ## What Play captures
 
-The [editor](../../apps/desktop/src/editor/editor.ts) sends one preview request for the live session, revision and actual sample rate. Loop requests and slower playback include `practice` with `percent`, `startBar` and `throughBar`. The last field is the inclusive final bar for a loop or null for a one-shot preview. Ordinary 100% playback to the end retains the existing JSON shape. The internal Rust `PreviewCall` now takes an optional `practice` field. Direct Rust callers can set it to `None` for the original request.
+The [editor](../../apps/desktop/src/editor/editor.ts) sends one preview request for the live session, revision and actual sample rate. Loop requests and slower playback include `practice` with `percent`, `startBar` and `throughBar`. The last field is the inclusive final bar for a loop or null for a one-shot preview. A [count-in or metronome](practice-click.md) also uses this object at 100%, including one-shot playback. Ordinary 100% playback to the end with both switches off retains the existing JSON shape. The internal Rust `PreviewCall` now takes an optional `practice` field. Direct Rust callers can set it to `None` for the original request.
 
 The [session](../../apps/desktop/session/src/preview/practice.rs) resolves the first performed occurrence, checks [range continuity](loop-range.md) and returns the verified request with the first and last occurrence indexes and the normalization peak. A score with no sound or a silent loop is refused. A one-shot that starts in trailing rests can finish silently. The ten-minute limit applies to the complete score at the selected speed, even when the loop is short.
 
@@ -17,7 +17,7 @@ The [shared planner](../../crates/playback-plan/src/compile.rs) still resolves t
 | Reply mode | Behavior |
 | --- | --- |
 | `integral` | One-shot playback or a loop with an exact whole-frame period. |
-| `fractional` | A loop whose length falls between frames. Each pass uses the accumulated fraction to place attacks, releases, bars, tempo cuts and cursor anchors. |
+| `fractional` | A loop whose length falls between frames. Each pass uses the accumulated fraction to place attacks, releases, bars, metronome beats, tempo cuts and cursor anchors. |
 | `compatibility` | At 100% only, a previously playable loop that fails one of the repeated-span safety checks keeps its old fixed frame count and original gain. The toolbar shows **Compatibility timing**. Rounding error may accumulate for this loop. |
 
 Before repeating, Rust checks the original rounded clip, then checks the exact period for every possible phase. Each repeated bar must occupy at least one frame. Each sounding interval must occupy at least two. Releases precede attacks at a shared boundary. At most 64 voices may sound together. The larger of the full first-pass and recurring peaks sets the gain, so a later denser pass can lower the initial level. When a new speed cannot meet these limits, choose another speed or range. No note is silently removed to meet the limit.
