@@ -2,6 +2,30 @@
 
 [Architecture](README.md) · [MCP delivery plan](../plan/project-and-mcp.md#b1) · [AI studio decision](../adr/0004-ai-studio.md) · [AI studio plan](../plan/ai-studio.md)
 
+## Local score review
+
+**Implemented** for [one refret on a scratch tab](../compatibility/b1-local-refret.md). The session lends a caller access to one note from a fixed revision. Only the trusted Rust `Host` can approve a reviewed work selection. The caller releases its borrow between operations so manual edits can proceed. Both paths use the same Rust command service.
+
+```mermaid
+sequenceDiagram
+    participant C as Scripted caller
+    participant H as Desktop session
+    participant S as Scratch command service
+    H->>S: Grant one played occurrence
+    C->>H: Offer a new fret for the authorized note
+    H->>S: Stage and select one change
+    S-->>H: Immutable proposal
+    H-->>C: Opaque choice
+    H->>S: Review the score change
+    S-->>H: Review identity
+    H->>S: Explicit approval at the current revision
+    S-->>H: One transaction or a refusal
+    C->>H: Request status under the same live grant
+    H-->>C: Open, discarded or approved
+```
+
+The [session tests](../../apps/desktop/session/tests/local_proposals.rs) exercise this path directly. The external adapters, user-facing permission controls and reconnect flows below still require implementation and qualification.
+
 ## Two interaction paths, one authority
 
 The proposed studio operator accepts typed requests through an external GPT/MCP host or the in-app assistant. Optional voice produces intent through the same command path. Both adapters share Rust authorization, validation, execution gates and history. Neither adapter can grant itself access, approve a candidate or bypass a busy native worker. Offline manual work remains available.

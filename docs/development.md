@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**28 December 2026 · B1 local score review on Linux.** The [scripted caller](../apps/desktop/session/tests/local_proposals.rs) offers two frets for one existing note. An explicit [trusted review and approval](compatibility/b1-local-refret.md) updates the same scratch tab as a manual edit. Check the original transaction after Undo and the end of access on first Save.
+
 **28 December 2026 · Restore a Save on Linux.** Select an earlier Save in [Saved versions](compatibility/restore-save.md). Confirm the replacement, Undo to an unsaved edit, then Redo. [Check a delayed answer](../apps/desktop/test/restore-version.chrome.ts) using the same operation. The working score changes once and both previous Saves remain available.
 
 **28 December 2026 · Count-in and metronome on Linux.** Loop the opening bar of **Guitar duo** at **50%**. Turn on [both practice tools](compatibility/practice-click.md). Check [four count beats, one click at the first note and no extra count on the next pass](../apps/desktop/test/practice-tools.chrome.ts). The editor and the project keep the written tempo.
@@ -180,7 +182,7 @@ The table gives direct prerequisites for the base integration. See the [AI table
 | [A3](plan/audio.md#a3) | [Linux fixture on main](compatibility/a3-linear-dispatch.md) | Scheduler-neutral dispatch contract and linear executor fixture | A2a |
 | [S1](plan/editor.md#s1) | [Verified](compatibility/s1-multi-instrument-score.md) | Multi-instrument domain and musical command tests | M0.3 |
 | [S2](plan/editor.md#s2) | [Open](compatibility/s2-desktop-editor.md): works on Linux, waits for macOS and the owner | Desktop shell, blank entry and renderer decision | M0.3 |
-| [B1](plan/project-and-mcp.md#b1) | Planned | Scoped MCP read and proposals with desktop approval | M0.4, S2 |
+| [B1](plan/project-and-mcp.md#b1) | In progress. [In-process refret](compatibility/b1-local-refret.md) on Linux, bridge and review UI open | Scoped MCP read and proposals with desktop approval | M0.4, S2 |
 | [S3](plan/editor.md#s3) | [Open, local subset](compatibility/sprint1-score-workflows.md#import-coverage) | GP5, GPX, GP7, GP8 and MusicXML/MXL import with a loss matrix | S1, M0.5 |
 | [P1](plan/project-and-mcp.md#p1) | [P1a verified on Linux](compatibility/p1-saved-score.md), full P1 open | Project directory, migrations, durable receipts and media identities | S1, M0.5, A3, A5a registration contract |
 | [A1](plan/audio.md#a1) | [A1a verified on Linux](compatibility/a1-score-plan.md), full A1 open | Deterministic plan, occurrence map and block execution | S1, M0.5, A3 |

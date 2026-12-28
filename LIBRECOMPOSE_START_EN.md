@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · Local proposal review.** Run the [two-fret exercise](docs/compatibility/b1-local-refret.md#try-it) against an open scratch tab. Approve one choice and Undo it without losing a manual edit on the other guitar. This step uses the Rust session library only. Desktop review controls and the MCP connection remain open.
+
 **28 December 2026 · Restore a saved version.** Use [two explicit Saves and one unsaved edit](apps/desktop/README.md#restore-a-save) to check Cancel, Restore, Undo and Redo. Save again to keep a third durable version. [Restore and recovery](docs/compatibility/restore-save.md) have different lifetimes.
 
 **28 December 2026 · Count-in and metronome.** [Start a 4/4 loop at half speed](docs/compatibility/practice-click.md). Check Stop during the count, the first guitar attacks, the accent on every downbeat and the two settings after switching tabs.

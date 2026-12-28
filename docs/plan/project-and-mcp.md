@@ -40,6 +40,8 @@ Pass checks change a preset, save, destroy the instance and restore a fresh one.
 
 **Outcome — an authorized client proposes edits. The musician commits them in the desktop.**
 
+The [local Rust exercise](../compatibility/b1-local-refret.md) covers a single note in an open scratch tab. It uses the tab's existing service for work versions, review, approval and Undo. Keep this score-only check separate from the following bridge, user interface and durability requirements.
+
 Prerequisites are M0.4 and S2. Implement the bridge in `apps/librecompose-mcp`, desktop authorization and project services in `apps/desktop/src-tauri`, and shared envelopes in `crates/ipc-protocol` when needed. This stage uses score data without live sound.
 
 1. Bind stdio to one desktop instance and project lineage over authenticated local IPC. Pair in the UI with short private endpoint paths and checked peer identity. Revoke attachments on closure and reauthorize on reconnect. Deny access until granted. Grant bounded score reads and proposals separately. Disable text and audio release by default. Closing the project disconnects the bridge without selecting another project.

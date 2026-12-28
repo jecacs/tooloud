@@ -72,13 +72,16 @@ flowchart LR
     Adapter --> Renderer["alphaTab"]
     Native["apps/desktop/src-tauri: native window"] --> Calls
     Browser["Development server"] --> Calls
-    Calls --> Session["apps/desktop/session: one open score"]
+    Calls --> Session["apps/desktop/session: one service per live document"]
+    Fixture["Scripted Rust caller"] --> Local["Scoped read and refret proposals"]
+    Local --> Session
+    Trusted["Trusted Rust review and approval"] --> Session
     Session --> Core["project-core"]
     Session --> Plan["playback-plan"]
     Session --> Storage["project-io"]
 ```
 
-- The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService`. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.
+- The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService` per open document. The [local refret exercise](../compatibility/b1-local-refret.md) borrows that document in Rust without extending the window's call list. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.
 - The [editor](../../apps/desktop/src/editor/editor.ts) holds a caret, a selection and a queue. It holds no music. Every pitch, fret, length and onset that it shows or sends came from Rust.
 - The [adapter](../../packages/notation-adapter/src/contract.ts) is the only package that knows the renderer. No object of alphaTab leaves it.
 

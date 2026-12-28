@@ -347,6 +347,7 @@ pub(crate) enum ProjectOperation {
         attempt: Option<Result<SaveAttempt, CallError>>,
     },
     Restore(Box<restore::AcceptedRestore>),
+    Approval(crate::proposal::AcceptedApproval),
     Close(CheckedClose),
     DiscardRecovery,
 }
@@ -888,7 +889,9 @@ impl Host {
         let only_remaining = self.sessions.len() == 1;
         let belongs_to_project_write = close.operation.is_some_and(|operation| {
             self.sessions.values().any(|session| {
-                session.has_save_operation(operation) || session.has_restore_operation(operation)
+                session.has_save_operation(operation)
+                    || session.has_restore_operation(operation)
+                    || session.has_approval_operation(operation)
             })
         });
         let session = self.session(&name)?;
@@ -949,7 +952,9 @@ impl Session {
         };
         self.editor.ensure_available()?;
         if close.operation.is_some_and(|operation| {
-            self.accepted_edit_operation(operation) || self.has_restore_operation(operation)
+            self.accepted_edit_operation(operation)
+                || self.has_restore_operation(operation)
+                || self.has_approval_operation(operation)
         }) {
             return Err(conflicting_operation());
         }
@@ -981,6 +986,10 @@ impl Session {
                 managed.writer.close_clean()
             };
             result.map_err(|error| managed.write_error(error))?;
+        } else if let Document::Scratch(service) = &mut self.editor
+            && let Some(service) = service.as_mut().as_mut()
+        {
+            self.refrets.retire(service);
         }
         Ok(())
     }
@@ -1015,6 +1024,13 @@ impl Session {
         )
     }
 
+    fn has_approval_operation(&self, operation: OperationId) -> bool {
+        matches!(
+            self.project_operations.get(&operation),
+            Some(ProjectOperation::Approval(_))
+        )
+    }
+
     fn save(
         &mut self,
         lib: &Option<Library>,
@@ -1043,7 +1059,10 @@ impl Session {
             return Err(error.clone());
         }
         if let Document::Scratch(service) = &mut self.editor {
-            let managed = adopt(library(lib)?, service).inspect_err(|error| {
+            let library = library(lib)?;
+            self.refrets
+                .retire(service.as_mut().as_mut().expect("scratch service"));
+            let managed = adopt(library, service).inspect_err(|error| {
                 *attempt = Some(Err(error.clone()));
             })?;
             self.editor = managed;

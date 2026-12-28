@@ -20,6 +20,7 @@ mod passage;
 mod passage_host;
 mod preview;
 mod project;
+pub mod proposal;
 mod protocol;
 mod refusal;
 mod retune;
@@ -269,6 +270,7 @@ struct Session {
     clipboard: Option<Clipboard>,
     copies: HashMap<OperationId, Accepted<Reply>>,
     project_operations: HashMap<OperationId, ProjectOperation>,
+    refrets: proposal::Refrets,
     imported: Option<import_session::ImportedSource>,
     /// The latest file selection admitted or fenced in this session.
     import_generation: u64,
@@ -344,6 +346,7 @@ impl Session {
             clipboard: None,
             copies: HashMap::new(),
             project_operations: HashMap::new(),
+            refrets: proposal::Refrets::default(),
             imported: None,
             import_generation: 0,
             tab,
@@ -905,16 +908,7 @@ impl Session {
                     input: written_input(*pitch, string)?,
                 }
             }
-            Edit::ChangeFret { note, stop } => {
-                let note = self.note(note)?;
-                let description = self.snapshot().describe_note(note);
-                Command::ChangeFret {
-                    note,
-                    fingering: fingering(*stop)?,
-                    key: self
-                        .key(description.map(|note| (note.voice.staff(), note.position.measure()))),
-                }
-            }
+            Edit::ChangeFret { note, stop } => self.change_fret(self.note(note)?, *stop)?,
             Edit::ChangePitch {
                 note,
                 pitch,
@@ -1106,6 +1100,15 @@ impl Session {
             .flat_map(|part| part.staves())
             .flat_map(|staff| staff.voices().iter().map(move |voice| (staff.id(), voice)))
             .flat_map(|(staff, voice)| voice.events().iter().map(move |event| (staff, event)))
+    }
+
+    fn change_fret(&self, note: NoteId, stop: Stop) -> Result<Command, Refused> {
+        let description = self.snapshot().describe_note(note);
+        Ok(Command::ChangeFret {
+            note,
+            fingering: fingering(stop)?,
+            key: self.key(description.map(|note| (note.voice.staff(), note.position.measure()))),
+        })
     }
 
     /// Returns the concert key that spells a pitch entered as a fret. Where
