@@ -10,6 +10,7 @@ import {
   type Editor,
   type EditorState,
   type Gesture,
+  incomingTieGesture,
   isTriplet,
   markedTechnique,
   pitchAtCaret,
@@ -172,17 +173,19 @@ export function Palette({
     if (active && active.view !== view) onUse({ do: "view", view });
   };
   const tie = tieGesture(state);
-  const tieUnavailable = beatBlocked
-    ? "Tie editing is unavailable for selected beats"
-    : state.page.score.tieEditingUnavailable
-      ? "Tie editing is unavailable in this score"
-      : state.typed
-        ? "Finish or cancel the pending fret"
-        : state.range
-          ? "Clear the bar selection to edit one tie"
-          : tie
-            ? "Wait for the selected tone to be ready"
-            : "Select a tone with an eligible next note";
+  const incomingTie = incomingTieGesture(state);
+  const tieUnavailable = (gesture: Gesture | null, noTarget: string) =>
+    beatBlocked
+      ? "Tie editing is unavailable for selected beats"
+      : state.page.score.tieEditingUnavailable
+        ? "Tie editing is unavailable in this score"
+        : state.typed
+          ? "Finish or cancel the pending fret"
+          : state.range
+            ? "Clear the bar selection to edit one tie"
+            : gesture
+              ? "Wait for the selected tone to be ready"
+              : noTarget;
   const voices = voiceNumbers(state);
   const value = currentValue(state);
   const duration = BASES.indexOf(value.base);
@@ -499,7 +502,7 @@ export function Palette({
             hint="T"
             pressed={note?.tieTo !== undefined}
             disabled={!tieReady || !tie}
-            disabledReason={tieUnavailable}
+            disabledReason={tieUnavailable(tie, "Select a tone with an eligible next note")}
             onUse={() => {
               if (tie && tieReady) perform(tie)();
             }}
@@ -507,6 +510,16 @@ export function Palette({
             <PaletteGlyph name="tie" />
           </Tool>
           {planned(rhythmTools, "This notation edit is unavailable")}
+          <Tool
+            label="Remove tie from previous note"
+            disabled={!tieReady || !incomingTie}
+            disabledReason={tieUnavailable(incomingTie, "Select a tone that continues a tie")}
+            onUse={() => {
+              if (incomingTie && tieReady) perform(incomingTie)();
+            }}
+          >
+            <PaletteGlyph name="removeIncomingTie" />
+          </Tool>
         </fieldset>
       </div>
       <div className="palette-section">

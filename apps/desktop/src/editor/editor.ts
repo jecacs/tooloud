@@ -153,6 +153,7 @@ type Authority = Pick<ScoreWindow, "session" | "revision">;
 type TechniqueEdit = Extract<Edit, { do: "setLetRing" | "setPalmMute" | "setArticulation" }>;
 export interface TieGesture {
   readonly do: "tie";
+  readonly endpoint: "from" | "to";
   readonly basis: EditorState;
   readonly edit: Extract<Edit, { do: "setTie" }>;
 }
@@ -682,7 +683,7 @@ export class Editor {
     !this.#inputBlock("editing a tie") &&
     !this.#projectBlock() &&
     !this.#project.prompt &&
-    tieGesture(this.#state) !== null;
+    (tieGesture(this.#state) !== null || incomingTieGesture(this.#state) !== null);
 
   subscribeTextEditAvailability = (listener: () => void): (() => void) => {
     const input = this.#subscribeInputAvailability(listener);
@@ -2278,7 +2279,10 @@ export class Editor {
           }
           if (
             gesture.do === "tie" &&
-            (this.#state !== gesture.basis || this.#barBlock(false) || !stillPlaced?.(gesture.basis))
+            (this.#state !== gesture.basis ||
+              this.#barBlock(false) ||
+              !matchesTie(gesture.basis, gesture) ||
+              !stillPlaced?.(gesture.basis))
           ) {
             return;
           }
@@ -4170,7 +4174,7 @@ export class Editor {
     const dynamic =
       action.do === "edit" && action.edits.some((edit) => edit.do === "setDynamic" || edit.do === "removeDynamic");
     const tie = action.do === "edit" ? action.edits.find((edit) => edit.do === "setTie") : undefined;
-    const anchoredNote = tie?.from ?? technique?.note ?? (dynamic ? before.selected : null);
+    const anchoredNote = tie ? before.selected : (technique?.note ?? (dynamic ? before.selected : null));
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     // A musical history step follows its changed region in Rust. Song information has no region.
@@ -4181,6 +4185,9 @@ export class Editor {
       await this.#refresh(intent.operation, before, anchoredNote, request, owner);
       return null;
     }
+    const live = this.#state;
+    if (tie && (this.#inputOwner !== owner || live?.page !== before.page || !sameDraftPlacement(before, live)))
+      return null;
     const { reply, page: projected } = answer;
     const history = action.do === "undo" || action.do === "redo";
     const checkedHistory =
@@ -4250,8 +4257,9 @@ export class Editor {
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
     } else if (dynamic || tie) {
       this.#protectWaitingUndo();
+      const tieTool = tie?.to === anchoredNote ? "Remove tie from previous note" : "Tie";
       const message = tie
-        ? "The score changed. Select the tone on the current score and try Tie again."
+        ? `The score changed. Select the tone on the current score and try ${tieTool} again.`
         : "The score changed. Choose the dynamic again on the current score.";
       this.#update({ problem: { kind: "refused", message } });
     } else if (!technique) {
@@ -5797,11 +5805,29 @@ export function tieGesture(state: EditorState): TieGesture | null {
   const note = selectedNote(state);
   const to = note?.tieTo ?? note?.tieCandidate;
   if (!note || !to) return null;
-  return { do: "tie", basis: state, edit: { do: "setTie", from: note.note, to, enabled: note.tieTo === undefined } };
+  return {
+    do: "tie",
+    endpoint: "from",
+    basis: state,
+    edit: { do: "setTie", from: note.note, to, enabled: note.tieTo === undefined },
+  };
 }
 
-function matchesTie(state: EditorState, { edit }: TieGesture): boolean {
-  const available = tieGesture(state)?.edit;
+/** A selected destination may remove the exact incoming edge issued by the host. */
+export function incomingTieGesture(state: EditorState): TieGesture | null {
+  if (state.page.score.tieEditingUnavailable || anchoredEditBlocked(state)) return null;
+  const note = selectedNote(state);
+  if (!note?.tieFrom) return null;
+  return {
+    do: "tie",
+    endpoint: "to",
+    basis: state,
+    edit: { do: "setTie", from: note.tieFrom, to: note.note, enabled: false },
+  };
+}
+
+function matchesTie(state: EditorState, { endpoint, edit }: TieGesture): boolean {
+  const available = (endpoint === "to" ? incomingTieGesture(state) : tieGesture(state))?.edit;
   return available?.from === edit.from && available.to === edit.to && available.enabled === edit.enabled;
 }
 

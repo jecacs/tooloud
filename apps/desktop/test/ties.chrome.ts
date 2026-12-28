@@ -204,3 +204,122 @@ test("Tie writes one outgoing edit, retains both endpoint hit boxes and survives
     await page.close();
   }
 });
+
+test("the incoming control waits for the destination's new drawing", async () => {
+  const window = await desk.open({ width: 1440, height: 900, path: "test/chrome/slow.html" });
+  const { page } = window;
+  const finish = async (index: number) => {
+    await page.evaluate((index) => globalThis.window.layouts[index]?.(), index);
+    await window.settle();
+  };
+  try {
+    await finish(0);
+    await window.change("0");
+    await finish(1);
+    await window.press("ArrowRight");
+    await window.change("0");
+    await finish(2);
+    await window.press("ArrowLeft");
+    await window.change("t");
+    await finish(3);
+    await window.press("ArrowRight");
+    const remove = button(window, "Remove tie from previous note");
+    expect(await remove.isEnabled()).toBe(true);
+    expect(await tie(window).isDisabled()).toBe(true);
+    let submissions = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit") submissions += 1;
+    });
+
+    await window.press(window.shortcuts.zoomIn);
+    expect(await page.evaluate(() => globalThis.window.layouts.length)).toBe(5);
+    expect(await remove.isDisabled()).toBe(true);
+    await remove.evaluate((control: HTMLButtonElement) => control.click());
+    await window.press("t");
+    expect(submissions).toBe(0);
+    await finish(4);
+    expect(await remove.isEnabled()).toBe(true);
+    const removed = await answer<Submitted>(window, "submit", () => remove.click());
+    expect(removed.ok.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    expect(submissions).toBe(1);
+    await finish(5);
+    expect(await window.text()).toBe(selection(2));
+    expect(await window.hasFocus()).toBe(true);
+    expect(await remove.isDisabled()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("a delayed removal reply belongs to the score where the tie was selected", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  const { page } = window;
+  const tabs = page.getByRole("tablist", { name: "Open scores", exact: true });
+  const active = tabs.getByRole("tab", { selected: true });
+  const tab = (id: string) => tabs.locator(`[data-document="${id}"]`);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await window.change("0");
+    await window.press("ArrowRight");
+    await window.change("0");
+    await window.press("ArrowLeft");
+    const { page: chain } = await window.change("t");
+    const original = chain.score.session;
+    const [from, to] = tones(chain);
+    if (!from || !to) throw new Error("Missing the tied notes.");
+    await window.press("ArrowRight");
+    await window.choose("guitarDuo");
+    const other = await active.getAttribute("data-document");
+    if (!other || other === original) throw new Error("Missing the second score tab.");
+    const otherTarget = await window.text();
+    await tab(original).click();
+    await window.settle();
+
+    const edits: Intent[] = [];
+    let committed: Submitted | undefined;
+    await page.route("**/session", async (route) => {
+      const request = route.request().postDataJSON();
+      if (request?.call !== "submit" || request.intent.action.do !== "edit") return route.continue();
+      edits.push(request.intent);
+      const response = await route.fetch();
+      committed = ((await response.json()) as { ok?: Submitted }).ok;
+      await held;
+      await route.fulfill({ response });
+    });
+    const remove = button(window, "Remove tie from previous note");
+    expect(await remove.isEnabled()).toBe(true);
+    await remove.click();
+    await expect.poll(() => committed?.reply.result).toBe("done");
+    expect(edits.map(({ session, expected, action }) => ({ session, expected, action }))).toEqual([
+      {
+        session: original,
+        expected: chain.score.revision,
+        action: { do: "edit", edits: [{ do: "setTie", from: from.note, to: to.note, enabled: false }] },
+      },
+    ]);
+    await tab(other).click();
+    await expect.poll(() => active.getAttribute("data-document")).toBe(other);
+    release();
+    await window.settle();
+    expect(await active.getAttribute("data-document")).toBe(other);
+    expect(await window.text()).toBe(otherTarget);
+    expect(await remove.isDisabled()).toBe(true);
+
+    await tab(original).click();
+    await window.settle();
+    expect(await window.text()).toBe(selection(2));
+    expect(await remove.isDisabled()).toBe(true);
+    expect(await arcs(window).count()).toBe(0);
+    expect(edits).toHaveLength(1);
+    await window.change(window.shortcuts.undo);
+    await expect.poll(() => remove.isEnabled()).toBe(true);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    release();
+    await page.close();
+  }
+});

@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { currentBar, currentStop, Editor, type EditorState, selectedNote, tieGesture } from "../src/editor/editor.ts";
+import {
+  currentBar,
+  currentStop,
+  Editor,
+  type EditorState,
+  incomingTieGesture,
+  selectedNote,
+  tieGesture,
+} from "../src/editor/editor.ts";
 import type { Intent, PageRequest } from "../src/session/protocol.ts";
 import { type RustPort, startRust } from "./rust.ts";
 
@@ -321,4 +329,102 @@ test("only an acknowledged revision disposes an ongoing preview through the edit
   expect(editor.playback().phase).toBe("idle");
   expect(dispose).toHaveBeenCalledOnce();
   expect(preview).not.toHaveBeenCalled();
+});
+
+async function selectMiddleOfTieChain(editor: Editor) {
+  await makeQuarters(editor);
+  expect(incomingTieGesture(state(editor))).toBeNull();
+  await toggle(editor);
+  await editor.perform({ do: "time", by: 1 });
+  await toggle(editor);
+  const incoming = incomingTieGesture(state(editor));
+  if (!incoming) throw new Error("Missing the middle tone's incoming edge.");
+  return incoming;
+}
+
+test("an incoming gesture requires its exact selected endpoint, action, basis and drawing", async () => {
+  const submit = vi.fn(rust.submit);
+  const editor = new Editor({ ...rust, submit });
+  const incoming = await selectMiddleOfTieChain(editor);
+  const { basis, edit } = incoming;
+  const visible = () => true;
+  const score = basis.page.score;
+  const tail = tieGesture(basis)?.edit.to;
+  if (!tail) throw new Error("Missing the middle tone's outgoing edge.");
+  submit.mockClear();
+
+  await editor.perform(incoming, score);
+  await editor.perform(incoming, score, () => false);
+  await editor.perform({ ...incoming, endpoint: "from" }, score, visible);
+  for (const changed of [{ enabled: true }, { from: tail }, { to: tail }]) {
+    await editor.perform({ ...incoming, edit: { ...edit, ...changed } }, score, visible);
+  }
+  let placed = true;
+  const retired = editor.perform(incoming, score, () => placed);
+  placed = false;
+  await retired;
+  expect(submit).not.toHaveBeenCalled();
+
+  const move = editor.perform({ do: "time", by: 1 });
+  await editor.perform(incoming, score, visible);
+  await move;
+  const tailGesture = incomingTieGesture(state(editor));
+  expect(tieGesture(state(editor))).toBeNull();
+  expect(tailGesture?.edit).toEqual({ do: "setTie", from: edit.to, to: tail, enabled: false });
+  await editor.perform(incoming, score, visible);
+  expect(submit).not.toHaveBeenCalled();
+  if (!tailGesture) throw new Error("Missing the tail tone's incoming edge.");
+  await editor.perform(tailGesture, tailGesture.basis.page.score, visible);
+  expect(submit.mock.calls.map(([intent]) => editOf(intent))).toEqual([tailGesture.edit]);
+  const acknowledged = state(editor);
+  const revision = String(BigInt(tailGesture.basis.page.score.revision) + 1n);
+  expect(acknowledged.page.score.revision).toBe(revision);
+  expect(selectedNote(acknowledged)).toMatchObject({ note: tail });
+  expect(selectedNote(acknowledged)?.tieFrom).toBeUndefined();
+  expect(quarters(editor)[1]).toMatchObject({ note: edit.to, tieFrom: edit.from });
+  expect(acknowledged.noteInputRevision).toBe(tailGesture.basis.noteInputRevision);
+  expect(acknowledged.noteInputRevision).not.toBe(revision);
+});
+
+test("an incoming edit reconciles a committed removal at its destination after all replies are lost", async () => {
+  const attempts: Intent[] = [];
+  let losing = false;
+  const editor = new Editor({
+    ...rust,
+    submit: async (intent, page) => {
+      const result = await rust.submit(intent, page);
+      if (losing && editOf(intent)) {
+        expect(result.reply.result).toBe("done");
+        attempts.push(intent);
+        throw new Error("Lost incoming tie reply.");
+      }
+      return result;
+    },
+  });
+  const incoming = await selectMiddleOfTieChain(editor);
+  const outgoing = selectedNote(incoming.basis)?.tieTo;
+  losing = true;
+  await editor.perform(incoming, incoming.basis.page.score, () => true);
+  expect(state(editor).problem?.kind).toBe("lost");
+  expect(attempts).toHaveLength(3);
+  const [first] = attempts;
+  if (!first) throw new Error("Missing the original request.");
+  expect(attempts.every((intent) => intent === first)).toBe(true);
+  await editor.perform({ do: "cancel" });
+  const recovered = state(editor);
+  const revision = String(BigInt(incoming.basis.page.score.revision) + 1n);
+  expect(recovered.page.score.revision).toBe(revision);
+  expect(recovered.page.lastOperation).toBe(first.operation);
+  expect(selectedNote(recovered)).toMatchObject({ note: incoming.edit.to, tieTo: outgoing });
+  expect(selectedNote(recovered)?.tieFrom).toBeUndefined();
+  expect(recovered.noteInputRevision).toBe(incoming.basis.noteInputRevision);
+  expect(recovered.noteInputRevision).not.toBe(revision);
+  losing = false;
+  await editor.perform({ do: "undo" });
+  expect(selectedNote(state(editor))).toMatchObject({
+    note: incoming.edit.to,
+    tieFrom: incoming.edit.from,
+    tieTo: outgoing,
+  });
+  expect(state(editor).page.canRedo).toBe(true);
 });

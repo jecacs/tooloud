@@ -149,7 +149,7 @@ In a blank guitar score enter **0**, **Right**, **0**. Select the first open str
 
 - A tie goes from the selected tone to a matching pitch at the start of the very next event in the same voice. To tie across a bar line, end the first tone at the bar line and begin the next one there. A rest or a gap breaks the connection.
 - A matching tone on the same string takes priority. Otherwise the destination must be unambiguous. A different fingering can play the same pitch. Tying a chord tone leaves the other tones free to attack again. If several tones share a staff head, use TAB to select the individual strings.
-- Select the middle note of a chain to edit only its outgoing link. Remove a tie before changing the pitch or rhythm in a way that would break it. Dead notes and percussion cannot be tied.
+- Select the middle note of a chain in the staff or TAB. Choose **Remove tie from previous note** to separate it from the previous tone, even across a page boundary. **Tie** or **T** still changes only its link to the next tone. Remove a tie before changing the pitch or rhythm in a way that would break it. Dead notes and percussion cannot be tied.
 
 See [tie editing and storage](../../docs/compatibility/tie-editing.md) for whole-bar operations and older-reader limits.
 

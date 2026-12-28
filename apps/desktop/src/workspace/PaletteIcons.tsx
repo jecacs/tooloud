@@ -18,6 +18,7 @@ const strokes = {
   doubleDot: "M7 12h1m8 0h1",
   triplet: "M2.5 14V9h5m9 0h5v5M10 6h4l-2.5 3c3-.5 3.8 3.8.9 4.2-.9.1-1.6-.2-2.2-.8",
   tie: "M4 13c4 6 12 6 16 0M5 9h3m8 0h3",
+  removeIncomingTie: "M4 16c5 4 11 3 15-3m-3-4h5m-13-3 5 5m0-5-5 5",
   natural: "M8 4v13l7-2v5m0-14v6l-7 2",
   fermata: "M3 15a9 9 0 0 1 18 0m-9-1h.5",
   crescendo: "M21 6 3 12l18 6",

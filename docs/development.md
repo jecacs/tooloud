@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**28 December 2026 · Incoming ties on Linux.** In a chain, [remove only the incoming tie](compatibility/tie-editing.md#remove-an-incoming-tie) on the first beat of a new page. Check the [linked staff and TAB](../apps/desktop/test/incoming-tie.chrome.ts), unchanged next tie, Undo, Redo and saved reopen.
+
 **28 December 2026 · Paired GP8 voices on Linux.** Import the [two-bar exercise](compatibility/gp8-paired-voices.md#try-it) and edit the second voice through linked notation and TAB. The [import tests](../apps/desktop/session/tests/import_paired.rs) cover the guarded worker, host checks, identity, timing and acceptance. The [editor test](../apps/desktop/test/import-paired.chrome.ts) follows one attack through a fret change, Undo, Redo and a saved reopen. This profile covers one acoustic guitar with two complete, separately timed voices. Wider GP compatibility and native macOS checks remain open.
 
 **28 December 2026 · Compare explicit Saves on Linux.** Choose **Saved versions** in the project library. The [review panel](compatibility/saved-version-review.md) compares two saved snapshots without replacing unsaved working content or clearing Undo and Redo. Larger comparisons, audio and desktop restore remain open.
@@ -30,7 +32,7 @@
 
 **27 December 2026 · Written section navigation.** Use [adjacent section shortcuts and range selection](../apps/desktop/README.md#jump-between-sections) across written bars. Section names can repeat. Playback order and written range remain separate.
 
-**27 December 2026 · Single-tone shortcuts.** [Single-tone keys](../apps/desktop/README.md#use-the-editing-palette) share the palette commands and the selected note identity. Selected beats now have a separate group action. Incoming tie editing remains separate.
+**27 December 2026 · Single-tone shortcuts.** [Single-tone keys](../apps/desktop/README.md#use-the-editing-palette) share the palette commands and the selected note identity. Selected beats now have a separate group action. The [incoming tie action](compatibility/tie-editing.md#remove-an-incoming-tie) is separate from the outgoing shortcut.
 
 **27 December 2026 · Direct score zoom.** The [score zoom menu](../apps/desktop/README.md#choose-a-zoom-level) uses the same six sizes as the toolbar steps. Fit modes and custom percentages remain open.
 
@@ -413,6 +415,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-28 | UI-03a · Relative speed on Linux | [Practise at seven fixed percentages](compatibility/practice-speed.md) with one range and clock per Play | Progressive practice, click, physical audio and Apple Silicon remain open |
 | 2026-12-28 | P1 · Read-only score comparison on Linux | [Review two Saves](compatibility/saved-version-review.md), including after reopening and during further editing | Larger pairs, media, desktop restore and Apple Silicon qualification remain open |
 | 2026-12-28 | S3 · Paired GP8 voices on Linux | [Edit a second voice on one guitar](compatibility/gp8-paired-voices.md) and check scoped dynamics, pitch, timing and saved edits | More voice shapes, ensembles, techniques and Apple Silicon qualification remain open |
+| 2026-12-28 | UI-04c · Incoming ties on Linux | [Remove the incoming link in Voice 4](compatibility/tie-editing.md#remove-an-incoming-tie), preserve the outgoing link and reopen the saved score | Branching and non-linear editing remain restricted |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

@@ -63,6 +63,20 @@ async function checkWideRhythm(rhythm: Locator) {
     secondRow ??= box.y;
     expect(box.y, name).toBe(secondRow);
   }
+  const third = ["Fermata", "Remove tie from previous note"];
+  const thirdPositions = await Promise.all(
+    third.map(async (name, index) => {
+      const tool = rhythm.getByRole("button", { name, exact: true });
+      expect(await tool.isDisabled(), name).toBe(true);
+      const box = await tool.boundingBox();
+      if (!box || positions[index] === undefined || secondRow === undefined)
+        throw new Error(`Missing rhythm position for ${name}.`);
+      expect(box.x, name).toBeCloseTo(positions[index].x);
+      expect(box.y, name).toBeGreaterThanOrEqual(secondRow + box.height);
+      return box.y;
+    }),
+  );
+  expect(thirdPositions[0]).toBe(thirdPositions[1]);
 }
 
 async function checkFittingControls(palette: Locator) {

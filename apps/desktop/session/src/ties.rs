@@ -101,6 +101,7 @@ impl<'a> Ties<'a> {
                 "Edit ties in written performance order without repeats or branching ties.",
             ));
         }
+        let removes_existing = !enabled && self.to(from) == Some(to);
         let events = self
             .score
             .and_then(|score| score.voice(voice))
@@ -108,7 +109,11 @@ impl<'a> Ties<'a> {
         let Some((events, index)) = events.and_then(|events| {
             let index = events.iter().position(|event| {
                 self.window.contains_key(&event.position().measure())
-                    && event.notes().iter().any(|note| note.id() == from)
+                    && event.notes().iter().any(|note| {
+                        // A validated tie stays in one voice. Its visible destination
+                        // can authorize removal of this exact edge across a page boundary.
+                        note.id() == from || (removes_existing && note.id() == to)
+                    })
             })?;
             Some((events, index))
         }) else {
@@ -117,7 +122,7 @@ impl<'a> Ties<'a> {
                 "Select the source note on the active staff and voice.",
             ));
         };
-        if !enabled && self.to(from) == Some(to) {
+        if removes_existing {
             return Ok(Command::RemoveTie { from, to });
         }
         if enabled

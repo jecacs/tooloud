@@ -63,6 +63,7 @@ import {
   type EditorState,
   type Gesture,
   hasRemovableBarDynamic,
+  incomingTieGesture,
   isTechnique,
   type PassageCommand,
   revisionAtLeast,
@@ -798,8 +799,8 @@ export function Score({
       attack !== null && writtenPositionVisible(state, attack.note),
       hasRemovableBarDynamic(state) && writtenPositionVisible(state, null),
     );
-    const tie = tieGesture(state);
-    onTieReady(tie && writtenPositionVisible(state, tie.edit.from) ? state : null);
+    const tie = tieGesture(state) ?? incomingTieGesture(state);
+    onTieReady(tie && writtenPositionVisible(state, tie.edit[tie.endpoint]) ? state : null);
   }, [writtenPositionVisible, onDynamicReady, onTieReady, state]);
 
   const readyForInput = useCallback<ScoreInputGate>(
@@ -818,7 +819,9 @@ export function Score({
       if (isTechnique(gesture)) return !navigationPending() && !!toneInk(target, gesture.note);
       if (gesture.do === "dynamic") return !navigationPending() && writtenPositionVisible(target, gesture.note);
       if (gesture.do === "tie") {
-        return target === marked && !navigationPending() && writtenPositionVisible(target, gesture.edit.from);
+        return (
+          target === marked && !navigationPending() && writtenPositionVisible(target, gesture.edit[gesture.endpoint])
+        );
       }
       const problem = target.problem;
       if (

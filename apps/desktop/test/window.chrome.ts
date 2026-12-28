@@ -808,7 +808,17 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   await sheet.focus();
   await window.press("r");
   expect(await window.text()).toContain("rest");
-  for (const label of ["Tie", "Let ring", "Palm mute", "Dead note", "Staccato", "Accent", "Heavy accent", "Tenuto"]) {
+  for (const label of [
+    "Tie",
+    "Remove tie from previous note",
+    "Let ring",
+    "Palm mute",
+    "Dead note",
+    "Staccato",
+    "Accent",
+    "Heavy accent",
+    "Tenuto",
+  ]) {
     expect(await button(label).isDisabled()).toBe(true);
   }
   await button("Delete note or rest").focus();

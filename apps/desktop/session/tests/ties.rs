@@ -825,3 +825,144 @@ mod managed {
         assert_eq!(tie_counts, [0, 2, 1]);
     }
 }
+
+#[test]
+fn removing_the_exact_incoming_edge_at_the_window_start_keeps_the_rest_of_the_chain() {
+    let mut host = Host::default();
+    let duo = ok(
+        &mut host,
+        json!({"call":"open","score":"guitarDuo","page":window(1,4)}),
+    );
+    let other_staff = duo["score"]["parts"][1]["staves"][0]["staff"].clone();
+    let duo = done(
+        &mut host,
+        submit(
+            &duo,
+            1,
+            json!({"do":"addVoice","staff":duo["staff"],"voice":4}),
+        ),
+    )["page"]
+        .clone();
+    let written = done(
+        &mut host,
+        edit(
+            &duo,
+            2,
+            vec![
+                fret(&duo, 0, "3", 2, 0),
+                fret(&duo, 1, "0", 2, 0),
+                fret(&duo, 1, "1", 2, 0),
+            ],
+        ),
+    )["page"]
+        .clone();
+    let first = tone(&written, 0, 3, 2);
+    let middle = tone(&written, 1, 0, 2);
+    let tail = tone(&written, 1, 1, 2);
+    let one_edge = toggle(&mut host, &written, 3, first, middle, true);
+    let chain = toggle(&mut host, &one_edge, 4, middle, tail, true);
+    let (a, b, c) = (&first["note"], &middle["note"], &tail["note"]);
+    let right_window = window(2, 4);
+    let right = read(&mut host, &chain, right_window.clone());
+    assert_eq!(right["score"]["measures"][0]["number"], 2);
+    assert_eq!(tone(&right, 0, 0, 2)["tieFrom"], *a);
+    assert_eq!(tone(&right, 0, 0, 2)["tieTo"], *c);
+    assert_eq!(tone(&right, 0, 1, 2)["tieFrom"], *b);
+
+    let in_window = |before: &Json, op, action, window: &Json| {
+        let mut call = submit(before, op, action);
+        call["page"] = window.clone();
+        call
+    };
+    let edited = |before: &Json, op, edge: Json, window: &Json| {
+        in_window(before, op, json!({"do":"edit","edits":[edge]}), window)
+    };
+    for edge in [tie(a, b, true), tie(a, c, false)] {
+        refusal(
+            &mut host,
+            &right,
+            edited(&right, 5, edge, &right_window),
+            "tieSourceUnavailable",
+        );
+    }
+    let mut wrong_voice = right_window.clone();
+    wrong_voice["voice"] = json!(4);
+    let mut wrong_staff = right_window.clone();
+    wrong_staff["staff"] = other_staff;
+    for area in [wrong_voice, wrong_staff, window(3, 4)] {
+        let elsewhere = read(&mut host, &right, area.clone());
+        refusal(
+            &mut host,
+            &elsewhere,
+            edited(&right, 5, tie(a, b, false), &area),
+            "tieSourceUnavailable",
+        );
+    }
+
+    let remove = edited(&right, 5, tie(a, b, false), &right_window);
+    let removed = done(&mut host, remove.clone());
+    let split = &removed["page"];
+    assert_eq!(split["caret"], right["caret"]);
+    assert_eq!(split["score"]["measures"], right["score"]["measures"]);
+    assert!(tone(split, 0, 0, 2).get("tieFrom").is_none());
+    assert_eq!(tone(split, 0, 0, 2)["tieTo"], *c);
+    assert_eq!(tone(split, 0, 1, 2)["tieFrom"], *b);
+
+    let visible = read(&mut host, split, window(1, 4));
+    assert!(tone(&visible, 0, 3, 2).get("tieTo").is_none());
+    for rate in [44_100, 48_000] {
+        let pitch = |notes: Vec<Json>| {
+            notes
+                .into_iter()
+                .filter(|hold| hold[0] == 59)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pitch(holds(&mut host, split, rate)),
+            [
+                json!([59, 3 * rate / 2, 2 * rate]),
+                json!([59, 2 * rate, 3 * rate])
+            ]
+        );
+    }
+
+    let stale = ok(
+        &mut host,
+        edited(&right, 6, tie(b, c, false), &right_window),
+    );
+    assert_eq!(stale["reply"]["result"], "stale");
+    assert_eq!(stale["page"], *split);
+    let undone = done(
+        &mut host,
+        in_window(split, 6, json!({"do":"undo"}), &right_window),
+    )["page"]
+        .clone();
+    assert_eq!(undone["score"]["parts"], right["score"]["parts"]);
+    assert_eq!(undone["canRedo"], true);
+    let retried = done(&mut host, remove);
+    assert_eq!(retried["reply"], removed["reply"]);
+    assert_eq!(retried["page"], undone);
+    let redone = done(
+        &mut host,
+        in_window(&undone, 7, json!({"do":"redo"}), &right_window),
+    )["page"]
+        .clone();
+    assert_eq!(redone["score"]["parts"], split["score"]["parts"]);
+    assert_eq!(redone["canRedo"], false);
+    for enabled in [false, true] {
+        refusal(
+            &mut host,
+            &redone,
+            edited(&redone, 8, tie(a, b, enabled), &right_window),
+            "tieSourceUnavailable",
+        );
+    }
+
+    let untied = done(
+        &mut host,
+        edited(&redone, 8, tie(b, c, false), &right_window),
+    )["page"]
+        .clone();
+    assert!(tone(&untied, 0, 0, 2).get("tieTo").is_none());
+    assert!(tone(&untied, 0, 1, 2).get("tieFrom").is_none());
+}

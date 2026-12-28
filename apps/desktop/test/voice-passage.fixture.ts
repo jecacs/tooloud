@@ -47,7 +47,23 @@ export function voicePassageMusicXml(): Buffer {
     ["19.1", quarter(4, 5)],
     ["19.2", quarter(4, 6)],
   ]);
-  const measures = Array.from({ length: 20 }, (_, index) => {
+  return passageMusicXml(20, lower);
+}
+
+/** An original exercise with a tie into bar 17 and a matching quarter after its destination. */
+export function incomingTieMusicXml(): Buffer {
+  return passageMusicXml(
+    32,
+    new Map([
+      ["16.4", quarter(4, 2, "start") + quarter(4, 3, undefined, true)],
+      ["17.1", quarter(4, 2, "stop")],
+      ["17.2", quarter(4, 2)],
+    ]),
+  );
+}
+
+function passageMusicXml(count: number, lower: ReadonlyMap<string, string>): Buffer {
+  const measures = Array.from({ length: count }, (_, index) => {
     const bar = index + 1;
     const upper = [quarter(1, 1), quarter(1), quarter(1), quarter(1, 1)].join("");
     const voice4 = [1, 2, 3, 4].map((beat) => lower.get(`${bar}.${beat}`) ?? quarter(4)).join("");

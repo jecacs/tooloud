@@ -4,6 +4,12 @@
 
 The window sends one local `setTie` edit with the issued source and destination names, a Boolean `enabled` value and the usual operation and revision checks. Rust validates the current score before applying the existing add or remove command. A repeated operation reads its original receipt. A stale toggle cannot switch to a different tone. The editor limits changes to linear form without branching ties. The [notation adapter](../../packages/notation-adapter/src/ties.ts) draws both visible ends or the continuation at a system or page boundary. Neither selection nor fret text depends on the arc.
 
+## Remove an incoming tie
+
+Select the continuation on the staff or in TAB and choose **Remove tie from previous note** in the Rhythm palette. The button accepts keyboard focus and can be activated with Space or Enter. The selection and keyboard focus return to the sheet. In a chain, this removes only the link into the selected tone and keeps its outgoing tie. **Tie** (**T**) continues to control the outgoing link.
+
+The continuation can start a page while the source lies on the previous page. The session accepts removal when the exact existing destination is visible on the active staff and voice. Creating a tie still requires its source to be in the current window.
+
 ## Sound and copy
 
 At 120 BPM two contiguous tied quarters give one attack lasting a second. The first attack determines the velocity. The [playback plan](../../crates/playback-plan/src/compile.rs) remains responsible for duration and rearticulation.
