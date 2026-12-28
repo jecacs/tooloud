@@ -65,15 +65,17 @@ fn explicit_gp7_and_gp8_follow_the_master_order() {
         ));
         assert_eq!(
             tracks[0]
-                .qualification(&source, 1, &mut Review::default())
+                .qualification(&source, 1, false, &mut Review::default())
                 .unwrap()
+                .0
                 .dynamics,
             Some((DynamicData::P, 1))
         );
         assert_eq!(
             tracks[1]
-                .qualification(&source, 2, &mut Review::default())
+                .qualification(&source, 2, false, &mut Review::default())
                 .unwrap()
+                .0
                 .dynamics,
             Some((DynamicData::F, 2))
         );
@@ -230,8 +232,9 @@ fn written_time_and_master_tempo_are_complete() {
         assert_eq!(track.bars[0].tempos[0].bpm, 96);
         assert_eq!(
             track
-                .qualification(&uploaded, index as u16 + 1, &mut Review::default())
+                .qualification(&uploaded, index as u16 + 1, false, &mut Review::default())
                 .unwrap()
+                .0
                 .opening_quarter_bpm,
             Some(96)
         );

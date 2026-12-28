@@ -19,7 +19,7 @@ use crate::{Base, Pitch, Stop, Value};
 use super::{
     Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
     gp::{
-        MAX_PROJECTION, pair,
+        MAX_PROJECTION, dynamics, pair,
         ties::{GpTies, proof_error as tie_proof_issue},
     },
     gpif_major,
@@ -34,7 +34,7 @@ pub(in crate::import) const GP_TIE_OCCURRENCES: &str = "gpTieOccurrences";
 pub(in crate::import) const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
 
-fn editable_written_value(value: WrittenValue) -> bool {
+pub(in crate::import) fn editable_written_value(value: WrittenValue) -> bool {
     value.dots() <= 2
         && value
             .tuplet()
@@ -633,6 +633,8 @@ pub(in crate::import) struct GpQualification {
     pub electric_setup: Option<GpElectricSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paired_voices: Option<pair::Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changing_dynamics: Option<dynamics::Proof>,
 }
 
 impl GpQualification {
@@ -714,15 +716,24 @@ impl GpQualification {
                 || self.marks.is_some()
                 || self.ties.is_some()
                 || self.blank_suffix.is_some()
-                || self.electric_setup.is_some())
+                || self.electric_setup.is_some()
+                || self.changing_dynamics.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
             allow_ties,
+            self.changing_dynamics.is_some(),
         )?;
         for (index, (part, dynamics)) in
             additional.iter().zip(&self.additional_dynamics).enumerate()
         {
-            Self::check_track(part, *dynamics, Some(index as u16 + 2), None, allow_ties)?;
+            Self::check_track(
+                part,
+                *dynamics,
+                Some(index as u16 + 2),
+                None,
+                allow_ties,
+                false,
+            )?;
         }
         Ok(())
     }
@@ -751,6 +762,7 @@ impl GpQualification {
         part_ordinal: Option<u16>,
         electric: Option<&GpElectricSetup>,
         allow_ties: bool,
+        changing_dynamics: bool,
     ) -> Result<(), Option<Location>> {
         let [staff] = part.staves.as_slice() else {
             return Err(None);
@@ -787,7 +799,7 @@ impl GpQualification {
         if let Some(setup) = electric {
             setup.check_track(part, events)?;
         }
-        if !Self::dynamics_match(dynamics, staff, events) {
+        if !changing_dynamics && !Self::dynamics_match(dynamics, staff, events) {
             return Err(None);
         }
         Ok(())
@@ -1451,6 +1463,23 @@ pub(in crate::import) fn project(
         candidate.source().format,
         SourceFormat::MusicXml | SourceFormat::Mxl
     );
+    let changing_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.changing_dynamics.as_ref());
+    let changing_claims = candidate
+        .report
+        .capabilities
+        .iter()
+        .filter(|name| *name == dynamics::CAPABILITY)
+        .count();
+    if changing_claims != usize::from(changing_proof.is_some()) {
+        return Err(dynamics::proof_issue(None));
+    }
+    if let Some((proof, qualification)) = changing_proof.zip(qualification.as_ref()) {
+        proof
+            .check(&data, candidate.source(), qualification)
+            .map_err(dynamics::proof_issue)?;
+    }
     let paired_proof = qualification
         .as_ref()
         .and_then(|proof| proof.paired_voices.as_ref());
@@ -1498,6 +1527,9 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if changing_proof.is_some() => {
+                return Err(dynamics::proof_issue(location));
+            }
             Err(location) if paired_proof.is_some() => return Err(pair::proof_issue(location)),
             Err(location) if blank_start.is_some() => return Err(blank_proof_issue(location)),
             Err(location) if marked_proof.is_some() => return Err(mark_proof_issue(location)),
@@ -1752,7 +1784,11 @@ pub(in crate::import) fn project(
         for location in deferred.dynamics {
             candidate.warning(
                 "gpDynamicsAppearance",
-                "The uniform written dynamics are kept for playback and shown at note or chord attacks. Their original placement and appearance may differ.",
+                if changing_proof.is_some() {
+                    "Written dynamics are kept for playback. Attacks show their marks on the score, and marks on written rests are available in the Written dynamics list."
+                } else {
+                    "The uniform written dynamics are kept for playback and shown at note or chord attacks. Their original placement and appearance may differ."
+                },
                 Some(location),
             );
         }

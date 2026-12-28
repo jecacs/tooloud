@@ -7,8 +7,8 @@ use librecompose_project_core::{NoteValue, Rational, TimeSignature, TupletRatio,
 use super::super::{
     Issue, Location, Source, SourceFormat,
     build::{
-        DynamicData, GP_TRACK_LIMIT, GpElectricProfile, GpElectricSetup, GpMark, GpMarkedTone,
-        GpQualification,
+        DynamicData, EDITABLE_EVENTS_PER_BAR, GP_TRACK_LIMIT, GpElectricProfile, GpElectricSetup,
+        GpMark, GpMarkedTone, GpQualification, editable_written_value,
     },
     gpif_major, modern_gp_major,
     xml::Node,
@@ -33,13 +33,19 @@ pub(super) struct Gpif {
     pub review: Review,
 }
 
+enum ExplicitDynamics {
+    Uniform(Option<(DynamicData, u32)>),
+    Changing,
+}
+
 impl Gpif {
     pub(super) fn qualification(
         &self,
         source: &Source,
         part: u16,
+        permit_changes: bool,
         review: &mut Review,
-    ) -> Option<GpQualification> {
+    ) -> Option<(GpQualification, bool)> {
         if !modern::identified(source.format)
             || self.capo != 0
             || (!self.checked_electric && self.tuning != track::STANDARD_TUNING)
@@ -67,24 +73,38 @@ impl Gpif {
             .enumerate()
             .flat_map(|(bar, source)| source.tempos.iter().map(move |tempo| (bar, tempo)));
         let opening_quarter_bpm = opening_tempo(tempos).map_err(|issue| review.losses.push(issue));
+        let permit_changes = permit_changes
+            && source.format == SourceFormat::Gp7
+            && source.modern_gp_version().is_some()
+            && opening_quarter_bpm.is_ok()
+            && !self.checked_electric
+            && !self.pickup;
         let dynamics = self
-            .uniform_dynamics(part)
+            .dynamics(part, permit_changes)
             .map_err(|issue| review.losses.push(issue));
-        Some(GpQualification {
-            format: source.format,
-            opening_quarter_bpm: opening_quarter_bpm.ok()?,
-            dynamics: dynamics.ok()?,
-            additional_dynamics: Vec::new(),
-            final_trailing_gap: false,
-            marks: None,
-            ties: None,
-            blank_suffix: None,
-            electric_setup,
-            paired_voices: None,
-        })
+        let (dynamics, changing) = match dynamics.ok()? {
+            ExplicitDynamics::Uniform(dynamics) => (dynamics, false),
+            ExplicitDynamics::Changing => (None, true),
+        };
+        Some((
+            GpQualification {
+                format: source.format,
+                opening_quarter_bpm: opening_quarter_bpm.ok()?,
+                dynamics,
+                additional_dynamics: Vec::new(),
+                final_trailing_gap: false,
+                marks: None,
+                ties: None,
+                blank_suffix: None,
+                electric_setup,
+                paired_voices: None,
+                changing_dynamics: None,
+            },
+            changing,
+        ))
     }
 
-    fn uniform_dynamics(&self, part: u16) -> Result<Option<(DynamicData, u32)>, Issue> {
+    fn dynamics(&self, part: u16, permit_changes: bool) -> Result<ExplicitDynamics, Issue> {
         let beats = || {
             self.bars.iter().enumerate().flat_map(|(bar, source)| {
                 [&source.beats, &source.second_voice]
@@ -98,13 +118,18 @@ impl Gpif {
             })
         };
         let Some(dynamic) = beats().find_map(|(_, _, _, beat)| beat.dynamic) else {
-            return Ok(None);
+            return Ok(ExplicitDynamics::Uniform(None));
         };
         let mut count = 0;
+        let mut changing = false;
         for (bar, voice, beat, source) in beats() {
             let message = match source.dynamic {
                 Some(current) if current == dynamic => {
                     count += 1;
+                    continue;
+                }
+                Some(_) if changing || permit_changes && self.has_linear_grid() => {
+                    changing = true;
                     continue;
                 }
                 None if source.notes.is_empty() => continue,
@@ -124,7 +149,29 @@ impl Gpif {
                 element: beat as u32 + 1,
             }));
         }
-        Ok(Some((dynamic, count)))
+        Ok(if changing {
+            ExplicitDynamics::Changing
+        } else {
+            ExplicitDynamics::Uniform(Some((dynamic, count)))
+        })
+    }
+
+    fn has_linear_grid(&self) -> bool {
+        self.bars.iter().all(|bar| {
+            !bar.blank
+                // The ordinary XML projection reports mode loss for minor bars.
+                && !bar.minor
+                && bar.second_voice.is_empty()
+                && !bar.repeat_start
+                && bar.repeat_count == 0
+                && bar.beats.len() <= EDITABLE_EVENTS_PER_BAR
+                && bar.beats.iter().all(|beat| {
+                    beat.rhythm
+                        .written_value()
+                        .is_ok_and(|(value, _)| editable_written_value(value))
+                })
+                && complete_bar(&bar.beats, bar.meter, false).is_ok()
+        })
     }
 
     pub(super) fn marked_tones(&self, part: u16) -> impl Iterator<Item = GpMarkedTone> + '_ {

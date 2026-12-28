@@ -381,6 +381,10 @@ Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `
 
 A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before opening the imported score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
 
+### Open changing dynamics from Guitar Pro 7
+
+On Linux, import the [one-bar GP7 exercise](../../tests/fixtures/import/dynamics/explicit-levels.gp). Choose **Open imported score**. Check **f** under the first chord and **mf** under the third beat. Find the **p** mark on the rest in **Written dynamics in bar 1**. Change the later fret and reopen a Save. The [GP7 profile](../../docs/compatibility/gp7-dynamics.md) preserves these marks at their original positions.
+
 ### Edit two voices from Guitar Pro 8
 
 Import [the generated two-bar example](../../tests/fixtures/import/paired/two-voices.gp). Check the omissions and choose **Open imported score**. Select **Voice 2**, then select the D5 after the first dotted eighth in the staff and on string 2 in TAB. Save, change fret 3 to 4, and try Undo and Redo. Save again. [Compare the two Saves](#compare-two-saves) and check that only the second-voice note changed. The [qualified profile](../../docs/compatibility/gp8-paired-voices.md#qualified-source) requires two complete voices on one standard acoustic guitar.

@@ -103,6 +103,21 @@ pub(super) enum MarkProjection {
     Preserve,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Options {
+    pub marks: MarkProjection,
+    pub spell_standard_tuning: bool,
+}
+
+impl From<MarkProjection> for Options {
+    fn from(marks: MarkProjection) -> Self {
+        Self {
+            marks,
+            spell_standard_tuning: false,
+        }
+    }
+}
+
 pub(super) struct Projection {
     pub xml: String,
     // Indexed by part, measure and generated XML measure child's ordinal.
@@ -165,9 +180,10 @@ impl Projection {
 pub(super) fn score_xml(
     scores: &[Score],
     source: Option<&[Gpif]>,
-    marks: MarkProjection,
+    options: impl Into<Options>,
     ties: Option<&GpTies>,
 ) -> Result<Projection, Issue> {
+    let options = options.into();
     if scores.is_empty() || scores.len() > GP_TRACK_LIMIT {
         return Err(problem(
             "gpStructure",
@@ -265,7 +281,7 @@ pub(super) fn score_xml(
                 }
             }
             let (children, length) = measure(
-                &mut xml, score, location, bar, source_bar, marks, &mut ties,
+                &mut xml, score, location, bar, source_bar, options, &mut ties,
             )
             .map_err(|issue| {
                 if issue.location.is_some() {
@@ -316,9 +332,13 @@ fn measure(
     location: Location,
     bar: &Bar,
     source: Option<&SourceBar>,
-    marks: MarkProjection,
+    options: Options,
     ties: &mut BTreeMap<Address, Tone>,
 ) -> Result<(Vec<Child>, Rational), Issue> {
+    let Options {
+        marks,
+        spell_standard_tuning,
+    } = options;
     let beats = if source.is_some_and(|source| source.blank) {
         if !bar.empty_placeholder
             || !matches!(bar.beats.as_slice(), [beat] if beat.empty
@@ -428,8 +448,9 @@ fn measure(
         bar.meter[1]
     );
     if first_bar {
-        // A qualified pair uses standard guitar tuning independently of its key.
-        let standard = paired.then(Tuning::standard_guitar);
+        // For the checked standard setups, the open strings keep conventional
+        // spellings independently of the written key and note spellings.
+        let standard = (paired || spell_standard_tuning).then(Tuning::standard_guitar);
         let mut open_pitches = standard
             .as_ref()
             .map(|tuning| tuning.open_strings().iter().rev().copied());
@@ -887,7 +908,7 @@ fn pitch_value(pitch: SpelledPitch) -> Pitch {
 }
 
 impl Beat {
-    fn rhythm(&self) -> Rhythm {
+    pub(super) fn rhythm(&self) -> Rhythm {
         Rhythm {
             base: self.base,
             dots: self.dots,

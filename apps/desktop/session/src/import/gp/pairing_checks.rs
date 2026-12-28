@@ -11,7 +11,7 @@ fn paired_model_and_generated_xml_keep_positions_spelling_and_roles() {
     let gpif = archive.get(SCORE_PATH).unwrap();
     let raw = checked_gpif(&mut source, gpif).unwrap();
     let inspected = preflight::check(&raw, source.format).unwrap();
-    let mut scores = alpha_tab("gpif", &canonical_zip(gpif).unwrap(), true).unwrap();
+    let mut scores = alpha_tab("gpif", &canonical_zip(gpif).unwrap(), Some("paired")).unwrap();
     let render = |scores: &[projection::Score]| {
         projection::score_xml(
             scores,
@@ -201,7 +201,7 @@ fn paired_layout_checks_the_finalized_base_and_every_group() {
     let gpif = archive.get(SCORE_PATH).unwrap();
     let raw = checked_gpif(&mut source, gpif).unwrap();
     let inspected = preflight::check(&raw, source.format).unwrap();
-    let mut scores = alpha_tab("gpif", &canonical_zip(gpif).unwrap(), true).unwrap();
+    let mut scores = alpha_tab("gpif", &canonical_zip(gpif).unwrap(), Some("paired")).unwrap();
     let render = |scores: &[projection::Score]| {
         projection::score_xml(
             scores,

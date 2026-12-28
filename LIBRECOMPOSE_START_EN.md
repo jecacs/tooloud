@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · GP7 dynamics.** [Open a score with changing levels](docs/compatibility/gp7-dynamics.md). Check the two attack glyphs and the quiet mark on a written rest, edit the later attack in TAB and reopen the saved score.
+
 **28 December 2026 · Incoming tie editing.** [Remove a tie from the previous note](docs/compatibility/tie-editing.md#remove-an-incoming-tie). The selected continuation can be on a different page from the source. Check the remaining arc and the two attacks after the edit.
 
 **28 December 2026 · Two voices on one GP8 guitar.** Import the [two-bar exercise](docs/compatibility/gp8-paired-voices.md#try-it) on Linux. Check the same attack in the staff and TAB, edit Voice 2 and compare the two Saves. Reopen the project and check both voices.

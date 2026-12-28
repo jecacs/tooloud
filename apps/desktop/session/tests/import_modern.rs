@@ -1088,7 +1088,11 @@ fn later_and_linear_tempos_and_changing_dynamics_keep_their_review_facts() {
             "<Beat id=\"1\"><Rhythm ref=\"0\" /></Beat>",
             "<Beat id=\"1\"><Rhythm ref=\"0\" /><Dynamic>P</Dynamic></Beat>",
         );
-    let result = prepared(worker(&package(&xml)));
+    let gp7 = prepared(worker(&package(&xml)));
+    assert!(gp7.report.editable, "{:?}", gp7.report);
+    report_has(&gp7, "gpDynamicsAppearance");
+    let gp8 = xml.replace("<GPVersion>7</GPVersion>", "<GPVersion>8</GPVersion>");
+    let result = prepared(worker(&package(&gp8)));
     assert!(!result.report.editable);
     report_has(&result, "dynamicDisplay");
     report_has(&result, "tempoDisplay");

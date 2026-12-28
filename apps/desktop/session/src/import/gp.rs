@@ -1,6 +1,7 @@
 //! Bounded Guitar Pro input. The parser worker calls this adapter under its
 //! resource limits, then the desktop rebuilds the same validated Rust score.
 
+pub(super) mod dynamics;
 mod gp5;
 mod gpx;
 mod modern;
@@ -65,6 +66,15 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
             restore_source_locations(&mut candidate, &mut projection, paired);
             if paired {
                 candidate.report.capabilities.push(pair::CAPABILITY.into());
+            }
+            if qualification
+                .as_ref()
+                .is_some_and(|proof| proof.changing_dynamics.is_some())
+            {
+                candidate
+                    .report
+                    .capabilities
+                    .push(dynamics::CAPABILITY.into());
             }
             if qualification
                 .as_ref()
@@ -247,7 +257,7 @@ fn load(
     if let Some(version) = binary_version(bytes) {
         source.format = SourceFormat::Gp5;
         source.version = Some(version.to_owned());
-        let [mut score] = alpha_tab("gp5", bytes, false)?
+        let [mut score] = alpha_tab("gp5", bytes, None)?
             .try_into()
             .map_err(|_| problem("gpEnvelope", "Expected one GP5 guitar projection."))?;
         let profile = gp5::review(bytes, &score)?;
@@ -265,6 +275,7 @@ fn load(
                 blank_suffix: None,
                 electric_setup: None,
                 paired_voices: None,
+                changing_dynamics: None,
             })
         } else {
             None
@@ -414,10 +425,21 @@ fn finish_gpif(
         review.warnings.append(&mut track.review.warnings);
     }
     let ties = ties::GpTies::from_source(source, &inspected)?;
-    let scores = alpha_tab(mode, canonical, false)?;
-    // Keep an independent source loss ahead of qualification diagnostics.
-    let mut qualification =
-        qualify_tracks(source, &inspected, review).filter(|_| review.losses.is_empty());
+    // Select any additional reader evidence now, but keep the ordinary reader's
+    // failures ahead of speculative qualification diagnostics.
+    let mut qualification_review = Review::default();
+    let permit_changes = inspected.len() == 1 && ties.is_none() && review.losses.is_empty();
+    let (mut qualification, changing) = qualify_tracks(
+        source,
+        &inspected,
+        permit_changes,
+        &mut qualification_review,
+    )
+    .unzip();
+    let changing = changing == Some(true);
+    let scores = alpha_tab(mode, canonical, changing.then_some("changingDynamics"))?;
+    review.losses.append(&mut qualification_review.losses);
+    qualification = qualification.filter(|_| review.losses.is_empty());
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
     let gpx = source.format == SourceFormat::Gp6;
@@ -532,9 +554,24 @@ fn finish_gpif(
             ties.first_location(),
         ));
     }
-    let rendered = projection::score_xml(&scores, Some(&inspected), marks, ties.as_ref())?;
+    let rendered = projection::score_xml(
+        &scores,
+        Some(&inspected),
+        projection::Options {
+            marks,
+            spell_standard_tuning: changing && qualification.is_some(),
+        },
+        ties.as_ref(),
+    )?;
     if let Some(proof) = &mut qualification {
         proof.ties = ties;
+        if changing {
+            proof.changing_dynamics = Some(dynamics::Proof::from_reader(
+                source,
+                &inspected[0],
+                &scores[0],
+            )?);
+        }
     }
     Ok((rendered, qualification))
 }
@@ -554,12 +591,12 @@ fn finish_pair(
     // A speculative additional lane leaves the original diagnostics alone on
     // eligibility failure. Reader and data-integrity failures stay distinct.
     let mut attempt = Review::default();
-    let mut qualification = track
-        .qualification(source, 1, &mut attempt)
+    let (mut qualification, _) = track
+        .qualification(source, 1, false, &mut attempt)
         .filter(|_| attempt.losses.is_empty())
         .ok_or_else(pair::ineligible)?;
     qualification.paired_voices = Some(pair::Proof::from_source(source, track)?);
-    let scores = alpha_tab("gpif", canonical, true)?;
+    let scores = alpha_tab("gpif", canonical, Some("paired"))?;
     let projection = projection::score_xml(
         &scores,
         Some(&tracks),
@@ -573,23 +610,24 @@ fn finish_pair(
 fn qualify_tracks(
     source: &Source,
     tracks: &[preflight::Gpif],
+    permit_changes: bool,
     review: &mut Review,
-) -> Option<GpQualification> {
+) -> Option<(GpQualification, bool)> {
     let proofs: Vec<_> = tracks
         .iter()
         .enumerate()
-        .map(|(index, track)| track.qualification(source, index as u16 + 1, review))
+        .map(|(index, track)| track.qualification(source, index as u16 + 1, permit_changes, review))
         .collect();
     let mut proofs = proofs.into_iter();
-    let mut proof = proofs.next()??;
+    let (mut proof, changing) = proofs.next()??;
     for next in proofs {
-        let next = next?;
+        let (next, _) = next?;
         if next.opening_quarter_bpm != proof.opening_quarter_bpm || next.final_trailing_gap {
             return None;
         }
         proof.additional_dynamics.push(next.dynamics);
     }
-    Some(proof)
+    Some((proof, changing))
 }
 
 fn binary_version(bytes: &[u8]) -> Option<&'static str> {
@@ -649,14 +687,14 @@ enum ReaderReply {
 fn alpha_tab(
     mode: &'static str,
     bytes: &[u8],
-    paired: bool,
+    evidence: Option<&'static str>,
 ) -> Result<Vec<projection::Score>, Issue> {
     let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../import/read-gp.mjs");
     let mut child = Command::new("/usr/bin/node")
         .args(["--jitless", "--max-old-space-size=128"])
         .arg(adapter)
         .arg(mode)
-        .args(paired.then_some("paired"))
+        .args(evidence)
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

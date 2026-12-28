@@ -128,7 +128,20 @@ fn dynamics(result: &Prepared) -> Vec<Dynamic> {
 }
 
 #[test]
-fn the_changed_rest_dynamic_is_the_cause_with_an_unchanged_opening_tempo() {
+fn explicit_gp7_changes_survive_on_attacks_and_a_written_rest() {
+    let source = beat(
+        &changed_rest(&single()),
+        2,
+        "<Dynamic>MF</Dynamic><Notes>0</Notes>",
+    );
+    let result = parse(&source);
+    assert!(result.report.editable, "{:?}", result.report);
+    assert_eq!(dynamics(&result), [Dynamic::F, Dynamic::P, Dynamic::Mf]);
+    assert_eq!(result.project.unwrap().describe_notes().count(), 2);
+}
+
+#[test]
+fn a_changed_rest_is_editable_in_gp7_and_remains_review_only_in_gp8() {
     let uniform = package(&single());
     let changed = package(&changed_rest(&single()));
 
@@ -151,18 +164,18 @@ fn the_changed_rest_dynamic_is_the_cause_with_an_unchanged_opening_tempo() {
     unproved.as_object_mut().unwrap().remove("gp_qualification");
     assert_eq!(cause(&prepare(unproved)).code, "tempoDisplay");
 
-    let blocked_wire = worker(&changed);
-    assert!(blocked_wire["gp_qualification"].is_null());
-    let blocked = prepare(blocked_wire);
-    expect(cause(&blocked), "gpDynamic", "rest changes", at_beat(1, 2));
-    assert_eq!(dynamics(&blocked), [Dynamic::F, Dynamic::P]);
-    let blocked_project = blocked.project.unwrap();
-    assert_eq!(blocked_project.describe_notes().count(), 1);
-    let tempo = blocked_project.timeline().written_tempos();
-    assert_eq!(tempo.len(), 1);
-    assert_eq!(tempo[0].position().offset().value(), Rational::ZERO);
+    let changed_wire = worker(&changed);
+    assert!(changed_wire["gp_qualification"]["changing_dynamics"].is_object());
+    let qualified = prepare(changed_wire);
+    assert!(qualified.report.editable, "{:?}", qualified.report);
+    assert_eq!(dynamics(&qualified), [Dynamic::F, Dynamic::P]);
+    let project = qualified.project.unwrap();
+    assert_eq!(project.describe_notes().count(), 1);
+    assert!(project.timeline().written_tempos().is_empty());
     assert_eq!(
-        tempo[0].mark().quarters_per_minute(),
+        project.timeline().tempo().changes()[0]
+            .mark()
+            .quarters_per_minute(),
         Rational::new(90, 1).unwrap()
     );
 
@@ -170,7 +183,24 @@ fn the_changed_rest_dynamic_is_the_cause_with_an_unchanged_opening_tempo() {
     assert_eq!(unidentified.report.source.format, SourceFormat::GpFamily);
     assert_eq!(cause(&unidentified).code, "tempoDisplay");
 
-    host_review(&changed, Some("gpDynamic"));
+    let gp8 = package(
+        &changed_rest(&single()).replace("<GPVersion>7</GPVersion>", "<GPVersion>8</GPVersion>"),
+    );
+    let blocked_wire = worker(&gp8);
+    assert!(blocked_wire["gp_qualification"].is_null());
+    let blocked = prepare(blocked_wire);
+    expect(cause(&blocked), "gpDynamic", "rest changes", at_beat(1, 2));
+    assert_eq!(dynamics(&blocked), [Dynamic::F, Dynamic::P]);
+    let blocked_project = blocked.project.unwrap();
+    let tempo = blocked_project.timeline().written_tempos();
+    assert_eq!(tempo.len(), 1);
+    assert_eq!(tempo[0].position().offset().value(), Rational::ZERO);
+    assert_eq!(
+        tempo[0].mark().quarters_per_minute(),
+        Rational::new(90, 1).unwrap()
+    );
+    host_review(&gp8, Some("gpDynamic"));
+    host_review(&changed, None);
     host_review(&uniform, None);
 }
 
@@ -328,8 +358,20 @@ fn independent_technique_keeps_priority_and_supported_marks_do_not_take_it() {
             "gpPalmMutePreview",
         ),
     ] {
-        let marked = parse(&changed.replace("</Properties></Note>", note_end));
-        expect(cause(&marked), "gpDynamic", "rest changes", at_beat(1, 2));
+        let with_mark = changed.replace("</Properties></Note>", note_end);
+        let admitted = parse(&with_mark);
+        assert!(admitted.report.editable, "{:?}", admitted.report);
+        let preview = admitted
+            .report
+            .diagnostics
+            .iter()
+            .find(|item| item.code == preview_code)
+            .unwrap();
+        assert_eq!(preview.location, Some(at_beat(1, 1)));
+
+        let missing = beat(&with_mark, 2, "<Notes>0</Notes>");
+        let marked = parse(&missing);
+        expect(cause(&marked), "gpDynamic", "has no dynamic", at_beat(1, 3));
         let losses: Vec<_> = marked
             .report
             .diagnostics

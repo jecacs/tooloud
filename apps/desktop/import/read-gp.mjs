@@ -125,7 +125,9 @@ function readScore(bytes, format) {
   return score;
 }
 
-function project(score, mode, paired) {
+function project(score, mode, evidence) {
+  const paired = evidence === "paired";
+  const changingDynamics = evidence === "changingDynamics";
   insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP8 track.");
   const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
@@ -157,7 +159,7 @@ function project(score, mode, paired) {
     tied.push({ note, projection, location });
   };
   const tracks = score.tracks.map((track, index) =>
-    projectTrack(score, track, index, count, mode, allowExtended, remember, paired),
+    projectTrack(score, track, index, count, mode, allowExtended, remember, paired, changingDynamics),
   );
   for (const { note, projection, location } of tied) {
     if (mode !== "gpif") throw new TieLinkError(location);
@@ -226,7 +228,7 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
-function projectTrack(score, track, index, count, mode, allowExtended, remember, paired) {
+function projectTrack(score, track, index, count, mode, allowExtended, remember, paired, changingDynamics) {
   const { masterBars } = score;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(track.index === index && (!paired || track.score === score), "The GP reader changed the track order.", part);
@@ -310,12 +312,25 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
               location,
             );
           }
+          // Keep the ordinary projection and its diagnostics in this mode.
+          // Only an owned, correctly ordered model occurrence can attest its level.
+          const ownedDynamic =
+            changingDynamics &&
+            track.score === score &&
+            lane.bar === bar &&
+            beat.voice === lane &&
+            beat.index === index &&
+            !beat.isEmpty &&
+            beat.isRest === (beat.notes.length === 0) &&
+            beat.notes.every(
+              (note, noteIndex) => note.beat === beat && note.index === noteIndex && note.dynamics === beat.dynamics,
+            );
           return {
             empty: beat.isEmpty,
             ticks: paired
               ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
               : undefined,
-            dynamic: paired ? beat.dynamics : undefined,
+            dynamic: paired || ownedDynamic ? beat.dynamics : undefined,
             base: beat.duration,
             dots: beat.dots,
             tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
@@ -389,7 +404,7 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
 let response;
 try {
   const mode = process.argv[2];
-  const tracks = project(readScore(await sourceBytes(), mode), mode, process.argv[3] === "paired");
+  const tracks = project(readScore(await sourceBytes(), mode), mode, process.argv[3]);
   const encoded = JSON.stringify(tracks.length === 1 ? { score: tracks[0] } : { tracks });
   insist(Buffer.byteLength(encoded) <= MAX_OUTPUT, "The GP projection exceeds its response limit.");
   response = encoded;
