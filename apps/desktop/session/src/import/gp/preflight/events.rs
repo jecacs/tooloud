@@ -2,6 +2,7 @@
 
 use std::collections::btree_map::Entry;
 
+use super::super::pair;
 use super::{
     references::{BeatSource, StaffBar},
     track::Track,
@@ -15,6 +16,7 @@ pub(super) struct Reader<'graph, 'source> {
     notes: BTreeMap<&'source str, CheckedNote>,
     format: SourceFormat,
     explicit_modern_version: bool,
+    paired: bool,
 }
 
 struct CheckedNote {
@@ -28,6 +30,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         beats: &'graph BTreeMap<&'source str, BeatSource<'source>>,
         format: SourceFormat,
         explicit_modern_version: bool,
+        paired: bool,
     ) -> Self {
         Self {
             beats,
@@ -35,6 +38,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             notes: BTreeMap::new(),
             format,
             explicit_modern_version,
+            paired,
         }
     }
 
@@ -50,23 +54,38 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         bar: &StaffBar<'source>,
         track: &mut Track<'source>,
         bar_location: Location,
+        ordinal: u8,
     ) -> Result<Vec<Beat>, Issue> {
-        let Some(voice) = bar.voice else {
+        let voice = if ordinal == 1 {
+            bar.voice
+        } else {
+            bar.second_voice
+        };
+        let Some(voice) = voice else {
             // The graph already checked the complete shape and identity.
             return Ok(Vec::new());
         };
         let mut losses = BTreeSet::new();
         let review = &mut track.guitar.review;
         let identified = modern::identified(self.format);
-        extras_with(
-            bar.node,
-            &["Clef", "Voices"],
-            &mut losses,
-            "GP staff-bar markings are outside the editable profile.",
-            |field| layout_metadata(field, identified, BarLayer::Staff, review, bar_location),
-        );
-        if required(bar.node, "Clef")?.text() != "G2" {
-            return Err(problem("gpClef", "The GP guitar needs a treble clef."));
+        if ordinal == 1 {
+            extras_with(
+                bar.node,
+                &["Clef", "Voices"],
+                &mut losses,
+                "GP staff-bar markings are outside the editable profile.",
+                |field| layout_metadata(field, identified, BarLayer::Staff, review, bar_location),
+            );
+            let clef = required(bar.node, "Clef")?;
+            if self.paired
+                && plain_field(clef)
+                && matches!(clef.text(), "Neutral" | "F4" | "C4" | "C3")
+            {
+                return Err(pair::ineligible());
+            }
+            if clef.text() != "G2" || self.paired && !plain_field(clef) {
+                return Err(problem("gpClef", "The GP guitar needs a treble clef."));
+            }
         }
         extras(
             voice,
@@ -83,7 +102,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 continue;
             }
             let location = Location {
-                voice: 1,
+                voice: ordinal,
                 element: index as u32 + 1,
                 ..bar_location
             };
@@ -125,7 +144,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let mut losses = BTreeSet::new();
-                let rhythm = read_rhythm(rhythm_node, &mut losses)?;
+                let rhythm = read_rhythm(rhythm_node, &mut losses, self.paired)?;
                 entry.insert((rhythm, losses))
             }
         };
@@ -181,9 +200,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             },
         );
         let dynamic = optional(beat_node, "Dynamic")?
-            .map(read_dynamic)
+            .map(|node| read_dynamic(node, self.paired))
             .transpose()
-            .map_err(|issue| issue.at(location))?;
+            .map_err(|issue| located(issue, location))?;
         let mut notes = Vec::with_capacity(source.notes.len());
         for &(id, node) in &source.notes {
             let parsed = self.note(id, node, losses, review, location)?;
@@ -394,7 +413,11 @@ fn named_beat_effect(node: &Node) -> Option<&'static str> {
     }
 }
 
-fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhythm, Issue> {
+fn read_rhythm(
+    node: &Node,
+    losses: &mut BTreeSet<&'static str>,
+    paired: bool,
+) -> Result<Rhythm, Issue> {
     #[cfg(test)]
     tests::record_read(tests::DefinitionRead::Rhythm);
     if !node.has_only_attribute("id") || !node.text().is_empty() {
@@ -417,14 +440,15 @@ fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhyth
         ));
     }
     let base = match value.text() {
-        "Whole" => 1,
-        "Half" => 2,
-        "Quarter" => 4,
-        "Eighth" => 8,
-        "16th" => 16,
-        "32nd" => 32,
-        "64th" => 64,
-        "128th" => 128,
+        "Whole" => Some(1),
+        "Half" => Some(2),
+        "Quarter" => Some(4),
+        "Eighth" => Some(8),
+        "16th" => Some(16),
+        "32nd" => Some(32),
+        "64th" => Some(64),
+        "128th" => Some(128),
+        "Long" | "DoubleWhole" | "256th" if paired => None,
         _ => {
             return Err(problem(
                 "gpRhythm",
@@ -463,6 +487,7 @@ fn read_rhythm(node: &Node, losses: &mut BTreeSet<&'static str>) -> Result<Rhyth
             Ok([read(element, "num")?, read(element, "den")?])
         })
         .transpose()?;
+    let base = base.ok_or_else(pair::ineligible)?;
     Ok(Rhythm { base, dots, tuplet })
 }
 
@@ -680,7 +705,7 @@ fn read_pitch(property: &Node) -> Result<Pitch, Issue> {
     })
 }
 
-fn read_dynamic(node: &Node) -> Result<DynamicData, Issue> {
+fn read_dynamic(node: &Node, paired: bool) -> Result<DynamicData, Issue> {
     Ok(match node.text() {
         "PPP" if plain_field(node) => DynamicData::Ppp,
         "PP" if plain_field(node) => DynamicData::Pp,
@@ -690,6 +715,12 @@ fn read_dynamic(node: &Node) -> Result<DynamicData, Issue> {
         "F" if plain_field(node) => DynamicData::F,
         "FF" if plain_field(node) => DynamicData::Ff,
         "FFF" if plain_field(node) => DynamicData::Fff,
+        "PPPP" | "PPPPP" | "PPPPPP" | "FFFF" | "FFFFF" | "FFFFFF" | "SF" | "SFP" | "SFPP"
+        | "FP" | "RF" | "RFZ" | "SFZ" | "SFFZ" | "FZ" | "N" | "PF" | "SFZP"
+            if paired && plain_field(node) =>
+        {
+            return Err(pair::ineligible());
+        }
         _ => {
             return Err(problem(
                 "gpDynamic",

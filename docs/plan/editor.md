@@ -44,6 +44,8 @@ Prerequisites are S1 and M0.5. Import testing is independent of the renderer. S3
 
 Pass when imported semantics match independently written expectations before committing the new document. Clarinet transposition and guitar capo must each apply once. Missing tuning and unsupported content must produce actionable diagnostics. Cancellation, malformed files and exceeded limits leave the open project untouched. Keep format/version, fixture rights, expected values, actual diagnostics and the support matrix as evidence. Successful parsing alone cannot complete later coverage cells.
 
+The [GP8 two-voice profile](../compatibility/gp8-paired-voices.md) adds one standard acoustic guitar with complete voices 1 and 2. Verify each occurrence from the source through import review, linked editing, playback and Save. Unsupported combinations still need separate qualification.
+
 The [local S3 candidate](../compatibility/s3-import.md) uses the desktop session boundary for import and the existing project-core constructors for validation. Its evidence distinguishes an editable linked guitar import from richer headless, review-only and refused inputs. S3 remains open for platform qualification and lead review.
 
 ## S4

@@ -19,7 +19,7 @@ use crate::{Base, Pitch, Stop, Value};
 use super::{
     Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
     gp::{
-        MAX_PROJECTION,
+        MAX_PROJECTION, pair,
         ties::{GpTies, proof_error as tie_proof_issue},
     },
     gpif_major,
@@ -31,7 +31,7 @@ pub(in crate::import) const VOICE_LIMIT: u8 = 16;
 pub(in crate::import) const BAR_LIMIT: usize = 1024;
 pub(in crate::import) const GP_TRACK_LIMIT: usize = 8;
 pub(in crate::import) const GP_TIE_OCCURRENCES: &str = "gpTieOccurrences";
-const EDITABLE_EVENTS_PER_BAR: usize = 128;
+pub(in crate::import) const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
 
 fn editable_written_value(value: WrittenValue) -> bool {
@@ -631,6 +631,8 @@ pub(in crate::import) struct GpQualification {
     pub blank_suffix: Option<GpBlankSuffix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electric_setup: Option<GpElectricSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_voices: Option<pair::Proof>,
 }
 
 impl GpQualification {
@@ -700,6 +702,9 @@ impl GpQualification {
                 && !Self::shared_keys_match(first, additional, data.bars.len())
         {
             return Err(None);
+        }
+        if let Some(proof) = &self.paired_voices {
+            return proof.check(data, candidate, self);
         }
         let allow_ties = self.ties.is_some();
         Self::check_track(
@@ -955,6 +960,10 @@ fn position(number: u16, onset: Fraction) -> Result<MeasurePosition, Issue> {
     ))
 }
 
+pub(in crate::import) fn editor_measure_length(length: Rational) -> bool {
+    length <= Rational::new(32, 1).expect("valid rational")
+}
+
 fn timeline(
     data: &ScoreData,
     candidate: &mut Candidate,
@@ -973,7 +982,7 @@ fn timeline(
         let measure = measure_id(number)?;
         let meter = core(TimeSignature::new(bar.beats, bar.beat_type))?;
         let length = core(OrdinaryLength::new(bar.length.checked()?))?;
-        if length.value() > Rational::new(32, 1).expect("valid rational") {
+        if !editor_measure_length(length.value()) {
             candidate.loss(
                 "meterDisplay",
                 "The measure is too long for the bounded editor projection.",
@@ -1438,6 +1447,27 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let gp_source = !matches!(
+        candidate.source().format,
+        SourceFormat::MusicXml | SourceFormat::Mxl
+    );
+    let paired_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.paired_voices.as_ref());
+    let claims_pair = candidate
+        .report
+        .capabilities
+        .iter()
+        .any(|name| name == pair::CAPABILITY);
+    let numbered_gp = gp_source
+        && data
+            .parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .any(|staff| staff.voices.keys().any(|voice| *voice != 1));
+    if claims_pair != paired_proof.is_some() || numbered_gp != claims_pair {
+        return Err(pair::proof_issue(None));
+    }
     let blank_proof = qualification
         .as_ref()
         .and_then(|proof| proof.blank_suffix.as_ref());
@@ -1468,6 +1498,7 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if paired_proof.is_some() => return Err(pair::proof_issue(location)),
             Err(location) if blank_start.is_some() => return Err(blank_proof_issue(location)),
             Err(location) if marked_proof.is_some() => return Err(mark_proof_issue(location)),
             Err(location) if proof.electric_setup.is_some() => {
@@ -1491,10 +1522,6 @@ pub(in crate::import) fn project(
     if claims_ties != tied_proof.is_some() {
         return Err(tie_proof_issue(None));
     }
-    let gp_source = !matches!(
-        candidate.source().format,
-        SourceFormat::MusicXml | SourceFormat::Mxl
-    );
     if let Some(proof) = tied_proof {
         proof.check(&data, candidate.source(), blank_start)?;
     } else if gp_source && notes().any(|(_, note)| note.tie_start || note.tie_stop) {
@@ -1548,10 +1575,12 @@ pub(in crate::import) fn project(
         });
         let single_staff = part.staves.len() == 1;
         let numbered_xml = !gp_source && !multipart && standard_setup;
+        let paired_gp = qualified && paired_proof.is_some();
         let editable_voices = single_staff && {
             let voices = &part.staves[0].voices;
             voices.contains_key(&1)
                 && (voices.len() == 1
+                    || paired_gp && voices.keys().copied().eq([1, 2])
                     || numbered_xml
                         && voices.iter().all(|(&voice, events)| {
                             voice == 1
@@ -1560,6 +1589,9 @@ pub(in crate::import) fn project(
                         }))
         };
         if !editable_guitar || !editable_voices {
+            if claims_pair {
+                return Err(pair::proof_issue(None));
+            }
             let message = if gp_source {
                 "Editing requires a supported octave-transposing guitar setup on one staff in voice 1."
             } else {
@@ -1587,7 +1619,7 @@ pub(in crate::import) fn project(
                     Some(location),
                 );
             }
-            if numbered_xml && editable_voices {
+            if (numbered_xml || paired_gp) && editable_voices {
                 for (&voice, events) in voices.range(2..) {
                     for (index, present) in written_measures(events, data.bars.len())
                         .into_iter()

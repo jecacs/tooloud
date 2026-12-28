@@ -12,6 +12,8 @@ pub(super) use score::score;
 
 const FIELD_LIMIT: usize = 4096;
 const XML_SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+const NORMALIZED_ATTRIBUTE: u8 = 1;
+const MARKED_TEXT: u8 = 2;
 
 #[derive(Debug)]
 pub struct Node {
@@ -19,6 +21,7 @@ pub struct Node {
     pub children: Vec<Node>,
     attributes: Vec<(String, String)>,
     text: String,
+    provenance: u8,
 }
 
 impl Node {
@@ -52,6 +55,16 @@ impl Node {
                     .rsplit_once(':')
                     .is_some_and(|(_, local)| local == local_name)
         })
+    }
+
+    /// Whether a normalized attribute differs from its original XML token.
+    pub(super) fn has_normalized_attribute(&self) -> bool {
+        self.provenance & NORMALIZED_ATTRIBUTE != 0
+    }
+
+    /// Whether direct markup contributed to or interrupted this node's text.
+    pub(super) fn has_marked_text(&self) -> bool {
+        self.provenance & MARKED_TEXT != 0
     }
 
     pub fn text(&self) -> &str {
@@ -100,6 +113,7 @@ fn node(start: &BytesStart<'_>) -> Result<Node, Issue> {
         return Err(malformed("The XML element name is invalid or unsupported."));
     }
     let mut attributes = Vec::new();
+    let mut provenance = 0;
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|error| malformed(error.to_string()))?;
         let key = attribute.key.as_ref();
@@ -120,6 +134,9 @@ fn node(start: &BytesStart<'_>) -> Result<Node, Issue> {
                 "An XML attribute contains a forbidden character.",
             ));
         }
+        if value.as_bytes() != attribute.value.as_bytes() {
+            provenance |= NORMALIZED_ATTRIBUTE;
+        }
         attributes.push((key.to_owned(), value.into_owned()));
     }
     Ok(Node {
@@ -127,6 +144,7 @@ fn node(start: &BytesStart<'_>) -> Result<Node, Issue> {
         children: Vec::new(),
         attributes,
         text: String::new(),
+        provenance,
     })
 }
 
@@ -160,6 +178,12 @@ fn append_text(stack: &mut [Node], text: &str) -> Result<(), Issue> {
         return Err(malformed("Content outside the XML root is not allowed."));
     }
     Ok(())
+}
+
+fn mark_text(stack: &mut [Node]) {
+    if let Some(node) = stack.last_mut() {
+        node.provenance |= MARKED_TEXT;
+    }
 }
 
 /// The XML reader never resolves a URI or loads a DTD. Only predefined and
@@ -217,9 +241,11 @@ pub fn read_tree(bytes: &[u8]) -> Result<Node, Issue> {
                 append_text(&mut stack, &text)?;
             }
             Event::CData(text) if !stack.is_empty() => {
+                mark_text(&mut stack);
                 append_text(&mut stack, &text.xml10_content())?
             }
             Event::GeneralRef(reference) if !stack.is_empty() => {
+                mark_text(&mut stack);
                 let value = match reference.as_ref() {
                     "lt" => '<',
                     "gt" => '>',
@@ -252,7 +278,7 @@ pub fn read_tree(bytes: &[u8]) -> Result<Node, Issue> {
                     return Err(malformed("Only XML 1.0 with UTF-8 encoding is supported."));
                 }
             }
-            Event::Comment(_) => {}
+            Event::Comment(_) => mark_text(&mut stack),
             Event::Eof if stack.is_empty() => {
                 return root.ok_or_else(|| malformed("The XML document is empty."));
             }

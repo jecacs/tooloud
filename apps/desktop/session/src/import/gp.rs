@@ -4,6 +4,7 @@
 mod gp5;
 mod gpx;
 mod modern;
+pub(super) mod pair;
 mod preflight;
 mod projection;
 pub(super) mod ties;
@@ -58,7 +59,13 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     let mut candidate = match load(&mut source, bytes, &mut review) {
         Ok((mut projection, qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
-            restore_source_locations(&mut candidate, &mut projection);
+            let paired = qualification
+                .as_ref()
+                .is_some_and(|proof| proof.paired_voices.is_some());
+            restore_source_locations(&mut candidate, &mut projection, paired);
+            if paired {
+                candidate.report.capabilities.push(pair::CAPABILITY.into());
+            }
             if qualification
                 .as_ref()
                 .is_some_and(|proof| proof.blank_suffix.is_some())
@@ -92,12 +99,22 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     candidate
 }
 
-fn restore_source_locations(candidate: &mut Candidate, projection: &mut projection::Projection) {
+fn restore_source_locations(
+    candidate: &mut Candidate,
+    projection: &mut projection::Projection,
+    paired: bool,
+) {
     for diagnostic in &mut candidate.report.diagnostics {
         if let Some(location) = &mut diagnostic.location {
-            location.element = projection
-                .source_child(*location)
-                .map_or(0, |child| child.source_beat);
+            if let Some(child) = projection.source_child(*location) {
+                if let Some(projection::PairChild::Dynamic(source)) = child.pair {
+                    *location = source;
+                } else {
+                    location.element = child.source_beat;
+                }
+            } else {
+                location.element = 0;
+            }
         }
     }
     let Some(score) = &mut candidate.score else {
@@ -120,6 +137,19 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
                         return;
                     };
                     note.location.element = child.source_beat;
+                    if paired {
+                        let Some(projection::PairChild::Note { source, consumed }) =
+                            &mut child.pair
+                        else {
+                            candidate.issue(pair::proof_issue(Some(location)));
+                            return;
+                        };
+                        if *consumed || note.location != *source {
+                            candidate.issue(pair::proof_issue(Some(location)));
+                            return;
+                        }
+                        *consumed = true;
+                    }
                     if let Some(tone) = child.tie.take() {
                         if event.grace.is_some()
                             || note.tie_start
@@ -164,6 +194,10 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
             }
         }
     }
+    if let Some(location) = projection.unmatched_pair_note() {
+        candidate.issue(pair::proof_issue(Some(location)));
+        return;
+    }
     if let Some(location) = projection.unmatched_tie() {
         candidate.issue(ties::proof_error(Some(location)));
         return;
@@ -180,17 +214,20 @@ fn restore_source_locations(candidate: &mut Candidate, projection: &mut projecti
         "writtenPitch",
         "exactRhythm",
         "tuningAndFret",
-        if score.parts.len() == 1 {
-            "singleGuitarStaffVoice"
-        } else {
-            "orderedGuitarParts"
-        },
         "writtenTempo",
         "ordinaryRepeats",
         "reviewBeforeReplace",
     ]
     .map(str::to_owned)
     .into();
+    if !paired {
+        let shape = if score.parts.len() == 1 {
+            "singleGuitarStaffVoice"
+        } else {
+            "orderedGuitarParts"
+        };
+        candidate.report.capabilities.insert(3, shape.to_owned());
+    }
     if candidate.report.source.format != SourceFormat::Gp5 {
         candidate.report.capabilities.push("writtenDynamics".into());
     }
@@ -210,7 +247,7 @@ fn load(
     if let Some(version) = binary_version(bytes) {
         source.format = SourceFormat::Gp5;
         source.version = Some(version.to_owned());
-        let [mut score] = alpha_tab("gp5", bytes)?
+        let [mut score] = alpha_tab("gp5", bytes, false)?
             .try_into()
             .map_err(|_| problem("gpEnvelope", "Expected one GP5 guitar projection."))?;
         let profile = gp5::review(bytes, &score)?;
@@ -227,6 +264,7 @@ fn load(
                 ties: None,
                 blank_suffix: None,
                 electric_setup: None,
+                paired_voices: None,
             })
         } else {
             None
@@ -368,12 +406,15 @@ fn finish_gpif(
     mode: &'static str,
     canonical: &[u8],
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+    if !inspected[0].bars[0].second_voice.is_empty() {
+        return finish_pair(source, inspected, review, canonical);
+    }
     for track in &mut inspected {
         review.losses.append(&mut track.review.losses);
         review.warnings.append(&mut track.review.warnings);
     }
     let ties = ties::GpTies::from_source(source, &inspected)?;
-    let scores = alpha_tab(mode, canonical)?;
+    let scores = alpha_tab(mode, canonical, false)?;
     // Keep an independent source loss ahead of qualification diagnostics.
     let mut qualification =
         qualify_tracks(source, &inspected, review).filter(|_| review.losses.is_empty());
@@ -498,6 +539,37 @@ fn finish_gpif(
     Ok((rendered, qualification))
 }
 
+fn finish_pair(
+    source: &Source,
+    mut tracks: Vec<preflight::Gpif>,
+    review: &mut Review,
+    canonical: &[u8],
+) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
+    let [track] = tracks.as_slice() else {
+        return Err(pair::proof_issue(None));
+    };
+    if !review.losses.is_empty() || !track.review.losses.is_empty() {
+        return Err(pair::ineligible());
+    }
+    // A speculative additional lane leaves the original diagnostics alone on
+    // eligibility failure. Reader and data-integrity failures stay distinct.
+    let mut attempt = Review::default();
+    let mut qualification = track
+        .qualification(source, 1, &mut attempt)
+        .filter(|_| attempt.losses.is_empty())
+        .ok_or_else(pair::ineligible)?;
+    qualification.paired_voices = Some(pair::Proof::from_source(source, track)?);
+    let scores = alpha_tab("gpif", canonical, true)?;
+    let projection = projection::score_xml(
+        &scores,
+        Some(&tracks),
+        projection::MarkProjection::Compare,
+        None,
+    )?;
+    review.warnings.append(&mut tracks[0].review.warnings);
+    Ok((projection, Some(qualification)))
+}
+
 fn qualify_tracks(
     source: &Source,
     tracks: &[preflight::Gpif],
@@ -574,12 +646,17 @@ enum ReaderReply {
     },
 }
 
-fn alpha_tab(mode: &'static str, bytes: &[u8]) -> Result<Vec<projection::Score>, Issue> {
+fn alpha_tab(
+    mode: &'static str,
+    bytes: &[u8],
+    paired: bool,
+) -> Result<Vec<projection::Score>, Issue> {
     let adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../import/read-gp.mjs");
     let mut child = Command::new("/usr/bin/node")
         .args(["--jitless", "--max-old-space-size=128"])
         .arg(adapter)
         .arg(mode)
+        .args(paired.then_some("paired"))
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -698,3 +775,6 @@ impl Pitch {
 fn problem(code: &'static str, message: impl Into<String>) -> Issue {
     Issue::new(code, message)
 }
+
+#[cfg(test)]
+mod pairing_checks;

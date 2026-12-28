@@ -13,6 +13,7 @@ struct Definitions<'a> {
 pub(super) struct StaffBar<'a> {
     pub node: &'a Node,
     pub voice: Option<&'a Node>,
+    pub second_voice: Option<&'a Node>,
 }
 
 pub(super) struct BeatSource<'a> {
@@ -28,12 +29,20 @@ pub(super) struct Graph<'a> {
     pub blank_start: Option<Location>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pairing {
+    Single,
+    Eligible,
+    Required,
+}
+
 impl<'a> Graph<'a> {
     pub fn read(
         root: &'a Node,
         master_bars: &'a [Node],
         track_count: usize,
         allow_blank_suffix: bool,
+        allow_pair: bool,
     ) -> Result<Self, Issue> {
         let definitions = Definitions {
             bars: by_id(required(root, "Bars")?, "Bar")?,
@@ -45,6 +54,11 @@ impl<'a> Graph<'a> {
         let mut used = Reachability::default();
         let mut measures = Vec::with_capacity(master_bars.len());
         let mut blank_start = None;
+        let mut pairing = if allow_pair {
+            Pairing::Eligible
+        } else {
+            Pairing::Single
+        };
         for (measure, master_bar) in master_bars.iter().enumerate() {
             if master_bar.name != "MasterBar" {
                 return Err(problem(
@@ -73,7 +87,13 @@ impl<'a> Graph<'a> {
                     location,
                     track_count > 1,
                     allow_blank_suffix && location.measure > 1,
+                    pairing,
                 )?;
+                pairing = if bar.second_voice.is_some() {
+                    Pairing::Required
+                } else {
+                    Pairing::Single
+                };
                 measure.push(bar);
             }
             if measure.len() != track_count {
@@ -148,6 +168,7 @@ impl<'a> Reachability<'a> {
         location: Location,
         multipart: bool,
         allow_blank: bool,
+        pairing: Pairing,
     ) -> Result<StaffBar<'a>, Issue> {
         let result = (|| {
             if !self.bars.insert(id) {
@@ -160,48 +181,93 @@ impl<'a> Reachability<'a> {
             let mut voices = refs(node, "Voices")?;
             let first = voices.next().filter(|id| *id != "-1");
             let Some(voice_id) = first else {
+                if pairing == Pairing::Required {
+                    return Err(super::super::pair::ineligible());
+                }
                 if allow_blank && plain_blank_bar(node)? {
                     // The pinned reader emits one placeholder beat for this bar.
                     self.count_occurrences(1)?;
-                    return Ok(StaffBar { node, voice: None });
+                    return Ok(StaffBar {
+                        node,
+                        voice: None,
+                        second_voice: None,
+                    });
                 }
                 return Err(missing_first_voice());
             };
-            if voices.any(|id| id != "-1") {
-                return Err(problem(
-                    "gpVoice",
-                    "A GP staff bar has an additional voice. Editing requires one voice per staff bar.",
-                ));
+            let second_id = voices.next().filter(|id| *id != "-1");
+            let slot_shape = if second_id.is_some() {
+                pairing != Pairing::Single && voices.eq(["-1", "-1"])
+            } else {
+                pairing != Pairing::Required && voices.all(|id| id == "-1")
+            };
+            if !slot_shape {
+                return Err(if pairing == Pairing::Required {
+                    super::super::pair::ineligible()
+                } else {
+                    additional_voice()
+                });
             }
-            if !self.voices.insert(voice_id) {
-                return Err(problem(
-                    "gpVoice",
-                    "A GP staff bar reuses the first voice of another staff bar.",
-                ));
-            }
-            let voice = lookup(&definitions.voices, voice_id)?;
-            let mut beats = refs(voice, "Beats")?.peekable();
-            if multipart && beats.peek().is_none() {
-                return Err(problem(
-                    "gpEmptyBeat",
-                    "A GP voice needs written notes or rests for each staff bar.",
-                ));
-            }
-            for (index, id) in beats.enumerate() {
-                let beat_location = Location {
-                    voice: 1,
-                    element: index as u32 + 1,
-                    ..location
-                };
-                self.read_beat(definitions, id)
-                    .map_err(|issue| issue.at(beat_location))?;
-            }
+            let paired = second_id.is_some();
+            let voice = self.read_voice(definitions, voice_id, 1, location, multipart, paired)?;
+            let second_voice = second_id
+                .map(|id| self.read_voice(definitions, id, 2, location, multipart, paired))
+                .transpose()?;
             Ok(StaffBar {
                 node,
                 voice: Some(voice),
+                second_voice,
             })
         })();
         result.map_err(|issue| located(issue, location))
+    }
+
+    fn read_voice(
+        &mut self,
+        definitions: &Definitions<'a>,
+        voice_id: &'a str,
+        ordinal: u8,
+        location: Location,
+        multipart: bool,
+        paired: bool,
+    ) -> Result<&'a Node, Issue> {
+        if !self.voices.insert(voice_id) {
+            if paired {
+                return Err(problem(
+                    "gpVoice",
+                    "A paired GP staff bar reuses a voice definition.",
+                )
+                .at(Location {
+                    voice: ordinal,
+                    ..location
+                }));
+            }
+            return Err(problem(
+                "gpVoice",
+                "A GP staff bar reuses the first voice of another staff bar.",
+            ));
+        }
+        let voice = lookup(&definitions.voices, voice_id)?;
+        let mut beats = refs(voice, "Beats")?.peekable();
+        if (multipart || paired) && beats.peek().is_none() {
+            if paired {
+                return Err(super::super::pair::ineligible());
+            }
+            return Err(problem(
+                "gpEmptyBeat",
+                "A GP voice needs written notes or rests for each staff bar.",
+            ));
+        }
+        for (index, id) in beats.enumerate() {
+            let beat_location = Location {
+                voice: ordinal,
+                element: index as u32 + 1,
+                ..location
+            };
+            self.read_beat(definitions, id)
+                .map_err(|issue| issue.at(beat_location))?;
+        }
+        Ok(voice)
     }
 
     fn read_beat(&mut self, definitions: &Definitions<'a>, id: &'a str) -> Result<(), Issue> {
@@ -259,6 +325,13 @@ impl<'a> Reachability<'a> {
         }
         Ok(())
     }
+}
+
+pub(in crate::import::gp) fn additional_voice() -> Issue {
+    problem(
+        "gpVoice",
+        "A GP staff bar has an additional voice. Editing requires one voice per staff bar.",
+    )
 }
 
 fn plain_blank_bar(node: &Node) -> Result<bool, Issue> {

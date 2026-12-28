@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**28 December 2026 · Paired GP8 voices on Linux.** Import the [two-bar exercise](compatibility/gp8-paired-voices.md#try-it) and edit the second voice through linked notation and TAB. The [import tests](../apps/desktop/session/tests/import_paired.rs) cover the guarded worker, host checks, identity, timing and acceptance. The [editor test](../apps/desktop/test/import-paired.chrome.ts) follows one attack through a fret change, Undo, Redo and a saved reopen. This profile covers one acoustic guitar with two complete, separately timed voices. Wider GP compatibility and native macOS checks remain open.
+
 **28 December 2026 · Compare explicit Saves on Linux.** Choose **Saved versions** in the project library. The [review panel](compatibility/saved-version-review.md) compares two saved snapshots without replacing unsaved working content or clearing Undo and Redo. Larger comparisons, audio and desktop restore remain open.
 
 **28 December 2026 · Relative speed on Linux.** Choose **50%** for [a guitar loop](compatibility/practice-speed.md) and check the same pitch, slower rate and linked cursor. Each tab owns the speed for its current score. The desktop uses one performed clock for the sound and its display.
@@ -410,6 +412,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-28 | A1a · Native admission on Linux | [Check generation and written intent](compatibility/a1-score-plan.md#written-intent-at-native-start) before [worker preparation](../native/audio-host/tests/score_plan.rs) | Written playback realization and physical audio remain open |
 | 2026-12-28 | UI-03a · Relative speed on Linux | [Practise at seven fixed percentages](compatibility/practice-speed.md) with one range and clock per Play | Progressive practice, click, physical audio and Apple Silicon remain open |
 | 2026-12-28 | P1 · Read-only score comparison on Linux | [Review two Saves](compatibility/saved-version-review.md), including after reopening and during further editing | Larger pairs, media, desktop restore and Apple Silicon qualification remain open |
+| 2026-12-28 | S3 · Paired GP8 voices on Linux | [Edit a second voice on one guitar](compatibility/gp8-paired-voices.md) and check scoped dynamics, pitch, timing and saved edits | More voice shapes, ensembles, techniques and Apple Silicon qualification remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

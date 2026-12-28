@@ -528,7 +528,7 @@ esac
         Some(Path::new("/proc").join(pid.to_string()))
     }
 
-    fn test_worker(
+    pub(super) fn test_worker(
         parse: impl Fn(&SourceUpload, &AtomicBool) -> Completion + Send + 'static,
     ) -> Worker {
         let mut worker = Worker::new();
@@ -552,3 +552,6 @@ esac
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod pairing_checks;

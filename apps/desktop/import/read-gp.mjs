@@ -125,7 +125,8 @@ function readScore(bytes, format) {
   return score;
 }
 
-function project(score, mode) {
+function project(score, mode, paired) {
+  insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP8 track.");
   const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
     score.tracks.length >= 1 && score.tracks.length <= maxTracks,
@@ -156,7 +157,7 @@ function project(score, mode) {
     tied.push({ note, projection, location });
   };
   const tracks = score.tracks.map((track, index) =>
-    projectTrack(score.masterBars, track, index, count, mode, allowExtended, remember),
+    projectTrack(score, track, index, count, mode, allowExtended, remember, paired),
   );
   for (const { note, projection, location } of tied) {
     if (mode !== "gpif") throw new TieLinkError(location);
@@ -225,9 +226,10 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
-function projectTrack(masterBars, track, index, count, mode, allowExtended, remember) {
+function projectTrack(score, track, index, count, mode, allowExtended, remember, paired) {
+  const { masterBars } = score;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
-  insist(track.index === index, "The GP reader changed the track order.", part);
+  insist(track.index === index && (!paired || track.score === score), "The GP reader changed the track order.", part);
   insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
   const staff = track.staves[0];
   const staffLocation = { ...part, staff: 1 };
@@ -256,8 +258,14 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended, reme
       insist(bar.index === i && bar.staff === staff, "The GP bars are out of order.", measure);
       const voice = bar.voices[0];
       insist(
-        voice?.index === 0 && bar.voices.slice(1).every((other) => other.isEmpty),
-        "The GP score must use only voice 1.",
+        voice?.index === 0 &&
+          (paired
+            ? bar.voices.length === 2 &&
+              bar.voices.every(
+                (lane, index) => lane.index === index && lane.bar === bar && !lane.isEmpty && !lane.isRestOnly,
+              )
+            : bar.voices.slice(1).every((other) => other.isEmpty)),
+        paired ? "The paired GP reader needs two occupied original voices." : "The GP score must use only voice 1.",
         measure,
       );
       insist(
@@ -265,30 +273,75 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended, reme
         "The GP guitar needs a treble clef with ordinary octave placement.",
         measure,
       );
-      return {
-        meter: [master.timeSignatureNumerator, master.timeSignatureDenominator],
-        pickup: master.isAnacrusis,
-        key: bar.keySignature,
-        minor: bar.keySignatureType === 1,
-        repeatStart: master.isRepeatStart,
-        repeatCount: master.repeatCount,
-        tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
-        emptyPlaceholder: mode === "gpif" && isBlankPlaceholder(bar, master, voice) ? true : undefined,
-        beats: voice.beats.map((beat, index) => {
-          const location = { ...measure, voice: 1, element: index + 1 };
+      if (paired) {
+        insist(
+          master.index === i &&
+            master.score === score &&
+            bar.masterBar === master &&
+            !master.isFreeTime &&
+            master.tripletFeel === 0 &&
+            master.alternateEndings === 0 &&
+            !master.directions?.size &&
+            !master.fermata?.size &&
+            !bar.simileMark,
+          "The paired GP reader changed the linear measure.",
+          measure,
+        );
+      }
+      const projectVoice = (lane) =>
+        lane.beats.map((beat, index) => {
+          const location = { ...measure, voice: lane.index + 1, element: index + 1 };
           count(1 + beat.notes.length, location);
           insist(beat.graceType === 0, "GP grace notes are outside the projected profile.", location);
+          if (paired) {
+            insist(
+              beat.voice === lane &&
+                beat.index === index &&
+                !beat.isEmpty &&
+                !beat.isRest &&
+                beat.notes.length === 1 &&
+                !beat.slashed &&
+                !beat.deadSlapped &&
+                !beat.vibrato &&
+                !beat.fermata &&
+                !beat.hasWhammyBar &&
+                !beat.isContinuedWhammy,
+              "The paired GP reader needs ordinary correctly owned beat occurrences.",
+              location,
+            );
+          }
           return {
             empty: beat.isEmpty,
+            ticks: paired
+              ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
+              : undefined,
+            dynamic: paired ? beat.dynamics : undefined,
             base: beat.duration,
             dots: beat.dots,
             tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
-            notes: beat.notes.map((note) => {
+            notes: beat.notes.map((note, noteIndex) => {
               insist(
                 note.isStringed && note.string >= 1 && note.string <= strings,
                 "A GP note has no valid guitar string.",
                 location,
               );
+              if (paired) {
+                insist(
+                  note.beat === beat &&
+                    note.index === noteIndex &&
+                    note.dynamics === beat.dynamics &&
+                    !note.isHarmonic &&
+                    !note.hasBend &&
+                    !note.isHammerPullOrigin &&
+                    !note.isHammerPullDestination &&
+                    !note.slideInType &&
+                    !note.slideOutType &&
+                    !note.vibrato &&
+                    !note.isLeftHandTapped,
+                  "The paired GP reader needs ordinary correctly owned fretted tones.",
+                  location,
+                );
+              }
               const projection = {
                 string: strings + 1 - note.string,
                 fret: note.fret,
@@ -302,7 +355,7 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended, reme
                 accentuated: note.accentuated,
               };
               if (mode !== "gp5" && isTied(note)) {
-                if (note.beat !== beat || beat.index !== index || beat.voice !== voice || voice.bar !== bar) {
+                if (note.beat !== beat || beat.index !== index || beat.voice !== lane || lane.bar !== bar) {
                   throw new TieLinkError(location);
                 }
                 remember(note, projection, location);
@@ -310,7 +363,24 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended, reme
               return projection;
             }),
           };
-        }),
+        });
+      const rule = master.actualBeamingRules;
+      if (paired && rule) {
+        insist(rule.groups.size === 1, "The paired GP reader returned an ambiguous beaming rule.", measure);
+      }
+      return {
+        meter: [master.timeSignatureNumerator, master.timeSignatureDenominator],
+        pickup: master.isAnacrusis,
+        key: bar.keySignature,
+        minor: bar.keySignatureType === 1,
+        repeatStart: master.isRepeatStart,
+        repeatCount: master.repeatCount,
+        tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
+        emptyPlaceholder: mode === "gpif" && isBlankPlaceholder(bar, master, voice) ? true : undefined,
+        beats: projectVoice(voice),
+        secondVoice: paired ? projectVoice(bar.voices[1]) : undefined,
+        beamingId: paired && rule ? rule.uniqueId : undefined,
+        beaming: paired && rule ? [...rule.groups.entries()][0] : undefined,
       };
     }),
   };
@@ -319,7 +389,7 @@ function projectTrack(masterBars, track, index, count, mode, allowExtended, reme
 let response;
 try {
   const mode = process.argv[2];
-  const tracks = project(readScore(await sourceBytes(), mode), mode);
+  const tracks = project(readScore(await sourceBytes(), mode), mode, process.argv[3] === "paired");
   const encoded = JSON.stringify(tracks.length === 1 ? { score: tracks[0] } : { tracks });
   insist(Buffer.byteLength(encoded) <= MAX_OUTPUT, "The GP projection exceeds its response limit.");
   response = encoded;

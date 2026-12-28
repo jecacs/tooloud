@@ -381,6 +381,10 @@ Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `
 
 A [standard six-string score with an Overdrive preset](../../docs/compatibility/import-modern.md#standard-guitar-with-overdrive) can now reach **Open imported score** on Linux. Read the review before opening the imported score. The notes keep their strings and frets. Preview uses the editor’s own sound. The source amp and effects do not carry over.
 
+### Edit two voices from Guitar Pro 8
+
+Import [the generated two-bar example](../../tests/fixtures/import/paired/two-voices.gp). Check the omissions and choose **Open imported score**. Select **Voice 2**, then select the D5 after the first dotted eighth in the staff and on string 2 in TAB. Save, change fret 3 to 4, and try Undo and Redo. Save again. [Compare the two Saves](#compare-two-saves) and check that only the second-voice note changed. The [qualified profile](../../docs/compatibility/gp8-paired-voices.md#qualified-source) requires two complete voices on one standard acoustic guitar.
+
 ### Open an electric guitar
 
 On Linux, choose **Import score…** and select a [supported GP8 electric guitar](../../docs/compatibility/import-modern.md#electric-guitars-with-six-to-nine-strings). Confirm the omissions, then choose **Open imported score**. Check **Track** for the string count, open pitches and highest fret. The editor keeps the recorded stops and opens the saved tuning directly. There is no need to transpose the notes a second time.

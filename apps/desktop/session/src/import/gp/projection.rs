@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use librecompose_project_core::{
-    KeySignature, Rational, SpelledPitch, TimeSignature, WrittenValue,
+    KeySignature, Rational, SpelledPitch, TimeSignature, Tuning, WrittenValue,
 };
 use serde::Deserialize;
 
@@ -42,6 +42,12 @@ pub(super) struct Bar {
     #[serde(default)]
     pub(super) empty_placeholder: bool,
     pub(super) beats: Vec<Beat>,
+    #[serde(default)]
+    pub(super) second_voice: Option<Vec<Beat>>,
+    #[serde(default)]
+    pub(super) beaming_id: Option<String>,
+    #[serde(default)]
+    pub(super) beaming: Option<(u8, Vec<u8>)>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +58,10 @@ pub(super) struct Beat {
     pub(super) dots: u8,
     pub(super) tuplet: Option<[u16; 2]>,
     pub(super) notes: Vec<Note>,
+    #[serde(default)]
+    pub(super) ticks: Option<[i64; 4]>,
+    #[serde(default)]
+    pub(super) dynamic: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +115,12 @@ pub(super) struct Child {
     pub source_beat: u32,
     pub mark: Option<(GpMark, Stop, u8)>,
     pub tie: Option<Tone>,
+    pub pair: Option<PairChild>,
+}
+
+pub(super) enum PairChild {
+    Dynamic(Location),
+    Note { source: Location, consumed: bool },
 }
 
 impl Projection {
@@ -113,6 +129,20 @@ impl Projection {
             .get_mut(usize::from(location.part.checked_sub(1)?))?
             .get_mut(usize::from(location.measure.checked_sub(1)?))?
             .get_mut(location.element.checked_sub(1)? as usize)
+    }
+
+    pub fn unmatched_pair_note(&self) -> Option<Location> {
+        self.children
+            .iter()
+            .flatten()
+            .flatten()
+            .find_map(|child| match child.pair {
+                Some(PairChild::Note {
+                    source,
+                    consumed: false,
+                }) => Some(source),
+                _ => None,
+            })
     }
 
     pub fn unmatched_tie(&self) -> Option<Location> {
@@ -187,6 +217,8 @@ pub(super) fn score_xml(
         }
         let _ = write!(xml, "<part id=\"guitar-{part}\">");
         let mut measures = Vec::with_capacity(score.bars.len());
+        let mut active_beaming = None;
+        let mut active_beaming_id = None;
         for (index, bar) in score.bars.iter().enumerate() {
             let location = Location {
                 staff: 1,
@@ -200,6 +232,7 @@ pub(super) fn score_xml(
             events += bar
                 .beats
                 .iter()
+                .chain(bar.second_voice.iter().flatten())
                 .map(|beat| 1 + beat.notes.len())
                 .sum::<usize>();
             if events > MAX_PROJECTION {
@@ -210,6 +243,27 @@ pub(super) fn score_xml(
                 .at(location));
             }
             let source_bar = track.map(|track| &track.bars[index]);
+            if let Some(raw) = source_bar.filter(|raw| !raw.second_voice.is_empty()) {
+                if let Some((base, groups)) = &raw.beaming {
+                    active_beaming = raw.beaming.as_ref();
+                    let group_id = groups
+                        .iter()
+                        .map(u8::to_string)
+                        .collect::<Vec<_>>()
+                        .join("_");
+                    active_beaming_id = Some(format!(
+                        "{}_{}__{base}_{group_id}",
+                        raw.meter[0], raw.meter[1]
+                    ));
+                }
+                if bar.beaming.as_ref() != active_beaming || bar.beaming_id != active_beaming_id {
+                    return Err(problem(
+                        "gpPairReaderBeaming",
+                        "The GP reader changed the checked beaming rule.",
+                    )
+                    .at(location));
+                }
+            }
             let (children, length) = measure(
                 &mut xml, score, location, bar, source_bar, marks, &mut ties,
             )
@@ -291,26 +345,40 @@ fn measure(
     }) {
         return Err(disagrees());
     }
+    let second = bar.second_voice.as_deref().unwrap_or_default();
+    let raw_second = source.map_or(&[][..], |raw| &raw.second_voice);
+    let paired = !raw_second.is_empty();
+    if second.len() != raw_second.len() || paired != bar.second_voice.is_some() {
+        return Err(disagrees());
+    }
+    let raw_first = source.map(|source| source.beats.as_slice());
+    let lanes = [(beats, raw_first), (second, Some(raw_second))];
     let meter = TimeSignature::new(bar.meter[0], bar.meter[1])
         .map_err(|error| problem("gpMeter", error.to_string()))?;
     let key = KeySignature::new(bar.key).map_err(|error| problem("gpKey", error.to_string()))?;
-    let values = beats
-        .iter()
-        .enumerate()
-        .map(|(index, beat)| {
-            let at = Location {
-                element: index as u32 + 1,
-                ..location
-            };
-            if beat.empty {
-                return Err(
-                    problem("gpEmptyBeat", "The GP reader left an implicit empty beat.").at(at),
-                );
-            }
-            beat.rhythm().written_value().map_err(|issue| issue.at(at))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let total = values
+    let lane_values = |beats: &[Beat], voice| {
+        beats
+            .iter()
+            .enumerate()
+            .map(|(index, beat)| {
+                let at = Location {
+                    voice,
+                    element: index as u32 + 1,
+                    ..location
+                };
+                if beat.empty {
+                    return Err(problem(
+                        "gpEmptyBeat",
+                        "The GP reader left an implicit empty beat.",
+                    )
+                    .at(at));
+                }
+                beat.rhythm().written_value().map_err(|issue| issue.at(at))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let values = [lane_values(beats, 1)?, lane_values(second, 2)?];
+    let total = values[0]
         .iter()
         .try_fold(Rational::ZERO, |total, (value, _)| {
             total
@@ -339,6 +407,7 @@ fn measure(
         .collect::<Result<Vec<_>, _>>()?;
     let divisions = values
         .iter()
+        .flatten()
         .map(|(value, _)| value.length().value().denominator())
         .chain(
             tempo_positions
@@ -359,17 +428,38 @@ fn measure(
         bar.meter[1]
     );
     if first_bar {
+        // A qualified pair uses standard guitar tuning independently of its key.
+        let standard = paired.then(Tuning::standard_guitar);
+        let mut open_pitches = standard
+            .as_ref()
+            .map(|tuning| tuning.open_strings().iter().rev().copied());
+        if open_pitches
+            .as_ref()
+            .is_some_and(|pitches| pitches.len() != score.tuning.len())
+        {
+            return Err(disagrees());
+        }
         let _ = write!(
             xml,
             "<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef><staff-details><staff-lines>{}</staff-lines>",
             score.tuning.len()
         );
         for (index, midi) in score.tuning.iter().rev().enumerate() {
+            let pitch = if let Some(pitches) = &mut open_pitches {
+                pitch_value(
+                    pitches
+                        .next()
+                        .filter(|pitch| pitch.midi() == *midi)
+                        .ok_or_else(disagrees)?,
+                )
+            } else {
+                infer_pitch(key, *midi, 0)?
+            };
             let Pitch {
                 step,
                 alter,
                 octave,
-            } = infer_pitch(key, *midi, 0)?;
+            } = pitch;
             let _ = write!(
                 xml,
                 "<staff-tuning line=\"{}\"><tuning-step>{step}</tuning-step><tuning-alter>{alter}</tuning-alter><tuning-octave>{octave}</tuning-octave></staff-tuning>",
@@ -397,140 +487,207 @@ fn measure(
             tempo.bpm
         );
     }
-    for (beat_index, (beat, (value, name))) in beats.iter().zip(values).enumerate() {
-        let beat_ordinal = beat_index as u32 + 1;
-        let location = Location {
-            element: beat_ordinal,
-            ..location
-        };
-        let raw = source.map(|source| &source.beats[beat_index]);
-        if raw.is_some_and(|raw| raw.rhythm != beat.rhythm() || raw.notes.len() != beat.notes.len())
-        {
-            return Err(disagrees().at(location));
+    if paired {
+        let mut scoped = BTreeMap::new();
+        for (index, ((lane, raw), values)) in lanes.iter().zip(&values).enumerate() {
+            let mut onset = Rational::ZERO;
+            let voice = index as u8 + 1;
+            let raw = raw.ok_or_else(disagrees)?;
+            for (ordinal, ((beat, raw), (value, _))) in lane.iter().zip(raw).zip(values).enumerate()
+            {
+                let at = Location {
+                    voice,
+                    element: ordinal as u32 + 1,
+                    ..location
+                };
+                let length = value.length().value();
+                let start = super::pair::ticks(onset).ok_or_else(|| disagrees().at(at))?;
+                let duration = super::pair::ticks(length).ok_or_else(|| disagrees().at(at))?;
+                let dynamic = raw.dynamic.ok_or_else(disagrees)?;
+                if beat.ticks != Some([start, duration, start, duration])
+                    || beat.dynamic != Some(dynamic as u8)
+                {
+                    return Err(disagrees().at(at));
+                }
+                scoped.insert((onset, voice), (at, dynamic));
+                onset = onset
+                    .checked_add(value.length().value())
+                    .ok_or_else(duration_limit)?;
+            }
+            if onset != nominal {
+                return Err(disagrees().at(Location { voice, ..location }));
+            }
         }
-        if let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
+        for ((onset, voice), (at, dynamic)) in scoped {
             children.push(Child {
-                source_beat: beat_ordinal,
+                source_beat: at.element,
+                pair: Some(PairChild::Dynamic(at)),
                 ..Child::default()
             });
+            let offset = units(onset, divisions)?;
             let dynamic = dynamic.gp_xml();
             let _ = write!(
                 xml,
-                "<direction><direction-type><dynamics><{dynamic}/></dynamics></direction-type></direction>"
+                "<direction><direction-type><dynamics><{dynamic}/></dynamics></direction-type><offset>{offset}</offset><voice>{voice}</voice></direction>"
             );
         }
-        let duration = units(value.length().value(), divisions)?;
-        if beat.notes.is_empty() {
-            children.push(Child {
-                source_beat: beat_ordinal,
-                ..Child::default()
-            });
-            xml.push_str("<note><rest/>");
-            value_xml(xml, value, name, duration);
-            xml.push_str("</note>");
+    }
+
+    for (voice_index, ((beats, raw), values)) in lanes.into_iter().zip(values).enumerate() {
+        let voice = voice_index as u8 + 1;
+        if voice == 2 && paired {
+            children.push(Child::default());
+            let backup = units(length, divisions)?;
+            let _ = write!(xml, "<backup><duration>{backup}</duration></backup>");
         }
-        // A chord can be reordered by the reader. Each physical string
-        // selects exactly one independent source tone in this beat.
-        let marked_chord = marks != MarkProjection::Legacy
-            && (beat.notes.iter().any(|note| !note.matches_mark(None))
-                || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
-        let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
-            || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
-        let by_string = marked_chord || tied_chord;
-        let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
-        if by_string && let Some(raw) = raw {
-            for tone in &raw.notes {
-                let slot = tone
-                    .physical_string(score.tuning.len())
-                    .and_then(|string| string.checked_sub(1))
-                    .and_then(|index| source_by_string.get_mut(usize::from(index)))
-                    .ok_or_else(|| {
-                        problem(
-                            "gpString",
-                            "A GP chord tone addresses an unavailable source string.",
+        for (beat_index, (beat, (value, name))) in beats.iter().zip(values).enumerate() {
+            let beat_ordinal = beat_index as u32 + 1;
+            let location = Location {
+                element: beat_ordinal,
+                voice,
+                ..location
+            };
+            let raw = raw.map(|lane| &lane[beat_index]);
+            if raw.is_some_and(|raw| {
+                raw.rhythm != beat.rhythm() || raw.notes.len() != beat.notes.len()
+            }) {
+                return Err(disagrees().at(location));
+            }
+            if !paired && let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
+                children.push(Child {
+                    source_beat: beat_ordinal,
+                    ..Child::default()
+                });
+                let dynamic = dynamic.gp_xml();
+                let _ = write!(
+                    xml,
+                    "<direction><direction-type><dynamics><{dynamic}/></dynamics></direction-type></direction>"
+                );
+            }
+            let duration = units(value.length().value(), divisions)?;
+            if beat.notes.is_empty() {
+                children.push(Child {
+                    source_beat: beat_ordinal,
+                    ..Child::default()
+                });
+                xml.push_str("<note><rest/>");
+                value_xml(xml, value, name, duration, voice);
+                xml.push_str("</note>");
+            }
+            // A chord can be reordered by the reader. Each physical string
+            // selects exactly one independent source tone in this beat.
+            let marked_chord = marks != MarkProjection::Legacy
+                && (beat.notes.iter().any(|note| !note.matches_mark(None))
+                    || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
+            let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
+                || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
+            let by_string = marked_chord || tied_chord;
+            let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
+            if by_string && let Some(raw) = raw {
+                for tone in &raw.notes {
+                    let slot = tone
+                        .physical_string(score.tuning.len())
+                        .and_then(|string| string.checked_sub(1))
+                        .and_then(|index| source_by_string.get_mut(usize::from(index)))
+                        .ok_or_else(|| {
+                            problem(
+                                "gpString",
+                                "A GP chord tone addresses an unavailable source string.",
+                            )
+                            .at(location)
+                        })?;
+                    if slot.replace(tone).is_some() {
+                        return Err(problem(
+                            "gpStringConflict",
+                            "A GP chord assigns two source tones to the same string.",
                         )
-                        .at(location)
-                    })?;
-                if slot.replace(tone).is_some() {
+                        .at(location));
+                    }
+                }
+            }
+            for (note_index, note) in beat.notes.iter().enumerate() {
+                let source_note = match (by_string, raw) {
+                    (_, None) => None,
+                    (false, Some(raw)) => Some(&raw.notes[note_index]),
+                    (true, Some(_)) => Some(
+                        note.string
+                            .checked_sub(1)
+                            .and_then(|index| source_by_string.get_mut(usize::from(index)))
+                            .and_then(Option::take)
+                            .ok_or_else(|| {
+                                problem(
+                                    "gpFingeringConflict",
+                                    "A GP reader chord tone has no matching source string.",
+                                )
+                                .at(location)
+                            })?,
+                    ),
+                };
+                let pitch = written_note(score, key, note, source_note)
+                    .map_err(|issue| issue.at(location))?;
+                if paired && infer_pitch(key, note.written, note.accidental).ok() != Some(pitch) {
                     return Err(problem(
-                        "gpStringConflict",
-                        "A GP chord assigns two source tones to the same string.",
+                        "gpPairSpelling",
+                        "The GP reader changed the explicit spelling.",
                     )
                     .at(location));
                 }
-            }
-        }
-        for (note_index, note) in beat.notes.iter().enumerate() {
-            let source_note = match (by_string, raw) {
-                (_, None) => None,
-                (false, Some(raw)) => Some(&raw.notes[note_index]),
-                (true, Some(_)) => Some(
-                    note.string
-                        .checked_sub(1)
-                        .and_then(|index| source_by_string.get_mut(usize::from(index)))
-                        .and_then(Option::take)
-                        .ok_or_else(|| {
-                            problem(
-                                "gpFingeringConflict",
-                                "A GP reader chord tone has no matching source string.",
-                            )
-                            .at(location)
-                        })?,
-                ),
-            };
-            let pitch =
-                written_note(score, key, note, source_note).map_err(|issue| issue.at(location))?;
-            let mark = source_note.and_then(|tone| tone.mark);
-            if marks != MarkProjection::Legacy
-                && (source_note.is_none() || !note.matches_mark(mark))
-            {
-                return Err(problem(
-                    "gpReaderDisagrees",
-                    "The pinned GP reader changed a mark on a source tone.",
-                )
-                .at(location));
-            }
-            let tie = ties.remove(&Address::new(location, note.string));
-            match (tie, note.tie) {
-                (Some(raw), Some(reader)) if raw.matches_reader(reader) => {}
-                (None, None) => {}
-                _ => return Err(tie_disagrees(location)),
-            }
-            children.push(Child {
-                source_beat: beat_ordinal,
-                tie,
-                mark: mark
-                    .filter(|_| marks == MarkProjection::Preserve)
-                    .map(|kind| {
-                        (
-                            kind,
-                            Stop {
-                                string: note.string,
-                                fret: note.fret,
-                            },
-                            note.written,
-                        )
+                let mark = source_note.and_then(|tone| tone.mark);
+                if marks != MarkProjection::Legacy
+                    && (source_note.is_none() || !note.matches_mark(mark))
+                {
+                    return Err(problem(
+                        "gpReaderDisagrees",
+                        "The pinned GP reader changed a mark on a source tone.",
+                    )
+                    .at(location));
+                }
+                let tie = ties.remove(&Address::new(location, note.string));
+                match (tie, note.tie) {
+                    (Some(raw), Some(reader)) if raw.matches_reader(reader) => {}
+                    (None, None) => {}
+                    _ => return Err(tie_disagrees(location)),
+                }
+                children.push(Child {
+                    source_beat: beat_ordinal,
+                    tie,
+                    pair: paired.then_some(PairChild::Note {
+                        source: location,
+                        consumed: false,
                     }),
-            });
-            let Pitch {
-                step,
-                alter,
-                octave,
-            } = pitch;
-            xml.push_str("<note>");
-            if note_index != 0 {
-                xml.push_str("<chord/>");
+                    mark: mark
+                        .filter(|_| marks == MarkProjection::Preserve)
+                        .map(|kind| {
+                            (
+                                kind,
+                                Stop {
+                                    string: note.string,
+                                    fret: note.fret,
+                                },
+                                note.written,
+                            )
+                        }),
+                });
+                let Pitch {
+                    step,
+                    alter,
+                    octave,
+                } = pitch;
+                xml.push_str("<note>");
+                if note_index != 0 {
+                    xml.push_str("<chord/>");
+                }
+                let _ = write!(
+                    xml,
+                    "<pitch><step>{step}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>"
+                );
+                value_xml(xml, value, name, duration, voice);
+                let _ = write!(
+                    xml,
+                    "<notations><technical><string>{}</string><fret>{}</fret></technical></notations></note>",
+                    note.string, note.fret
+                );
             }
-            let _ = write!(
-                xml,
-                "<pitch><step>{step}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>"
-            );
-            value_xml(xml, value, name, duration);
-            let _ = write!(
-                xml,
-                "<notations><technical><string>{}</string><fret>{}</fret></technical></notations></note>",
-                note.string, note.fret
-            );
         }
     }
     if master_part && bar.repeat_count != 0 {
@@ -739,10 +896,10 @@ impl Beat {
     }
 }
 
-fn value_xml(xml: &mut String, value: WrittenValue, name: &str, duration: i64) {
+fn value_xml(xml: &mut String, value: WrittenValue, name: &str, duration: i64, voice: u8) {
     let _ = write!(
         xml,
-        "<duration>{duration}</duration><voice>1</voice><type>{name}</type>"
+        "<duration>{duration}</duration><voice>{voice}</voice><type>{name}</type>"
     );
     for _ in 0..value.dots() {
         xml.push_str("<dot/>");
@@ -831,6 +988,8 @@ mod tests {
             base: 4,
             dots: 0,
             tuplet: None,
+            ticks: None,
+            dynamic: None,
             notes,
         }
     }
@@ -883,6 +1042,9 @@ mod tests {
                 repeat_count: 0,
                 tempo: vec![(120, 0.0)],
                 empty_placeholder: false,
+                second_voice: None,
+                beaming_id: None,
+                beaming: None,
                 beats: vec![
                     quarter(vec![
                         reader_note(1, 64, None),
@@ -954,6 +1116,9 @@ mod tests {
                 repeat_count: 0,
                 tempo: vec![(120, 0.0)],
                 empty_placeholder: false,
+                second_voice: None,
+                beaming_id: None,
+                beaming: None,
                 beats: vec![
                     quarter(vec![
                         reader_note(1, 64, Some(GpMark::LetRing)),
@@ -1068,6 +1233,9 @@ mod tests {
                     repeat_count: 0,
                     tempo: vec![(if modern { 120 } else { 90 }, 0.0)],
                     empty_placeholder: false,
+                    second_voice: None,
+                    beaming_id: None,
+                    beaming: None,
                     beats,
                 }],
             }];

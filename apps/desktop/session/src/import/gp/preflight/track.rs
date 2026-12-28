@@ -2,10 +2,11 @@
 
 use super::*;
 
-pub(super) const STANDARD_TUNING: [u8; 6] = [64, 59, 55, 50, 45, 40];
+pub(in crate::import::gp) const STANDARD_TUNING: [u8; 6] = [64, 59, 55, 50, 45, 40];
 
 pub(super) struct Track<'a> {
     pub guitar: Gpif,
+    pub ordinary_program: bool,
     pub diagrams: BTreeSet<&'a str>,
     pub checked_beats: BTreeMap<&'a str, Beat>,
     pub legacy_bank: Option<&'a str>,
@@ -42,7 +43,7 @@ pub(super) fn read(
     }
     let explicit_gp8 = format == SourceFormat::Gp8 && explicit_modern_version;
     let repeated_overdrive_settings = explicit_gp8 && modern::repeated_overdrive_settings(track);
-    let (program, modern_preset) = program(
+    let (program, modern_preset, ordinary_program) = program(
         track,
         &mut losses,
         &mut review,
@@ -271,6 +272,7 @@ pub(super) fn read(
             bars: Vec::new(),
             review,
         },
+        ordinary_program,
         diagrams,
         checked_beats: BTreeMap::new(),
         legacy_bank,
@@ -295,8 +297,9 @@ fn program(
     location: Location,
     format: SourceFormat,
     allow_overdrive: bool,
-) -> Result<(u8, bool), Issue> {
+) -> Result<(u8, bool, bool), Issue> {
     let mut declared = BTreeSet::new();
+    let mut canonical_acoustic = true;
     let mut nondefault_route = false;
     for name in ["GeneralMidi", "MidiConnection", "MIDISettings"] {
         if let Some(node) = optional(track, name)? {
@@ -317,8 +320,9 @@ fn program(
                 }
                 Ok(setting)
             };
-            if scalar("Program")?.is_some() {
+            if let Some(setting) = scalar("Program")? {
                 declared.insert(integer::<u8>(node, "Program")?);
+                canonical_acoustic &= matches!(setting.text(), "24" | "25");
             }
             // alphaTab's PlaybackInformation defaults are port 1, channels 0.
             for (field, default) in [("Port", 1), ("PrimaryChannel", 0), ("SecondaryChannel", 0)] {
@@ -363,7 +367,9 @@ fn program(
             if sound.name == "Sound"
                 && let Some(midi) = optional(sound, "MIDI")?
             {
+                let setting = required(midi, "Program")?;
                 declared.insert(integer::<u8>(midi, "Program")?);
+                canonical_acoustic &= plain_field(setting) && matches!(setting.text(), "24" | "25");
             }
         }
         if !plain_sound_metadata(sounds, review, location)? {
@@ -418,7 +424,7 @@ fn program(
             .at(location),
         );
     }
-    Ok((program, modern_preset))
+    Ok((program, modern_preset, canonical_acoustic))
 }
 
 fn plain_sound_metadata(

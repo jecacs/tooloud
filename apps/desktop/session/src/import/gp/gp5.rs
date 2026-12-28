@@ -557,6 +557,8 @@ mod tests {
             base: 4,
             dots: 0,
             tuplet: None,
+            ticks: None,
+            dynamic: None,
             notes: vec![Note {
                 string: 1,
                 fret: 0,

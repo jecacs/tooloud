@@ -19,8 +19,9 @@ use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
 mod events;
-mod references;
+pub(super) mod references;
 mod track;
+pub(super) use track::STANDARD_TUNING;
 
 pub(super) struct Gpif {
     pub tuning: Vec<u8>,
@@ -79,24 +80,28 @@ impl Gpif {
             ties: None,
             blank_suffix: None,
             electric_setup,
+            paired_voices: None,
         })
     }
 
     fn uniform_dynamics(&self, part: u16) -> Result<Option<(DynamicData, u32)>, Issue> {
         let beats = || {
             self.bars.iter().enumerate().flat_map(|(bar, source)| {
-                source
-                    .beats
-                    .iter()
+                [&source.beats, &source.second_voice]
+                    .into_iter()
                     .enumerate()
-                    .map(move |(beat, source)| (bar, beat, source))
+                    .flat_map(move |(voice, lane)| {
+                        lane.iter()
+                            .enumerate()
+                            .map(move |(beat, source)| (bar, voice, beat, source))
+                    })
             })
         };
-        let Some(dynamic) = beats().find_map(|(_, _, beat)| beat.dynamic) else {
+        let Some(dynamic) = beats().find_map(|(_, _, _, beat)| beat.dynamic) else {
             return Ok(None);
         };
         let mut count = 0;
-        for (bar, beat, source) in beats() {
+        for (bar, voice, beat, source) in beats() {
             let message = match source.dynamic {
                 Some(current) if current == dynamic => {
                     count += 1;
@@ -114,7 +119,7 @@ impl Gpif {
             return Err(problem("gpDynamic", message).at(Location {
                 part,
                 staff: 1,
-                voice: 1,
+                voice: voice as u8 + 1,
                 measure: bar as u16 + 1,
                 element: beat as u32 + 1,
             }));
@@ -164,6 +169,8 @@ pub(super) struct Bar {
     pub repeat_count: u8,
     pub blank: bool,
     pub beats: Vec<Beat>,
+    pub second_voice: Vec<Beat>,
+    pub beaming: Option<(u8, Vec<u8>)>,
     pub tempos: Vec<Tempo>,
 }
 
@@ -444,12 +451,18 @@ fn read_tracks(
             "The GP score needs between 1 and 1024 master bars.",
         ));
     }
-    let graph =
-        references::Graph::read(root, &master_bars.children, count, explicit_modern_version)?;
+    let graph = references::Graph::read(
+        root,
+        &master_bars.children,
+        count,
+        explicit_modern_version,
+        format == SourceFormat::Gp8 && explicit_modern_version && !multipart,
+    )?;
+    let paired = graph.measures[0][0].second_voice.is_some();
     if graph.has_orphans {
         let message =
             "The GPIF contains unreferenced score definitions outside the projected score.";
-        if multipart || graph.blank_start.is_some() {
+        if multipart || paired || graph.blank_start.is_some() {
             return Err(problem("gpReference", message));
         }
         losses.insert(message);
@@ -462,6 +475,7 @@ fn read_tracks(
         &mut losses,
         &mut review,
         identified,
+        paired,
     )?;
     if multipart {
         opening_tempo(
@@ -471,8 +485,44 @@ fn read_tracks(
                 .flat_map(|(bar, marks)| marks.iter().map(move |mark| (bar, mark))),
         )?;
     }
-    let mut event_reader = events::Reader::new(&graph.beats, format, explicit_modern_version);
+    let mut event_reader =
+        events::Reader::new(&graph.beats, format, explicit_modern_version, paired);
     let pickup = optional(master, "Anacrusis")?.is_some();
+    if paired {
+        let guitar = &tracks[0].guitar;
+        if pickup
+            || guitar.capo != 0
+            || guitar.checked_electric
+            || guitar.tuning != track::STANDARD_TUNING
+            || !opening_tempo(
+                tempos
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, bar)| bar.iter().map(move |mark| (index, mark))),
+            )
+            .ok()
+            .flatten()
+            .is_some_and(super::pair::valid_quarter_tempo)
+        {
+            return Err(references::additional_voice().at(Location {
+                part: 1,
+                staff: 1,
+                measure: 1,
+                ..Location::default()
+            }));
+        }
+        if !tracks[0].ordinary_program {
+            return Err(super::pair::ineligible());
+        }
+        if graph.beats.values().any(|beat| {
+            beat.node
+                .children
+                .iter()
+                .any(|field| matches!(field.name.as_str(), "Chord" | "Slashed"))
+        }) {
+            return Err(super::pair::ineligible());
+        }
+    }
     if let Some(first) = graph.blank_start
         && pickup
     {
@@ -494,8 +544,23 @@ fn read_tracks(
             measure: index as u16 + 1,
             ..Location::default()
         };
-        let master_bar = read_master_bar(node, measure, identified, &mut losses, &mut review)
-            .map_err(|issue| located(issue, measure))?;
+        let beaming = if paired {
+            paired_beaming(node).map_err(|_| super::pair::ineligible())?
+        } else {
+            None
+        };
+        let master_bar = read_master_bar(
+            node,
+            measure,
+            identified,
+            beaming.is_some(),
+            &mut losses,
+            &mut review,
+        )
+        .map_err(|issue| located(issue, measure))?;
+        if paired && (master_bar.minor || master_bar.repeat_start || master_bar.repeat_count != 0) {
+            return Err(super::pair::ineligible());
+        }
         let blank = staff_bars[0].voice.is_none();
         if blank && !plain_blank_master(node)? {
             return Err(problem(
@@ -512,8 +577,27 @@ fn read_tracks(
                 ..measure
             };
             let beats = event_reader
-                .read(&staff_bar, track, location)
+                .read(&staff_bar, track, location, 1)
                 .map_err(|issue| located(issue, location))?;
+            let second_voice = if paired {
+                let secondary = event_reader
+                    .read(&staff_bar, track, location, 2)
+                    .map_err(|issue| located(issue, location))?;
+                for lane in [&beats, &secondary] {
+                    if lane.iter().any(|beat| {
+                        beat.rhythm.tuplet.is_some()
+                            || beat.dynamic.is_none()
+                            || !matches!(beat.notes.as_slice(), [note]
+                                if note.mark.is_none() && !note.tie.is_present()
+                                    && note.concert.is_some() && note.written.is_some())
+                    }) {
+                        return Err(super::pair::ineligible());
+                    }
+                }
+                secondary
+            } else {
+                Vec::new()
+            };
             if blank && !sounded[part] {
                 return Err(references::missing_first_voice().at(location));
             }
@@ -540,6 +624,8 @@ fn read_tracks(
                 repeat_count: master_bar.repeat_count,
                 blank,
                 beats,
+                second_voice,
+                beaming: beaming.clone(),
                 tempos: tempos.clone(),
             });
         }
@@ -573,6 +659,70 @@ fn read_tracks(
             track.guitar
         })
         .collect())
+}
+
+fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
+    let invalid = || {
+        problem(
+            "gpPairBeaming",
+            "Paired GP beaming needs one explicit base, ordered positive groups and only trailing zero padding.",
+        )
+    };
+    let Some(container) = optional(node, "XProperties").map_err(|_| invalid())? else {
+        return Ok(None);
+    };
+    let [base, groups @ ..] = container.children.as_slice() else {
+        return Err(invalid());
+    };
+    if container.has_attributes()
+        || !container.text().is_empty()
+        || groups.is_empty()
+        || groups.len() > 32
+    {
+        return Err(invalid());
+    }
+    let read = |property: &Node, id: u32| {
+        let [value] = property.children.as_slice() else {
+            return Err(invalid());
+        };
+        if property.name != "XProperty"
+            || !property.has_only_attribute("id")
+            || property.attribute("id") != Some(id.to_string().as_str())
+            || property.has_normalized_attribute()
+            || !property.text().is_empty()
+            || value.name != "Int"
+            || !plain_field(value)
+            || value.has_marked_text()
+        {
+            return Err(invalid());
+        }
+        let text = value.text();
+        let number = text.parse::<u8>().map_err(|_| invalid())?;
+        if number.to_string() != text {
+            return Err(invalid());
+        }
+        Ok(number)
+    };
+    let base = read(base, 1124139010)?;
+    if !matches!(base, 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128) {
+        return Err(invalid());
+    }
+    let mut prefix = Vec::new();
+    let mut padding = false;
+    for (index, item) in groups.iter().enumerate() {
+        let size = read(item, 1124139264 + index as u32)?;
+        if size == 0 {
+            padding = true;
+        } else if padding {
+            return Err(invalid());
+        } else {
+            prefix.push(size);
+        }
+    }
+    if prefix.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Some((base, prefix)))
 }
 
 fn plain_blank_master(node: &Node) -> Result<bool, Issue> {
@@ -637,6 +787,7 @@ fn read_master_bar(
     node: &Node,
     bar_location: Location,
     identified: bool,
+    paired_beaming_checked: bool,
     losses: &mut BTreeSet<&'static str>,
     review: &mut Review,
 ) -> Result<MasterBar, Issue> {
@@ -651,7 +802,14 @@ fn read_master_bar(
         &["Key", "Time", "Bars", "Repeat"],
         losses,
         "GP bar markings or navigation beyond ordinary repeats are outside the editable profile.",
-        |field| layout_metadata(field, identified, BarLayer::Master, review, bar_location),
+        |field| {
+            if paired_beaming_checked && field.name == "XProperties" {
+                omit_bar_layout(review, bar_location);
+                true
+            } else {
+                layout_metadata(field, identified, BarLayer::Master, review, bar_location)
+            }
+        },
     );
     let time = required(node, "Time")?
         .text()
@@ -755,33 +913,37 @@ fn tempos(
     losses: &mut BTreeSet<&'static str>,
     review: &mut Review,
     identified: bool,
+    paired: bool,
 ) -> Result<Vec<Vec<Tempo>>, Issue> {
     let mut result: Vec<Vec<Tempo>> = (0..count).map(|_| Vec::new()).collect();
     let Some(automations) = optional(master, "Automations")? else {
         return Ok(result);
     };
-    if identified && (automations.has_attributes() || !automations.text().is_empty()) {
+    let plain_automations = !automations.has_attributes() && automations.text().is_empty();
+    if identified && !plain_automations {
         losses.insert("GP master automation carries unsupported controls.");
     }
     let mut previous = None;
+    let mut paired_exclusion = false;
     for node in &automations.children {
         if node.name != "Automation" || required(node, "Type")?.text() != "Tempo" {
             losses.insert("Non-tempo GP master automation is outside the notation profile.");
             continue;
         }
-        if optional(node, "Linear")?.is_some_and(|item| item.text() != "false") {
+        let linear = optional(node, "Linear")?;
+        if linear.is_some_and(|item| item.text() != "false") {
             losses.insert("A GP tempo ramp has no equivalent step-tempo envelope.");
         }
         let presentation = optional(node, "Text")?;
         let visibility = optional(node, "Visible")?;
-        if identified
-            && !plain_container(
+        let plain_tempo = identified
+            && plain_container(
                 node,
                 &[
                     "Type", "Linear", "Bar", "Position", "Value", "Text", "Visible",
                 ],
-            )
-        {
+            );
+        if identified && !plain_tempo {
             losses.insert("A GP tempo automation carries unsupported controls.");
         }
         if !identified
@@ -821,11 +983,26 @@ fn tempos(
             .next()
             .and_then(|bpm| bpm.parse::<u16>().ok())
             .ok_or_else(|| problem("gpTempo", "GP tempo must have a whole quarter-note rate."))?;
-        if value.next() != Some("2") || value.next().is_some() {
-            return Err(problem(
-                "gpTempo",
-                "Only explicit quarter-note GP tempo units are supported.",
-            ));
+        let unit = value.next();
+        let extra = value.next().is_some();
+        let quarter = unit == Some("2") && !extra;
+        if !quarter {
+            if paired
+                && !extra
+                && bpm > 0
+                && matches!(unit, Some("1" | "3" | "4" | "5"))
+                && plain_automations
+                && plain_tempo
+                && linear.is_none_or(|field| matches!(field.text(), "true" | "false"))
+                && visibility.is_none_or(|field| matches!(field.text(), "true" | "false"))
+            {
+                paired_exclusion = true;
+            } else {
+                return Err(problem(
+                    "gpTempo",
+                    "Only explicit quarter-note GP tempo units are supported.",
+                ));
+            }
         }
         let point = (bar, position);
         if previous == Some(point) {
@@ -843,10 +1020,15 @@ fn tempos(
             .at(location));
         }
         previous = Some(point);
-        current.push(Tempo {
-            ratio: position,
-            bpm,
-        });
+        if quarter {
+            current.push(Tempo {
+                ratio: position,
+                bpm,
+            });
+        }
+    }
+    if paired_exclusion {
+        return Err(super::pair::ineligible());
     }
     Ok(result)
 }
@@ -939,13 +1121,17 @@ fn layout_metadata(
     if !identified || !modern::bar_property(node, layer) {
         return false;
     }
+    omit_bar_layout(review, location);
+    true
+}
+
+fn omit_bar_layout(review: &mut Review, location: Location) {
     modern::omit(
         review,
         "gpBarLayout",
         "The editor leaves source scale, beaming and stem layout behind.",
         location,
     );
-    true
 }
 
 pub(super) fn by_id<'a>(

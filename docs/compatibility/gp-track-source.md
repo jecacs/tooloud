@@ -4,6 +4,8 @@ A positively identified GP7 or GP8 container can provide one to eight linked gui
 
 Multipart files must name an explicit matching `GPVersion`. A file identified only by its encoding retains the single-track rules. Each guitar needs one treble staff, voice 1, standard six-string tuning, zero capo and the established written octave transposition. Every track needs an independent staff bar in every master bar. Each written measure needs a voice with notes and rests covering its entire length. Only a [verified blank ending](gp-blank-bars.md) shared by all tracks can omit those voices. The importer refuses missing, repeated or orphaned records in a multipart source. Reused beat, note and rhythm definitions can supply separate written occurrences. The importer resolves a beat’s source references once, checks track-dependent beat fields once per track and reads each shared note and rhythm definition once per file. Each repeated occurrence contains only the checked musical values. The 65,536 beat and note occurrence limit applies to the whole score. The container and XML limits also apply to the whole file.
 
+A single acoustic guitar with both voice slots 1 and 2 populated follows the [separate GP8 checks](gp8-paired-voices.md). This requires complete bars across both voices. The shared blank ending and multipart rules do not extend to that case.
+
 The existing [modern import qualification](import-modern.md) still governs the editable written profile for spelling, rhythms, dynamics and form. GP5, GP6 and unidentified GP-family imports keep their previous track limits. Import approval replaces the score only after all tracks pass source checks and projection validation.
 
 ## Static source settings

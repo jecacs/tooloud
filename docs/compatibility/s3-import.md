@@ -49,6 +49,10 @@ The page reads a selected `File` in slices and awaits one upload call per chunk.
 
 Each new dev or release preview process gets a Vite-generated UUID v4 namespace through a validated stdio startup argument. The Rust host includes it in document names, their entity names and import tokens. A delayed request addressed to a replaced host gets `closedSession` even when the new document has the same revision. Opening a score after eviction starts a fresh document and history. The standalone stdio and native hosts keep their existing process-local names.
 
+## Two voices in Guitar Pro 8
+
+A [separate GP8 profile](gp8-paired-voices.md) covers two complete voices on one acoustic guitar. It requires an explicit matching GP version, checked guitar setup, independent strings and sounding keys for simultaneous tones, and one opening quarter-note rate. Both written lanes retain their source numbers and their own dynamics. The [original exercise](../../tests/fixtures/import/paired/README.md) includes coincident and separate attacks. Empty secondary lanes, additional instruments and the more general XML voice shapes below are outside this GP8 profile.
+
 ## Numbered guitar voices in MusicXML and MXL
 
 The current MusicXML and MXL profile requires one standard-tuned six-string guitar part, zero capo, one staff and octave-down written transposition. Voice 1 is required. Complete written voices in slots 2 through 4 are optional and keep their source numbers. An import with voices 1 and 4 opens those two slots, with their own notes and rests. Select a voice in the palette to edit it in the linked staff and TAB.
