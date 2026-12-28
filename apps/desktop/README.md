@@ -408,6 +408,14 @@ npm run dev
 
 Reuse the same absolute directory to reopen these projects on a later run. A page refresh can leave the prior preview process holding the project until server shutdown. Close the project before refreshing. If it is busy in an old page, stop that development server and restart it with the same directory.
 
+## Compare two Saves
+
+1. On a new guitar score, enter `0` on string 1 and press Enter. Save. Click that open string in TAB, enter `2`, press Enter and save again.
+2. Open **Project library → Saved versions**. Choose **Save 1** under **Before**, **Save 2** under **After**, then **Compare Saves**. The first note changes from fret 0 to fret 2, written E5 to F♯5 and MIDI 64 to 66.
+3. Make another edit and inspect the same pair. The comparison still shows the two saved snapshots. A notice identifies unsaved work. Press Escape within Saved versions to return to its button. The project list stays open. Press Escape again to dismiss the list.
+
+Use **Earlier Saves** and **Later Saves** to compare versions on different pages. A comparison is read-only. You can continue working with your existing selection, Undo and Redo. See [what is compared and the current limits](../../docs/compatibility/saved-version-review.md).
+
 ## Keys
 
 These keys are provisional. They wait for the opinion of musicians who tried them.

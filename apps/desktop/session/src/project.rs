@@ -1,5 +1,7 @@
 //! Trusted local project library and a writer for each open managed project.
 
+mod history;
+
 use std::{
     collections::hash_map::Entry,
     fmt, fs, io,
@@ -39,6 +41,15 @@ pub struct ProjectCall {
 #[serde(tag = "action", rename_all = "camelCase")]
 enum ProjectAction {
     List,
+    ListVersions {
+        cursor: Option<String>,
+        head: Option<String>,
+    },
+    CompareVersions {
+        head: Option<String>,
+        before: Option<String>,
+        after: Option<String>,
+    },
     Save {
         operation: String,
     },
@@ -98,6 +109,8 @@ pub enum ProjectResult {
     List {
         ids: Vec<String>,
     },
+    Versions(history::VersionList),
+    VersionComparison(history::VersionComparison),
     Saved {
         project: ProjectStatus,
         version: String,
@@ -404,16 +417,35 @@ impl Host {
         let tabbed = self.document_mode() == DocumentMode::Tabs;
         // Exact terminal receipts remain available after the requester advances
         // or closes. Their handlers check the revision for every new action.
-        if !tabbed
-            || matches!(
-                action,
-                ProjectAction::List | ProjectAction::Save { .. } | ProjectAction::Open { .. }
-            )
+        let reads_history = matches!(
+            action,
+            ProjectAction::ListVersions { .. } | ProjectAction::CompareVersions { .. }
+        );
+        if !reads_history
+            && (!tabbed
+                || matches!(
+                    action,
+                    ProjectAction::List | ProjectAction::Save { .. } | ProjectAction::Open { .. }
+                ))
         {
             self.live_revision(&name, &expected)?;
             self.imports.expire_idle();
         }
         match action {
+            ProjectAction::ListVersions { cursor, head } => {
+                self.list_versions(name, expected, cursor.as_deref(), head.as_deref())
+            }
+            ProjectAction::CompareVersions {
+                head,
+                before,
+                after,
+            } => self.compare_versions(
+                name,
+                expected,
+                head.as_deref(),
+                before.as_deref(),
+                after.as_deref(),
+            ),
             ProjectAction::List => {
                 let ids = library(&self.library)?
                     .slots()?
@@ -1024,11 +1056,7 @@ impl Session {
                 version
             }
         };
-        let version = version
-            .to_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let version = history::hex(version.to_bytes());
         Ok(ProjectResult::Saved {
             project: project.status(),
             version,

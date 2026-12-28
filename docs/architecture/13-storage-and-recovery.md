@@ -20,8 +20,9 @@ flowchart TB
     published -->|Yes| saved[Retain immutable saved version]
     saved --> keep[Keep Undo and Redo]
     keep --> working
-    saved --> compare[Desktop diff and qualified A6 audition]
-    saved --> restore[Restore as one undoable change]
+    saved --> compare[Read a bounded score diff through the attached writer]
+    saved -.-> audition[Planned A6 audition]
+    saved -.-> restore[Planned desktop restore as one undoable change]
     restore --> newer
     published -->|No| previous[Keep prior generation]
     previous --> stop[Stop writes and durable replies]
@@ -30,7 +31,7 @@ flowchart TB
 
 Undo and Redo belong to the current session in the one Rust command service. Save clears neither stack, including Save after Undo. Normal reopen and recovery each start with both stacks empty. M0.3 established the in-memory service. The [P1a writer](../compatibility/p1-saved-score.md) uses provisional SQLite storage for supported scores. P1 still owns the durable format and keeps the executable Undo/Redo stack in memory.
 
-Every confirmed explicit Save retains a permanent immutable version of the snapshot that finished saving. Newer edits remain unsaved. Restoring a version is one undoable change through the common command service at a newer working revision and preserves all saved versions. A later explicit Save retains the restored work as another saved version. Desktop review exposes change diffs. Comparable sound audition depends on P2's qualified document, media, mix and plugin-state evidence and [A6](../plan/audio.md#a6) rendering. Missing or stale sound evidence remains visible and cannot establish equivalent sound.
+Every confirmed explicit Save retains a permanent immutable version of the snapshot that finished saving. Newer edits remain unsaved. Restoring a version is one undoable change through the common command service at a newer working revision and preserves all saved versions. A later explicit Save retains the restored work as another saved version. [Desktop review](../compatibility/saved-version-review.md) compares bounded score-only pairs. Restoring from the desktop remains planned. Comparable sound audition depends on P2's qualified document, media, mix and plugin-state evidence and [A6](../plan/audio.md#a6) rendering. Missing or stale sound evidence remains visible and cannot establish equivalent sound.
 
 ## Recoverable changes and close
 

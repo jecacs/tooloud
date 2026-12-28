@@ -681,14 +681,120 @@ impl Writer {
         database.versions(&self.header, after, limit)
     }
 
-    /// Loads one validated same-lineage version without altering the current state.
-    pub fn version(&self, version: VersionId) -> Result<SavedVersion, Error> {
-        let generation = self.check_version(version)?;
+    /// Reads an ascending page of confirmed Saves for the local score review.
+    ///
+    /// A continuation requires an existing exclusive cursor and the head from
+    /// the first page. Snapshot payloads, receipts and originals are not loaded.
+    pub fn review_page(
+        &self,
+        continuation: Option<(VersionId, VersionId)>,
+        limit: u16,
+    ) -> Result<Vec<VersionId>, Error> {
+        let database = self.review_database()?;
+        let after = if let Some((head, cursor)) = continuation {
+            self.check_review_head(database, head)?;
+            let generation = self.check_version(cursor)?;
+            database.saved_length(&self.header, generation)?;
+            generation
+        } else {
+            0
+        };
+        let page = database.versions(&self.header, after, limit)?;
+        database.check_saved_page(after, limit, &page)?;
+        for version in &page {
+            database.saved_length(&self.header, version.generation)?;
+        }
+        Ok(page)
+    }
+
+    /// Loads an ordered pair for the local score review under a combined byte budget.
+    ///
+    /// Admission checks both saved rows and their lengths before loading either
+    /// payload. Only score snapshots without registered originals or media
+    /// tracks are supported. Each admitted snapshot receives normal Save
+    /// validation, and selecting the same Save twice loads it only once.
+    pub fn review_pair(
+        &self,
+        head: VersionId,
+        before: VersionId,
+        after: VersionId,
+        max_combined_bytes: usize,
+    ) -> Result<(SavedVersion, SavedVersion), Error> {
+        let database = self.review_database()?;
+        self.check_review_head(database, head)?;
+        let before_length = database.saved_length(&self.header, self.check_version(before)?)?;
+        let after_length = if before == after {
+            before_length
+        } else {
+            database.saved_length(&self.header, self.check_version(after)?)?
+        };
+        if before_length.saturating_add(after_length) > max_combined_bytes {
+            return Err(Error::Limit("saved comparison payload bytes"));
+        }
+        let before = self.review_version(database, before)?;
+        let after = if before.id == after {
+            SavedVersion {
+                id: before.id,
+                project: before.project.clone(),
+                digest: before.digest,
+            }
+        } else {
+            self.review_version(database, after)?
+        };
+        Ok((before, after))
+    }
+
+    fn review_database(&self) -> Result<&Database, Error> {
+        self.ready()?;
         let database = self.database()?;
         database.check(&self.header)?;
-        let snapshot = database.version(&self.header, generation)?;
-        self.catalog.check_project(&snapshot.project)?;
+        if !self.sources()?.is_empty() {
+            return Err(Error::Unsupported("saved review media"));
+        }
+        database.check_saved_head(&self.header)?;
+        if let Some(head) = self.header.saved {
+            database.saved_length(&self.header, head)?;
+        }
+        Ok(database)
+    }
+
+    fn check_review_head(&self, database: &Database, head: VersionId) -> Result<(), Error> {
+        if Some(head) == self.current_version() {
+            return Ok(());
+        }
+        database.saved_length(&self.header, self.check_version(head)?)?;
+        Err(Error::StaleRequest)
+    }
+
+    fn review_version(
+        &self,
+        database: &Database,
+        version: VersionId,
+    ) -> Result<SavedVersion, Error> {
+        let stored = self.checked_version(database, version)?;
+        if !stored.project.media().tracks().is_empty() {
+            return Err(Error::Unsupported("saved review media"));
+        }
+        Ok(stored)
+    }
+
+    /// Loads one validated same-lineage version without altering the current state.
+    pub fn version(&self, version: VersionId) -> Result<SavedVersion, Error> {
+        self.check_version(version)?;
+        let database = self.database()?;
+        database.check(&self.header)?;
+        let saved = self.checked_version(database, version)?;
         self.catalog.verify(&database.directory)?;
+        Ok(saved)
+    }
+
+    fn checked_version(
+        &self,
+        database: &Database,
+        version: VersionId,
+    ) -> Result<SavedVersion, Error> {
+        let snapshot = database.version(&self.header, version.generation)?;
+        self.catalog.check_project(&snapshot.project)?;
         Ok(SavedVersion {
             id: version,
             project: snapshot.project,
@@ -698,57 +804,7 @@ impl Writer {
 
     /// Compares saved project facts without altering working content or session history.
     pub fn diff(&self, before: VersionId, after: VersionId) -> Result<VersionDiff, Error> {
-        let before = self.version(before)?.project;
-        let after = self.version(after)?.project;
-        let mut facts =
-            BTreeMap::<[u8; 16], (Option<NoteDescription>, Option<NoteDescription>)>::new();
-        for note in before.describe_notes() {
-            let id = note.note.to_bytes();
-            facts.entry(id).or_default().0 = Some(note);
-        }
-        for note in after.describe_notes() {
-            let id = note.note.to_bytes();
-            facts.entry(id).or_default().1 = Some(note);
-        }
-        let mut events = BTreeMap::new();
-        let before_overrides = written_events(&before, |id, event| {
-            events.entry(id).or_insert((None, None)).0 = Some(event)
-        });
-        let after_overrides = written_events(&after, |id, event| {
-            events.entry(id).or_insert((None, None)).1 = Some(event)
-        });
-        let notes = facts
-            .into_iter()
-            .filter_map(|(id, (before, after))| {
-                let before_override = before_overrides.get(&id).copied();
-                let after_override = after_overrides.get(&id).copied();
-                if before == after && before_override == after_override {
-                    return None;
-                }
-                Some(NoteId::from_bytes(id).map(|id| NoteChange {
-                    id,
-                    before,
-                    after,
-                    before_override,
-                    after_override,
-                }))
-            })
-            .collect::<Result<_, _>>()?;
-        let events = events
-            .into_iter()
-            .filter(|(_, (before, after))| before != after)
-            .map(|(id, (before, after))| {
-                EventId::from_bytes(id).map(|id| EventChange { id, before, after })
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(VersionDiff {
-            notes,
-            events,
-            timeline_changed: before.timeline() != after.timeline(),
-            score_changed: before.score() != after.score(),
-            media_changed: before.media() != after.media(),
-            song_metadata_changed: before.song_metadata() != after.song_metadata(),
-        })
+        self.version(before)?.diff(&self.version(after)?)
     }
 
     fn check_version(&self, version: VersionId) -> Result<i64, Error> {
@@ -854,6 +910,63 @@ impl Writer {
     }
 }
 
+impl SavedVersion {
+    /// Compares the project facts of two already validated snapshots in stable identity order.
+    pub fn diff(&self, after: &Self) -> Result<VersionDiff, Error> {
+        let before = &self.project;
+        let after = &after.project;
+        let mut facts =
+            BTreeMap::<[u8; 16], (Option<NoteDescription>, Option<NoteDescription>)>::new();
+        for note in before.describe_notes() {
+            let id = note.note.to_bytes();
+            facts.entry(id).or_default().0 = Some(note);
+        }
+        for note in after.describe_notes() {
+            let id = note.note.to_bytes();
+            facts.entry(id).or_default().1 = Some(note);
+        }
+        let mut events = BTreeMap::new();
+        let before_overrides = written_events(before, |id, event| {
+            events.entry(id).or_insert((None, None)).0 = Some(event)
+        });
+        let after_overrides = written_events(after, |id, event| {
+            events.entry(id).or_insert((None, None)).1 = Some(event)
+        });
+        let notes = facts
+            .into_iter()
+            .filter_map(|(id, (before, after))| {
+                let before_override = before_overrides.get(&id).copied();
+                let after_override = after_overrides.get(&id).copied();
+                if before == after && before_override == after_override {
+                    return None;
+                }
+                Some(NoteId::from_bytes(id).map(|id| NoteChange {
+                    id,
+                    before,
+                    after,
+                    before_override,
+                    after_override,
+                }))
+            })
+            .collect::<Result<_, _>>()?;
+        let events = events
+            .into_iter()
+            .filter(|(_, (before, after))| before != after)
+            .map(|(id, (before, after))| {
+                EventId::from_bytes(id).map(|id| EventChange { id, before, after })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(VersionDiff {
+            notes,
+            events,
+            timeline_changed: before.timeline() != after.timeline(),
+            score_changed: before.score() != after.score(),
+            media_changed: before.media() != after.media(),
+            song_metadata_changed: before.song_metadata() != after.song_metadata(),
+        })
+    }
+}
+
 fn written_events(
     project: &Project,
     mut visit: impl FnMut([u8; 16], WrittenEvent),
@@ -892,3 +1005,186 @@ fn written_events(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod review_tests {
+    use librecompose_project_core::{Media, Track, TrackId};
+    use rusqlite::Connection;
+
+    use super::*;
+    use crate::{directory::DATABASE, fixture};
+
+    fn media_free_project() -> Project {
+        let project = fixture::Fixture::shared(120).project;
+        Project::new(
+            project.id(),
+            project.timeline().clone(),
+            project.score().cloned(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn review_detects_missing_saved_rows_and_invented_generations() {
+        let directory = fixture::TempProject::new().unwrap();
+        let mut writer = Writer::create(directory.path(), media_free_project(), &[]).unwrap();
+        let first = fixture::save(&mut writer, 1);
+        writer
+            .submit(&writer.request(fixture::op(2), fixture::fret(2)))
+            .unwrap();
+        let latest = fixture::save(&mut writer, 3);
+        let db = Connection::open(directory.path().join(DATABASE)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+
+        // The middle generation performed an edit. Giving it a version row
+        // does not turn its edit receipt into a Save binding.
+        db.execute(
+            "INSERT INTO versions SELECT ?1, ?2, payload, digest FROM versions WHERE generation=?3",
+            rusqlite::params![
+                first.generation + 1,
+                fixture::op(2).to_bytes(),
+                first.generation
+            ],
+        )
+        .unwrap();
+        let invented = VersionId {
+            generation: first.generation + 1,
+            ..first
+        };
+        assert!(matches!(
+            writer.review_page(None, 20),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            writer.review_page(Some((latest, invented)), 20),
+            Err(Error::Invalid(_))
+        ));
+        db.execute(
+            "DELETE FROM versions WHERE generation=?1",
+            [invented.generation],
+        )
+        .unwrap();
+
+        db.execute(
+            "DELETE FROM versions WHERE generation=?1",
+            [first.generation],
+        )
+        .unwrap();
+        assert!(matches!(
+            writer.review_page(None, 20),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            writer.review_pair(latest, first, latest, 1024 * 1024),
+            Err(Error::UnknownVersion)
+        ));
+
+        db.execute(
+            "DELETE FROM versions WHERE generation=?1",
+            [latest.generation],
+        )
+        .unwrap();
+        assert!(matches!(
+            writer.review_page(None, 20),
+            Err(Error::Invalid("saved version head"))
+        ));
+        assert!(matches!(
+            writer.review_pair(latest, latest, latest, 1024 * 1024),
+            Err(Error::Invalid("saved version head"))
+        ));
+    }
+
+    #[test]
+    fn review_detects_rows_above_the_head_and_refuses_before_decoding_oversize_payloads() {
+        let directory = fixture::TempProject::new().unwrap();
+        let mut writer = Writer::create(directory.path(), media_free_project(), &[]).unwrap();
+        let older = fixture::save(&mut writer, 1);
+        let head = fixture::save(&mut writer, 2);
+        writer
+            .submit(&writer.request(fixture::op(3), fixture::fret(2)))
+            .unwrap();
+        let db = Connection::open(directory.path().join(DATABASE)).unwrap();
+        db.execute(
+            "INSERT INTO versions SELECT ?1, ?2, payload, digest FROM versions WHERE generation=?3",
+            rusqlite::params![
+                head.generation + 1,
+                fixture::op(3).to_bytes(),
+                head.generation
+            ],
+        )
+        .unwrap();
+        assert!(matches!(
+            writer.review_page(None, 20),
+            Err(Error::Invalid("saved version head"))
+        ));
+        db.execute(
+            "DELETE FROM versions WHERE generation=?1",
+            [head.generation + 1],
+        )
+        .unwrap();
+
+        let generation = writer.generation();
+        let history = writer.history();
+        let current = writer.current().unwrap().clone();
+        db.execute(
+            "UPDATE versions SET payload=zeroblob(length(payload)) WHERE generation=?1",
+            [older.generation],
+        )
+        .unwrap();
+        assert_eq!(writer.review_page(None, 20).unwrap(), [older, head]);
+        assert!(matches!(
+            writer.review_pair(head, older, head, 1),
+            Err(Error::Limit("saved comparison payload bytes"))
+        ));
+        assert!(matches!(
+            writer.review_pair(head, older, head, 1024 * 1024),
+            Err(Error::Invalid(_))
+        ));
+        assert!(writer.review_pair(head, head, head, 1024 * 1024).is_ok());
+        assert_eq!(writer.generation(), generation);
+        assert_eq!(writer.current_version(), Some(head));
+        assert_eq!(writer.current(), Some(&current));
+        assert_eq!(writer.history(), history);
+        assert!(!writer.is_fenced());
+    }
+
+    #[test]
+    fn review_checks_historical_tracks_when_the_current_snapshot_has_none() {
+        let directory = fixture::TempProject::new().unwrap();
+        let current = media_free_project();
+        let track = Track::new(TrackId::new(1).unwrap(), []).unwrap();
+        let older = Project::with_media(
+            current.id(),
+            current.timeline().clone(),
+            current.score().cloned(),
+            Media::new([], [track]).unwrap(),
+        )
+        .unwrap();
+        let mut writer = Writer::create(directory.path(), older, &[]).unwrap();
+        let previous = fixture::save(&mut writer, 1);
+
+        // These are two legitimate version snapshots. Simulate placing the
+        // media-free work since desk commands do not remove audio tracks yet.
+        let work = Snapshot::new(current.clone()).unwrap();
+        let mut next = writer.header.next().unwrap();
+        next.set_work(Some(&work));
+        writer.commit(next, Some(work), None, None).unwrap();
+        writer.service = Some(CommandService::open(current, writer.session()));
+        let latest = fixture::save(&mut writer, 2);
+        writer.close_clean().unwrap();
+
+        let writer = Writer::open(directory.path()).unwrap();
+        assert!(writer.current().unwrap().media().tracks().is_empty());
+        assert_eq!(writer.review_page(None, 20).unwrap(), [previous, latest]);
+        assert!(writer.diff(previous, latest).unwrap().media_changed);
+        assert!(matches!(
+            writer.review_pair(latest, previous, latest, 1024 * 1024),
+            Err(Error::Unsupported("saved review media"))
+        ));
+        assert!(
+            writer
+                .review_pair(latest, latest, latest, 1024 * 1024)
+                .is_ok()
+        );
+    }
+}

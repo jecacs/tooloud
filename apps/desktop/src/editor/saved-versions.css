@@ -1,0 +1,119 @@
+.project-panel:has(> .saved-versions) {
+  width: min(560px, calc(100vw - 16px));
+}
+
+.project-panel > .saved-versions-toggle {
+  margin-inline-start: 6px;
+}
+
+.saved-versions {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin-block-start: 8px;
+  padding: 10px 0 0;
+  border-block-start: 1px solid var(--panel-line);
+  color: var(--text);
+}
+
+.saved-versions :is(h3, h4, p) {
+  margin: 0;
+}
+
+.saved-versions h3 {
+  font-size: 15px;
+}
+
+.saved-versions h4 {
+  font-size: 13px;
+}
+
+.saved-versions :is(p, .saved-versions-navigation span) {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.saved-versions-heading,
+.saved-versions-summary,
+.saved-versions-navigation,
+.saved-versions-selection,
+.saved-versions-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.saved-versions-heading {
+  justify-content: space-between;
+}
+
+.saved-versions-selection {
+  align-items: end;
+}
+
+.saved-versions-selection label {
+  display: grid;
+  flex: 1 1 100px;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.saved-versions .saved-versions-selection select {
+  max-width: 100%;
+  appearance: auto;
+}
+
+.saved-versions-selection option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+.saved-versions-result,
+.saved-versions-group {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.saved-versions-group {
+  margin-block-start: 4px;
+}
+
+.saved-versions table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.saved-versions :is(th, td) {
+  padding: 5px 6px;
+  border: 1px solid var(--panel-line);
+  vertical-align: top;
+  text-align: start;
+}
+
+.saved-versions :is(thead, th[scope="row"]) {
+  background: var(--panel-raised);
+}
+
+.saved-versions th:first-child {
+  width: 22%;
+}
+
+.saved-versions :is(td span, th small) {
+  display: block;
+}
+
+.saved-versions th small {
+  margin-block-start: 4px;
+  color: var(--muted);
+}
+
+.saved-versions button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}

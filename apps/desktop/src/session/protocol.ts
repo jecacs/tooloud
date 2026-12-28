@@ -257,13 +257,86 @@ export interface ProjectStatus {
   readonly dirty: boolean;
 }
 
+/** Local deadline for a desktop project intent. */
+export const PROJECT_REPLY_MS = 5000;
+
 interface ProjectTarget {
   readonly session: Name;
   readonly revision: string;
 }
 
+/** An opaque, lineage-scoped identifier of one explicit Save. */
+type SavedVersionId = string;
+
+type SavedVersionAction =
+  | { readonly action: "listVersions"; readonly cursor?: never; readonly head?: never }
+  | { readonly action: "listVersions"; readonly cursor: SavedVersionId; readonly head: SavedVersionId }
+  | {
+      readonly action: "compareVersions";
+      readonly head: SavedVersionId;
+      readonly before: SavedVersionId;
+      readonly after: SavedVersionId;
+    };
+
+export type SavedVersionCall = ProjectTarget & SavedVersionAction;
+
+export interface SavedVersionList extends ProjectTarget {
+  readonly kind: "versions";
+  readonly head: SavedVersionId | null;
+  readonly cursor: SavedVersionId | null;
+  readonly versions: readonly SavedVersionId[];
+  readonly nextCursor: SavedVersionId | null;
+}
+
+interface SavedLocation extends Place {
+  readonly bar: number;
+  readonly value: WrittenValue;
+}
+
+export interface SavedNoteFacts extends SavedLocation {
+  readonly part: Name;
+  readonly event: Name;
+  readonly written: Pitch | null;
+  readonly writtenOverride: Pitch | null;
+  readonly stop: Stop | null;
+  readonly midi: number | null;
+}
+
+export interface SavedEventFacts extends SavedLocation {
+  readonly noteCount: number;
+}
+
+export interface SavedChange<T> {
+  readonly id: Name;
+  readonly before: T | null;
+  readonly after: T | null;
+}
+
+export interface SavedChanges<T> {
+  readonly added: number;
+  readonly removed: number;
+  readonly changed: number;
+  readonly omitted: number;
+  readonly sample: readonly SavedChange<T>[];
+}
+
+export interface SavedVersionComparison extends ProjectTarget {
+  readonly kind: "versionComparison";
+  readonly head: SavedVersionId;
+  readonly before: SavedVersionId;
+  readonly after: SavedVersionId;
+  readonly unchanged: boolean;
+  readonly notes: SavedChanges<SavedNoteFacts>;
+  readonly events: SavedChanges<SavedEventFacts>;
+  readonly scoreChanged: boolean;
+  readonly timelineChanged: boolean;
+  readonly mediaChanged: boolean;
+  readonly songMetadataChanged: boolean;
+}
+
 export type ProjectCall = ProjectTarget &
   (
+    | SavedVersionAction
     | { readonly action: "list" }
     | { readonly action: "leaveUncertain"; readonly operation?: string; readonly quit?: boolean }
     | { readonly action: "save"; readonly operation: string }
@@ -279,6 +352,8 @@ export type ProjectCall = ProjectTarget &
   );
 
 export type ProjectResult =
+  | SavedVersionList
+  | SavedVersionComparison
   | { readonly kind: "list"; readonly ids: readonly string[] }
   | { readonly kind: "saved"; readonly project: ProjectStatus; readonly version: string }
   | { readonly kind: "opened"; readonly id: string | null; readonly page: Page }

@@ -1,9 +1,21 @@
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { barTarget, currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
+import { SavedVersionsPanel } from "./editor/SavedVersionsPanel.tsx";
 import type { PlaybackCursor, PlaybackTime } from "./playback/player.ts";
 import { PREVIEW_SPEEDS } from "./playback/practice.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
+import type { DeskState, DocumentDesk } from "./workspace/DocumentDesk.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { activeTrack, playingBar, trackName } from "./workspace/overview.ts";
@@ -259,12 +271,121 @@ interface ProjectProps {
   readonly focusScore: () => void;
   readonly draftingText: boolean;
   readonly documentActions?: { readonly close: () => void; readonly save: () => void };
+  readonly desk?: DocumentDesk | undefined;
 }
 
-export function Projects({ editor, project, ready, focusScore, draftingText, documentActions }: ProjectProps) {
+interface HistoryOpening {
+  readonly session: string;
+  readonly project: string;
+  readonly activation: number | undefined;
+  readonly opener: HTMLButtonElement;
+}
+
+const noDeskSubscription = () => () => {};
+const noDeskState = () => null;
+function historyDeskAvailable(desk: DeskState | null | undefined, editor: Editor): boolean {
+  return (
+    !desk ||
+    (desk.active?.editor === editor &&
+      !desk.opening &&
+      !desk.checkingOpen &&
+      !desk.closing &&
+      !desk.checkingClose &&
+      !desk.prompt)
+  );
+}
+
+export function Projects({ editor, project, ready, focusScore, draftingText, documentActions, desk }: ProjectProps) {
   const flow = useSyncExternalStore(editor.subscribe, editor.project);
+  const scope = useSyncExternalStore(editor.subscribe, editor.savedVersionScope);
+  const deskState = useSyncExternalStore(desk?.subscribe ?? noDeskSubscription, desk?.state ?? noDeskState);
   const [expanded, setExpanded] = useState(false);
+  const [opening, setOpening] = useState<HistoryOpening | null>(null);
+  const currentOpening = useRef<HistoryOpening | null>(null);
+  const historyId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+
+  const sameOwner = useCallback(
+    (opened: HistoryOpening) => {
+      const page = editor.state()?.page;
+      const live = desk?.state();
+      return (
+        page?.score.session === opened.session &&
+        page.project?.id === opened.project &&
+        live?.activation === opened.activation &&
+        historyDeskAvailable(live, editor)
+      );
+    },
+    [desk, editor],
+  );
+
+  const showingHistory = Boolean(expanded && opening && sameOwner(opening));
+  const history = useMemo(() => {
+    if (!opening || !showingHistory || !scope) return null;
+    return editor.savedVersions(scope, () => currentOpening.current === opening && sameOwner(opening));
+  }, [editor, opening, sameOwner, scope, showingHistory]);
+
+  useLayoutEffect(() => {
+    if (!opening) return;
+    function retire() {
+      if (currentOpening.current !== opening || !opening) return;
+      if (!sameOwner(opening)) {
+        currentOpening.current = null;
+        history?.cancel();
+        setOpening(null);
+      } else if (history && !history.current()) {
+        history.cancel();
+      }
+    }
+    const stopEditor = editor.subscribe(retire);
+    const stopDesk = desk?.subscribe(retire);
+    retire();
+    return () => {
+      stopEditor();
+      stopDesk?.();
+    };
+  }, [desk, editor, history, opening, sameOwner]);
+
+  const canOpenHistory = Boolean(ready && scope && historyDeskAvailable(deskState, editor));
+
+  function closeHistory(restoreFocus: boolean) {
+    const opened = currentOpening.current;
+    if (!opened) return;
+    currentOpening.current = null;
+    history?.cancel();
+    setOpening(null);
+    if (!restoreFocus || !sameOwner(opened) || !opened.opener.isConnected) return;
+    const library = opened.opener.closest<HTMLElement>(".project-panel");
+    if (!library) return;
+
+    // Reveal the opener within the library without scrolling the score or window.
+    const top = library.getBoundingClientRect().top + library.clientTop;
+    const bounds = opened.opener.getBoundingClientRect();
+    const above = bounds.top - top;
+    const below = bounds.bottom - (top + library.clientHeight);
+    if (above < 0) library.scrollTop += Math.floor(above);
+    else if (below > 0) library.scrollTop += Math.ceil(below);
+    opened.opener.focus({ preventScroll: true });
+  }
+
+  function toggleHistory(button: HTMLButtonElement) {
+    if (currentOpening.current) {
+      closeHistory(true);
+      return;
+    }
+    const page = editor.state()?.page;
+    if (!canOpenHistory || !page?.project || editor.savedVersionScope() !== scope) return;
+    const opened = {
+      session: page.score.session,
+      project: page.project.id,
+      activation: deskState?.activation,
+      opener: button,
+    };
+    if (!sameOwner(opened)) return;
+    currentOpening.current = opened;
+    setOpening(opened);
+  }
+
   const closeDocument = documentActions?.close;
   const saveDocument = documentActions?.save;
 
@@ -323,6 +444,7 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
   const summary = detail ? `${label} · ${detail}` : label;
 
   function toggleLibrary() {
+    if (expanded) closeHistory(false);
     setExpanded(!expanded);
     if (!expanded && status === "ready") void editor.listProjects();
   }
@@ -382,7 +504,8 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
         onKeyDown={(event) => {
           if (expanded && event.key === "Escape") {
             event.preventDefault();
-            setExpanded(false);
+            if (currentOpening.current) closeHistory(true);
+            else setExpanded(false);
           }
         }}
       >
@@ -397,11 +520,16 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
           id="project-library"
           className="project-panel"
           aria-label="Project library"
+          tabIndex={showingHistory ? 0 : undefined}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
-              setExpanded(false);
-              trigger.current?.focus();
+              if (currentOpening.current) {
+                closeHistory(true);
+              } else {
+                setExpanded(false);
+                trigger.current?.focus();
+              }
             }
           }}
         >
@@ -419,6 +547,26 @@ export function Projects({ editor, project, ready, focusScore, draftingText, doc
             >
               Close project…
             </button>
+          )}
+          {project && (
+            <button
+              type="button"
+              className="saved-versions-toggle"
+              aria-expanded={showingHistory}
+              aria-controls={showingHistory ? historyId : undefined}
+              aria-disabled={!canOpenHistory && !showingHistory}
+              onClick={(event) => toggleHistory(event.currentTarget)}
+            >
+              Saved versions
+            </button>
+          )}
+          {showingHistory && (
+            <SavedVersionsPanel
+              id={historyId}
+              history={history}
+              dirty={project?.dirty === true}
+              onDismiss={() => closeHistory(true)}
+            />
           )}
           {status === "ready" && (listing || ids === null) && (
             <button type="button" disabled={busy || listing} onClick={() => void editor.listProjects()}>

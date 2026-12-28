@@ -1,5 +1,7 @@
 # Save and reopen a desktop score
 
+For an open managed score, the [saved version viewer](saved-version-review.md) reads two explicit Saves through the attached writer. It preserves current edits and recovery state.
+
 On the first Save, the writer prepares the [bounded snapshot](p1-saved-score.md) while holding an exclusive borrow of the open editor. If the score exceeds 8 MiB, the musician can keep editing and try again with a smaller score. No project entry is created. After preparation succeeds, the desktop host allocates a private mode-0700 directory and the writer initializes it with those same bytes. Adoption keeps the same project, session, command service, Undo and Redo stacks, and identity watermark. Initialization records recoverable work. An explicit successful Save creates the first immutable version. Later Saves keep both session history stacks. A checked reopen starts a new session with empty history.
 
 The storage codec accepts the existing supported score subset and a bounded snapshot. Adoption requires a score without audio sources or tracks. The codec stores [ties](tie-editing.md) by endpoint identity. Authored repeats and written tempos, grace events and percussion remain outside this storage format. If initialization fails, the host still owns its editor and preserves any directory artifacts for reconciliation.

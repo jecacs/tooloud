@@ -38,6 +38,7 @@ import {
   type PageRequest,
   type Passage,
   type Place,
+  PROJECT_REPLY_MS,
   type ProjectCall,
   type ProjectResult,
   type Reply,
@@ -50,6 +51,7 @@ import {
   type StructureAction,
   type Submitted,
 } from "../session/protocol.ts";
+import { savedVersionReads } from "../session/saved-version-reads.ts";
 
 import {
   BEAT_COMMANDS_UNAVAILABLE,
@@ -82,6 +84,7 @@ import {
   passageTarget,
   samePassagePlacement,
 } from "./passage-target.ts";
+import { SavedVersions } from "./saved-versions.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
@@ -437,7 +440,6 @@ function passageWait(submission: PassageSubmission): string {
 }
 const QUARTER: WrittenValue = { base: "quarter", dots: 0, tuplet: null };
 const IMPORT_REPLY_MS = 2000;
-const PROJECT_REPLY_MS = 5000;
 const SAVE_AUTHORITY_LOST =
   "The Save result remains unknown because the previous score session could not be verified. " +
   "Reopen the project library in a new window to check the project. Restart the development server if needed.";
@@ -536,6 +538,7 @@ export class Editor {
   #level: PreviewLevel = { volume: 100, muted: false };
   readonly #trackPreviews = new TrackPreviews((mix) => this.#playback?.player?.setTrackMix?.(mix));
   #project: ProjectFlow = PROJECT_READY;
+  #savedVersionEpoch = 0;
   #listing: Promise<void> | null = null;
   #saveRetry: SaveCall | null = null;
   #dialogDraft: DialogDraftState | null = null;
@@ -1234,7 +1237,41 @@ export class Editor {
 
   project = (): ProjectFlow => this.#project;
 
+  /** A local read basis. A Save can replace the head at the same working revision. */
+  savedVersionScope = (): string | null => {
+    const page = this.#state?.page;
+    const flow = this.#project;
+    if (
+      !page?.project ||
+      !this.#port.project ||
+      flow.status !== "ready" ||
+      flow.busy ||
+      flow.prompt ||
+      this.#projectOpen ||
+      this.#recoveryDecision ||
+      this.#documentClose ||
+      this.#importDecision ||
+      this.#opening ||
+      this.#barOwnerRetired
+    ) {
+      return null;
+    }
+    const { session, revision } = page.score;
+    return JSON.stringify([session, revision, page.project.id, this.#savedVersionEpoch]);
+  };
+
+  savedVersions(scope: string, ownsPanel: () => boolean): SavedVersions | null {
+    if (!ownsPanel() || scope !== this.savedVersionScope()) return null;
+    return new SavedVersions(
+      savedVersionReads(this.#port),
+      this.#projectTarget(),
+      () => ownsPanel() && this.savedVersionScope() === scope,
+    );
+  }
+
   #showProject(change: Partial<ProjectFlow>): void {
+    // Retire history synchronously before a project action can change the writer or its head.
+    if (change.busy && !this.#project.busy) this.#savedVersionEpoch += 1;
     this.#project = { ...this.#project, ...change };
     this.#suspendBlockedFollow();
     for (const listener of this.#listeners) listener();

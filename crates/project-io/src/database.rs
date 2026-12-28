@@ -579,6 +579,71 @@ impl Database {
         Ok(snapshot)
     }
 
+    /// Checks the advertised head against both saved registries without loading a snapshot.
+    pub fn check_saved_head(&self, header: &Header) -> Result<(), Error> {
+        let heads = self.connection.query_row(
+            "SELECT (SELECT MAX(generation) FROM versions),
+                    (SELECT MAX(saved_version) FROM operations)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if heads != (header.saved, header.saved) {
+            return Err(Error::Invalid("saved version head"));
+        }
+        Ok(())
+    }
+
+    /// Checks the row and its Save binding without reading the snapshot or receipt blobs.
+    pub fn saved_length(&self, header: &Header, generation: i64) -> Result<usize, Error> {
+        if generation <= 0 || !header.saved.is_some_and(|head| generation <= head) {
+            return Err(Error::UnknownVersion);
+        }
+        let row: Option<(i64, Option<i64>, Option<i64>)> = self
+            .connection
+            .query_row(
+                "SELECT length(v.payload), o.generation, o.saved_version
+             FROM versions v LEFT JOIN operations o ON o.id=v.operation WHERE v.generation=?1",
+                [generation],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (length, operation, saved) = row.ok_or(Error::UnknownVersion)?;
+        if (operation, saved) != (Some(generation), Some(generation)) {
+            return Err(Error::Invalid("saved version lacks a matching operation"));
+        }
+        let length =
+            usize::try_from(length).map_err(|_| Error::Invalid("saved snapshot length"))?;
+        if !(1..=MAX_SNAPSHOT).contains(&length) {
+            return Err(Error::Limit("saved snapshot bytes"));
+        }
+        Ok(length)
+    }
+
+    pub fn check_saved_page(
+        &self,
+        after: i64,
+        limit: u16,
+        page: &[VersionId],
+    ) -> Result<(), Error> {
+        // The operation registry also records each Save. This catches a missing
+        // earlier row without assuming adjacent generations are consecutive.
+        let mut statement = self.connection.prepare(
+            "SELECT saved_version FROM operations WHERE saved_version > ?1
+             ORDER BY saved_version LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![after, limit], |row| row.get::<_, i64>(0))?;
+        let saved = rows.collect::<Result<Vec<_>, _>>()?;
+        if !saved
+            .into_iter()
+            .eq(page.iter().map(|version| version.generation))
+        {
+            return Err(Error::Invalid(
+                "saved version page differs from operation registry",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn versions(
         &self,
         header: &Header,

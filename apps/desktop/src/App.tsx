@@ -1397,6 +1397,7 @@ function DocumentStrip({
       <Projects
         key={desk ? `projects-${id ?? "empty"}` : undefined}
         editor={editor}
+        desk={desk}
         {...(desk
           ? {
               documentActions: {

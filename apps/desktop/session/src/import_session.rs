@@ -736,6 +736,65 @@ mod tests {
         assert_eq!(current(&mut host, &page), page);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saved_history_reads_do_not_expire_a_pending_import() {
+        use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+        struct TestLibrary(PathBuf);
+        impl Drop for TestLibrary {
+            fn drop(&mut self) {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+
+        let path =
+            std::env::temp_dir().join(format!("tooloud-history-import-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let library = TestLibrary(path);
+        let mut host = Host::default().with_preview_library(library.0.clone());
+        let page = open(&mut host);
+        let project_call = |host: &mut Host, mut action: Json| -> Json {
+            action["call"] = json!("project");
+            action["session"] = json!(page.score.session);
+            action["revision"] = json!(page.score.revision);
+            serde_json::from_str(&host.answer(&action.to_string())).unwrap()
+        };
+        let saved = project_call(&mut host, json!({"action":"save","operation":FIRST}));
+        assert_eq!(saved["ok"]["kind"], "saved");
+        let importing = begin(&mut host, &page, 1);
+        let before_expiry = Instant::now() - IDLE_TIMEOUT;
+        host.imports.active.as_mut().unwrap().touched = before_expiry;
+        let import_survived = |host: &Host| {
+            let active = host.imports.active.as_ref().unwrap();
+            assert_eq!(active.token, importing.token);
+            assert_eq!(active.touched, before_expiry);
+            assert!(matches!(active.state, State::Uploading(_)));
+        };
+
+        let listed = project_call(&mut host, json!({"action":"listVersions"}));
+        let id = &saved["ok"]["version"];
+        assert_eq!(listed["ok"]["head"], *id);
+        import_survived(&host);
+        let compared = project_call(
+            &mut host,
+            json!({
+                "action":"compareVersions","head":id,"before":id,"after":id
+            }),
+        );
+        assert_eq!(compared["ok"]["unchanged"], true);
+        import_survived(&host);
+        let refused = project_call(&mut host, json!({"action":"compareVersions","head":id}));
+        assert_eq!(refused["error"]["reason"], "badSavedVersion");
+        import_survived(&host);
+
+        assert_eq!(
+            project_call(&mut host, json!({"action":"list"}))["ok"]["kind"],
+            "list"
+        );
+        assert!(host.imports.active.is_none());
+    }
+
     #[test]
     fn decline_and_stale_review_keep_history_including_redo() {
         let mut host = Host::default();

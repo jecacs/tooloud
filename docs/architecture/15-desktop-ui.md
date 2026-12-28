@@ -10,6 +10,8 @@ The [session host](../../apps/desktop/session/src/documents.rs) separates tabbed
 
 [Window checks](../../apps/desktop/test/document-tabs.chrome.ts) follow duplicate titles, history and keyboard input. [Lifecycle checks](../../apps/desktop/test/document-safety.chrome.ts) exercise delayed replies, Save refusal and writer release. [Host tests](../../apps/desktop/session/tests/documents.rs) cover session identity and operation replay.
 
+The [saved version panel](../compatibility/saved-version-review.md) uses the same named project connection. The live tab activation, working revision and current saved head jointly determine whether a result can be shown. Closing the panel retires its presentation. The shared read slot stays occupied while an earlier request is still in flight.
+
 ## Editing written events
 
 The [editor](../../apps/desktop/src/editor/editor.ts) keeps one explicit selection, either bars or written beats. A beat range belongs to one session, revision, part, staff and voice. Its two endpoints identify bars, exact onsets and events. Release a moved pointer before editing its new range. The mounted sheet checks the current visible drawing, exact target and session before admission, queued submission and replacement confirmation. A pending range read never authorizes a fallback to the current bar. Whole-bar commands keep their [existing clipboard and identity rules](../compatibility/measure-session.md#clipboard-and-identity).
