@@ -217,6 +217,7 @@ async function checkDuoMap(window: EditorWindow, overview: Box) {
       .evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
     expect(names).toEqual([
       `Select track ${number}`,
+      ...(index === 0 ? ["Track actions for Guitar 1"] : []),
       `Mute track ${number} (Guitar ${number})`,
       `Solo track ${number} (Guitar ${number})`,
       `Reset preview volume for track ${number} (Guitar ${number})`,
@@ -224,6 +225,13 @@ async function checkDuoMap(window: EditorWindow, overview: Box) {
       ...Array.from({ length: 16 }, (_, bar) => `Go to track ${number} bar ${bar + 1}`),
     ]);
   }
+
+  await usableControl(window, map.getByRole("button", { name: "Track actions for Guitar 1", exact: true }), mapBounds);
+  await usableControl(
+    window,
+    window.page.locator(".overview-heading").getByRole("button", { name: "Add guitar", exact: true }),
+    overview,
+  );
 
   const preview = window.page.getByRole("group", { name: "Preview level" });
   const previewBounds = await box(window, preview);

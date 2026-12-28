@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**27 December 2026 · Desktop checks.** Start with [Global view track actions](apps/desktop/README.md#manage-guitar-tracks) and the [numbered MusicXML and MXL profile](docs/compatibility/s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl). Check the matching voice number and caret, then the capo position before confirming an edit. Use the [preview display](apps/desktop/README.md#follow-the-preview-display) across a page boundary. Test the native Apple Silicon workflow separately. The current import worker requires Linux.
+
 **27 December 2026 · Guitar editing on Linux.** Choose **Guitar duo, 20 bars**. [Write in a second voice](apps/desktop/README.md#write-in-a-second-voice), [change the capo](apps/desktop/README.md#set-a-capo) and [move the guitar](apps/desktop/README.md#manage-guitar-tracks). Check that its music survives a save and reopen. Read [version compatibility](docs/compatibility/track-editor.md#changing-the-guitar-ensemble) before using an older build. Local voice creation and file import have separate admission rules.
 
 **27 December 2026 · Imported ties.** Open a [supported tied guitar score](docs/compatibility/tie-import.md) on Linux. Check the linked staff and TAB endpoints across a bar line, edit the neighboring string, then undo, redo, save and reopen.

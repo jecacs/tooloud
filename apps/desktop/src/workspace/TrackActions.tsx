@@ -4,6 +4,7 @@ import { isSaveShortcut } from "../editor/keys.ts";
 import type { GuitarPreset, StructureAction } from "../session/protocol.ts";
 import { activeTrack, trackName } from "./overview.ts";
 import { SCORES } from "./score-examples.ts";
+import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 import "./song-information.css";
 import "./track-actions.css";
 
@@ -17,21 +18,58 @@ const presets = [
 
 const presetNames = new Map(SCORES.map(({ choice, title }) => [choice, title]));
 
+export function TrackActionOpener({
+  label,
+  add = false,
+  disabled,
+  expanded,
+  open,
+}: {
+  readonly label: string;
+  readonly add?: boolean;
+  readonly disabled: boolean;
+  readonly expanded: HTMLButtonElement | null;
+  readonly open: (button: HTMLButtonElement) => void;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  return (
+    <button
+      type="button"
+      className="track-actions-opener"
+      aria-haspopup="dialog"
+      aria-label={label}
+      aria-expanded={expanded !== null && expanded === button.current}
+      aria-disabled={disabled}
+      title={label}
+      ref={button}
+      onKeyDown={ignoreRepeatedActivation}
+      onClick={(event) => {
+        if (!disabled) open(event.currentTarget);
+      }}
+    >
+      <span aria-hidden="true">{add ? "+" : "⋯"}</span>
+    </button>
+  );
+}
+
 export function TrackActionsDialog({
   editor,
   source,
+  entry,
   acquire,
+  canConfirm,
   onDismiss,
   onApply,
 }: {
   readonly editor: Editor;
   readonly source: EditorState;
+  readonly entry: "inspector" | "add" | "row";
   readonly acquire: (action: StructureAction) => StructureDraft | null;
-  readonly onDismiss: () => void;
+  readonly canConfirm: () => boolean;
+  readonly onDismiss: (dialog: HTMLDialogElement) => void;
   readonly onApply: (basis: StructureDraft) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const presetInput = useRef<HTMLSelectElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const held = useRef<StructureDraft | null>(null);
   const closed = useRef(false);
@@ -47,15 +85,21 @@ export function TrackActionsDialog({
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    element?.showModal();
+    if (!element) return;
+    // Let the owner restore focus after checking clipping. Native restoration can scroll an old row into view.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    element.showModal();
+    const actions = ".track-action-row button:enabled, .close-track-actions";
+    const initial = entry === "row" ? actions : `select:enabled, ${actions}`;
+    element.querySelector<HTMLElement>(initial)?.focus({ preventScroll: true });
     return () => {
-      element?.close();
+      element.close();
       if (held.current) editor.finishStructure(held.current);
     };
-  }, [editor]);
+  }, [editor, entry]);
 
   useLayoutEffect(() => {
-    (confirming ? cancel.current : presetInput.current)?.focus({ preventScroll: true });
+    if (confirming) cancel.current?.focus({ preventScroll: true });
   }, [confirming]);
 
   function close() {
@@ -64,11 +108,13 @@ export function TrackActionsDialog({
   }
 
   function dismiss() {
-    if (closed.current) return;
+    const element = dialog.current;
+    if (closed.current || !element) return;
     if (held.current && !editor.finishStructure(held.current)) return;
     held.current = null;
-    close();
-    onDismiss();
+    // The effect cleanup closes the dialog. Record focus ownership while its input still owns focus.
+    closed.current = true;
+    onDismiss(element);
   }
 
   function begin(action: StructureAction) {
@@ -90,6 +136,10 @@ export function TrackActionsDialog({
   function confirm() {
     const basis = held.current;
     if (closed.current || composing.current || !basis) return;
+    if (!canConfirm()) {
+      dismiss();
+      return;
+    }
     held.current = null;
     close();
     onApply(basis);
@@ -149,12 +199,13 @@ export function TrackActionsDialog({
         </div>
       ) : (
         <div className="track-action-options">
-          <h2 id={heading}>Track actions</h2>
+          <h2 id={heading}>
+            {entry === "row" ? `Track actions for ${trackName(part.instrument, source, index)}` : "Track actions"}
+          </h2>
           <div className="track-preset">
             <label htmlFor={presetId}>Guitar preset</label>
             <select
               id={presetId}
-              ref={presetInput}
               value={preset}
               disabled={count >= 8}
               onChange={(event) => {
@@ -201,7 +252,7 @@ export function TrackActionsDialog({
           </div>
           {failure && <p role="alert">Return to the editing caret and reopen Track actions.</p>}
           <div className="song-information-actions">
-            <button type="button" onClick={dismiss}>
+            <button type="button" className="close-track-actions" onClick={dismiss}>
               Close
             </button>
           </div>

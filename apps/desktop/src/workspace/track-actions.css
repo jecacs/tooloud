@@ -28,7 +28,18 @@
   line-height: 1;
 }
 
-.inspector .track-actions-opener[aria-disabled="true"],
+.global-view .track-actions-opener {
+  display: grid;
+  place-items: center;
+  flex: 0 0 21px;
+  height: 21px;
+  padding: 0;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.track-actions-opener[aria-disabled="true"],
 .structure-feedback button[aria-disabled="true"] {
   opacity: 0.6;
 }

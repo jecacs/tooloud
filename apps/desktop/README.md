@@ -273,7 +273,9 @@ Read [tuning and compatibility](../../docs/compatibility/electric-tuning.md) for
 
 ## Manage guitar tracks
 
-In the **Track** inspector, open **Track actions**. Choose **Guitar preset**, then **Add guitar**. A blank track opens in the same score, with the same bars, sections and tempo. Use the standard six-string guitar or an electric guitar with six to nine strings. You can have up to eight guitar tracks.
+Select **+** beside the **Global view** heading or open **Track actions** in the **Track** inspector. Choose **Guitar preset**, then **Add guitar**. A blank track opens in the same score, with the same bars, sections and tempo. Use the standard six-string guitar or an electric guitar with six to nine strings. You can have up to eight guitar tracks.
+
+To change a guitar from the map, select its track name first. On the active row, open the actions button beside the name or right-click the name. The dialog identifies the target. You can also focus the row action and press **Enter**. Finish any bar drag before opening track actions.
 
 - **Move up** and **Move down** move the selected guitar by one row. Follow its music and listening settings in **Global view**.
 - **Delete track** asks you to confirm the named track. **Cancel** or **Escape** keeps the music. **Delete** removes that track's music across the entire song, including bars outside the window. Other tracks keep their bars. The last track cannot be removed.

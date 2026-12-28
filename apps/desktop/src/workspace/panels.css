@@ -289,7 +289,8 @@
 }
 
 .global-view {
-  --overview-track-size: 320px;
+  --overview-track-base-size: 320px;
+  --overview-track-size: calc(var(--overview-track-base-size) + var(--overview-track-actions-size, 0px));
   --overview-bar-min: 35px;
   display: grid;
   /* At the shallowest setting the map has room for its header and two complete rows. */
@@ -298,6 +299,11 @@
   background: var(--panel-deep);
   overflow: hidden;
   font-variant-numeric: tabular-nums;
+}
+
+/* Keep the label space when adding the row button and its gap. */
+.global-view[data-track-actions] {
+  --overview-track-actions-size: 23px;
 }
 
 .track-buttons {
@@ -366,17 +372,25 @@
   border-bottom: 1px solid var(--panel-line);
 }
 
-.global-view .overview-heading h2 {
+.global-view .overview-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   flex: none;
   box-sizing: border-box;
   width: 129px;
+  min-width: max-content;
+}
+
+.global-view .overview-title h2 {
   margin: 0;
   padding-inline: 1px;
   font-size: var(--chrome-size);
   font-weight: 600;
+  white-space: nowrap;
 }
 
-[data-multi-track] .global-view .overview-heading h2 {
+[data-multi-track] .global-view .overview-title {
   width: clamp(90px, 13vw - 7px, 181px);
 }
 
@@ -532,6 +546,18 @@
   gap: 5px;
   height: 24px;
   padding-inline: 8px 4px;
+}
+
+.global-view .overview-track-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.global-view .overview-track-identity .overview-track-label {
+  flex: 1;
+  min-width: 0;
 }
 
 .global-view .overview-track-label > svg {
@@ -696,7 +722,7 @@
 
 @media (max-width: 900px) {
   .global-view {
-    --overview-track-size: 240px;
+    --overview-track-base-size: 240px;
   }
 }
 
@@ -711,7 +737,7 @@
     --overview-master-size: 106px;
   }
 
-  .window .global-view .overview-heading h2 {
+  .window .global-view .overview-title {
     width: auto;
   }
 
@@ -724,7 +750,7 @@
 
 @media (max-width: 410px) {
   .window .global-view {
-    --overview-track-size: 214px;
+    --overview-track-base-size: 214px;
     --overview-master-size: 80px;
   }
 

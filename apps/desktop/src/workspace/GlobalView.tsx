@@ -3,7 +3,9 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  useCallback,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,6 +19,7 @@ import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { containsBar } from "./MeasureSelection.tsx";
 import { activeTrack, barOverview, describeActivity, type OverviewBar, playingBar, trackName } from "./overview.ts";
 import type { PanelProps } from "./Panels.tsx";
+import { TrackActionOpener } from "./TrackActions.tsx";
 import { ignoreRepeatedActivation, trackStaff } from "./TrackButtons.tsx";
 import { TrackMix, TrackMixHead } from "./TrackMix.tsx";
 import { WholeScoreMap } from "./WholeScoreMap.tsx";
@@ -29,10 +32,18 @@ interface MapFocus {
 
 interface Drag {
   readonly pointer: number;
+  readonly control: HTMLButtonElement;
+  readonly listeners: AbortController;
   readonly source: ScoreWindow;
   readonly anchor: BarPoint;
   readonly row: string | undefined;
   moved: boolean;
+}
+
+interface GlobalTrackActions {
+  readonly disabled: boolean;
+  readonly expanded: HTMLButtonElement | null;
+  readonly open: (button: HTMLButtonElement, entry: "add" | "row", stillBound: () => boolean) => boolean;
 }
 
 const mapTarget = (element: EventTarget | null) =>
@@ -56,7 +67,14 @@ export function GlobalView({
   activateTrack,
   goToBar,
   overview,
-}: PanelProps & { readonly goToBar: (bar: number) => Promise<void>; readonly overview?: OverviewChannel }) {
+  onMapPointerChanged,
+  trackActions,
+}: PanelProps & {
+  readonly goToBar: (bar: number) => Promise<void>;
+  readonly overview?: OverviewChannel;
+  readonly onMapPointerChanged: (owner: object, held: boolean) => void;
+  readonly trackActions: GlobalTrackActions | null;
+}) {
   const { score } = state.page;
   const range = state.range?.kind === "bars" ? state.range : null;
   const stop = currentStop(state);
@@ -87,8 +105,51 @@ export function GlobalView({
       : { row: part.part, number: active };
   const tracking = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
+  const secondaryTrackLabel = useRef<HTMLButtonElement | null>(null);
   const [preview, setPreview] = useState<{ source: ScoreWindow; anchor: BarPoint; focus: BarPoint } | null>(null);
   const drag = preview?.source === score ? preview : null;
+
+  const retireMapPointer = useCallback(
+    (gesture: Drag, cancel = false) => {
+      if (tracking.current !== gesture) return;
+      tracking.current = null;
+      gesture.listeners.abort();
+      if (cancel) {
+        suppressClick.current = true;
+        if (gesture.control.isConnected && gesture.control.hasPointerCapture(gesture.pointer)) {
+          gesture.control.releasePointerCapture(gesture.pointer);
+        }
+      }
+      onMapPointerChanged(gesture, false);
+      setPreview(null);
+    },
+    [onMapPointerChanged],
+  );
+
+  useLayoutEffect(() => {
+    const gesture = tracking.current;
+    if (gesture && (gesture.source !== score || !gesture.control.isConnected)) retireMapPointer(gesture, true);
+  }, [score, retireMapPointer]);
+
+  useLayoutEffect(
+    () => () => {
+      const gesture = tracking.current;
+      if (gesture) retireMapPointer(gesture, true);
+    },
+    [retireMapPointer],
+  );
+
+  function openTrackAction(
+    button: HTMLButtonElement,
+    entry: "add" | "row",
+    rowPart = part.part,
+    staff = state.page.staff,
+  ) {
+    return trackActions?.open(button, entry, () => {
+      const live = editor.state();
+      return live === state && staff === live.page.staff && rowPart === activeTrack(live).part.part;
+    });
+  }
 
   function goTo(bar: number) {
     const origin = document.activeElement;
@@ -142,19 +203,37 @@ export function GlobalView({
   }
 
   function mapPointerDown(event: PointerEvent<HTMLElement>) {
-    if (!event.isPrimary || event.button !== 0 || event.pointerType === "touch") return;
+    if (!event.isPrimary || event.button !== 0 || tracking.current) return;
     suppressClick.current = false;
+    if (event.pointerType === "touch") return;
     const button = mapTarget(event.target);
     const point = pointFor(button);
     if (!button || !point || event.shiftKey) return;
-    tracking.current = {
+    button.setPointerCapture(event.pointerId);
+    const gesture: Drag = {
       pointer: event.pointerId,
+      control: button,
+      listeners: new AbortController(),
       source: score,
       anchor: point,
       row: button.dataset.mapRow,
       moved: false,
     };
-    button.setPointerCapture(event.pointerId);
+    tracking.current = gesture;
+    onMapPointerChanged(gesture, true);
+    const { signal } = gesture.listeners;
+    const cancel = () => retireMapPointer(gesture, true);
+    const outsideMap = (event: globalThis.PointerEvent) => {
+      if (event.pointerId === gesture.pointer && (event.type !== "lostpointercapture" || event.target === button)) {
+        cancel();
+      }
+    };
+    // The map handles an ordinary release first. A release outside its tree can only cancel.
+    window.addEventListener("pointerup", outsideMap, { signal });
+    window.addEventListener("pointercancel", outsideMap, { signal });
+    window.addEventListener("lostpointercapture", outsideMap, { signal });
+    window.addEventListener("blur", cancel, { signal });
+    document.addEventListener("visibilitychange", cancel, { signal });
   }
 
   function dragTarget(event: PointerEvent<HTMLElement>) {
@@ -181,20 +260,18 @@ export function GlobalView({
 
   function mapPointerEnd(event: PointerEvent<HTMLElement>) {
     const gesture = tracking.current;
-    if (!gesture || gesture.pointer !== event.pointerId) return;
-    tracking.current = null;
-    setPreview(null);
+    if (!gesture || gesture.pointer !== event.pointerId || event.target !== gesture.control) return;
+    if (event.type !== "pointerup" || gesture.source !== score) {
+      retireMapPointer(gesture, true);
+      return;
+    }
     const target = dragTarget(event);
-    const click =
-      event.type === "pointerup" &&
-      !gesture.moved &&
-      gesture.source === score &&
-      target?.point?.measure === gesture.anchor.measure &&
-      target?.row === gesture.row;
+    const click = !gesture.moved && target?.point?.measure === gesture.anchor.measure && target?.row === gesture.row;
     suppressClick.current = !click;
-    if (event.type === "pointerup" && gesture.source === score && target?.point && gesture.moved) {
+    if (target?.point && gesture.moved) {
       selectRange(gesture.anchor, target.point, gesture.source);
     }
+    retireMapPointer(gesture);
   }
 
   function preventDragClick(event: MouseEvent) {
@@ -294,9 +371,20 @@ export function GlobalView({
   }
 
   return (
-    <section className="global-view" aria-label="Global view">
+    <section className="global-view" aria-label="Global view" data-track-actions={Boolean(trackActions) || undefined}>
       <div className="overview-heading" data-whole-score={Boolean(wholeScore) || undefined}>
-        <h2>Global view</h2>
+        <div className="overview-title">
+          <h2>Global view</h2>
+          {trackActions && (
+            <TrackActionOpener
+              label="Add guitar"
+              add
+              disabled={trackActions.disabled || tracks.length >= 8}
+              expanded={trackActions.expanded}
+              open={(button) => openTrackAction(button, "add")}
+            />
+          )}
+        </div>
         <nav className="overview-edges" aria-label="Bar window">
           <WindowButton kind="leftEnd" label="First bar in the score" disabled={active === 1} move={() => goTo(1)} />
           <WindowButton kind="left" label="Previous window" disabled={first === 1} move={() => goTo(first - 1)} />
@@ -382,6 +470,7 @@ export function GlobalView({
               const staff = trackStaff(staves, state.page.staff);
               const name = trackName(instrument, state, index);
               const track = editor.trackPreview(score, part);
+              const rowActions = current && staff && trackActions;
               return (
                 <tr
                   key={part}
@@ -396,33 +485,68 @@ export function GlobalView({
                     aria-description={staff ? undefined : "No score staff"}
                   >
                     <div className="track-mix-columns">
-                      {allTracks && staff ? (
-                        <button
-                          type="button"
-                          className="track-button overview-track-label"
-                          aria-label={`Select track ${index + 1}`}
-                          aria-pressed={current}
-                          onKeyDown={ignoreRepeatedActivation}
-                          onClick={() => activateTrack(staff, state)}
-                        >
-                          <InstrumentIcon kind={instrument.kind} />
-                          <span className="overview-track-name" title={name}>
-                            {name}
+                      <fieldset
+                        className="overview-track-identity"
+                        onContextMenu={
+                          rowActions
+                            ? (event) => {
+                                const button =
+                                  event.currentTarget.querySelector<HTMLButtonElement>(".track-actions-opener");
+                                if (!event.defaultPrevented && button && openTrackAction(button, "row", part, staff)) {
+                                  event.preventDefault();
+                                }
+                              }
+                            : undefined
+                        }
+                      >
+                        {allTracks && staff ? (
+                          <button
+                            type="button"
+                            className="track-button overview-track-label"
+                            aria-label={`Select track ${index + 1}`}
+                            aria-pressed={current}
+                            onKeyDown={ignoreRepeatedActivation}
+                            onMouseDown={(event) => {
+                              if (event.button === 0) secondaryTrackLabel.current = null;
+                              else if (event.button === 2) secondaryTrackLabel.current = event.currentTarget;
+                            }}
+                            onContextMenu={(event) => {
+                              secondaryTrackLabel.current = event.currentTarget;
+                            }}
+                            onClick={(event) => {
+                              // A secondary press can still deliver a primary compatibility click.
+                              const secondary = secondaryTrackLabel.current === event.currentTarget;
+                              secondaryTrackLabel.current = null;
+                              if (event.button === 0 && (event.detail === 0 || !secondary)) activateTrack(staff, state);
+                            }}
+                          >
+                            <InstrumentIcon kind={instrument.kind} />
+                            <span className="overview-track-name" title={name}>
+                              {name}
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="overview-track-label">
+                            <InstrumentIcon kind={instrument.kind} />
+                            {!allTracks && (
+                              <>
+                                <span className="overview-track-number">1</span>{" "}
+                              </>
+                            )}
+                            <span className="overview-track-name" title={name}>
+                              {name}
+                            </span>
                           </span>
-                        </button>
-                      ) : (
-                        <span className="overview-track-label">
-                          <InstrumentIcon kind={instrument.kind} />
-                          {!allTracks && (
-                            <>
-                              <span className="overview-track-number">1</span>{" "}
-                            </>
-                          )}
-                          <span className="overview-track-name" title={name}>
-                            {name}
-                          </span>
-                        </span>
-                      )}
+                        )}
+                        {rowActions && (
+                          <TrackActionOpener
+                            label={`Track actions for ${name}`}
+                            disabled={rowActions.disabled}
+                            expanded={rowActions.expanded}
+                            open={(button) => openTrackAction(button, "row", part, staff)}
+                          />
+                        )}
+                      </fieldset>
                       {track && <TrackMix track={track} name={`track ${index + 1} (${name})`} />}
                     </div>
                   </th>

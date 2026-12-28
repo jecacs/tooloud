@@ -61,14 +61,14 @@ import {
 } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { boundsOf } from "./workspace/MeasureSelection.tsx";
-import { activeTrackName } from "./workspace/overview.ts";
+import { activeTrack, activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import { type PassageDrawing, passagePlacement } from "./workspace/passage-controls.ts";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { SCORES } from "./workspace/score-examples.ts";
-import { TrackActionsDialog } from "./workspace/TrackActions.tsx";
+import { TrackActionOpener, TrackActionsDialog } from "./workspace/TrackActions.tsx";
 import { type ActivateTrack, ignoreRepeatedActivation, TrackButtons } from "./workspace/TrackButtons.tsx";
 import { ScoreTuningButton, TrackTuning, TuningDialog } from "./workspace/TuningDialog.tsx";
 import { ZoomMenu } from "./workspace/ZoomMenu.tsx";
@@ -143,8 +143,44 @@ interface TrackMenu {
   readonly editor: Editor;
   readonly source: EditorState;
   readonly button: HTMLButtonElement;
+  readonly entry: "inspector" | "add" | "row";
   readonly stillActive: () => boolean;
+  readonly stillBound: () => boolean;
   readonly stillPlaced: StructurePlacement;
+}
+
+function trackControlVisible(control: HTMLElement): boolean {
+  if (
+    !control.isConnected ||
+    control.closest("[inert]") ||
+    !control.getClientRects().length ||
+    getComputedStyle(control).visibility !== "visible" ||
+    document.visibilityState !== "visible"
+  )
+    return false;
+  const bounds = control.getBoundingClientRect();
+  let left = 0;
+  let top = 0;
+  let right = window.innerWidth;
+  let bottom = window.innerHeight;
+  const map = control.closest(".overview-map");
+  const header = map?.querySelector("thead .overview-track");
+  if (header) top = Math.max(top, header.getBoundingClientRect().bottom);
+  for (const selector of [".overview-map", ".global-view", ".inspector-page", ".inspector"]) {
+    const pane = control.closest(selector);
+    if (!pane) continue;
+    const viewport = pane.getBoundingClientRect();
+    left = Math.max(left, viewport.left + pane.clientLeft);
+    top = Math.max(top, viewport.top + pane.clientTop);
+    right = Math.min(right, viewport.left + pane.clientLeft + pane.clientWidth);
+    bottom = Math.min(bottom, viewport.top + pane.clientTop + pane.clientHeight);
+  }
+  if (bounds.left < left || bounds.top < top || bounds.right > right || bounds.bottom > bottom) return false;
+  // The modal makes the background inert to hit testing while we check an unsubmitted edit.
+  return (
+    Boolean(document.querySelector(".track-actions-dialog[open]")) ||
+    control.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))
+  );
 }
 
 interface StructureFeedback {
@@ -194,6 +230,22 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [structureReady, setStructureReady] = useState<EditorState | null>(null);
   const structurePlacement = useRef<StructurePlacement | null>(null);
   const [trackMenu, setTrackMenu] = useState<TrackMenu | null>(null);
+  const pendingTrackFocus = useRef<{
+    readonly menu: TrackMenu;
+    readonly dialog: HTMLDialogElement;
+    readonly focus: number;
+  } | null>(null);
+  const mapPointer = useRef<object | null>(null);
+  const [mapPointerHeld, setMapPointerHeld] = useState(false);
+  const onMapPointerChanged = useCallback((owner: object, held: boolean) => {
+    if (held) {
+      mapPointer.current = owner;
+      setMapPointerHeld(true);
+    } else if (mapPointer.current === owner) {
+      mapPointer.current = null;
+      setMapPointerHeld(false);
+    }
+  }, []);
   const [structureFeedback, setStructureFeedback] = useState<StructureFeedback | null>(null);
   const checkingStructure = useRef(false);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
@@ -241,6 +293,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     const clock = { ticket: 0, pending: 0, focus: 0 };
     activation.current = clock;
     setContext(null);
+    setTrackMenu(null);
     return () => {
       clock.ticket += 1;
     };
@@ -275,6 +328,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const structureBlocked = closeBlocked || openingScore || importPanelOpen || structureBusy || context !== null;
   const commandReady = Boolean(state && state === structureReady && !structureBlocked && !trackMenu);
   const showTrackActions = state !== null && guitarStructureSupported(state);
+  const trackActionsDisabled = !commandReady || !structureAvailable || mapPointerHeld;
 
   const activeInteraction = () => {
     const clock = activation.current;
@@ -372,33 +426,73 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     if (basis) void runStructure(basis, placed, editor);
   };
 
-  const openTrackActions = (button: HTMLButtonElement) => {
+  const openTrackActions = (button: HTMLButtonElement, entry: TrackMenu["entry"], matchesRow = () => true): boolean => {
     const source = state;
-    if (!source || !guardCommand(button) || !editor.structureAvailable()) return;
+    if (!source || mapPointer.current || !guardCommand(button) || !editor.structureAvailable()) return false;
+    if (entry === "add" && source.page.score.parts.length >= 8) return false;
     const stillActive = activeInteraction();
-    const stillPlaced = captureStructurePlacement(source, stillActive);
-    if (stillPlaced) setTrackMenu({ editor, source, button, stillActive, stillPlaced });
+    const staff = source.page.staff;
+    const part = activeTrack(source).part.part;
+    const stillBound = () => matchesRow() && trackControlVisible(button);
+    const placement = captureStructurePlacement(source, stillActive);
+    if (!placement || !stillBound()) return false;
+    const stillPlaced: StructurePlacement = (live) =>
+      mapPointer.current === null &&
+      placement(live) &&
+      live.page.staff === staff &&
+      activeTrack(live).part.part === part &&
+      stillBound();
+    setTrackMenu({ editor, source, button, entry, stillActive, stillBound, stillPlaced });
+    return true;
   };
+
+  const trackActionCurrent = (menu: TrackMenu) =>
+    menu.editor === editor &&
+    menu.stillPlaced(menu.source) &&
+    !document.querySelector('dialog[open]:not(.track-actions-dialog), [role="menu"]');
 
   const acquireTrackAction = (menu: TrackMenu, action: StructureAction) =>
-    menu.editor === editor && menu.stillPlaced(menu.source) ? editor.beginStructure(menu.source, action) : null;
+    trackActionCurrent(menu) ? editor.beginStructure(menu.source, action) : null;
 
-  const closeTrackActions = (menu: TrackMenu, applied: boolean) => {
-    setTrackMenu(null);
+  const closeTrackActions = (menu: TrackMenu) => {
+    setTrackMenu((current) => (current === menu ? null : current));
+  };
+
+  const dismissTrackActions = (menu: TrackMenu, dialog: HTMLDialogElement) => {
+    const focused = document.activeElement;
+    if (dialog.isConnected && (focused === document.body || focused === menu.button || dialog.contains(focused))) {
+      pendingTrackFocus.current = { menu, dialog, focus: activation.current.focus };
+    }
+    closeTrackActions(menu);
+  };
+
+  useLayoutEffect(() => {
+    const pending = pendingTrackFocus.current;
+    if (!pending || trackMenu === pending.menu) return;
+    pendingTrackFocus.current = null;
+    const { menu, dialog, focus } = pending;
     const focused = document.activeElement;
     if (
-      applied ||
+      trackMenu ||
+      dialog.isConnected ||
+      menu.editor !== editor ||
       !menu.stillActive() ||
+      activation.current.focus !== focus ||
       editor.state() !== menu.source ||
-      (focused !== document.body && focused !== menu.button)
+      !document.hasFocus() ||
+      scoreDialogOpen(editor, menu.source) ||
+      document.querySelector('[role="menu"]') ||
+      (focused !== document.body && focused !== menu.button && !dialog.contains(focused))
     )
       return;
-    if (structureControlVisible(menu.button)) {
+    if (menu.stillBound()) {
       menu.button.focus({ preventScroll: true });
-    } else if (!scoreDialogOpen(editor, menu.source)) {
-      document.querySelector<HTMLElement>("#toggle-inspector")?.focus({ preventScroll: true });
+    } else {
+      const toggle = document.getElementById(menu.entry === "inspector" ? "toggle-inspector" : "toggle-global");
+      if (toggle && trackControlVisible(toggle)) toggle.focus({ preventScroll: true });
+      else focusScore();
     }
-  };
+  }, [editor, trackMenu]);
 
   const restoreFromTextDraft = useCallback(() => {
     const current = editor.state();
@@ -965,19 +1059,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           activateTrack={activateTrack}
           trackActions={
             showTrackActions && (
-              <button
-                type="button"
-                className="track-actions-opener"
-                aria-haspopup="dialog"
-                aria-label="Track actions"
-                aria-expanded={trackMenu !== null}
-                title="Track actions"
-                aria-disabled={!commandReady || !structureAvailable}
-                onKeyDown={ignoreRepeatedActivation}
-                onClick={(event) => openTrackActions(event.currentTarget)}
-              >
-                <span aria-hidden="true">⋯</span>
-              </button>
+              <TrackActionOpener
+                label="Track actions"
+                disabled={trackActionsDisabled}
+                expanded={trackMenu?.button ?? null}
+                open={(button) => openTrackActions(button, "inspector")}
+              />
             )
           }
           tuneElectric={
@@ -1017,12 +1104,23 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       )}
       {state && global && (
         <GlobalView
+          key={state.page.score.session}
           overview={editor.overview}
           editor={editor}
           state={state}
           focusScore={focusScore}
           activateTrack={activateTrack}
           goToBar={goToBar}
+          onMapPointerChanged={onMapPointerChanged}
+          trackActions={
+            showTrackActions
+              ? {
+                  disabled: trackActionsDisabled,
+                  expanded: trackMenu?.button ?? null,
+                  open: openTrackActions,
+                }
+              : null
+          }
         />
       )}
       <footer className="bar">
@@ -1061,10 +1159,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         <TrackActionsDialog
           editor={editor}
           source={trackMenu.source}
+          entry={trackMenu.entry}
           acquire={(action) => acquireTrackAction(trackMenu, action)}
-          onDismiss={() => closeTrackActions(trackMenu, false)}
+          canConfirm={() => trackActionCurrent(trackMenu)}
+          onDismiss={(dialog) => dismissTrackActions(trackMenu, dialog)}
           onApply={(basis) => {
-            closeTrackActions(trackMenu, true);
+            closeTrackActions(trackMenu);
             void runStructure(basis, trackMenu.stillPlaced, editor);
           }}
         />
