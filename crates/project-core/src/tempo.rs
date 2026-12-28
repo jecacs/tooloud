@@ -83,6 +83,10 @@
 //! # }
 //! ```
 
+mod projection;
+
+pub use projection::{FrameProjection, FrameProjectionError, RecurringFrames, RecurringPoint};
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU128};

@@ -3,6 +3,7 @@ import { currentStop, Editor } from "../src/editor/editor.ts";
 import type { Preview, PreviewCall } from "../src/playback/player.ts";
 import { transportFor } from "../src/playback/transport.ts";
 import type { Page, SessionPort } from "../src/session/protocol.ts";
+import { integralPreview } from "./preview-fixture.ts";
 
 class SilentOutput {
   static opened: SilentOutput[] = [];
@@ -118,7 +119,7 @@ function plan(call: PreviewCall, numbers = [1, 2, 3, 4], widths = numbers.map(()
     return { number, start, end: endFrame };
   });
   return {
-    ...call,
+    ...integralPreview(call, bars, 1),
     endFrame,
     bars,
     holds: bars.map(({ start, number }) => ({
@@ -196,7 +197,12 @@ test.each([
     expect(editor.playback().loopTarget).toBeUndefined();
   }
   expect(editor.state()).toBe(before);
-  expect(port.preview).toHaveBeenCalledExactlyOnceWith({ session: first.score.session, revision: "0", rate: 48_000 });
+  expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+    session: first.score.session,
+    revision: "0",
+    rate: 48_000,
+    ...(loop ? { practice: { percent: 100, startBar: startsAt, throughBar: range ? Math.max(...range) : 1 } } : {}),
+  });
   expect(port.read).not.toHaveBeenCalled();
   expect(port.submit).not.toHaveBeenCalled();
   editor.stopPlayback();
@@ -429,7 +435,12 @@ test.each(["Stop", "session replacement"])(
     editor.toggleLoop();
     const first = editor.play();
     await vi.advanceTimersByTimeAsync(0);
-    expect(port.preview).toHaveBeenCalledExactlyOnceWith({ session: "test-a", revision: "0", rate: 48_000 });
+    expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+      session: "test-a",
+      revision: "0",
+      rate: 48_000,
+      practice: { percent: 100, startBar: 2, throughBar: 3 },
+    });
     const retired = output();
 
     if (retirement === "Stop") editor.stopPlayback();

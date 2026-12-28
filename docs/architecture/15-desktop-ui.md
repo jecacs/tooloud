@@ -29,16 +29,19 @@ The [scope indicator](../compatibility/bar-action-scope.md) identifies the targe
 ```mermaid
 flowchart LR
     Selection["Written bar selection or caret"] --> Range["Frozen performed range"]
+    Speed["Speed for this open score"] --> Range
     Plan["Rust plan and occurrence anchors"] --> Range
+    Range --> Timing["Checked frame projection and loop period"]
     Clock["Preview sample clock"] --> Frame["Current frame within the range"]
-    Range --> Frame
+    Timing --> Frame
+    Timing --> Queue["Bounded Web Audio queue"]
     Frame --> Line["Linked staff and TAB playhead"]
     Frame --> Demand["Playing bar, revision and active staff"]
     Demand --> Layout["Editing drawing or read-only playback drawing"]
     Layout --> Line
 ```
 
-The [Rust map](../compatibility/preview-position.md) separates performed frames from coordinates used for interpolation. [The overlay](../compatibility/score-playhead.md) uses the currently installed geometry. A missing map leaves the bar indicator available. Playback does not require the sheet to initiate a new layout on each tick.
+The editor captures [speed and loop scope](../compatibility/practice-speed.md) at Play. Rust checks the complete score and the repeating interval. The browser evaluates queued sound and visible position independently on the same captured period. The [Rust map](../compatibility/preview-position.md) separates performed frames from coordinates used for interpolation. [The overlay](../compatibility/score-playhead.md) uses the currently installed geometry. A missing map leaves the bar indicator available. Playback does not require the sheet to initiate a new layout on each tick.
 
 ## Workspace and background work
 

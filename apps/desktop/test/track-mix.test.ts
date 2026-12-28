@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Player, type Preview, type PreviewCall, type PreviewHold } from "../src/playback/player.ts";
 import type { TrackMix } from "../src/playback/track-mix.ts";
 import { transportFor } from "../src/playback/transport.ts";
+import { integralPreview } from "./preview-fixture.ts";
 
 const rate = 48_000;
 const call = { session: "s1", revision: "4", rate };
@@ -13,7 +14,8 @@ const opening = { part: first, key: 64, velocity: 127, start: 0, end: 4320 };
 const harmony = { part: second, key: 64, velocity: 80, start: 0, end: 2400 };
 
 function plan(call: PreviewCall, holds = [opening, harmony]): Preview {
-  return { ...call, endFrame: 4800, bars: [{ number: 1, start: 0, end: 4800 }], holds };
+  const bars = [{ number: 1, start: 0, end: 4800 }];
+  return { ...integralPreview(call, bars, 2), endFrame: 4800, bars, holds };
 }
 
 function mix(
@@ -142,11 +144,12 @@ test("updates the pending mix, routes simultaneous unisons and keeps the same bu
   expect(Output.opened).toHaveLength(0);
   const playing = player.play(call.session, call.revision, 1, true);
   await vi.advanceTimersByTimeAsync(0);
-  expect(prepare).toHaveBeenCalledExactlyOnceWith(call);
+  const scoped = { ...call, practice: { percent: 100, startBar: 1, throughBar: 1 } } as const;
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(scoped);
   const output = Output.latest();
   expect(output.gains).toHaveLength(0);
   player.setTrackMix(mix({ muted: true }, { volume: 40, pan: 50 }));
-  finish(plan(call));
+  finish(plan(scoped));
   await playing;
 
   const [master, leftA, rightA, leftB, rightB, envelopeA, envelopeB] = output.gains;

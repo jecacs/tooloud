@@ -15,6 +15,8 @@ their own holds. The preview leaves the document, revision and history alone.
 
 ## Timing
 
+Choose a [relative practice speed](practice-speed.md) while stopped. The rate applies to every track and every tempo change. Play captures the percentage with the range. A later selection takes effect on the next Play.
+
 Rust uses the exact performance form and tempo. Every played occurrence has a
 half-open sample-frame range, including bars of rests and repeated occurrences.
 A tempo change within a bar changes its timing and keeps its bar number. The
@@ -40,7 +42,7 @@ cuts use absolute output frames. A rate is a reduced fraction or a decimal
 integer. If a rounded cut collides with another cut or with the bar's exclusive
 end, the session omits the map. A missing or invalid map leaves playback and
 the independent playhead intact. The display then uses a matching loaded
-measure's meter when available and the score's constant or variable tempo label.
+measure's meter when available and labels the score's authored rate or its variation.
 
 The sample clock drives scheduling and the playhead. The preview queues a short
 window of notes ahead of the clock. Stop, a new Play, an interruption or

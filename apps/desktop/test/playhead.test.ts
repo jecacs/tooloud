@@ -459,7 +459,7 @@ test.each(retirements.flatMap((retirement) => [48_000, 44_100].map((rate) => ({ 
       preview.mockImplementation(async (call) => {
         const plan = performance(call.rate);
         const holds = plan.holds.map((hold) => ({ ...hold, part }));
-        return { ...plan, ...call, holds };
+        return { ...plan, session: call.session, revision: call.revision, holds };
       });
       await editor.play();
       const output = active;

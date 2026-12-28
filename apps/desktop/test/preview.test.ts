@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Player, type Preview, type PreviewCall } from "../src/playback/player.ts";
+import { integralPreview } from "./preview-fixture.ts";
 
 class FakeGain {
   readonly gain = {
@@ -68,11 +69,12 @@ class FakeContext {
 }
 
 function guitar(call: PreviewCall, key = 64): Preview {
+  const bars = [{ number: 1, start: 0, end: call.rate * 2 }];
   return {
-    ...call,
+    ...integralPreview(call, bars, 1),
     endFrame: call.rate * 2,
     holds: [{ part: "guitar", key, velocity: 80, start: 0, end: call.rate / 2 }],
-    bars: [{ number: 1, start: 0, end: call.rate * 2 }],
+    bars,
   };
 }
 
@@ -168,15 +170,16 @@ test.each([
 });
 
 function form(call: PreviewCall): Preview {
+  const bars = [
+    { number: 1, start: 0, end: 4800 },
+    { number: 2, start: 4800, end: 9600 },
+    { number: 3, start: 9600, end: 14_400 },
+    { number: 2, start: 14_400, end: 19_200 },
+  ];
   return {
-    ...call,
+    ...integralPreview(call, bars, 2),
     endFrame: 19_200,
-    bars: [
-      { number: 1, start: 0, end: 4800 },
-      { number: 2, start: 4800, end: 9600 },
-      { number: 3, start: 9600, end: 14_400 },
-      { number: 2, start: 14_400, end: 19_200 },
-    ],
+    bars,
     holds: [
       { part: "guitar", key: 60, velocity: 80, start: 0, end: 4800 },
       { part: "guitar", key: 64, velocity: 80, start: 2400, end: 12_000 },
@@ -194,7 +197,13 @@ test("restarts one overlapping hold at the first bar occurrence and cuts it on e
   expect(output.oscillators.map((note) => note.start.mock.calls)).toEqual([[[0.03]]]);
   expect(output.oscillators.map((note) => note.stop.mock.calls)).toEqual([[[0.13]]]);
   await reach(output, 4320);
-  expect(changed).toHaveBeenLastCalledWith({ phase: "playing", bar: 2, progress: 0.6, message: null });
+  expect(changed).toHaveBeenLastCalledWith({
+    phase: "playing",
+    bar: 2,
+    progress: 0.6,
+    message: null,
+    time: { frame: 7680, rate: 48_000, endFrame: 19_200 },
+  });
   expect(output.oscillators.map((note) => note.start.mock.calls)).toEqual([[[0.03]], [[0.13]]]);
   expect(output.oscillators.map((note) => note.stop.mock.calls)).toEqual([[[0.13]], [[0.23]]]);
   expect(output.oscillators[0]?.frequency.value).toBe(output.oscillators[1]?.frequency.value);
@@ -479,14 +488,15 @@ function performedForm(call: PreviewCall): Preview {
   const { rate } = call;
   const meter = { beats: 4, unit: 4 };
   const endFrame = (23 * rate) / 3;
+  const bars = [
+    { number: 1, start: 0, end: 3 * rate },
+    { number: 2, start: 3 * rate, end: 5 * rate },
+    { number: 1, start: 5 * rate, end: endFrame },
+  ];
   return {
-    ...call,
+    ...integralPreview(call, bars, 2),
     endFrame,
-    bars: [
-      { number: 1, start: 0, end: 3 * rate },
-      { number: 2, start: 3 * rate, end: 5 * rate },
-      { number: 1, start: 5 * rate, end: endFrame },
-    ],
+    bars,
     holds: [
       { part: "guitar", key: 64, velocity: 80, start: 0, end: rate / 2 },
       { part: "guitar", key: 64, velocity: 80, start: 3 * rate, end: (7 * rate) / 2 },
@@ -607,6 +617,9 @@ test.each([44_100, 48_000])("wraps bar 2 at $rate Hz with the same schedule and 
         progress,
         message: null,
         ...(withContext && quarterTempo ? { performed: { meter: { beats: 3, unit: 4 }, quarterTempo } } : {}),
+        ...(elapsed >= 0
+          ? { time: { frame: 3 * rate + (elapsed % (2 * rate)), rate, endFrame: (23 * rate) / 3 } }
+          : {}),
       });
     }
     const sound = graph(output);

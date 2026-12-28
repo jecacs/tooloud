@@ -142,7 +142,7 @@ header.bar {
 }
 
 :is(.bar, .document-strip, .editing-palette) :where(button, select):hover:not(:disabled) {
-  background: var(--panel-hover);
+  background-color: var(--panel-hover);
 }
 
 :is(.bar, .document-strip, .editing-palette) :where(button:not(:disabled))[aria-pressed="true"] {
@@ -192,6 +192,35 @@ header.bar {
   display: flex;
   align-items: center;
   gap: 3px;
+}
+
+.preview-practice .preview-speed {
+  flex: none;
+  width: 53px;
+  min-height: 28px;
+  padding-inline: 3px 10px;
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    right 6px center,
+    right 3px center;
+  background-size: 3px 3px;
+  background-repeat: no-repeat;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-practice .preview-speed:disabled {
+  color: var(--text);
+  opacity: 1;
+}
+
+.preview-compatibility {
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .transport-tools .play {
@@ -818,16 +847,17 @@ footer.bar {
 
 @media (min-width: 691px) and (max-width: 780px) {
   header.bar {
+    gap: 4px;
     padding-inline: 6px;
   }
 
   .window-tools > .tools {
-    margin-inline-start: 4px;
-    padding-inline-start: 4px;
+    margin-inline-start: 2px;
+    padding-inline-start: 2px;
   }
 
   .preview-toolbar {
-    gap: 4px;
+    gap: 3px;
   }
 }
 
@@ -835,6 +865,10 @@ footer.bar {
   .playback-position {
     padding: 0 4px 2px 5px;
     line-height: 11px;
+  }
+
+  .preview-line {
+    gap: 3px;
   }
 
   .preview-heading {
@@ -866,11 +900,20 @@ footer.bar {
     display: inline;
   }
 
+  .playback-position[data-active] .preview-tempo {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+    display: block;
+    max-width: 49%;
+  }
+
   .preview-details {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: repeat(2, 11px);
-    gap: 0 4px;
+    gap: 0 3px;
   }
 
   .preview-location {
@@ -879,6 +922,15 @@ footer.bar {
 
   .preview-coordinates {
     grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .playback-position[data-active] .preview-coordinates {
+    padding-inline-end: 50%;
+  }
+
+  .preview-navigation,
+  .preview-practice {
+    gap: 1px;
   }
 
   .preview-length {

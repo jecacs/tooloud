@@ -3,14 +3,12 @@
 use std::collections::{BTreeSet, HashMap};
 
 use librecompose_playback_plan::{Context, ScorePlan};
-use librecompose_project_core::{
-    LocalOffset, MeasureId, Occurrence, Project, Rational, SampleRate, Timeline,
-};
+use librecompose_project_core::{LocalOffset, MeasureId, OutputFrame, Project, Rational};
 
-use super::{Bar, frame};
+use super::timing::{Display, PhaseGroups};
 use crate::page::visit_spaces;
 
-const MAX_PAIRS: usize = 32_768;
+pub(super) const MAX_PAIRS: usize = 32_768;
 const MAX_WORK: usize = 262_144;
 
 type Anchor = (String, u32, f64);
@@ -19,13 +17,11 @@ pub(super) type Cursor = Vec<Vec<Anchor>>;
 pub(super) fn build(
     project: &Project,
     plan: &ScorePlan,
-    rate: SampleRate,
-    bars: &[Bar],
-) -> Option<Cursor> {
+    display: &Display<'_>,
+) -> Option<(Cursor, PhaseGroups)> {
+    let bars = display.bars;
     let timeline = project.timeline();
-    if bars.len() != timeline.occurrences().len()
-        || frame(plan.end_frame()).ok()? != bars.last()?.end
-    {
+    if bars.len() != timeline.occurrences().len() {
         return None;
     }
     let mut pairs_left = MAX_PAIRS.checked_sub(2 * bars.len())?;
@@ -34,26 +30,40 @@ pub(super) fn build(
         .contexts()
         .chunk_by(|a, b| a.occurrence == b.occurrence);
     let mut cursor = Vec::with_capacity(bars.len());
-    for ((occurrence, start), bar) in timeline.occurrences().zip(bars) {
+    let mut sidecar = Vec::new();
+    for (index, (occurrence, start)) in timeline.occurrences().enumerate() {
         let cuts = contexts.next()?;
         let first = cuts.first()?;
-        if first.occurrence != occurrence
-            || first.at != start
-            || frame(first.frame).ok()? != bar.start
-        {
+        if first.occurrence != occurrence || first.at != start {
             return None;
         }
-        cursor.push(occurrence_anchors(
-            timeline,
-            rate,
-            occurrence,
-            bar,
-            written.get(&occurrence.measure())?,
-            cuts,
-            &mut pairs_left,
-        )?);
+        let written_bar = written.get(&occurrence.measure())?;
+        let anchors = occurrence_anchors(written_bar, cuts, &mut pairs_left)?;
+        let bar = &bars[index];
+        let mut projection = display.group(index);
+        let mut group = Vec::with_capacity(anchors.len());
+        for (offset, source, fraction) in anchors {
+            let at = if offset == written_bar.length {
+                display.positions[index + 1]
+            } else {
+                timeline.position(occurrence, LocalOffset::new(offset).ok()?)?
+            };
+            let frame = projection.edge(at, source)?;
+            if group
+                .last()
+                .is_some_and(|(_, last_frame, _)| *last_frame >= frame)
+            {
+                return None;
+            }
+            group.push((offset.to_string(), frame, fraction));
+        }
+        if group.first()?.1 != bar.start || group.last()?.1 != bar.end {
+            return None;
+        }
+        projection.finish(&mut sidecar);
+        cursor.push(group);
     }
-    contexts.next().is_none().then_some(cursor)
+    contexts.next().is_none().then_some((cursor, sidecar))
 }
 
 struct WrittenBar {
@@ -142,14 +152,10 @@ fn written_bars(
 }
 
 fn occurrence_anchors(
-    timeline: &Timeline,
-    rate: SampleRate,
-    occurrence: Occurrence,
-    bar: &Bar,
     written: &WrittenBar,
     cuts: &[Context],
     pairs_left: &mut usize,
-) -> Option<Vec<Anchor>> {
+) -> Option<Vec<(Rational, Option<OutputFrame>, f64)>> {
     let start = cuts.first()?.at.quarters();
     let minus_start = Rational::new(start.numerator().checked_neg()?, start.denominator()).ok()?;
     let written_count = written.offsets.len();
@@ -163,7 +169,7 @@ fn occurrence_anchors(
         if !(Rational::ZERO..written.length).contains(&offset) {
             return None;
         }
-        let at = Some(frame(cut.frame).ok()?);
+        let at = Some(cut.frame);
         match anchors[..written_count].binary_search_by_key(&offset, |&(offset, _)| offset) {
             Ok(index) => anchors[index].1 = at,
             Err(_) => {
@@ -178,22 +184,14 @@ fn occurrence_anchors(
     anchors
         .into_iter()
         .map(|(offset, at)| {
-            let at = match at {
-                Some(at) => at,
-                None if offset == written.length => bar.end,
-                None => frame_at(timeline, rate, occurrence, offset)?,
-            };
-            // Convert only the drawing coordinate, after exact frame placement.
+            // The floating-point value is only a drawing coordinate. Frame
+            // placement uses the exact local offset.
             let fraction = display_fraction(offset, written.length);
-            if !(0.0..=1.0).contains(&fraction)
-                || previous.is_some_and(|(last_offset, last_frame, last_fraction)| {
-                    last_offset >= offset || last_frame >= at || last_fraction >= fraction
-                })
-            {
+            if !(0.0..=1.0).contains(&fraction) || previous.is_some_and(|last| last >= fraction) {
                 return None;
             }
-            previous = Some((offset, at, fraction));
-            Some((offset.to_string(), at, fraction))
+            previous = Some(fraction);
+            Some((offset, at, fraction))
         })
         .collect()
 }
@@ -202,17 +200,6 @@ fn display_fraction(offset: Rational, length: Rational) -> f64 {
     let numerator = i128::from(offset.numerator()) * i128::from(length.denominator());
     let denominator = i128::from(length.numerator()) * i128::from(offset.denominator());
     numerator as f64 / denominator as f64
-}
-
-fn frame_at(
-    timeline: &Timeline,
-    rate: SampleRate,
-    occurrence: Occurrence,
-    offset: Rational,
-) -> Option<u32> {
-    let offset = LocalOffset::new(offset).ok()?;
-    let position = timeline.position(occurrence, offset)?;
-    frame(timeline.tempo().frame(position, rate).ok()?).ok()
 }
 
 fn spend(remaining: &mut usize, amount: usize) -> Option<()> {

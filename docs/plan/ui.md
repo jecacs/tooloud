@@ -60,7 +60,7 @@ Use the [queue](../development.md#desktop-ui-work-queue) for status. The IDs bel
 - **03b** The [document strip](../../apps/desktop/src/workspace/DocumentTabs.tsx) shows the title and dirty state, with Save, Close and a keyboard-accessible menu. [Check overflow and drag order](../../apps/desktop/test/document-tabs.chrome.ts) with duplicate names. Track buttons appear in the strip when the inspector and Global view are both hidden.
 - **03c** [Independent documents](../architecture/15-desktop-ui.md#open-scores-in-one-window) share one connection. Each keeps its own history, caret and pending work. Reopening a project selects the existing tab. Preserve the [close and failure checks](../../apps/desktop/test/document-safety.chrome.ts) when extending storage.
 
-**Linux checkpoint.** [Follow the preview display](../../apps/desktop/README.md#follow-the-preview-display). [Open and switch scores](../../apps/desktop/README.md#work-with-several-scores) on Linux. Additional transport tools and macOS shortcut qualification remain open.
+**Linux checkpoint.** [Set the preview speed](../compatibility/practice-speed.md) for a single open score and verify both guitars against the same sample clock. [Follow the preview display](../../apps/desktop/README.md#follow-the-preview-display). [Open and switch scores](../../apps/desktop/README.md#work-with-several-scores) on Linux. Additional transport tools and macOS shortcut qualification remain open.
 
 ### UI-04
 

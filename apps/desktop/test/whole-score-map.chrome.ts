@@ -443,7 +443,7 @@ test("a delayed old overview cannot grant a jump while a fresh rest remains dist
       await route.continue();
     });
 
-    await page.locator("select").selectOption("guitarDuo");
+    await page.getByRole("combobox", { name: "Open a score", exact: true }).selectOption("guitarDuo");
     const oldRevision = await arrived.promise;
     await globalView(window).getByText("Loading whole-score activity…", { exact: true }).waitFor();
     const { x, y } = await cell(window, 17, 20, 2, 2);

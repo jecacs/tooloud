@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { Box } from "@too-loud/notation-adapter";
 import { type Browser, type ConsoleMessage, chromium, type Page, type Request } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
-import type { Submitted } from "../src/session/protocol.ts";
+import type { Page as ScorePage, Submitted } from "../src/session/protocol.ts";
 import { type editorShortcuts, shortcutsIn } from "./shortcuts.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -215,7 +215,7 @@ async function openPage({ coming, url, hasCaret, troubles, late }: Opening): Pro
   const load = async () => {
     const shortcuts = await shortcutsIn(page);
     signal.throwIfAborted();
-    window = new Window(page, shortcuts);
+    window = new Window(page, shortcuts, hasCaret);
     signal.throwIfAborted();
     await page.goto(url, { timeout: 0, waitUntil: "commit" }).catch((error: Error) => {
       const code = navigationCode(error.message);
@@ -296,10 +296,12 @@ export class Window {
   readonly unlisten: () => void;
   /** Calls to Rust that have no answer yet. */
   private waiting = 0;
+  private readonly hasCaret: boolean;
 
-  constructor(page: Page, shortcuts: ReturnType<typeof editorShortcuts>) {
+  constructor(page: Page, shortcuts: ReturnType<typeof editorShortcuts>, hasCaret = true) {
     this.page = page;
     this.shortcuts = shortcuts;
+    this.hasCaret = hasCaret;
     // A missing element should fail the test soon.
     page.setDefaultTimeout(5000);
     const onRequest = () => (this.waiting += 1);
@@ -351,8 +353,34 @@ export class Window {
   }
 
   async choose(score: string): Promise<void> {
-    await this.page.selectOption("select", score);
+    const picker = this.page.getByRole("combobox", { name: "Open a score", exact: true });
+    if (!this.hasCaret) {
+      // Controlled renderers leave the next drawing to the test.
+      await picker.selectOption(score);
+      await this.settle();
+      return;
+    }
+    const [answer] = await Promise.all([
+      this.page.waitForResponse((response) => {
+        if (new URL(response.url()).pathname !== "/session") return false;
+        const request = response.request().postDataJSON();
+        return request?.call === "open" && request.score === score;
+      }),
+      picker.selectOption(score),
+    ]);
     await this.settle();
+    const reply = (await answer.json()) as { ok: ScorePage } | { error: { message: string } };
+    if ("error" in reply) throw new Error(reply.error.message);
+    await this.page.waitForFunction((session) => {
+      const active = document.querySelector(
+        '[role="tablist"][aria-label="Open scores"] [data-document][aria-selected="true"]',
+      );
+      const drawing = document.querySelector("main .sheet .editable-score:not([inert]) .drawing > div");
+      // The selected document owns the mounted sheet. Its editing ink may arrive after the reply.
+      if (active?.getAttribute("data-document") !== session || !drawing) return false;
+      const { width, height } = drawing.getBoundingClientRect();
+      return width > 0 && height > 0 && getComputedStyle(drawing).visibility === "visible";
+    }, reply.ok.score.session);
   }
 
   /** Goes to a bar by its number in the field below the score. */

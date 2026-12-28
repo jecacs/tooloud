@@ -253,7 +253,8 @@ export async function openApp({ binary = PROGRAM, args = [] } = {}, io = system)
     /** Opens one of the scores by the value that it has in the list. */
     openScore: async (value) => {
       await app.page((value) => {
-        const list = document.querySelector("select");
+        const list = document.querySelector('select[aria-label="Open a score"]');
+        if (!(list instanceof HTMLSelectElement)) throw new Error("Missing the score chooser.");
         list.value = value;
         list.dispatchEvent(new Event("change", { bubbles: true }));
       }, value);

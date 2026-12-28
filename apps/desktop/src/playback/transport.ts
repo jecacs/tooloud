@@ -1,11 +1,29 @@
 import type {
   PerformedContext,
   PlaybackCursor,
+  PlaybackTime,
   Preview,
   PreviewBar,
   PreviewBarContext,
   PreviewHold,
 } from "./player.ts";
+import {
+  checkedPhase,
+  DEFAULT_PREVIEW_SPEED,
+  effectiveTempo,
+  gcd,
+  integer,
+  invalidPractice,
+  isRecord,
+  MAX_BAR_RANGE,
+  optionalTokens,
+  type PracticeScope,
+  type PreviewLoop,
+  type PreviewSpeed,
+  type ScheduledHold,
+  verifiedPractice,
+} from "./practice.ts";
+import { checkedFrame, type FramePass, PreviewClock } from "./preview-clock.ts";
 import type { TrackMix } from "./track-mix.ts";
 
 const LOOKAHEAD_SECONDS = 0.1;
@@ -23,8 +41,7 @@ const MAX_ONSET_LENGTH = 41;
 const MAX_QUARTER_TEMPO_LENGTH = 40; // Positive i64 numerator, slash, u64 denominator.
 const UNDERRUN = "MIDI preview could not schedule audio in time.";
 
-export const MAX_BAR_RANGE = 64;
-export type PreviewLoop = boolean | { readonly throughBar: number };
+export { MAX_BAR_RANGE, type PreviewLoop } from "./practice.ts";
 
 interface Voice {
   readonly source: AudioScheduledSourceNode;
@@ -36,14 +53,39 @@ interface Position {
   readonly bar: number;
   readonly progress: number;
   readonly cursor?: PlaybackCursor;
+  readonly time?: PlaybackTime;
   readonly performed?: PerformedContext;
+  readonly compatibility?: true;
+}
+
+interface Timeline {
+  readonly bars: readonly PreviewBar[];
+  readonly first: number;
+  readonly last: number;
+  readonly from: number;
+  readonly length: number;
+  readonly looping: boolean;
+  readonly holds: readonly ScheduledHold[];
+  readonly endFrame: number;
+  readonly percent: PreviewSpeed;
+  readonly compatibility: boolean;
+  readonly scoped: boolean;
+  readonly clock: PreviewClock;
+  readonly tokens?: {
+    readonly bars: readonly number[];
+    readonly context: readonly (readonly number[])[] | undefined;
+    readonly cursor: readonly (readonly number[])[] | undefined;
+  };
+  readonly cursor: Preview["cursor"];
+  readonly contexts: Preview["context"];
 }
 
 /** Keeps one linear transition per gain parameter. */
 class SmoothedGain {
   private from: number;
   private to: number;
-  private start = 0;
+  private start: number | undefined;
+  private silenced = false;
 
   constructor(
     readonly node: GainNode,
@@ -56,16 +98,42 @@ class SmoothedGain {
 
   set(target: number, now: number): void {
     if (target === this.to) return;
-    const progress = Math.min(1, (now - this.start) / LEVEL_RAMP_SECONDS);
-    const current = progress === 1 ? this.to : this.from + (this.to - this.from) * progress;
-    const gain = this.node.gain;
-    // Replace the previous transition from its instantaneous gain.
-    gain.cancelScheduledValues(0);
-    gain.setValueAtTime(current, now);
-    gain.linearRampToValueAtTime(target, now + LEVEL_RAMP_SECONDS);
+    const current = this.valueAt(now);
+    if (!this.silenced) {
+      const gain = this.node.gain;
+      // Replace the previous transition from its instantaneous gain.
+      gain.cancelScheduledValues(0);
+      gain.setValueAtTime(current, now);
+      gain.linearRampToValueAtTime(target, now + LEVEL_RAMP_SECONDS);
+    }
     this.from = current;
     this.to = target;
     this.start = now;
+  }
+
+  silence(): void {
+    this.silenced = true;
+    const gain = this.node.gain;
+    if (this.start !== undefined) gain.cancelScheduledValues(0);
+    gain.value = 0;
+  }
+
+  restore(now: number): void {
+    const gain = this.node.gain;
+    const end = this.start === undefined ? now : this.start + LEVEL_RAMP_SECONDS;
+    if (now >= end) {
+      gain.value = this.to;
+    } else {
+      gain.setValueAtTime(this.valueAt(now), now);
+      gain.linearRampToValueAtTime(this.to, end);
+    }
+    this.silenced = false;
+  }
+
+  private valueAt(now: number): number {
+    if (this.start === undefined) return this.to;
+    const progress = Math.min(1, (now - this.start) / LEVEL_RAMP_SECONDS);
+    return progress === 1 ? this.to : this.from + (this.to - this.from) * progress;
   }
 }
 
@@ -77,6 +145,7 @@ interface PartBus {
 /** One bounded graph and a rolling window on the audio sample clock. */
 export class PreviewTransport {
   private readonly origin: number;
+  private readonly firstAttack: number | undefined;
   private readonly master: SmoothedGain;
   private readonly normalizedGain: number;
   private readonly mixNodes: AudioNode[] = [];
@@ -84,32 +153,29 @@ export class PreviewTransport {
   private readonly voices = new Set<Voice>();
   private stroke: AudioBuffer | undefined;
   private nextHold = 0;
-  private passStart: number;
+  private connected = false;
+  private queuedPass: FramePass;
+  private anchored: { pass: number; occurrence: number; anchors: NonNullable<Preview["cursor"]>[number] } | undefined;
+  private tempo: { authored: string; effective: string } | undefined;
 
   constructor(
     private readonly context: BaseAudioContext,
-    private readonly bars: readonly PreviewBar[],
-    private readonly firstBar: number,
-    private readonly from: number,
-    private readonly length: number,
-    private readonly holds: readonly PreviewHold[],
-    private readonly looping: boolean,
+    private readonly timeline: Timeline,
     polyphony: number,
     level: number,
     private readonly parts: ReadonlySet<string>,
     mix: TrackMix | undefined,
-    private readonly endFrame: number,
-    private readonly cursor?: Preview["cursor"],
-    private readonly contexts?: Preview["context"],
   ) {
     this.normalizedGain = 0.12 / Math.sqrt(polyphony);
     const soloed = validateTrackMix(parts, mix);
+    if (!Number.isFinite(level) || level < 0 || level > 1) throw new Error("MIDI preview received an invalid level.");
+    this.queuedPass = timeline.clock.atPass(0);
     try {
       this.master = this.createGain(this.normalizedGain * level);
       const stereo = context.createChannelMerger(2);
       this.mixNodes.push(stereo);
       stereo.connect(this.master.node);
-      for (const part of new Set(holds.map((hold) => hold.part))) {
+      for (const part of new Set(timeline.holds.map((hold) => hold.part))) {
         const [leftLevel, rightLevel] = trackLevels(mix?.get(part), soloed);
         const left = this.createGain(leftLevel);
         const right = this.createGain(rightLevel);
@@ -117,9 +183,9 @@ export class PreviewTransport {
         right.node.connect(stereo, 0, 1);
         this.buses.set(part, { left, right });
       }
-      this.master.node.connect(context.destination);
-      this.origin = this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate);
-      this.passStart = this.origin;
+      this.origin = checkedFrame(this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate));
+      const first = timeline.holds[0];
+      this.firstAttack = first && this.outputFrame(this.queuedPass, first.start, first.startToken);
     } catch (error) {
       this.disconnectMix();
       throw error;
@@ -140,60 +206,128 @@ export class PreviewTransport {
     }
   }
 
-  update(): Position | undefined {
+  update(checkOutput?: () => void): Position | undefined {
     const nowFrame = this.clock();
     const elapsed = Math.max(0, nowFrame - this.origin);
     for (const voice of this.voices) {
       if (voice.endFrame <= nowFrame) this.forget(voice);
     }
 
-    const horizon = nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate);
-    let hold = this.holds[this.nextHold];
+    const { holds, looping, length, clock } = this.timeline;
+    const horizon = checkedFrame(nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate));
+    let hold = holds[this.nextHold];
     while (hold) {
-      const start = this.passStart + hold.start;
+      const pass = this.queuedPass;
+      const start = this.outputFrame(pass, hold.start, hold.startToken);
       if (start < nowFrame) throw new Error(UNDERRUN);
       if (start >= horizon || this.voices.size >= MAX_QUEUED_VOICES) break;
-      this.sound(hold, start, this.passStart + hold.end);
+      const end = this.outputFrame(pass, hold.end, hold.endToken);
+      this.sound(hold, start, end, checkOutput);
       this.nextHold += 1;
-      if (this.looping && this.nextHold === this.holds.length) {
+      if (looping && this.nextHold === holds.length) {
         this.nextHold = 0;
-        this.passStart += this.length;
+        this.queuedPass = clock.atPass(checkedFrame(pass.index + 1));
       }
-      hold = this.holds[this.nextHold];
+      hold = holds[this.nextHold];
     }
 
-    if (!this.looping && elapsed >= this.length) return undefined;
-    const frame = this.from + (this.looping ? elapsed % this.length : elapsed);
-    // Absolute bar ends are ordered. Search again after each wrap, independently
-    // of the scheduling cursor, which can already be queuing the next pass.
-    let low = this.firstBar;
-    let high = this.bars.length;
+    if (!looping && elapsed >= length) return undefined;
+    const position = this.position(clock.atElapsed(elapsed), elapsed, nowFrame >= this.origin);
+    if (!this.connected) this.attach(checkOutput);
+    return position;
+  }
+
+  private attach(checkOutput?: () => void): void {
+    // A native connection may stall or finish after a reentrant Stop.
+    // Keep the intended mix silent until both sides of that call pass admission.
+    const { node } = this.master;
+    this.master.silence();
+    this.attachmentTime(checkOutput);
+    try {
+      node.connect(this.context.destination);
+      this.master.restore(this.attachmentTime(checkOutput));
+      this.connected = true;
+    } catch (error) {
+      node.disconnect();
+      throw error;
+    }
+  }
+
+  private attachmentTime(checkOutput?: () => void): number {
+    const { currentTime, sampleRate } = this.context;
+    checkedFrame(Math.round(currentTime * sampleRate));
+    checkOutput?.();
+    if (this.firstAttack !== undefined && currentTime > this.firstAttack / sampleRate) {
+      throw new Error(UNDERRUN);
+    }
+    return currentTime;
+  }
+
+  private outputFrame(pass: FramePass, frame: number, token: number): number {
+    return checkedFrame(this.origin + pass.start + PreviewClock.within(pass, frame, token));
+  }
+
+  private position(pass: FramePass, elapsed: number, afterLead: boolean): Position {
+    const { bars, first, last, from, tokens, contexts, percent, compatibility, endFrame } = this.timeline;
+    const frame = from + (elapsed - pass.start);
+    const project = (edge: number, token = 0) => PreviewClock.within(pass, edge, token);
+    const barEnd = (bar: PreviewBar, index: number) => project(bar.end, tokens?.bars[index - first + 1]);
+    // The audible pass is independent of the queue, which can already be on the next pass.
+    let low = first;
+    let high = last + 1;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      const at = this.bars[middle];
-      if (at && frame >= at.end) low = middle + 1;
+      const at = bars[middle];
+      if (at && frame >= barEnd(at, middle)) low = middle + 1;
       else high = middle;
     }
-    const bar = this.bars[low];
-    if (!bar || frame < bar.start) throw new Error("MIDI preview has no bar at this position.");
-    const anchors = nowFrame >= this.origin ? this.cursor?.[low] : undefined;
-    const context = nowFrame >= this.origin ? this.contexts?.[low] : undefined;
-    const performed = context && performedAt(context, frame);
+    const bar = bars[low];
+    if (!bar || low > last) throw new Error("MIDI preview has no bar at this position.");
+    const start = project(bar.start, tokens?.bars[low - first]);
+    if (frame < start) throw new Error("MIDI preview has no bar at this position.");
+    const anchors = afterLead ? this.anchorsAt(low, pass) : undefined;
+    const context = afterLead ? contexts?.[low] : undefined;
+    const cuts = tokens?.context?.[low - first];
+    const performed = context && performedAt(context, frame, (edge, index) => project(edge, cuts?.[index]));
+    if (performed && this.tempo?.authored !== performed.quarterTempo) {
+      this.tempo = { authored: performed.quarterTempo, effective: effectiveTempo(performed.quarterTempo, percent) };
+    }
     return {
       bar: bar.number,
-      progress: (frame - bar.start) / (bar.end - bar.start),
-      ...(performed ? { performed } : {}),
+      progress: (frame - start) / (barEnd(bar, low) - start),
+      ...(compatibility ? { compatibility: true } : {}),
+      ...(performed && this.tempo ? { performed: { meter: performed.meter, quarterTempo: this.tempo.effective } } : {}),
       ...(anchors
         ? {
             cursor: {
               occurrence: low,
               frame,
               anchors,
-              timing: { rate: this.context.sampleRate, endFrame: this.endFrame },
+              timing: { rate: this.context.sampleRate, endFrame },
             },
           }
-        : {}),
+        : afterLead && this.timeline.scoped
+          ? { time: { frame, rate: this.context.sampleRate, endFrame } }
+          : {}),
     };
+  }
+
+  private anchorsAt(occurrence: number, pass: FramePass): NonNullable<Preview["cursor"]>[number] | undefined {
+    const anchors = this.timeline.cursor?.[occurrence];
+    const tokens = this.timeline.tokens?.cursor?.[occurrence - this.timeline.first];
+    if (!anchors || !tokens) return anchors;
+    if (this.anchored?.pass !== pass.index || this.anchored.occurrence !== occurrence) {
+      this.anchored = {
+        pass: pass.index,
+        occurrence,
+        anchors: anchors.map(([onset, frame, fraction], index) => {
+          const token = tokens[index];
+          if (token === undefined) throw invalidPractice();
+          return [onset, PreviewClock.within(pass, frame, token), fraction];
+        }),
+      };
+    }
+    return this.anchored.anchors;
   }
 
   dispose(): void {
@@ -222,10 +356,10 @@ export class PreviewTransport {
   }
 
   private clock(): number {
-    return Math.round(this.context.currentTime * this.context.sampleRate);
+    return checkedFrame(Math.round(this.context.currentTime * this.context.sampleRate));
   }
 
-  private sound(hold: PreviewHold, startFrame: number, endFrame: number): void {
+  private sound(hold: PreviewHold, startFrame: number, endFrame: number, beforeStart?: () => void): void {
     const bus = this.buses.get(hold.part);
     if (!bus) throw new Error("MIDI preview returned an invalid track route.");
     const { sampleRate } = this.context;
@@ -263,6 +397,7 @@ export class PreviewTransport {
       envelope.connect(bus.right.node);
       // The audio clock may advance while this voice is being set up.
       if (this.context.currentTime > start) throw new Error(UNDERRUN);
+      beforeStart?.();
       source.start(start);
       started = true;
       source.stop(end);
@@ -316,8 +451,10 @@ export function transportFor(
   loop: PreviewLoop,
   level = 1,
   mix?: TrackMix,
+  scope?: PracticeScope,
+  beforeGraph?: () => void,
 ): PreviewTransport {
-  const { holds: effectiveHolds, polyphony, parts } = validate(preview, context.sampleRate);
+  const { holds: effectiveHolds, polyphony, parts } = validate(preview, context.sampleRate, scope !== undefined);
   const firstBar = preview.bars.findIndex((bar) => bar.number === startBar);
   const bar = preview.bars[firstBar];
   if (!bar) throw new Error("This bar has no performed occurrence.");
@@ -327,20 +464,33 @@ export function transportFor(
   if (!Number.isSafeInteger(count) || count < 1 || count > MAX_BAR_RANGE) {
     throw new Error(`Select between 1 and ${MAX_BAR_RANGE} bars to loop.`);
   }
-  let lastBar = bar;
+  let last = firstBar;
+  let to = bar.end;
   for (let offset = 1; offset < count; offset += 1) {
     const next = preview.bars[firstBar + offset];
     if (next?.number !== startBar + offset) {
       throw new Error(`Bars ${startBar}–${lastNumber} are not consecutive from the first performed bar ${startBar}.`);
     }
-    lastBar = next;
+    last = firstBar + offset;
+    to = next.end;
   }
   const from = bar.start;
-  const to = looping ? lastBar.end : preview.endFrame;
+  if (!looping) {
+    last = preview.bars.length - 1;
+    to = preview.endFrame;
+  }
   const holds = effectiveHolds.flatMap((hold) =>
     hold.end <= from || hold.start >= to
       ? []
-      : [{ ...hold, start: Math.max(hold.start, from) - from, end: Math.min(hold.end, to) - from }],
+      : [
+          {
+            ...hold,
+            start: Math.max(hold.start, from) - from,
+            end: Math.min(hold.end, to) - from,
+            startToken: 0,
+            endToken: 0,
+          },
+        ],
   );
   if (looping && holds.length === 0) {
     throw new Error(
@@ -350,22 +500,64 @@ export function transportFor(
   if (holds.some((hold) => hold.end - hold.start === 1)) {
     throw new Error("MIDI preview cannot play a note that lasts only one output frame.");
   }
-  return new PreviewTransport(
-    context,
-    preview.bars,
-    firstBar,
+  const received =
+    scope || Object.hasOwn(preview, "practice")
+      ? verifiedPractice(scope, preview.practice, firstBar, last, polyphony)
+      : undefined;
+  const length = to - from;
+  const phase = received?.mode === "fractional" ? received.phase : undefined;
+  const selectedBars = preview.bars.slice(firstBar, last + 1);
+  const projection =
+    received?.mode === "fractional"
+      ? checkedPhase(received.phase, selectedBars, effectiveHolds, received.peak, deadStrokeFrames(context.sampleRate))
+      : undefined;
+  let cursor = validCursor(preview.cursor, preview.bars);
+  let contexts = validContexts(preview.context, preview.bars);
+  let tokens: Timeline["tokens"];
+  if (phase && projection) {
+    tokens = {
+      bars: projection.tokens,
+      cursor: optionalTokens(
+        phase.cursor,
+        cursor?.slice(firstBar, last + 1),
+        selectedBars,
+        projection.tokens,
+        projection.denominator,
+        (anchors) => anchors.map((anchor) => anchor[1]),
+        true,
+      ),
+      context: optionalTokens(
+        phase.context,
+        contexts?.slice(firstBar, last + 1),
+        selectedBars,
+        projection.tokens,
+        projection.denominator,
+        (context) => context.cuts.map((cut) => cut[0]),
+        false,
+      ),
+    };
+    if (!tokens.cursor) cursor = undefined;
+    if (!tokens.context) contexts = undefined;
+  }
+  const timeline: Timeline = {
+    bars: preview.bars,
+    first: firstBar,
+    last,
     from,
-    to - from,
-    holds,
+    length,
     looping,
-    polyphony,
-    level,
-    parts,
-    mix,
-    preview.endFrame,
-    validCursor(preview.cursor, preview.bars),
-    validContexts(preview.context, preview.bars),
-  );
+    holds: projection?.holds ?? holds,
+    endFrame: preview.endFrame,
+    percent: scope?.percent ?? DEFAULT_PREVIEW_SPEED,
+    compatibility: received?.mode === "compatibility",
+    scoped: received !== undefined,
+    clock: new PreviewClock(length, projection),
+    cursor,
+    contexts,
+    ...(tokens ? { tokens } : {}),
+  };
+  beforeGraph?.();
+  return new PreviewTransport(context, timeline, received?.peak ?? polyphony, level, parts, mix);
 }
 
 function validPart(part: unknown): part is string {
@@ -410,49 +602,64 @@ function trackLevels(settings: ReturnType<TrackMix["get"]>, soloed: boolean): re
 function validate(
   preview: Preview,
   rate: number,
+  scoped: boolean,
 ): { holds: PreviewHold[]; polyphony: number; parts: ReadonlySet<string> } {
   const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
-  const integer = (value: number, min: number, max: number) =>
-    Number.isSafeInteger(value) && value >= min && value <= max;
   if (
+    !isRecord(preview) ||
+    Object.hasOwn(preview, "phase") ||
     preview.rate !== rate ||
     !integer(rate, 32_000, 192_000) ||
     !integer(preview.endFrame, 1, rate * 600) ||
+    !Array.isArray(preview.holds) ||
     !integer(preview.holds.length, 1, 16_384) ||
+    !Array.isArray(preview.bars) ||
     !integer(preview.bars.length, 1, MAX_PERFORMED_BARS)
   ) {
     throw invalid();
   }
   let end = 0;
   for (const bar of preview.bars) {
-    if (bar.start !== end || !integer(bar.end, end + 1, preview.endFrame) || !integer(bar.number, 1, 65_536)) {
+    if (
+      !isRecord(bar) ||
+      bar.start !== end ||
+      !integer(bar.end, end + 1, preview.endFrame) ||
+      !integer(bar.number, 1, 65_536)
+    ) {
       throw invalid();
     }
     end = bar.end;
   }
   if (end !== preview.endFrame) throw invalid();
 
-  // Validate raw intervals before capping Dead at its original attack. Slicing
-  // and normalization both use this audible interval.
+  // Scoped replies already cap Dead at its original attack. Older previews
+  // still need the cap before slicing and normalization.
   const strokeFrames = deadStrokeFrames(rate);
   let priorStart = 0;
   const parts = new Set<string>();
-  const holds = preview.holds.map((hold) => {
-    if (!hold || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
-    parts.add(hold.part);
+  const holds: PreviewHold[] = [];
+  for (const hold of preview.holds) {
+    if (!isRecord(hold) || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
+    const { part, key, velocity, start, end, dead } = hold;
+    parts.add(part);
     if (parts.size > MAX_SOUNDING_PARTS) throw new Error("MIDI preview has more than 32 sounding tracks.");
     if (
-      ("dead" in hold && hold.dead !== true) ||
-      !integer(hold.key, 0, 127) ||
-      !integer(hold.velocity, 1, 127) ||
-      !integer(hold.start, priorStart, preview.endFrame) ||
-      !integer(hold.end, hold.start + 1, preview.endFrame)
+      (Object.hasOwn(hold, "dead") && dead !== true) ||
+      !integer(key, 0, 127) ||
+      !integer(velocity, 1, 127) ||
+      !integer(start, priorStart, preview.endFrame) ||
+      !integer(end, start + 1, preview.endFrame)
     ) {
       throw invalid();
     }
-    priorStart = hold.start;
-    return hold.dead === true ? { ...hold, end: Math.min(hold.end, hold.start + strokeFrames) } : hold;
-  });
+    if (scoped && dead === true && end > start + strokeFrames) throw invalid();
+    priorStart = start;
+    holds.push(
+      dead === true
+        ? { part, key, velocity, start, end: Math.min(end, start + strokeFrames), dead }
+        : { part, key, velocity, start, end },
+    );
+  }
 
   // Release before attack at a shared frame. Normalize for this score's
   // maximum possible number of simultaneous voices, including duplicate keys
@@ -468,7 +675,11 @@ function validate(
   return { holds, polyphony, parts };
 }
 
-function performedAt(context: PreviewBarContext, frame: number): PerformedContext | undefined {
+function performedAt(
+  context: PreviewBarContext,
+  frame: number,
+  project: (edge: number, index: number) => number,
+): PerformedContext | undefined {
   const { meter, cuts } = context;
   // The checked first cut is at the bar start. Search for the last cut that has occurred.
   let low = 0;
@@ -476,7 +687,7 @@ function performedAt(context: PreviewBarContext, frame: number): PerformedContex
   while (low + 1 < high) {
     const middle = (low + high) >>> 1;
     const cut = cuts[middle];
-    if (cut && cut[0] <= frame) low = middle;
+    if (cut && project(cut[0], middle) <= frame) low = middle;
     else high = middle;
   }
   const cut = cuts[low];
@@ -508,7 +719,12 @@ function validContexts(contexts: unknown, bars: readonly PreviewBar[]): Preview[
     for (const cut of cuts) {
       if (!Array.isArray(cut) || cut.length !== 2) return undefined;
       const [frame, quarterTempo] = cut;
-      if (!Number.isSafeInteger(frame) || frame <= last || frame >= bar.end || !validQuarterTempo(quarterTempo)) {
+      if (
+        !Number.isSafeInteger(frame) ||
+        frame <= last ||
+        frame >= bar.end ||
+        !wireRational(quarterTempo, MAX_QUARTER_TEMPO_LENGTH, false)
+      ) {
         return undefined;
       }
       last = frame;
@@ -532,25 +748,25 @@ function validMeter(meter: unknown): boolean {
   );
 }
 
-function validQuarterTempo(rate: unknown): boolean {
+type Rational = readonly [numerator: bigint, denominator: bigint];
+
+function wireRational(text: unknown, limit: number, allowZero: boolean): Rational | undefined {
   if (
-    typeof rate !== "string" ||
-    rate.length > MAX_QUARTER_TEMPO_LENGTH ||
-    /^[1-9][0-9]*(?:\/[1-9][0-9]*)?$/.exec(rate)?.[0] !== rate
+    typeof text !== "string" ||
+    text.length > limit ||
+    /^(?:0|[1-9][0-9]*(?:\/[1-9][0-9]*)?)$/.exec(text)?.[0] !== text ||
+    (!allowZero && text === "0")
   ) {
-    return false;
+    return undefined;
   }
-  const [whole, fraction] = rate.split("/");
-  if (!whole) return false;
-  let numerator = BigInt(whole);
-  if (numerator > 9_223_372_036_854_775_807n) return false;
-  if (fraction === undefined) return true;
-  let denominator = BigInt(fraction);
-  if (denominator < 2n || denominator > 18_446_744_073_709_551_615n) return false;
-  while (denominator !== 0n) {
-    [numerator, denominator] = [denominator, numerator % denominator];
-  }
-  return numerator === 1n;
+  const [whole = "0", fraction] = text.split("/");
+  const numerator = BigInt(whole);
+  if (numerator > 9_223_372_036_854_775_807n) return undefined;
+  if (fraction === undefined) return [numerator, 1n];
+  const denominator = BigInt(fraction);
+  return denominator >= 2n && denominator <= 18_446_744_073_709_551_615n && gcd(numerator, denominator) === 1n
+    ? [numerator, denominator]
+    : undefined;
 }
 
 /** A malformed or unavailable display map leaves the audio plan intact. */
@@ -563,15 +779,14 @@ function validCursor(cursor: unknown, bars: readonly PreviewBar[]): Preview["cur
     remaining -= anchors.length;
     let lastFrame = bar.start - 1;
     let lastFraction = -1;
-    const onsets = new Set<string>();
+    let previous: Rational | undefined;
     for (const anchor of anchors) {
       if (!Array.isArray(anchor) || anchor.length !== 3) return undefined;
       const [onset, frame, fraction] = anchor;
+      const rational = wireRational(onset, MAX_ONSET_LENGTH, true);
       if (
-        typeof onset !== "string" ||
-        onset.length === 0 ||
-        onset.length > MAX_ONSET_LENGTH ||
-        onsets.has(onset) ||
+        !rational ||
+        (previous && rational[0] * previous[1] <= previous[0] * rational[1]) ||
         typeof frame !== "number" ||
         !Number.isSafeInteger(frame) ||
         frame <= lastFrame ||
@@ -584,7 +799,7 @@ function validCursor(cursor: unknown, bars: readonly PreviewBar[]): Preview["cur
       ) {
         return undefined;
       }
-      onsets.add(onset);
+      previous = rational;
       lastFrame = frame;
       lastFraction = fraction;
     }

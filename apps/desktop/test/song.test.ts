@@ -335,7 +335,7 @@ test.each(["unavailable library", "dirty Open"])("Play replaces an obsolete %s e
   const launched = editor.play();
   expect(play).toHaveBeenCalledOnce();
   await launched;
-  expect(editor.playback()).toEqual({ ...playing, loop: false });
+  expect(editor.playback()).toEqual({ ...playing, loop: false, speed: 100 });
   expect(editor.project().error).toBeNull();
 
   await editor.saveProject();

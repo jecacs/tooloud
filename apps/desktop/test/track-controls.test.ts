@@ -37,7 +37,14 @@ function deferredPreview() {
   return { promise, release };
 }
 
-const plan = (call: PreviewCall): Preview => ({ ...call, endFrame: 1, holds: [], bars: [] });
+const plan = ({ session, revision, rate }: PreviewCall): Preview => ({
+  session,
+  revision,
+  rate,
+  endFrame: 1,
+  holds: [],
+  bars: [],
+});
 
 test("per-part listening changes publish only to that row and survive score edits, Undo, Save and navigation", async () => {
   const submit = vi.fn(rust.submit);

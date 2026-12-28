@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Editor } from "../src/editor/editor.ts";
 import type { Preview, PreviewCall } from "../src/playback/player.ts";
 import type { Page, ScoreChoice } from "../src/session/protocol.ts";
+import { integralPreview } from "./preview-fixture.ts";
 
 const step = { base: "quarter", dots: 0, tuplet: null } as const;
 
@@ -53,10 +54,11 @@ function deferred<T>() {
 }
 
 function preview(call: PreviewCall): Preview {
+  const bars = [{ number: 1, start: 0, end: 4800 }];
   return {
-    ...call,
+    ...integralPreview(call, bars, 2),
     endFrame: 4800,
-    bars: [{ number: 1, start: 0, end: 4800 }],
+    bars,
     holds: [
       { part: "part", key: 64, velocity: 80, start: 0, end: 2400 },
       { part: "part", key: 67, velocity: 80, start: 0, end: 2400 },

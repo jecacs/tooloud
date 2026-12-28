@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { Player, type Preview, type PreviewCall, type PreviewHold } from "../src/playback/player.ts";
+import { integralPreview } from "./preview-fixture.ts";
 
 class Gain {
   readonly gain = {
@@ -127,7 +128,14 @@ const dead = (key: number, end: number, velocity = 80) => ({ ...onset(key, end, 
 
 function oneBar(call: PreviewCall, holds: readonly PreviewHold[]): Preview {
   const endFrame = call.rate * 2;
-  return { ...call, endFrame, bars: [{ number: 1, start: 0, end: endFrame }], holds };
+  return {
+    session: call.session,
+    revision: call.revision,
+    rate: call.rate,
+    endFrame,
+    bars: [{ number: 1, start: 0, end: endFrame }],
+    holds,
+  };
 }
 
 async function reach(output: Output, frame: number) {
@@ -223,19 +231,20 @@ test("plays pitched holds without allocating a noise buffer", async () => {
 
 test("clips a Dead stroke at loop entry and the exclusive edge and schedules another at wrap", async () => {
   const changed = vi.fn();
+  const bars = [
+    { number: 1, start: 0, end: 4800 },
+    { number: 2, start: 4800, end: 9600 },
+    { number: 3, start: 9600, end: 14_400 },
+  ];
   const player = new Player(
     async (call) => ({
-      ...call,
+      ...integralPreview(call, bars, 1),
       endFrame: 14_400,
       holds: [
         { ...dead(64, 5000), start: 4700 },
         { ...dead(67, 10_200), start: 9550 },
       ],
-      bars: [
-        { number: 1, start: 0, end: 4800 },
-        { number: 2, start: 4800, end: 9600 },
-        { number: 3, start: 9600, end: 14_400 },
-      ],
+      bars,
       cursor: [
         [
           ["0", 0, 0],
@@ -314,15 +323,16 @@ test.each([
 );
 
 test.each([false, true])("a slice at frame 4000 omits the expired Dead tail with loop=%s", async (loop) => {
+  const bars = [
+    { number: 1, start: 0, end: 4000 },
+    { number: 2, start: 4000, end: 8000 },
+  ];
   const player = new Player(
     async (call) => ({
-      ...call,
+      ...integralPreview(call, bars, 1),
       endFrame: 8000,
-      bars: [
-        { number: 1, start: 0, end: 4000 },
-        { number: 2, start: 4000, end: 8000 },
-      ],
-      holds: [dead(64, 6000), { ...onset(64, 7000), start: 4000 }],
+      bars,
+      holds: [dead(64, call.practice ? 2880 : 6000), { ...onset(64, 7000), start: 4000 }],
     }),
     vi.fn(),
   );
@@ -336,15 +346,16 @@ test.each([false, true])("a slice at frame 4000 omits the expired Dead tail with
 });
 
 test("a straddling Dead stroke sounds only until its original audible end at entry and wrap", async () => {
+  const bars = [
+    { number: 1, start: 0, end: 2800 },
+    { number: 2, start: 2800, end: 6400 },
+  ];
   const player = new Player(
     async (call) => ({
-      ...call,
+      ...integralPreview(call, bars, 1),
       endFrame: 6400,
-      bars: [
-        { number: 1, start: 0, end: 2800 },
-        { number: 2, start: 2800, end: 6400 },
-      ],
-      holds: [{ ...dead(64, 6200), start: 200 }],
+      bars,
+      holds: [{ ...dead(64, 3080), start: 200 }],
     }),
     vi.fn(),
   );

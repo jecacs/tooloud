@@ -595,8 +595,8 @@ pub use service::{
 };
 pub use spelling::KeySignature;
 pub use tempo::{
-    ElapsedTime, OutputFrame, PerformancePosition, SampleRate, TempoChange, TempoError, TempoMap,
-    TempoMark,
+    ElapsedTime, FrameProjection, FrameProjectionError, OutputFrame, PerformancePosition,
+    RecurringFrames, RecurringPoint, SampleRate, TempoChange, TempoError, TempoMap, TempoMark,
 };
 pub use timeline::{
     BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, SectionLabel,

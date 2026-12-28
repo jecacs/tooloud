@@ -113,7 +113,9 @@ test("keyboard and pointer actions target stable sessions and restore focus", as
     true,
   );
   await page.keyboard.press("Tab");
-  expect(await page.getByRole("combobox").evaluate((el) => el === document.activeElement)).toBe(true);
+  expect(
+    await page.getByRole("combobox", { name: "Examples", exact: true }).evaluate((el) => el === document.activeElement),
+  ).toBe(true);
   await two.focus();
   await page.keyboard.press("Shift+F10");
   expect(await page.getByRole("menuitem", { name: "Save" }).evaluate((el) => el === document.activeElement)).toBe(true);

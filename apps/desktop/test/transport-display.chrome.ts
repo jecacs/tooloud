@@ -236,7 +236,7 @@ test("playback outside the edit window shows the performed meter with Follow off
     expect(await display.getByText("Bar 17", { exact: true }).isVisible()).toBe(true);
     expect(await display.getByText("4/4", { exact: true }).isVisible()).toBe(true);
     expect(await display.locator(".preview-time").isVisible()).toBe(false);
-    expect(await display.locator(".preview-tempo").isVisible()).toBe(false);
+    expect(await display.getByText("♩ = 120", { exact: true }).isVisible()).toBe(true);
     expect(await clippedReadout(display)).toEqual([]);
     expect(await window.text()).toMatch(/^Bar 1, beat 1,/);
     expect(calls.filter((call) => call === "preview" || call === "read" || call === "submit")).toEqual(["preview"]);
@@ -330,11 +330,12 @@ test("the mounted transport uses simulated step context across follow, end and a
     const meter = display.locator(".preview-meter");
     const tempo = display.locator(".preview-tempo");
     const lead = 1440;
-    const facts = async (label: string, rate: string) => {
+    const facts = async (label: string, rate: string, authored = false) => {
       await expect.poll(() => meter.getAttribute("title")).toBe(`Meter ${label}`);
       expect(await meter.getByText(label, { exact: true }).isVisible()).toBe(true);
-      expect(await tempo.innerText()).toBe(`♩ = ${rate}`);
-      expect(await tempo.getAttribute("title")).toBe(`♩ = ${rate}`);
+      const tempoText = `${authored ? "Authored " : ""}♩ = ${rate}`;
+      expect(await tempo.innerText()).toBe(tempoText);
+      expect(await tempo.getAttribute("title")).toBe(tempoText);
     };
 
     await facts("4/4", "120");
@@ -342,7 +343,7 @@ test("the mounted transport uses simulated step context across follow, end and a
     await expect.poll(() => position.innerText()).toBe("Bar 1");
     await follow.click();
     await tick(lead - 1);
-    await facts("4/4", "120");
+    await facts("4/4", "120", true);
     expect(await display.locator(".preview-time").count()).toBe(0);
     await tick(lead);
     await facts("3/4", "90");
@@ -375,8 +376,8 @@ test("the mounted transport uses simulated step context across follow, end and a
     await play.click();
     await expect.poll(() => previews).toBe(2);
     expect(await position.innerText()).toBe("Starting…");
-    expect(await tempo.innerText()).toBe("♩ = 120");
-    expect(await tempo.getAttribute("title")).toBe("♩ = 120");
+    expect(await tempo.innerText()).toBe("Authored ♩ = 120");
+    expect(await tempo.getAttribute("title")).toBe("Authored ♩ = 120");
     await stop.click();
     await facts("4/4", "120");
     await play.click();
@@ -469,7 +470,7 @@ async function expectTransportFit(transport: Locator) {
     await transport.evaluate((node) => {
       if (!node.parentElement) throw new Error("Missing toolbar.");
       const toolbar = node.parentElement.getBoundingClientRect();
-      const rects = Array.from(node.querySelectorAll("button, .playback-position"), (element) =>
+      const rects = Array.from(node.querySelectorAll("button, select, .playback-position"), (element) =>
         element.getBoundingClientRect(),
       );
       return {

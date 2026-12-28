@@ -14,6 +14,11 @@ use crate::names::Table;
 
 mod context;
 mod cursor;
+mod practice;
+mod timing;
+
+use practice::{Practice, PracticeRequest};
+use timing::Timing;
 
 const MAX_HOLDS: usize = 16_384;
 const MAX_BARS: usize = 4_096;
@@ -22,11 +27,32 @@ const MAX_VOICES: usize = 64;
 const MAX_PARTS: usize = 32;
 const DEAD_STROKE_MILLISECONDS: u32 = 60;
 
+// Compact success envelope, including separators. A part name has at most
+// 79 ASCII bytes (UUID, session prefix, two decimal indexes and a kind).
+// Frames have nine digits, authored quarter rates 40 characters and local
+// positions 41. A finite JSON float uses at most 24 bytes. A phase token has
+// at most 16 digits. Header room covers the bounded session/revision names,
+// both wrappers and all array fields. Each list has a construction bound.
+const _: () = assert!(
+    2_048
+        + 162 * MAX_HOLDS
+        + (51 + 44 + 3) * MAX_BARS
+        + 55 * context::MAX_CUTS
+        + 81 * cursor::MAX_PAIRS
+        + 36 * MAX_HOLDS
+        + 17 * (practice::MAX_LOOP_BARS + 1 + context::MAX_CUTS + cursor::MAX_PAIRS)
+        + 6 * practice::MAX_LOOP_BARS
+        < 8 * 1024 * 1024
+);
+
 #[derive(Debug, Deserialize)]
 pub struct PreviewCall {
     pub session: String,
     pub revision: String,
     pub rate: u32,
+    /// Optional captured practice scope. Omit for an ordinary linear preview.
+    #[serde(default, deserialize_with = "practice::present")]
+    pub practice: Option<PracticeRequest>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,6 +68,8 @@ pub struct Preview {
     context: Option<Vec<context::BarContext>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<cursor::Cursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    practice: Option<Practice>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -78,7 +106,12 @@ pub(crate) fn prepare(
                 "MIDI preview supports output rates from 32 to 192 kHz.",
             )
         })?;
+    if let Some(practice) = call.practice {
+        practice.validate()?;
+    }
+    let percent = call.practice.map_or(100, PracticeRequest::percent);
     let timeline = project.timeline();
+    let placement = Timing::new(timeline.tempo(), rate, percent)?;
     if timeline.occurrences().len() > MAX_BARS {
         return Err(limit("4,096 performed bars"));
     }
@@ -94,11 +127,8 @@ pub(crate) fn prepare(
         ));
     }
 
-    let end = timeline
-        .tempo()
-        .frame(timeline.end(), rate)
-        .map_err(|_| timing())?;
-    if end.get() > i64::from(rate.hertz() * MAX_SECONDS) {
+    let end = placement.output_frame(timeline.end())?;
+    if end.get() > i64::from(rate.hertz()) * i64::from(MAX_SECONDS) {
         return Err(limit("10 minutes"));
     }
     let end_frame = frame(end)?;
@@ -184,8 +214,8 @@ pub(crate) fn prepare(
         .iter()
         .map(|hold| {
             let part = origin(hold, plan.notes(), &part_by_route)?;
-            let start = frame(hold.first_frame)?;
-            let end = frame(hold.end_frame)?;
+            let start = placement.planned(hold.start, hold.first_frame)?;
+            let end = placement.planned(hold.end, hold.end_frame)?;
             Ok(Hold {
                 part: part.to_owned(),
                 key: hold.key,
@@ -200,7 +230,6 @@ pub(crate) fn prepare(
             })
         })
         .collect::<Result<Vec<_>, CallError>>()?;
-    check_polyphony(&holds)?;
 
     let numbers = timeline
         .measures()
@@ -208,9 +237,11 @@ pub(crate) fn prepare(
         .enumerate()
         .map(|(i, bar)| (bar.id(), i + 1))
         .collect::<HashMap<_, _>>();
+    let mut positions = Vec::with_capacity(timeline.occurrences().len() + 1);
     let mut bars: Vec<Bar> = Vec::with_capacity(timeline.occurrences().len());
-    for (occurrence, start) in timeline.occurrences() {
-        let start = frame(timeline.tempo().frame(start, rate).map_err(|_| timing())?)?;
+    for (occurrence, at) in timeline.occurrences() {
+        let start = placement.at(at)?;
+        positions.push(at);
         if let Some(previous) = bars.last_mut() {
             previous.end = start;
         }
@@ -220,11 +251,42 @@ pub(crate) fn prepare(
             end: end_frame,
         });
     }
-    if bars.iter().any(|bar| bar.start >= bar.end) {
-        return Err(timing());
+    positions.push(timeline.end());
+    verify_frames(&holds, &bars, end_frame)?;
+    let peak = peak(&holds)?;
+    let (mut practice, clock) = match call.practice {
+        Some(request) => {
+            let (practice, clock) = practice::project(
+                request,
+                practice::Input {
+                    timing: &placement,
+                    positions: &positions,
+                    bars: &bars,
+                    planned: plan.holds(),
+                    holds: &holds,
+                    stroke_frames,
+                    peak,
+                },
+            )?;
+            (Some(practice), clock)
+        }
+        None => (None, None),
+    };
+    let display = timing::Display {
+        timing: &placement,
+        positions: &positions,
+        bars: &bars,
+        clock: clock.as_ref(),
+    };
+    let (context, context_phase) = context::build(timeline, &plan, &display).unzip();
+    let (cursor, cursor_phase) = cursor::build(project, &plan, &display).unzip();
+    if let Some(phase) = practice
+        .as_mut()
+        .and_then(|practice| practice.phase.as_mut())
+    {
+        phase.context = context_phase;
+        phase.cursor = cursor_phase;
     }
-    let context = context::build(timeline, &plan, &bars);
-    let cursor = cursor::build(project, &plan, rate, &bars);
 
     Ok(Preview {
         session: call.session,
@@ -235,6 +297,7 @@ pub(crate) fn prepare(
         bars,
         context,
         cursor,
+        practice,
     })
 }
 
@@ -264,16 +327,46 @@ fn route_error() -> CallError {
     )
 }
 
-fn check_polyphony(holds: &[Hold]) -> Result<(), CallError> {
-    let mut ends = holds.iter().map(|hold| hold.end).collect::<Vec<_>>();
-    ends.sort_unstable();
-    for (i, hold) in holds.iter().enumerate() {
-        let ended = ends.partition_point(|&end| end <= hold.start);
-        if i + 1 - ended > MAX_VOICES {
-            return Err(limit("64 simultaneous voices"));
+fn verify_frames(holds: &[Hold], bars: &[Bar], end: u32) -> Result<(), CallError> {
+    let mut previous = 0;
+    for hold in holds {
+        if hold.start < previous || hold.start >= hold.end || hold.end > end {
+            return Err(timing());
         }
+        previous = hold.start;
+    }
+    previous = 0;
+    for bar in bars {
+        if bar.start != previous
+            || bar.start >= bar.end
+            || bar.end > end
+            || !(1..=practice::MAX_BAR_NUMBER).contains(&bar.number)
+        {
+            return Err(timing());
+        }
+        previous = bar.end;
+    }
+    if previous != end {
+        return Err(timing());
     }
     Ok(())
+}
+
+fn peak(holds: &[Hold]) -> Result<usize, CallError> {
+    let mut ends = holds.iter().map(|hold| hold.end).collect::<Vec<_>>();
+    ends.sort_unstable();
+    let mut peak = 0;
+    let mut released = 0;
+    for (i, hold) in holds.iter().enumerate() {
+        while ends.get(released).is_some_and(|&end| end <= hold.start) {
+            released += 1;
+        }
+        peak = peak.max(i + 1 - released);
+    }
+    if peak > MAX_VOICES {
+        return Err(limit("64 simultaneous voices"));
+    }
+    Ok(peak)
 }
 
 fn frame(frame: OutputFrame) -> Result<u32, CallError> {

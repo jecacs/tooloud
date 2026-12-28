@@ -85,6 +85,7 @@ fn compile(project: &Project, rate: u32) -> Result<Preview, CallError> {
             session: names.session,
             revision: project.revision().get().to_string(),
             rate,
+            practice: None,
         },
     )
 }
@@ -1172,9 +1173,9 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         end: 200,
         dead: false,
     });
-    check_polyphony(&adjacent).unwrap();
+    peak(&adjacent).unwrap();
     assert!(
-        check_polyphony(&holds(65))
+        peak(&holds(65))
             .unwrap_err()
             .message
             .contains("64 simultaneous voices")
@@ -1255,3 +1256,139 @@ fn refuses_a_bar_or_note_that_rounds_to_zero_output_frames() {
         "previewTiming"
     );
 }
+
+#[test]
+fn practice_step_wire_fixture() {
+    let timeline = Timeline::new([
+        Measure::with_time_signature(bar(1), TimeSignature::new(3, 4).unwrap()),
+        Measure::with_time_signature(bar(2), TimeSignature::new(4, 4).unwrap()),
+    ])
+    .unwrap()
+    .with_tempo(
+        TempoMap::new([(0, 137), (3, 113), (4, 131), (5, 120)].map(|(at, tempo)| {
+            TempoChange::new(q(at), TempoMark::quarter(q(tempo).quarters()).unwrap())
+        }))
+        .unwrap(),
+    );
+    let piano = part(
+        1,
+        InstrumentAssignment::piano(),
+        &[voice(
+            1,
+            [Step::C, Step::E, Step::G, Step::D]
+                .into_iter()
+                .enumerate()
+                .map(|(index, pitch)| {
+                    let id = (index + 1) as u128;
+                    event(
+                        id,
+                        2,
+                        index as i64,
+                        NoteValue::Quarter,
+                        &[pitched(id, pitch)],
+                    )
+                }),
+        )],
+    );
+    let (mut host, page) = open(project(timeline, &[piano], &[]), 2);
+    let read = json!({
+        "call":"read","session":page.score.session,
+        "page":{"first":1,"count":2,"voice":1,"step":{"base":"quarter","dots":0}}
+    });
+    let before = host.answer(&read.to_string());
+    let mut fixtures = Vec::new();
+    for (rate, percent, axis, starts, inner_cuts) in [
+        (
+            44_100,
+            100,
+            [57_942, 81_358, 101_556, 123_606, 145_656],
+            [0, 87_714, 175_428, 263_143, 8_771_440],
+            [286_559, 306_757],
+        ),
+        (
+            44_100,
+            70,
+            [82_774, 116_225, 145_080, 176_580, 208_080],
+            [0, 125_306, 250_612, 375_919, 12_530_629],
+            [409_370, 438_225],
+        ),
+        (
+            48_000,
+            100,
+            [63_066, 88_552, 110_537, 134_537, 158_537],
+            [0, 95_471, 190_943, 286_414, 9_547_146],
+            [311_901, 333_886],
+        ),
+        (
+            48_000,
+            70,
+            [90_094, 126_503, 157_910, 192_196, 226_482],
+            [0, 136_388, 272_775, 409_163, 13_638_780],
+            [445_573, 476_980],
+        ),
+    ] {
+        let request = json!({
+            "call":"preview", "session":page.score.session, "revision":page.score.revision, "rate":rate,
+            "practice":{"percent":percent,"startBar":2,"throughBar":2}
+        });
+        let response: Value = serde_json::from_str(&host.answer(&request.to_string())).unwrap();
+        assert!(response.get("ok").is_some(), "{response}");
+        let plan = &response["ok"];
+        assert_eq!(plan["practice"]["mode"], "fractional");
+        assert_eq!(plan["practice"]["first"], 1);
+        assert_eq!(plan["practice"]["last"], 1);
+        assert_eq!(plan["practice"]["peak"], 1);
+        assert_eq!(
+            plan["bars"][1],
+            json!({"number":2,"start":axis[0],"end":axis[4]})
+        );
+        assert_eq!(
+            plan["context"][1]["cuts"],
+            json!([[axis[0], "113"], [axis[1], "131"], [axis[2], "120"]])
+        );
+        assert_eq!(
+            plan["cursor"][1],
+            json!([
+                ["0", axis[0], 0.0],
+                ["1", axis[1], 0.25],
+                ["2", axis[2], 0.5],
+                ["3", axis[3], 0.75],
+                ["4", axis[4], 1.0]
+            ])
+        );
+        let phase = &plan["practice"]["phase"];
+        let whole = phase["whole"].as_u64().unwrap();
+        let increment = phase["increment"].as_u64().unwrap();
+        let denominator = phase["denominator"].as_u64().unwrap();
+        let project_edge = |pass: u64, frame: u64, token: &Value| {
+            frame - axis[0]
+                + pass * whole
+                + (pass * increment + token.as_u64().unwrap()) / denominator
+        };
+        for (pass, expected) in [0, 1, 2, 3, 100].into_iter().zip(starts) {
+            assert_eq!(project_edge(pass, axis[0], &phase["bars"][0]), expected);
+        }
+        for (index, expected) in (1..=2).zip(inner_cuts) {
+            assert_eq!(plan["holds"][index]["start"], axis[index]);
+            assert_eq!(
+                project_edge(3, axis[index], &phase["context"][0][index]),
+                expected
+            );
+            assert_eq!(
+                project_edge(3, axis[index], &phase["holds"][index][0]),
+                expected
+            );
+            assert_eq!(
+                project_edge(3, axis[index], &phase["cursor"][0][index]),
+                expected
+            );
+        }
+        fixtures.push(json!({"request":request,"response":response}));
+    }
+    assert_eq!(host.answer(&read.to_string()), before);
+    if let Some(path) = std::env::var_os("TOO_LOUD_PRACTICE_STEP_DTO") {
+        std::fs::write(path, serde_json::to_vec(&fixtures).unwrap()).unwrap();
+    }
+}
+
+mod practice;

@@ -304,6 +304,8 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
+To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
+
 1. Open **Guitar riff, 256 bars**. Leave the editing caret in bar 1. In **Global view**, click bar number 2 and Shift-click number 3. Check the target in the footer. Whole-bar edits such as Cut affect all tracks, including any part hidden from the sheet.
 2. Enable **Loop bars** and start MIDI preview. Watch the line cross the staff and TAB and return to bar 2. Selecting another passage while listening leaves the current loop intact. Stop and start again to hear the new selection.
 3. Without a selection, Loop repeats the caret bar. With Loop off, Play starts at the caret and continues through the performance. A loop can span up to 64 consecutive written bars. If a repeat interrupts that order from the first performed occurrence, choose a shorter range.

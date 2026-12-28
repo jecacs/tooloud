@@ -541,7 +541,11 @@ test.concurrent("the desktop frame has six usable zones, and its score stays lin
   earlier(overview, footer, "y");
   expect(await window.drawingRoom()).toBeGreaterThan(560);
   expect(await window.drawingWidth()).toBeLessThanOrEqual(await window.drawingRoom());
-  expect(await window.page.locator("select").count()).toBe(1);
+  expect(
+    await window.page
+      .locator("select")
+      .evaluateAll((choices) => choices.map((choice) => choice.getAttribute("aria-label")).sort()),
+  ).toEqual(["Open a score", "Preview speed"]);
   const documentsCurrent = window.page.locator(".document-strip [aria-current=page]");
   expect(await documentsCurrent.count()).toBe(1);
   expect(await documentsCurrent.innerText()).toContain("Guitar");
@@ -1080,13 +1084,20 @@ test.concurrent("the short window keeps the selected beat at 200 percent with ei
 
 declare global {
   interface Window {
-    workspaceAudio: { time: number; contexts: number; notes: number; initial: number; target: number };
+    workspaceAudio: {
+      time: number;
+      contexts: number;
+      notes: number;
+      atConnect: number;
+      admitted: number;
+      target: number;
+    };
   }
 }
 
 /** Install a silent graph before playback can construct an AudioContext. */
 function silentPreview(): void {
-  const audio = { time: 0, contexts: 0, notes: 0, initial: 0, target: 0 };
+  const audio = { time: 0, contexts: 0, notes: 0, atConnect: 0, admitted: 0, target: 0 };
   globalThis.window.workspaceAudio = audio;
   const noop = () => {};
   class SilentContext {
@@ -1112,8 +1123,15 @@ function silentPreview(): void {
 
     createGain() {
       let bus = false;
+      let volume = 0;
       const gain = {
-        value: 0,
+        get value() {
+          return volume;
+        },
+        set value(value: number) {
+          volume = value;
+          if (bus) audio.admitted = value;
+        },
         cancelScheduledValues: noop,
         setValueAtTime: noop,
         linearRampToValueAtTime: (value: number) => {
@@ -1125,7 +1143,7 @@ function silentPreview(): void {
         gain,
         connect: (destination: object) => {
           bus = destination === this.destination;
-          if (bus) audio.initial = gain.value;
+          if (bus) audio.atConnect = gain.value;
         },
         disconnect: noop,
       };
@@ -1177,8 +1195,12 @@ test.concurrent("preview level works during playback without remounting or editi
     revision: placed.page.score.revision,
   });
   await page.getByText("Playing 1", { exact: true }).waitFor();
-  expect(await page.evaluate(() => globalThis.window.workspaceAudio)).toMatchObject({ contexts: 1, notes: 1 });
-  const initial = await page.evaluate(() => globalThis.window.workspaceAudio.initial);
+  expect(await page.evaluate(() => globalThis.window.workspaceAudio)).toMatchObject({
+    contexts: 1,
+    notes: 1,
+    atConnect: 0,
+  });
+  const initial = await page.evaluate(() => globalThis.window.workspaceAudio.admitted);
   expect(initial).toBeGreaterThan(0);
 
   await use(window, mute);

@@ -1,10 +1,19 @@
+import {
+  DEFAULT_PREVIEW_SPEED,
+  type PracticeReceipt,
+  type PracticeScope,
+  type PreviewLoop,
+  type PreviewSpeed,
+  previewScope,
+} from "./practice.ts";
 import type { TrackMix } from "./track-mix.ts";
-import { type PreviewLoop, type PreviewTransport, transportFor } from "./transport.ts";
+import { type PreviewTransport, transportFor } from "./transport.ts";
 
 export interface PreviewCall {
   readonly session: string;
   readonly revision: string;
   readonly rate: number;
+  readonly practice?: PracticeScope;
 }
 
 export interface PreviewHold {
@@ -38,7 +47,8 @@ export interface PerformedContext {
   readonly quarterTempo: string;
 }
 
-export interface Preview extends PreviewCall {
+export interface Preview extends Omit<PreviewCall, "practice"> {
+  readonly practice?: PracticeReceipt;
   readonly endFrame: number;
   readonly holds: readonly PreviewHold[];
   readonly bars: readonly PreviewBar[];
@@ -54,13 +64,21 @@ export interface PlaybackCursor {
   readonly timing?: { readonly rate: number; readonly endFrame: number };
 }
 
+export interface PlaybackTime {
+  readonly frame: number;
+  readonly rate: number;
+  readonly endFrame: number;
+}
+
 export interface PlaybackState {
   readonly phase: "idle" | "starting" | "playing" | "error";
   readonly bar: number | null;
   readonly progress: number;
   readonly message: string | null;
   readonly cursor?: PlaybackCursor;
+  readonly time?: PlaybackTime;
   readonly performed?: PerformedContext;
+  readonly compatibility?: true;
 }
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -74,6 +92,11 @@ interface Output {
 const idle: PlaybackState = { phase: "idle", bar: null, progress: 0, message: null };
 const TICK_MS = 20;
 const START_TIMEOUT_MS = 5000;
+const startTimedOut = () => new Error("Audio preview did not start in time.");
+
+function checkDeadline(deadline: number): void {
+  if (performance.now() >= deadline) throw startTimedOut();
+}
 
 /** Owns one Web Audio output for each explicit Play gesture. */
 export class Player {
@@ -115,11 +138,20 @@ export class Player {
     }
   }
 
-  async play(session: string, revision: string, startBar: number, loopBar: PreviewLoop): Promise<void> {
+  async play(
+    session: string,
+    revision: string,
+    startBar: number,
+    loopBar: PreviewLoop,
+    percent: PreviewSpeed = DEFAULT_PREVIEW_SPEED,
+  ): Promise<void> {
     if (this.disposed) return;
+    const deadline = performance.now() + START_TIMEOUT_MS;
     this.release();
     let output: Output | undefined;
     try {
+      const practice = previewScope(startBar, loopBar, percent);
+      const loop = practice?.throughBar == null ? false : { throughBar: practice.throughBar };
       if (typeof AudioContext !== "function") throw new Error("Audio output is unavailable.");
       const context = new AudioContext();
       let cancel = () => {};
@@ -130,26 +162,29 @@ export class Player {
       output = run;
       this.output = run;
 
+      let hasResumed = false;
+      context.onstatechange = () => {
+        if (this.output === run && context.state !== "running" && (hasResumed || context.state !== "suspended")) {
+          this.fail(new Error("Audio output was interrupted."));
+        }
+      };
       // WebKit requires this call within the initiating user gesture.
       const resumed = context.resume();
       const timeout = new Promise<never>((_, reject) => {
-        run.timer = setTimeout(() => reject(new Error("Audio preview did not start in time.")), START_TIMEOUT_MS);
+        run.timer = setTimeout(() => reject(startTimedOut()), Math.max(0, deadline - performance.now()));
       });
       const starting = Promise.race([resumed, cancelled, timeout]);
       this.changed({ ...idle, phase: "starting" });
       await starting;
       if (this.output !== run) return;
+      checkDeadline(deadline);
       if (context.state !== "running") throw new Error("Audio output could not start.");
-      context.onstatechange = () => {
-        if (this.output === run && context.state !== "running") {
-          this.fail(new Error("Audio output was interrupted."));
-        }
-      };
+      hasResumed = true;
 
-      const request = { session, revision, rate: context.sampleRate };
+      const request: PreviewCall = { session, revision, rate: context.sampleRate, ...(practice ? { practice } : {}) };
       const preview = await Promise.race([this.prepare(request), cancelled, timeout]);
       if (this.output !== run) return;
-      clearTimeout(run.timer);
+      checkDeadline(deadline);
       if (
         !preview ||
         preview.session !== session ||
@@ -159,8 +194,18 @@ export class Player {
         throw new Error("MIDI preview does not match the requested score or output rate.");
       }
 
-      run.transport = transportFor(context, preview, startBar, loopBar, this.level, this.trackMix);
-      this.tick(run);
+      const transport = transportFor(context, preview, startBar, loop, this.level, this.trackMix, practice, () => {
+        if (this.output !== run || context.state !== "running") throw new Error("Audio output was interrupted.");
+        checkDeadline(deadline);
+      });
+      if (this.output !== run) {
+        transport.dispose();
+        return;
+      }
+      run.transport = transport;
+      checkDeadline(deadline);
+      clearTimeout(run.timer);
+      this.tick(run, deadline);
     } catch (error) {
       if (this.output === output) this.fail(error);
     }
@@ -176,11 +221,18 @@ export class Player {
     this.release();
   }
 
-  private tick(output: Output): void {
+  private tick(output: Output, deadline?: number): void {
     if (this.output !== output || !output.transport) return;
     try {
-      if (output.context.state !== "running") throw new Error("Audio output was interrupted.");
-      const position = output.transport.update();
+      const checkOutput = () => {
+        if (this.output !== output || output.context.state !== "running")
+          throw new Error("Audio output was interrupted.");
+        if (deadline !== undefined) checkDeadline(deadline);
+      };
+      checkOutput();
+      const position = output.transport.update(checkOutput);
+      if (this.output !== output) return;
+      if (deadline !== undefined) checkOutput();
       if (!position) {
         this.stop();
         return;

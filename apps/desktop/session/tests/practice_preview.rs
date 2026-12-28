@@ -1,0 +1,275 @@
+use librecompose_desktop_session::Host;
+use serde_json::{Value as Json, json};
+
+fn answer(host: &mut Host, call: &Json) -> Json {
+    serde_json::from_str(&host.answer(&call.to_string())).unwrap()
+}
+
+fn ok(host: &mut Host, call: &Json) -> Json {
+    let answer = answer(host, call);
+    assert!(answer.get("ok").is_some(), "{answer}");
+    answer["ok"].clone()
+}
+
+fn window() -> Json {
+    json!({"first":1,"count":4,"voice":1,"step":{"base":"quarter","dots":0}})
+}
+
+fn duo(host: &mut Host) -> Json {
+    ok(
+        host,
+        &json!({"call":"open","score":"guitarDuo","page":window()}),
+    )
+}
+
+fn request(page: &Json, rate: u32, practice: Json) -> Json {
+    json!({
+        "call":"preview","session":page["score"]["session"],
+        "revision":page["score"]["revision"],"rate":rate,"practice":practice
+    })
+}
+
+#[test]
+fn duo_at_fifty_percent_scales_bar_and_reattack_at_both_rates() {
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    let mut observed = Vec::new();
+    for rate in [44_100, 48_000] {
+        let plan = ok(
+            &mut host,
+            &request(
+                &page,
+                rate,
+                json!({"percent":50,"startBar":1,"throughBar":1}),
+            ),
+        );
+        assert_eq!(plan["session"], page["score"]["session"]);
+        assert_eq!(plan["revision"], page["score"]["revision"]);
+        assert_eq!(plan["rate"], rate);
+        observed.push((
+            plan["bars"][0]["end"].as_u64().unwrap(),
+            plan["holds"][2]["start"].as_u64().unwrap(),
+            plan.get("practice").cloned(),
+        ));
+    }
+    assert_eq!(
+        observed,
+        [
+            (
+                176_400,
+                44_100,
+                Some(json!({
+                    "percent":50,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":2,
+                    "mode":"integral"
+                }))
+            ),
+            (
+                192_000,
+                48_000,
+                Some(json!({
+                    "percent":50,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":2,
+                    "mode":"integral"
+                }))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn accepts_all_presets_with_exact_odd_rate_rounding() {
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    for (rate, expected) in [
+        (
+            44_101,
+            [
+                (25, 352_808, 88_202, false),
+                (50, 176_404, 44_101, false),
+                (60, 147_003, 36_751, true),
+                (70, 126_003, 31_501, true),
+                (80, 110_253, 27_563, true),
+                (90, 98_002, 24_501, true),
+                (100, 88_202, 22_051, false),
+            ],
+        ),
+        (
+            48_000,
+            [
+                (25, 384_000, 96_000, false),
+                (50, 192_000, 48_000, false),
+                (60, 160_000, 40_000, false),
+                (70, 137_143, 34_286, true),
+                (80, 120_000, 30_000, false),
+                (90, 106_667, 26_667, true),
+                (100, 96_000, 24_000, false),
+            ],
+        ),
+    ] {
+        for (percent, bar, reattack, fractional) in expected {
+            let plan = ok(
+                &mut host,
+                &request(
+                    &page,
+                    rate,
+                    json!({"startBar":1,"throughBar":1,"percent":percent}),
+                ),
+            );
+            let practice = &plan["practice"];
+            assert_eq!(practice["percent"], percent);
+            assert_eq!(
+                practice["mode"],
+                if fractional { "fractional" } else { "integral" }
+            );
+            assert_eq!(practice.get("phase").is_some(), fractional);
+            assert_eq!(plan["bars"][0]["end"], bar);
+            assert_eq!(plan["holds"][2]["start"], reattack);
+        }
+    }
+}
+
+#[test]
+fn malformed_scope_and_stale_identity_never_produce_a_plan() {
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    for practice in [
+        Json::Null,
+        json!([]),
+        json!([50, 1, 1]),
+        json!("50"),
+        json!({}),
+        json!({"startBar":1,"throughBar":1}),
+        json!({"percent":50,"throughBar":1}),
+        json!({"percent":50,"startBar":1}),
+        json!({"percent":50,"startBar":1,"throughBar":1,"phase":{}}),
+        json!({"percent":50,"startBar":1,"throughBar":false}),
+        json!({"percent":50.5,"startBar":1,"throughBar":1}),
+        json!({"percent":50,"startBar":"1","throughBar":1}),
+    ] {
+        let reply = answer(&mut host, &request(&page, 44_100, practice));
+        assert_eq!(reply["error"]["reason"], "badCall", "{reply}");
+        assert!(reply.get("ok").is_none());
+    }
+    for practice in [
+        json!({"percent":99,"startBar":1,"throughBar":1}),
+        json!({"percent":50,"startBar":0,"throughBar":1}),
+        json!({"percent":50,"startBar":1,"throughBar":65_537}),
+    ] {
+        let reply = answer(&mut host, &request(&page, 44_100, practice));
+        assert_eq!(reply["error"]["reason"], "previewPractice", "{reply}");
+        assert!(reply.get("ok").is_none());
+    }
+    let valid = json!({"percent":50,"startBar":1,"throughBar":null});
+    let mut stale = request(&page, 44_100, valid.clone());
+    stale["revision"] = json!("9999");
+    assert_eq!(
+        answer(&mut host, &stale)["error"]["reason"],
+        "staleRevision"
+    );
+    stale["revision"] = page["score"]["revision"].clone();
+    stale["session"] = json!("s999");
+    assert_eq!(
+        answer(&mut host, &stale)["error"]["reason"],
+        "closedSession"
+    );
+    assert_eq!(
+        answer(&mut host, &request(&page, 31_999, valid.clone()))["error"]["reason"],
+        "previewRate"
+    );
+    let one_shot = ok(&mut host, &request(&page, 44_100, valid));
+    assert_eq!(one_shot["practice"]["throughBar"], Json::Null);
+    assert_eq!(one_shot["practice"]["mode"], "integral");
+    assert_eq!(
+        one_shot["practice"]["last"].as_u64().unwrap() as usize + 1,
+        one_shot["bars"].as_array().unwrap().len()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preparing_practice_keeps_the_saved_version_and_edit_stack() {
+    use librecompose_project_io::Writer;
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+    struct Library(PathBuf);
+    impl Drop for Library {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("too-loud-practice-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let library = Library(path);
+    let mut host = Host::default().with_preview_library(library.0.clone());
+    let opened = ok(
+        &mut host,
+        &json!({
+            "call":"open","score":"guitarDuo","page":window(),
+            "documentOperation":"00000000000000000000000000000001"
+        }),
+    );
+    let note =
+        &opened["score"]["parts"][1]["staves"][0]["bars"][0]["voices"][0]["cells"][0]["notes"][0];
+    let edit = ok(
+        &mut host,
+        &json!({
+            "call":"submit","page":window(),
+            "intent":{"session":opened["score"]["session"],"expected":opened["score"]["revision"],
+                "operation":"00000000000000000000000000000002",
+                "action":{"do":"edit","edits":[{"do":"setArticulation","note":note["note"],
+                    "articulation":"dead","enabled":true}]}}
+        }),
+    );
+    assert_eq!(edit["reply"]["result"], "done");
+    let page = &edit["page"];
+    let saved = ok(
+        &mut host,
+        &json!({
+            "call":"project","action":"save","session":page["score"]["session"],"revision":page["score"]["revision"],
+            "operation":"00000000000000000000000000000003"
+        }),
+    );
+    assert_eq!(saved["kind"], "saved");
+    let read = json!({"call":"read","session":page["score"]["session"],"page":window()});
+    let before = ok(&mut host, &read);
+    assert_eq!(before["canUndo"], true);
+    assert_eq!(before["canRedo"], false);
+    assert_eq!(before["project"]["dirty"], false);
+
+    let plan = ok(
+        &mut host,
+        &request(
+            &before,
+            44_101,
+            json!({"percent":70,"startBar":1,"throughBar":1}),
+        ),
+    );
+    assert_eq!(plan["practice"]["mode"], "fractional");
+    let (dead_index, dead) = plan["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find(|(_, hold)| hold.get("dead").is_some())
+        .unwrap();
+    assert_eq!(dead["start"], 0);
+    assert_eq!(dead["end"], 2_646);
+    assert_eq!(
+        plan["practice"]["phase"]["holds"][dead_index],
+        json!([3, 3])
+    );
+    assert_eq!(ok(&mut host, &read), before);
+    drop(host);
+
+    let id = saved["project"]["id"].as_str().unwrap();
+    let writer = Writer::open(library.0.join(id)).unwrap();
+    let version = writer.current_version().unwrap();
+    let hexadecimal: String = version
+        .to_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(saved["version"], hexadecimal);
+    assert_eq!(writer.versions(None, 2).unwrap(), [version]);
+    assert!(writer.recovery_offer().is_none());
+}

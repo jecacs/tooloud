@@ -1,22 +1,24 @@
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { barTarget, currentStop, type Editor, type EditorState, type Gesture } from "./editor/editor.ts";
 import { isMac, isSaveShortcut } from "./editor/keys.ts";
-import type { PlaybackCursor } from "./playback/player.ts";
+import type { PlaybackCursor, PlaybackTime } from "./playback/player.ts";
+import { PREVIEW_SPEEDS } from "./playback/practice.ts";
 import type { ProjectStatus } from "./session/protocol.ts";
 import { command, Tool } from "./workspace/Frame.tsx";
 import { Icon } from "./workspace/Icons.tsx";
 import { activeTrack, playingBar, trackName } from "./workspace/overview.ts";
 
-function previewTime(cursor: PlaybackCursor | undefined): string | undefined {
-  if (!cursor?.timing) return undefined;
-  const { rate, endFrame } = cursor.timing;
+function previewTime(cursor: PlaybackCursor | undefined, time: PlaybackTime | undefined): string | undefined {
+  const position = time ?? (cursor?.timing && { ...cursor.timing, frame: cursor.frame });
+  if (!position) return undefined;
+  const { rate, endFrame, frame } = position;
   const format = (frame: number) => {
     const tenths = Math.floor((frame * 10) / rate);
     const minutes = String(Math.floor(tenths / 600)).padStart(2, "0");
     const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, "0");
     return `${minutes}:${seconds}.${tenths % 10}`;
   };
-  return `${format(cursor.frame)} / ${format(endFrame)}`;
+  return `${format(frame)} / ${format(endFrame)}`;
 }
 
 export function Transport({
@@ -29,7 +31,7 @@ export function Transport({
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
   const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
-  const { phase, cursor, progress, loop, loopTarget } = playback;
+  const { phase, cursor, progress, loop, loopTarget, speed, compatibility } = playback;
   const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
   const following = follow?.enabled ?? false;
   const canFollow = useSyncExternalStore(editor.subscribeFollowAvailability, editor.followAvailable);
@@ -72,8 +74,15 @@ export function Transport({
   const meterLabel =
     meter === undefined ? "Meter unavailable" : meter === null ? "Unmetered" : `${meter.beats}/${meter.unit}`;
   const tempo = performed?.quarterTempo ?? state?.page.constantQuarterTempo;
-  const tempoLabel = tempo === undefined ? "Tempo unavailable" : tempo === null ? "Variable tempo" : `♩ = ${tempo}`;
-  const time = phase === "playing" ? previewTime(cursor) : undefined;
+  const tempoLabel =
+    tempo === undefined
+      ? "Tempo unavailable"
+      : tempo === null
+        ? active
+          ? "Authored tempo varies"
+          : "Variable tempo"
+        : `${active && !performed ? "Authored " : ""}♩ = ${tempo}`;
+  const time = phase === "playing" ? previewTime(cursor, playback.time) : undefined;
   return (
     <section className="transport" aria-label={allTracks ? "MIDI preview, all tracks" : "MIDI preview"}>
       <fieldset className="tools transport-tools" aria-label="Preview and bar navigation">
@@ -117,6 +126,7 @@ export function Transport({
           {/* biome-ignore lint/a11y/useSemanticElements: Groups passive readout values. */}
           <div
             className="playback-position"
+            data-active={active || undefined}
             role="group"
             aria-label="Preview display"
             data-track={track && track.index + 1}
@@ -173,6 +183,15 @@ export function Transport({
                 </span>
               </span>
             </div>
+            {compatibility && (
+              <div
+                className="preview-compatibility"
+                title="This loop uses fixed frame lengths to preserve playable notes."
+              >
+                Compatibility timing
+                <span className="spoken">. This loop uses fixed frame lengths to preserve playable notes.</span>
+              </div>
+            )}
             <progress aria-label="Preview bar progress" max={1} value={progress} />
           </div>
           <div className="preview-practice">
@@ -186,6 +205,20 @@ export function Transport({
             >
               <Icon name="loop" />
             </Tool>
+            <select
+              aria-label="Preview speed"
+              className="preview-speed"
+              title="Preview speed"
+              value={speed}
+              disabled={!state || active}
+              onChange={(event) => editor.setPreviewSpeed(Number(event.currentTarget.value))}
+            >
+              {PREVIEW_SPEEDS.map((percent) => (
+                <option key={percent} value={percent}>
+                  {percent}%
+                </option>
+              ))}
+            </select>
             <Tool
               label="Follow playback"
               hint={following ? "Pause following and return to editing" : "Resume following the playing bar"}

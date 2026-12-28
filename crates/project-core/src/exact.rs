@@ -30,6 +30,10 @@
 //! the duration's denominator fits one limb, because the common divisor, and
 //! every division after it, then involves one limb only.
 
+mod projection;
+
+pub(crate) use projection::{FramePeriod, FrameResidue, FrameScale, FrameTick};
+
 use std::cmp::Ordering;
 use std::fmt;
 use std::num::NonZeroU128;
@@ -394,6 +398,10 @@ pub(crate) struct Fraction {
 }
 
 impl Fraction {
+    pub(crate) fn is_negative(&self) -> bool {
+        self.negative
+    }
+
     pub(crate) fn zero() -> Self {
         Self {
             negative: false,

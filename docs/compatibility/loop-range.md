@@ -6,6 +6,8 @@ Loop uses all tracks in the acknowledged score revision. The header keeps the ca
 
 ## Performed range
 
+Each Play also captures the [preview speed](practice-speed.md). An ordinary fractional loop can move a boundary by one frame between passes. This keeps the clock aligned to the exact elapsed time over many repetitions.
+
 The selection can cover up to 64 written bars. Playback starts at the first performed occurrence of the lower bar number and requires the following performed bars to run in order through the upper number. If that first passage jumps away before the end of the range, the preview explains the refusal. The prepared MIDI timeline determines each bar's length.
 
 The preview plays existing holds over one continuous span. A hold crossing the start sounds from the loop entry, and any hold crossing the exclusive end releases there. Holds play continuously across internal barlines. Silent bars can occur within the range. A silent range or a surviving one-frame hold is refused before the audio graph is created.

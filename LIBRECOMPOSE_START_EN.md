@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · Relative practice speed.** Try [50% and 100% in the opening bar](docs/compatibility/practice-speed.md). Check the displayed tempo, both guitar attacks, the wrap and the original editing position after Stop.
+
 **28 December 2026 · Tied passages and native start.** Run the [voice 4 regression](apps/desktop/test/import-voice-passage.chrome.ts) with the [desktop checks](apps/desktop/README.md#check-it). The selection crosses the first 16-bar window. Copy both ends of the tie and check that cancelling an occupied paste leaves the original selection intact. For native playback, check the [typed refusals](docs/compatibility/a1-score-plan.md#written-intent-at-native-start) and the next clean start after Undo.
 
 **27 December 2026 · Desktop checks.** Start with [Global view track actions](apps/desktop/README.md#manage-guitar-tracks) and the [numbered MusicXML and MXL profile](docs/compatibility/s3-import.md#numbered-guitar-voices-in-musicxml-and-mxl). Check the matching voice number and caret, then the capo position before confirming an edit. Use the [preview display](apps/desktop/README.md#follow-the-preview-display) across a page boundary. Test the native Apple Silicon workflow separately. The current import worker requires Linux.

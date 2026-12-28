@@ -79,7 +79,11 @@ async function checkRows(window: Window) {
   const second = await rows.nth(1).boundingBox();
   if (!map || !second) throw new Error("Missing track rows");
   expect(second.y + second.height).toBeLessThanOrEqual(map.y + map.height);
-  expect(await page.locator("select").count()).toBe(1);
+  expect(
+    await page
+      .locator("select")
+      .evaluateAll((choices) => choices.map((choice) => choice.getAttribute("aria-label")).sort()),
+  ).toEqual(["Open a score", "Preview speed"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
