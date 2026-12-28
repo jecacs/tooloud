@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**28 December 2026 · Tied passages and native playback on Linux.** [Copy a chord in voice 4 across the page](../apps/desktop/test/import-voice-passage.chrome.ts), cancel a replacement and compare both voices after saving and reopening. The [native score adapter](compatibility/a1-score-plan.md#written-intent-at-native-start) refuses a plan with unsupported written intent before registering a worker. These checks cover Chrome with the Rust session and a separate synthetic audio handoff.
+
 **27 December 2026 · Linked desktop tools on Linux.** [Add a guitar from Global view](../apps/desktop/README.md#manage-guitar-tracks), switch between [numbered voices](../apps/desktop/README.md#write-in-a-second-voice) and [preview a full capo](../apps/desktop/README.md#set-a-capo). In the 20-bar duo, keep the editing caret on bar 1 while the [playback display](../apps/desktop/README.md#follow-the-preview-display) reaches bar 17 with Follow off. The editing controls use existing score commands. The performed readout changes no music.
 
 **27 December 2026 · Dry capture through a process exit.** Run the [five explicit checks](../crates/capture/README.md#checked-take-across-a-dsp-process-exit) in the standalone workspace. On Linux, compare [the two recovered takes](compatibility/a5a-checked-writer.md#dry-recording-through-an-effect-process-exit) with and without a dropped period. A5 live and the physical qualification gates stay open.
@@ -400,6 +402,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-26 | UI-07a and UI-06 · Sections on Linux | [Edit a shared rehearsal mark](compatibility/sections.md) on the sheet and locate it in the track map | Import qualification and printing remain separate. |
 | 2026-12-26 | UI-05b · Electric setup on Linux | [24 frets and individual open pitches](compatibility/electric-tuning.md) with one undoable edit for existing music | Changing string count and capo remain separate. |
 | 2026-12-26 | UI-07a · Sections on Linux | [Edit a printed name](../apps/desktop/test/section-ink.chrome.ts) by pointer or keyboard while retaining the selected note | Each mark still has one text field. |
+| 2026-12-28 | UI-04b · Imported passage on Linux | [Copy a tied chord between occupied beats in voice 4](../apps/desktop/test/import-voice-passage.chrome.ts) and check the same two voices in a new process | Editing several voices at once and macOS gestures remain open |
+| 2026-12-28 | A1a · Native admission on Linux | [Check generation and written intent](compatibility/a1-score-plan.md#written-intent-at-native-start) before [worker preparation](../native/audio-host/tests/score_plan.rs) | Written playback realization and physical audio remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 
