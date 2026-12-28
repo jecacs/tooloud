@@ -120,6 +120,75 @@ export function TrackTuning({
   );
 }
 
+function CapoFretboard({
+  stringCount,
+  highestFret,
+  capo,
+}: {
+  readonly stringCount: number;
+  readonly highestFret: number;
+  readonly capo: number | null;
+}) {
+  const nut = 24;
+  const end = 472;
+  const slot = (end - nut) / highestFret;
+  const fretCenter = (fret: number) => nut + (fret - 0.5) * slot;
+  const firstString = 25;
+  const stringY = (string: number) => firstString + (string - 1) * 8;
+  const lastString = stringY(stringCount);
+  const top = firstString - 5;
+  const bottom = lastString + 5;
+  const clamp = capo === null || capo === 0 ? null : fretCenter(capo);
+  const frets = Array.from({ length: highestFret + 1 }, (_, fret) => fret);
+  const strings = Array.from({ length: stringCount }, (_, index) => index + 1);
+
+  return (
+    <svg className="capo-fretboard" viewBox={`0 0 480 ${bottom + 1}`} aria-hidden="true">
+      <rect className="capo-board" x={nut} y={top} width={end - nut} height={bottom - top} rx={2} />
+      {frets.map((fret) => {
+        const wire = nut + fret * slot;
+        const label =
+          fret === 0 || fret === capo || fret === highestFret || [3, 5, 7, 9, 12, 15, 17, 19, 21].includes(fret);
+        return (
+          <g key={fret}>
+            <line className={fret === 0 ? "capo-nut" : "capo-fret"} x1={wire} x2={wire} y1={top} y2={bottom} />
+            {label && (
+              <text
+                className={fret === capo && fret > 0 ? "capo-selected-fret" : undefined}
+                x={fret === 0 ? nut : fretCenter(fret)}
+                y={13}
+              >
+                {fret}
+              </text>
+            )}
+          </g>
+        );
+      })}
+      {strings.map((string) => {
+        const y = stringY(string);
+        return (
+          <g key={string}>
+            <text className="capo-string-number" x={10} y={y} dominantBaseline="central">
+              {string}
+            </text>
+            <line className="capo-string" x1={nut} x2={end} y1={y} y2={y} strokeWidth={0.75 + (string - 1) * 0.1} />
+          </g>
+        );
+      })}
+      {clamp !== null && (
+        <rect
+          className="capo-clamp"
+          x={clamp - 4}
+          y={firstString - 4}
+          width={8}
+          height={lastString - firstString + 8}
+          rx={4}
+        />
+      )}
+    </svg>
+  );
+}
+
 export function TuningDialog({
   editor,
   basis,
@@ -147,6 +216,7 @@ export function TuningDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const firstInput = useRef<HTMLInputElement>(null);
   const firstChoice = useRef<HTMLSelectElement>(null);
+  const decisionArea = useRef<HTMLFieldSetElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const submittedPolicy = useRef<RetunePolicy | null>(null);
   const capoApplied = useRef(false);
@@ -178,6 +248,7 @@ export function TuningDialog({
   const upgrade = !isCapo && basis.highestFret < ELECTRIC_HIGHEST_FRET && (basis.capo === 0 || tuningChanged);
   const value = Number(capoText);
   const capo = /^[0-9]+$/u.test(capoText) && value <= basis.highestFret ? value : null;
+  const capoPreview = retired ? null : capo;
   const hasChanges = isCapo ? capo !== null && capo !== basis.capo : tuning !== null && (upgrade || tuningChanged);
   const canKeep = hasChanges && rejectedPolicy !== "frets";
   const canAdjust = hasChanges && rejectedPolicy !== "pitches" && decisions.every(({ note }) => picked.has(note));
@@ -228,6 +299,18 @@ export function TuningDialog({
     if (locked || submitting.current || text === capoText) return;
     resetProposal();
     setCapoText(text);
+  }
+
+  function stepCapo(step: -1 | 1, stepButton: HTMLButtonElement) {
+    if (locked || submitting.current || composing.current || capo === null) return;
+    const next = capo + step;
+    if (next < 0 || next > basis.highestFret) return;
+    const focused = stepButton.ownerDocument.activeElement;
+    const disablesFocusedStep = focused === stepButton && (next === 0 || next === basis.highestFret);
+    // Move focus before the step removes its focused fingering choice or disables its focused button.
+    if (disablesFocusedStep || decisionArea.current?.contains(focused))
+      firstInput.current?.focus({ preventScroll: true });
+    changeCapo(String(next));
   }
 
   function changeTuning(next: readonly string[], style?: AccidentalStyle) {
@@ -367,30 +450,68 @@ export function TuningDialog({
           {isCapo ? (
             <div className="capo-settings">
               <p>Current capo {basis.capo}. Enter 0 to remove the capo.</p>
-              <label>
-                Capo fret
-                <input
-                  ref={firstInput}
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={capo === null}
-                  aria-describedby={capo === null ? feedback : undefined}
-                  disabled={locked}
-                  value={capoText}
-                  onChange={(event) => changeCapo(event.currentTarget.value)}
-                />
-              </label>
-              <p>
-                Highest relative fret{" "}
-                <output aria-label="Highest relative fret">{capo === null ? "—" : basis.highestFret - capo}</output>
+              <div className="capo-controls">
+                <div className="capo-position">
+                  <label>
+                    Capo fret
+                    <input
+                      ref={firstInput}
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-invalid={capo === null}
+                      aria-describedby={capo === null ? feedback : undefined}
+                      disabled={locked}
+                      value={capoText}
+                      onChange={(event) => changeCapo(event.currentTarget.value)}
+                    />
+                  </label>
+                  <div className="tuning-segments">
+                    <button
+                      type="button"
+                      aria-label="Lower capo one fret"
+                      disabled={locked || capo === null || capo === 0}
+                      onClick={(event) => stepCapo(-1, event.currentTarget)}
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Raise capo one fret"
+                      disabled={locked || capo === null || capo === basis.highestFret}
+                      onClick={(event) => stepCapo(1, event.currentTarget)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <p>
+                  Highest relative fret{" "}
+                  <output aria-label="Highest relative fret">
+                    {capoPreview === null ? "—" : basis.highestFret - capoPreview}
+                  </output>
+                </p>
+              </div>
+              <div className="capo-preview">
+                <output aria-label="Capo preview">
+                  {capoPreview === null
+                    ? retired
+                      ? "Capo preview unavailable."
+                      : "Capo preview unavailable for this input."
+                    : capoPreview === 0
+                      ? "No capo on this draft (fret 0)."
+                      : `Draft capo at physical fret ${capoPreview} across all ${basis.tuning.length} strings.`}
+                </output>
+                <CapoFretboard stringCount={basis.tuning.length} highestFret={basis.highestFret} capo={capoPreview} />
+              </div>
+              <p className="capo-tuning">
+                Nut tuning, string {basis.tuning.length} to 1{" "}
+                <span className="tuning-summary-pitches">{[...basis.tuning].reverse().map(pitchText).join(" ")}</span>
               </p>
-              <p>Nut tuning, low to high</p>
-              <p className="tuning-summary-pitches">{[...basis.tuning].reverse().map(pitchText).join(" ")}</p>
               <div className="capo-policies">
-                <p>Keep the Fingering preserves the string and relative fret. The sounding pitches may change.</p>
-                <p>Adjust the Fingering preserves the sounding pitches. You may need to choose a different string.</p>
+                <p>Keep the Fingering preserves strings and relative frets.</p>
+                <p>Adjust the Fingering preserves pitches and may require a new string.</p>
               </div>
             </div>
           ) : (
@@ -542,7 +663,7 @@ export function TuningDialog({
             </>
           )}
           {decisions.length > 0 && (
-            <fieldset className="tuning-decisions" disabled={locked}>
+            <fieldset ref={decisionArea} className="tuning-decisions" disabled={locked}>
               <legend>Choose fingerings</legend>
               {decisions.map(({ note, bar, onset, string, pitch, stops }, index) => (
                 <label key={note}>

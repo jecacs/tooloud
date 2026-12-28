@@ -41,6 +41,10 @@ function capoControls(window: Window) {
     opener: button(track, "Edit capo"),
     dialog,
     fret: dialog.getByRole("textbox", { name: "Capo fret", exact: true }),
+    lower: button(dialog, "Lower capo one fret"),
+    raise: button(dialog, "Raise capo one fret"),
+    preview: dialog.getByRole("status", { name: "Capo preview", exact: true }),
+    relative: dialog.getByRole("status", { name: "Highest relative fret", exact: true }),
     keep: button(dialog, "Keep the Fingering"),
     adjust: button(dialog, "Adjust the Fingering"),
     cancel: button(dialog, "Cancel"),
@@ -95,12 +99,180 @@ async function capture(window: Window, name: string) {
   if (folder) await window.page.screenshot({ path: join(folder, name) });
 }
 
+type CapoControls = ReturnType<typeof capoControls>;
+
+async function expectFretboard(capo: CapoControls, strings: number, highest: number, position: number | null) {
+  const diagram = capo.dialog.locator(".capo-fretboard");
+  expect(await diagram.getAttribute("aria-hidden")).toBe("true");
+  expect(await capo.relative.innerText()).toBe(position === null ? "—" : String(highest - position));
+  if (position === null) expect(await capo.preview.innerText()).toMatch(/^Capo preview unavailable/u);
+  else if (position === 0) expect(await capo.preview.innerText()).toBe("No capo on this draft (fret 0).");
+  else
+    expect(await capo.preview.innerText()).toBe(
+      `Draft capo at physical fret ${position} across all ${strings} strings.`,
+    );
+
+  const layout = await diagram.evaluate((element) => {
+    const box = (node: Element) => {
+      const { left, top, right, bottom } = node.getBoundingClientRect();
+      return { left, top, right, bottom };
+    };
+    const scrollport = element.closest(".tuning-content");
+    if (!scrollport) throw new Error("Missing the capo preview scrollport.");
+    const clamp = element.querySelector(".capo-clamp");
+    return {
+      diagram: box(element),
+      scrollport: box(scrollport),
+      wires: Array.from(element.querySelectorAll(".capo-nut, .capo-fret"), box),
+      strings: Array.from(element.querySelectorAll(".capo-string"), box),
+      numbers: Array.from(element.querySelectorAll(".capo-string-number"), (label) => ({
+        ...box(label),
+        value: label.textContent,
+      })),
+      labels: Array.from(element.querySelectorAll("text:not(.capo-string-number)"), box),
+      clamp: clamp && box(clamp),
+      label: element.querySelector(".capo-selected-fret")?.textContent,
+    };
+  });
+  const inside = (bounds: typeof layout.diagram, area: typeof layout.diagram) => {
+    expect(bounds.left).toBeGreaterThanOrEqual(area.left);
+    expect(bounds.right).toBeLessThanOrEqual(area.right);
+    expect(bounds.top).toBeGreaterThanOrEqual(area.top);
+    expect(bounds.bottom).toBeLessThanOrEqual(area.bottom);
+  };
+  inside(layout.diagram, layout.scrollport);
+  expect(layout.wires).toHaveLength(highest + 1);
+  expect(layout.strings).toHaveLength(strings);
+  expect(layout.numbers.map(({ value }) => value)).toEqual(
+    Array.from({ length: strings }, (_, index) => String(index + 1)),
+  );
+  const centerY = ({ top, bottom }: typeof layout.diagram) => (top + bottom) / 2;
+  for (const [index, string] of layout.strings.entries()) {
+    const number = layout.numbers[index];
+    if (!number) throw new Error("Missing the physical string number.");
+    const previous = layout.strings[index - 1];
+    if (previous) expect(string.top).toBeGreaterThan(previous.bottom);
+    expect(Math.abs(centerY(number) - centerY(string))).toBeLessThan(2);
+    inside(string, layout.diagram);
+  }
+  for (const [index, label] of layout.labels.entries()) {
+    inside(label, layout.diagram);
+    const previous = layout.labels[index - 1];
+    if (previous) expect(label.left).toBeGreaterThan(previous.right);
+  }
+  if (position === null || position === 0) {
+    expect(layout.clamp).toBeNull();
+    expect(layout.label).toBeUndefined();
+    return;
+  }
+  const left = layout.wires[position - 1];
+  const right = layout.wires[position];
+  const first = layout.strings[0];
+  const last = layout.strings.at(-1);
+  if (!layout.clamp || !left || !right || !first || !last) throw new Error("Missing the projected clamp or fret.");
+  expect(layout.label).toBe(String(position));
+  expect(layout.clamp.left).toBeGreaterThan(left.right);
+  expect(layout.clamp.right).toBeLessThan(right.left);
+  expect(Math.abs((layout.clamp.left + layout.clamp.right - left.right - right.left) / 2)).toBeLessThan(1);
+  expect(layout.clamp.top).toBeLessThan(first.top);
+  expect(layout.clamp.bottom).toBeGreaterThan(last.bottom);
+  inside(layout.clamp, layout.diagram);
+}
+
+async function expectStepsLocked(capo: CapoControls) {
+  const draft = await capo.fret.inputValue();
+  for (const step of [capo.lower, capo.raise]) {
+    expect(await step.isDisabled()).toBe(true);
+    await step.evaluate((element: HTMLButtonElement) => element.click());
+  }
+  expect(await capo.fret.inputValue()).toBe(draft);
+}
+
+test("the nine-string capo preview follows physical fret steps without applying the draft", async () => {
+  const window = await desk.open();
+  const capo = capoControls(window);
+  const { page } = window;
+  try {
+    await window.choose("electricGuitar9");
+    const heading = await capo.heading.innerText();
+    const commands = watchCommands(window);
+    await capo.opener.click();
+    await capo.dialog.waitFor();
+    expect(await capo.fret.inputValue()).toBe("0");
+    expect(await capo.raise.count(), "the mounted capo dialog should have a one-fret step").toBe(1);
+    expect(await capo.lower.isDisabled()).toBe(true);
+    await expectFretboard(capo, 9, 24, 0);
+    await capture(window, "preview-absent.png");
+    await page.keyboard.press("Tab");
+    expect(await focused(capo.raise)).toBe(true);
+    await page.keyboard.press("Enter");
+    expect(await capo.fret.inputValue()).toBe("1");
+    expect(await focused(capo.raise)).toBe(true);
+    await expectFretboard(capo, 9, 24, 1);
+    await page.keyboard.press("Space");
+    expect(await capo.fret.inputValue()).toBe("2");
+    await expectFretboard(capo, 9, 24, 2);
+    expect(await capo.heading.innerText()).toBe(heading);
+    expect(commands).toEqual([]);
+    await capo.lower.click();
+    await page.keyboard.press("Enter");
+    expect(await capo.fret.inputValue()).toBe("0");
+    expect(await focused(capo.fret)).toBe(true);
+    await expectFretboard(capo, 9, 24, 0);
+
+    await capo.fret.fill("23");
+    await page.keyboard.press("Tab");
+    expect(await focused(capo.lower)).toBe(true);
+    await page.keyboard.press("Tab");
+    expect(await focused(capo.raise)).toBe(true);
+    await page.keyboard.press("Space");
+    expect(await capo.fret.inputValue()).toBe("24");
+    expect(await capo.raise.isDisabled()).toBe(true);
+    expect(await focused(capo.fret)).toBe(true);
+    await expectFretboard(capo, 9, 24, 24);
+    await capture(window, "preview-maximum.png");
+
+    for (const invalid of ["25", "-1", "text", ""]) {
+      await capo.fret.fill(invalid);
+      expect(await capo.fret.inputValue()).toBe(invalid);
+      expect(await capo.fret.getAttribute("aria-invalid")).toBe("true");
+      await expectStepsLocked(capo);
+      await expectFretboard(capo, 9, 24, null);
+      expect(await capo.keep.isDisabled()).toBe(true);
+      expect(await capo.adjust.isDisabled()).toBe(true);
+      expect(await focused(capo.fret)).toBe(true);
+    }
+    await capture(window, "preview-invalid.png");
+    await capo.fret.fill("0");
+    await expectFretboard(capo, 9, 24, 0);
+    expect(await capo.keep.isDisabled()).toBe(true);
+    expect(await capo.adjust.isDisabled()).toBe(true);
+    expect(await capo.heading.innerText()).toBe(heading);
+    await capo.fret.fill("1");
+    await capo.cancel.focus();
+    expect(await focused(capo.cancel)).toBe(true);
+    await capo.lower.evaluate((element: HTMLButtonElement) => element.click());
+    expect(await capo.fret.inputValue()).toBe("0");
+    expect(await focused(capo.cancel)).toBe(true);
+    await capo.cancel.click();
+    await window.settle();
+    expect(await capo.heading.innerText()).toBe(heading);
+    expect(await capo.fact("Capo")).toBe("None");
+    expect(await button(page, "Undo").isDisabled()).toBe(true);
+    expect(commands).toEqual([]);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
 test("the Track inspector applies a full capo to one linked note and preserves its nut tuning", async () => {
   const window = await desk.open({ width: 1668, height: 1014, scale: 2 });
   const { page } = window;
   const capo = capoControls(window);
   try {
     const before = (await window.change("0")).page;
+    const commands = watchCommands(window);
     const original = firstNote(before);
     expect(await window.headOf("0")).toBeDefined();
     expect(await capo.fact("Capo")).toBe("None");
@@ -113,6 +285,8 @@ test("the Track inspector applies a full capo to one linked note and preserves i
     expect(await capo.adjust.isDisabled()).toBe(true);
     await capo.fret.fill("2");
     expect(await capo.dialog.innerText()).toContain("E2 A2 D3 G3 B3 E4");
+    expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([1668, 1014, 2]);
+    await expectFretboard(capo, 6, 22, 2);
     await capture(window, "wide.png");
 
     const { request, value } = await submit(window, capo.keep);
@@ -169,7 +343,9 @@ test("the Track inspector applies a full capo to one linked note and preserves i
 
     await capo.opener.click();
     expect(await capo.fret.inputValue()).toBe("2");
+    await expectFretboard(capo, 6, 22, 2);
     await capo.fret.fill("0");
+    await expectFretboard(capo, 6, 22, 0);
     const { value: removed } = await submit(window, capo.keep);
     expect(removed.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
     expect(removed.page.score.session).toBe(before.score.session);
@@ -177,6 +353,7 @@ test("the Track inspector applies a full capo to one linked note and preserves i
     expect(firstNote(removed.page)).toEqual(original);
     expect(await capo.fact("Capo")).toBe("None");
     expect(await capo.heading.innerText()).not.toContain("Capo 2");
+    expect(commands).toHaveLength(4);
     expect(window.complaints).toEqual([]);
   } finally {
     await page.close();
@@ -230,7 +407,10 @@ test("preserving an open E requires an explicit string for the current capo valu
     expect(await capo.adjust.isDisabled()).toBe(true);
     await capo.choice(1).selectOption("2");
     expect(await capo.adjust.isEnabled()).toBe(true);
-    await capo.fret.fill("3");
+    await capo.raise.click();
+    expect(await capo.fret.inputValue()).toBe("3");
+    expect(await focused(capo.raise)).toBe(true);
+    await expectFretboard(capo, 6, 22, 3);
     expect(await capo.choice(1).count()).toBe(0);
     expect(await capo.feedback.innerText()).toBe("");
     await choices(3, 2);
@@ -269,6 +449,50 @@ test("preserving an open E requires an explicit string for the current capo valu
   }
 });
 
+test.each([
+  { direction: "raise", from: "2", to: "3" },
+  { direction: "lower", from: "3", to: "2" },
+] as const)("a capo $direction step transfers focus when it clears a choice", async ({ direction, from, to }) => {
+  const window = await desk.open();
+  const capo = capoControls(window);
+  const { page } = window;
+  try {
+    const before = (await window.change("0")).page;
+    const commands = watchCommands(window);
+    await capo.opener.click();
+    await capo.fret.fill(from);
+    const { value } = await submit(window, capo.adjust);
+    expect(value.reply).toMatchObject({ result: "refused", refusal: { reason: "retuneChoices" } });
+    expect(value.page.score).toEqual(before.score);
+    expect(commands).toHaveLength(1);
+
+    const choice = capo.choice(1);
+    await choice.selectOption("2");
+    await choice.focus();
+    expect(await focused(choice)).toBe(true);
+    let extraCalls = 0;
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/session") extraCalls++;
+    });
+    await capo[direction].evaluate((element: HTMLButtonElement) => element.click());
+    await window.settle();
+    expect(await capo.fret.inputValue()).toBe(to);
+    expect(await choice.count()).toBe(0);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
+    expect(await focused(capo.fret)).toBe(true);
+    expect(extraCalls).toBe(0);
+
+    await page.keyboard.press("Escape");
+    expect(await capo.dialog.count()).toBe(0);
+    expect(await focused(capo.opener)).toBe(true);
+    expect(await capo.fact("Capo")).toBe("None");
+    expect(extraCalls).toBe(0);
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
 test("the compact nine-string window keeps capo, retune and saved fingering separate", async () => {
   const window = await desk.open({ width: 720, height: 480 });
   const capo = capoControls(window);
@@ -277,6 +501,10 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
     await window.choose("electricGuitar9");
     await window.press(...Array(8).fill("ArrowDown"));
     const before = (await window.change("2", "3")).page;
+    await window.press(window.shortcuts.zoomIn);
+    expect(await window.size()).toBe("125 %");
+    expect(await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio])).toEqual([720, 480, 1]);
+    const commands = watchCommands(window);
     const original = firstNote(before);
     expect(original).toMatchObject({ midi: 48, stop: { string: 9, fret: 23 } });
     await window.togglePane("Inspector");
@@ -309,6 +537,7 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
     expect(await capo.keep.isDisabled()).toBe(true);
     expect(await capo.adjust.isEnabled()).toBe(true);
     expect(await capo.feedback.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await expectFretboard(capo, 9, 24, 2);
     expect(
       await capo.dialog.evaluate((dialog) => {
         const content = dialog.querySelector(".tuning-content");
@@ -320,7 +549,7 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
         );
       }),
     ).toBe(true);
-    for (const control of [capo.keep, capo.cancel, capo.adjust]) {
+    for (const control of [capo.fret, capo.lower, capo.raise, capo.keep, capo.cancel, capo.adjust, capo.feedback]) {
       const bounds = await control.boundingBox();
       if (!bounds) throw new Error("Missing a compact capo action.");
       expect(bounds.x).toBeGreaterThanOrEqual(0);
@@ -329,8 +558,19 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
       expect(bounds.y + bounds.height).toBeLessThanOrEqual(480);
     }
     await capture(window, "compact-error.png");
+    const policy = capo.dialog.getByText("Adjust the Fingering preserves pitches and may require a new string.", {
+      exact: true,
+    });
+    const policyBox = await policy.boundingBox();
+    const contentBox = await capo.dialog.locator(".tuning-content").boundingBox();
+    if (!policyBox || !contentBox) throw new Error("Missing the compact capo policy.");
+    expect(policyBox.y + policyBox.height).toBeLessThanOrEqual(contentBox.y + contentBox.height);
+    expect(await focused(capo.feedback)).toBe(true);
+    await page.keyboard.press("End");
+    await expect.poll(() => capo.feedback.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
 
-    await capo.fret.fill("1");
+    await capo.lower.click();
+    expect(await capo.fret.inputValue()).toBe("1");
     expect(await capo.feedback.innerText()).toBe("");
     expect(await capo.dialog.innerText()).toContain("Highest relative fret 23");
     await capture(window, "compact.png");
@@ -354,6 +594,7 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
     expect(setup(retuned.value.page).strings[8]?.midi).toBe(26);
     expect(firstNote(retuned.value.page)).toMatchObject({ note: original.note, midi: 50, stop: original.stop });
     expect(await focused(button(capo.track, "Edit tuning"))).toBe(true);
+    expect(commands).toHaveLength(3);
 
     await window.togglePane("Inspector");
     const { value: saved } = await call<ProjectResult>(
@@ -389,6 +630,12 @@ test("the compact nine-string window keeps capo, retune and saved fingering sepa
       expect(await reopenedCapo.fact("Capo")).toBe("1");
       expect(await reopenedCapo.fact("Sounding")).toBe("D3");
       expect(await reopenedCapo.fact("Fingering")).toBe("String 9, fret 23");
+      const reopenedCommands = watchCommands(fresh);
+      await reopenedCapo.opener.click();
+      expect(await reopenedCapo.fret.inputValue()).toBe("1");
+      await expectFretboard(reopenedCapo, 9, 24, 1);
+      await reopenedCapo.cancel.click();
+      expect(reopenedCommands).toEqual([]);
       expect(fresh.complaints).toEqual([]);
     } finally {
       await freshDesk.end();
@@ -452,6 +699,8 @@ test("a stale capo reply cannot restore the old opener when the draft closes", a
     expect(stale.value.page.score).toEqual(concurrent?.page.score);
     expect(stale.value.page.score.parts[1]?.instrument).toMatchObject({ capo: 4 });
     expect(await capo.feedback.innerText()).toMatch(/changed|current/u);
+    await expectStepsLocked(capo);
+    await expectFretboard(capo, 6, 22, null);
     await capo.cancel.click();
     expect(await capo.dialog.count()).toBe(0);
     expect(await capo.fact("Capo")).toBe("4");
@@ -558,6 +807,8 @@ test("a delayed and lost capo reply checks the committed operation once and leav
     expect(committed.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
     expect(await capo.dialog.getByText("Checking capo…", { exact: true }).count()).toBe(1);
     expect(await capo.fret.isDisabled()).toBe(true);
+    await expectStepsLocked(capo);
+    await expectFretboard(capo, 6, 24, 2);
     expect(await capo.cancel.isDisabled()).toBe(true);
     await page.keyboard.press("Escape");
     await page.keyboard.press("Control+Tab");
@@ -570,6 +821,8 @@ test("a delayed and lost capo reply checks the committed operation once and leav
     await capo.retry.waitFor();
     expect(await capo.fret.inputValue()).toBe("2");
     expect(await capo.fret.isDisabled()).toBe(true);
+    await expectStepsLocked(capo);
+    await expectFretboard(capo, 6, 24, 2);
     expect(await capo.cancel.isDisabled()).toBe(true);
     expect(await capo.feedback.innerText()).toMatch(/result|confirm|answer/iu);
     expect(await capo.keep.count()).toBe(0);
@@ -583,7 +836,7 @@ test("a delayed and lost capo reply checks the committed operation once and leav
     expect(replay.reply).toEqual(committed.reply);
     expect(replay.page.score.revision).toBe((BigInt(before.score.revision) + 1n).toString());
     expect(firstNote(replay.page)).toMatchObject({ midi: 66, stop: { string: 1, fret: 0 } });
-    expect(attempts.length).toBeGreaterThan(1);
+    expect(attempts).toHaveLength(3);
     expect(attempts.every((intent) => JSON.stringify(intent) === JSON.stringify(attempts[0]))).toBe(true);
 
     // Give focus to a later modal while the confirmed reply is still held.
@@ -621,7 +874,7 @@ test("a delayed and lost capo reply checks the committed operation once and leav
   }
 });
 
-test("the 22-fret tuning prompt only offers an unchanged neck upgrade without a capo", async () => {
+test("the inherited Electric 6/22 keeps its physical neck and existing tuning prompt (synthetic open)", async () => {
   const window = await desk.open();
   const capo = capoControls(window);
   const { page } = window;
@@ -646,6 +899,9 @@ test("the 22-fret tuning prompt only offers an unchanged neck upgrade without a 
     });
     await window.choose("electricGuitar6");
     expect(await capo.fact("Highest fret")).toBe("22");
+    await capo.opener.click();
+    await expectFretboard(capo, 6, 22, 0);
+    await capo.cancel.click();
     await button(capo.track, "Edit tuning").click();
     expect(await tuning.innerText()).toContain("extends this neck from 22 to 24 frets");
     expect(await keep.isEnabled()).toBe(true);
@@ -655,6 +911,11 @@ test("the 22-fret tuning prompt only offers an unchanged neck upgrade without a 
     await window.choose("electricGuitar6");
     expect(await capo.fact("Capo")).toBe("2");
     expect(await capo.fact("Highest fret")).toBe("22");
+    await capo.opener.click();
+    await expectFretboard(capo, 6, 22, 2);
+    await capo.fret.fill("22");
+    await expectFretboard(capo, 6, 22, 22);
+    await capo.cancel.click();
     await button(capo.track, "Edit tuning").click();
     expect(await tuning.locator(".tuning-neck").innerText()).toBe("22 frets");
     expect(await keep.isDisabled()).toBe(true);
@@ -696,6 +957,11 @@ test("capo accepts integer text only and keeps pending digits and unrelated cont
     expect(await capo.dialog.getByRole("textbox").count()).toBe(1);
     expect(await capo.dialog.innerText()).toMatch(/Current capo 0.*Enter 0 to remove/su);
     expect(await capo.dialog.innerText()).toContain("Physical neck limit 22");
+    await expectFretboard(capo, 6, 22, 0);
+    await capo.raise.click();
+    await expectFretboard(capo, 6, 22, 1);
+    await capo.raise.click();
+    await expectFretboard(capo, 6, 22, 2);
     for (const invalid of ["", "-1", "1.5", "2e1", "23", "text", "99999999999999999999999"]) {
       await capo.fret.fill(invalid);
       expect(await capo.fret.inputValue()).toBe(invalid);
@@ -703,10 +969,17 @@ test("capo accepts integer text only and keeps pending digits and unrelated cont
       expect(await capo.keep.isDisabled(), invalid).toBe(true);
       expect(await capo.adjust.isDisabled(), invalid).toBe(true);
       expect(await capo.feedback.innerText()).toContain("0 through 22");
+      await expectStepsLocked(capo);
+      await expectFretboard(capo, 6, 22, null);
     }
-    await capo.fret.fill("22");
-    expect(await capo.dialog.innerText()).toContain("Highest relative fret 0");
+    await capo.fret.fill("21");
+    await capo.raise.click();
+    expect(await capo.fret.inputValue()).toBe("22");
+    expect(await capo.raise.isDisabled()).toBe(true);
+    expect(await focused(capo.fret)).toBe(true);
+    await expectFretboard(capo, 6, 22, 22);
     await capo.fret.fill("0");
+    await expectFretboard(capo, 6, 22, 0);
     expect(await capo.keep.isDisabled()).toBe(true);
     expect(await capo.adjust.isDisabled()).toBe(true);
     await capo.fret.fill("12");

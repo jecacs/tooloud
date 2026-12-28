@@ -75,14 +75,76 @@
   min-width: 0;
 }
 
-.capo-settings label {
-  grid-template-columns: max-content minmax(0, 5em);
+.capo-controls,
+.capo-position {
+  display: flex;
+  align-items: center;
+  gap: 5px 8px;
+}
+
+.capo-controls {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.capo-position label {
+  grid-template-columns: max-content minmax(0, 4em);
   align-items: center;
   gap: 8px;
 }
 
+.capo-position .tuning-segments button {
+  min-height: 27px;
+}
+
 .capo-settings :is(input, output) {
   font-variant-numeric: tabular-nums;
+}
+
+.capo-preview {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.capo-fretboard {
+  display: block;
+  width: 100%;
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+}
+
+.capo-board {
+  fill: var(--panel-inset);
+}
+
+.capo-fret {
+  stroke: var(--disabled);
+  opacity: 0.65;
+}
+
+.capo-nut {
+  stroke: var(--text);
+  stroke-width: 2;
+}
+
+.capo-string {
+  stroke: var(--muted);
+}
+
+.capo-string-number {
+  font-size: 8px;
+}
+
+.capo-clamp,
+.capo-selected-fret {
+  fill: var(--focus);
+}
+
+.capo-selected-fret {
+  font-weight: 700;
 }
 
 .capo-policies {
@@ -117,6 +179,10 @@
   min-width: 0;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
+}
+
+.capo-tuning .tuning-summary-pitches {
+  margin-inline-start: 4px;
 }
 
 .tuning-dialog .tuning-strings,
@@ -274,6 +340,12 @@
 
 .tuning-dialog .song-information-actions .tuning-primary:where(:hover:not(:disabled)) {
   background: var(--accent-hover);
+}
+
+@media (max-height: 540px) {
+  .capo-dialog .song-information-status {
+    max-height: min(20dvh, 7em);
+  }
 }
 
 @media (max-width: 435px) {

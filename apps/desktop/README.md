@@ -243,7 +243,7 @@ The nine-string limit applies to instruments explicitly marked as electric guita
 
 ## Set a capo
 
-Enter **0** on string 1 of a standard guitar. Under **Track**, select **Edit capo** and set **Capo fret** to **2**. The capo covers every string. TAB numbers start at the capo, so a 22-fret neck now reaches relative fret 20.
+Enter **0** on string 1 of a standard guitar. Under **Track**, select **Edit capo** and set **Capo fret** to **2**. Use **−** and **+** to move the draft one fret at a time. The diagram shows the physical fret and the clamp across all strings, with string 1 at the top. TAB numbers start at the capo, so a 22-fret neck now reaches relative fret 20. Enter **0** to remove the clamp. The project changes only after you confirm a fingering policy.
 
 | Choose | Result for that high E |
 | --- | --- |

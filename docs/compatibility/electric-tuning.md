@@ -11,6 +11,8 @@ Enter each string’s sounding pitch, starting at string 1. Equal pitches and cr
 
 ## Full capo
 
+The [dialog](../../apps/desktop/src/workspace/TuningDialog.tsx) draws the draft on the current physical neck. Its one-fret buttons update the same value as typing. Changing the position clears string choices for the previous position. If the focused choice disappears, focus returns to **Capo fret**. After a refused fingering policy the valid draft stays visible so the musician can try the other policy. A retired or invalid draft shows no clamp. [Window tests](../../apps/desktop/test/capo.chrome.ts) exercise both neck lengths, endpoint focus, an interrupted reply and a saved nine-string setup.
+
 [Set a capo](../../apps/desktop/README.md#set-a-capo) works on a standard six-string guitar and on a tagged six- through nine-string electric guitar in the supported guitar setup. The position is an integer from zero to the physical highest fret. Zero removes the capo. The greatest playable relative fret is the physical highest fret minus the capo position. A full capo never changes the string count, physical neck, open tuning or transposition. Partial capos are outside this action.
 
 The [session planner](../../apps/desktop/session/src/retune.rs) validates the whole affected part, including music outside the current view. With **Adjust the Fingering**, a playable original string is fixed. Other notes may require a choice. The change can therefore fail even if moving an additional, already playable note would free a string. Conflicts between voices and impossible chords leave the earlier music intact. A choice belongs to the reviewed target position and part. Changing the target requires another check.
