@@ -1,6 +1,7 @@
 import type { Layout, Name, ScoreWindow, View } from "./contract.ts";
 import type { TieAnchor } from "./geometry.ts";
 import type { Drawing } from "./model.ts";
+import { mutedInk, type VoiceInk } from "./voice-ink.ts";
 
 type Pieces = Layout["pieces"][number][];
 type Side = -1 | 1;
@@ -12,6 +13,7 @@ export function drawTies(
   drawing: Drawing,
   systems: ReadonlyMap<number, number>,
   pieces: Pieces,
+  ink?: VoiceInk,
 ): void {
   const visible = new Set<Name>();
   for (const { view } of drawing.notes.values()) visible.add(view.note);
@@ -45,7 +47,8 @@ export function drawTies(
       direction * anchor.lines.gap,
     );
     const group = paths.get(index) ?? [];
-    group.push(`<path data-tie="${anchor.lines.view}" d="${path}" fill="#000" pointer-events="none"/>`);
+    const fill = mutedInk(ink, anchor.lines.staff, anchor.voice)?.dim.rgba ?? "#000";
+    group.push(`<path data-tie="${anchor.lines.view}" d="${path}" fill="${fill}" pointer-events="none"/>`);
     paths.set(index, group);
   };
 

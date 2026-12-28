@@ -1,6 +1,7 @@
 import type { model, rendering, Settings } from "@coderline/alphatab/core";
 import type { Box, CellBox, Geometry, Layout, LinesBox, NoteBox, NoteView, View } from "./contract.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
+import { restInkKey } from "./voice-ink.ts";
 
 interface ChordLimits {
   left: number;
@@ -267,7 +268,7 @@ function restInkOf(drawn: DrawnBar, painted: ReadonlyMap<number, PaintedBeat>): 
       if (cell.kind !== "rest") continue;
       const beat = drawn.beats[voiceIndex]?.[index];
       if (!beat) continue;
-      const key = `${cell.onset}:${beat.playbackDuration}`;
+      const key = restInkKey(cell.onset, beat);
       const ink = painted.get(beat.id);
       if (!ink?.bodies.length) {
         suppressed.push({ beat, key });

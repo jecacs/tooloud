@@ -4,6 +4,7 @@ import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
 import { buildDrawing, type Drawing } from "./model.ts";
 import { drawTies } from "./ties.ts";
+import { type VoiceInk, voiceInkOf } from "./voice-ink.ts";
 
 export { loadNotationFonts } from "./fonts.ts";
 
@@ -21,14 +22,15 @@ export function createAlphaTabRenderer(): Renderer {
   };
 }
 
-function layOut({ score, width, scale }: LayoutRequest): Layout {
+function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
   const settings = createSettings(scale);
   if (score.parts.some(({ instrument }) => instrument.kind === "fretted")) {
     // The usual E3 allowance leaves room above the hit area of string 1.
     const engraving = settings.display.resources.engravingSettings;
     engraving.staffContentPadding += engraving.oneStaffSpace;
   }
-  const drawing = buildDrawing(score, settings);
+  const ink = voiceInkOf(score, voiceFocus);
+  const drawing = buildDrawing(score, settings, ink);
   settings.display.barCount = drawing.barCount;
 
   const renderer = new rendering.ScoreRenderer(settings);
@@ -37,9 +39,10 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     if (!renderer.canvas) throw new Error("alphaTab has no canvas.");
     const resources = settings.display.resources;
     drawing.rows.printOn(renderer.canvas, resources.tablatureFont, scale);
+    if (ink) keepStaffDynamics(renderer.canvas, resources.mainGlyphColor, ink);
     const markerFont = resources.elementFonts.get(NotationElement.EffectMarker);
     if (markerFont && drawing.sectionLabels.size) {
-      fitSectionLabels(renderer.canvas, markerFont, drawing.sectionLabels, width, scale);
+      fitSectionLabels(renderer.canvas, markerFont, resources.mainGlyphColor, drawing.sectionLabels, width, scale);
     }
     const overhang = fitSystems(renderer, drawing, settings);
     const pieces: Layout["pieces"][number][] = [];
@@ -59,17 +62,44 @@ function layOut({ score, width, scale }: LayoutRequest): Layout {
     renderer.renderTracks(drawing.score.tracks);
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
     const { geometry, ties } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
-    if (ties.length) drawTies(ties, score, drawing, systems, pieces);
+    if (ties.length) drawTies(ties, score, drawing, systems, pieces, ink);
     return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();
   }
 }
 
+const DYNAMIC_SYMBOLS = new Set([
+  model.MusicFontSymbol.DynamicPPP,
+  model.MusicFontSymbol.DynamicPP,
+  model.MusicFontSymbol.DynamicPiano,
+  model.MusicFontSymbol.DynamicMP,
+  model.MusicFontSymbol.DynamicMF,
+  model.MusicFontSymbol.DynamicForte,
+  model.MusicFontSymbol.DynamicFF,
+  model.MusicFontSymbol.DynamicFFF,
+]);
+
+/** An inactive attack can carry both a staff-wide dynamic and its own technique. */
+function keepStaffDynamics(canvas: platform.ICanvas, main: model.Color, { sharedDynamic }: VoiceInk): void {
+  const print = canvas.fillMusicFontSymbol.bind(canvas);
+  canvas.fillMusicFontSymbol = (...args) => {
+    const { color } = canvas;
+    if (color !== sharedDynamic || !DYNAMIC_SYMBOLS.has(args[3])) return print(...args);
+    canvas.color = main;
+    try {
+      print(...args);
+    } finally {
+      canvas.color = color;
+    }
+  };
+}
+
 /** Restore each marker's literal label before measuring or drawing with alphaTab. */
 function fitSectionLabels(
   canvas: platform.ICanvas,
   font: model.Font,
+  main: model.Color,
   labels: ReadonlyMap<string, string>,
   pageWidth: number,
   scale: number,
@@ -112,9 +142,12 @@ function fitSectionLabels(
 
     // At this point text is a generated marker ID. The label stays in escaped SVG text.
     canvas.beginGroup(text);
+    const { color } = canvas;
     try {
+      canvas.color = main;
       print(visible, x, y);
     } finally {
+      canvas.color = color;
       canvas.endGroup();
     }
   };

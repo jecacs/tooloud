@@ -223,11 +223,18 @@ export interface Layout {
   readonly geometry: Geometry;
 }
 
+/** Engraving focus for one numbered editing lane on a guitar staff. */
+export interface VoiceFocus {
+  readonly staff: Name;
+  readonly voice: number;
+}
+
 export interface LayoutRequest {
   readonly score: ScoreWindow;
   readonly width: number;
   /** 1 is the normal size. */
   readonly scale: number;
+  readonly voiceFocus?: VoiceFocus;
 }
 
 /** The replaceable part: alphaTab today, another engraver if the evidence says so. */

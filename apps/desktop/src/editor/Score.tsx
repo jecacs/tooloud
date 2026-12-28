@@ -75,7 +75,7 @@ import {
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
-import { voiceForStaff } from "./guitar-structure.ts";
+import { guitarPartSetup, staffVoices, voiceForStaff } from "./guitar-structure.ts";
 import { gestureFor, techniqueShortcut } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
 import {
@@ -519,10 +519,20 @@ export function Score({
   // Returning to a track or bar window starts a new presentation, even at the same revision.
   const placement = useMemo(() => ({ key }), [key]);
   const drawing = drawingOf(score, part.part);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: requests follow the drawing, and a retry asks for another layout
-  const request = useMemo(
-    () => ({ score: scoreForTrack(score, part), width, scale }),
-    [drawing, width, scale, attempt],
+  const { staff, voice } = state.page;
+  const slots = staffVoices(part.staves.find((candidate) => candidate.staff === staff));
+  const focusVoice = guitarPartSetup(part) && slots.length > 1 && slots.includes(voice) ? voice : undefined;
+  const focusStaff = focusVoice === undefined ? undefined : staff;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: layout follows the drawing, its accepted voice and a retry
+  const request = useMemo<LayoutRequest>(
+    () => ({
+      score: scoreForTrack(score, part),
+      width,
+      scale,
+      ...(focusStaff !== undefined &&
+        focusVoice !== undefined && { voiceFocus: { staff: focusStaff, voice: focusVoice } }),
+    }),
+    [drawing, width, scale, attempt, focusStaff, focusVoice],
   );
   const room = Math.min(width, viewportWidth);
 
@@ -636,7 +646,12 @@ export function Score({
   const [settled, setSettled] = useState(state);
   if (current && settled !== state) setSettled(state);
   const marked = current ? state : settled;
+  // Once a lane read is accepted, the previous lane's ink and marks wait offscreen
+  // until Stage installs the matching request. Same-lane redraws keep their prior view.
+  const paintedFocus = painted?.request.voiceFocus;
+  const showInk = shown && paintedFocus?.staff === focusStaff && paintedFocus?.voice === focusVoice;
   const marks = shown && marksOf(shown.layout.geometry, marked, room);
+  const markedVoice = guitarPartSetup(activeTrack(marked).part) ? marked.page.voice : undefined;
   const typed = current ? state.typed : "";
   const music = current && marks;
   const question = state.problem !== null && state.problem.kind !== "refused";
@@ -1711,9 +1726,14 @@ export function Score({
         {/* The accepted page supplies its heading while the drawing is still being prepared. */}
         {!away && score.measures[0]?.number === 1 && heading}
         <div className="page">
-          <div ref={host} className="drawing" aria-hidden="true" style={shown ? undefined : { visibility: "hidden" }} />
-          {shown && marks && (
-            <div className="marks" aria-hidden="true">
+          <div
+            ref={host}
+            className="drawing"
+            aria-hidden="true"
+            style={showInk ? undefined : { visibility: "hidden" }}
+          />
+          {shown && showInk && marks && (
+            <div className="marks" aria-hidden="true" data-voice={markedVoice}>
               <div ref={around} className="around" style={at(marks.around)} />
               {marked.range?.kind === "bars" && (
                 <MeasureSelection score={shown.score} geometry={shown.layout.geometry} range={marked.range} />
@@ -1770,6 +1790,7 @@ export function Score({
           )}
           {!away &&
             shown &&
+            showInk &&
             painted?.sections.map((section) => (
               <PrintedSectionButton
                 key={`${shown.generation}:${section.index}`}

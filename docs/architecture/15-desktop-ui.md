@@ -99,6 +99,10 @@ The receipt identifies the original result. The page identifies the current stat
 
 ## Which note did the musician click?
 
+The [editing sheet](../../apps/desktop/src/editor/Score.tsx) supplies the acknowledged staff and voice number to the [notation adapter](../../packages/notation-adapter/src/voice-ink.ts). Switching between existing voices can reuse the same score and revision, so the editable drawing also depends on those two values. When the read succeeds, the sheet hides a differently focused drawing until the matching one is installed. The passive playback page keeps its own presentation.
+
+Voice emphasis changes paint only. The [drawing checks](../../packages/notation-adapter/test/voice-focus.test.ts) compare focused and neutral geometry, including shared rest bodies and dots, accidentals and ties. Selection still resolves the projected note on the active staff and voice.
+
 **Implemented** for [S2](../compatibility/s2-desktop-editor.md) · A hit test is meaningful only for the document revision and layout generation that produced the visible geometry.
 
 ```mermaid

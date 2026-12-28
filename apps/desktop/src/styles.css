@@ -135,6 +135,27 @@ main {
   border-radius: 4px;
 }
 
+/* The number and the linked editing caret share the same hue. */
+:is(.palette-voice-strip button, .marks)[data-voice="1"] {
+  --voice-swatch: var(--active-voice);
+  --voice-rim: #92530d;
+}
+
+:is(.palette-voice-strip button, .marks)[data-voice="2"] {
+  --voice-swatch: #91d5a5;
+  --voice-rim: #246b3d;
+}
+
+:is(.palette-voice-strip button, .marks)[data-voice="3"] {
+  --voice-swatch: #ffa8b3;
+  --voice-rim: #9f3f53;
+}
+
+:is(.palette-voice-strip button, .marks)[data-voice="4"] {
+  --voice-swatch: #c2a4ff;
+  --voice-rim: #6e43ae;
+}
+
 .caret,
 .offer {
   display: grid;
@@ -154,6 +175,19 @@ main {
 .caret.typing,
 .offer {
   background: var(--paper);
+}
+
+.marks[data-voice] .caret {
+  border-color: color-mix(in srgb, var(--voice-rim) 62%, var(--paper));
+  background-color: color-mix(in srgb, var(--voice-swatch) 28%, transparent);
+}
+
+.sheet:focus .marks[data-voice] .caret {
+  border-color: var(--voice-rim);
+}
+
+.marks[data-voice] .caret.typing {
+  background-color: color-mix(in srgb, var(--voice-swatch) 28%, var(--paper));
 }
 
 .offer {

@@ -370,6 +370,7 @@ export function Palette({
                   key={voice}
                   type="button"
                   aria-label={`Voice ${voice}`}
+                  data-voice={voice}
                   aria-current={current || undefined}
                   aria-description={description}
                   title={`Voice ${voice} · ${description}`}

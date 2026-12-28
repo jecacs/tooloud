@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import type { Box, Cell, Layout, ScoreWindow } from "../src/contract.ts";
+import type { Box, Cell, Layout, ScoreWindow, VoiceFocus } from "../src/contract.ts";
 import { restsAt } from "../src/index.ts";
 import type {} from "./chrome/page.ts";
 import { blank, GUITAR, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
@@ -49,10 +49,11 @@ function guitarRests(bars: readonly (readonly (readonly Cell[])[])[]): ScoreWind
   };
 }
 
-async function painted(score: ScoreWindow, scale: number) {
-  const layout = await page.evaluate(([score, scale]) => window.lab.show(score, 520 * scale, scale), [
+async function painted(score: ScoreWindow, scale: number, focus?: VoiceFocus) {
+  const layout = await page.evaluate(([score, scale, focus]) => window.lab.show(score, 520 * scale, scale, focus), [
     score,
     scale,
+    focus,
   ] as const);
   // Rasterize each installed SVG sign with the browser's loaded font and its painted baseline.
   const glyphs = await page.evaluate(() => {
@@ -104,6 +105,7 @@ async function painted(score: ScoreWindow, scale: number) {
       return [
         {
           group,
+          alpha: Math.round(Number(style.fill.match(/rgba\([^,]+,[^,]+,[^,]+,([^)]+)\)/)?.[1] ?? 1) * 255),
           box,
           code: element.textContent.codePointAt(0),
           baseline: at.y,
@@ -233,4 +235,42 @@ test("one drawn rest can belong to two explicit voices, while unequal and displa
   expect(displaced.cell.restInk).toHaveLength(3);
   expect(Math.abs(displaced.offset - ordinary.offset)).toBeGreaterThan(1);
   expect(layout.geometry.cells.every(({ event, restInk }) => event !== "note-1" || !restInk)).toBe(true);
+});
+
+test("painted coalesced rest bodies and dots share emphasis without including distinct rests", async () => {
+  const dotted = value("quarter", 2);
+  const score = guitarRests([
+    [blank(), [rest("shared 2", "0", dotted)], [rest("shared 4", "0", dotted)]],
+    [[rest("active half", "0", value("half"))], blank(), [rest("distinct 4", "0", dotted)]],
+  ]);
+  const neutral = await painted(score, 1.25);
+  const black = 255;
+  const gray = 105;
+  for (const voice of [1, 4]) {
+    const { layout, glyphs } = await painted(score, 1.25, { staff: "guitar", voice });
+    expect(layout.geometry).toEqual(neutral.layout.geometry);
+    expect(layout.pieces.map(({ box }) => box)).toEqual(neutral.layout.pieces.map(({ box }) => box));
+    expect(glyphs.filter(({ code }) => code !== 0xe1e7)).toHaveLength(3);
+    expect(restCell(layout, "active half").restInk).not.toEqual(restCell(layout, "distinct 4").restInk);
+    for (const [event, symbol, fill] of [
+      ["shared 2", 0xe4e5, voice === 1 ? gray : black],
+      ["active half", 0xe4e4, voice === 1 ? black : gray],
+      ["distinct 4", 0xe4e5, voice === 1 ? gray : black],
+    ] as const) {
+      const cell = restCell(layout, event);
+      const body = cell.restInk?.[0]?.box;
+      if (!body) throw new Error("Missing measured rest body.");
+      const actual = glyphs.find(
+        ({ box, code }) => code === symbol && Math.abs(box.x - body.x) < 1.35 && Math.abs(box.y - body.y) < 1.35,
+      );
+      if (!actual) throw new Error(`Missing painted body for ${event}.`);
+      const group = glyphs.filter((glyph) => glyph.group === actual.group);
+      expect(group.map(({ alpha }) => alpha)).toEqual(event === "active half" ? [fill] : [fill, fill, fill]);
+      const { x, y } = actual.inside;
+      const hits = restsAt(layout.geometry, x, y).map(({ cell }) => cell.event);
+      expect(hits).toEqual(restsAt(neutral.layout.geometry, x, y).map(({ cell }) => cell.event));
+      if (event === "shared 2") expect(hits).toEqual(["shared 2", "shared 4"]);
+      else expect(hits).toContain(event);
+    }
+  }
 });

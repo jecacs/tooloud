@@ -1,4 +1,4 @@
-import type { Box, Layout, ScoreWindow } from "../../src/contract.ts";
+import type { Layout, ScoreWindow, VoiceFocus } from "../../src/contract.ts";
 import { createAlphaTabRenderer, loadNotationFonts, Stage } from "../../src/index.ts";
 
 const host = document.querySelector<HTMLElement>("#host");
@@ -7,8 +7,8 @@ await loadNotationFonts();
 const stage = new Stage(host, createAlphaTabRenderer());
 
 /** Shows a score and returns its layout. The tests in the directory above call this. */
-async function show(score: ScoreWindow, width: number, scale: number): Promise<Layout> {
-  const shown = await stage.show({ score, width, scale });
+async function show(score: ScoreWindow, width: number, scale: number, voiceFocus?: VoiceFocus): Promise<Layout> {
+  const shown = await stage.show({ score, width, scale, ...(voiceFocus && { voiceFocus }) });
   if (!shown) throw new Error("The stage refused the score.");
   return shown.layout;
 }
@@ -52,7 +52,7 @@ function reveal(index: number): void {
 }
 
 /** Finds the painted pixels of each member of a group in a screenshot of the page. */
-async function ink(index: number, reach: number, png: string): Promise<{ text: string; box: Box }[]> {
+async function ink(index: number, reach: number, png: string, threshold = 127) {
   const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
   const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d");
   if (!canvas) throw new Error("The page has no canvas.");
@@ -64,9 +64,11 @@ async function ink(index: number, reach: number, png: string): Promise<{ text: s
     const size = Math.round(2 * reach * ratio);
     const { data } = canvas.getImageData(left, top, size, size);
     const [xs, ys]: [number[], number[]] = [[], []];
+    let darkest = 255;
     for (let at = 0; at < size * size; at++) {
-      // At least half of the pixel is black. Outside of the page it is transparent.
-      if ((data[at * 4] ?? 255) > 127 || data[at * 4 + 3] === 0) continue;
+      const level = data[at * 4] ?? 255;
+      if (level > threshold || data[at * 4 + 3] === 0) continue;
+      darkest = Math.min(darkest, level);
       xs.push(at % size);
       ys.push(Math.floor(at / size));
     }
@@ -74,6 +76,7 @@ async function ink(index: number, reach: number, png: string): Promise<{ text: s
     const [width, height] = [Math.max(...xs) + 1 - x, Math.max(...ys) + 1 - y];
     return {
       text: text.textContent,
+      darkest,
       box: { x: (left + x) / ratio, y: (top + y) / ratio, width: width / ratio, height: height / ratio },
     };
   });

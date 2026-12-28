@@ -69,6 +69,276 @@ function tones(page: Page, track: number, voice: number) {
     ?.cells.flatMap((cell) => (cell.kind === "notes" ? cell.notes.map(({ note, stop }) => ({ note, stop })) : []));
 }
 
+async function voiceSwatch(window: Window, n: number): Promise<string> {
+  return voice(window, n).evaluate((control) => getComputedStyle(control).backgroundColor);
+}
+
+const colors = {
+  1: { swatch: [255, 184, 97], rim: "rgb(146, 83, 13)" },
+  2: { swatch: [145, 213, 165], rim: "rgb(36, 107, 61)" },
+  3: { swatch: [255, 168, 179], rim: "rgb(159, 63, 83)" },
+  4: { swatch: [194, 164, 255], rim: "rgb(110, 67, 174)" },
+} as const;
+
+const ink = (window: Window) => window.page.locator(".editable-score .drawing");
+const caret = (window: Window) => window.page.locator(".editable-score .caret");
+const normalInk = [0, 0, 0, 255];
+const inactiveInk = [0, 0, 0, 105];
+
+async function paintedVoice(window: Window, n: keyof typeof colors, sheetFocused = true) {
+  const { swatch, rim } = colors[n];
+  await ink(window).locator("svg").first().waitFor();
+  await window.page.locator(`.editable-score .marks[data-voice="${n}"] .caret`).waitFor();
+  expect(await voiceSwatch(window, n)).toBe(`rgb(${swatch.join(", ")})`);
+  if (sheetFocused) await expect.poll(() => window.hasFocus()).toBe(true);
+  const color = await caret(window).evaluate((mark) => {
+    const { borderTopColor, backgroundColor } = getComputedStyle(mark);
+    const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+    if (!canvas) throw new Error("Missing caret paint sampler.");
+    canvas.fillStyle = backgroundColor;
+    canvas.fillRect(0, 0, 1, 1);
+    return { rim: borderTopColor, fill: [...canvas.getImageData(0, 0, 1, 1).data] };
+  });
+  if (sheetFocused) {
+    expect(color.rim).toBe(rim);
+  } else {
+    expect(color.rim).not.toBe(rim);
+  }
+  expect(color.fill[3]).toBe(71);
+  for (const [i, channel] of swatch.entries()) expect(Math.abs((color.fill[i] ?? 0) - channel)).toBeLessThan(3);
+}
+
+async function paintOfFret(window: Window, fret: string): Promise<number[]> {
+  return ink(window)
+    .locator("text")
+    .evaluateAll((texts, label) => {
+      const match = texts.find(
+        (text) =>
+          text instanceof SVGTextElement && text.textContent === label && text.style.dominantBaseline === "middle",
+      );
+      if (!match) throw new Error(`Missing painted fret ${label}.`);
+      const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+      if (!canvas) throw new Error("Missing fret paint sampler.");
+      canvas.fillStyle = getComputedStyle(match).fill;
+      canvas.fillRect(0, 0, 1, 1);
+      return [...canvas.getImageData(0, 0, 1, 1).data];
+    }, fret);
+}
+
+async function capture(window: Window, file: string) {
+  const directory = process.env.TOO_LOUD_VOICE_CAPTURES;
+  if (directory) await window.page.screenshot({ path: join(directory, `${file}.png`) });
+}
+
+test("the acknowledged Voice 4 paints a purple control and matching caret after a read-only switch", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  try {
+    await window.choose("guitarDuo");
+    await trackTwo(window);
+    const added = await addVoice(window, 4);
+    expect(added.page.score.parts[1]?.staves[0]?.bars[0]?.voices.map(({ voice }) => voice)).toEqual([1, 4]);
+    await window.press("ArrowDown");
+    await window.change("7", "Enter");
+    const calls = collect(window);
+    await voice(window, 1).click();
+    await currentVoice(window, 1);
+    const amber = await voiceSwatch(window, 1);
+    await ink(window).locator("svg").first().waitFor();
+    await caret(window).waitFor();
+    const editable = await window.frets();
+    const firstInk = [await paintOfFret(window, "0"), await paintOfFret(window, "7")];
+    await capture(window, "sparse-voice-1");
+    await voice(window, 4).click();
+    await currentVoice(window, 4);
+    expect(calls.map(({ call }) => call)).toEqual(["read", "read"]);
+    const purple = await voiceSwatch(window, 4);
+    expect(purple, "Voice 4 computed palette color after acknowledgement").not.toBe(amber);
+    expect(firstInk).toEqual([normalInk, inactiveInk]);
+    await paintedVoice(window, 4);
+    expect(await window.frets()).toEqual(editable);
+    expect(await paintOfFret(window, "0")).toEqual(inactiveInk);
+    expect(await paintOfFret(window, "7")).toEqual(normalInk);
+    for (const target of [await window.headOf("7"), editable.find(({ text }) => text === "7")]) {
+      await window.click(target);
+      expect(await window.text()).toContain("string 2 fret 7");
+      const selection = await window.page
+        .locator(".editable-score .selection")
+        .evaluateAll((marks) => marks.map((mark) => getComputedStyle(mark).backgroundColor));
+      expect(selection).toEqual(["rgba(23, 101, 177, 0.15)", "rgba(23, 101, 177, 0.15)"]);
+    }
+    expect(calls.map(({ call }) => call)).toEqual(["read", "read"]);
+    await capture(window, "sparse-voice-4");
+  } finally {
+    await window.page.close();
+  }
+});
+
+test("the four numbered colors and sheet focus remain reachable at 125 percent and on a compact window", async () => {
+  const window = await desk.open({ width: 1668, height: 1014, scale: 2 });
+  const { page } = window;
+  try {
+    await window.choose("guitarDuo");
+    await trackTwo(window);
+    for (const [n, digit] of [
+      [4, "7"],
+      [2, "5"],
+      [3, "9"],
+    ] as const) {
+      await addVoice(window, n);
+      await window.press("ArrowDown");
+      await window.change(digit, "Enter");
+    }
+    await window.press(window.shortcuts.zoomIn);
+    expect(await window.size()).toBe("125 %");
+    await paintedVoice(window, 3);
+    const calls = collect(window);
+    const frets = ["0", "5", "9", "7"];
+    for (const n of [1, 2, 4, 3] as const) {
+      const control = voice(window, n);
+      await expect.poll(() => control.isEnabled()).toBe(true);
+      await control.focus();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      expect(
+        await control.evaluate((button) => button === document.activeElement && button.matches(":focus-visible")),
+      ).toBe(true);
+      await control.press("Space");
+      await currentVoice(window, n);
+      await paintedVoice(window, n);
+      expect(await control.textContent()).toBe(String(n));
+      expect(await window.caretInSight()).toBe(true);
+      for (const [index, fret] of frets.entries()) {
+        expect(await paintOfFret(window, fret)).toEqual(index + 1 === n ? normalInk : inactiveInk);
+      }
+      await capture(window, `wide-voice-${n}`);
+    }
+    expect(calls.map(({ call }) => call)).toEqual(["read", "read", "read", "read"]);
+
+    const track = page.getByRole("tabpanel", { name: "Track", exact: true });
+    await track.getByRole("button", { name: "Select track 1", exact: true }).click();
+    await currentVoice(window, 1);
+    await paintedVoice(window, 1);
+    expect(await paintOfFret(window, "0")).toEqual(normalInk);
+    await trackTwo(window);
+    await currentVoice(window, 1);
+    await paintedVoice(window, 1);
+
+    await page.setViewportSize({ width: 720, height: 480 });
+    await window.settle();
+    if (!(await voice(window, 3).isVisible())) await window.togglePane("Editing palette");
+    const controls = page.getByRole("group", { name: "Voices", exact: true });
+    const positions = await controls.getByRole("button").evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+        return { x, y, width, height, reachable: !!hit && button.contains(hit) };
+      }),
+    );
+    expect(positions).toHaveLength(4);
+    for (const [index, box] of positions.entries()) {
+      expect(box.reachable).toBe(true);
+      expect(box.width).toBeGreaterThanOrEqual(24);
+      const next = positions[index + 1];
+      if (next) expect(box.x + box.width <= next.x || box.y + box.height <= next.y).toBe(true);
+    }
+    await voice(window, 4).click();
+    await currentVoice(window, 4);
+    await paintedVoice(window, 4);
+    expect(await window.caretInSight()).toBe(true);
+    expect(await window.size()).toBe("125 %");
+    await capture(window, "compact-voice-4");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("only the acknowledged voice can paint after stale width results, a failed draw and retry", async () => {
+  const window = await desk.open({ width: 1280, height: 800, path: "test/chrome/slow.html" });
+  const { page } = window;
+  let next = 0;
+  const asked = () => page.evaluate(() => globalThis.window.layouts.length);
+  const waitForLayout = async () => {
+    const index = next++;
+    await page.waitForFunction((index) => !!globalThis.window.layouts[index], index);
+    expect(await asked()).toBe(next);
+    return index;
+  };
+  const finish = async (index: number, error?: string) => {
+    await page.evaluate(([index, error]) => globalThis.window.layouts[index]?.(error), [index, error] as const);
+    await window.settle();
+  };
+  const install = async () => finish(await waitForLayout());
+  try {
+    await install();
+    await window.choose("guitarDuo");
+    await install();
+    await trackTwo(window);
+    await install();
+    await addVoice(window, 4);
+    await install();
+    await window.press("ArrowDown");
+    const written = await window.change("7", "Enter");
+    await install();
+    await paintedVoice(window, 4);
+    const calls = collect(window);
+
+    await voice(window, 1).click();
+    await currentVoice(window, 1);
+    const stale = await waitForLayout();
+    expect(await ink(window).isVisible()).toBe(false);
+    expect(await caret(window).count()).toBe(0);
+    await page.setViewportSize({ width: 1320, height: 800 });
+    const live = await waitForLayout();
+    await finish(stale);
+    expect(await ink(window).isVisible()).toBe(false);
+    expect(await caret(window).count()).toBe(0);
+    const spoken = await window.text();
+    await sheet(window).focus();
+    await window.press("8", "Enter");
+    expect(await window.text()).toBe(spoken);
+
+    await finish(live, "Controlled voice draw failure.");
+    await page.getByRole("alert").filter({ hasText: "Controlled voice draw failure." }).waitFor();
+    expect(await ink(window).isVisible()).toBe(false);
+    expect(await caret(window).count()).toBe(0);
+    expect(await voice(window, 4).isDisabled()).toBe(true);
+    await voice(window, 4).evaluate((element: HTMLButtonElement) => element.click());
+    await button(window, "Try again").click();
+    await install();
+    await paintedVoice(window, 1);
+    expect(await paintOfFret(window, "7")).toEqual(inactiveInk);
+    expect(calls.map(({ call }) => call)).toEqual(["read"]);
+
+    await voice(window, 4).click();
+    await currentVoice(window, 4);
+    await install();
+    await paintedVoice(window, 4);
+    expect(await paintOfFret(window, "7")).toEqual(normalInk);
+    await window.press("ArrowRight", "1");
+    await caret(window).filter({ hasText: "1" }).waitFor();
+    await window.press("Escape");
+    expect(await asked()).toBe(next);
+    expect(calls.map(({ call }) => call)).toEqual(["read", "read"]);
+    await window.press("Space");
+    await button(window, "Stop MIDI preview").waitFor();
+    await button(window, "Stop MIDI preview").click();
+    expect(await asked()).toBe(next);
+    expect(calls.filter(({ call }) => call === "submit")).toEqual([]);
+    await sheet(window).focus();
+    const previous = await window.change(window.shortcuts.undo);
+    await install();
+    expect(tones(previous.page, 2, 4)).toEqual([]);
+    const restored = await window.change(window.shortcuts.redo);
+    await install();
+    await paintedVoice(window, 4);
+    expect(tones(restored.page, 2, 4)).toEqual(tones(written.page, 2, 4));
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
+
 test("an explicit empty Voice 4 slot on guitar 2 can be edited and switched without another write", async () => {
   const window = await desk.open({ width: 1280, height: 800 });
   const { page } = window;
@@ -145,6 +415,7 @@ test("an explicit empty Voice 4 slot on guitar 2 can be edited and switched with
     await currentVoice(window, 4);
     const redoNote = await window.change(window.shortcuts.redo);
     expect(redoNote.page.voice).toBe(4);
+    await paintedVoice(window, 4);
     expect(await window.text()).toContain("string 2 fret 7");
 
     const original = tones(redoNote.page, 2, 4);
@@ -162,6 +433,8 @@ test("an explicit empty Voice 4 slot on guitar 2 can be edited and switched with
     await initialTab.click();
     await window.settle();
     await currentVoice(window, 4);
+    await window.page.locator('.editable-score .marks[data-voice="4"] .caret').waitFor();
+    expect(await paintOfFret(window, "7")).toEqual(normalInk);
     await libraryButton.click();
     await button(window, "Close project…").click();
     await button(window, /^Project library, Unsaved score/u).click();
@@ -305,6 +578,9 @@ test("a held pointer and a delayed voice read reserve input until the acknowledg
     await voice(window, 4).click();
     await entered;
     expect(await voice(window, 1).getAttribute("aria-current")).toBe("true");
+    expect(await ink(window).isVisible()).toBe(true);
+    expect(await page.locator('.editable-score .marks[data-voice="1"] .caret').isVisible()).toBe(true);
+    expect(await paintOfFret(window, "0")).toEqual(normalInk);
     for (const control of [voice(window, 2), button(window, "Track actions"), button(window, "Edit capo")]) {
       expect(await control.isDisabled()).toBe(true);
       await control.evaluate((element: HTMLButtonElement) => element.click());
@@ -318,6 +594,8 @@ test("a held pointer and a delayed voice read reserve input until the acknowledg
     await currentVoice(window, 4);
     await window.settle();
     expect(await bar.evaluate((element) => element === document.activeElement)).toBe(true);
+    await paintedVoice(window, 4, false);
+    expect(await paintOfFret(window, "0")).toEqual(inactiveInk);
     expect(calls.filter(({ call }) => call === "submit")).toEqual([]);
     expect(calls.filter(({ call }) => call === "read")).toHaveLength(1);
     expect(window.complaints).toEqual([]);

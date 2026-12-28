@@ -607,7 +607,7 @@ header.bar {
 }
 
 .palette-voice-strip button[aria-current="true"]:disabled {
-  background: var(--active-voice);
+  background: var(--voice-swatch);
   color: var(--accent-ink);
   font-weight: 700;
 }

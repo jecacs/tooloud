@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import type { Box, FrettedArticulation, Layout, NoteView, ScoreWindow } from "../src/contract.ts";
+import type { Box, FrettedArticulation, Layout, NoteView, ScoreWindow, VoiceFocus } from "../src/contract.ts";
 import { noteAt } from "../src/index.ts";
 import type {} from "./chrome/page.ts";
 import { alternating, blank, drum, GUITAR, guitar, note, notes, rest, scoreWindow, space, value } from "./scores.ts";
@@ -175,8 +175,13 @@ const notesOf = ({ parts }: ScoreWindow): Map<string, NoteView> => {
   return new Map(tones.map((tone) => [tone.note, tone]));
 };
 
-async function show(score: ScoreWindow, width: number, scale: number): Promise<Layout> {
-  return page.evaluate(([score, width, scale]) => window.lab.show(score, width, scale), [score, width, scale] as const);
+async function show(score: ScoreWindow, width: number, scale: number, focus?: VoiceFocus): Promise<Layout> {
+  return page.evaluate(([score, width, scale, focus]) => window.lab.show(score, width, scale, focus), [
+    score,
+    width,
+    scale,
+    focus,
+  ] as const);
 }
 
 async function screenshot(name: string) {
@@ -184,15 +189,21 @@ async function screenshot(name: string) {
 }
 
 /** Photographs each head and fret number on its own in the current viewport. */
-async function photographInk(scale: number) {
+async function photographInk(scale: number, threshold = 127) {
   const reach = 22 * scale;
   const groups = await page.evaluate((reach) => window.lab.group(reach), reach);
-  const painted: { text: string; box: Box }[] = [];
+  const painted: { text: string; box: Box; darkest: number }[] = [];
   for (let index = 0; index < groups; index++) {
     await page.evaluate((index) => window.lab.reveal(index), index);
     const png = (await page.screenshot()).toString("base64");
-    const find = ([index, reach, png]: readonly [number, number, string]) => window.lab.ink(index, reach, png);
-    painted.push(...(await page.evaluate(find, [index, reach, png] as const)));
+    painted.push(
+      ...(await page.evaluate(([index, reach, png, threshold]) => window.lab.ink(index, reach, png, threshold), [
+        index,
+        reach,
+        png,
+        threshold,
+      ] as const)),
+    );
   }
   return painted;
 }
@@ -417,4 +428,61 @@ test.each([
   const [written, reference] = targets;
   if (!written || !reference) throw new Error("Missing the paired quarter-note landmark.");
   expect(Math.abs(written.x - reference.x)).toBeLessThan(0.1);
+});
+
+test.each([0.75, 1.25, 2])("painted heads and shared string labels follow sparse voice focus at %s", async (scale) => {
+  const exercise = scoreWindow(GUITAR, [
+    {
+      name: "guitar",
+      clef: "trebleOctaveDown",
+      key: 0,
+      bars: [
+        [
+          [notes("dead attack", "0", quarter, { ...fretted("dead", "E5", 1, 0), articulation: "dead" })],
+          [notes("high attack", "0", quarter, fretted("high", "E6", 1, 12))],
+        ],
+      ],
+    },
+  ]);
+  const score = {
+    ...exercise,
+    parts: exercise.parts.map((part) => ({
+      ...part,
+      staves: part.staves.map((staff) => ({
+        ...staff,
+        bars: staff.bars.map((bar) => ({
+          ...bar,
+          voices: bar.voices.map((slot) => (slot.voice === 2 ? { ...slot, voice: 4 } : slot)),
+        })),
+      })),
+    })),
+  };
+  const width = 660 * scale;
+  const neutral = await show(score, width, scale);
+  await page.setViewportSize({ width: Math.ceil(neutral.width), height: Math.ceil(neutral.height) });
+  for (const voice of [1, 4]) {
+    const layout = await show(score, width, scale, { staff: "guitar", voice });
+    expect(layout.geometry).toEqual(neutral.geometry);
+    expect(layout.pieces.map(({ box }) => box)).toEqual(neutral.pieces.map(({ box }) => box));
+    const glyphs = await photographInk(scale, 220);
+    expect(glyphs).toHaveLength(4);
+    for (const tone of layout.geometry.notes) {
+      const { x, y, width, height } = tone.box;
+      const actual = glyphs.find(({ box }) => {
+        const horizontal = box.x + box.width / 2;
+        const vertical = box.y + box.height / 2;
+        return horizontal >= x && horizontal <= x + width && vertical >= y && vertical <= y + height;
+      });
+      if (!actual) throw new Error(`Missing rasterized ${tone.view} ink for ${tone.note}.`);
+      if ((voice === 1) === (tone.note === "dead")) {
+        expect(actual.darkest).toBeLessThan(72);
+      } else {
+        expect(actual.darkest).toBeGreaterThan(127);
+        expect(actual.darkest).toBeLessThan(181);
+      }
+      expect(
+        noteAt(layout.geometry, actual.box.x + actual.box.width / 2, actual.box.y + actual.box.height / 2),
+      ).toMatchObject({ note: tone.note, event: tone.event, view: tone.view });
+    }
+  }
 });

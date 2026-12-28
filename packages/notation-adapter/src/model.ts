@@ -14,6 +14,7 @@ import type {
   WrittenValue,
 } from "./contract.ts";
 import { FretRows } from "./rows.ts";
+import { mutedInk, restInkKey, type VoiceInk } from "./voice-ink.ts";
 
 /** One bar of one staff, with the alphaTab beat that stands for each cell. */
 export interface DrawnBar {
@@ -86,7 +87,7 @@ class SharedBar extends model.Bar {
 }
 
 /** Builds the alphaTab score of a window. No file format is involved. */
-export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
+export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: VoiceInk): Drawing {
   // alphaTab numbers its beats and writes the numbers into the drawing. They
   // start again here, so the same window always gives the same drawing.
   model.Score.resetIds();
@@ -134,6 +135,11 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
         const beats = view.voices.map((voiceView) => {
           const voice = new RoomyVoice();
           bar.addVoice(voice);
+          const subdued = mutedInk(ink, staffView.staff, voiceView.voice);
+          if (subdued) {
+            voice.style = new model.VoiceStyle();
+            voice.style.colors.set(model.VoiceSubElement.Glyphs, subdued.dim);
+          }
           const voiceDynamics = dynamics?.get(voiceView.voice);
           let exactSpaceGrid: boolean | undefined;
           const built = voiceView.cells.map((cell) => {
@@ -146,7 +152,13 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
                 beat.dynamics = DYNAMICS[level];
                 beat.showDynamics = true;
                 // A staff-wide glyph belongs to just one eligible attack across the voices.
-                if (voiceLevel === undefined) staffDynamics?.delete(cell.onset);
+                if (voiceLevel === undefined) {
+                  staffDynamics?.delete(cell.onset);
+                  if (subdued) {
+                    beat.style = new model.BeatStyle();
+                    beat.style.colors.set(model.BeatSubElement.Effects, subdued.sharedDynamic);
+                  }
+                }
               }
             }
             if (cell.kind === "space" && cell.value.tuplet) {
@@ -176,9 +188,59 @@ export function buildDrawing(window: ScoreWindow, settings: Settings): Drawing {
     }
   }
   score.finish(settings);
+  if (ink) {
+    const main = settings.display.resources.mainGlyphColor;
+    for (const [bar, drawn] of bars) {
+      if (drawn.staff.staff === ink.focus.staff) preserveSharedInk(drawn, bar.isMultiVoice, ink.focus.voice, main);
+    }
+  }
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
   return { score, barCount, bars, notes, rows, sectionLabels };
+}
+
+function preserveSharedInk(drawn: DrawnBar, isMultiVoice: boolean, active: number, main: model.Color): void {
+  const { voices } = drawn.bar;
+  const index = voices.findIndex(({ voice }) => voice === active);
+  const selected = voices[index];
+  const selectedBeats = drawn.beats[index];
+  if (!selected || !selectedBeats) return;
+
+  const rests = new Set<string>();
+  const spellings = new Set<string>();
+  const spellingAt = (onset: Exact, { step, octave, alteration }: Pitch) => `${onset}:${step}${octave}:${alteration}`;
+  for (const [i, cell] of selected.cells.entries()) {
+    const beat = selectedBeats[i];
+    if (cell.kind === "rest" && beat && isMultiVoice) {
+      // In alphaTab 1.9 a rest can coalesce only at the same rendered tick.
+      rests.add(`${beat.playbackStart}:${restInkKey(cell.onset, beat)}`);
+    } else if (cell.kind === "notes") {
+      for (const { written } of cell.notes) {
+        if (written) spellings.add(spellingAt(cell.onset, written));
+      }
+    }
+  }
+
+  for (const [lane, { voice, cells }] of voices.entries()) {
+    if (voice === active) continue;
+    for (const [i, cell] of cells.entries()) {
+      const beat = drawn.beats[lane]?.[i];
+      if (!beat) continue;
+      if (cell.kind === "rest" && rests.has(`${beat.displayStart}:${restInkKey(cell.onset, beat)}`)) {
+        beat.style ??= new model.BeatStyle();
+        beat.style.colors.set(model.BeatSubElement.StandardNotationRests, main);
+        beat.style.colors.set(model.BeatSubElement.StandardNotationEffects, main); // Rest dots
+      } else if (cell.kind === "notes") {
+        for (const [j, { written }] of cell.notes.entries()) {
+          const note = beat.notes[j];
+          if (!note || !written || !spellings.has(spellingAt(cell.onset, written))) continue;
+          // The renderer can print either copy's accidental. Preserve the existing head style.
+          note.style ??= new model.NoteStyle();
+          note.style.colors.set(model.NoteSubElement.StandardNotationAccidentals, main);
+        }
+      }
+    }
+  }
 }
 
 /** At the edge of a place a click is half a diatonic step from its center. */

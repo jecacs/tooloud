@@ -23,7 +23,7 @@ On Linux at `4a37055004410629339c325978a2e71851330a13`, Chrome rendered the duo 
 
 **Wide frame contract.** At 1668 × 1014, check vertical dividers at x = 224 and 1427, the tab strip at y = 50, the workspace at y = 74 and the bottom area at y = 872. Measure in the client area before raster scaling. Use a one CSS pixel allowance for rounded edges on this fixture. Keep both guitar rows and the preview controls visible. Allow extra vertical space for feedback and wrapped controls when needed. Additional tracks may require scrolling within the lower pane.
 
-Use a dark graphite frame, a light sheet, bright available symbols, muted disabled symbols, blue selection and an amber active voice. Keep a distinct focus outline and a programmatic name and state for every control. Use original icons and locally available licensed notation glyphs. Pin type sizes, spacing, colors and icon bounds once in the frame styles. Score zoom affects the music. Changing display density must preserve the layout in CSS pixels.
+Use a dark graphite frame, a light sheet, bright available symbols, muted disabled symbols, blue selection and a matching color for each numbered voice and its caret. Keep a distinct focus outline and a programmatic name and state for every control. Use original icons and locally available licensed notation glyphs. Pin type sizes, spacing, colors and icon bounds once in the frame styles. Score zoom affects the music. Changing display density must preserve the layout in CSS pixels.
 
 ## Delivery sequence
 
