@@ -5,6 +5,7 @@ mod lower;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use librecompose_audio_handoff::{Callback, Consumer, Epoch, Pace, Region, Setup, SetupError};
+use librecompose_playback_plan::Diagnostic;
 pub use librecompose_playback_plan::{PartRoute, Route, ScorePlan, Slot, Sustain};
 use librecompose_project_core::{Project, ProjectId, SampleRate, SessionId, SourceId};
 
@@ -66,6 +67,12 @@ pub enum ActivationError {
     Device,
     StaleGeneration,
     GenerationExhausted,
+    /// Number of authored tempo marks counted by the score compiler.
+    UnsupportedWrittenTempos(usize),
+    /// Number of authored repeat marks counted by the score compiler.
+    UnsupportedRepeatMarks(usize),
+    /// Number of grace events, including those outside the performed form.
+    UnsupportedGraceEvents(usize),
     Lifecycle(LifecycleError),
 }
 
@@ -212,15 +219,31 @@ impl<R: Region + Clone> ScoreLifecycle<R> {
         Ok(())
     }
 
-    /// Begin restore for the current plan. The first taken device period
-    /// supplies this score's origin. The previous acknowledgment remains
-    /// visible until another worker is successfully attached.
+    /// Begin restore for the current plan if its written intent is supported.
+    /// The first taken device period supplies this score's origin. The previous
+    /// acknowledgment remains visible until another worker is attached.
     pub fn start(
         &mut self,
         compilation: Compilation,
         scanner: &ScannerSnapshot,
     ) -> Result<StartingWorker<R>, ActivationError> {
         self.require_current(compilation.descriptor())?;
+        for diagnostic in compilation.score().diagnostics() {
+            let error = match *diagnostic {
+                Diagnostic::WrittenTemposIgnored(count) => {
+                    ActivationError::UnsupportedWrittenTempos(count)
+                }
+                Diagnostic::RepeatMarksIgnored(count) => {
+                    ActivationError::UnsupportedRepeatMarks(count)
+                }
+                Diagnostic::GraceRealizationUnsupported(count) => {
+                    ActivationError::UnsupportedGraceEvents(count)
+                }
+                Diagnostic::SuppressedAttack { .. } => continue,
+            };
+            self.pending_generation = None;
+            return Err(error);
+        }
         Ok(self
             .inner
             .prepare_score(compilation.prepared, scanner, compilation.saved)?)

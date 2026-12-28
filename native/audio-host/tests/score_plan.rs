@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use librecompose_audio_handoff::{Callback, Polling, Report, SharedRegion};
 use librecompose_audio_host::lifecycle::{Lifecycle, RestoredWorker, ScannerSnapshot};
-use librecompose_audio_host::score::{ActivationError, ScoreHandoff, ScoreLifecycle};
+use librecompose_audio_host::score::{
+    ActivationError, Compilation, ScoreHandoff, ScoreLifecycle, Settings,
+};
 use librecompose_audio_host::{
     Config, Context, Descriptor, DeviceFrame, Event, EventKind, FrameMap, Plan, Prepared,
     ProjectFrame, Recipient, Trace, VERSION,
 };
+use librecompose_playback_plan::Diagnostic;
 use librecompose_project_core::{
     Action, Command, CommandService, Fingering, Fret, KeySignature, NoteId, OperationId,
     Playability, PlaybackEvent, Project, Request, SampleRate, StringNumber,
@@ -548,6 +551,354 @@ fn stroke_project(performed: bool) -> Project {
     )
 }
 
+fn written_grace(measure: u128) -> Command {
+    use librecompose_project_core::{
+        GraceKind, NoteInput, NoteValue, StaffId, VoiceNumber, VoiceSlot,
+    };
+    use score_passage::{at, value};
+
+    Command::InsertGraceNote {
+        voice: VoiceSlot::new(StaffId::new(1).unwrap(), VoiceNumber::new(1).unwrap()),
+        position: at(measure, 0),
+        sequence: 0,
+        kind: GraceKind::Acciaccatura,
+        value: value(NoteValue::Eighth),
+        input: NoteInput::Fret {
+            fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(2)),
+            key: KeySignature::new(0).unwrap(),
+        },
+    }
+}
+
+fn written_tempo(qpm: i64) -> Command {
+    Command::SetWrittenTempo {
+        position: score_passage::at(1, 0),
+        mark: score_passage::tempo(qpm),
+    }
+}
+
+fn written_intent_cases() -> [(Vec<Command>, Diagnostic); 3] {
+    use librecompose_project_core::{BarlineEnd, BarlineStart, RepeatCount, RepeatMarker};
+    use score_passage::bar;
+
+    [
+        (
+            vec![
+                Command::SetRepeatMarkers {
+                    marker: RepeatMarker::new(
+                        bar(1),
+                        BarlineStart::RepeatStart,
+                        BarlineEnd::Normal,
+                        None,
+                    ),
+                },
+                Command::SetRepeatMarkers {
+                    marker: RepeatMarker::new(
+                        bar(2),
+                        BarlineStart::Normal,
+                        BarlineEnd::RepeatEnd {
+                            times: RepeatCount::TWICE,
+                        },
+                        None,
+                    ),
+                },
+            ],
+            Diagnostic::RepeatMarksIgnored(2),
+        ),
+        (vec![written_tempo(96)], Diagnostic::WrittenTemposIgnored(1)),
+        (
+            vec![written_grace(1)],
+            Diagnostic::GraceRealizationUnsupported(1),
+        ),
+    ]
+}
+
+fn activation_act(service: &mut CommandService, operation: u128, action: Action) {
+    let receipt = service
+        .submit(Request {
+            project: PROJECT,
+            session: SESSION,
+            expected: service.revision(),
+            operation: OperationId::new(operation).unwrap(),
+            action,
+        })
+        .unwrap();
+    assert!(receipt.transaction().is_some());
+}
+
+fn activation_edit(service: &mut CommandService, operation: u128, commands: Vec<Command>) {
+    activation_act(
+        service,
+        operation,
+        Action::Edit {
+            commands,
+            playability: Playability::Require,
+        },
+    );
+}
+
+#[test]
+fn activation_refuses_unsupported_written_intent_before_worker_registration() {
+    use ActivationError::{
+        UnsupportedGraceEvents, UnsupportedRepeatMarks, UnsupportedWrittenTempos,
+    };
+    use librecompose_audio_handoff::{Output, Silence};
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let options = guitar_only(rate);
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let refusals = [
+        UnsupportedRepeatMarks(2),
+        UnsupportedWrittenTempos(1),
+        UnsupportedGraceEvents(1),
+    ];
+    for ((commands, diagnostic), refusal) in written_intent_cases().into_iter().zip(refusals) {
+        let mut service = CommandService::open(stroke_project(true), SESSION);
+        let mut handoff = open(service.snapshot(), rate, 64);
+        let (mut worker, acknowledgment) =
+            activation_start(&mut handoff, service.snapshot(), options.clone());
+        handoff
+            .owner
+            .acknowledge(&acknowledgment, &scanner)
+            .unwrap();
+        let old_worker_generation = worker.generation().get();
+        activation_period(&mut handoff, 0);
+        assert!(worker.run().unwrap().returned);
+        assert!(matches!(
+            activation_period(&mut handoff, 64).0.output,
+            Output::Played { .. }
+        ));
+        handoff.owner.cancel();
+        handoff.owner.retire(worker.return_to_owner()).unwrap();
+
+        activation_edit(&mut service, 1, commands);
+        let compilation = activation_compile(&mut handoff, service.snapshot(), options.clone());
+        let plan = compilation.score();
+        assert_eq!(plan.diagnostics(), [diagnostic]);
+        assert_eq!(plan.end_frame().get(), 192_000);
+        assert_eq!(
+            plan.notes()
+                .iter()
+                .map(|note| (note.first_frame.get(), note.end_frame.get(), note.key))
+                .collect::<Vec<_>>(),
+            [(0, 24_000, 64), (96_000, 120_000, 64)]
+        );
+
+        assert_eq!(
+            handoff.owner.start(compilation, &scanner).err(),
+            Some(refusal)
+        );
+        assert_eq!(
+            handoff.owner.acknowledged(),
+            Some(acknowledgment.descriptor())
+        );
+        assert_eq!(
+            handoff.owner.acknowledge(&acknowledgment, &scanner),
+            Err(ActivationError::StaleGeneration)
+        );
+        activation_period(&mut handoff, 128);
+        let (period, samples) = activation_period(&mut handoff, 192);
+        assert_eq!(period.output, Output::Silent(Silence::NoWorker));
+        assert_eq!(samples, [[0.0; 64]; 2]);
+
+        activation_act(&mut service, 2, Action::Undo);
+        let (mut next, next_ack) =
+            activation_start(&mut handoff, service.snapshot(), options.clone());
+        assert_eq!(next.generation().get(), old_worker_generation + 1);
+        assert_eq!(
+            handoff.owner.acknowledged(),
+            Some(acknowledgment.descriptor())
+        );
+        handoff.owner.acknowledge(&next_ack, &scanner).unwrap();
+        assert_eq!(handoff.owner.acknowledged(), Some(next_ack.descriptor()));
+        activation_period(&mut handoff, 256);
+        assert!(next.run().unwrap().returned);
+        assert!(matches!(
+            activation_period(&mut handoff, 320).0.output,
+            Output::Played { .. }
+        ));
+        handoff.owner.cancel();
+        handoff.owner.retire(next.return_to_owner()).unwrap();
+    }
+}
+
+#[test]
+fn activation_checks_freshness_before_unsupported_diagnostics_in_compiler_order() {
+    use ActivationError::{UnsupportedRepeatMarks, UnsupportedWrittenTempos};
+    use Diagnostic::{GraceRealizationUnsupported, RepeatMarksIgnored, WrittenTemposIgnored};
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let [(mut repeats, _), (tempos, _), (graces, _)] = written_intent_cases();
+    repeats.extend(graces);
+    let mut all = repeats.clone();
+    all.extend(tempos);
+
+    for (commands, diagnostics, refusal) in [
+        (
+            all,
+            vec![
+                WrittenTemposIgnored(1),
+                RepeatMarksIgnored(2),
+                GraceRealizationUnsupported(1),
+            ],
+            UnsupportedWrittenTempos(1),
+        ),
+        (
+            repeats,
+            vec![RepeatMarksIgnored(2), GraceRealizationUnsupported(1)],
+            UnsupportedRepeatMarks(2),
+        ),
+    ] {
+        let mut service = CommandService::open(stroke_project(true), SESSION);
+        activation_edit(&mut service, 1, commands);
+        let mut handoff = open(service.snapshot(), rate, 64);
+        let stale = activation_compile(&mut handoff, service.snapshot(), guitar_only(rate));
+        let current = activation_compile(&mut handoff, service.snapshot(), guitar_only(rate));
+        assert_eq!(stale.descriptor().revision, current.descriptor().revision);
+        assert_eq!(stale.score().diagnostics(), diagnostics);
+        assert_eq!(current.score().diagnostics(), diagnostics);
+        assert_eq!(
+            handoff.owner.start(stale, &scanner).err(),
+            Some(ActivationError::StaleGeneration)
+        );
+        assert_eq!(handoff.owner.start(current, &scanner).err(), Some(refusal));
+    }
+}
+
+#[test]
+fn activation_written_intent_refusal_preserves_detached_worker_return_proof() {
+    use librecompose_audio_host::lifecycle::LifecycleError;
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let options = guitar_only(rate);
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let mut service = CommandService::open(stroke_project(true), SESSION);
+    let mut handoff = open(service.snapshot(), rate, 64);
+    let (held, acknowledgment) =
+        activation_start(&mut handoff, service.snapshot(), options.clone());
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+    handoff.owner.cancel();
+
+    activation_edit(&mut service, 1, vec![written_tempo(96)]);
+    let unsupported = activation_compile(&mut handoff, service.snapshot(), options.clone());
+    assert_eq!(
+        handoff.owner.start(unsupported, &scanner).err(),
+        Some(ActivationError::UnsupportedWrittenTempos(1))
+    );
+
+    activation_act(&mut service, 2, Action::Undo);
+    let supported = activation_compile(&mut handoff, service.snapshot(), options.clone());
+    assert_eq!(
+        handoff.owner.start(supported, &scanner).err(),
+        Some(ActivationError::Lifecycle(
+            LifecycleError::OutstandingWorker
+        ))
+    );
+    assert_eq!(
+        handoff.owner.acknowledged(),
+        Some(acknowledgment.descriptor())
+    );
+    handoff.owner.retire(held.return_to_owner()).unwrap();
+
+    let (next, next_ack) = activation_start(&mut handoff, service.snapshot(), options);
+    handoff.owner.acknowledge(&next_ack, &scanner).unwrap();
+    handoff.owner.cancel();
+    handoff.owner.retire(next.return_to_owner()).unwrap();
+}
+
+#[test]
+fn activation_written_intent_presence_includes_equivalent_marks_and_unperformed_grace() {
+    use ActivationError::{
+        UnsupportedGraceEvents, UnsupportedRepeatMarks, UnsupportedWrittenTempos,
+    };
+    use score_passage::bar;
+
+    let rate = SampleRate::new(48_000).unwrap();
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let linear = stroke_project(true);
+    let timeline = linear
+        .timeline()
+        .clone()
+        .with_form([1, 2, 1, 2].map(bar))
+        .unwrap();
+    let repeated = score_project(timeline, linear.score().unwrap().clone());
+    let [(repeats, _), ..] = written_intent_cases();
+    for (project, commands, refusal) in [
+        (
+            linear,
+            vec![written_tempo(120)],
+            UnsupportedWrittenTempos(1),
+        ),
+        (repeated, repeats, UnsupportedRepeatMarks(2)),
+        (
+            stroke_project(false),
+            vec![written_grace(2)],
+            UnsupportedGraceEvents(1),
+        ),
+    ] {
+        let mut service = CommandService::open(project, SESSION);
+        activation_edit(&mut service, 1, commands);
+        let mut handoff = open(service.snapshot(), rate, 64);
+        let compilation = activation_compile(&mut handoff, service.snapshot(), guitar_only(rate));
+        assert_eq!(
+            handoff.owner.start(compilation, &scanner).err(),
+            Some(refusal)
+        );
+    }
+}
+
+#[test]
+fn activation_accepts_overlapping_attacks_with_a_suppression_diagnostic() {
+    use librecompose_project_core::{
+        Clef, InstrumentAssignment, Note, NoteValue, Part, Score, Step,
+    };
+    use score_passage::{GUITAR, at, bars, event, pitch, staff};
+
+    let overlap = |id, beat| {
+        let note = Note::pitched(NoteId::new(id).unwrap(), pitch(Step::C, 4));
+        staff(
+            id,
+            Clef::Treble,
+            [event(id, at(1, beat), NoteValue::Half, &[note])],
+        )
+    };
+    let part = Part::new(
+        GUITAR,
+        InstrumentAssignment::piano(),
+        [overlap(1, 0), overlap(2, 1)],
+    )
+    .unwrap();
+    let project = score_project(bars(1), Score::new([part]).unwrap());
+    let rate = SampleRate::new(48_000).unwrap();
+    let period = 1024;
+    let scanner = ScannerSnapshot::new(TARGETS);
+    let mut handoff = open(&project, rate, period);
+    let compilation = activation_compile(&mut handoff, &project, guitar_only(rate));
+    assert!(matches!(
+        compilation.score().diagnostics(),
+        [Diagnostic::SuppressedAttack { attack, held_by }]
+            if attack.note == NoteId::new(2).unwrap() && held_by.note == NoteId::new(1).unwrap()
+    ));
+    let (mut worker, acknowledgment) = handoff
+        .owner
+        .start(compilation, &scanner)
+        .unwrap()
+        .restore()
+        .unwrap();
+    handoff
+        .owner
+        .acknowledge(&acknowledgment, &scanner)
+        .unwrap();
+    let observed = drive(&mut handoff.callback, &mut worker, 96_000, period);
+    assert_eq!(spans(&observed.events), [(0, 72_000, 60)]);
+    handoff.owner.cancel();
+    handoff.owner.retire(worker.return_to_owner()).unwrap();
+}
+
 fn mark_dead_stroke(service: &mut CommandService) {
     use librecompose_project_core::FrettedArticulation;
 
@@ -593,6 +944,7 @@ fn performed_dead_stroke_refuses_compilation_and_keeps_last_acknowledgment() {
     ));
 
     mark_dead_stroke(&mut service);
+    activation_edit(&mut service, 2, vec![written_tempo(96)]);
     let ticket = handoff.owner.request(service.snapshot(), options).unwrap();
     let (retired, samples) = activation_period(&mut handoff, 128);
     assert_eq!(retired.output, Output::Silent(Silence::Missed));
@@ -634,6 +986,10 @@ fn unperformed_dead_stroke_does_not_block_pitched_preparation() {
             .map(|hold| (hold.key, hold.dead, hold.first_frame.get()))
             .collect::<Vec<_>>(),
         [(64, false, 0), (64, false, 96_000)]
+    );
+    assert_eq!(
+        spans(&play_custom(service.snapshot(), guitar_only(rate), 1024, None).events),
+        [(0, 24_000, 64), (96_000, 120_000, 64)]
     );
 }
 
@@ -1701,23 +2057,31 @@ fn activation_consumed_acknowledgment_replay_keeps_current_worker_attached() {
 fn activation_start(
     handoff: &mut ScoreHandoff<Region, Polling>,
     project: &Project,
-    options: librecompose_audio_host::score::Settings,
+    options: Settings,
 ) -> (
     RestoredWorker<Region>,
     librecompose_audio_host::lifecycle::Acknowledgment,
 ) {
     let scanner = ScannerSnapshot::new(TARGETS);
-    let compilation = handoff
-        .owner
-        .request(project, options)
-        .unwrap()
-        .compile()
-        .unwrap();
+    let compilation = activation_compile(handoff, project, options);
     handoff
         .owner
         .start(compilation, &scanner)
         .unwrap()
         .restore()
+        .unwrap()
+}
+
+fn activation_compile(
+    handoff: &mut ScoreHandoff<Region, Polling>,
+    project: &Project,
+    options: Settings,
+) -> Compilation {
+    handoff
+        .owner
+        .request(project, options)
+        .unwrap()
+        .compile()
         .unwrap()
 }
 

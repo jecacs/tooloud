@@ -39,6 +39,14 @@ A performed Dead stroke stops native score compilation with `UnsupportedDeadStro
 
 The [score adapter](../../native/audio-host/src/score/mod.rs) observes committed revisions and requests single-use tickets. Each ticket captures its exact project snapshot, session, routing, graph and audio-state revisions, target inventory, saved processor state, limits, epoch and rate. The controller issues a fresh process-local generation even for routing changes at the same document revision. The same generation controls admission of the result to Lifecycle and admission of the restored worker acknowledgment. Edit observation, a new selection or cancellation retires earlier tickets. A changed device rate or epoch requires a new compatible owner. Stop and retirement still require the previous worker's return proof. Failed preparations leave the earlier acknowledgment visible as history.
 
+### Written intent at native start
+
+`Ticket::compile` can return an inspectable plan with diagnostics for written tempo marks, repeat marks or grace events. `ScoreLifecycle::start` first checks the ticket's generation. For a current compilation, it refuses the first unsupported diagnostic in compiler order and reports its count as `UnsupportedWrittenTempos`, `UnsupportedRepeatMarks` or `UnsupportedGraceEvents`. The count measures presence, including marks equivalent to the operative step tempo or occurrence form and grace events outside the performed form. `SuppressedAttack` describes a supported hold and can accompany a successful start. Compilation errors such as a performed Dead stroke still occur before the start check.
+
+A refusal consumes that attempt before any new worker is registered, restored or attached. The earlier acknowledgment remains available as history and its replay is rejected. A detached worker still has to return its proof before any supported replacement can start. After the previous worker has retired, the 48 kHz synthetic controls verify that Undo allows a supported start whose A2a worker generation is exactly one greater than the previous worker's generation in the same epoch.
+
+### First taken period
+
 A restored score starts at project frame zero on the first period actually taken by its worker. Detached periods, idle polls and offers that expire before the first take leave the score at its origin. A3's fixed-mapping callers still supply their absolute device-to-project mapping during preparation. The score path uses the provisional device interval for stop admission until the first take. It then checks the entire actual interval and applies the earlier of the mapped end and any accepted absolute device stop. A mapping overflow returns the taken slot as silence with `ProcessError::FrameMapping` and terminates that worker's score once.
 
 A successful attachment consumes the pending acknowledgment. Replaying a consumed or older acknowledgment leaves the attached worker eligible for offers, including when the replay supplies a different scanner inventory. A mismatch on the original pending acknowledgment retires the selection and requires a fresh ticket.
@@ -60,6 +68,7 @@ The [allocation test](../../crates/audio-handoff-process/tests/a1_allocations.rs
 ```sh
 cargo test --locked --offline -p librecompose-playback-plan
 cargo test --locked --offline -p librecompose-audio-host --test score_plan
+cargo test --locked --offline -p librecompose-audio-host --test score_plan activation_refuses_unsupported_written_intent_before_worker_registration -- --exact
 cargo test --locked --offline -p librecompose-audio-host --test score_plan activation_ -- --nocapture
 cargo test --locked --offline --release -p librecompose-playback-plan
 cargo test --locked --offline --release -p librecompose-audio-host --test score_plan
