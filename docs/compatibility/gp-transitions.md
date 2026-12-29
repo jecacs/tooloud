@@ -6,7 +6,7 @@ Try the generated [Shift slide](../../tests/fixtures/import/transitions/shift-up
 2. Select the first note on string 1 through the staff or TAB. Both views show the same connection. In the [two-string exercise](../../tests/fixtures/import/transitions/sibling-shift.gp) the slide belongs to string 6 and the other string keeps its original stop.
 3. Choose a different eligible technique, click the active one to clear the pair and use Undo. Save and reopen to check the connection. In the [reused-source exercise](../../tests/fixtures/import/transitions/reused-origin-definition.gp), editing the first link leaves the later occurrence intact.
 
-These are [written transitions](fretted-transitions.md). Preview plays the two original attacks. The score does not add a continuous slide sound or suppress a new attack.
+Choose **Play MIDI preview** to [hear the connection](fretted-transitions.md#hear-the-difference). Both slides glide into the next note. Only Shift slide picks it again. Hammer-ons and Pull-offs change pitch on the beat without another pick.
 
 ## Which files qualify
 

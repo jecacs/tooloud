@@ -1938,7 +1938,7 @@ pub(in crate::import) fn project(
     if transition_proof.is_some() && candidate.report.editable {
         candidate.warning(
             "gpTransitionPreview",
-            "Written transitions are preserved. Preview keeps a separate attack at each endpoint.",
+            "Slides glide into the next note. Only Shift slide picks it again. Hammer-ons and Pull-offs change pitch without another pick.",
             None,
         );
     }

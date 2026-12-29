@@ -1,4 +1,4 @@
-import type { Clef, Name, WrittenValue } from "@too-loud/notation-adapter";
+import type { Clef, Name, TransitionKind, WrittenValue } from "@too-loud/notation-adapter";
 import { type ReactNode, useId, useRef } from "react";
 import {
   currentBar,
@@ -29,6 +29,13 @@ const CLEFS: Readonly<Record<Clef, string>> = {
   trebleOctaveDown: "Treble, octave down",
   bassOctaveDown: "Bass, octave down",
   percussion: "Percussion",
+};
+
+const TRANSITION_PREVIEW: Readonly<Record<TransitionKind, string>> = {
+  shiftSlide: "Glide and pick again",
+  legatoSlide: "Glide without picking again",
+  hammerOn: "Step up without picking again",
+  pullOff: "Step down without picking again",
 };
 
 const CELL_CONTENT = { space: "Empty", rest: "Rest", notes: "No note selected" };
@@ -276,9 +283,10 @@ function Track({
           {technique && <Fact label="Technique">{technique}</Fact>}
           {note?.transitionFrom && <Fact label="From previous note">{TRANSITIONS[note.transitionFrom.kind]}</Fact>}
           {note?.transitionTo && <Fact label="To next note">{TRANSITIONS[note.transitionTo.kind]}</Fact>}
-          {(note?.transitionFrom || note?.transitionTo) && (
-            <Fact label="Preview">Plays both notes with separate attacks</Fact>
+          {note?.transitionFrom && (
+            <Fact label="Preview into note">{TRANSITION_PREVIEW[note.transitionFrom.kind]}</Fact>
           )}
+          {note?.transitionTo && <Fact label="Preview to next">{TRANSITION_PREVIEW[note.transitionTo.kind]}</Fact>}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
           {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>

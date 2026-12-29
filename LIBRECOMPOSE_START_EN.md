@@ -8,13 +8,15 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Hear slides, Hammer-ons and Pull-offs.** [Play a three-note phrase](docs/compatibility/fretted-transitions.md#hear-the-difference). Compare a picked slide with a continuous glide. Loop both sides of a bar line and then each bar alone.
+
 **29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](docs/compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
 
 **29 December 2026 · More guitar score imports.** Try [GP7 slides, Hammer-ons and Pull-offs](docs/compatibility/gp-transitions.md) or [GP7 and GPX vibrato in mixed rhythms](docs/compatibility/gp-vibrato.md). Verify both endpoints or the exact note and attack after opening.
 
 **29 December 2026 · Bar lines in the linked editor.** [Cross a bar line](docs/compatibility/fretted-transitions.md#cross-a-bar-line) on a single string. [Insert a group of bars](docs/compatibility/measure-session.md#insert-several-blank-bars) elsewhere with a chosen meter. Undo once.
 
-**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](docs/compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Preview keeps both original attacks.
+**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](docs/compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Use the Track inspector to check each link.
 
 **29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](docs/compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
 

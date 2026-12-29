@@ -244,8 +244,14 @@ pub(super) fn project(
                 }),
             ))
         }
-        // Expressive voices require their original recurring attack edges.
-        Err(_) if request.percent == 100 && !input.holds.iter().any(Hold::has_expression) => {
+        // Pitch expressions and connections require exact timing on every pass.
+        Err(_)
+            if request.percent == 100
+                && !input
+                    .holds
+                    .iter()
+                    .any(|hold| hold.has_expression() || hold.transition.is_some()) =>
+        {
             practice.mode = Mode::Compatibility;
             Ok((practice, None))
         }

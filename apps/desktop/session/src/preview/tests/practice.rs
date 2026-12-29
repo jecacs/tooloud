@@ -97,6 +97,92 @@ fn a_playable_two_frame_hold_can_shrink_after_the_first_pass() {
 }
 
 #[test]
+fn a_transition_wholly_outside_the_loop_refuses_compatibility() {
+    // The two-frame attack in bar 1 can shrink on a later pass. The written
+    // connection starts strictly after the selected bar's end.
+    let timeline = short_timeline(&[4, 3], &[(3, 10), (13, 10), (1, 1), (1, 2), (4, 1)]);
+    let source = fretted(2, Step::E, 1, 0);
+    let target = fretted(3, Step::G, 1, 3);
+    let transition = FrettedTransition::new(source.id(), target.id(), TransitionKind::LegatoSlide);
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[voice(
+            1,
+            [
+                event(1, 1, 1, NoteValue::Quarter, &[fretted(1, Step::E, 1, 0)]),
+                event(2, 2, 1, NoteValue::Quarter, &[source]),
+                event(3, 2, 2, NoteValue::Quarter, &[target]),
+            ],
+        )],
+    );
+    let score = Score::new([guitar]).unwrap();
+    let marked = score.clone().with_transitions([transition]).unwrap();
+    let id = ProjectId::new(1).unwrap();
+    let (mut host, page) = open(Project::new(id, timeline.clone(), Some(score)).unwrap(), 2);
+    let plain = scoped(&mut host, &page, 44_100, 100, 1, Some(1));
+    assert_eq!(plain["ok"]["practice"]["mode"], "compatibility");
+    assert!(plain["ok"]["practice"].get("phase").is_none());
+    assert_eq!(plain["ok"]["bars"][0]["end"], 3);
+    assert_eq!(plain["ok"]["holds"][1]["start"], 7);
+
+    let (mut host, page) = open(Project::new(id, timeline, Some(marked)).unwrap(), 2);
+    let refused = scoped(&mut host, &page, 44_100, 100, 1, Some(1));
+    assert_eq!(refused["error"]["reason"], "previewShortHold", "{refused}");
+    assert!(refused.get("ok").is_none());
+}
+
+#[test]
+fn a_partial_bar_transition_keeps_its_real_phase_tokens_at_both_range_edges() {
+    let from = fretted(1, Step::E, 1, 0);
+    let to = fretted(2, Step::G, 1, 3);
+    let edge = FrettedTransition::new(from.id(), to.id(), TransitionKind::LegatoSlide);
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[voice(
+            1,
+            [
+                event(1, 1, 0, NoteValue::Quarter, &[from]),
+                event(2, 2, 0, NoteValue::Quarter, &[to]),
+            ],
+        )],
+    );
+    let score = Score::new([guitar])
+        .unwrap()
+        .with_transitions([edge])
+        .unwrap();
+    let (mut host, page) = open(
+        Project::new(
+            ProjectId::new(1).unwrap(),
+            short_timeline(&[1, 2], &[(111, 10)]),
+            Some(score),
+        )
+        .unwrap(),
+        2,
+    );
+
+    // At 44.1 kHz, the written join at 11.1 frames is also the boundary of
+    // the partial first bar. Point tokens include the half-frame rounding bias.
+    for (start, end, denominator, bars, holds) in [
+        (1, 1, 10, json!([5, 6]), json!([[5, 6], [6, 7]])),
+        (1, 2, 10, json!([5, 6, 8]), json!([[5, 6], [6, 7]])),
+        (2, 2, 5, json!([3, 4]), json!([[2, 3], [3, 3]])),
+    ] {
+        let plan = scoped(&mut host, &page, 44_100, 100, start, Some(end));
+        let plan = &plan["ok"];
+        assert_eq!(
+            plan["holds"][0]["transition"],
+            json!({"kind":"legatoSlide","to":1})
+        );
+        let phase = &plan["practice"]["phase"];
+        assert_eq!(phase["holds"], holds);
+        assert_eq!(phase["bars"], bars);
+        assert_eq!(phase["denominator"], denominator);
+    }
+}
+
+#[test]
 fn an_initial_one_frame_clip_and_a_full_plan_collapse_are_refused() {
     let (mut host, page) = open(
         short_score(

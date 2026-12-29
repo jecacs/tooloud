@@ -1,6 +1,6 @@
 # Connect two notes on one string
 
-Use a slide, Hammer-on or Pull-off to show how one note leads to the next. **MIDI preview plays both original attacks.** The marks describe the written performance. They do not bend pitch, suppress the second attack or change its loudness.
+Use a slide, Hammer-on or Pull-off to show how one note leads to the next. Start **Play MIDI preview** to hear how the two notes connect. In the Track inspector, select the middle note of a phrase to see how the player reaches it and leaves it.
 
 ## Try all four marks
 
@@ -10,6 +10,16 @@ On a blank standard guitar, enter three successive quarter notes on string 1 at 
 2. Select the same source through fret 0. Choose **Legato slide**. One Undo brings back Shift slide.
 3. Choose **Hammer-on** for the ascending pair. Select the middle G5 and choose **Pull-off** to return to the open string. The middle note now ends one link and starts another.
 4. Save the project. Choose the active **Pull-off** again to clear only the second link. Save again and compare the two versions. Look for one removed transition and no changed notes or events. Restore the earlier Save and reopen the project after saving the restored score.
+
+## Hear the difference
+
+Play from the first bar after each change. A **Shift slide** glides up or down and picks the destination again. A **Legato slide** makes the same glide in one sustained sound. A **Hammer-on** steps up at the second note and a **Pull-off** steps down. Neither adds a pick. In the three-note example, a Hammer-on followed by a Pull-off gives one pluck for the whole phrase.
+
+The glide occupies the last half of the source note, up to 120 ms, with a constant rate in cents. At 120 quarter notes per minute a quarter lasts 500 ms. A slide from fret 0 to fret 3 starts moving at 380 ms and passes halfway between the two pitches at 440 ms. The second note arrives at 500 ms. Slowing playback changes the note lengths and keeps the 120 ms cap.
+
+A string with a slide, Hammer-on or Pull-off follows its own pitch path even when another string plays the same pitch. Overlapping plain notes at the same pitch on one track still share a voice. Inside a continuous phrase, each new dynamic sets the next sustain level. The player eases into that level over at most 5 ms, capped at a quarter of the new note’s duration. Notes keep their original pitches and durations on the page.
+
+A link sounds only when both notes fall in the playback range. Start at the second bar of a connected pair to hear a fresh attack. Loop just the first bar to hear the source release at its own pitch. Loop both bars to hear the connection once per pass. The last note of one pass never slides into the next pass.
 
 ## Which tones qualify
 
@@ -44,12 +54,16 @@ The local editor requires a current linked selection. A queued edit expires when
 
 Unmarked projects keep their existing storage format. No database migration is needed. Earlier readers may refuse Saves or recovery records containing transitions. Clearing them in a later Save leaves earlier marked versions in history. A reader that only accepts links within one bar can reject a project with a cross-bar link. Keep a compatible reader for those versions.
 
+## Desktop timing
+
+The session gives both endpoints independent positions in the full list of preview holds. The outgoing hold includes `transition` with the written `kind` and a zero-based `to` index into that list. A middle note can receive one link and send another. The player checks the links before selecting a range. It uses each pass’s [practice timing](practice-speed.md) for pitch changes, including joins on a fractional loop. These settings apply to the local desktop instrument. They leave the project format and external MIDI routing unchanged.
+
 ## Checks
 
 From the repository root with the desktop dependencies installed, exercise the [session](../../apps/desktop/session/tests/transitions.rs) and [linked editor](../../apps/desktop/test/transitions.chrome.ts).
 
 ```sh
 cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --test transitions
-npm test -- apps/desktop/test/transitions.test.ts
-npm run test:chrome -- apps/desktop/test/transitions.chrome.ts
+npm test -- apps/desktop/test/transitions.test.ts apps/desktop/test/transition-sound.test.ts
+npm run test:chrome -- apps/desktop/test/transitions.chrome.ts apps/desktop/test/transition-sound.chrome.ts apps/desktop/test/import-transitions.chrome.ts
 ```

@@ -18,7 +18,7 @@ The [shared planner](../../crates/playback-plan/src/compile.rs) still resolves t
 | --- | --- |
 | `integral` | One-shot playback or a loop with an exact whole-frame period. |
 | `fractional` | A loop whose length falls between frames. Each pass uses the accumulated fraction to place attacks, releases, bars, metronome beats, tempo cuts and cursor anchors. |
-| `compatibility` | At 100% only, a previously playable loop that fails one of the repeated-span safety checks keeps its old fixed frame count and original gain. The toolbar shows **Compatibility timing**. Rounding error may accumulate for this loop. |
+| `compatibility` | At 100% only, a previously playable loop that fails one of the repeated-span safety checks keeps its old fixed frame count and original gain. The toolbar shows **Compatibility timing**. Rounding error may accumulate for this loop. This mode is unavailable if the score contains [vibrato](vibrato-preview.md) or [a fretted transition](fretted-transitions.md), even outside the range. |
 
 Before repeating, Rust checks the original rounded clip, then checks the exact period for every possible phase. Each repeated bar must occupy at least one frame. Each sounding interval must occupy at least two. Releases precede attacks at a shared boundary. At most 64 voices may sound together. The larger of the full first-pass and recurring peaks sets the gain, so a later denser pass can lower the initial level. When a new speed cannot meet these limits, choose another speed or range. No note is silently removed to meet the limit.
 

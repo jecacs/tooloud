@@ -116,6 +116,8 @@ interface PhaseEdge {
 }
 
 export interface ScheduledHold extends PreviewHold {
+  /** Position in the complete, validated wire hold sequence. */
+  readonly index: number;
   readonly startToken: number;
   readonly endToken: number;
   /** Signed output frame relative to the selected bar, before the attack was clipped. */
@@ -222,11 +224,14 @@ export function verifiedPractice(
       }
       return { mode, peak, phase, beats, beatCounts } as const;
     case "compatibility":
-      // This fallback covers the full score. Expressive holds need their original recurring attack edges.
+      // Expressive holds need exact recurring edges even if they are outside the current selection.
       if (
         scope.throughBar === null ||
         scope.percent !== DEFAULT_PREVIEW_SPEED ||
-        fullHolds.some(({ vibrato, tremoloBarVibrato }) => vibrato !== undefined || tremoloBarVibrato !== undefined)
+        fullHolds.some(
+          ({ vibrato, tremoloBarVibrato, transition }) =>
+            vibrato !== undefined || tremoloBarVibrato !== undefined || transition !== undefined,
+        )
       ) {
         throw invalidPractice();
       }
@@ -342,15 +347,22 @@ export function checkedPhase(
     boundary = next;
   }
 
+  // Compare real tokens even at the range edges. Zero pairs for holds
+  // strictly outside the rounded range are placeholders.
+  const hasTokens = (hold: PreviewHold) => hold.end >= first.frame && hold.start <= last.frame;
   const selected: ScheduledHold[] = [];
   let previous = first;
   for (const [index, hold] of holds.entries()) {
     const pair = holdTokens[index];
     if (!pair) throw invalidPractice();
     const [startToken, endToken] = pair;
-    if (hold.end < first.frame || hold.start > last.frame) {
+    if (!hasTokens(hold)) {
       if (startToken !== 0 || endToken !== 0) throw invalidPractice();
       continue;
+    }
+    if (hold.transition) {
+      const target = holds[hold.transition.to];
+      if (!target || (hasTokens(target) && endToken !== holdTokens[hold.transition.to]?.[0])) throw invalidPractice();
     }
     const start = { frame: hold.start, token: startToken };
     const end = { frame: hold.end, token: endToken };
@@ -367,6 +379,7 @@ export function checkedPhase(
     previous = clippedStart;
     selected.push({
       ...hold,
+      index,
       start: clippedStart.frame - first.frame,
       end: clippedEnd.frame - first.frame,
       startToken: clippedStart.token,

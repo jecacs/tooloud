@@ -145,7 +145,7 @@ test("draws the selected pair in both views and keeps independent endpoints thro
       expect(mark.x + mark.width / 2).toBeGreaterThan(first.x);
     }
     const inspector = window.page.getByRole("complementary", { name: "Inspector" });
-    expect(await inspector.getByText("Plays both notes with separate attacks", { exact: true }).isVisible()).toBe(true);
+    expect(await inspector.getByText("Glide and pick again", { exact: true }).isVisible()).toBe(true);
 
     const heads = await window.heads();
     const chord = heads.slice(0, 2);
@@ -159,6 +159,7 @@ test("draws the selected pair in both views and keeps independent endpoints thro
     await apply(window, "Legato slide");
     const legatoPaths = await checkDrawing(window, "legatoSlide", "up");
     expect(legatoPaths).not.toEqual(shiftPaths);
+    expect(await inspector.getByText("Glide without picking again", { exact: true }).isVisible()).toBe(true);
     const first = await save(window);
 
     await window.press(window.shortcuts.zoomIn);
@@ -167,6 +168,7 @@ test("draws the selected pair in both views and keeps independent endpoints thro
     const zoomed = await window.frets();
     await window.click(zoomed.find(({ text }) => text === "0"));
     await apply(window, "Hammer-on", true);
+    expect(await inspector.getByText("Step up without picking again", { exact: true }).isVisible()).toBe(true);
     await checkDrawing(window, "hammerOn", "up");
     expect(await button(window, "Hammer-on").getAttribute("aria-pressed")).toBe("true");
     await apply(window, "Hammer-on");
@@ -624,6 +626,33 @@ test("switches directly to eligible pairs on populated voices and tracks, then r
     await window.click((await window.frets()).find(({ text }) => text === "3"));
     expect(await window.text()).toContain("string 2 fret 3");
     await expect.poll(() => button(window, "Pull-off").getAttribute("aria-pressed")).toBe("true");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+test("the middle fret describes both sides of a phrase and clearing one leaves the other", async () => {
+  const window = await desk.open({ width: 1440, height: 900 });
+  try {
+    await window.change("0");
+    await window.press("ArrowRight");
+    await window.change("3");
+    await window.press("ArrowRight");
+    await window.change("0");
+    await window.press("Home");
+    await window.click((await window.frets()).find(({ text }) => text === "0"));
+    await apply(window, "Hammer-on");
+    await window.click((await window.frets()).find(({ text }) => text === "3"));
+    await apply(window, "Pull-off");
+    const inspector = window.page.getByRole("complementary", { name: "Inspector" });
+    const incoming = inspector.getByText("Step up without picking again", { exact: true });
+    const outgoing = inspector.getByText("Step down without picking again", { exact: true });
+    expect(await incoming.isVisible()).toBe(true);
+    expect(await outgoing.isVisible()).toBe(true);
+    await apply(window, "Pull-off");
+    expect(await incoming.isVisible()).toBe(true);
+    expect(await outgoing.count()).toBe(0);
     expect(window.complaints).toEqual([]);
   } finally {
     await window.page.close();

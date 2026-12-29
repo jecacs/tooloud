@@ -526,7 +526,7 @@ fn import(
 }
 
 #[test]
-fn the_host_keeps_both_attacks_history_and_the_current_page_on_approval_replay() {
+fn the_host_keeps_the_exact_edge_history_and_current_page_on_approval_replay() {
     let mut host = Host::default();
     let scratch = ok(
         &mut host,
@@ -550,12 +550,15 @@ fn the_host_keeps_both_attacks_history_and_the_current_page_on_approval_replay()
     assert_eq!(report["editable"], true, "{report}");
     assert_eq!(report["source"]["format"], "gp7");
     assert_eq!(report["source"]["version"], "7.2");
-    assert!(
-        report["diagnostics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["code"] == "gpTransitionPreview")
+    let disclosure = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "gpTransitionPreview")
+        .unwrap();
+    assert_eq!(
+        disclosure["message"],
+        "Slides glide into the next note. Only Shift slide picks it again. Hammer-ons and Pull-offs change pitch without another pick."
     );
     let accept =
         |token: &Value, id| json!({"call":"importAccept","token":token,"operation":operation(id)});
@@ -563,12 +566,27 @@ fn the_host_keeps_both_attacks_history_and_the_current_page_on_approval_replay()
     let imported = &approved["page"];
     assert_ne!(imported["score"]["session"], edited["score"]["session"]);
     assert_eq!(imported["canUndo"], false);
-    let preview = ok(
-        &mut host,
-        json!({"call":"preview","session":imported["score"]["session"],
-        "revision":imported["score"]["revision"],"rate":48000}),
-    );
-    let mut holds: Vec<_> = preview["holds"]
+    let preview = |host: &mut Host, page: &Value| {
+        ok(
+            host,
+            json!({"call":"preview","session":page["score"]["session"],
+            "revision":page["score"]["revision"],"rate":48000}),
+        )
+    };
+    let plan = preview(&mut host, imported);
+    let check_edge = |plan: &Value, kind| {
+        let holds = plan["holds"].as_array().unwrap();
+        let to = holds.iter().position(|hold| hold["key"] == 43).unwrap();
+        for hold in holds {
+            if hold["key"] == 40 {
+                assert_eq!(hold["transition"], json!({"kind":kind,"to":to}));
+            } else {
+                assert!(hold.get("transition").is_none());
+            }
+        }
+    };
+    check_edge(&plan, "shiftSlide");
+    let mut holds: Vec<_> = plan["holds"]
         .as_array()
         .unwrap()
         .iter()
@@ -610,6 +628,7 @@ fn the_host_keeps_both_attacks_history_and_the_current_page_on_approval_replay()
     let replay = ok(&mut host, accept(&token, 3));
     assert_eq!(replay["receipt"], approved["receipt"]);
     assert_eq!(replay["page"], changed);
+    check_edge(&preview(&mut host, &changed), "legatoSlide");
     assert_eq!(
         call(&mut host, &accept(&token, 5))["error"]["reason"],
         "importConflict"

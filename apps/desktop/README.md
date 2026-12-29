@@ -330,7 +330,7 @@ Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mar
 
 ## Connect two notes on one string
 
-Enter consecutive notes at different frets on one string. They can meet at a bar line. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. The preview keeps both original attacks.
+Enter consecutive notes at different frets on one string. They can meet at a bar line. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. Start **Play MIDI preview**. Both slides glide, and only Shift slide picks the destination again. Hammer-on and Pull-off step to the next pitch without picking it again.
 
 ## Write vibrato on a note
 

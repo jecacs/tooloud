@@ -82,7 +82,7 @@ async function openScore(window: Window, name: string, marked = true) {
   const review = await reviewScore(window, name);
   const accept = review.getByRole("button", { name: "Open imported score", exact: true });
   expect(await accept.count(), (await review.innerText()).trim()).toBe(1);
-  expect(await review.getByText(/separate attack at each endpoint/i).count()).toBe(marked ? 1 : 0);
+  expect(await review.getByText(/Only Shift slide picks it again/u).count()).toBe(marked ? 1 : 0);
   const { result, client } = await reply<ImportAccepted>(window, "importAccept", () => accept.click());
   if (!result.page || !client) throw new Error("Missing the approved score or its preview client.");
   expect(result.page.canUndo).toBe(false);
@@ -113,7 +113,7 @@ async function apply(window: Window, label: string) {
   return result.page;
 }
 
-async function checkAttacks(window: Window, page: Page, client: string) {
+async function checkPreview(window: Window, page: Page, client: string, kind?: TransitionKind) {
   const response = await window.page.request.post(new URL("/session", window.page.url()).href, {
     headers: { "x-client": client },
     data: { call: "preview", session: page.score.session, revision: page.score.revision, rate: 48_000 },
@@ -121,12 +121,11 @@ async function checkAttacks(window: Window, page: Page, client: string) {
   const result = (await response.json()) as { ok: Preview } | { error: { message: string } };
   if ("error" in result) throw new Error(result.error.message);
   expect(result.ok).toMatchObject({ rate: 48_000, endFrame: 96_000, bars: [{ number: 1, start: 0, end: 96_000 }] });
-  const attacks = result.ok.holds.map(({ part: _part, ...hold }) => hold);
-  expect(attacks).toEqual([
-    { key: 64, start: 0, end: 24_000, velocity: 80 },
+  const holds = result.ok.holds.map(({ part: _part, ...hold }) => hold);
+  expect(holds).toEqual([
+    { key: 64, start: 0, end: 24_000, velocity: 80, ...(kind ? { transition: { kind, to: 1 } } : {}) },
     { key: 67, start: 24_000, end: 48_000, velocity: 80 },
   ]);
-  return attacks;
 }
 
 test("opens an ascending Shift slide with both attacks and edits, clears and reopens the link", async () => {
@@ -159,7 +158,7 @@ test("opens an ascending Shift slide with both attacks and edits, clears and reo
       expect(box.x).toBeGreaterThan(from.x);
       expect(box.x + box.width).toBeLessThan(to.x);
     }
-    const initialHolds = await checkAttacks(window, initial, client);
+    await checkPreview(window, initial, client, "shiftSlide");
 
     await window.click(await window.headOf("0"));
     expect(await window.text()).toMatch(/^Bar 1, beat 1, at E5:.*string 1 fret 0/u);
@@ -167,6 +166,7 @@ test("opens an ascending Shift slide with both attacks and edits, clears and reo
     expect(await button(window, "Shift slide").getAttribute("aria-pressed")).toBe("true");
     const legato = await apply(window, "Legato slide");
     checkLinks(legato, [[0, 1, "legatoSlide"]]);
+    await checkPreview(window, legato, client, "legatoSlide");
     await checkDrawing(window, "legatoSlide", "up");
 
     await window.click((await window.frets()).find(({ text }) => text === "0"));
@@ -177,6 +177,7 @@ test("opens an ascending Shift slide with both attacks and edits, clears and reo
     await checkDrawing(window, "hammerOn", "up");
     const cleared = await apply(window, "Hammer-on");
     checkLinks(cleared, []);
+    await checkPreview(window, cleared, client);
     expect(await marks(window).count()).toBe(0);
     for (const [key, expected] of [
       [window.shortcuts.undo, hammer],
@@ -214,8 +215,7 @@ test("opens an ascending Shift slide with both attacks and edits, clears and reo
       expect(written(reopened.page)).toEqual(written(initial));
       checkLinks(reopened.page, [[0, 1, "hammerOn"]]);
       await checkDrawing(fresh, "hammerOn", "up");
-      const reopenedHolds = await checkAttacks(fresh, reopened.page, freshClient);
-      expect(reopenedHolds).toEqual(initialHolds);
+      await checkPreview(fresh, reopened.page, freshClient, "hammerOn");
       expect(fresh.complaints).toEqual([]);
     } finally {
       await fresh.page.close();
@@ -307,7 +307,7 @@ test("keeps mixed Slide flags in review and the edited scratch score in its tab"
     const original = (await window.change("9")).page;
     const { page: clean, client } = await openScore(window, "clean.gp", false);
     checkLinks(clean, []);
-    await checkAttacks(window, clean, client);
+    await checkPreview(window, clean, client);
     const tabs = window.page.getByRole("tablist", { name: "Open scores", exact: true }).getByRole("tab");
     await window.page.locator(`[role="tab"][data-document="${original.score.session}"]`).click();
     await window.settle();

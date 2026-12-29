@@ -1,12 +1,13 @@
 use librecompose_project_core::{
     Action, Alteration, Anchor, BarlineEnd, BarlineStart, Capo, Clip, ClipId, Command,
-    CommandService, Event, EventId, Fingering, Fret, GraceEvent, GraceEventId, GraceKind,
-    InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId, MeasurePosition, Media,
-    Note, NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId, PercussionKit,
-    PercussionSound, PercussionSoundId, PerformancePosition, Playability, ProjectId, Rational,
-    RepeatMarker, Request, Score, Source, SourceFrame, SourceId, SourceRange, SpelledPitch, Staff,
-    StaffId, Step, StringNumber, TempoChange, TempoMap, TempoMark, Tie, TimeSignature, Timeline,
-    Track, TrackId, TupletRatio, Voice, VoiceNumber, WrittenTempo, WrittenValue,
+    CommandService, Event, EventId, Fingering, Fret, FrettedTransition, GraceEvent, GraceEventId,
+    GraceKind, InstrumentAssignment, KeySignature, LocalOffset, Measure, MeasureId,
+    MeasurePosition, Media, Note, NoteId, NoteValue, OperationId, OrdinaryLength, Part, PartId,
+    PercussionKit, PercussionSound, PercussionSoundId, PerformancePosition, Playability, ProjectId,
+    Rational, RepeatMarker, Request, Score, Source, SourceFrame, SourceId, SourceRange,
+    SpelledPitch, Staff, StaffId, Step, StringNumber, TempoChange, TempoMap, TempoMark, Tie,
+    TimeSignature, Timeline, Track, TrackId, TransitionKind, TupletRatio, Voice, VoiceNumber,
+    WrittenTempo, WrittenValue,
 };
 
 use super::*;
@@ -55,6 +56,14 @@ fn pitched(id: u128, step: Step) -> Note {
     Note::pitched(
         NoteId::new(id).unwrap(),
         SpelledPitch::new(step, Alteration::Natural, 4).unwrap(),
+    )
+}
+
+fn fretted(id: u128, step: Step, string: u8, fret: u8) -> Note {
+    Note::fretted(
+        NoteId::new(id).unwrap(),
+        SpelledPitch::new(step, Alteration::Natural, 4).unwrap(),
+        Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret)),
     )
 }
 
@@ -1186,6 +1195,138 @@ fn the_same_unisons_fit_plain_and_exceed_the_marked_voice_limit() {
 }
 
 #[test]
+fn linked_unisons_keep_both_endpoints_plain_grouping_and_the_voice_limit() {
+    let first = fretted(99, Step::E, 1, 0);
+    let second = fretted(90, Step::G, 1, 3);
+    let third = fretted(81, Step::E, 1, 0);
+    let edges = [
+        FrettedTransition::new(first.id(), second.id(), TransitionKind::ShiftSlide),
+        FrettedTransition::new(second.id(), third.id(), TransitionKind::PullOff),
+    ];
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[
+            voice(
+                1,
+                [
+                    event(
+                        1,
+                        1,
+                        0,
+                        NoteValue::Quarter,
+                        &[first, fretted(10, Step::E, 2, 5)],
+                    ),
+                    event(
+                        2,
+                        1,
+                        1,
+                        NoteValue::Quarter,
+                        &[second, fretted(11, Step::G, 2, 8)],
+                    ),
+                    event(3, 1, 2, NoteValue::Quarter, &[third]),
+                ],
+            ),
+            voice(
+                2,
+                [event(
+                    4,
+                    1,
+                    0,
+                    NoteValue::Whole,
+                    &[fretted(12, Step::E, 3, 9), fretted(13, Step::G, 4, 17)],
+                )],
+            ),
+        ],
+    );
+    let build = |parts, links: &[FrettedTransition]| {
+        let score = Score::new(parts)
+            .unwrap()
+            .with_transitions(links.iter().copied())
+            .unwrap();
+        Project::new(ProjectId::new(1).unwrap(), timeline(1), Some(score)).unwrap()
+    };
+    let linked = build(vec![guitar.clone()], &edges);
+    // Canonical endpoint order visits the second edge first.
+    assert_eq!(linked.score().unwrap().transitions(), [edges[1], edges[0]]);
+    let preview = compile(&linked, 48_000).unwrap();
+    let mut heard = intervals(&preview);
+    heard.sort_unstable();
+    assert_eq!(
+        heard,
+        [
+            (64, 0, 24_000),
+            (64, 0, 96_000),
+            (64, 48_000, 72_000),
+            (67, 0, 96_000),
+            (67, 24_000, 48_000),
+        ]
+    );
+    let index = |start, end| {
+        preview
+            .holds
+            .iter()
+            .position(|hold| hold.start == start && hold.end == end)
+            .unwrap()
+    };
+    let indices = [
+        index(0, 24_000),
+        index(24_000, 48_000),
+        index(48_000, 72_000),
+    ];
+    assert!(indices[1] > indices[0] + 1);
+    for (pair, kind) in indices.windows(2).zip([
+        crate::protocol::TransitionMark::ShiftSlide,
+        crate::protocol::TransitionMark::PullOff,
+    ]) {
+        assert_eq!(
+            preview.holds[pair[0]].transition,
+            Some(transitions::Transition { kind, to: pair[1] })
+        );
+    }
+    assert_eq!(peak(&preview.holds).unwrap(), 3);
+
+    let dense = |count| {
+        let pitches = [
+            Step::C,
+            Step::D,
+            Step::E,
+            Step::F,
+            Step::G,
+            Step::A,
+            Step::B,
+        ]
+        .into_iter()
+        .cycle()
+        .take(count)
+        .enumerate()
+        .map(|(i, step)| {
+            Note::pitched(
+                NoteId::new(i as u128 + 100).unwrap(),
+                SpelledPitch::new(step, Alteration::Natural, (i / 7) as i8).unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+        part(
+            2,
+            InstrumentAssignment::piano(),
+            &[voice(1, [event(5, 1, 0, NoteValue::Whole, &pitches)])],
+        )
+    };
+    let at_limit = build(vec![guitar.clone(), dense(61)], &edges);
+    assert_eq!(
+        peak(&compile(&at_limit, 48_000).unwrap().holds).unwrap(),
+        64
+    );
+    let plain = build(vec![guitar.clone(), dense(62)], &[]);
+    assert_eq!(peak(&compile(&plain, 48_000).unwrap().holds).unwrap(), 64);
+    let over = build(vec![guitar, dense(62)], &edges);
+    let refusal = compile(&over, 48_000).unwrap_err();
+    assert_eq!(refusal.reason, "previewLimit");
+    assert!(refusal.message.contains("64 simultaneous voices"));
+}
+
+#[test]
 fn shared_width_preserves_each_release_in_both_occurrences_of_the_same_event() {
     use librecompose_project_core::{FrettedArticulation, FrettedVibrato, NoteContent};
 
@@ -1303,6 +1444,7 @@ fn marked_hold_fits_its_compact_framed_allowance() {
         dead: false,
         vibrato: Some(Vibrato::Slight),
         tremolo_bar_vibrato: Some(Vibrato::Slight),
+        transition: None,
     };
     let encoded = serde_json::to_string(&both).unwrap();
     assert_eq!(encoded.len() + 1, 198); // list separator
@@ -1313,6 +1455,16 @@ fn marked_hold_fits_its_compact_framed_allowance() {
             both.part,
         )
     );
+    let slide = Hold {
+        vibrato: None,
+        tremolo_bar_vibrato: None,
+        transition: Some(transitions::Transition {
+            kind: crate::protocol::TransitionMark::LegatoSlide,
+            to: MAX_HOLDS - 1,
+        }),
+        ..both
+    };
+    assert_eq!(serde_json::to_string(&slide).unwrap().len() + 1, 197);
 }
 
 #[test]
@@ -1362,6 +1514,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
                 dead: false,
                 vibrato: None,
                 tremolo_bar_vibrato: None,
+                transition: None,
             })
             .collect::<Vec<_>>()
     };
@@ -1375,6 +1528,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         dead: false,
         vibrato: None,
         tremolo_bar_vibrato: None,
+        transition: None,
     });
     peak(&adjacent).unwrap();
     assert!(

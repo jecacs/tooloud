@@ -15,7 +15,7 @@ These are desktop preview settings. Each gesture starts at the written pitch and
 
 The preview gives each marked pitched attack its own oscillator, including equal pitches on different strings of one track. Overlapping unmarked pitches on that track still use the original grouping rule. A marked voice cannot swallow a plain attack or extend its own motion into a later note. Muting and soloing still use the track mix. Stop retires both the sound and its modulation.
 
-The [written transitions](fretted-transitions.md) have a separate meaning. They keep both ordinary attacks in preview. The vibrato effect is local to the desktop preview. It does not configure a MIDI device or a plugin.
+A [slide, Hammer-on or Pull-off](fretted-transitions.md#hear-the-difference) changes how the player reaches the next note. Clear vibrato on either endpoint before adding that connection. A different string can keep its own vibrato. The vibrato effect is local to the desktop preview. It does not configure a MIDI device or a plugin.
 
 ## Limits and checks
 

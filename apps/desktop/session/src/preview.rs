@@ -19,6 +19,7 @@ mod cursor;
 mod expressions;
 mod practice;
 mod timing;
+mod transitions;
 
 use practice::{Practice, PracticeRequest};
 use timing::Timing;
@@ -36,8 +37,9 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // positions 41. A finite JSON float uses at most 24 bytes. A phase token has
 // at most 16 digits. Header room covers the bounded session/revision names,
 // both wrappers and all array fields. A hold with both optional `slight`
-// fields is the largest at 198 bytes including its separator. It has no
-// `dead` flag. Four nine-digit frames, three inner
+// fields is the largest at 198 bytes including its separator. A hold with a
+// Legato slide and a five-digit target is 197 bytes with its separator.
+// Transitions exclude vibrato and Dead. Four nine-digit frames, three inner
 // commas, brackets and an outer separator cost 42 bytes per performed bar.
 // Optional beat counts add a digit and a separator per performed bar, plus
 // 16 bytes for their key, colon, brackets and outer separator.
@@ -145,6 +147,8 @@ struct Hold {
     vibrato: Option<Vibrato>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tremolo_bar_vibrato: Option<Vibrato>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition: Option<transitions::Transition>,
 }
 
 impl Hold {
@@ -240,11 +244,20 @@ pub(crate) fn prepare(
         return Err(CallError::new(refusal.0, refusal.1));
     }
     let performed_expressions = expressions::performed(plan.notes(), &written_expressions)?;
-    let planned = match &performed_expressions {
-        Some(gestures) => {
-            Cow::Owned(plan.holds_with_independent_attacks(|index| !gestures[index].is_plain()))
-        }
-        None => Cow::Borrowed(plan.holds()),
+    let transitions = transitions::Endpoints::new(project)?;
+    let planned = if performed_expressions.is_none() && transitions.is_empty() {
+        Cow::Borrowed(plan.holds())
+    } else {
+        Cow::Owned(plan.holds_with_independent_attacks(|index| {
+            performed_expressions
+                .as_ref()
+                .and_then(|gestures| gestures.get(index))
+                .is_some_and(|gesture| !gesture.is_plain())
+                || plan
+                    .notes()
+                    .get(index)
+                    .is_some_and(|note| transitions.contains(note))
+        }))
     };
     if planned.is_empty() {
         return Err(CallError::new(
@@ -265,15 +278,15 @@ pub(crate) fn prepare(
 
     // The local noise burst can finish before the score plan's musical release.
     let stroke_frames = rate.hertz() * DEAD_STROKE_MILLISECONDS / 1_000;
-    let holds = planned
+    let mut holds = planned
         .iter()
         .map(|hold| {
             let part = origin(hold, plan.notes(), &part_by_route)?;
             let gesture = performed_expressions
                 .as_ref()
-                .map_or_else(expressions::Widths::default, |gestures| {
-                    gestures[hold.contributors[0]]
-                });
+                .and_then(|gestures| gestures.get(*hold.contributors.first()?))
+                .copied()
+                .unwrap_or_default();
             let start = placement.planned(hold.start, hold.first_frame)?;
             let end = placement.planned(hold.end, hold.end_frame)?;
             Ok(Hold {
@@ -289,9 +302,11 @@ pub(crate) fn prepare(
                 dead: hold.dead,
                 vibrato: gesture.note,
                 tremolo_bar_vibrato: gesture.bar,
+                transition: None,
             })
         })
         .collect::<Result<Vec<_>, CallError>>()?;
+    transitions.apply(plan.notes(), &planned, &mut holds)?;
 
     let numbers = timeline
         .measures()

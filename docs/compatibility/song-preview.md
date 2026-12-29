@@ -1,14 +1,16 @@
 # MIDI score preview
 
 Play auditions the current committed score with a local Web Audio instrument. It uses
-the audio context's actual sample rate. The preview has one plucked triangle voice
-for each scheduled pitched MIDI hold, with velocity and a short attack and release.
+the audio context's actual sample rate. Each picked attack starts a triangle voice
+with velocity and a short attack and release. A [connected phrase](fretted-transitions.md#hear-the-difference)
+can carry one voice through several pitches. A Shift slide starts a new attack
+as it reaches the next note.
 The instrument belongs to MIDI preview. Project sound, plug-ins, audio clips,
 recording and export are outside the preview scope.
 
 The Rust session checks the session and revision, then compiles the immutable score
 using the [playback plan](../../crates/playback-plan/src/lib.rs). Standard notation
-and TAB share a note identity and lead to one attack. The plan applies sounding
+and TAB share a single source for each note. The plan applies sounding
 pitch, realized ties, dynamics and collisions between overlapping attacks on the
 same part and key. A held key can retrigger after release. Distinct parts retain
 their own holds. The preview leaves the document, revision and history alone.

@@ -4,13 +4,15 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Hear slides, Hammer-ons and Pull-offs.** [Play a three-note phrase](compatibility/fretted-transitions.md#hear-the-difference). Compare a picked slide with a continuous glide. Loop both sides of a bar line and then each bar alone.
+
 **29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
 
 **29 December 2026 · More guitar score imports.** Try [GP7 slides, Hammer-ons and Pull-offs](compatibility/gp-transitions.md) or [GP7 and GPX vibrato in mixed rhythms](compatibility/gp-vibrato.md). Verify both endpoints or the exact note and attack after opening.
 
 **29 December 2026 · Bar lines in the linked editor.** [Cross a bar line](compatibility/fretted-transitions.md#cross-a-bar-line) on a single string. [Insert a group of bars](compatibility/measure-session.md#insert-several-blank-bars) elsewhere with a chosen meter. Undo once.
 
-**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Preview keeps both original attacks.
+**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Use the Track inspector to check each link.
 
 **29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
 
@@ -468,7 +470,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | UI-03a · 9/8 and 12/8 on Linux | [Count and loop](compatibility/practice-click.md) full compound bars | Pickups, other meters and physical audio remain open |
 | 2026-12-29 | UI-03 · Desktop vibrato | [Separate pitch motion](compatibility/vibrato-preview.md) for notes and whole attacks on Linux | Hardware monitoring and Apple Silicon remain open |
 | 2026-12-29 | S3 · More GP score techniques | [Within-bar transitions](compatibility/gp-transitions.md) from GP7 and [more vibrato rhythms](compatibility/gp-vibrato.md) from GP7 and GPX on Linux | Wider source profiles and vendor exports need separate checks |
-| 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | Audible slide and legato realization remain open |
+| 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | See the desktop playback checks below |
+| 2026-12-29 | UI-03 · Connected phrases | [Glides and pitch steps](compatibility/fretted-transitions.md#hear-the-difference) in local preview, including linked bars and practice loops | Apple Silicon and physical listening remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

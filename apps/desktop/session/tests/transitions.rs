@@ -89,8 +89,13 @@ fn pair(page: &Json) -> (&Json, &Json) {
     (&tone(page, 0, 0, 1)["note"], &tone(page, 0, 1, 1)["note"])
 }
 
+fn preview_call(page: &Json, rate: u32) -> Json {
+    json!({"call":"preview","session":page["score"]["session"],
+        "revision":page["score"]["revision"],"rate":rate})
+}
+
 #[test]
-fn shift_slide_links_the_written_pair_without_changing_attacks() {
+fn shift_slide_links_the_written_pair_without_changing_holds() {
     let mut host = Host::default();
     let page = quarters(&mut host, [0, 3]);
     let (from, to) = pair(&page);
@@ -112,11 +117,7 @@ fn shift_slide_links_the_written_pair_without_changing_attacks() {
         tone(marked, 0, 1, 1)["transitionFrom"],
         json!({"note":from,"kind":"shiftSlide"})
     );
-    let preview = ok(
-        &mut host,
-        &json!({"call":"preview","session":marked["score"]["session"],
-        "revision":marked["score"]["revision"],"rate":48000}),
-    );
+    let preview = ok(&mut host, &preview_call(marked, 48_000));
     let attacks: Vec<_> = preview["holds"]
         .as_array()
         .unwrap()
@@ -124,6 +125,110 @@ fn shift_slide_links_the_written_pair_without_changing_attacks() {
         .map(|hold| json!([hold["key"], hold["start"], hold["end"]]))
         .collect();
     assert_eq!(attacks, [json!([64, 0, 24000]), json!([67, 24000, 48000])]);
+    assert_eq!(
+        preview["holds"][0]["transition"],
+        json!({"kind":"shiftSlide","to":1})
+    );
+    assert!(preview["holds"][1].get("transition").is_none());
+}
+
+#[test]
+fn a_backwards_authored_mixed_chain_keeps_full_indices_in_each_range_and_after_undo() {
+    let mut host = Host::default();
+    let blank = open(&mut host);
+    let stops = [
+        (0, "2", 0),
+        (0, "3", 7),
+        (1, "0", 2),
+        (1, "1", 6),
+        (1, "2", 0),
+    ];
+    let entered = done(
+        &mut host,
+        &edit(
+            &blank,
+            1,
+            stops
+                .iter()
+                .rev()
+                .map(|&(bar, beat, fret_number)| fret(&blank, bar, beat, 1, fret_number))
+                .collect(),
+        ),
+    );
+    let written = &entered["page"];
+    let ids = [(0, 2), (0, 3), (1, 0), (1, 1), (1, 2)]
+        .map(|(bar, beat)| &tone(written, bar, beat, 1)["note"]);
+    let kinds = ["shiftSlide", "legatoSlide", "hammerOn", "pullOff"];
+    let mut marked = written.clone();
+    for (i, kind) in kinds.iter().enumerate().rev() {
+        marked = done(
+            &mut host,
+            &edit(
+                &marked,
+                2 + i as u128,
+                vec![transition(ids[i], ids[i + 1], kind)],
+            ),
+        )["page"]
+            .clone();
+    }
+    let request = |page: &Json, first, last| {
+        let mut call = preview_call(page, 48_000);
+        call["practice"] = json!({"percent":70,"startBar":first,"throughBar":last});
+        call
+    };
+    let original = ok(&mut host, &request(&marked, 1, 2));
+    let holds = original["holds"].as_array().unwrap();
+    assert_eq!(holds.len(), 5);
+    for (i, kind) in kinds.into_iter().enumerate() {
+        assert_eq!(holds[i]["transition"], json!({"kind":kind,"to":i + 1}));
+    }
+    assert!(holds[4].get("transition").is_none());
+    assert_eq!(original["practice"]["mode"], "fractional");
+    let phase = original["practice"]["phase"]["holds"].as_array().unwrap();
+    assert_eq!(phase.len(), holds.len());
+    for adjacent in phase.windows(2) {
+        assert_eq!(adjacent[0][1], adjacent[1][0]);
+    }
+    for (first, last) in [(1, 1), (2, 2)] {
+        let selected = ok(&mut host, &request(&marked, first, last));
+        assert_eq!(&selected["holds"], &original["holds"]);
+        assert_eq!(
+            selected["practice"]["phase"]["holds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            holds.len()
+        );
+    }
+
+    let removed = done(
+        &mut host,
+        &edit(&marked, 6, vec![transition(ids[1], ids[2], "off")]),
+    );
+    let mut expected = original["holds"].clone();
+    expected[1].as_object_mut().unwrap().remove("transition");
+    let edited = ok(&mut host, &request(&removed["page"], 1, 2));
+    assert_eq!(edited["holds"], expected);
+    let undone = done(
+        &mut host,
+        &submit(&removed["page"], 7, json!({"do":"undo"})),
+    );
+    let restored = ok(&mut host, &request(&undone["page"], 1, 2));
+    assert_eq!(restored["holds"], original["holds"]);
+    assert_eq!(restored["practice"], original["practice"]);
+
+    let mut current = undone["page"].clone();
+    let mut expected = original["holds"].as_array().unwrap().clone();
+    for i in 0..kinds.len() {
+        expected[i].as_object_mut().unwrap().remove("transition");
+        current = done(
+            &mut host,
+            &submit(&current, 8 + i as u128, json!({"do":"undo"})),
+        )["page"]
+            .clone();
+        let plan = ok(&mut host, &request(&current, 1, 2));
+        assert_eq!(plan["holds"].as_array().unwrap(), &expected);
+    }
 }
 
 fn refused(host: &mut Host, page: &Json, request: &Json, reason: &str) {

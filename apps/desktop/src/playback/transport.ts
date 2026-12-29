@@ -1,3 +1,11 @@
+import {
+  automatePhrase,
+  envelopeTimes,
+  phraseAttacks,
+  readTransition,
+  type ScheduledAttack,
+  validateTransitions,
+} from "./fretted-phrase.ts";
 import { pitchMotionKey, preparePitchMotion } from "./pitch-motion.ts";
 import type {
   PerformedContext,
@@ -28,7 +36,6 @@ import {
   type PreviewLoop,
   type PreviewSpeed,
   practiceCountMeter,
-  type ScheduledHold,
   verifiedPractice,
 } from "./practice.ts";
 import { checkedFrame, type FramePass, PreviewClock } from "./preview-clock.ts";
@@ -88,7 +95,7 @@ interface Timeline {
   readonly from: number;
   readonly length: number;
   readonly looping: boolean;
-  readonly holds: readonly ScheduledHold[];
+  readonly attacks: readonly ScheduledAttack[];
   readonly endFrame: number;
   readonly percent: PreviewSpeed;
   readonly compatibility: boolean;
@@ -207,7 +214,7 @@ export class PreviewTransport {
       const stereo = context.createChannelMerger(2);
       this.mixNodes.push(stereo);
       stereo.connect(this.master.node);
-      for (const part of new Set(timeline.holds.map((hold) => hold.part))) {
+      for (const part of new Set(timeline.attacks.map((hold) => hold.part))) {
         const [leftLevel, rightLevel] = trackLevels(mix?.get(part), soloed);
         const left = this.createGain(leftLevel);
         const right = this.createGain(rightLevel);
@@ -217,7 +224,7 @@ export class PreviewTransport {
       }
       this.lead = checkedFrame(this.clock() + Math.ceil(LEAD_SECONDS * context.sampleRate));
       this.origin = checkedFrame(this.lead + (timeline.clicks?.count.at(-1)?.end ?? 0));
-      const first = timeline.holds[0];
+      const first = timeline.attacks[0];
       this.firstAttack = timeline.clicks
         ? this.lead
         : first && this.outputFrame(this.queuedPass, first.start, first.startToken);
@@ -242,6 +249,15 @@ export class PreviewTransport {
   }
 
   update(checkOutput?: () => void): Position | CountPosition | undefined {
+    try {
+      return this.scheduleWindow(checkOutput);
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
+  }
+
+  private scheduleWindow(checkOutput?: () => void): Position | CountPosition | undefined {
     this.checkLive(checkOutput);
     const nowFrame = this.clock();
     const elapsed = Math.max(0, nowFrame - this.origin);
@@ -250,7 +266,7 @@ export class PreviewTransport {
     }
     this.checkLive(checkOutput);
 
-    const { clicks, holds, looping, length, clock } = this.timeline;
+    const { clicks, attacks, looping, length, clock } = this.timeline;
     const horizon = checkedFrame(nowFrame + Math.ceil(LOOKAHEAD_SECONDS * this.context.sampleRate));
     for (let count = clicks?.count[this.nextCount]; count; count = clicks?.count[this.nextCount]) {
       const start = checkedFrame(this.lead + count.start);
@@ -260,7 +276,7 @@ export class PreviewTransport {
     }
 
     while (!clicks?.count[this.nextCount]) {
-      const hold = holds[this.nextHold];
+      const hold = attacks[this.nextHold];
       const click = clicks?.running[this.nextClick];
       if (!hold && !click) {
         if (!looping) break;
@@ -278,7 +294,7 @@ export class PreviewTransport {
         this.soundClick(click, clickStart, this.outputFrame(pass, click.end, click.endToken), checkOutput);
         this.nextClick += 1;
       } else if (hold) {
-        this.soundHold(hold, pass, holdStart, this.outputFrame(pass, hold.end, hold.endToken), checkOutput);
+        this.soundHold(hold, pass, holdStart, checkOutput);
         this.nextHold += 1;
       }
     }
@@ -437,16 +453,30 @@ export class PreviewTransport {
     return checkedFrame(Math.round(this.context.currentTime * this.context.sampleRate));
   }
 
-  private soundHold(
-    hold: ScheduledHold,
-    pass: FramePass,
-    startFrame: number,
-    endFrame: number,
-    checkOutput?: () => void,
-  ): void {
+  private soundHold(hold: ScheduledAttack, pass: FramePass, startFrame: number, checkOutput?: () => void): void {
     const bus = this.buses.get(hold.part);
     if (!bus) throw new Error("MIDI preview returned an invalid track route.");
     const { sampleRate } = this.context;
+    const last = hold.phrase?.at(-1)?.hold ?? hold;
+    const endFrame = this.outputFrame(pass, last.end, last.endToken);
+    if (hold.phrase) {
+      const phrase = hold.phrase;
+      const source = this.context.createOscillator();
+      const voice: Voice = { source, endFrame };
+      this.schedule(voice, startFrame, checkOutput, () => {
+        source.type = "triangle";
+        source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
+        const envelope = this.context.createGain();
+        voice.envelope = envelope;
+        automatePhrase(source.detune, envelope.gain, phrase, hold.key, sampleRate, (frame, token) =>
+          this.outputFrame(pass, frame, token),
+        );
+        source.connect(envelope);
+        envelope.connect(bus.left.node);
+        envelope.connect(bus.right.node);
+      });
+      return;
+    }
     let stroke: AudioBuffer | undefined;
     if (hold.dead === true) {
       this.stroke ??= deadStroke(this.context);
@@ -456,9 +486,7 @@ export class PreviewTransport {
     const end = endFrame / sampleRate;
     const length = end - start;
     const peak = hold.velocity / 127;
-    const attack = Math.min(0.003, length / 4);
-    const release = Math.min(0.018, length / 4);
-    const decay = Math.min(0.075, (length - attack - release) / 2);
+    const { attack, decay, release } = envelopeTimes(length);
     const attackEdge = hold.originalAttack;
     const age = attackEdge
       ? PreviewClock.within(pass, hold.start, hold.startToken) -
@@ -675,12 +703,13 @@ export function transportFor(
     last = bars.length - 1;
     to = endFrame;
   }
-  const holds = effectiveHolds.flatMap((hold) =>
+  const holds = effectiveHolds.flatMap((hold, index) =>
     hold.end <= from || hold.start >= to
       ? []
       : [
           {
             ...hold,
+            index,
             start: Math.max(hold.start, from) - from,
             end: Math.min(hold.end, to) - from,
             startToken: 0,
@@ -710,6 +739,7 @@ export function transportFor(
     received?.mode === "fractional"
       ? checkedPhase(received.phase, selectedBars, effectiveHolds, received.peak, deadStrokeFrames(context.sampleRate))
       : undefined;
+  const selectedHolds = projection?.holds ?? holds;
   const clicks =
     scope?.click && received
       ? checkedClicks(
@@ -760,7 +790,7 @@ export function transportFor(
     from,
     length,
     looping,
-    holds: projection?.holds ?? holds,
+    attacks: phraseAttacks(selectedHolds),
     endFrame,
     percent: scope?.percent ?? DEFAULT_PREVIEW_SPEED,
     compatibility: received?.mode === "compatibility",
@@ -774,7 +804,7 @@ export function transportFor(
   };
   beforeGraph?.();
   // Fill the bounded cache before the transport captures its 30 ms quiet lead.
-  const pitchMotion = preparePitchMotion(context, timeline.holds, beforeGraph);
+  const pitchMotion = preparePitchMotion(context, selectedHolds, beforeGraph);
   return new PreviewTransport(context, timeline, received?.peak ?? polyphony, level, parts, mix, pitchMotion);
 }
 
@@ -870,6 +900,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     const { part, key, velocity, start, end, dead } = hold;
     const vibrato = pitchWidth(hold, "vibrato");
     const tremoloBarVibrato = pitchWidth(hold, "tremoloBarVibrato");
+    const transition = readTransition(hold, offeredHolds.length - 1);
     parts.add(part);
     if (parts.size > MAX_SOUNDING_PARTS) throw new Error("MIDI preview has more than 32 sounding tracks.");
     if (
@@ -887,7 +918,15 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     priorStart = start;
     holds.push(
       dead === true
-        ? { part, key, velocity, start, end: Math.min(end, start + strokeFrames), dead }
+        ? {
+            part,
+            key,
+            velocity,
+            start,
+            end: Math.min(end, start + strokeFrames),
+            dead,
+            ...(transition && { transition }),
+          }
         : {
             part,
             key,
@@ -896,9 +935,11 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
             end,
             ...(vibrato ? { vibrato } : {}),
             ...(tremoloBarVibrato ? { tremoloBarVibrato } : {}),
+            ...(transition && { transition }),
           },
     );
   }
+  validateTransitions(holds);
 
   // Release before attack at a shared frame. Normalize for this score's
   // maximum possible number of simultaneous voices, including duplicate keys
