@@ -17,9 +17,11 @@ beforeAll(async () => {
 afterAll(() => desk?.end());
 
 test.each([
-  { rate: 44_100, lead: 1_323, step: 706 },
-  { rate: 48_000, lead: 1_440, step: 768 },
-])("renders centered practice clicks, accents and exact master mute at $rate Hz", async ({ rate, lead, step }) => {
+  { rate: 44_100, lead: 1_323, step: 706, beats: 4 },
+  { rate: 48_000, lead: 1_440, step: 768, beats: 4 },
+  { rate: 44_100, lead: 1_323, step: 706, beats: 3 },
+  { rate: 48_000, lead: 1_440, step: 768, beats: 3 },
+])("renders centered $beats/4 clicks, accents and master mute at $rate Hz", async ({ rate, lead, step, beats }) => {
   const { page } = await desk.open();
   try {
     await page.addScriptTag({
@@ -28,7 +30,7 @@ test.each([
     });
     await page.waitForFunction(() => typeof window.offlineClickPlayer === "function");
     const metrics = await page.evaluate(
-      async ({ rate, lead, step }) => {
+      async ({ rate, lead, step, beats }) => {
         const Player = window.offlineClickPlayer;
         if (!Player) throw new Error("Missing browser Player.");
         const NativeContext = window.AudioContext;
@@ -55,13 +57,13 @@ test.each([
             }
           }
           Object.defineProperty(window, "AudioContext", { configurable: true, value: OfflineOutput });
-          const bars = [{ number: 1, start: 0, end: 4 * step }];
+          const bars = [{ number: 1, start: 0, end: beats * step }];
           const prepare = async (call: PreviewCall): Promise<Preview> => ({
             session: call.session,
             revision: call.revision,
             rate: call.rate,
             bars,
-            endFrame: 4 * step,
+            endFrame: beats * step,
             holds: [
               { part: "left", key: 64, velocity: 80, start: 0, end: step },
               { part: "right", key: 64, velocity: 80, start: 0, end: step },
@@ -74,7 +76,9 @@ test.each([
                     last: 0,
                     peak: 2,
                     mode: "integral",
-                    beats: [[0, step, 2 * step, 3 * step]],
+                    ...(beats === 3
+                      ? { beats: [[0, step, 2 * step]], beatCounts: [3] }
+                      : { beats: [[0, step, 2 * step, 3 * step]] }),
                   },
                 }
               : {}),
@@ -113,15 +117,15 @@ test.each([
           peak: left.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0),
           beforeLead: energy(left, 0, lead),
           accent: sectionEnergy(0),
-          regular: [1, 2, 3].map(sectionEnergy),
+          regular: [1, 2, 3, 4].filter((i) => i !== beats).map(sectionEnergy),
           countTail: energy(left, lead + width, lead + step),
-          downbeat: sectionEnergy(4),
+          downbeat: sectionEnergy(beats),
           muted: energy(muted.getChannelData(0)) + energy(muted.getChannelData(1)),
           guitarLeft: energy(guitar.getChannelData(0)),
           guitarRight: energy(guitar.getChannelData(1)),
         };
       },
-      { rate, lead, step },
+      { rate, lead, step, beats },
     );
     expect(metrics.finite).toBe(true);
     expect(metrics.centered).toBe(true);
@@ -138,7 +142,7 @@ test.each([
     expect(metrics.muted).toBe(0);
     expect(metrics.guitarLeft).toBeGreaterThan(0.01);
     expect(metrics.guitarRight).toBe(0);
-    console.info("Offline practice click", { rate, ...metrics });
+    console.info("Offline practice click", { rate, beats, ...metrics });
   } finally {
     await page.close();
   }

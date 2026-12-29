@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 
 #[path = "support/paired.rs"]
 mod paired;
-use paired::{EXERCISE, archive, regular_source, source};
+use paired::{
+    EXERCISE, WITH_REST, archive, gpif, regular_source, resting_source, source, with_beats,
+};
 
 fn property(id: u32, text: &str) -> String {
     format!("<XProperty id=\"{id}\"><Int>{text}</Int></XProperty>")
@@ -62,6 +64,38 @@ fn single_lane(xml: &str) -> String {
     }
     xml
 }
+
+/// Start and length in sixteenths of a written event, and the fret of its tone.
+/// Voice 1 plays on string 1 and voice 2 on string 2. A rest has no fret.
+type Event = (u64, u64, Option<u64>);
+/// The lanes of both voices in both bars.
+type Music = [[&'static [Event]; 2]; 2];
+
+const MELODY: &[Event] = &[
+    (0, 2, Some(3)),
+    (2, 2, Some(2)),
+    (4, 2, Some(3)),
+    (6, 2, Some(2)),
+    (8, 2, Some(3)),
+    (10, 2, Some(2)),
+    (12, 2, Some(3)),
+    (14, 2, Some(2)),
+];
+const BASS: &[Event] = &[
+    (0, 3, Some(3)),
+    (3, 1, Some(3)),
+    (4, 4, Some(3)),
+    (8, 4, Some(3)),
+    (12, 4, Some(3)),
+];
+const RESTED_BASS: &[Event] = &[
+    (0, 3, None),
+    (3, 1, Some(3)),
+    (4, 4, Some(3)),
+    (8, 4, Some(3)),
+    (12, 4, Some(3)),
+];
+const TWO_VOICES: Music = [[MELODY, BASS]; 2];
 
 fn answer(host: &mut Host, request: &Json) -> Json {
     serde_json::from_str(&host.answer(&request.to_string())).unwrap()
@@ -211,23 +245,24 @@ fn preview(host: &mut Host, page: &Json, rate: u32) -> Vec<(u64, u64, u64, u64)>
     holds
 }
 
-fn compare_preview(host: &mut Host, page: &Json) {
+fn compare_preview(host: &mut Host, page: &Json, music: Music) {
     for rate in [44_100, 48_000] {
         let mut expected = Vec::new();
         // Units are quarters of a quarter note. One quarter lasts half a second.
         let frame = |position| (position * u64::from(rate) + 4) / 8;
-        for start in [0, 16] {
-            for index in 0..8 {
-                let midi = if index % 2 == 0 { 67 } else { 66 };
-                expected.push((
-                    midi,
-                    frame(start + 2 * index),
-                    frame(start + 2 * (index + 1)),
-                    80,
-                ));
-            }
-            for (begin, end) in [(0, 3), (3, 4), (4, 8), (8, 12), (12, 16)] {
-                expected.push((62, frame(start + begin), frame(start + end), 80));
+        for (measure, lanes) in music.iter().enumerate() {
+            let begin = 16 * measure as u64;
+            for (open_string, lane) in [64, 59].into_iter().zip(lanes) {
+                for &(start, length, fret) in *lane {
+                    if let Some(fret) = fret {
+                        expected.push((
+                            open_string + fret,
+                            frame(begin + start),
+                            frame(begin + start + length),
+                            80,
+                        ));
+                    }
+                }
             }
         }
         expected.sort_unstable();
@@ -268,10 +303,12 @@ impl Drop for Library {
     }
 }
 
-fn assert_exercise(page: &Json) {
+/// Checks every written event and scoped mark. Returns how many different
+/// events and notes the two bars have.
+fn assert_music(page: &Json, music: Music) -> (usize, usize) {
     let mut events = HashSet::new();
     let mut notes = HashSet::new();
-    for index in 0..2 {
+    for (index, expected) in music.iter().enumerate() {
         let written = bar(page, index);
         let lanes = written["voices"].as_array().unwrap();
         assert_eq!(
@@ -282,41 +319,43 @@ fn assert_exercise(page: &Json) {
             [1, 2]
         );
         let mut expected_marks = Vec::new();
-        for (voice, (lane, times)) in lanes
-            .iter()
-            .zip([
-                [
-                    (0, "0"),
-                    (2, "1/2"),
-                    (4, "1"),
-                    (6, "3/2"),
-                    (8, "2"),
-                    (10, "5/2"),
-                    (12, "3"),
-                    (14, "7/2"),
-                ]
-                .as_slice(),
-                [(0, "0"), (3, "3/4"), (4, "1"), (8, "2"), (12, "3")].as_slice(),
-            ])
-            .enumerate()
-        {
+        for (voice, (lane, expected)) in lanes.iter().zip(expected).enumerate() {
             let cells = lane["cells"].as_array().unwrap();
-            assert_eq!(cells.len(), times.len());
-            for (ordinal, (cell, &(time, onset))) in cells.iter().zip(times).enumerate() {
-                let tone = &cell["notes"][0];
-                assert_eq!(cell["notes"].as_array().unwrap().len(), 1);
+            assert_eq!(cells.len(), expected.len());
+            for (cell, &(time, length, fret)) in cells.iter().zip(*expected) {
+                let onset = match time % 4 {
+                    0 => (time / 4).to_string(),
+                    2 => format!("{}/2", time / 2),
+                    _ => format!("{time}/4"),
+                };
                 assert_eq!(cell["onset"], onset);
-                let (string, fret, midi, name, alter, base, dots) = match (voice, ordinal) {
-                    (0, i) if i % 2 == 0 => (1, 3, 67, "G", 0, "eighth", 0),
-                    (0, _) => (1, 2, 66, "F", 1, "eighth", 0),
-                    (_, 0) => (2, 3, 62, "D", 0, "eighth", 1),
-                    (_, 1) => (2, 3, 62, "D", 0, "sixteenth", 0),
-                    _ => (2, 3, 62, "D", 0, "quarter", 0),
+                let (base, dots) = match length {
+                    1 => ("sixteenth", 0),
+                    2 => ("eighth", 0),
+                    3 => ("eighth", 1),
+                    16 => ("whole", 0),
+                    _ => ("quarter", 0),
                 };
                 assert_eq!(
                     cell["value"],
                     json!({"base":base,"dots":dots,"tuplet":null})
                 );
+                assert!(events.insert(cell["event"].as_str().unwrap()));
+                expected_marks.push((time, voice + 1, onset));
+                let Some(fret) = fret else {
+                    assert_eq!(cell["kind"], "rest");
+                    assert!(cell.get("notes").is_none());
+                    continue;
+                };
+                assert_eq!(cell["kind"], "notes");
+                let tone = &cell["notes"][0];
+                assert_eq!(cell["notes"].as_array().unwrap().len(), 1);
+                let (string, midi, name, alter) = match (voice, fret) {
+                    (0, 3) => (1, 67, "G", 0),
+                    (0, 2) => (1, 66, "F", 1),
+                    (1, 3) => (2, 62, "D", 0),
+                    _ => panic!("the exercise has no such tone"),
+                };
                 assert_eq!(
                     tone["written"],
                     json!({"step":name,"alteration":alter,"octave":5})
@@ -327,9 +366,7 @@ fn assert_exercise(page: &Json) {
                 );
                 assert_eq!(tone["stop"], json!({"string":string,"fret":fret}));
                 assert_eq!(tone["midi"], midi);
-                assert!(events.insert(cell["event"].as_str().unwrap()));
                 assert!(notes.insert(tone["note"].as_str().unwrap()));
-                expected_marks.push((time, voice + 1, onset));
             }
         }
         expected_marks.sort_unstable();
@@ -343,7 +380,60 @@ fn assert_exercise(page: &Json) {
             )
         );
     }
-    assert_eq!((events.len(), notes.len()), (26, 26));
+    (events.len(), notes.len())
+}
+
+/// The written music of both bars without the names that one session issues.
+fn written_music(page: &Json) -> Vec<Json> {
+    (0..2)
+        .map(|measure| {
+            let bar = bar(page, measure);
+            let lanes = bar["voices"].as_array().unwrap().iter().map(|lane| {
+                let cells = lane["cells"].as_array().unwrap().iter().map(|cell| {
+                    json!([
+                        cell["kind"],
+                        cell["onset"],
+                        cell["value"],
+                        cell["notes"][0]["written"],
+                        cell["notes"][0]["stop"],
+                        cell["notes"][0]["midi"]
+                    ])
+                });
+                json!([lane["voice"], cells.collect::<Vec<_>>()])
+            });
+            json!([bar["dynamics"], lanes.collect::<Vec<_>>()])
+        })
+        .collect()
+}
+
+/// Saves the open score, ends its session and opens the project in a new one.
+fn save_and_reopen(library: &Library, mut host: Host, page: &Json, id: u32) -> (Host, Json) {
+    let saved = project(
+        &mut host,
+        page,
+        json!({"action":"save","operation":operation(id)}),
+    );
+    assert_eq!(saved["kind"], "saved");
+    drop(host);
+    let mut fresh = library.host();
+    let scratch = open(&mut fresh);
+    let reopened = project(
+        &mut fresh,
+        &scratch,
+        json!({"action":"open","id":saved["project"]["id"]}),
+    );
+    assert_eq!(reopened["kind"], "opened");
+    let restored = read(&mut fresh, &reopened["page"], 2);
+    (fresh, restored)
+}
+
+/// Accepts the review of a score that has to open, and shows voice 2.
+fn import(host: &mut Host, bytes: &[u8]) -> Json {
+    let original = open(host);
+    let (token, report) = upload(host, &original, bytes, "1");
+    assert_eq!(report["editable"], true, "{report}");
+    let accepted = call(host, accept(&token, 2));
+    read(host, &accepted["page"], 2)
 }
 
 fn edit_second_voice(host: &mut Host, initial: &Json) -> Json {
@@ -369,12 +459,11 @@ fn edit_second_voice(host: &mut Host, initial: &Json) -> Json {
     edited
 }
 
-#[test]
-fn guarded_import_edit_receipt_and_fresh_reopen_keep_both_original_voices() {
+fn import_edit_and_reopen(bytes: &[u8], music: Music, identities: (usize, usize)) {
     let library = Library::new();
     let mut host = library.host();
     let original = open(&mut host);
-    let (token, report) = upload(&mut host, &original, EXERCISE, "1");
+    let (token, report) = upload(&mut host, &original, bytes, "1");
     assert_eq!(report["editable"], true, "{report}");
     assert_eq!(read(&mut host, &original, 1), original);
     library.expect_empty();
@@ -395,8 +484,8 @@ fn guarded_import_edit_receipt_and_fresh_reopen_keep_both_original_voices() {
     let approval = accept(&token, 2);
     let accepted = call(&mut host, approval.clone());
     let initial = read(&mut host, &accepted["page"], 2);
-    assert_exercise(&initial);
-    compare_preview(&mut host, &initial);
+    assert_eq!(assert_music(&initial, music), identities);
+    compare_preview(&mut host, &initial, music);
     let edited = edit_second_voice(&mut host, &initial);
     let replay = call(&mut host, approval);
     assert_eq!(replay["receipt"], accepted["receipt"]);
@@ -406,47 +495,224 @@ fn guarded_import_edit_receipt_and_fresh_reopen_keep_both_original_voices() {
     assert_eq!(bar(&undone, 0), bar(&initial, 0));
     let redone = submit(&mut host, &undone, 2, 5, json!({"do":"redo"}))["page"].clone();
     assert_eq!(bar(&redone, 0), bar(&edited, 0));
-    let saved = project(
-        &mut host,
-        &redone,
-        json!({"action":"save","operation":operation(6)}),
+    let (_, restored) = save_and_reopen(&library, host, &redone, 6);
+    assert_eq!(written_music(&restored), written_music(&redone));
+}
+
+#[test]
+fn guarded_import_edit_receipt_and_fresh_reopen_keep_both_original_voices() {
+    import_edit_and_reopen(EXERCISE, TWO_VOICES, (26, 26));
+}
+
+#[test]
+fn a_written_rest_in_slot_2_stays_silent_through_edit_history_and_fresh_reopen() {
+    // One replacement in the definition of beat 2 silences it in both bars.
+    let source = source();
+    let rest = source.replacen(
+        "<Notes>2</Notes><Dynamic>MF</Dynamic>",
+        "<Dynamic>MF</Dynamic>",
+        1,
     );
-    assert_eq!(saved["kind"], "saved");
-    drop(host);
-    let mut fresh = library.host();
-    let scratch = open(&mut fresh);
-    let reopened = project(
-        &mut fresh,
-        &scratch,
-        json!({"action":"open","id":saved["project"]["id"]}),
+    assert_ne!(rest, source);
+    assert_eq!(gpif(WITH_REST), rest);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(WITH_REST)),
+        "78b2cc629f16c550f55b5dda6e1c8bf6ee9bbb12a77e449b668db53c4e0a0f8e"
     );
-    assert_eq!(reopened["kind"], "opened");
-    let restored = read(&mut fresh, &reopened["page"], 2);
-    for measure in 0..2 {
+
+    import_edit_and_reopen(WITH_REST, [[MELODY, RESTED_BASS]; 2], (26, 24));
+
+    let mut host = Host::default();
+    let imported = import(&mut host, WITH_REST);
+    let mut second_voice = |rate| {
+        preview(&mut host, &imported, rate)
+            .into_iter()
+            .filter(|&(key, ..)| key == 62)
+            .map(|(_, start, end, _)| (start, end))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        second_voice(48_000),
+        [
+            (18_000, 24_000),
+            (24_000, 48_000),
+            (48_000, 72_000),
+            (72_000, 96_000),
+            (114_000, 120_000),
+            (120_000, 144_000),
+            (144_000, 168_000),
+            (168_000, 192_000),
+        ]
+    );
+    assert_eq!(second_voice(44_100)[0].0, 16_538);
+}
+
+#[test]
+fn written_rests_keep_their_place_in_either_voice() {
+    const EIGHTH_RESTS: &[Event] = &[
+        (0, 2, None),
+        (2, 2, None),
+        (4, 2, None),
+        (6, 2, None),
+        (8, 2, None),
+        (10, 2, None),
+        (12, 2, None),
+        (14, 2, None),
+    ];
+    const QUARTER_RESTS: &[Event] = &[(0, 4, None), (4, 4, None), (8, 4, None), (12, 4, None)];
+    const BROKEN_MELODY: &[Event] = &[
+        (0, 2, Some(3)),
+        (2, 2, None),
+        (4, 2, Some(3)),
+        (6, 2, Some(2)),
+        (8, 2, Some(3)),
+        (10, 2, Some(2)),
+        (12, 2, Some(3)),
+        (14, 2, None),
+    ];
+    const BROKEN_BASS: &[Event] = &[
+        (0, 3, Some(3)),
+        (3, 1, Some(3)),
+        (4, 4, None),
+        (8, 4, Some(3)),
+        (12, 4, None),
+    ];
+    const LATE_MELODY: &[Event] = &[
+        (0, 4, None),
+        (4, 2, Some(3)),
+        (6, 2, Some(2)),
+        (8, 2, Some(3)),
+        (10, 2, Some(2)),
+        (12, 2, Some(3)),
+        (14, 2, Some(2)),
+    ];
+    const LATE_BASS: &[Event] = &[
+        (0, 4, None),
+        (4, 4, Some(3)),
+        (8, 4, Some(3)),
+        (12, 4, Some(3)),
+    ];
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    for (voices, music, identities, first_bar_marks) in [
+        // Voice 2 is silent in the first or in the last bar.
+        (
+            [melody, "6 6 6 6", melody, bass],
+            [[MELODY, QUARTER_RESTS], [MELODY, BASS]],
+            (25, 21),
+            12,
+        ),
+        (
+            [melody, bass, melody, "6 6 6 6"],
+            [[MELODY, BASS], [MELODY, QUARTER_RESTS]],
+            (25, 21),
+            13,
+        ),
+        // Voice 1 is silent in the first bar, once with voice 2 silent in the last.
+        (
+            ["5 5 5 5 5 5 5 5", bass, melody, bass],
+            [[EIGHTH_RESTS, BASS], [MELODY, BASS]],
+            (26, 18),
+            13,
+        ),
+        (
+            ["5 5 5 5 5 5 5 5", bass, melody, "6 6 6 6"],
+            [[EIGHTH_RESTS, BASS], [MELODY, QUARTER_RESTS]],
+            (25, 13),
+            13,
+        ),
+        // Both voices rest inside the bar and at its end.
+        (
+            ["0 5 0 1 0 1 0 5", "2 3 6 4 6", melody, bass],
+            [[BROKEN_MELODY, BROKEN_BASS], [MELODY, BASS]],
+            (26, 22),
+            13,
+        ),
+        // Both voices enter after the same quarter rest.
+        (
+            ["6 0 1 0 1 0 1", "6 4 4 4", melody, bass],
+            [[LATE_MELODY, LATE_BASS], [MELODY, BASS]],
+            (24, 22),
+            11,
+        ),
+    ] {
+        let library = Library::new();
+        let mut host = library.host();
+        let imported = import(&mut host, &archive(&with_beats(voices)));
+        assert_eq!(assert_music(&imported, music), identities, "{voices:?}");
         assert_eq!(
-            bar(&restored, measure)["dynamics"],
-            bar(&redone, measure)["dynamics"]
+            bar(&imported, 0)["dynamics"].as_array().unwrap().len(),
+            first_bar_marks,
+            "{voices:?}"
         );
-        for voice in 0..2 {
-            let music = |page: &Json| {
-                bar(page, measure)["voices"][voice]["cells"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|cell| {
-                        json!([
-                            cell["onset"],
-                            cell["value"],
-                            cell["notes"][0]["written"],
-                            cell["notes"][0]["stop"],
-                            cell["notes"][0]["midi"]
-                        ])
-                    })
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(music(&restored), music(&redone));
-        }
+        compare_preview(&mut host, &imported, music);
+        let (mut fresh, restored) = save_and_reopen(&library, host, &imported, 3);
+        assert_eq!(assert_music(&restored, music), identities, "{voices:?}");
+        compare_preview(&mut fresh, &restored, music);
     }
+}
+
+#[test]
+fn a_voice_can_fill_a_bar_with_one_whole_note_or_rest() {
+    const WHOLE_NOTE: &[Event] = &[(0, 16, Some(3))];
+    const WHOLE_REST: &[Event] = &[(0, 16, None)];
+    // Beats 2 to 4 become whole values: a D, a rest, and a G for voice 1.
+    let xml = with_beats(["0 1 0 1 0 1 0 1", "2", "4", "3"])
+        .replace(
+            "Eighth</NoteValue><AugmentationDot count=\"1\"/>",
+            "Whole</NoteValue>",
+        )
+        .replace("16th</NoteValue>", "Whole</NoteValue>")
+        .replace("Quarter</NoteValue>", "Whole</NoteValue>")
+        .replace("ref=\"2\"/><Notes>2</Notes>", "ref=\"2\"/>")
+        .replace("ref=\"3\"/><Notes>2<", "ref=\"3\"/><Notes>0<");
+    let music = [[MELODY, WHOLE_NOTE], [WHOLE_NOTE, WHOLE_REST]];
+    let mut host = Host::default();
+    let imported = import(&mut host, &archive(&xml));
+    assert_eq!(assert_music(&imported, music), (11, 10));
+    compare_preview(&mut host, &imported, music);
+}
+
+#[test]
+fn one_shared_rest_definition_gives_each_bar_its_own_silence() {
+    let mut host = Host::default();
+    let initial = import(&mut host, WITH_REST);
+    let cell = |page: &Json, measure, index: usize| {
+        bar(page, measure)["voices"][1]["cells"][index].clone()
+    };
+    let later = submit(
+        &mut host,
+        &initial,
+        2,
+        3,
+        json!({"do":"edit","edits":[{
+            "do":"changeFret","note":cell(&initial, 1, 1)["notes"][0]["note"],
+            "stop":{"string":2,"fret":5}
+        }]}),
+    )["page"]
+        .clone();
+    assert_eq!(cell(&later, 1, 1)["notes"][0]["midi"], 64);
+    assert_eq!(bar(&later, 0), bar(&initial, 0));
+
+    // Playing the first rest leaves the second one silent.
+    let played = submit(
+        &mut host,
+        &later,
+        2,
+        4,
+        json!({"do":"edit","edits":[
+            {"do":"deleteEvent","event":cell(&later, 0, 0)["event"]},
+            {"do":"insertFret",
+             "at":{"staff":later["staff"],"measure":later["score"]["measures"][0]["measure"],
+                   "voice":2,"onset":"0"},
+             "value":{"base":"eighth","dots":1},"stop":{"string":2,"fret":3}}
+        ]}),
+    )["page"]
+        .clone();
+    assert_eq!(cell(&played, 0, 0)["notes"][0]["midi"], 62);
+    assert_eq!(cell(&played, 1, 0)["kind"], "rest");
+    assert_eq!(bar(&played, 1), bar(&later, 1));
+    let undone = submit(&mut host, &played, 2, 5, json!({"do":"undo"}))["page"].clone();
+    assert_eq!(bar(&undone, 0), bar(&later, 0));
 }
 
 fn with_keys(xml: &str, first: i8, second: i8) -> String {
@@ -494,8 +760,8 @@ fn guarded_paired_key_signatures_keep_standard_tuning_and_original_notes() {
             imported["score"]["parts"][0]["instrument"]["strings"],
             strings
         );
-        assert_exercise(&imported);
-        compare_preview(&mut host, &imported);
+        assert_eq!(assert_music(&imported, TWO_VOICES), (26, 26));
+        compare_preview(&mut host, &imported, TWO_VOICES);
         if (first, second) == (-7, 0) {
             edit_second_voice(&mut host, &imported);
         }
@@ -676,14 +942,6 @@ fn guarded_acoustic_layout_controls_keep_stock_refusals() {
                 "missing exact fill",
                 source.replace("<Beats>2 3 4 4 4</Beats>", "<Beats>2 3 4 4</Beats>"),
             ),
-            (
-                "rest in slot 2",
-                source.replacen(
-                    "<Notes>2</Notes><Dynamic>MF</Dynamic>",
-                    "<Dynamic>MF</Dynamic>",
-                    1,
-                ),
-            ),
         ])
     {
         let mut host = library.host();
@@ -767,9 +1025,15 @@ fn touching_same_key_on_different_strings_releases_before_reattack() {
 
 #[test]
 fn superseded_cancelled_and_stale_reviews_keep_the_open_score_and_history() {
-    let library = Library::new();
-    let mut host = library.host();
-    let original = open(&mut host);
+    for source in [EXERCISE, WITH_REST] {
+        reviews_keep_the_open_score_and_history(source);
+    }
+}
+
+/// Opens a score, inserts two notes and undoes the second one. Returns the
+/// pages with both notes and after the Undo.
+fn open_with_history(host: &mut Host) -> (Json, Json) {
+    let original = open(host);
     let insert = |onset, fret| {
         json!({"do":"edit","edits":[{
             "do":"insertFret",
@@ -778,12 +1042,19 @@ fn superseded_cancelled_and_stale_reviews_keep_the_open_score_and_history() {
             "value":{"base":"quarter","dots":0},"stop":{"string":1,"fret":fret}
         }]})
     };
-    let first = submit(&mut host, &original, 1, 2, insert("0", 2))["page"].clone();
-    let second = submit(&mut host, &first, 1, 3, insert("1", 3))["page"].clone();
-    let changed = submit(&mut host, &second, 1, 4, json!({"do":"undo"}))["page"].clone();
-    let changed = read(&mut host, &changed, 1);
+    let first = submit(host, &original, 1, 2, insert("0", 2))["page"].clone();
+    let second = submit(host, &first, 1, 3, insert("1", 3))["page"].clone();
+    let changed = submit(host, &second, 1, 4, json!({"do":"undo"}))["page"].clone();
+    let changed = read(host, &changed, 1);
     assert_eq!(changed["canUndo"], true);
     assert_eq!(changed["canRedo"], true);
+    (second, changed)
+}
+
+fn reviews_keep_the_open_score_and_history(source: &[u8]) {
+    let library = Library::new();
+    let mut host = library.host();
+    let (second, changed) = open_with_history(&mut host);
     let head = json!({"measure":changed["score"]["measures"][0]["measure"],"number":1});
     let copied_bar = submit(
         &mut host,
@@ -810,8 +1081,8 @@ fn superseded_cancelled_and_stale_reviews_keep_the_open_score_and_history() {
     );
     assert_eq!(copied["beatClipboard"]["count"], 1);
     let changed = read(&mut host, &copied["page"], 1);
-    let superseded = finish_upload(&mut host, &changed, EXERCISE, "1");
-    let (current, report) = upload(&mut host, &changed, EXERCISE, "2");
+    let superseded = finish_upload(&mut host, &changed, source, "1");
+    let (current, report) = upload(&mut host, &changed, source, "2");
     assert_eq!(report["editable"], true);
     assert_eq!(
         answer(&mut host, &accept(&superseded, 5))["error"]["reason"],
@@ -825,7 +1096,7 @@ fn superseded_cancelled_and_stale_reviews_keep_the_open_score_and_history() {
     assert_eq!(read(&mut host, &changed, 1), changed);
     library.expect_empty();
 
-    let (stale, _) = upload(&mut host, &changed, EXERCISE, "3");
+    let (stale, _) = upload(&mut host, &changed, source, "3");
     let redone = submit(&mut host, &changed, 1, 7, json!({"do":"redo"}))["page"].clone();
     let redone = read(&mut host, &redone, 1);
     assert_eq!(
@@ -852,6 +1123,43 @@ fn superseded_cancelled_and_stale_reviews_keep_the_open_score_and_history() {
         66
     );
     library.expect_empty();
+}
+
+#[test]
+fn refused_silence_keeps_the_open_score_and_history() {
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    for (voices, at, diagnostic) in [
+        ([melody, bass, "6 6 6 6", "6 6 6 6"], [0, 2, 0], SILENT_BAR),
+        ([melody, bass, melody, "8 4 4 4"], [2, 2, 1], EMPTY_LIST),
+    ] {
+        let bytes = archive(&with_empty_lists(voices));
+        let library = Library::new();
+        let mut host = library.host();
+        let (second, changed) = open_with_history(&mut host);
+        let reason = |host: &mut Host, token: &Json| {
+            answer(host, &accept(token, 5))["error"]["reason"].clone()
+        };
+
+        let (replaced, report) = upload(&mut host, &changed, &bytes, "1");
+        assert_refused(&report, at, diagnostic);
+        assert_eq!(reason(&mut host, &replaced), "importNotEditable");
+        assert_eq!(read(&mut host, &changed, 1), changed);
+
+        let (cancelled, report) = upload(&mut host, &changed, &bytes, "2");
+        assert_refused(&report, at, diagnostic);
+        assert_eq!(reason(&mut host, &replaced), "staleImport");
+        call(&mut host, json!({"call":"importCancel","token":cancelled}));
+        assert_eq!(reason(&mut host, &cancelled), "staleImport");
+        assert_eq!(read(&mut host, &changed, 1), changed);
+
+        let (old, _) = upload(&mut host, &changed, &bytes, "3");
+        let redone = submit(&mut host, &changed, 1, 6, json!({"do":"redo"}))["page"].clone();
+        assert_eq!(reason(&mut host, &old), "staleImport");
+        assert_eq!(bar(&redone, 0), bar(&second, 0));
+        let undone = submit(&mut host, &redone, 1, 7, json!({"do":"undo"}))["page"].clone();
+        assert_eq!(bar(&undone, 0), bar(&changed, 0));
+        library.expect_empty();
+    }
 }
 
 #[test]
@@ -885,6 +1193,42 @@ fn paired_density_and_shared_occurrence_limits_remain_bounded() {
         }
         assert_eq!(read(&mut host, &original, 1), original);
     }
+}
+
+#[test]
+fn written_rests_count_toward_the_lane_and_score_limits() {
+    let mut host = Host::default();
+    let dense = import(&mut host, &archive(&resting_source(5, &[[128, 128]])));
+    for lane in bar(&dense, 0)["voices"].as_array().unwrap() {
+        assert_eq!(lane["cellCount"], 128);
+        assert_eq!(lane["cells"][0]["kind"], "notes");
+        assert_eq!(lane["cells"][1]["kind"], "rest");
+    }
+    assert_stock_pair_refusal(&resting_source(5, &[[129, 128]]));
+    assert_stock_pair_refusal(&resting_source(5, &[[128, 129]]));
+
+    // 32,769 events and 258 tones stay far below the budget for both together.
+    let mut bars = vec![[128, 128]; 126];
+    bars.extend([[65, 65], [65, 65], [125, 128]]);
+    assert_eq!(bars.iter().flatten().sum::<usize>(), 32_769);
+    let mut host = Host::default();
+    let original = open(&mut host);
+    let (token, report) = upload(
+        &mut host,
+        &original,
+        &archive(&resting_source(4, &bars)),
+        "1",
+    );
+    assert_eq!(report["fatal"], 1, "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"], "gpProjectionLimit",
+        "{report}"
+    );
+    assert_eq!(
+        answer(&mut host, &accept(&token, 2))["error"]["reason"],
+        "importNotEditable"
+    );
+    assert_eq!(read(&mut host, &original, 1), original);
 }
 
 fn later_beat(source: &str, beat: &str, rhythm: &str) -> String {
@@ -1046,27 +1390,57 @@ fn the_pair_obeys_the_editor_measure_length_limit() {
     }
 }
 
-fn assert_stock_pair_refusal(xml: &str) {
-    let mut host = Host::default();
+const SILENT_BAR: (&str, &str) = (
+    "gpVoice",
+    "This paired GP8 bar needs a sounding note in at least one voice.",
+);
+const EMPTY_LIST: (&str, &str) = (
+    "gpVoice",
+    "A written rest must omit the Notes element. An empty note list is ambiguous.",
+);
+
+/// The location of a voice, measure and element on the only staff.
+fn place([voice, measure, element]: [u32; 3]) -> Json {
+    json!({"part":1,"staff":1,"voice":voice,"measure":measure,"element":element})
+}
+
+/// Expects one fatal refusal of the pair at the given place.
+fn assert_refused(report: &Json, at: [u32; 3], (code, message): (&str, &str)) {
+    assert_eq!(report["editable"], false, "{report}");
+    assert_eq!(report["fatal"], 1, "{report}");
+    let [issue] = report["diagnostics"].as_array().unwrap().as_slice() else {
+        panic!("expected one diagnostic: {report}");
+    };
+    assert_eq!(issue["severity"], "fatal", "{report}");
+    assert_eq!(issue["code"], code, "{report}");
+    assert_eq!(issue["location"], place(at));
+    assert_eq!(issue["message"], message);
+}
+
+/// Reviews a pair that has to be refused, and expects no other effect.
+fn assert_pair_refusal(xml: &str, at: [u32; 3], diagnostic: (&str, &str)) {
+    let library = Library::new();
+    let mut host = library.host();
     let original = open(&mut host);
     let (token, report) = upload(&mut host, &original, &archive(xml), "1");
-    assert_eq!(report["fatal"], 1, "{report}");
-    assert_eq!(report["diagnostics"][0]["code"], "gpVoice", "{report}");
-    assert_eq!(
-        report["diagnostics"][0]["location"],
-        json!({
-            "part":1,"staff":1,"voice":0,"measure":1,"element":0,
-        })
-    );
-    assert_eq!(
-        report["diagnostics"][0]["message"],
-        "A GP staff bar has an additional voice. Editing requires one voice per staff bar."
-    );
+    assert_refused(&report, at, diagnostic);
     assert_eq!(
         answer(&mut host, &accept(&token, 2))["error"]["reason"],
         "importNotEditable"
     );
     assert_eq!(read(&mut host, &original, 1), original);
+    library.expect_empty();
+}
+
+fn assert_stock_pair_refusal(xml: &str) {
+    assert_pair_refusal(
+        xml,
+        [0, 1, 0],
+        (
+            "gpVoice",
+            "A GP staff bar has an additional voice. Editing requires one voice per staff bar.",
+        ),
+    );
 }
 
 #[test]
@@ -1248,4 +1622,538 @@ fn an_alternative_tempo_unit_cannot_hide_a_tempo_integrity_error() {
     ] {
         assert_stock_pair_refusal(&with_tempos(&source, points));
     }
+}
+
+/// The rest that both bars of the exercise share.
+const SHARED_REST: &str = "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic></Beat>";
+
+/// Adds a copy of the D5 of voice 2 as note 3 on another stop.
+fn with_third_note(xml: &str, string: u8, fret: u8, step: &str) -> String {
+    let start = xml.find("<Note id=\"2\">").unwrap();
+    let end = start + xml[start..].find("</Note>").unwrap() + "</Note>".len();
+    let third = xml[start..end]
+        .replace("id=\"2\"", "id=\"3\"")
+        .replace("<String>4</String>", &format!("<String>{string}</String>"))
+        .replace("<Fret>3</Fret>", &format!("<Fret>{fret}</Fret>"))
+        .replace("<Step>D</Step>", &format!("<Step>{step}</Step>"));
+    xml.replace("</Note></Notes>", &format!("</Note>{third}</Notes>"))
+}
+
+/// Adds beat 7, an eighth, and beat 8, a quarter, whose note lists are empty.
+fn with_empty_lists(voices: [&str; 4]) -> String {
+    let mut lists = String::new();
+    for (beat, rhythm) in [("7", 0), ("8", 3)] {
+        if voices.iter().any(|beats| beats.contains(beat)) {
+            lists += &format!(
+                "<Beat id=\"{beat}\"><Rhythm ref=\"{rhythm}\"/><Notes/><Dynamic>MF</Dynamic></Beat>"
+            );
+        }
+    }
+    with_beats(voices).replace("</Beat></Beats>", &format!("</Beat>{lists}</Beats>"))
+}
+
+/// Changes the exercise's meters without carrying over the original beaming groups.
+fn with_meters(xml: &str, meters: [&str; 2]) -> String {
+    let mut xml = with_layouts(xml, "", "");
+    for (bar, meter) in meters.into_iter().enumerate() {
+        let original = format!("<Time>4/4</Time><Bars>{bar}</Bars>");
+        assert!(xml.contains(&original));
+        xml = xml.replace(
+            &original,
+            &format!("<Time>{meter}</Time><Bars>{bar}</Bars>"),
+        );
+    }
+    xml
+}
+
+/// Makes beat 6 of `with_beats` a triplet quarter rest.
+fn with_triplet_rests(xml: &str) -> String {
+    let triplet = "<Rhythm id=\"4\"><NoteValue>Quarter</NoteValue><PrimaryTuplet num=\"3\" den=\"2\"/></Rhythm>";
+    xml.replace(
+        "<Beat id=\"6\"><Rhythm ref=\"3\"/>",
+        "<Beat id=\"6\"><Rhythm ref=\"4\"/>",
+    )
+    .replace(
+        "</Rhythm></Rhythms>",
+        &format!("</Rhythm>{triplet}</Rhythms>"),
+    )
+}
+
+#[test]
+fn silence_outside_the_paired_profile_keeps_the_stock_refusal() {
+    let rest = gpif(WITH_REST);
+    assert!(rest.contains(SHARED_REST));
+    import(&mut Host::default(), &archive(&rest));
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    for voices in [
+        // A gap beside a full voice is not a rest.
+        [melody, "2 3 4 4", melody, bass],
+        // Rests cannot leave a bar short or make it too long.
+        [melody, "6 6 6", melody, bass],
+        [melody, "6 6 6 6 6", melody, bass],
+        [melody, bass, "0 5 0 1 0 1 0", bass],
+        [melody, "", melody, "6 3 4 4 4"],
+        [melody, bass, "6 6 6 6", ""],
+    ] {
+        eprintln!("{voices:?}");
+        assert_stock_pair_refusal(&with_beats(voices));
+    }
+
+    for beat in [
+        // Every rest carries the one dynamic of the guitar.
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/></Beat>",
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>P</Dynamic></Beat>",
+        // Nothing else can be attached to it.
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Chord>0</Chord></Beat>",
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Slashed/></Beat>",
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><GraceNotes>BeforeBeat</GraceNotes></Beat>",
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>MF</Dynamic><Properties><Property name=\"VibratoWTremBar\"><Strength>Wide</Strength></Property></Properties></Beat>",
+    ] {
+        eprintln!("{beat}");
+        assert_stock_pair_refusal(&rest.replace(SHARED_REST, beat));
+    }
+
+    for (name, xml) in [
+        (
+            "triplet rests",
+            with_triplet_rests(&with_beats([melody, "6 6 6 4 4", melody, bass])),
+        ),
+        (
+            "triplet rests in a silent bar",
+            with_triplet_rests(&with_beats([
+                melody,
+                bass,
+                "5 5 5 5 5 5 5 5",
+                "6 6 6 5 5 5 5",
+            ])),
+        ),
+        (
+            "unsupported meter in a silent bar",
+            with_meters(
+                &with_beats([melody, bass, "6 6 6 6", "6 6 6 6"]),
+                ["4/4", "4/3"],
+            ),
+        ),
+        (
+            "empty note list without a dynamic",
+            with_empty_lists([melody, bass, melody, "8 4 4 4"])
+                .replace("<Notes/><Dynamic>MF</Dynamic>", "<Notes/>"),
+        ),
+        (
+            "chord after a rest",
+            with_third_note(&rest, 3, 7, "D").replace(
+                "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>2</Notes>",
+                "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>2 3</Notes>",
+            ),
+        ),
+        (
+            "empty lane",
+            rest.replace(
+                "<Voice id=\"3\"><Beats>2 3 4 4 4</Beats>",
+                "<Voice id=\"3\"><Beats/>",
+            ),
+        ),
+        (
+            "Guitar Pro 7",
+            rest.replace("8.0.0", "7.2").replace("GP8", "GP7"),
+        ),
+        (
+            "dropped sixth string",
+            rest.replace("40 45 50 55 59 64", "38 45 50 55 59 64"),
+        ),
+        (
+            "electric program",
+            rest.replace("<Program>24</Program>", "<Program>29</Program>"),
+        ),
+        (
+            "minor mode",
+            rest.replace("<Mode>Major</Mode>", "<Mode>Minor</Mode>"),
+        ),
+        (
+            "pickup",
+            rest.replace(
+                "</Automations></MasterTrack>",
+                "</Automations><Anacrusis/></MasterTrack>",
+            ),
+        ),
+    ] {
+        eprintln!("{name}");
+        assert_ne!(xml, rest, "{name}");
+        assert_stock_pair_refusal(&xml);
+    }
+}
+
+#[test]
+fn a_silent_bar_and_an_empty_note_list_are_refused_where_they_stand() {
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    let [no_melody, no_bass] = ["5 5 5 5 5 5 5 5", "6 6 6 6"];
+    for (voices, at, diagnostic) in [
+        // A bar needs a tone in one of its voices.
+        ([no_melody, no_bass, melody, bass], [0, 1, 0], SILENT_BAR),
+        ([melody, bass, no_melody, no_bass], [0, 2, 0], SILENT_BAR),
+        ([melody, bass, no_bass, no_bass], [0, 2, 0], SILENT_BAR),
+        // A note list without notes does not say whether the beat is silent.
+        ([melody, bass, melody, "8 8 8 8"], [2, 2, 1], EMPTY_LIST),
+        ([melody, bass, melody, "2 3 6 8 4"], [2, 2, 4], EMPTY_LIST),
+        (
+            ["7 1 0 1 0 1 0 1", bass, melody, bass],
+            [1, 1, 1],
+            EMPTY_LIST,
+        ),
+        ([melody, bass, "0 1 0 1 8 0 1", bass], [1, 2, 5], EMPTY_LIST),
+        // Voice 1 comes first, even where its list stands later in the bar.
+        (
+            [melody, bass, "0 1 0 1 0 1 0 7", "8 4 4 4"],
+            [1, 2, 8],
+            EMPTY_LIST,
+        ),
+        // One definition is named at the first of its uses.
+        (
+            [melody, "2 3 4 8 8", melody, "8 8 4 4"],
+            [2, 1, 4],
+            EMPTY_LIST,
+        ),
+        // The list is named before the silence around it, and in a short voice.
+        ([melody, bass, no_melody, "6 6 6 8"], [2, 2, 4], EMPTY_LIST),
+        ([melody, bass, melody, "4 4 8"], [2, 2, 3], EMPTY_LIST),
+        // The first bar with one of these problems is decided first.
+        (
+            [no_melody, no_bass, melody, "8 2 3 4 4"],
+            [0, 1, 0],
+            SILENT_BAR,
+        ),
+        (
+            [melody, "2 3 4 4 8", no_melody, no_bass],
+            [2, 1, 5],
+            EMPTY_LIST,
+        ),
+    ] {
+        eprintln!("{voices:?}");
+        assert_pair_refusal(&with_empty_lists(voices), at, diagnostic);
+    }
+
+    // The meter of a bar decides how much silence fills it.
+    let waltz = |melody, bass| {
+        with_beats(["0 1 0 1 0 1", "2 3 4 4", melody, bass])
+            .replace("<Time>4/4</Time>", "<Time>3/4</Time>")
+    };
+    import(
+        &mut Host::default(),
+        &archive(&waltz("0 1 0 1 0 1", "6 6 6")),
+    );
+    assert_pair_refusal(&waltz("5 5 5 5 5 5", "6 6 6"), [0, 2, 0], SILENT_BAR);
+
+    // Both bars of the exercise with rests share the definition of beat 2.
+    let rest = gpif(WITH_REST);
+    let later = SHARED_REST.replace("id=\"2\"", "id=\"5\"");
+    for notes in ["<Notes/>", "<Notes> \n </Notes>"] {
+        let listed = |beat: &str| beat.replace("<Dynamic>", &format!("{notes}<Dynamic>"));
+        let shared = rest.replace(SHARED_REST, &listed(SHARED_REST));
+        assert_pair_refusal(&shared, [2, 1, 1], EMPTY_LIST);
+        let last_bar = later_beat(&rest, &listed(&later), "");
+        assert_pair_refusal(&last_bar, [2, 2, 1], EMPTY_LIST);
+    }
+    let sounded = later.replace("<Dynamic>", "<Notes>2</Notes><Dynamic>");
+    import(
+        &mut Host::default(),
+        &archive(&later_beat(&rest, &sounded, "")),
+    );
+}
+
+#[test]
+fn incomplete_silence_reports_the_first_failing_voice_in_the_current_meter() {
+    const SHORT: (&str, &str) = (
+        "gpEmptyBeat",
+        "GP notes and rests must account for the entire written bar.",
+    );
+    const LONG: (&str, &str) = (
+        "gpBarOverflow",
+        "GP notes and rests extend beyond the end of their bar.",
+    );
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    let [waltz_melody, waltz_bass] = ["0 1 0 1 0 1", "2 3 4 4"];
+
+    for (meters, [first, second], [short, complete, long, ambiguous]) in [
+        (
+            ["4/4", "3/4"],
+            [melody, bass],
+            ["6 6", "6 6 6", "6 6 6 6", "6 8"],
+        ),
+        (
+            ["3/4", "4/4"],
+            [waltz_melody, waltz_bass],
+            ["6 6 6", "6 6 6 6", "6 6 6 6 6", "6 8 6"],
+        ),
+    ] {
+        for (one, two, voice, diagnostic) in [
+            (complete, short, 2, SHORT),
+            (complete, long, 2, LONG),
+            (short, complete, 1, SHORT),
+            (long, complete, 1, LONG),
+            (long, short, 1, LONG),
+            (short, long, 1, SHORT),
+            (complete, complete, 0, SILENT_BAR),
+        ] {
+            let xml = with_meters(&with_beats([first, second, one, two]), meters);
+            assert_pair_refusal(&xml, [voice, 2, 0], diagnostic);
+        }
+        let xml = with_meters(&with_empty_lists([first, second, long, ambiguous]), meters);
+        assert_pair_refusal(&xml, [2, 2, 2], EMPTY_LIST);
+    }
+
+    // Both eighth and quarter rests count by their written length.
+    let eighths = "5 5 5 5 5 5 5 5";
+    for (one, two, voice, diagnostic) in [
+        (eighths, "6 6 6", 2, SHORT),
+        ("5 5 5 5 5 5 5", "6 6 6 6", 1, SHORT),
+        (eighths, "6 6 6 6 6", 2, LONG),
+    ] {
+        assert_pair_refusal(
+            &with_beats([melody, bass, one, two]),
+            [voice, 2, 0],
+            diagnostic,
+        );
+    }
+    let waltz = with_meters(
+        &with_beats([waltz_melody, waltz_bass, eighths, "6 6 6 6"]),
+        ["3/4", "3/4"],
+    );
+    assert_pair_refusal(&waltz, [1, 2, 0], LONG);
+}
+
+#[test]
+fn a_meter_change_keeps_a_complete_silent_lane_editable() {
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    let [waltz_melody, waltz_bass] = ["0 1 0 1 0 1", "2 3 4 4"];
+    for (meters, voices, quarters) in [
+        (["4/4", "3/4"], [melody, bass, waltz_melody, "6 6 6"], 3),
+        (
+            ["3/4", "4/4"],
+            [waltz_melody, waltz_bass, melody, "6 6 6 6"],
+            4,
+        ),
+    ] {
+        let xml = with_meters(&with_beats(voices), meters);
+        let imported = import(&mut Host::default(), &archive(&xml));
+        let lanes = &bar(&imported, 1)["voices"];
+        assert_eq!(lanes[0]["cellCount"], quarters * 2);
+        assert_eq!(lanes[1]["cellCount"], quarters);
+        for cell in lanes[1]["cells"].as_array().unwrap() {
+            assert_eq!(cell["kind"], "rest");
+        }
+    }
+}
+
+#[test]
+fn a_voice_can_rest_through_the_last_bar_while_the_clicks_go_on() {
+    let melody = "0 1 0 1 0 1 0 1";
+    let mut host = Host::default();
+    let imported = import(
+        &mut host,
+        &archive(&with_beats([melody, "2 3 4 4 4", melody, "6 6 6 6"])),
+    );
+    let second_voice = preview(&mut host, &imported, 48_000)
+        .into_iter()
+        .filter(|&(key, ..)| key == 62)
+        .map(|(_, start, end, _)| (start, end))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        second_voice,
+        [
+            (0, 18_000),
+            (18_000, 24_000),
+            (24_000, 48_000),
+            (48_000, 72_000),
+            (72_000, 96_000),
+        ]
+    );
+    let practice = call(
+        &mut host,
+        json!({
+            "call":"preview", "session":imported["score"]["session"],
+            "revision":imported["score"]["revision"], "rate":48_000,
+            "practice":{"percent":100,"startBar":2,"throughBar":2,"click":"both"},
+        }),
+    );
+    assert_eq!(
+        practice["practice"]["beats"],
+        json!([[96_000, 120_000, 144_000, 168_000]])
+    );
+}
+
+#[test]
+fn a_rest_releases_its_place_but_not_the_tone_after_it() {
+    let rest = gpif(WITH_REST);
+    let sixteenth = |xml: &str| {
+        xml.replace(
+            "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>2</Notes>",
+            "<Beat id=\"3\"><Rhythm ref=\"2\"/><Notes>3</Notes>",
+        )
+    };
+    let quarter = |xml: &str| {
+        xml.replace(
+            "<Beat id=\"4\"><Rhythm ref=\"3\"/><Notes>2</Notes>",
+            "<Beat id=\"4\"><Rhythm ref=\"3\"/><Notes>3</Notes>",
+        )
+    };
+    // The sixteenth on string 2 ends where voice 1 plays the same G4 again.
+    let same_key = with_third_note(&rest, 4, 8, "G");
+    let mut host = Host::default();
+    let imported = import(&mut host, &archive(&sixteenth(&same_key)));
+    let holds = preview(&mut host, &imported, 48_000);
+    assert_eq!(holds.len(), 24);
+    assert!(holds.contains(&(67, 18_000, 24_000, 80)));
+    assert!(holds.contains(&(67, 24_000, 36_000, 80)));
+    // A quarter note later both voices would hold that key.
+    assert_stock_pair_refusal(&quarter(&same_key));
+    // String 1 already sounds in voice 1.
+    assert_stock_pair_refusal(&sixteenth(&with_third_note(&rest, 5, 5, "A")));
+
+    // The voices take turns on string 1, and every rest frees it at once.
+    let turns = with_beats(["0 5 0 1 0 1 0 1", "2 3 6 4 4", "0 1 0 1 0 1 0 1", "6 4 4 4"]);
+    let mut host = Host::default();
+    let shared_string = sixteenth(&with_third_note(&turns, 5, 5, "A"));
+    let imported = import(&mut host, &archive(&shared_string));
+    let holds = preview(&mut host, &imported, 48_000);
+    assert_eq!(holds.len(), 7 + 8 + 4 + 3);
+    assert!(holds.contains(&(67, 0, 12_000, 80)));
+    assert!(holds.contains(&(69, 18_000, 24_000, 80)));
+    assert!(holds.contains(&(67, 24_000, 36_000, 80)));
+}
+
+#[test]
+fn a_rest_leaves_earlier_source_errors_in_place() {
+    let rest = gpif(WITH_REST);
+    let source = source();
+    let bogus = |xml: &str| {
+        xml.replace(
+            "<Rhythm id=\"1\"><NoteValue>Eighth</NoteValue>",
+            "<Rhythm id=\"1\"><NoteValue>Bogus</NoteValue>",
+        )
+    };
+    let beat = |content: &str| {
+        rest.replace(
+            SHARED_REST,
+            &format!("<Beat id=\"2\">{content}<Dynamic>MF</Dynamic></Beat>"),
+        )
+    };
+    let empty_list = beat("<Rhythm ref=\"1\"/><Notes/>");
+    assert_pair_refusal(&empty_list, [2, 1, 1], EMPTY_LIST);
+    let first_of_voice_2 = place([2, 1, 1]);
+    let [melody, bass] = ["0 1 0 1 0 1 0 1", "2 3 4 4 4"];
+    for (xml, code, location) in [
+        (bogus(&empty_list), "gpRhythm", &first_of_voice_2),
+        (bogus(&rest), "gpRhythm", &first_of_voice_2),
+        // The empty list stands in the other voice of the same bar.
+        (
+            bogus(&with_empty_lists([
+                melody,
+                "6 4 4 4",
+                "7 1 0 1 0 1 0 1",
+                bass,
+            ])),
+            "gpRhythm",
+            &place([2, 2, 1]),
+        ),
+        (
+            bogus(&with_empty_lists([
+                melody,
+                "6 4 4 4",
+                "0 1 0 1 0 1 2 3",
+                "8 4 4 4",
+            ])),
+            "gpRhythm",
+            &place([1, 2, 7]),
+        ),
+        // A gap in the first bar does not keep the last bar from being read.
+        (
+            bogus(&with_beats([melody, "6 6 6", melody, bass])),
+            "gpRhythm",
+            &place([2, 2, 1]),
+        ),
+        (
+            beat("<Rhythm ref=\"8777\"/>"),
+            "gpReference",
+            &first_of_voice_2,
+        ),
+        (
+            beat("<Rhythm ref=\"1\"/><Notes>8777</Notes>"),
+            "gpReference",
+            &first_of_voice_2,
+        ),
+        (
+            beat("<Rhythm ref=\"1\"/><Notes>-1</Notes>"),
+            "gpReference",
+            &first_of_voice_2,
+        ),
+        (beat(""), "gpStructure", &first_of_voice_2),
+        // Silence in beat 1 leaves its F♯5 without a use.
+        (
+            source.replace(
+                "<Beat id=\"1\"><Rhythm ref=\"0\"/><Notes>1</Notes>",
+                "<Beat id=\"1\"><Rhythm ref=\"0\"/>",
+            ),
+            "gpReference",
+            &Json::Null,
+        ),
+    ] {
+        let mut host = Host::default();
+        let original = open(&mut host);
+        let (token, report) = upload(&mut host, &original, &archive(&xml), "1");
+        assert_eq!(report["fatal"], 1, "{report}");
+        assert_eq!(report["diagnostics"][0]["code"], code, "{report}");
+        assert_eq!(report["diagnostics"][0]["location"], *location, "{report}");
+        assert_eq!(
+            answer(&mut host, &accept(&token, 2))["error"]["reason"],
+            "importNotEditable"
+        );
+        assert_eq!(read(&mut host, &original, 1), original);
+    }
+
+    // A first bar outside the profile is refused before the last bar is read.
+    let silent = with_beats(["5 5 5 5 5 5 5 5", "6 6 6 6", melody, bass]);
+    assert_pair_refusal(&bogus(&silent), [0, 1, 0], SILENT_BAR);
+    let listed = with_empty_lists([melody, "6 4 4 8", melody, bass]);
+    assert_pair_refusal(&bogus(&listed), [2, 1, 4], EMPTY_LIST);
+    let triplets = with_triplet_rests(&with_beats([melody, "6 6 6 4 4", melody, bass]));
+    assert_stock_pair_refusal(&bogus(&triplets));
+}
+
+#[test]
+fn a_second_voice_is_written_in_every_bar_or_in_none() {
+    let rest = with_beats([
+        "0 5 0 1 0 1 0 5",
+        "2 3 6 4 6",
+        "0 1 0 1 0 1 0 1",
+        "2 3 4 4 4",
+    ]);
+    import(&mut Host::default(), &archive(&rest));
+    assert_stock_pair_refusal(&rest.replace("2 3 -1 -1", "2 -1 -1 -1"));
+    let mut host = Host::default();
+    let original = open(&mut host);
+    let first_bar_alone = rest.replace("0 1 -1 -1", "0 -1 -1 -1");
+    let (_, report) = upload(&mut host, &original, &archive(&first_bar_alone), "1");
+    assert_eq!(report["fatal"], 1, "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "gpVoice");
+    assert_eq!(report["diagnostics"][0]["location"]["measure"], 2);
+    assert_eq!(read(&mut host, &original, 1), original);
+
+    let layout = grouping(&["2", "2", "2", "2"]);
+    let one_voice = with_layouts(&single_lane(&rest), &layout, &layout).replace(
+        "<Beat id=\"6\"><Rhythm ref=\"3\"/><Dynamic>MF</Dynamic></Beat>",
+        "",
+    );
+    let (token, report) = upload(&mut host, &original, &archive(&one_voice), "2");
+    assert_eq!(report["editable"], true, "{report}");
+    assert!(
+        report["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "singleGuitarStaffVoice")
+    );
+    let accepted = call(&mut host, accept(&token, 2))["page"].clone();
+    let lanes = bar(&accepted, 0)["voices"].as_array().unwrap();
+    assert_eq!(lanes.len(), 1);
+    assert_eq!(lanes[0]["cells"][1]["kind"], "rest");
 }

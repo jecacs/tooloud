@@ -111,6 +111,9 @@ pub(super) struct Practice {
     pub(super) phase: Option<Phase>,
     #[serde(skip_serializing_if = "Option::is_none")]
     beats: Option<Vec<beats::Row<u32>>>,
+    /// Beats in each emitted row. Omitted while every row has four.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beat_counts: Option<Vec<u8>>,
 }
 
 impl Practice {
@@ -144,6 +147,8 @@ impl Practice {
             None
         };
         let grid = beats::project(timeline, display, self.first..=last, clock)?;
+        let counts: Vec<_> = grid.frames.iter().map(beats::Row::count).collect();
+        self.beat_counts = counts.contains(&3).then_some(counts);
         self.beats = Some(grid.frames);
         if let Some(tokens) = grid.tokens {
             self.phase.as_mut().ok_or_else(timing)?.beats = Some(tokens);
@@ -211,6 +216,7 @@ pub(super) fn project(
         mode: Mode::Integral,
         phase: None,
         beats: None,
+        beat_counts: None,
     };
     if !looping {
         return Ok((practice, None));

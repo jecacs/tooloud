@@ -8,11 +8,23 @@ Missing first voices, additional voices and voice references reused across staff
 
 The [editable import profile](import-modern.md) and [host reconstruction checks](gp-track-qualification.md) govern approval. The review keeps its existing bounds and omitted count.
 
+## Vibrato
+
+The review of a GP6 or GP7 file names the vibrato that each guitar declares. Note vibrato is marked on a note. Tremolo-bar vibrato is marked on a beat. The parentheses list the recognized strengths, `Slight` and `Wide`. A guitar with one mark of each kind can report:
+
+> This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.
+
+The message covers the whole track. When both strengths are listed, the track declares each of them at least once. The review does not choose between competing marks, count notes or claim that the gestures sound together. The location is the first recognized declaration in written order on that guitar.
+
+A missing or unknown strength keeps its own profile message and never changes the vibrato message or its location. The identified format decides the wording, not the version number. A file that is identified as GP6 or GP7 names its vibrato even without a `GPVersion`. GP8 files and Guitar Pro files whose format cannot be identified keep the general vibrato message.
+
+Vibrato blocks editing in all of these files. If the score also has a blank ending or a tie, the vibrato message can become the reason for refusing the whole file. Note vibrato on a tied note is refused as a tie.
+
 ## Linux checks
 
-Run the [diagnostic cases](../../apps/desktop/session/tests/import_diagnostics.rs) from the repository root with the locked desktop dependencies. The fixtures vary original generated controls. They exercise the bounded worker, reconstruction and explicit acceptance in the headless session.
+Run the [diagnostic cases](../../apps/desktop/session/tests/import_diagnostics.rs) from the repository root with the locked desktop dependencies. The [GP6 cases](../../apps/desktop/session/tests/import_legacy.rs) check vibrato in uncompressed and compressed files. The fixtures vary original generated controls. They exercise the bounded worker, reconstruction and explicit acceptance in the headless session.
 
 ```sh
 cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline \
-  --test import_diagnostics --test import_modern --test import_tracks
+  --test import_diagnostics --test import_legacy --test import_modern --test import_tracks
 ```

@@ -745,3 +745,116 @@ fn shared_note_diagnostics_use_each_tracks_first_written_occurrence() {
         );
     }
 }
+
+fn tremolo_bar(strength: &str) -> String {
+    format!(
+        r#"<Properties><Property name="VibratoWTremBar"><Strength>{strength}</Strength></Property></Properties>"#
+    )
+}
+
+fn declares(gestures: &str) -> String {
+    format!(
+        "This track declares {gestures}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration."
+    )
+}
+
+fn located_losses(track: &Gpif) -> Vec<(&str, [u32; 3], &str)> {
+    let losses = track.review.losses.iter();
+    losses
+        .map(|issue| {
+            let at = issue.location.unwrap();
+            assert_eq!((at.staff, at.voice), (1, 1));
+            let place = [at.part.into(), at.measure.into(), at.element];
+            (issue.code, place, issue.message.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn shared_vibrato_reaches_every_track_and_a_tracks_own_beat_stays_there() {
+    // Both guitars repeat one marked chord for 31 bars. Guitar 2 starts it one
+    // beat later. In bar 32 one guitar alone plays a beat with the other gesture.
+    let source = reused_chord_and_rests(32, "")
+        .replace(
+            "<Note id=\"0\">",
+            "<Note id=\"0\"><Vibrato>Slight</Vibrato>",
+        )
+        .replace("<Voice id=\"1\"><Beats>0 1", "<Voice id=\"1\"><Beats>1 0")
+        .replace(
+            "<Beat id=\"1\">",
+            &format!(
+                "<Beat id=\"2\"><Rhythm ref=\"0\"/><Notes>1</Notes>{}</Beat><Beat id=\"1\">",
+                tremolo_bar("Wide")
+            ),
+        );
+    for (last_voice, owner) in [(62, 0), (63, 1)] {
+        let source = source.replace(
+            &format!("<Voice id=\"{last_voice}\"><Beats>0"),
+            &format!("<Voice id=\"{last_voice}\"><Beats>2"),
+        );
+        DEFINITION_READS.with(|reads| reads.set([0; 4]));
+        let tracks = inspect(&source, SourceFormat::Gp7).unwrap();
+        // Three beat reference lists, two beats on each guitar and one on its
+        // owner, one rhythm and two shared note definitions.
+        assert_eq!(DEFINITION_READS.with(std::cell::Cell::get), [3, 5, 1, 2]);
+        for (index, first_beat) in [1, 2].into_iter().enumerate() {
+            let text = declares(if index == owner {
+                "note vibrato (Slight) and tremolo-bar vibrato (Wide)"
+            } else {
+                "note vibrato (Slight)"
+            });
+            assert_eq!(
+                located_losses(&tracks[index]),
+                [("gpVibrato", [index as u32 + 1, 1, first_beat], &*text)]
+            );
+        }
+    }
+}
+
+#[test]
+fn later_vibrato_completes_its_loss_between_other_techniques() {
+    let slide = r#"<Property name="Slide"><Flags>1</Flags></Property>"#;
+    let bend = r#"<Property name="Bended"><Enable/></Property>"#;
+    let mut beats = String::new();
+    let mut notes = String::new();
+    for (id, property, field, gesture) in [
+        (3, "", "<Vibrato>Wide</Vibrato>", String::new()),
+        (4, bend, "", String::new()),
+        (5, "", "<Vibrato>Slight</Vibrato>", tremolo_bar("Slight")),
+    ] {
+        beats.push_str(&format!(
+            "<Beat id=\"{id}\"><Rhythm ref=\"0\"/><Dynamic>F</Dynamic><Notes>{id}</Notes>{gesture}</Beat>"
+        ));
+        notes.push_str(&format!(
+            "<Note id=\"{id}\"><Properties>{}{property}</Properties>{field}</Note>",
+            stop(1, 65, "F")
+        ));
+    }
+    let source = gp7()
+        .replace(
+            "<Note id=\"1\"><Properties>",
+            &format!("<Note id=\"1\"><Properties>{slide}"),
+        )
+        .replace("<Beats>1 1 2 2</Beats>", "<Beats>1 3 4 5</Beats>")
+        .replace("</Beat></Beats>", &format!("</Beat>{beats}</Beats>"))
+        .replace("</Note></Notes>", &format!("</Note>{notes}</Notes>"));
+    let tracks = inspect(&source, SourceFormat::Gp7).unwrap();
+    assert!(tracks[0].review.losses.is_empty());
+    let vibrato = declares("note vibrato (Slight, Wide) and tremolo-bar vibrato (Slight)");
+    assert_eq!(
+        located_losses(&tracks[1]),
+        [
+            (
+                "gpSlide",
+                [2, 1, 1],
+                "The source uses the slide technique, which the editor cannot represent."
+            ),
+            ("gpVibrato", [2, 1, 2], &*vibrato),
+            (
+                "gpBend",
+                [2, 1, 3],
+                "The source uses the bend technique, which the editor cannot represent."
+            ),
+        ]
+    );
+}

@@ -70,6 +70,7 @@ interface CountPosition {
   readonly bar: null;
   readonly progress: 0;
   readonly countBeat: NonNullable<PlaybackState["countBeat"]>;
+  readonly countTotal: NonNullable<PlaybackState["countTotal"]>;
   readonly time?: never;
   readonly cursor?: never;
   readonly performed?: never;
@@ -280,7 +281,7 @@ export class PreviewTransport {
     if (clicks?.count.length && nowFrame < this.origin) {
       const beat = clicks.count.findLastIndex(({ start }) => nowFrame >= this.lead + start) + 1;
       if (!this.connected) this.attach(checkOutput);
-      return { bar: null, progress: 0, countBeat: COUNT_BEATS[beat] ?? 0 };
+      return { bar: null, progress: 0, countBeat: COUNT_BEATS[beat] ?? 0, countTotal: clicks.countTotal };
     }
     const position = this.position(clock.atElapsed(elapsed), elapsed, nowFrame >= this.origin);
     if (!this.connected) this.attach(checkOutput);
@@ -647,6 +648,7 @@ export function transportFor(
       ? checkedClicks(
           scope.click,
           received.beats,
+          received.beatCounts,
           selectedBars,
           phase?.beats,
           scope.click === "countIn" ? undefined : projection,

@@ -45,7 +45,8 @@ export function Transport({
   readonly onNavigate: (gesture: Gesture) => Promise<void>;
 }) {
   const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
-  const { phase, cursor, progress, loop, loopTarget, speed, compatibility, countBeat, countIn, metronome } = playback;
+  const { phase, cursor, progress, loop, loopTarget, speed, compatibility, countIn, metronome } = playback;
+  const { countBeat, countTotal } = playback;
   const counting = countBeat !== undefined;
   const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
   const following = follow?.enabled ?? false;
@@ -88,7 +89,7 @@ export function Transport({
     : (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
   const meterKnown = counting || meter !== undefined;
   const meterLabel = counting
-    ? "4/4"
+    ? `${countTotal}/4`
     : meter === undefined
       ? "Meter unavailable"
       : meter === null
@@ -181,7 +182,7 @@ export function Transport({
                 <div className="preview-coordinates">
                   <div className="playback-bar">
                     {counting ? (
-                      <span role="status">{countBeat === 0 ? "Count-in…" : `Count ${countBeat} / 4`}</span>
+                      <span role="status">{countBeat === 0 ? "Count-in…" : `Count ${countBeat} / ${countTotal}`}</span>
                     ) : (
                       positionLabel
                     )}

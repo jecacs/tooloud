@@ -35,6 +35,8 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // at most 16 digits. Header room covers the bounded session/revision names,
 // both wrappers and all array fields. Four nine-digit frames, three inner
 // commas, brackets and an outer separator cost 42 bytes per performed bar.
+// Optional beat counts add a digit and a separator per performed bar, plus
+// 16 bytes for their key, colon, brackets and outer separator.
 // Four sixteen-digit phase tokens cost 70 bytes per selected loop bar.
 // Each list has a construction bound.
 const _: () = assert!(
@@ -47,6 +49,7 @@ const _: () = assert!(
         + 17 * (practice::MAX_LOOP_BARS + 1 + context::MAX_CUTS + cursor::MAX_PAIRS)
         + 6 * practice::MAX_LOOP_BARS
         + 42 * MAX_BARS
+        + (2 * MAX_BARS + 16)
         + 70 * practice::MAX_LOOP_BARS
         < 8 * 1024 * 1024
 );
@@ -74,6 +77,8 @@ impl<'de> Deserialize<'de> for PreviewCall {
             _click: (),
             #[serde(rename = "beats", default, deserialize_with = "misplaced_click_field")]
             _beats: (),
+            #[serde(rename = "beatCounts", default, deserialize_with = "reply_only_counts")]
+            _beat_counts: (),
         }
 
         let Wire {
@@ -95,6 +100,12 @@ impl<'de> Deserialize<'de> for PreviewCall {
 fn misplaced_click_field<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
         "Preview click data belongs inside practice.",
+    ))
+}
+
+fn reply_only_counts<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Preview beat counts appear only in replies.",
     ))
 }
 

@@ -67,7 +67,14 @@ function portFor(page = score()) {
 }
 
 const starting: PlaybackState = { phase: "starting", bar: null, progress: 0, message: null };
-const count: PlaybackState = { phase: "playing", countBeat: 3, bar: null, progress: 0, message: null };
+const count: PlaybackState = {
+  phase: "playing",
+  countBeat: 3,
+  countTotal: 3,
+  bar: null,
+  progress: 0,
+  message: null,
+};
 
 function supervisor() {
   const port = portFor();
@@ -119,6 +126,7 @@ test("a stopped change belongs to the current Editor, preserves the score, and l
 
   editor.stopPlayback();
   expect(editor.playback()).not.toHaveProperty("countBeat");
+  expect(editor.playback()).not.toHaveProperty("countTotal");
   expect(editor.playback()).toMatchObject({ phase: "idle", countIn: true, metronome: true });
   expect(port.read).not.toHaveBeenCalled();
   expect(port.submit).not.toHaveBeenCalled();
@@ -140,6 +148,7 @@ test("replacing a score at the same session and revision retires the old count",
   expect(runs[0]?.dispose).toHaveBeenCalledOnce();
   expect(editor.playback()).toMatchObject({ phase: "idle", countIn: false, metronome: false });
   expect(editor.playback()).not.toHaveProperty("countBeat");
+  expect(editor.playback()).not.toHaveProperty("countTotal");
   expect(port.submit).not.toHaveBeenCalled();
   expect(port.project).not.toHaveBeenCalled();
 });

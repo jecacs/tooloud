@@ -264,7 +264,12 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
           (paired
             ? bar.voices.length === 2 &&
               bar.voices.every(
-                (lane, index) => lane.index === index && lane.bar === bar && !lane.isEmpty && !lane.isRestOnly,
+                (lane, index) =>
+                  lane.index === index &&
+                  lane.bar === bar &&
+                  !lane.isEmpty &&
+                  lane.beats.length > 0 &&
+                  lane.isRestOnly === lane.beats.every((beat) => beat.notes.length === 0),
               )
             : bar.voices.slice(1).every((other) => other.isEmpty)),
         paired ? "The paired GP reader needs two occupied original voices." : "The GP score must use only voice 1.",
@@ -300,8 +305,8 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
               beat.voice === lane &&
                 beat.index === index &&
                 !beat.isEmpty &&
-                !beat.isRest &&
-                beat.notes.length === 1 &&
+                beat.isRest === (beat.notes.length === 0) &&
+                beat.notes.length <= 1 &&
                 !beat.slashed &&
                 !beat.deadSlapped &&
                 !beat.vibrato &&

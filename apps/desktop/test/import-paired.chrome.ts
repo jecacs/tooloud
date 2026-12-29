@@ -6,7 +6,8 @@ import { expect, test } from "vitest";
 import type { ImportAccepted, Intent, Page, ProjectResult } from "../src/session/protocol.ts";
 import { Desk, type Window } from "./chrome.ts";
 
-const fixture = new URL("../../../tests/fixtures/import/paired/two-voices.gp", import.meta.url);
+const fixture = (name: string) => new URL(`../../../tests/fixtures/import/paired/${name}`, import.meta.url);
+const evidence = process.env.TOO_LOUD_IMPORT_EVIDENCE;
 
 const button = (window: Window, name: string | RegExp) => window.page.getByRole("button", { name, exact: true });
 const bar = (page: Page, measure = 0) => page.score.parts[0]?.staves[0]?.bars[measure];
@@ -39,25 +40,22 @@ function writtenMusic(page: Page) {
         dynamics,
         voices: voices.map(({ voice, cells }) => ({
           voice,
-          cells: cells.map((cell) =>
-            cell.kind === "notes"
-              ? {
-                  kind: cell.kind,
-                  onset: cell.onset,
-                  value: cell.value,
-                  notes: cell.notes.map(({ midi, written, stop }) => ({ midi, written, stop })),
-                }
-              : cell,
-          ),
+          cells: cells.map((cell) => {
+            const place = { kind: cell.kind, onset: cell.onset, value: cell.value };
+            return cell.kind === "notes"
+              ? { ...place, notes: cell.notes.map(({ midi, written, stop }) => ({ midi, written, stop })) }
+              : place;
+          }),
         })),
       })),
     ),
   );
 }
 
-async function assertDynamicInk(window: Window) {
+/** Each attack shows its level. Voice 2 shares an onset with voice 1 at every beat it plays on. */
+async function assertDynamicInk(window: Window, attacks: number, coincident: number) {
   const marks = window.page.locator(".drawing svg text").filter({ hasText: String.fromCodePoint(0xe52d) });
-  await expect.poll(() => marks.count()).toBe(26);
+  await expect.poll(() => marks.count()).toBe(attacks);
   await window.page.evaluate(() => document.fonts.ready);
   const measured = await marks.evaluateAll((glyphs) => {
     const canvas = document.createElement("canvas").getContext("2d");
@@ -98,11 +96,65 @@ async function assertDynamicInk(window: Window) {
       measuredBravura: boxes.every((box) => box.family.includes("Bravura") && box.bottom > box.top),
     };
   });
-  expect(measured).toMatchObject({ coincident: 8, collisions: 0, measuredBravura: true });
+  expect(measured).toMatchObject({ coincident, collisions: 0, measuredBravura: true });
   expect(measured.minimumVerticalGap).toBeGreaterThan(0);
 }
 
-test("opens both complete GP8 voices and edits the same second-voice attack through linked staff and TAB", async () => {
+/** Voice 2 opens both bars with a dotted eighth rest that keeps its own level. */
+async function assertWrittenRests(window: Window, snapshot: Page) {
+  for (const measure of [0, 1]) {
+    const written = bar(snapshot, measure);
+    expect(written?.voices[1]?.cells.map(({ kind, onset }) => [kind, onset])).toEqual([
+      ["rest", "0"],
+      ["notes", "3/4"],
+      ["notes", "1"],
+      ["notes", "2"],
+      ["notes", "3"],
+    ]);
+    expect(written?.voices[1]?.cells[0]?.value).toEqual({ base: "eighth", dots: 1, tuplet: null });
+    expect(written?.dynamics).toHaveLength(13);
+    expect(written?.dynamics?.[1]).toEqual({ level: "mf", onset: "0", voice: 2 });
+  }
+  const marks = window.page.getByRole("list", { name: "Written dynamics in bar 1" }).getByRole("listitem");
+  expect(await marks.nth(1).textContent()).toBe("mf · Voice 2 · start of bar");
+}
+
+/** The origins of the drawn eighth rests, centered on their ink. */
+const drawnRests = (window: Window) =>
+  window.page
+    .locator(".drawing svg text")
+    .filter({ hasText: /^\uE4E6$/ })
+    .evaluateAll((signs) =>
+      signs.map((sign) => {
+        if (!(sign instanceof SVGTextElement)) throw new Error("Expected an SVG rest.");
+        const { x, width } = sign.getBoundingClientRect();
+        const { y } = sign.getStartPositionOfChar(0).matrixTransform(sign.getScreenCTM() ?? undefined);
+        return { x: x + width / 2, y };
+      }),
+    );
+
+const onColumn =
+  (x: number) =>
+  (ink: { readonly x: number }): boolean =>
+    Math.abs(ink.x - x) < 3;
+
+/** Each bar opens with one attack of voice 1, its fret, and the rest of voice 2 on the staff between them. */
+async function assertRestInk(window: Window) {
+  expect(await window.text()).toMatch(/^Bar 1, beat 1\b.*: dotted eighth rest$/);
+  const [heads, frets, rests] = [await window.heads(), await window.frets(), await drawnRests(window)];
+  expect(rests).toHaveLength(2);
+  expect((await window.marks("caret")).filter(onColumn(rests[0]?.x ?? Number.NaN))).toHaveLength(1);
+  for (const { x, y } of rests) {
+    const column = [heads, frets].map((ink) => ink.filter(onColumn(x)).map((sign) => Math.sign(sign.y - y)));
+    expect(column).toEqual([[-1], [1]]);
+  }
+}
+
+async function importEditAndReopen(
+  name: string,
+  { attacks, coincident }: { readonly attacks: number; readonly coincident: number },
+  inspect?: (window: Window, initial: Page) => Promise<void>,
+) {
   const library = await mkdtemp(join(tmpdir(), "too-loud-import-paired-"));
   const oldLibrary = process.env.TOO_LOUD_PREVIEW_LIBRARY;
   process.env.TOO_LOUD_PREVIEW_LIBRARY = library;
@@ -114,9 +166,9 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
     try {
       await page.getByRole("combobox", { name: "Open a score", exact: true }).waitFor();
       const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button(window, "Import score…").click()]);
-      await chooser.setFiles({ name: "two-voices.gp", mimeType: "application/zip", buffer: await readFile(fixture) });
+      await chooser.setFiles({ name, mimeType: "application/zip", buffer: await readFile(fixture(name)) });
       const review = page.getByRole("region", { name: "Review score import" });
-      await review.getByText("two-voices.gp", { exact: true }).waitFor();
+      await review.getByText(name, { exact: true }).waitFor();
       const [approval] = await Promise.all([
         page.waitForResponse(
           (response) =>
@@ -130,7 +182,7 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
       await window.settle();
       expect(bar(initial)?.voices.map(({ voice }) => voice)).toEqual([1, 2]);
       expect(bar(initial, 1)?.voices.map(({ voice }) => voice)).toEqual([1, 2]);
-      await assertDynamicInk(window);
+      await assertDynamicInk(window, attacks, coincident);
 
       const selected = bar(initial)?.voices[1]?.cells[1];
       if (selected?.kind !== "notes" || !selected.notes[0]) throw new Error("Missing the second-voice attack.");
@@ -140,6 +192,7 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
       await voice.press("Space");
       await window.settle();
       expect(await voice.getAttribute("aria-current")).toBe("true");
+      await inspect?.(window, initial);
       const changes: Intent[] = [];
       page.on("request", (request) => {
         if (new URL(request.url()).pathname !== "/session") return;
@@ -147,11 +200,12 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
         if (call.call === "submit") changes.push(call.intent);
       });
 
-      // The independent 3/4 onset has exactly one notehead on its column.
+      // The independent 3/4 onset has exactly one notehead and no rest on its column.
       const heads = await window.heads();
-      const matches = (x: number) => heads.filter((head) => Math.abs(head.x - x) < 3);
+      const rests = await drawnRests(window);
+      const matches = (x: number) => heads.filter(onColumn(x));
       const fret = (await window.frets())
-        .filter(({ text, x }) => text === "3" && matches(x).length === 1)
+        .filter(({ text, x }) => text === "3" && matches(x).length === 1 && !rests.some(onColumn(x)))
         .sort((left, right) => left.y - right.y || left.x - right.x)[0];
       if (!fret) throw new Error("Missing independently timed fret.");
       await window.click(matches(fret.x)[0]);
@@ -189,6 +243,7 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
         );
         if (restored.kind !== "opened") throw new Error("Missing reopened project.");
         expect(writtenMusic(restored.page)).toEqual(writtenMusic(edited.page));
+        await assertDynamicInk(reopened, attacks, coincident);
         expect(restored.page.canUndo).toBe(false);
         expect(restored.page.canRedo).toBe(false);
       } finally {
@@ -204,4 +259,21 @@ test("opens both complete GP8 voices and edits the same second-voice attack thro
     else process.env.TOO_LOUD_PREVIEW_LIBRARY = oldLibrary;
     await rm(library, { force: true, recursive: true });
   }
-});
+}
+
+test("opens both complete GP8 voices and edits the same second-voice attack through linked staff and TAB", () =>
+  importEditAndReopen("two-voices.gp", { attacks: 26, coincident: 8 }));
+
+test("shows the written rest of a GP8 second voice and edits the attack after it through linked staff and TAB", () =>
+  importEditAndReopen("with-rest.gp", { attacks: 24, coincident: 6 }, async (window, initial) => {
+    await assertWrittenRests(window, initial);
+    for (const viewport of [
+      { width: 840, height: 940 },
+      { width: 1440, height: 1000 },
+    ]) {
+      await window.page.setViewportSize(viewport);
+      await window.settle();
+      await assertRestInk(window);
+      if (evidence) await window.page.screenshot({ path: join(evidence, `gp8-written-rest-${viewport.width}.png`) });
+    }
+  }));

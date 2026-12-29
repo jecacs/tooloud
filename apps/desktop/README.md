@@ -304,7 +304,7 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
-For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a full 4/4 loop. Only the first pass has the four preliminary beats. Stop before changing either choice.
+For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a full 3/4 or 4/4 loop. Only the first pass has the preliminary beats, three in 3/4 and four in 4/4. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
 
 To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
 
@@ -377,6 +377,8 @@ A supported MusicXML or MXL guitar can use [several numbered voices](../../docs/
 
 A supported score can open with ordinary written notes and rests from whole notes through 128ths, including single dots, double dots and 3:2 triplets. Double-dotted 128ths open in ordinary time and as 3:2 triplets. The review also blocks other ratios, three or more dots and explicit MusicXML tuplet grouping. See [written rhythm coverage](../../docs/compatibility/s3-import.md#editable-written-rhythm-on-linux).
 
+A GP6 or GP7 score with vibrato cannot open for editing. The message names [note vibrato and tremolo-bar vibrato separately](../../docs/compatibility/gp-diagnostics.md#vibrato) and lists the strengths that the track declares for each. It does not count the marks or say that they sound together. The location shows the first of them.
+
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
 
 Linux uses `/usr/bin/prlimit` for the worker limits. The GP adapter also needs `/usr/bin/node` and the installed alphaTab package in the development checkout. MusicXML and MXL parsing uses Rust. See [current import coverage](../../docs/compatibility/sprint1-score-workflows.md#import-coverage) for the supported [guitar profiles](../../docs/compatibility/gp-track-source.md) and the [S3 checks](../../docs/compatibility/s3-import.md) for the original scope.
@@ -390,6 +392,8 @@ On Linux, import the [one-bar GP7 exercise](../../tests/fixtures/import/dynamics
 ### Edit two voices from Guitar Pro 8
 
 Import [the generated two-bar example](../../tests/fixtures/import/paired/two-voices.gp). Check the omissions and choose **Open imported score**. Select **Voice 2**, then select the D5 after the first dotted eighth in the staff and on string 2 in TAB. Save, change fret 3 to 4, and try Undo and Redo. Save again. [Compare the two Saves](#compare-two-saves) and check that only the second-voice note changed. The [qualified profile](../../docs/compatibility/gp8-paired-voices.md#qualified-source) requires two complete voices on one standard acoustic guitar.
+
+Then import [the same exercise with written rests](../../tests/fixtures/import/paired/with-rest.gp). Voice 2 opens both bars with a dotted eighth rest, and the D5 after it accepts the same edit. Every rest needs its own written beat in the source, and at least one voice must sound in every bar.
 
 ### Open an electric guitar
 

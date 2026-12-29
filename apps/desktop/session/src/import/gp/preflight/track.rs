@@ -11,6 +11,73 @@ pub(super) struct Track<'a> {
     pub checked_beats: BTreeMap<&'a str, Beat>,
     pub legacy_bank: Option<&'a str>,
     pub losses: BTreeMap<&'static str, Location>,
+    pub vibrato: Vibrato,
+}
+
+impl Track<'_> {
+    /// Names every gesture declared so far in the track's one vibrato loss,
+    /// which keeps the place and location of the first declaration.
+    pub fn name_vibrato(&mut self, declared: Vibrato) {
+        if declared == self.vibrato {
+            return;
+        }
+        self.vibrato = declared;
+        let mut losses = self.guitar.review.losses.iter_mut();
+        if let Some(issue) = losses.find(|issue| issue.code == "gpVibrato") {
+            issue.message = declared.message();
+        }
+    }
+}
+
+/// The vibrato a track declares on its notes and on its beats.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Vibrato {
+    pub note: Strengths,
+    pub tremolo_bar: Strengths,
+}
+
+impl Vibrato {
+    fn message(self) -> String {
+        let gestures: Vec<_> = [
+            ("note vibrato", self.note),
+            ("tremolo-bar vibrato", self.tremolo_bar),
+        ]
+        .into_iter()
+        .filter_map(|(gesture, strengths)| Some(format!("{gesture} ({})", strengths.names()?)))
+        .collect();
+        format!(
+            "This track declares {}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.",
+            gestures.join(" and ")
+        )
+    }
+}
+
+/// The recognized strengths of one gesture. Competing declarations keep both.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Strengths {
+    slight: bool,
+    wide: bool,
+}
+
+impl Strengths {
+    pub fn declare(&mut self, strength: &str) {
+        self.slight |= strength == "Slight";
+        self.wide |= strength == "Wide";
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.slight |= other.slight;
+        self.wide |= other.wide;
+    }
+
+    fn names(self) -> Option<&'static str> {
+        match (self.slight, self.wide) {
+            (false, false) => None,
+            (true, false) => Some("Slight"),
+            (false, true) => Some("Wide"),
+            (true, true) => Some("Slight, Wide"),
+        }
+    }
 }
 
 pub(super) fn read(
@@ -280,6 +347,7 @@ pub(super) fn read(
             .into_iter()
             .map(|message| (message, track_location))
             .collect(),
+        vibrato: Vibrato::default(),
     })
 }
 

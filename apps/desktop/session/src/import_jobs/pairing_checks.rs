@@ -12,19 +12,18 @@ use crate::protocol::Value as WrittenValue;
 #[path = "../../tests/support/paired.rs"]
 mod fixture;
 
-#[test]
-fn guarded_pair_wire_and_contributors() {
+/// Traces every tone of the received exercise from its source to its sound.
+/// The given number of dotted eighths in voice 2 are written rests instead.
+fn traced_response(name: &str, bytes: &[u8], content_id: &str, rests: usize) -> (Vec<u8>, Source) {
     use std::sync::atomic::AtomicBool;
 
+    let tones = 26 - rests;
     let upload = SourceUpload {
-        name: "two-voices.gp".into(),
-        bytes: include_bytes!("../../../../../tests/fixtures/import/paired/two-voices.gp").to_vec(),
+        name: name.into(),
+        bytes: bytes.to_vec(),
     };
     let expected = Source::new(SourceFormat::MusicXml, &upload.name, &upload.bytes);
-    assert_eq!(
-        expected.content_id,
-        "sha256:ccbe4f3e43219ac8586cbed14fa35fbd1d7638cd94e5c951f0d46f62d550940a",
-    );
+    assert_eq!(expected.content_id, content_id);
     let response = linux::parse(
         &worker_path(),
         &upload,
@@ -47,7 +46,7 @@ fn guarded_pair_wire_and_contributors() {
             )
         })
         .collect::<HashMap<_, _>>();
-    assert_eq!(associations.len(), 26);
+    assert_eq!(associations.len(), tones);
     assert_eq!(valid.associations.len(), associations.len());
     assert_eq!(replay.associations.len(), associations.len());
     assert!(
@@ -117,9 +116,23 @@ fn guarded_pair_wire_and_contributors() {
         assert!(part.is_none_or(|previous| previous == note.part));
         part = Some(note.part);
     }
-    assert_eq!(lane_lengths, [16, 10]);
+    assert_eq!(lane_lengths, [16, 10 - rests]);
     assert_eq!(peak, [8, 5]);
-    assert_eq!(by_identity.len(), 26);
+    assert_eq!(by_identity.len(), tones);
+    let staff = &project.score().unwrap().parts()[0].staves()[0];
+    let written = staff.voices().iter().flat_map(|voice| voice.events());
+    assert_eq!(
+        written.clone().filter(|event| event.is_rest()).count(),
+        rests
+    );
+    assert_eq!(
+        written
+            .map(|event| event.id())
+            .collect::<HashSet<_>>()
+            .len(),
+        26
+    );
+    assert_eq!(staff.dynamics().len(), 26);
 
     let route = Route {
         slot: Slot::First,
@@ -139,8 +152,8 @@ fn guarded_pair_wire_and_contributors() {
         )
         .unwrap();
         assert!(plan.diagnostics().is_empty());
-        assert_eq!(plan.notes().len(), 26);
-        assert_eq!(plan.holds().len(), 26);
+        assert_eq!(plan.notes().len(), tones);
+        assert_eq!(plan.holds().len(), tones);
         let mut contributors = HashSet::new();
         let mut written_ids = HashSet::new();
         let frame = |position| (position * i64::from(hz) + 4) / 8;
@@ -167,11 +180,39 @@ fn guarded_pair_wire_and_contributors() {
             );
             assert_eq!((hold.route, note.route), (route, route));
         }
-        assert_eq!(contributors.len(), 26);
-        assert_eq!(written_ids.len(), 26);
+        assert_eq!(contributors.len(), tones);
+        assert_eq!(written_ids.len(), tones);
     }
+    (response, expected)
+}
 
-    let envelope: Value = serde_json::from_slice(&response).unwrap();
+/// Decodes a readable answer that must install nothing, and returns the place
+/// where its proof fails.
+fn refused_proof(candidate: &Value, expected: &Source, label: &str) -> Option<Location> {
+    let prepared = decode(&serde_json::to_vec(candidate).unwrap(), expected).unwrap();
+    assert!(prepared.project.is_none(), "{label}");
+    assert!(prepared.associations.is_empty(), "{label}");
+    assert!(!prepared.report.editable, "{label}");
+    assert_eq!(prepared.report.fatal, 1, "{label}");
+    let refusal = prepared.report.diagnostics.last().unwrap();
+    assert_eq!(refusal.code, "gpPairProof", "{label}");
+    refusal.location
+}
+
+/// The original exercise, in which every event is a tone.
+fn sounding_response() -> (Value, Source) {
+    let (response, expected) = traced_response(
+        "two-voices.gp",
+        fixture::EXERCISE,
+        "sha256:ccbe4f3e43219ac8586cbed14fa35fbd1d7638cd94e5c951f0d46f62d550940a",
+        0,
+    );
+    (serde_json::from_slice(&response).unwrap(), expected)
+}
+
+#[test]
+fn guarded_pair_wire_and_contributors() {
+    let (envelope, expected) = sounding_response();
     for label in [
         "crossVoiceScope",
         "deduplicatedScope",
@@ -339,20 +380,11 @@ fn guarded_pair_wire_and_contributors() {
             _ => unreachable!(),
         }
         assert_ne!(mutated, envelope, "{label}");
-        let prepared = decode(&serde_json::to_vec(&mutated).unwrap(), &expected);
         if label == "uploadDigest" {
-            assert_eq!(prepared.unwrap_err().reason, "importResponse");
+            let refused = decode(&serde_json::to_vec(&mutated).unwrap(), &expected);
+            assert_eq!(refused.unwrap_err().reason, "importResponse");
         } else {
-            let prepared = prepared.unwrap();
-            assert!(prepared.project.is_none(), "{label}");
-            assert!(prepared.associations.is_empty(), "{label}");
-            assert!(!prepared.report.editable, "{label}");
-            assert_eq!(prepared.report.fatal, 1, "{label}");
-            assert_eq!(
-                prepared.report.diagnostics.last().unwrap().code,
-                "gpPairProof",
-                "{label}"
-            );
+            refused_proof(&mutated, &expected, label);
         }
     }
 }
@@ -398,6 +430,482 @@ fn replace_rhythm(candidate: &mut Value, voice: usize, replacement: &[(&str, u8,
             "tuplet": if triplet { json!({"actual":3,"normal":2}) } else { Value::Null },
         });
     }
+}
+
+fn rested_response() -> (Value, Source) {
+    let (response, expected) = traced_response(
+        "with-rest.gp",
+        fixture::WITH_REST,
+        "sha256:78b2cc629f16c550f55b5dda6e1c8bf6ee9bbb12a77e449b668db53c4e0a0f8e",
+        2,
+    );
+    (serde_json::from_slice(&response).unwrap(), expected)
+}
+
+#[test]
+fn a_paired_rest_has_exactly_one_wire_form() {
+    let (envelope, expected) = rested_response();
+    let value = json!({"base":"eighth","dots":1,"tuplet":null});
+    let rest = json!({"value":value,"rest":true});
+    let tone = json!({
+        "value":{"base":"sixteenth","dots":0,"tuplet":null},
+        "stop":{"string":2,"fret":3},"written":{"step":"D","alteration":0,"octave":5}
+    });
+    let lane = &envelope["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1];
+    assert_eq!((&lane[0], &lane[1]), (&rest, &tone));
+
+    let with = |entry: &Value, name: &str, field: Value| {
+        let mut entry = entry.clone();
+        entry[name] = field;
+        entry
+    };
+    let without = |entry: &Value, name: &str| {
+        let mut entry = entry.clone();
+        entry.as_object_mut().unwrap().remove(name).unwrap();
+        entry
+    };
+    for (entry, malformed) in [
+        (0, with(&rest, "rest", json!(false))),
+        (0, with(&rest, "rest", Value::Null)),
+        (0, with(&rest, "rest", json!(1))),
+        (0, with(&rest, "rest", json!("true"))),
+        (0, with(&rest, "value", Value::Null)),
+        (0, with(&rest, "stop", tone["stop"].clone())),
+        (0, with(&rest, "stop", Value::Null)),
+        (0, with(&rest, "notes", json!([]))),
+        (0, without(&rest, "rest")),
+        (0, without(&rest, "value")),
+        (0, json!([value, true])),
+        (0, Value::Null),
+        (1, with(&tone, "rest", json!(true))),
+        (1, with(&tone, "rest", json!(false))),
+        (1, with(&tone, "rest", Value::Null)),
+        (1, without(&tone, "stop")),
+        (1, without(&tone, "written")),
+    ] {
+        let mut changed = envelope.clone();
+        changed["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1][entry] =
+            malformed.clone();
+        let refused = decode(&serde_json::to_vec(&changed).unwrap(), &expected);
+        assert_eq!(refused.unwrap_err().reason, "importResponse", "{malformed}");
+    }
+    let repeated = envelope
+        .to_string()
+        .replacen(r#""rest":true"#, r#""rest":true,"rest":true"#, 1);
+    let refused = decode(repeated.as_bytes(), &expected);
+    assert_eq!(refused.unwrap_err().reason, "importResponse");
+
+    // A list of the three values in their order is no tone, whether or not the
+    // score has rests. The object stays readable and has to match the score.
+    let listed = json!([tone["value"], tone["stop"], tone["written"]]);
+    let mut other = with(&tone, "stop", json!({"string":2,"fret":5}));
+    other["written"]["step"] = json!("E");
+    let (sounding, original) = sounding_response();
+    for (candidate, expected) in [(&envelope, &expected), (&sounding, &original)] {
+        let playing = |entry: &Value| {
+            let mut changed = candidate.clone();
+            changed["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1][1] = entry.clone();
+            changed
+        };
+        assert_eq!(playing(&tone), *candidate);
+        assert!(editable(candidate, expected));
+        let refused = decode(&serde_json::to_vec(&playing(&listed)).unwrap(), expected);
+        assert_eq!(refused.unwrap_err().reason, "importResponse", "{listed}");
+        assert_eq!(
+            refused_proof(&playing(&other), expected, "other tone"),
+            Some(Location {
+                part: 1,
+                staff: 1,
+                voice: 2,
+                measure: 1,
+                element: 2,
+            })
+        );
+    }
+
+    // The written value inside either object still ignores a field that it does
+    // not know.
+    for (entry, sixteenths) in [(0, 3), (1, 1)] {
+        let mut extended = envelope.clone();
+        extended["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1][entry]["value"]["unrelated"] =
+            json!(true);
+        let prepared = decode(&serde_json::to_vec(&extended).unwrap(), &expected).unwrap();
+        assert!(prepared.report.editable);
+        let project = prepared.project.unwrap();
+        let voice = &project.score().unwrap().parts()[0].staves()[0].voices()[1];
+        let event = &voice.events()[entry];
+        assert_eq!(event.is_rest(), entry == 0);
+        assert_eq!(
+            event.length().value(),
+            librecompose_project_core::Rational::new(sixteenths, 4).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_written_rest_and_its_proof_must_agree_on_every_fact() {
+    let (envelope, expected) = rested_response();
+    let place = |voice, element| {
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice,
+            measure: 1,
+            element,
+        })
+    };
+    type Change = (&'static str, Option<Location>, fn(&mut Value));
+    let score: [Change; 13] = [
+        ("tone for the rest", place(2, 1), |staff| {
+            let mut notes = staff["voices"]["2"][1]["notes"].clone();
+            notes[0]["location"]["element"] = json!(1);
+            staff["voices"]["2"][0]["notes"] = notes;
+        }),
+        ("rest for the tone", place(2, 2), |staff| {
+            staff["voices"]["2"][1]["notes"] = json!([]);
+        }),
+        ("removed rest", place(2, 1), |staff| {
+            staff["voices"]["2"].as_array_mut().unwrap().remove(0);
+        }),
+        ("swapped order", place(2, 1), |staff| {
+            let lane = staff["voices"]["2"].as_array_mut().unwrap();
+            lane.swap(0, 1);
+            lane[0]["onset"] = json!([0, 1]);
+            lane[0]["notes"][0]["location"]["element"] = json!(1);
+            lane[1]["onset"] = json!([1, 4]);
+        }),
+        ("changed onset", place(2, 1), |staff| {
+            staff["voices"]["2"][0]["onset"] = json!([1, 4]);
+        }),
+        ("changed length", place(2, 1), |staff| {
+            staff["voices"]["2"][0]["length"] = json!([1, 2]);
+        }),
+        ("changed value", place(2, 1), |staff| {
+            staff["voices"]["2"][0]["value"]["dots"] = json!(0);
+        }),
+        ("other bar", place(2, 1), |staff| {
+            staff["voices"]["2"][0]["bar"] = json!(1);
+        }),
+        ("grace", place(2, 1), |staff| {
+            staff["voices"]["2"][0]["grace"] = json!({"sequence":1,"slashed":false});
+        }),
+        ("leftover rest", None, |staff| {
+            let lane = staff["voices"]["2"].as_array_mut().unwrap();
+            let mut extra = lane[5].clone();
+            extra["onset"] = json!([4, 1]);
+            lane.push(extra);
+        }),
+        ("missing dynamic", None, |staff| {
+            let mark = staff["dynamics"].as_array_mut().unwrap().remove(1);
+            assert_eq!(mark, json!([0, [0, 1], 2, "Mf"]));
+        }),
+        ("moved dynamic", None, |staff| {
+            staff["dynamics"][1][1] = json!([1, 4]);
+        }),
+        ("other dynamic", None, |staff| {
+            staff["dynamics"][1][3] = json!("F");
+        }),
+    ];
+    for (label, at, change) in score {
+        let mut changed = envelope.clone();
+        change(&mut changed["score"]["parts"][0]["staves"][0]);
+        assert_ne!(changed, envelope, "{label}");
+        assert_eq!(refused_proof(&changed, &expected, label), at, "{label}");
+    }
+
+    let proof: [Change; 7] = [
+        ("tone for the rest", place(2, 1), |lane| {
+            let value = lane[0]["value"].clone();
+            lane[0] = lane[1].clone();
+            lane[0]["value"] = value;
+        }),
+        ("rest for the tone", place(2, 2), |lane| {
+            lane[1] = json!({"value":lane[1]["value"],"rest":true});
+        }),
+        ("removed rest", None, |lane| {
+            lane.as_array_mut().unwrap().remove(0);
+        }),
+        ("leftover rest", None, |lane| {
+            let extra = lane[0].clone();
+            lane.as_array_mut().unwrap().push(extra);
+        }),
+        ("swapped order", place(2, 1), |lane| {
+            lane.as_array_mut().unwrap().swap(0, 1);
+        }),
+        ("moved border", place(2, 1), |lane| {
+            for index in [0, 1] {
+                lane[index]["value"] = json!({"base":"eighth","dots":0,"tuplet":null});
+            }
+        }),
+        ("lost dot", place(0, 0), |lane| {
+            lane[0]["value"]["dots"] = json!(0);
+        }),
+    ];
+    for (label, at, change) in proof {
+        let mut changed = envelope.clone();
+        change(&mut changed["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1]);
+        assert_ne!(changed, envelope, "{label}");
+        assert_eq!(refused_proof(&changed, &expected, label), at, "{label}");
+    }
+}
+
+fn received(xml: &str) -> (Value, Source) {
+    use std::sync::atomic::AtomicBool;
+
+    let upload = SourceUpload {
+        name: "rests.gp".to_owned(),
+        bytes: fixture::archive(xml),
+    };
+    let response = linux::parse(
+        &worker_path(),
+        &upload,
+        &AtomicBool::new(false),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    (
+        serde_json::from_slice(&response).unwrap(),
+        Source::new(SourceFormat::MusicXml, &upload.name, &upload.bytes),
+    )
+}
+
+fn editable(candidate: &Value, expected: &Source) -> bool {
+    let response = serde_json::to_vec(candidate).unwrap();
+    assert!(response.len() < CANDIDATE_LIMIT);
+    let prepared = decode(&response, expected).unwrap();
+    prepared.report.editable && prepared.project.is_some()
+}
+
+/// Takes the tone out of one event, in the score and in its proof.
+fn silence(candidate: &mut Value, bar: usize, voice: usize, event: usize) {
+    let slot = voice.to_string();
+    candidate["score"]["parts"][0]["staves"][0]["voices"][slot.as_str()]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|written| written["bar"] == bar)
+        .nth(event)
+        .unwrap()["notes"] = json!([]);
+    let entry =
+        &mut candidate["gp_qualification"]["paired_voices"]["bars"][bar]["lanes"][voice - 1][event];
+    *entry = json!({"value":entry["value"],"rest":true});
+}
+
+#[test]
+fn a_consistent_answer_with_rests_still_has_to_meet_the_paired_profile() {
+    let failed_bar = |measure| {
+        Some(Location {
+            part: 1,
+            staff: 1,
+            measure,
+            ..Location::default()
+        })
+    };
+    // Each bar has one silent voice. Without the other one nothing sounds.
+    let (quiet, expected) = received(&fixture::with_beats([
+        "0 1 0 1 0 1 0 1",
+        "6 6 6 6",
+        "5 5 5 5 5 5 5 5",
+        "2 3 4 4 4",
+    ]));
+    assert!(editable(&quiet, &expected));
+    for (bar, voice, events) in [(0, 1, 8), (1, 2, 5)] {
+        let mut silent = quiet.clone();
+        for event in 0..events {
+            silence(&mut silent, bar, voice, event);
+        }
+        assert_eq!(
+            refused_proof(&silent, &expected, "silent bar"),
+            failed_bar(bar as u16 + 1)
+        );
+    }
+
+    let (envelope, expected) = rested_response();
+    let mut empty = envelope.clone();
+    let staff = &mut empty["score"]["parts"][0]["staves"][0];
+    staff["voices"]["2"].as_array_mut().unwrap().drain(..5);
+    let marks = staff["dynamics"].as_array_mut().unwrap();
+    marks.retain(|mark| mark[0] != 0 || mark[2] != 2);
+    let count = marks.len();
+    empty["gp_qualification"]["dynamics"][1] = json!(count);
+    empty["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1] = json!([]);
+    assert_eq!(
+        refused_proof(&empty, &expected, "empty voice"),
+        failed_bar(1)
+    );
+
+    let quarter = ("quarter", 0, false, [1, 1]);
+    let triplet = ("quarter", 0, true, [2, 3]);
+    let eighth = ("eighth", 0, false, [1, 2]);
+    let sixteenth = ("sixteenth", 0, false, [1, 4]);
+    for (label, silent, lane) in [
+        (
+            "short rest",
+            0..0,
+            [eighth, sixteenth, quarter, quarter, quarter],
+        ),
+        (
+            "long rest",
+            0..0,
+            [quarter, sixteenth, quarter, quarter, quarter],
+        ),
+        (
+            "triplet rests",
+            1..3,
+            [triplet, triplet, triplet, quarter, quarter],
+        ),
+        (
+            "three dots",
+            0..0,
+            [
+                ("quarter", 3, false, [15, 8]),
+                ("thirtySecond", 0, false, [1, 8]),
+                quarter,
+                eighth,
+                eighth,
+            ],
+        ),
+    ] {
+        let mut changed = envelope.clone();
+        for event in silent {
+            silence(&mut changed, 0, 2, event);
+        }
+        replace_rhythm(&mut changed, 2, &lane);
+        assert_eq!(
+            refused_proof(&changed, &expected, label),
+            failed_bar(1),
+            "{label}"
+        );
+    }
+
+    // The sixteenth after the rest moves to another stop.
+    for (string, fret, step, alteration, accepted) in [
+        // Its G4 ends exactly where voice 1 plays that key again.
+        (2, 8, "G", 0, true),
+        // Voice 1 still holds its F sharp 4 on string 1.
+        (2, 7, "F", 1, false),
+        (1, 5, "A", 0, false),
+    ] {
+        let mut changed = envelope.clone();
+        let stop = json!({"string":string,"fret":fret});
+        let written = json!({"step":step,"alteration":alteration,"octave":5});
+        let note = &mut changed["score"]["parts"][0]["staves"][0]["voices"]["2"][1]["notes"][0];
+        note["stop"] = stop.clone();
+        note["written"] = written.clone();
+        let tone = &mut changed["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1][1];
+        tone["stop"] = stop;
+        tone["written"] = written;
+        if accepted {
+            assert!(editable(&changed, &expected));
+        } else {
+            assert_eq!(refused_proof(&changed, &expected, step), failed_bar(1));
+        }
+    }
+}
+
+/// Repeats the bars of a received pair in the given order.
+fn repeat_bars(candidate: &Value, order: &[usize]) -> Value {
+    let mut repeated = candidate.clone();
+    let proof = &candidate["gp_qualification"]["paired_voices"]["bars"];
+    repeated["gp_qualification"]["paired_voices"]["bars"] =
+        order.iter().map(|&bar| proof[bar].clone()).collect();
+    repeated["score"]["bars"] = (1..)
+        .zip(order)
+        .map(|(number, &bar)| {
+            let mut bar = candidate["score"]["bars"][bar].clone();
+            bar["number"] = json!(number.to_string());
+            bar
+        })
+        .collect();
+    let staff = &candidate["score"]["parts"][0]["staves"][0];
+    let copied = &mut repeated["score"]["parts"][0]["staves"][0];
+    copied["keys"] = (0..order.len()).map(|bar| json!([bar, 0])).collect();
+    copied["dynamics"] = Value::Array(Vec::new());
+    for voice in ["1", "2"] {
+        copied["voices"][voice] = Value::Array(Vec::new());
+    }
+    for (index, bar) in order.iter().enumerate() {
+        for voice in ["1", "2"] {
+            for event in staff["voices"][voice].as_array().unwrap() {
+                if event["bar"] == *bar {
+                    let mut event = event.clone();
+                    event["bar"] = json!(index);
+                    for note in event["notes"].as_array_mut().unwrap() {
+                        note["location"]["measure"] = json!(index + 1);
+                    }
+                    copied["voices"][voice].as_array_mut().unwrap().push(event);
+                }
+            }
+        }
+        for mark in staff["dynamics"].as_array().unwrap() {
+            if mark[0] == *bar {
+                let mut mark = mark.clone();
+                mark[0] = json!(index);
+                copied["dynamics"].as_array_mut().unwrap().push(mark);
+            }
+        }
+    }
+    let count = copied["dynamics"].as_array().unwrap().len();
+    repeated["gp_qualification"]["dynamics"][1] = json!(count);
+    repeated
+}
+
+#[test]
+fn the_host_counts_written_rests_toward_both_limits() {
+    let (full, expected) = received(&fixture::resting_source(5, &[[128, 128]]));
+    assert!(editable(&full, &expected));
+    // Split the last rest of voice 2 into two halves of the same length.
+    let mut dense = full.clone();
+    let half = json!({"base":"hundredTwentyEighth","dots":0,"tuplet":null});
+    let staff = &mut dense["score"]["parts"][0]["staves"][0];
+    let lane = staff["voices"]["2"].as_array_mut().unwrap();
+    let last = lane.last_mut().unwrap();
+    assert_eq!(last["onset"], json!([79, 16]));
+    last["value"] = half.clone();
+    last["length"] = json!([1, 32]);
+    let mut extra = last.clone();
+    extra["onset"] = json!([159, 32]);
+    lane.push(extra);
+    let marks = staff["dynamics"].as_array_mut().unwrap();
+    marks.push(json!([0, [159, 32], 2, "Mf"]));
+    dense["gp_qualification"]["dynamics"][1] = json!(257);
+    let lane = dense["gp_qualification"]["paired_voices"]["bars"][0]["lanes"][1]
+        .as_array_mut()
+        .unwrap();
+    lane.last_mut().unwrap()["value"] = half;
+    lane.push(lane[127].clone());
+    assert_eq!(lane.len(), 129);
+    assert_eq!(
+        refused_proof(&dense, &expected, "129 events"),
+        Some(Location {
+            part: 1,
+            staff: 1,
+            measure: 1,
+            ..Location::default()
+        })
+    );
+
+    // The project model holds at most 16,384 dynamics on a staff, so neither of
+    // the next two scores can open. Only the second one already fails its proof.
+    // Both have 129 bars and 258 tones, and the second has a single rest more.
+    let (bars, expected) = received(&fixture::resting_source(
+        4,
+        &[[128, 128], [65, 65], [124, 128], [125, 128]],
+    ));
+    assert!(editable(&repeat_bars(&bars, &[0; 64]), &expected));
+    let mut order = vec![0; 126];
+    order.extend([1, 1, 2]);
+    let limit = repeat_bars(&bars, &order);
+    assert_eq!(limit["gp_qualification"]["dynamics"][1], 32_768);
+    let prepared = decode(&serde_json::to_vec(&limit).unwrap(), &expected).unwrap();
+    assert_eq!(
+        prepared.report.diagnostics.last().unwrap().code,
+        "coreValidation"
+    );
+    order[128] = 3;
+    let over = repeat_bars(&bars, &order);
+    assert_eq!(over["gp_qualification"]["dynamics"][1], 32_769);
+    assert_eq!(refused_proof(&over, &expected, "32,769 events"), None);
 }
 
 #[test]

@@ -2,6 +2,8 @@ use super::*;
 
 const EXERCISE: &[u8] =
     include_bytes!("../../../../../../tests/fixtures/import/paired/two-voices.gp");
+const WITH_REST: &[u8] =
+    include_bytes!("../../../../../../tests/fixtures/import/paired/with-rest.gp");
 
 #[test]
 fn paired_model_and_generated_xml_keep_positions_spelling_and_roles() {
@@ -226,4 +228,289 @@ fn paired_layout_checks_the_finalized_base_and_every_group() {
     scores[0].bars[1].beaming = Some((8, vec![2, 2, 2, 2]));
     scores[0].program = 25;
     assert_eq!(render(&scores).err().unwrap().code, "gpReaderDisagrees");
+}
+
+fn with_rest() -> String {
+    let archive = Archive::read_gp(WITH_REST).unwrap();
+    String::from_utf8(archive.get(SCORE_PATH).unwrap().to_vec()).unwrap()
+}
+
+/// The independently read source and reader model of a paired score.
+fn read_pair(gpif: &str) -> (Source, Vec<preflight::Gpif>, Vec<projection::Score>) {
+    let bytes = canonical_zip(gpif.as_bytes()).unwrap();
+    let mut source = Source::new(SourceFormat::GpFamily, "rests.gp", &bytes);
+    let raw = checked_gpif(&mut source, gpif.as_bytes()).unwrap();
+    let inspected = preflight::check(&raw, source.format).unwrap();
+    let scores = alpha_tab("gpif", &bytes, Some("paired")).unwrap();
+    (source, inspected, scores)
+}
+
+fn render(
+    scores: &[projection::Score],
+    inspected: &[preflight::Gpif],
+) -> Result<projection::Projection, Issue> {
+    projection::score_xml(
+        scores,
+        Some(inspected),
+        projection::MarkProjection::Compare,
+        None,
+    )
+}
+
+#[test]
+fn written_rests_keep_reader_time_and_stay_without_a_tone_in_the_generated_xml() {
+    let shared_rest = with_rest();
+    // Beat 6 is a quarter rest.
+    let first_bar = |melody: &str, bass: &str| {
+        let voice = |id: u8, beats: &str| format!("<Voice id=\"{id}\"><Beats>{beats}</Beats>");
+        shared_rest
+            .replace(&voice(0, "0 1 0 1 0 1 0 1"), &voice(0, melody))
+            .replace(&voice(1, "2 3 4 4 4"), &voice(1, bass))
+            .replace(
+                "</Beat></Beats>",
+                "</Beat><Beat id=\"6\"><Rhythm ref=\"3\"/><Dynamic>MF</Dynamic></Beat></Beats>",
+            )
+    };
+    // Voice, start and length in sixteenths of every rest in the first bar.
+    for (gpif, rests, marks) in [
+        (shared_rest.clone(), vec![(2, 0, 3)], 13),
+        (
+            first_bar("0 1 0 1 0 1 0 1", "6 6 6 6"),
+            vec![(2, 0, 4), (2, 4, 4), (2, 8, 4), (2, 12, 4)],
+            12,
+        ),
+        (
+            first_bar("6 0 1 0 1 6", "6 4 4 4"),
+            vec![(1, 0, 4), (1, 12, 4), (2, 0, 4)],
+            10,
+        ),
+    ] {
+        let (source, inspected, scores) = read_pair(&gpif);
+        let bar = &scores[0].bars[0];
+        let mut silent = Vec::new();
+        for (voice, lane) in [(1, &bar.beats), (2, bar.second_voice.as_ref().unwrap())] {
+            for beat in lane {
+                assert!(!beat.empty);
+                assert_eq!(beat.dynamic, Some(4));
+                let [display, length, played, played_length] = beat.ticks.unwrap();
+                assert_eq!((display, length), (played, played_length));
+                if beat.notes.is_empty() {
+                    silent.push((voice, display / 240, length / 240));
+                }
+            }
+        }
+        assert_eq!(silent, rests);
+
+        let mut projected = render(&scores, &inspected).unwrap();
+        let xml = xml::read_tree(projected.xml.as_bytes()).unwrap();
+        let measure = &xml.child("part").unwrap().children[0];
+        let attributes = measure.child("attributes").unwrap();
+        let quarter = attributes.child("divisions").unwrap().text();
+        let quarter = quarter.parse::<i64>().unwrap();
+        let backup = format!("<backup><duration>{}<", quarter * 4);
+        assert!(projected.xml.contains(&backup));
+        let mut scoped = 0;
+        let mut written = Vec::new();
+        let mut cursor = 0;
+        for (ordinal, child) in measure.children.iter().enumerate() {
+            let mapped = projected
+                .source_child(Location {
+                    part: 1,
+                    staff: 1,
+                    voice: 0,
+                    measure: 1,
+                    element: ordinal as u32 + 1,
+                })
+                .unwrap();
+            match child.name.as_str() {
+                "direction" => {
+                    scoped += usize::from(matches!(
+                        mapped.pair,
+                        Some(projection::PairChild::Dynamic(_))
+                    ));
+                }
+                "backup" => cursor = 0,
+                "note" => {
+                    let voice = child.child("voice").unwrap().text().parse().unwrap();
+                    let length = child
+                        .child("duration")
+                        .unwrap()
+                        .text()
+                        .parse::<i64>()
+                        .unwrap();
+                    if child.child("rest").is_some() {
+                        written.push((voice, cursor * 4 / quarter, length * 4 / quarter));
+                        // Silence cannot stand in for a source tone.
+                        assert!(mapped.pair.is_none() && mapped.source_beat > 0);
+                        assert!(child.child("pitch").is_none());
+                        assert!(child.child("notations").is_none());
+                    } else {
+                        assert!(matches!(
+                            mapped.pair,
+                            Some(projection::PairChild::Note { source, consumed: false })
+                                if source.voice == voice && source.element == mapped.source_beat
+                        ));
+                    }
+                    cursor += length;
+                }
+                _ => assert!(mapped.pair.is_none()),
+            }
+        }
+        assert_eq!(written, rests);
+        assert_eq!(scoped, marks);
+
+        let mut candidate = parse_musicxml(source.clone(), projected.xml.as_bytes());
+        restore_source_locations(&mut candidate, &mut projected, true);
+        assert_eq!(candidate.report.fatal, 0);
+        assert!(projected.unmatched_pair_note().is_none());
+        let short = format!("<backup><duration>{}<", quarter * 4 - 1);
+        let short = projected.xml.replacen(&backup, &short, 1);
+        assert_eq!(parse_musicxml(source, short.as_bytes()).report.fatal, 1);
+    }
+}
+
+fn second_lane(scores: &mut [projection::Score]) -> &mut Vec<projection::Beat> {
+    scores[0].bars[0].second_voice.as_mut().unwrap()
+}
+
+#[test]
+fn a_reader_that_changes_a_written_rest_is_refused_at_its_place() {
+    let (_, inspected, mut scores) = read_pair(&with_rest());
+    let rest = || projection::Beat {
+        empty: false,
+        base: 8,
+        dots: 1,
+        tuplet: None,
+        notes: Vec::new(),
+        ticks: Some([0, 720, 0, 720]),
+        dynamic: Some(4),
+    };
+    let refused_at = |scores: &[projection::Score], code: &str, voice, element| {
+        let refused = render(scores, &inspected).err().unwrap();
+        assert_eq!(refused.code, code);
+        assert_eq!(
+            refused.location.unwrap(),
+            Location {
+                part: 1,
+                staff: 1,
+                voice,
+                measure: 1,
+                element,
+            }
+        );
+    };
+    second_lane(&mut scores)[0] = rest();
+    assert!(render(&scores, &inspected).is_ok());
+
+    type Change = (&'static str, fn(&mut projection::Beat));
+    let changes: [Change; 9] = [
+        ("gpEmptyBeat", |rest| rest.empty = true),
+        ("gpReaderDisagrees", |rest| rest.ticks = None),
+        ("gpReaderDisagrees", |rest| {
+            rest.ticks = Some([1, 720, 0, 720])
+        }),
+        ("gpReaderDisagrees", |rest| {
+            rest.ticks = Some([0, 719, 0, 720])
+        }),
+        ("gpReaderDisagrees", |rest| {
+            rest.ticks = Some([0, 720, 1, 720])
+        }),
+        ("gpReaderDisagrees", |rest| {
+            rest.ticks = Some([0, 720, 0, 719])
+        }),
+        ("gpReaderDisagrees", |rest| rest.dots = 0),
+        ("gpReaderDisagrees", |rest| rest.dynamic = Some(5)),
+        ("gpReaderDisagrees", |rest| rest.dynamic = None),
+    ];
+    for (code, change) in changes {
+        let mut changed = rest();
+        change(&mut changed);
+        second_lane(&mut scores)[0] = changed;
+        refused_at(&scores, code, 2, 1);
+    }
+
+    // Two eighths fill the same time exactly, but the source wrote neither.
+    second_lane(&mut scores)[0] = projection::Beat {
+        dots: 0,
+        ticks: Some([0, 480, 0, 480]),
+        ..rest()
+    };
+    let sixteenth = &mut second_lane(&mut scores)[1];
+    let ticks = sixteenth.ticks.replace([480, 480, 480, 480]);
+    sixteenth.base = 8;
+    refused_at(&scores, "gpReaderDisagrees", 2, 1);
+    let sixteenth = &mut second_lane(&mut scores)[1];
+    sixteenth.ticks = ticks;
+    sixteenth.base = 16;
+    second_lane(&mut scores)[0] = rest();
+
+    // The tone goes silent, then sounds in place of the rest.
+    let tone = second_lane(&mut scores)[1].notes.remove(0);
+    refused_at(&scores, "gpReaderDisagrees", 2, 2);
+    second_lane(&mut scores)[0].notes.push(tone);
+    refused_at(&scores, "gpReaderDisagrees", 2, 1);
+    let tone = second_lane(&mut scores)[0].notes.remove(0);
+    second_lane(&mut scores)[1].notes.push(tone);
+
+    // The rest, an extra one and the whole voice cannot come or go.
+    second_lane(&mut scores).remove(0);
+    refused_at(&scores, "gpReaderDisagrees", 1, 0);
+    second_lane(&mut scores).insert(0, rest());
+    second_lane(&mut scores).push(rest());
+    refused_at(&scores, "gpReaderDisagrees", 1, 0);
+    second_lane(&mut scores).pop();
+    let lane = scores[0].bars[0].second_voice.take();
+    refused_at(&scores, "gpReaderDisagrees", 1, 0);
+    scores[0].bars[0].second_voice = lane;
+    assert!(render(&scores, &inspected).is_ok());
+}
+
+#[test]
+fn the_source_proof_counts_every_written_event_up_to_its_own_ceiling() {
+    let (source, mut inspected, _) = read_pair(&with_rest());
+    let guitar = &mut inspected[0];
+    let first = guitar.bars[0].beats[0].clone();
+    let [rest, second] = [0, 1].map(|beat| guitar.bars[0].second_voice[beat].clone());
+    // Fills a 4/4 bar with 128ths, and with 64ths where it needs fewer events.
+    let lane = |opening: &preflight::Beat, others: &preflight::Beat, events: usize| {
+        (0..events)
+            .map(|index| preflight::Beat {
+                rhythm: preflight::Rhythm {
+                    base: if index < 2 * events - 128 { 128 } else { 64 },
+                    dots: 0,
+                    tuplet: None,
+                },
+                ..if index == 0 { opening } else { others }.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    // Each lane opens with a tone. Tones fill it the first time, rests the second.
+    for others in [[&first, &second], [&rest, &rest]] {
+        for (last, total) in [(124, 32_768), (125, 32_769)] {
+            let mut bars = vec![[128, 128]; 126];
+            bars.extend([[65, 65], [65, 65], [last, 128]]);
+            assert_eq!(bars.iter().flatten().sum::<usize>(), total);
+            guitar.bars = bars
+                .iter()
+                .map(|events| preflight::Bar {
+                    meter: [4, 4],
+                    key: 0,
+                    minor: false,
+                    repeat_start: false,
+                    repeat_count: 0,
+                    blank: false,
+                    beats: lane(&first, others[0], events[0]),
+                    second_voice: lane(&second, others[1], events[1]),
+                    beaming: None,
+                    tempos: Vec::new(),
+                })
+                .collect();
+            let checked = pair::Proof::from_source(&source, guitar);
+            if total == 32_768 {
+                assert!(checked.is_ok());
+            } else {
+                assert_eq!(checked.err().unwrap().code, "gpProjectionLimit");
+            }
+        }
+    }
 }

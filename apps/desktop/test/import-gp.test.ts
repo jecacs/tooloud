@@ -40,11 +40,8 @@ test.each(["readVoice", "readNote"])("GP5 refuses import when the pinned %s hook
   }
 });
 
-const gp7 = new URL("../../../tests/fixtures/import/dynamics/explicit-levels.gp", import.meta.url);
-
-type ModelChange = "none" | "changedRest" | "unownedRest" | "changedTone";
-
-async function gp7Model(evidence?: "changingDynamics", change: ModelChange = "none") {
+/** Runs the actual adapter and changes only the finished model of this worker's reader. */
+async function readModel(source: URL, evidence: readonly string[], change: string): Promise<unknown> {
   const script = `
     import { Environment } from ${JSON.stringify(import.meta.resolve("@coderline/alphatab/core"))};
     const build = Environment.buildImporters;
@@ -54,19 +51,14 @@ async function gp7Model(evidence?: "changingDynamics", change: ModelChange = "no
       const readScore = reader.readScore;
       reader.readScore = function () {
         const score = readScore.call(this);
-        const [chord, rest] = score.tracks[0].staves[0].bars[0].voices[0].beats;
-        switch (${JSON.stringify(change)}) {
-          case "changedRest": rest.dynamics = 5; break;
-          case "unownedRest": rest.index = 3; break;
-          case "changedTone": chord.notes[0].dynamics = 7; break;
-        }
+        ${change}
         return score;
       };
       return readers;
     };
   `;
   const worker = new Worker(adapter, {
-    argv: evidence ? ["gpif", evidence] : ["gpif"],
+    argv: ["gpif", ...evidence],
     execArgv: ["--import", `data:text/javascript,${encodeURIComponent(script)}`],
     stdin: true,
     stdout: true,
@@ -76,17 +68,35 @@ async function gp7Model(evidence?: "changingDynamics", change: ModelChange = "no
     stdout += chunk;
   });
   try {
-    worker.stdin?.end(await readFile(gp7));
+    worker.stdin?.end(await readFile(source));
     expect(await once(worker, "exit", { signal: AbortSignal.timeout(4000) })).toEqual([0]);
-    const reply = JSON.parse(stdout) as {
-      score: { bars: { beats: { empty: boolean; dynamic?: number; ticks?: number[] }[] }[] };
-    };
-    const beats = reply.score.bars[0]?.beats;
-    if (!beats) throw new Error("Missing GP7 model occurrences.");
-    return beats;
+    return JSON.parse(stdout);
   } finally {
     await worker.terminate();
   }
+}
+
+const gp7 = new URL("../../../tests/fixtures/import/dynamics/explicit-levels.gp", import.meta.url);
+
+type ModelChange = "none" | "changedRest" | "unownedRest" | "changedTone";
+
+async function gp7Model(evidence?: "changingDynamics", change: ModelChange = "none") {
+  const reply = (await readModel(
+    gp7,
+    evidence ? [evidence] : [],
+    `
+        const [chord, rest] = score.tracks[0].staves[0].bars[0].voices[0].beats;
+        switch (${JSON.stringify(change)}) {
+          case "changedRest": rest.dynamics = 5; break;
+          case "unownedRest": rest.index = 3; break;
+          case "changedTone": chord.notes[0].dynamics = 7; break;
+        }`,
+  )) as {
+    score: { bars: { beats: { empty: boolean; dynamic?: number; ticks?: number[] }[] }[] };
+  };
+  const beats = reply.score.bars[0]?.beats;
+  if (!beats) throw new Error("Missing GP7 model occurrences.");
+  return beats;
 }
 
 test("GP7 dynamics evidence comes from the finalized owned occurrences and uses no reader ticks", async () => {
@@ -105,4 +115,87 @@ test("GP7 dynamics evidence comes from the finalized owned occurrences and uses 
   expect((await gp7Model("changingDynamics", "changedTone")).map(({ dynamic }) => dynamic)).toEqual(
     checked.map(({ dynamic }, index) => (index === 0 ? undefined : dynamic)),
   );
+});
+
+const rested = new URL("../../../tests/fixtures/import/paired/with-rest.gp", import.meta.url);
+
+/** Changes the first bar, where voice 2 opens with a written rest and a tone. */
+const pairedModel = (change = "") =>
+  readModel(
+    rested,
+    ["paired"],
+    `
+        const [first, second] = score.tracks[0].staves[0].bars[0].voices;
+        const [rest, tone] = second.beats;
+        const claim = (target, name, value) => Object.defineProperty(target, name, { value });
+        ${change}`,
+  );
+
+test("paired GP8 rests keep their own reader occurrence, time and dynamic", async () => {
+  const rest = { empty: false, base: 8, dots: 1, tuplet: null, ticks: [0, 720, 0, 720], dynamic: 4, notes: [] };
+  const d5 = expect.objectContaining({ string: 2, fret: 3, sounding: 62, written: 74 });
+  const tones = [
+    [16, 720, 240],
+    [4, 960, 960],
+    [4, 1920, 960],
+    [4, 2880, 960],
+  ].map(([base, start, length]) => ({
+    empty: false,
+    base,
+    dots: 0,
+    tuplet: null,
+    ticks: [start, length, start, length],
+    dynamic: 4,
+    notes: [d5],
+  }));
+  const second = expect.objectContaining({ secondVoice: [rest, ...tones] });
+  expect(await pairedModel()).toEqual({ score: expect.objectContaining({ bars: [second, second] }) });
+
+  // Either voice may be silent for the whole bar.
+  const silent = [rest, ...tones].map((beat) => ({ ...beat, notes: [] }));
+  expect(
+    await pairedModel(`for (const beat of second.beats) beat.notes = []; claim(second, "isRestOnly", true);`),
+  ).toEqual({
+    score: expect.objectContaining({ bars: [expect.objectContaining({ secondVoice: silent }), second] }),
+  });
+  const eighths = Array.from({ length: 8 }, () => expect.objectContaining({ empty: false, base: 8, notes: [] }));
+  expect(
+    await pairedModel(`for (const beat of first.beats) beat.notes = []; claim(first, "isRestOnly", true);`),
+  ).toEqual({
+    score: expect.objectContaining({
+      bars: [expect.objectContaining({ beats: eighths, secondVoice: [rest, ...tones] }), second],
+    }),
+  });
+});
+
+const voices = "The paired GP reader needs two occupied original voices.";
+const beats = "The paired GP reader needs ordinary correctly owned beat occurrences.";
+const withoutBeats = (voice: string) =>
+  `${voice}.beats = []; claim(${voice}, "isEmpty", false); claim(${voice}, "isRestOnly", true);`;
+
+test.each([
+  ["a rest that claims a tone", `claim(rest, "isRest", false);`, beats, 2, 1],
+  ["a tone that claims a rest", `claim(tone, "isRest", true);`, beats, 2, 2],
+  ["an empty placeholder", "rest.isEmpty = true;", beats, 2, 1],
+  ["a rest out of order", "rest.index = 1;", beats, 2, 1],
+  ["a rest of the other voice", "rest.voice = first;", beats, 2, 1],
+  ["a dead slap in place of a rest", "rest.deadSlapped = true;", beats, 2, 1],
+  ["a dead slap with a tone", "tone.deadSlapped = true;", beats, 2, 2],
+  ["a slashed rest", "rest.slashed = true;", beats, 2, 1],
+  ["a rest with vibrato", "rest.vibrato = 1;", beats, 2, 1],
+  ["a grace rest", "rest.graceType = 1;", "GP grace notes are outside the projected profile.", 2, 1],
+  ["a chord", "tone.notes = [tone.notes[0], tone.notes[0]];", beats, 2, 2],
+  ["a voice that claims to be silent", `claim(second, "isRestOnly", true);`, voices, 0, 0],
+  ["a silent voice that claims a tone", "for (const beat of second.beats) beat.notes = [];", voices, 0, 0],
+  ["an empty voice", `claim(second, "isEmpty", true);`, voices, 0, 0],
+  ["a second voice without beats that claims rests", withoutBeats("second"), voices, 0, 0],
+  ["a first voice without beats that claims rests", withoutBeats("first"), voices, 0, 0],
+  ["a second voice without beats in the last bar", withoutBeats("first.bar.staff.bars[1].voices[1]"), voices, 0, 0, 2],
+  ["a first voice without beats in the last bar", withoutBeats("first.bar.staff.bars[1].voices[0]"), voices, 0, 0, 2],
+  ["a third voice", "first.bar.voices.push(Object.create(second, { index: { value: 2 } }));", voices, 0, 0],
+])("paired GP8 refuses %s", async (_, change, error, voice, element, measure = 1) => {
+  expect(await pairedModel(change)).toEqual({
+    error,
+    location: { part: 1, staff: 1, voice, measure, element },
+  });
 });

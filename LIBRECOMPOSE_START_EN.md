@@ -8,6 +8,12 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**28 December 2026 · Practise in 3/4.** Import a score in 3/4 and [loop its first bar at half speed](docs/compatibility/practice-click.md). Check the count of three, the accent on every downbeat and Stop during the count. A 2/2 bar still refuses the click, and the message names the two supported meters.
+
+**28 December 2026 · Vibrato in the import review.** Read [which vibrato a GP6 or GP7 track declares](docs/compatibility/gp-diagnostics.md#vibrato). Notes and the tremolo bar have separate strengths. The review explains the refusal and changes nothing in the open score.
+
+**28 December 2026 · Rests in two GP8 voices.** Import the [exercise with written rests](docs/compatibility/gp8-paired-voices.md#try-it) on Linux. Select the D5 after the rest in Voice 2, change its fret, then try Undo and Redo, save and reopen.
+
 **28 December 2026 · Local proposal review.** Run the [two-fret exercise](docs/compatibility/b1-local-refret.md#try-it) against an open scratch tab. Approve one choice and Undo it without losing a manual edit on the other guitar. This step uses the Rust session library only. Desktop review controls and the MCP connection remain open.
 
 **28 December 2026 · Restore a saved version.** Use [two explicit Saves and one unsaved edit](apps/desktop/README.md#restore-a-save) to check Cancel, Restore, Undo and Redo. Save again to keep a third durable version. [Restore and recovery](docs/compatibility/restore-save.md) have different lifetimes.

@@ -4,6 +4,12 @@
 
 ## Current checkpoint
 
+**28 December 2026 · 3/4 practice on Linux.** Import a score in 3/4 and loop its first bar at **50%** with [Count-in and Metronome](compatibility/practice-click.md). Check [three count beats, one click at the first note and no extra count on the next pass](../apps/desktop/test/practice-tools.chrome.ts). A click that needs a bar in another meter is refused before anything sounds, and the message names the bar.
+
+**28 December 2026 · Vibrato in the import review on Linux.** Choose a GP6 or GP7 score that declares vibrato on a note and on the tremolo bar. The [review](compatibility/gp-diagnostics.md#vibrato) names both kinds for the whole track, lists the strengths of each and points to the first recognized mark. The [GP7](../apps/desktop/session/tests/import_diagnostics.rs) and [GP6](../apps/desktop/session/tests/import_legacy.rs) cases check the exact text. The score still cannot open for editing.
+
+**28 December 2026 · Written rests in two GP8 voices on Linux.** Import [the exercise whose second voice begins with a rest](../tests/fixtures/import/paired/with-rest.gp). Check [the rest, the D5 after it and an edit that reopens](../apps/desktop/test/import-paired.chrome.ts). [Every rest needs its own written beat, and at least one voice must sound in every bar](compatibility/gp8-paired-voices.md#qualified-source). Gaps and silent bars still refuse the import.
+
 **28 December 2026 · B1 local score review on Linux.** The [scripted caller](../apps/desktop/session/tests/local_proposals.rs) offers two frets for one existing note. An explicit [trusted review and approval](compatibility/b1-local-refret.md) updates the same scratch tab as a manual edit. Check the original transaction after Undo and the end of access on first Save.
 
 **28 December 2026 · Restore a Save on Linux.** Select an earlier Save in [Saved versions](compatibility/restore-save.md). Confirm the replacement, Undo to an unsaved edit, then Redo. [Check a delayed answer](../apps/desktop/test/restore-version.chrome.ts) using the same operation. The working score changes once and both previous Saves remain available.
@@ -427,6 +433,9 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-28 | S3 · Paired GP8 voices on Linux | [Edit a second voice on one guitar](compatibility/gp8-paired-voices.md) and check scoped dynamics, pitch, timing and saved edits | More voice shapes, ensembles, techniques and Apple Silicon qualification remain open |
 | 2026-12-28 | UI-04c · Incoming ties on Linux | [Remove the incoming link in Voice 4](compatibility/tie-editing.md#remove-an-incoming-tie), preserve the outgoing link and reopen the saved score | Branching and non-linear editing remain restricted |
 | 2026-12-28 | S3 · GP7 dynamics on Linux | [Open explicit dynamic changes](compatibility/gp7-dynamics.md) and edit the next attack with both earlier marks intact | Other formats, multipart changes and ambiguous inheritance remain outside this profile |
+| 2026-12-28 | S3 · Written rests in paired GP8 voices on Linux | [Open explicit rests in either voice](compatibility/gp8-paired-voices.md) and edit the note after one | Silent bars, gaps, GP7 pairs, ensembles and Apple Silicon qualification remain open |
+| 2026-12-28 | S3 · Vibrato in the import review on Linux | [Read which vibrato a GP6 or GP7 track declares](compatibility/gp-diagnostics.md#vibrato) before deciding on the import | Vibrato has no editable form, and these scores still cannot open for editing. Apple Silicon qualification remains open |
+| 2026-12-28 | UI-03a · 3/4 practice clicks on Linux | [Practise full 3/4 and 4/4 bars](compatibility/practice-click.md) with a count of the first bar and an accent on each downbeat | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

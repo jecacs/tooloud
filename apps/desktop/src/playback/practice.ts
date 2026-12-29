@@ -14,7 +14,9 @@ export interface PracticeScope {
   readonly click?: PreviewClick;
 }
 
-type BeatRow = readonly [number, number, number, number];
+/** Quarter beats in one full 3/4 or 4/4 bar. */
+export type BeatCount = 3 | 4;
+type BeatRow = readonly [number, number, number] | readonly [number, number, number, number];
 type Tokens = readonly (readonly number[])[];
 type HoldTokens = readonly [start: number, end: number];
 
@@ -34,6 +36,8 @@ export type PracticeReceipt = PracticeScope & {
   readonly last: number;
   readonly peak: number;
   readonly beats?: readonly BeatRow[];
+  /** The width of each beat row. Rust sends it only when a row has three beats. */
+  readonly beatCounts?: readonly BeatCount[];
 } & (
     | { readonly mode: "integral" | "compatibility"; readonly phase?: never }
     | { readonly mode: "fractional"; readonly phase: PhasePayload }
@@ -69,7 +73,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function hasClickFields(value: object): boolean {
-  return Object.hasOwn(value, "click") || Object.hasOwn(value, "beats");
+  return Object.hasOwn(value, "click") || Object.hasOwn(value, "beats") || Object.hasOwn(value, "beatCounts");
 }
 
 export function integer(value: unknown, min: number, max: number): value is number {
@@ -148,6 +152,19 @@ function phasePayload(value: unknown, barCount: number, holdCount: number): Omit
   return { whole, increment, denominator, bars: bars.slice(), holds };
 }
 
+/** Absent counts mean four beats in every row. A list of the wrong length is refused unread. */
+function offeredCounts(received: Record<string, unknown>, rowCount: number): readonly BeatCount[] | undefined {
+  if (!Object.hasOwn(received, "beatCounts")) return undefined;
+  if (!Array.isArray(received.beatCounts) || received.beatCounts.length !== rowCount) throw invalidPractice();
+  const counts: BeatCount[] = [];
+  for (const count of received.beatCounts) {
+    if (count !== 3 && count !== 4) throw invalidPractice();
+    counts.push(count);
+  }
+  if (!counts.includes(3)) throw invalidPractice();
+  return counts;
+}
+
 export function verifiedPractice(
   scope: PracticeScope | undefined,
   received: unknown,
@@ -173,6 +190,7 @@ export function verifiedPractice(
 
   const { mode, peak, phase, beats } = received;
   const running = scope.click === "metronome" || scope.click === "both";
+  const beatCounts = offeredCounts(received, running ? last - first + 1 : 1);
   if (running && peak === MAX_VOICES) {
     throw new Error("The metronome needs one voice. This score already uses the 64-voice preview limit.");
   }
@@ -182,11 +200,12 @@ export function verifiedPractice(
         scope.throughBar === null ||
         !isRecord(phase) ||
         Object.hasOwn(phase, "click") ||
+        Object.hasOwn(phase, "beatCounts") ||
         Object.hasOwn(phase, "beats") !== running
       ) {
         throw invalidPractice();
       }
-      return { mode, peak, phase, beats } as const;
+      return { mode, peak, phase, beats, beatCounts } as const;
     case "compatibility":
       if (scope.throughBar === null || scope.percent !== DEFAULT_PREVIEW_SPEED) throw invalidPractice();
       if (running) throw new Error("The metronome is unavailable for this loop timing.");
@@ -197,7 +216,7 @@ export function verifiedPractice(
       throw invalidPractice();
   }
   if (Object.hasOwn(received, "phase") || peak !== fullPeak) throw invalidPractice();
-  return { mode, peak, beats } as const;
+  return { mode, peak, beats, beatCounts } as const;
 }
 
 export interface ClickTick {
@@ -210,12 +229,15 @@ export interface ClickTick {
 
 export interface PracticeClicks {
   readonly count: readonly ClickTick[];
+  /** Beats in the first selected bar, which alone supplies the count-in. */
+  readonly countTotal: BeatCount;
   readonly running: readonly ClickTick[];
 }
 
 export function checkedClicks(
   click: PreviewClick,
   beats: unknown,
+  beatCounts: readonly BeatCount[] | undefined,
   bars: readonly PreviewBar[],
   phaseBeats: unknown,
   phase?: { readonly tokens: readonly number[]; readonly denominator: number },
@@ -225,32 +247,40 @@ export function checkedClicks(
   const rowCount = running ? bars.length : 1;
   const phaseRows: readonly unknown[] | undefined = Array.isArray(phaseBeats) ? phaseBeats : undefined;
   if (from === undefined || !Array.isArray(beats) || beats.length !== rowCount) throw invalidPractice();
+  if (beatCounts && beatCounts.length !== rowCount) throw invalidPractice();
   if (phase && phaseRows?.length !== rowCount) throw invalidPractice();
+  const countTotal = beatCounts?.[0] ?? 4;
   const ticks: ClickTick[] = [];
   for (let index = 0; index < rowCount; index += 1) {
     const bar = bars[index];
     const row: unknown = beats[index];
+    const count = beatCounts?.[index] ?? 4;
     const offeredTokens = phaseRows?.[index];
-    if (!bar || !Array.isArray(row) || row.length !== 4 || row[0] !== bar.start) throw invalidPractice();
+    if (!bar || !Array.isArray(row) || row.length !== count || row[0] !== bar.start) throw invalidPractice();
     let tokens: readonly number[] | undefined;
     if (phase) {
-      if (!tokenRow(offeredTokens, 4, phase.denominator) || offeredTokens[0] !== phase.tokens[index]) {
+      if (!tokenRow(offeredTokens, count, phase.denominator) || offeredTokens[0] !== phase.tokens[index]) {
         throw invalidPractice();
       }
       tokens = offeredTokens;
     }
     const endToken = phase?.tokens[index + 1] ?? 0;
-    for (let beat = 0; beat < 4; beat += 1) {
+    for (let beat = 0; beat < count; beat += 1) {
+      const last = beat === count - 1;
       const start: unknown = row[beat];
-      const end: unknown = beat === 3 ? bar.end : row[beat + 1];
+      const end: unknown = last ? bar.end : row[beat + 1];
       if (!integer(start, bar.start, bar.end - 2) || !integer(end, start + 2, bar.end)) throw invalidPractice();
       const token = tokens?.[beat] ?? 0;
-      const nextToken = beat === 3 ? endToken : (tokens?.[beat + 1] ?? 0);
+      const nextToken = last ? endToken : (tokens?.[beat + 1] ?? 0);
       if (minimumWidth({ frame: start, token }, { frame: end, token: nextToken }) < 2) throw invalidPractice();
       ticks.push({ start: start - from, end: end - from, token, endToken: nextToken, accent: beat === 0 });
     }
   }
-  return { count: click === "metronome" ? [] : ticks.slice(0, 4), running: running ? ticks : [] };
+  return {
+    count: click === "metronome" ? [] : ticks.slice(0, countTotal),
+    countTotal,
+    running: running ? ticks : [],
+  };
 }
 
 export function checkedPhase(

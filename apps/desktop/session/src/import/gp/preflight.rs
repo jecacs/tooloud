@@ -575,6 +575,15 @@ fn read_tracks(
     {
         return Err(references::missing_first_voice().at(first));
     }
+    // An empty list does not say that a beat is silent. Its uses are refused
+    // bar by bar, after both voices have reported their own source errors and
+    // before the bar itself can be called silent.
+    let empty_lists = graph
+        .beats
+        .iter()
+        .filter(|(_, beat)| paired && beat.notes.is_empty() && beat.node.child("Notes").is_some())
+        .map(|(&id, _)| id)
+        .collect::<BTreeSet<_>>();
     let mut sounded = vec![false; count];
     for track in &mut tracks {
         track.guitar.pickup = pickup;
@@ -634,12 +643,55 @@ fn read_tracks(
                     if lane.iter().any(|beat| {
                         beat.rhythm.tuplet.is_some()
                             || beat.dynamic.is_none()
-                            || !matches!(beat.notes.as_slice(), [note]
-                                if note.mark.is_none() && !note.tie.is_present()
-                                    && note.concert.is_some() && note.written.is_some())
+                            || beat.notes.len() > 1
+                            || beat.notes.iter().any(|note| {
+                                note.mark.is_some()
+                                    || note.tie.is_present()
+                                    || note.concert.is_none()
+                                    || note.written.is_none()
+                            })
                     }) {
                         return Err(super::pair::ineligible());
                     }
+                }
+                if !empty_lists.is_empty() {
+                    let voices = [staff_bar.voice, staff_bar.second_voice];
+                    for (voice, node) in (1..).zip(voices.into_iter().flatten()) {
+                        if let Some(index) =
+                            refs(node, "Beats")?.position(|id| empty_lists.contains(id))
+                        {
+                            return Err(problem(
+                                "gpVoice",
+                                "A written rest must omit the Notes element. An empty note list is ambiguous.",
+                            )
+                            .at(Location {
+                                voice,
+                                element: index as u32 + 1,
+                                ..location
+                            }));
+                        }
+                    }
+                }
+                if beats
+                    .iter()
+                    .chain(&secondary)
+                    .all(|beat| beat.notes.is_empty())
+                {
+                    for (voice, lane) in [(1, &beats), (2, &secondary)] {
+                        if let Err(issue) = complete_bar(lane, master_bar.meter, false) {
+                            return Err(match issue.code {
+                                "gpEmptyBeat" | "gpBarOverflow" => {
+                                    issue.at(Location { voice, ..location })
+                                }
+                                _ => super::pair::ineligible(),
+                            });
+                        }
+                    }
+                    return Err(problem(
+                        "gpVoice",
+                        "This paired GP8 bar needs a sounding note in at least one voice.",
+                    )
+                    .at(location));
                 }
                 secondary
             } else {

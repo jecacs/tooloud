@@ -1,4 +1,5 @@
 import {
+  type BeatCount,
   DEFAULT_PREVIEW_SPEED,
   type PracticeReceipt,
   type PracticeScope,
@@ -81,6 +82,7 @@ export interface PlaybackState {
   readonly performed?: PerformedContext;
   readonly compatibility?: true;
   readonly countBeat?: 0 | 1 | 2 | 3 | 4;
+  readonly countTotal?: BeatCount;
 }
 
 type Timer = ReturnType<typeof setTimeout>;

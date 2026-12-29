@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type PlaybackState, Player, type Preview, type PreviewCall } from "../src/playback/player.ts";
-import type { PreviewClick } from "../src/playback/practice.ts";
+import type { PreviewClick, PreviewLoop } from "../src/playback/practice.ts";
 import { connect } from "../src/session/port.ts";
 import { integralPreview } from "./preview-fixture.ts";
 
@@ -21,7 +21,7 @@ class SilentGain extends SilentNode {
 
 class SilentSource extends SilentNode {
   readonly frequency = { value: 0 };
-  buffer: { readonly length: number } | null = null;
+  buffer: ReturnType<SilentContext["createBuffer"]> | null = null;
   onended: (() => void) | null = null;
   readonly start = vi.fn<(when: number) => void>();
   readonly stop = vi.fn<(when?: number) => void>();
@@ -108,6 +108,18 @@ async function reach(output: SilentContext, frame: number) {
   await vi.advanceTimersByTimeAsync(20);
 }
 
+function attacks(output: SilentContext) {
+  return output.starts.filter(({ source }) => source.kind === "guitar").map(({ frame }) => frame);
+}
+
+/** Every click in order. The stronger of the two buffers is the accent. */
+function strikes(output: SilentContext) {
+  const clicks = output.starts.filter(({ source }) => source.kind === "click");
+  const peaks = clicks.map(({ source }) => Math.max(...(source.buffer?.getChannelData() ?? [])));
+  const accent = Math.max(...peaks);
+  return clicks.map(({ frame }, index) => [frame, peaks[index] === accent ? "accent" : "beat"]);
+}
+
 beforeEach(() => {
   SilentContext.opened = [];
   SilentContext.rate = 48_000;
@@ -181,6 +193,7 @@ test.each(rates.flatMap((rate) => speeds.flatMap((speed) => clicks.map((click) =
           bar: null,
           progress: 0,
           countBeat: 0,
+          countTotal: 4,
           message: null,
         });
         for (let beat = 0; beat < 4; beat += 1) {
@@ -191,6 +204,7 @@ test.each(rates.flatMap((rate) => speeds.flatMap((speed) => clicks.map((click) =
             bar: null,
             progress: 0,
             countBeat: beat + 1,
+            countTotal: 4,
             message: null,
           });
         }
@@ -210,6 +224,7 @@ test.each(rates.flatMap((rate) => speeds.flatMap((speed) => clicks.map((click) =
         performed: { quarterTempo: speed === 100 ? "120" : "60" },
       });
       expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countBeat");
+      expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countTotal");
       for (let beat = 1; beat <= 4; beat += 1) await reach(output, score + step * beat);
       expect(output.starts.filter(({ source }) => source.kind === "click").map(({ frame }) => frame)).toEqual([
         ...(counts ? [lead, lead + step, lead + 2 * step, lead + 3 * step] : []),
@@ -276,6 +291,370 @@ test("eight-second count moves straight into a one-shot and plays through the si
     player.dispose();
   }
 });
+
+/** One full 3/4 bar: an open E, then two silent quarters. */
+function threeFour(call: PreviewCall): Preview {
+  const step = (call.rate * 50) / (call.practice?.percent ?? 100);
+  const end = step * 3;
+  const bars = [{ number: 1, start: 0, end }];
+  const receipt = integralPreview(call, bars, 1);
+  return {
+    ...receipt,
+    ...(receipt.practice?.click
+      ? { practice: { ...receipt.practice, beats: [[0, step, step * 2]], beatCounts: [3] } }
+      : {}),
+    endFrame: end,
+    bars,
+    holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: step }],
+    context: [{ meter: { beats: 3, unit: 4 }, cuts: [[0, "120"]] }],
+    cursor: [
+      [
+        ["0", 0, 0],
+        ["1", step, 0.25],
+        ["3", end, 1],
+      ],
+    ],
+  };
+}
+
+// Output frames of two successive rows and the downbeat after them, from the usual audio lead.
+const threeFourFrames = [
+  { rate: 44_100, speed: 50, first: [1_323, 45_423, 89_523], second: [133_623, 177_723, 221_823], third: 265_923 },
+  { rate: 44_100, speed: 100, first: [1_323, 23_373, 45_423], second: [67_473, 89_523, 111_573], third: 133_623 },
+  { rate: 48_000, speed: 50, first: [1_440, 49_440, 97_440], second: [145_440, 193_440, 241_440], third: 289_440 },
+  { rate: 48_000, speed: 100, first: [1_440, 25_440, 49_440], second: [73_440, 97_440, 121_440], third: 145_440 },
+] as const;
+
+test.each(threeFourFrames.flatMap((frames) => clicks.map((click) => ({ ...frames, click }))))(
+  "a looped 3/4 bar at $rate Hz and $speed% in $click mode",
+  async ({ rate, speed, first, second, third, click }) => {
+    SilentContext.rate = rate;
+    const changed = vi.fn<(state: PlaybackState) => void>();
+    const player = new Player(async (call) => threeFour(call), changed);
+    const counts = click === "countIn" || click === "both";
+    const runs = click === "metronome" || click === "both";
+    try {
+      await player.play("three", "7", 1, true, speed, click);
+      const output = context();
+      if (counts) {
+        const count = { phase: "playing", bar: null, progress: 0, countTotal: 3, message: null };
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...count, countBeat: 0 });
+        for (const [index, frame] of first.entries()) {
+          await reach(output, frame);
+          expect(changed.mock.lastCall?.[0]).toEqual({ ...count, countBeat: index + 1 });
+          await reach(output, (first[index + 1] ?? second[0]) - 1);
+          expect(changed.mock.lastCall?.[0]).toEqual({ ...count, countBeat: index + 1 });
+        }
+      }
+      const pass = counts ? second : first;
+      const next = counts ? third : second[0];
+      for (const frame of [...pass, next]) {
+        await reach(output, frame);
+        expect(changed.mock.lastCall?.[0]).toMatchObject({
+          phase: "playing",
+          bar: 1,
+          cursor: { occurrence: 0, frame: frame === next ? 0 : frame - pass[0] },
+          performed: { meter: { beats: 3, unit: 4 }, quarterTempo: speed === 100 ? "120" : "60" },
+        });
+        expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countBeat");
+        expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countTotal");
+      }
+      expect(attacks(output)).toEqual([pass[0], next]);
+      const downbeats: readonly number[] = [first[0], second[0], third];
+      expect(strikes(output)).toEqual(
+        [...(counts ? first : []), ...(runs ? [...pass, next] : [])].map((frame) => [
+          frame,
+          downbeats.includes(frame) ? "accent" : "beat",
+        ]),
+      );
+      expect(SilentContext.opened).toHaveLength(1);
+    } finally {
+      player.dispose();
+    }
+    expect(context().close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+/** The same bar at 137 QPM and 48 kHz. One pass lasts exactly 8,640,000/137 frames. */
+function fractionalThreeFour(call: PreviewCall): Preview {
+  const { practice, ...request } = call;
+  if (!practice) throw new Error("Missing practice request.");
+  return {
+    ...request,
+    endFrame: 63_066,
+    bars: [{ number: 1, start: 0, end: 63_066 }],
+    holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: 21_022 }],
+    context: [{ meter: { beats: 3, unit: 4 }, cuts: [[0, "137"]] }],
+    cursor: [
+      [
+        ["0", 0, 0],
+        ["1", 21_022, 0.25],
+        ["3", 63_066, 1],
+      ],
+    ],
+    practice: {
+      ...practice,
+      first: 0,
+      last: 0,
+      peak: 1,
+      mode: "fractional",
+      beats: [[0, 21_022, 42_044]],
+      beatCounts: [3],
+      phase: {
+        whole: 63_065,
+        increment: 95,
+        denominator: 137,
+        bars: [68, 26],
+        holds: [[68, 54]],
+        ...(practice.click === "countIn" ? {} : { beats: [[68, 54, 40]] }),
+        context: [[68]],
+        cursor: [[68, 54, 26]],
+      },
+    },
+  };
+}
+
+/** The nearest output frame after whole quarters at 137 QPM, each 2,880,000/137 frames long. */
+const nearest = (quarters: number) => Number((2n * BigInt(quarters) * 2_880_000n + 137n) / 274n);
+
+test.each(["countIn", "metronome", "both"] as const)(
+  "a 3/4 loop at 137 QPM keeps its exact period through wrap 100 in %s mode",
+  async (click) => {
+    expect([0, 1, 2, 3, 300].map(nearest)).toEqual([0, 21_022, 42_044, 63_066, 6_306_569]);
+    const count = click === "metronome" ? [] : [1_440, 22_462, 43_484];
+    const score = click === "metronome" ? 1_440 : 64_506;
+    const changed = vi.fn<(state: PlaybackState) => void>();
+    const player = new Player(async (call) => fractionalThreeFour(call), changed);
+    try {
+      await player.play("fraction", "0", 1, true, 100, click);
+      const output = context();
+      for (const [index, frame] of count.entries()) {
+        await reach(output, frame);
+        expect(changed.mock.lastCall?.[0]).toMatchObject({ bar: null, countBeat: index + 1, countTotal: 3 });
+      }
+      const beats: number[] = [];
+      for (let pass = 0; pass <= 100; pass += 1) {
+        for (let beat = 0; beat < 3; beat += 1) {
+          const elapsed = nearest(3 * pass + beat);
+          await reach(output, score + elapsed);
+          expect(changed.mock.lastCall?.[0]).toMatchObject({
+            bar: 1,
+            cursor: { frame: elapsed - nearest(3 * pass) },
+          });
+          expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countBeat");
+          beats.push(score + elapsed);
+        }
+      }
+      expect(beats[300]).toBe(score + 6_306_569);
+      expect(attacks(output)).toEqual(beats.filter((_, index) => index % 3 === 0));
+      expect(strikes(output)).toEqual(
+        [...count, ...(click === "countIn" ? [] : beats)].map((frame, index) => [
+          frame,
+          index % 3 === 0 ? "accent" : "beat",
+        ]),
+      );
+    } finally {
+      player.dispose();
+    }
+  },
+);
+
+test("a loop of 4/4 and 3/4 at 137 QPM keeps the beats of each bar through wrap 100", async () => {
+  // One pass lasts exactly 20,160,000/137 frames. The reply carries no display data.
+  const prepare = async ({ practice, ...request }: PreviewCall): Promise<Preview> => {
+    if (!practice) throw new Error("Missing practice request.");
+    return {
+      ...request,
+      endFrame: 147_153,
+      bars: [
+        { number: 1, start: 0, end: 84_088 },
+        { number: 2, start: 84_088, end: 147_153 },
+      ],
+      holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: 21_022 }],
+      practice: {
+        ...practice,
+        first: 0,
+        last: 1,
+        peak: 1,
+        mode: "fractional",
+        beats: [
+          [0, 21_022, 42_044, 63_066],
+          [84_088, 105_109, 126_131],
+        ],
+        beatCounts: [4, 3],
+        phase: {
+          whole: 147_153,
+          increment: 39,
+          denominator: 137,
+          bars: [68, 12, 107],
+          holds: [[68, 54]],
+          beats: [
+            [68, 54, 40, 26],
+            [12, 135, 121],
+          ],
+        },
+      },
+    };
+  };
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(prepare, changed);
+  try {
+    await player.play("mixed", "0", 1, { throughBar: 2 }, 100, "both");
+    const output = context();
+    const count = [1_440, 22_462, 43_484, 64_506];
+    for (const [index, frame] of count.entries()) {
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: index + 1, countTotal: 4 });
+    }
+    const beats: number[] = [];
+    for (let quarter = 0; quarter <= 700; quarter += 1) {
+      const frame = 85_528 + nearest(quarter);
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", bar: quarter % 7 < 4 ? 1 : 2 });
+      beats.push(frame);
+    }
+    expect(beats[700]).toBe(85_528 + 14_715_328);
+    expect(attacks(output)).toEqual(beats.filter((_, quarter) => quarter % 7 === 0));
+    expect(strikes(output)).toEqual([
+      ...count.map((frame, beat) => [frame, beat === 0 ? "accent" : "beat"]),
+      ...beats.map((frame, quarter) => [frame, quarter % 7 === 0 || quarter % 7 === 4 ? "accent" : "beat"]),
+    ]);
+  } finally {
+    player.dispose();
+  }
+});
+
+// 4/4 at 120 QPM, 3/4 that slows to 90 halfway through its second beat, then a silent 4/4 bar.
+const mixedRows = [
+  [0, 24_000, 48_000, 72_000],
+  [96_000, 120_000, 148_000],
+  [180_000, 212_000, 244_000, 276_000],
+] as const;
+
+function mixed(call: PreviewCall): Preview {
+  const bars = [
+    { number: 1, start: 0, end: 96_000 },
+    { number: 2, start: 96_000, end: 180_000 },
+    { number: 3, start: 180_000, end: 308_000 },
+  ];
+  const { practice, ...request } = integralPreview(call, bars, 1);
+  if (!practice) throw new Error("Missing practice request.");
+  const beats = mixedRows.slice(practice.first, (practice.click === "countIn" ? practice.first : practice.last) + 1);
+  const beatCounts = beats.map((row) => row.length);
+  return {
+    ...request,
+    endFrame: 308_000,
+    bars,
+    holds: [
+      { part: "guitar", key: 64, velocity: 80, start: 0, end: 24_000 },
+      { part: "guitar", key: 67, velocity: 80, start: 96_000, end: 120_000 },
+    ],
+    context: [
+      { meter: { beats: 4, unit: 4 }, cuts: [[0, "120"]] },
+      {
+        meter: { beats: 3, unit: 4 },
+        cuts: [
+          [96_000, "120"],
+          [132_000, "90"],
+        ],
+      },
+      { meter: { beats: 4, unit: 4 }, cuts: [[180_000, "90"]] },
+    ],
+    practice: { ...practice, beats, ...(beatCounts.includes(3) ? { beatCounts } : {}) },
+  };
+}
+
+test.each([
+  { start: 1, loop: false, count: [1_440, 25_440, 49_440, 73_440], score: 97_440 },
+  { start: 1, loop: { throughBar: 3 }, count: [1_440, 25_440, 49_440, 73_440], score: 97_440 },
+  { start: 2, loop: false, count: [1_440, 25_440, 53_440], score: 85_440 },
+  { start: 2, loop: { throughBar: 3 }, count: [1_440, 25_440, 53_440], score: 85_440 },
+  { start: 3, loop: false, count: [1_440, 33_440, 65_440, 97_440], score: 129_440 },
+] satisfies readonly { start: number; loop: PreviewLoop; count: number[]; score: number }[])(
+  "the first bar alone sets the count before mixed meters from bar $start with loop $loop",
+  async ({ start, loop, count, score }) => {
+    const changed = vi.fn<(state: PlaybackState) => void>();
+    const player = new Player(async (call) => mixed(call), changed);
+    const rows = mixedRows.slice(start - 1);
+    const from = rows[0]?.[0] ?? 0;
+    try {
+      await player.play("mixed", "0", start, loop, 100, "both");
+      const output = context();
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: 0, countTotal: count.length });
+      for (const [index, frame] of count.entries()) {
+        await reach(output, frame);
+        expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: index + 1, countTotal: count.length });
+      }
+      for (const [index, row] of rows.entries()) {
+        for (const [beat, frame] of row.entries()) {
+          await reach(output, score + frame - from);
+          expect(changed.mock.lastCall?.[0]).toMatchObject({
+            bar: start + index,
+            performed: { meter: { beats: row.length, unit: 4 } },
+          });
+          if (beat === 0) expect(changed.mock.lastCall?.[0]?.progress).toBe(0);
+          expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countTotal");
+          if (frame !== 120_000) continue;
+          await reach(output, score + 131_999 - from);
+          expect(changed.mock.lastCall?.[0]?.performed?.quarterTempo).toBe("120");
+          await reach(output, score + 132_000 - from);
+          expect(changed.mock.lastCall?.[0]?.performed?.quarterTempo).toBe("90");
+        }
+      }
+      const end = score + 308_000 - from;
+      await reach(output, end);
+      if (loop) expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", bar: start, progress: 0 });
+      else expect(changed.mock.lastCall?.[0]).toEqual({ phase: "idle", bar: null, progress: 0, message: null });
+      expect(strikes(output)).toEqual([
+        ...count.map((frame, beat) => [frame, beat === 0 ? "accent" : "beat"]),
+        ...rows.flatMap((row) => row.map((frame, beat) => [score + frame - from, beat === 0 ? "accent" : "beat"])),
+        ...(loop ? [[end, "accent"]] : []),
+      ]);
+      expect(attacks(output)).toEqual([
+        ...[0, 96_000].filter((frame) => frame >= from).map((frame) => score + frame - from),
+        ...(loop ? [end] : []),
+      ]);
+    } finally {
+      player.dispose();
+    }
+  },
+);
+
+test.each(["stop", "dispose", "replace"] as const)(
+  "%s during a 3/4 count wins over its queued start",
+  async (action) => {
+    const changed = vi.fn<(state: PlaybackState) => void>();
+    const player = new Player(async (call) => threeFour(call), changed);
+    try {
+      await player.play("three", "7", 1, true, 50, "both");
+      const output = context();
+      for (const frame of [1_440, 49_440, 97_440, 145_439]) await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: 3, countTotal: 3 });
+      // The opening note and its downbeat already wait in the audio queue.
+      expect(output.starts.map(({ frame }) => frame)).toEqual([1_440, 49_440, 97_440, 145_440, 145_440]);
+      changed.mockClear();
+      if (action === "stop") player.stop();
+      if (action === "dispose") player.dispose();
+      if (action === "replace") await player.play("new", "7", 1, true, 50);
+      await reach(output, 145_440);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(output.sources).toHaveLength(5);
+      expect(output.sources.every((source) => source.disconnect.mock.calls.length === 1)).toBe(true);
+      expect(output.gains.every((gain) => gain.disconnect.mock.calls.length === 1)).toBe(true);
+      expect(output.close).toHaveBeenCalledOnce();
+      expect(changed.mock.calls.some(([state]) => "countBeat" in state || "countTotal" in state)).toBe(false);
+      expect(vi.getTimerCount()).toBe(action === "replace" ? 1 : 0);
+      if (action === "stop") {
+        expect(changed.mock.calls).toEqual([[{ phase: "idle", bar: null, progress: 0, message: null }]]);
+      }
+      if (action === "dispose") expect(changed).not.toHaveBeenCalled();
+      if (action === "replace") expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", bar: 1 });
+    } finally {
+      player.dispose();
+    }
+  },
+);
 
 const steppedWire = [
   {
@@ -532,6 +911,176 @@ test.each(badClickReplies)("refuses %s before graph construction", async (_descr
   expect(vi.getTimerCount()).toBe(0);
 });
 
+async function refusesCounts(
+  prepare: (call: PreviewCall) => Preview,
+  fault: (receipt: object, phase: object | undefined) => object,
+  { start = 1, loop = true, click }: { start?: number; loop?: PreviewLoop; click?: PreviewClick },
+) {
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(async (call) => {
+    const plan = prepare(call);
+    if (!plan.practice) throw new Error("Missing practice receipt.");
+    return { ...plan, practice: fault(plan.practice, plan.practice.phase) } as Preview;
+  }, changed);
+  await player.play("counts", "0", start, loop, 100, click);
+  expect(changed.mock.lastCall?.[0]).toEqual({
+    phase: "error",
+    bar: null,
+    progress: 0,
+    message: "MIDI preview returned invalid practice timing.",
+  });
+  expect(context().gains).toHaveLength(0);
+  expect(context().sources).toHaveLength(0);
+  expect(context().close).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+}
+
+const [, threeBeats, fourBeats] = mixedRows;
+const padded = [...threeBeats, 164_000];
+const badCounts: readonly [description: string, fault: (receipt: object) => object][] = [
+  ["null counts", (receipt) => ({ ...receipt, beatCounts: null })],
+  ["undefined counts", (receipt) => ({ ...receipt, beatCounts: undefined })],
+  ["empty counts", (receipt) => ({ ...receipt, beatCounts: [] })],
+  ["a bare count", (receipt) => ({ ...receipt, beatCounts: 3 })],
+  ["an object of counts", (receipt) => ({ ...receipt, beatCounts: { 0: 3, 1: 4, length: 2 } })],
+  ["a count written as text", (receipt) => ({ ...receipt, beatCounts: [3, "4"] })],
+  ["a fractional count", (receipt) => ({ ...receipt, beatCounts: [3, 4.5] })],
+  ["a null count", (receipt) => ({ ...receipt, beatCounts: [3, null] })],
+  ["a hole before the last count", (receipt) => ({ ...receipt, beatCounts: Object.assign(new Array(2), { 1: 4 }) })],
+  ["a hole after the first count", (receipt) => ({ ...receipt, beatCounts: Object.assign(new Array(2), { 0: 3 }) })],
+  ["a count of zero", (receipt) => ({ ...receipt, beats: [threeBeats, []], beatCounts: [3, 0] })],
+  ["a count of two", (receipt) => ({ ...receipt, beats: [threeBeats, [180_000, 212_000]], beatCounts: [3, 2] })],
+  ["a count of five", (receipt) => ({ ...receipt, beats: [threeBeats, [...fourBeats, 292_000]], beatCounts: [3, 5] })],
+  ["too few counts", (receipt) => ({ ...receipt, beatCounts: [3] })],
+  ["too many counts", (receipt) => ({ ...receipt, beatCounts: [3, 4, 4] })],
+  ["swapped counts", (receipt) => ({ ...receipt, beatCounts: [4, 3] })],
+  ["one count of three too many", (receipt) => ({ ...receipt, beatCounts: [3, 3] })],
+  ["redundant counts of four", (receipt) => ({ ...receipt, beats: [padded, fourBeats], beatCounts: [4, 4] })],
+  [
+    "a three-column row without counts",
+    (receipt) => {
+      const legacy = { ...receipt };
+      Reflect.deleteProperty(legacy, "beatCounts");
+      return legacy;
+    },
+  ],
+  ["four columns counted as three", (receipt) => ({ ...receipt, beats: [padded, fourBeats] })],
+  ["three columns counted as four", (receipt) => ({ ...receipt, beats: [threeBeats, fourBeats.slice(0, 3)] })],
+  ["an inexact 3/4 downbeat", (receipt) => ({ ...receipt, beats: [[96_001, 120_000, 148_000], fourBeats] })],
+  ["a reversed 3/4 beat", (receipt) => ({ ...receipt, beats: [[96_000, 148_000, 120_000], fourBeats] })],
+  ["a one-frame third beat", (receipt) => ({ ...receipt, beats: [[96_000, 120_000, 179_999], fourBeats] })],
+];
+
+test.each(badCounts)("refuses %s before graph construction", (_description, fault) =>
+  refusesCounts(mixed, fault, { start: 2, loop: { throughBar: 3 }, click: "both" }),
+);
+
+const badPhaseCounts: readonly [description: string, fault: (receipt: object, phase: object | undefined) => object][] =
+  [
+    ["phase counts", (receipt, phase) => ({ ...receipt, phase: { ...phase, beatCounts: [3] } })],
+    ["null phase counts", (receipt, phase) => ({ ...receipt, phase: { ...phase, beatCounts: null } })],
+    [
+      "a four-column 3/4 phase row",
+      (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[68, 54, 40, 26]] } }),
+    ],
+    ["a two-column 3/4 phase row", (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[68, 54]] } })],
+    ["a wrong 3/4 phase downbeat", (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[67, 54, 40]] } })],
+    [
+      "a 3/4 phase token out of range",
+      (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[68, 54, 137]] } }),
+    ],
+    ["a broken 3/4 seam", (receipt, phase) => ({ ...receipt, phase: { ...phase, bars: [68, 27] } })],
+    // Two frames before the bar end on the first pass become one on a later pass.
+    ["a third beat that shrinks on a later pass", (receipt) => ({ ...receipt, beats: [[0, 21_022, 63_064]] })],
+  ];
+
+test.each(badPhaseCounts)("refuses %s before graph construction", (_description, fault) =>
+  refusesCounts(fractionalThreeFour, fault, { click: "both" }),
+);
+
+test.each(
+  [null, undefined, [], [4]].flatMap((beatCounts) =>
+    (["countIn", "metronome", "both"] as const).map((click) => ({ beatCounts, click })),
+  ),
+)("refuses 4/4 counts of $beatCounts in $click mode", ({ beatCounts, click }) =>
+  refusesCounts(duo, (receipt) => ({ ...receipt, beatCounts }), { click }),
+);
+
+test("a count-in alone refuses counts for bars outside its one row", async () => {
+  const scope = { start: 2, loop: { throughBar: 3 }, click: "countIn" } as const;
+  await refusesCounts(mixed, (receipt) => ({ ...receipt, beatCounts: [3, 4] }), scope);
+  await refusesCounts(fractionalThreeFour, (receipt, phase) => ({ ...receipt, phase: { ...phase, beatCounts: [3] } }), {
+    click: "countIn",
+  });
+});
+
+/** A list of counts that reports every entry the window reads. */
+function watched(values: readonly number[]) {
+  const read = vi.fn<(index: number) => void>();
+  const beatCounts: number[] = [];
+  for (const [index, value] of values.entries()) {
+    const get = () => {
+      read(index);
+      return value;
+    };
+    Object.defineProperty(beatCounts, index, { configurable: true, enumerable: true, get });
+  }
+  return { beatCounts, read };
+}
+
+const countedSelections = [
+  { click: "countIn", start: 2, loop: { throughBar: 3 }, counts: [3] },
+  { click: "metronome", start: 2, loop: { throughBar: 3 }, counts: [3, 4] },
+  { click: "both", start: 2, loop: { throughBar: 3 }, counts: [3, 4] },
+  { click: "countIn", start: 2, loop: false, counts: [3] },
+  { click: "metronome", start: 1, loop: false, counts: [4, 3, 4] },
+  { click: "both", start: 1, loop: false, counts: [4, 3, 4] },
+] as const;
+
+test.each(countedSelections)(
+  "reads each count of $counts once for $click from bar $start with loop $loop",
+  async ({ click, start, loop, counts }) => {
+    const changed = vi.fn<(state: PlaybackState) => void>();
+    const { beatCounts, read } = watched(counts);
+    const player = new Player(async (call) => {
+      const plan = mixed(call);
+      return { ...plan, practice: { ...plan.practice, beatCounts } } as Preview;
+    }, changed);
+    try {
+      await player.play("mixed", "0", start, loop, 100, click);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing" });
+      expect(read.mock.calls).toEqual(counts.map((_count, index) => [index]));
+    } finally {
+      player.dispose();
+    }
+  },
+);
+
+test.each(
+  countedSelections.flatMap(({ counts, ...scope }) => [
+    { ...scope, counts: [...counts, 4] },
+    { ...scope, counts: counts.slice(0, -1) },
+  ]),
+)("refuses $counts unread for $click from bar $start with loop $loop", async ({ counts, ...scope }) => {
+  const { beatCounts, read } = watched(counts);
+  await refusesCounts(mixed, (receipt) => ({ ...receipt, beatCounts }), scope);
+  expect(read).not.toHaveBeenCalled();
+});
+
+test.each([{ beatCounts: null }, { beatCounts: [3] }, { beatCounts: [4] }])(
+  "refuses counts of $beatCounts without a click request",
+  ({ beatCounts }) => refusesCounts(threeFour, (receipt) => ({ ...receipt, beatCounts }), {}),
+);
+
+test.each(["both", undefined] as const)("refuses counts at the reply root in %s mode", async (click) => {
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(async (call) => ({ ...threeFour(call), beatCounts: [3] }), changed);
+  await player.play("three", "7", 1, true, 100, click);
+  expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "error", message: expect.stringMatching(/invalid/) });
+  expect(context().gains).toHaveLength(0);
+  expect(context().close).toHaveBeenCalledOnce();
+});
+
 test.each([null, "off", "Both", 1, { countIn: true }])("refuses a JavaScript click mode of %j", async (click) => {
   const prepare = vi.fn(async (call: PreviewCall) => duo(call));
   const changed = vi.fn<(state: PlaybackState) => void>();
@@ -542,7 +1091,9 @@ test.each([null, "off", "Both", 1, { countIn: true }])("refuses a JavaScript cli
   expect(SilentContext.opened).toHaveLength(0);
 });
 
-test.each(["click", "beats"] as const)("rejects an unsolicited practice %s field even when null", async (field) => {
+const clickFields = ["click", "beats", "beatCounts"] as const;
+
+test.each(clickFields)("rejects an unsolicited practice %s field even when null", async (field) => {
   const changed = vi.fn<(state: PlaybackState) => void>();
   const player = new Player(async (call) => {
     const plan = duo(call);
@@ -616,6 +1167,39 @@ test("copies validated beat data and keeps missing display independent of click 
       time: { frame: 126_503, rate: 48_000, endFrame: 226_482 },
     });
     expect(changed.mock.lastCall?.[0]).not.toHaveProperty("cursor");
+    expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
+  } finally {
+    player.dispose();
+  }
+});
+
+test("copies the 3/4 counts and keeps them without display data", async () => {
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  let received: Preview | undefined;
+  const player = new Player(async (call) => {
+    received = structuredClone(mixed(call));
+    return { ...received, context: null } as unknown as Preview;
+  }, changed);
+  try {
+    await player.play("mixed", "0", 2, { throughBar: 3 }, 100, "both");
+    Reflect.set(received?.practice?.beatCounts ?? [], 0, 4);
+    Reflect.set(received?.practice?.beats?.[0] ?? [], 2, 170_000);
+    const output = context();
+    for (const [index, frame] of [1_440, 25_440, 53_440].entries()) {
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: index + 1, countTotal: 3 });
+    }
+    for (const frame of [85_440, 109_440, 137_440, 169_440]) await reach(output, frame);
+    expect(strikes(output)).toEqual([
+      [1_440, "accent"],
+      [25_440, "beat"],
+      [53_440, "beat"],
+      [85_440, "accent"],
+      [109_440, "beat"],
+      [137_440, "beat"],
+      [169_440, "accent"],
+    ]);
+    expect(changed.mock.lastCall?.[0]).toMatchObject({ bar: 3, time: { frame: 180_000 } });
     expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
   } finally {
     player.dispose();
@@ -971,7 +1555,7 @@ test.each(["construct", "interrupt", "queued"] as const)(
   },
 );
 
-test.each(["click", "beats"] as const)("rejects an envelope-level %s alongside a valid preview", async (field) => {
+test.each(clickFields)("rejects an envelope-level %s alongside a valid preview", async (field) => {
   const request = { session: "duo", revision: "7", rate: 48_000 };
   const fetchPreview = vi.fn(async () => new Response(JSON.stringify({ ok: duo(request), [field]: null })));
   vi.stubGlobal("fetch", fetchPreview);

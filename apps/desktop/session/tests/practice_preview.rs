@@ -335,6 +335,106 @@ fn duo_click_modes_at_both_rates_preserve_the_score_clock() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn import_guitar(host: &mut Host, xml: &str) -> Json {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let page = ok(
+        host,
+        &json!({
+            "call":"open","score":"guitar","page":window(),
+            "documentOperation":"00000000000000000000000000000001"
+        }),
+    );
+    let started = ok(
+        host,
+        &json!({
+            "call":"importStart","session":page["score"]["session"],"revision":page["score"]["revision"],
+            "name":"guitar.musicxml","generation":"1","size":xml.len()
+        }),
+    );
+    let token = &started["token"];
+    ok(
+        host,
+        &json!({"call":"importChunk","token":token,"offset":0,"data":STANDARD.encode(xml)}),
+    );
+    ok(host, &json!({"call":"importFinish","token":token}));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while ok(host, &json!({"call":"importStatus","token":token}))["state"] != "review" {
+        assert!(
+            Instant::now() < deadline,
+            "The exercise did not reach review."
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    ok(
+        host,
+        &json!({
+            "call":"importAccept","token":token,"operation":"00000000000000000000000000000002"
+        }),
+    )["page"]
+        .clone()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
+    let rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+    let original = include_str!("../../../../tests/fixtures/import/guitar.musicxml");
+    let xml = original
+        .replacen("<beats>4</beats>", "<beats>3</beats>", 1)
+        .replacen(rest, "", 1);
+    assert_eq!(xml.len(), original.len() - rest.len());
+    let mut host = Host::default();
+    let page = import_guitar(&mut host, &xml);
+
+    for (rate, percent, row, end) in [
+        (44_100, 100, [0, 22_050, 44_100], 66_150),
+        (44_100, 50, [0, 44_100, 88_200], 132_300),
+        (48_000, 100, [0, 24_000, 48_000], 72_000),
+        (48_000, 50, [0, 48_000, 96_000], 144_000),
+    ] {
+        let mut scope = json!({"percent":percent,"startBar":1,"throughBar":1});
+        let plain = ok(&mut host, &request(&page, rate, scope.clone()));
+        assert_eq!(plain["bars"], json!([{"number":1,"start":0,"end":end}]));
+        assert_eq!(plain["holds"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["holds"][0]["start"], 0);
+        assert_eq!(
+            plain["practice"],
+            json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":1,
+                "mode":"integral"})
+        );
+        for click in ["both", "countIn", "metronome"] {
+            scope["click"] = json!(click);
+            let mut clicked = ok(&mut host, &request(&page, rate, scope.clone()));
+            assert_eq!(
+                clicked["practice"],
+                json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":1,
+                    "mode":"integral","click":click,"beats":[row],"beatCounts":[3]})
+            );
+            clicked["practice"] = plain["practice"].clone();
+            assert_eq!(clicked, plain, "{click} changes the score");
+        }
+    }
+
+    // Even the counts of this very score are refused in a request.
+    let valid = request(
+        &page,
+        48_000,
+        json!({"percent":100,"startBar":1,"throughBar":1,"click":"both"}),
+    );
+    let counted = ok(&mut host, &valid);
+    let mut echoed = valid.clone();
+    echoed["beatCounts"] = counted["practice"]["beatCounts"].clone();
+    assert_eq!(echoed["beatCounts"], json!([3]));
+    assert_eq!(answer(&mut host, &echoed)["error"]["reason"], "badCall");
+    assert_eq!(ok(&mut host, &valid), counted);
+}
+
 #[test]
 fn reserved_click_fields_are_strict_in_direct_requests_and_the_host() {
     use librecompose_desktop_session::PreviewCall;
@@ -372,9 +472,15 @@ fn reserved_click_fields_are_strict_in_direct_requests_and_the_host() {
             refuse(&mut host, &call);
         }
     }
-    let mut call = valid.clone();
-    call["practice"]["beats"] = Json::Null;
-    refuse(&mut host, &call);
+    for (key, value) in [
+        ("beats", Json::Null),
+        ("beatCounts", Json::Null),
+        ("beatCounts", json!([3])),
+    ] {
+        let mut call = valid.clone();
+        call["practice"][key] = value;
+        refuse(&mut host, &call);
+    }
     let mut call = valid;
     call["legacyExtra"] = json!({"ignored":true});
     assert!(serde_json::from_value::<PreviewCall>(call.clone()).is_ok());
@@ -391,4 +497,42 @@ fn reserved_click_fields_are_strict_in_direct_requests_and_the_host() {
         last + 1
     );
     assert!(plan["practice"].get("phase").is_none());
+}
+
+#[test]
+fn reserved_root_fields_are_refused_with_and_without_practice() {
+    use librecompose_desktop_session::PreviewCall;
+
+    let mut host = Host::default();
+    let page = duo(&mut host);
+    let read = json!({"call":"read","session":page["score"]["session"],"page":window()});
+    let scope = json!({"percent":100,"startBar":1,"throughBar":1});
+    let scoped = request(&page, 48_000, scope);
+    let mut linear = scoped.clone();
+    linear.as_object_mut().unwrap().remove("practice");
+    let mut both = scoped.clone();
+    both["practice"]["click"] = json!("both");
+
+    for valid in [linear, scoped, both] {
+        let plan = ok(&mut host, &valid);
+        for (key, message) in [
+            ("click", "Preview click data belongs inside practice."),
+            ("beats", "Preview click data belongs inside practice."),
+            ("beatCounts", "Preview beat counts appear only in replies."),
+        ] {
+            for value in [Json::Null, json!([]), json!([3]), json!([4]), json!(3)] {
+                let mut call = valid.clone();
+                call[key] = value;
+                let error = serde_json::from_value::<PreviewCall>(call.clone()).unwrap_err();
+                assert_eq!(error.to_string(), message, "{call}");
+                assert_eq!(
+                    answer(&mut host, &call),
+                    json!({"error":{"reason":"badCall","message":message}}),
+                    "{call}"
+                );
+                assert_eq!(ok(&mut host, &read), page);
+                assert_eq!(ok(&mut host, &valid), plan);
+            }
+        }
+    }
 }

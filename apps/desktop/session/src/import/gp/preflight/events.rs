@@ -5,7 +5,7 @@ use std::collections::btree_map::Entry;
 use super::super::pair;
 use super::{
     references::{BeatSource, StaffBar},
-    track::Track,
+    track::{Strengths, Track},
     *,
 };
 
@@ -23,6 +23,7 @@ struct CheckedNote {
     value: Note,
     losses: BTreeSet<&'static str>,
     techniques: Vec<(&'static str, &'static str)>,
+    vibrato: Strengths,
 }
 
 impl<'graph, 'source> Reader<'graph, 'source> {
@@ -130,6 +131,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         #[cfg(test)]
         tests::record_read(tests::DefinitionRead::BeatFields);
         let review = &mut track.guitar.review;
+        let mut vibrato = track.vibrato;
         let identified = modern::identified(self.format);
         let gpx = self.format == SourceFormat::Gp6;
         let beat_node = source.node;
@@ -154,6 +156,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             for property in &properties.children {
                 if beat_vibrato(property) {
                     technique(review, "gpVibrato", "vibrato", location);
+                    vibrato.tremolo_bar.declare(property.children[0].text());
                 }
                 if identified && let Some(message) = named_beat_effect(property) {
                     track.losses.entry(message).or_insert(location);
@@ -205,7 +208,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             .map_err(|issue| located(issue, location))?;
         let mut notes = Vec::with_capacity(source.notes.len());
         for &(id, node) in &source.notes {
-            let parsed = self.note(id, node, losses, review, location)?;
+            let parsed = self.note(id, node, losses, review, &mut vibrato.note, location)?;
             if parsed.physical_string(track.guitar.tuning.len()).is_none() {
                 return Err(ties::stop_error(
                     parsed.tie,
@@ -263,6 +266,10 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 location,
             );
         }
+        // GP8 and unidentified archives keep the general wording.
+        if matches!(self.format, SourceFormat::Gp6 | SourceFormat::Gp7) {
+            track.name_vibrato(vibrato);
+        }
 
         Ok(Beat {
             rhythm,
@@ -277,6 +284,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         node: &'source Node,
         losses: &mut BTreeSet<&'static str>,
         review: &mut Review,
+        vibrato: &mut Strengths,
         location: Location,
     ) -> Result<Note, Issue> {
         let checked = match self.notes.entry(id) {
@@ -289,7 +297,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     self.format == SourceFormat::Gp6,
                     self.explicit_modern_version,
                 )?;
-                let techniques = note_techniques(node);
+                let (techniques, vibrato) = note_techniques(node);
                 if value.tie.is_present() && (value.mark.is_some() || !techniques.is_empty()) {
                     return Err(problem(
                         "gpTie",
@@ -300,6 +308,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     value,
                     losses,
                     techniques,
+                    vibrato,
                 })
             }
         };
@@ -314,12 +323,14 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         for &(code, name) in &checked.techniques {
             technique(review, code, name, location);
         }
+        vibrato.merge(checked.vibrato);
         Ok(checked.value)
     }
 }
 
-fn note_techniques(note: &Node) -> Vec<(&'static str, &'static str)> {
+fn note_techniques(note: &Node) -> (Vec<(&'static str, &'static str)>, Strengths) {
     let mut techniques = Vec::new();
+    let mut vibrato = Strengths::default();
     let mut add = |pair| {
         if !techniques.contains(&pair) {
             techniques.push(pair);
@@ -328,6 +339,7 @@ fn note_techniques(note: &Node) -> Vec<(&'static str, &'static str)> {
     for node in &note.children {
         if note_vibrato(node) {
             add(("gpVibrato", "vibrato"));
+            vibrato.declare(node.text());
         } else if node.name == "Properties" {
             for property in &node.children {
                 if let Some(pair) = note_property_technique(property) {
@@ -336,7 +348,7 @@ fn note_techniques(note: &Node) -> Vec<(&'static str, &'static str)> {
             }
         }
     }
-    techniques
+    (techniques, vibrato)
 }
 
 fn technique(review: &mut Review, code: &'static str, name: &'static str, location: Location) {

@@ -606,6 +606,35 @@ test.each([1, 2])("the practice controls fit the frame at %sx and restore keyboa
   }
 });
 
+const guitarExercise = () =>
+  readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
+
+/** Opens an original exercise through the visible import review and its real worker. */
+async function importExercise(page: Page, name: string, xml: string) {
+  const original = await page
+    .locator('.document-tab-list [role=tab][aria-selected="true"]')
+    .getAttribute("data-document");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "Import score…", exact: true }).click(),
+  ]);
+  await chooser.setFiles({ name, mimeType: "application/xml", buffer: Buffer.from(xml) });
+  const review = page.getByRole("region", { name: "Review score import" });
+  await review.getByText(name, { exact: true }).waitFor();
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/session/import" &&
+        response.request().postDataJSON()?.call === "importAccept",
+    ),
+    review.getByRole("button", { name: "Open imported score", exact: true }).click(),
+  ]);
+  const result = (await response.json()) as { ok?: ImportAccepted };
+  const imported = result.ok?.page?.score;
+  if (!original || !imported) throw new Error("Missing practice document identities.");
+  return { original, imported };
+}
+
 async function meterStrip(page: Page) {
   return page.getByRole("region", { name: "Score document", exact: true }).evaluate((strip) => {
     const measure = (element: Element) => {
@@ -659,42 +688,20 @@ test.each([
   { width: 720, height: 480, scale: 1 },
   { width: 720, height: 480, scale: 2 },
 ])(
-  "the real host refuses clicks in 3/4 and the score plays with both tools off at $width px ($scale×)",
+  "the real host refuses clicks in 2/2 and the score plays with both tools off at $width px ($scale×)",
   async (viewport) => {
     const window = await desk.open(viewport);
     const { page } = window;
     try {
-      const source = await readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
-      // The fixture is a single original open E and three rests. Keep two rests at 3/4.
-      const short = source
-        .replace("<beats>4</beats>", "<beats>3</beats>")
-        .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
-      const name = "three-quarter-exercise.musicxml";
-      const original = await page
-        .locator('.document-tab-list [role=tab][aria-selected="true"]')
-        .getAttribute("data-document");
-      const [chooser] = await Promise.all([
-        page.waitForEvent("filechooser"),
-        page.getByRole("button", { name: "Import score…", exact: true }).click(),
-      ]);
-      await chooser.setFiles({ name, mimeType: "application/xml", buffer: Buffer.from(short) });
-      const review = page.getByRole("region", { name: "Review score import" });
-      await review.getByText(name, { exact: true }).waitFor();
-      const [response] = await Promise.all([
-        page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname === "/session/import" &&
-            response.request().postDataJSON()?.call === "importAccept",
-        ),
-        review.getByRole("button", { name: "Open imported score", exact: true }).click(),
-      ]);
-      const result = (await response.json()) as { ok?: ImportAccepted };
-      const imported = result.ok?.page?.score;
-      if (!original || !imported) throw new Error("Missing practice document identities.");
+      // The fixture is a single original open E and three rests. All four quarters also fill a 2/2 bar.
+      const cut = (await guitarExercise())
+        .replace("<beats>4</beats>", "<beats>2</beats>")
+        .replace("<beat-type>4</beat-type>", "<beat-type>2</beat-type>");
+      const { original, imported } = await importExercise(page, "two-half-exercise.musicxml", cut);
       await window.settle();
       const c = controls(page);
       const meter = c.display.locator(".preview-meter");
-      await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
+      await expect.poll(() => meter.getAttribute("title")).toBe("Meter 2/2");
       const clock = await silentClock(page, 48_000);
       const calls = requests(page);
       const compact = viewport.width === 720;
@@ -713,7 +720,8 @@ test.each([
       await dismissTools();
       await c.play.click();
       const alert = page.getByRole("region", { name: "Score document", exact: true }).getByRole("alert");
-      const expected = "Bar 1 needs an explicit, full 4/4 measure for practice clicks. Choose another start or range.";
+      const expected =
+        "Bar 1 needs an explicit, full 3/4 or 4/4 measure for practice clicks. Choose another start or range.";
       await expect.poll(() => alert.innerText()).toBe(expected);
       expect(await c.position.innerText()).toBe("Bar 1");
       expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
@@ -752,7 +760,7 @@ test.each([
       await clickTab(original);
       expect(await alert.count()).toBe(0);
       await clickTab(imported.session);
-      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await meter.getAttribute("title")).toBe("Meter 2/2");
       expect(await alert.count()).toBe(0);
 
       await revealTools();
@@ -762,7 +770,7 @@ test.each([
       await c.play.click();
       await expect.poll(() => c.stop.isVisible()).toBe(true);
       await expect.poll(() => c.position.innerText()).toBe("Bar 1");
-      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await meter.getAttribute("title")).toBe("Meter 2/2");
       expect(await alert.count()).toBe(0);
       const legacy = { call: "preview", session: imported.session, revision: imported.revision, rate: 48_000 };
       expect(calls.previews).toEqual([
@@ -779,6 +787,133 @@ test.each([
         await page.screenshot({ path: join(captures, `${prefix}-recovered.png`) });
         await writeFile(join(captures, `${prefix}-recovered.json`), JSON.stringify(recovered, null, 2));
       }
+      expect(window.complaints).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+// At 50% a quarter lasts one second. The count takes one 3/4 bar after the usual audio lead.
+const threeFourFrames = [
+  { rate: 44_100, count: [1_323, 45_423, 89_523], bar: [133_623, 177_723, 221_823], repeat: 265_923 },
+  { rate: 48_000, count: [1_440, 49_440, 97_440], bar: [145_440, 193_440, 241_440], repeat: 289_440 },
+] as const;
+
+test.each(
+  [
+    { width: 1280, height: 800, scale: 1 },
+    { width: 720, height: 480, scale: 1 },
+    { width: 720, height: 480, scale: 2 },
+  ].flatMap((viewport) => threeFourFrames.map((frames) => ({ ...viewport, ...frames }))),
+)(
+  "an imported 3/4 bar counts three beats once, and Stop or another tab ends the count at $rate Hz and $width px ($scale×)",
+  async ({ rate, count, bar, repeat, ...viewport }) => {
+    const window = await desk.open(viewport);
+    const { page } = window;
+    try {
+      // The fixture is a single original open E and three rests. Keep two rests at 3/4.
+      const short = (await guitarExercise())
+        .replace("<beats>4</beats>", "<beats>3</beats>")
+        .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
+      const { original, imported } = await importExercise(page, "three-quarter-exercise.musicxml", short);
+      await window.settle();
+      const c = controls(page);
+      const meter = c.display.locator(".preview-meter");
+      const tempo = c.display.locator(".preview-tempo");
+      await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
+      const clock = await silentClock(page, rate);
+      const calls = requests(page);
+      const caret = await window.text();
+      const compact = viewport.width === 720;
+      const headerHeight = () => page.locator("header.bar").evaluate((node) => node.getBoundingClientRect().height);
+      const stoppedHeight = await headerHeight();
+      if (compact) await c.disclosure.click();
+      await c.count.click();
+      await c.metronome.click();
+      if (compact) await page.keyboard.press("Escape");
+      await c.loop.click();
+      await c.speed.selectOption("50");
+
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      expect(await meter.getAttribute("title")).toBe("Count-in meter 3/4");
+      await clock.tick(count[0]);
+      await clock.tick(count[1]);
+      await expect.poll(() => c.position.innerText()).toBe("Count 2 / 3");
+      await c.stop.click();
+      await expect.poll(() => c.play.isVisible()).toBe(true);
+      expect(await c.position.innerText()).toBe("Bar 1");
+      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await c.display.getByRole("status").count()).toBe(0);
+
+      const showTab = async (session: string) => {
+        await page.locator(`[role=tab][data-document="${session}"]`).click();
+        await window.settle();
+        expect(await c.stop.count()).toBe(0);
+        expect(await c.position.innerText()).toBe("Bar 1");
+        expect(await c.display.getByRole("status").count()).toBe(0);
+      };
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      await clock.tick(count[0]);
+      await expect.poll(() => c.position.innerText()).toBe("Count 1 / 3");
+      await showTab(original);
+      expect(await meter.getAttribute("title")).toBe("Meter 4/4");
+      await showTab(imported.session);
+      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      expect(await meter.innerText()).toContain("3/4");
+      for (const [index, frame] of count.entries()) {
+        await clock.tick(frame);
+        await expect.poll(() => c.position.innerText()).toBe(`Count ${index + 1} / 3`);
+        expect(await meter.getAttribute("title")).toBe("Count-in meter 3/4");
+        expect(await headerHeight()).toBe(stoppedHeight);
+        expect(await c.display.getByRole("progressbar").count()).toBe(0);
+        for (const part of [c.position, meter]) {
+          expect(await part.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
+      }
+      const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
+      const prefix = `practice-three-four-${rate}-${viewport.width}-${viewport.scale}x`;
+      if (captures) await page.screenshot({ path: join(captures, `${prefix}-count.png`) });
+      for (const frame of [...bar, repeat]) {
+        await clock.tick(frame);
+        await expect.poll(() => tempo.getAttribute("title")).toBe("♩ = 60");
+        expect(await c.position.innerText()).toBe("Bar 1");
+        expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+        expect(await c.display.getByRole("status").count()).toBe(0);
+      }
+      const runs = await clock.runs();
+      expect(runs).toMatchObject([
+        { starts: count.slice(0, 2).map((frame) => ({ kind: "click", frame })), closed: true },
+        { starts: count.slice(0, 1).map((frame) => ({ kind: "click", frame })), closed: true },
+        { closed: false },
+      ]);
+      const starts = runs[2]?.starts ?? [];
+      if (captures) {
+        await page.screenshot({ path: join(captures, `${prefix}-playing.png`) });
+        await writeFile(join(captures, `${prefix}.json`), JSON.stringify({ rate, starts }, null, 2));
+      }
+      const click = starts.filter(({ kind }) => kind === "click");
+      expect(click.map(({ frame }) => frame)).toEqual([...count, ...bar, repeat]);
+      expect(starts.filter(({ kind }) => kind === "guitar").map(({ frame }) => frame)).toEqual([bar[0], repeat]);
+      const accent = Math.max(...click.map(({ amplitude }) => amplitude));
+      expect(click.filter(({ amplitude }) => amplitude === accent).map(({ frame }) => frame)).toEqual([
+        count[0],
+        bar[0],
+        repeat,
+      ]);
+      expect(calls.previews.map(({ practice }) => practice)).toEqual(
+        Array.from({ length: 3 }, () => ({ percent: 50, startBar: 1, throughBar: 1, click: "both" })),
+      );
+      expect(calls.writes).toEqual([]);
+      await c.stop.click();
+      expect(await window.text()).toBe(caret);
+      expect((await clock.runs()).every(({ closed }) => closed)).toBe(true);
+      expect(await page.getByRole("alert").count()).toBe(0);
       expect(window.complaints).toEqual([]);
     } finally {
       await page.close();

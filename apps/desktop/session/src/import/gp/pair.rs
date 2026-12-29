@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use librecompose_project_core::{
     KeySignature, Rational, TempoMark, TimeSignature, Tuning, WrittenValue,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
-use crate::{Pitch, Stop, Value};
+use crate::{Pitch, Stop, Value, protocol::object};
 
 use super::super::{
     Candidate, Issue, Location, Source, SourceFormat,
@@ -23,6 +23,9 @@ use super::{
 };
 
 pub(in crate::import) const CAPABILITY: &str = "gpPairedVoices";
+/// The most tones and rests that both voices can hold together. The projection
+/// budget alone would admit twice as many rests.
+const WRITTEN_EVENT_LIMIT: usize = MAX_PROJECTION / 2;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -38,7 +41,16 @@ pub(in crate::import) struct Proof {
 struct Bar {
     meter: [u8; 2],
     key: i8,
-    lanes: [Vec<Tone>; 2],
+    lanes: [Vec<Written>; 2],
+}
+
+/// One event of a lane, always an object. A tone keeps its untagged form on
+/// the wire.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Written {
+    Tone(#[serde(deserialize_with = "object")] Tone),
+    Rest(#[serde(deserialize_with = "object")] Rest),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -47,6 +59,31 @@ struct Tone {
     value: Value,
     stop: Stop,
     written: Pitch,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Rest {
+    value: Value,
+    #[serde(deserialize_with = "present_true")]
+    rest: bool,
+}
+
+fn present_true<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    if bool::deserialize(input)? {
+        Ok(true)
+    } else {
+        Err(D::Error::custom("a written rest is always marked true"))
+    }
+}
+
+impl Written {
+    fn value(&self) -> Value {
+        match self {
+            Self::Tone(tone) => tone.value,
+            Self::Rest(rest) => rest.value,
+        }
+    }
 }
 
 /// An otherwise unsupported additional lane keeps the stock GP refusal.
@@ -88,6 +125,17 @@ impl Proof {
         let version = source
             .modern_gp_version()
             .ok_or_else(|| proof_issue(None))?;
+        let written = guitar
+            .bars
+            .iter()
+            .map(|bar| bar.beats.len() + bar.second_voice.len())
+            .sum::<usize>();
+        if written > WRITTEN_EVENT_LIMIT {
+            return Err(problem(
+                "gpProjectionLimit",
+                "The GP source expands to too many beats and notes.",
+            ));
+        }
         let bars = guitar
             .bars
             .iter()
@@ -96,14 +144,19 @@ impl Proof {
                     beats
                         .iter()
                         .map(|beat| {
-                            let [note] = beat.notes.as_slice() else {
-                                return Err(proof_issue(None));
+                            let tone = match beat.notes.as_slice() {
+                                [] => None,
+                                [note] => Some(source_tone(note)?),
+                                _ => return Err(proof_issue(None)),
                             };
-                            let (stop, written) = source_tone(note)?;
-                            Ok(Tone {
-                                value: beat.rhythm.written_value()?.0.into(),
-                                stop,
-                                written,
+                            let value = beat.rhythm.written_value()?.0.into();
+                            Ok(match tone {
+                                Some((stop, written)) => Written::Tone(Tone {
+                                    value,
+                                    stop,
+                                    written,
+                                }),
+                                None => Written::Rest(Rest { value, rest: true }),
                             })
                         })
                         .collect::<Result<Vec<_>, Issue>>()
@@ -184,7 +237,7 @@ impl Proof {
                 .enumerate()
                 .map(|(index, bar)| (index as u16, bar.key)))
             || usize::try_from(count).ok().is_none_or(|count| {
-                count > MAX_PROJECTION / 2
+                count > WRITTEN_EVENT_LIMIT
                     || count != staff.dynamics.len()
                     || count
                         != self
@@ -211,9 +264,9 @@ impl Proof {
             {
                 return Err(None);
             }
-            for (voice, (tones, events)) in bar.lanes.iter().zip(&mut lanes).enumerate() {
+            for (voice, (lane, events)) in bar.lanes.iter().zip(&mut lanes).enumerate() {
                 let mut onset = Rational::ZERO;
-                for (ordinal, tone) in tones.iter().enumerate() {
+                for (ordinal, written) in lane.iter().enumerate() {
                     let location = Location {
                         part: 1,
                         staff: 1,
@@ -222,23 +275,28 @@ impl Proof {
                         element: ordinal as u32 + 1,
                     };
                     let event = events.next().ok_or(Some(location))?;
-                    let [note] = event.notes.as_slice() else {
-                        return Err(Some(location));
+                    let same_notes = match (written, event.notes.as_slice()) {
+                        (Written::Rest(_), []) => true,
+                        (Written::Tone(tone), [note]) => {
+                            note.location == location
+                                && note.stop == Some(tone.stop)
+                                && note.written == Some(tone.written)
+                                && note.sound.is_none()
+                                && note.mark.is_none()
+                                && !note.tie_start
+                                && !note.tie_stop
+                        }
+                        _ => false,
                     };
-                    let value = WrittenValue::try_from(tone.value).map_err(|_| Some(location))?;
+                    let value =
+                        WrittenValue::try_from(written.value()).map_err(|_| Some(location))?;
                     let duration = value.length().value();
-                    if event.bar != index as u16
+                    if !same_notes
+                        || event.bar != index as u16
                         || event.onset != onset.into()
                         || event.length != duration.into()
-                        || event.value != tone.value
+                        || event.value != written.value()
                         || event.grace.is_some()
-                        || note.location != location
-                        || note.stop != Some(tone.stop)
-                        || note.written != Some(tone.written)
-                        || note.sound.is_some()
-                        || note.mark.is_some()
-                        || note.tie_start
-                        || note.tie_stop
                     {
                         return Err(Some(location));
                     }
@@ -310,6 +368,7 @@ struct Span {
 impl Bar {
     /// Source qualification and host allocation use the same exact, half-open
     /// spans. Disjoint ordered lanes allow a single merge across both streams.
+    /// One voice may be silent for the bar, but not both.
     fn validate(&self) -> Option<Rational> {
         KeySignature::new(self.key).ok()?;
         let length = TimeSignature::new(self.meter[0], self.meter[1])
@@ -323,6 +382,9 @@ impl Bar {
         let [first, second] = &self.lanes;
         let first = spans(first, limit)?;
         let second = spans(second, limit)?;
+        if first.is_empty() && second.is_empty() {
+            return None;
+        }
         let mut left = first.iter().peekable();
         let mut right = second.iter().peekable();
         while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
@@ -339,32 +401,35 @@ impl Bar {
     }
 }
 
-fn spans(tones: &[Tone], limit: i64) -> Option<Vec<Span>> {
-    if tones.len() > EDITABLE_EVENTS_PER_BAR {
+/// Every event takes its written time. Only a tone holds a string and a key.
+fn spans(lane: &[Written], limit: i64) -> Option<Vec<Span>> {
+    if lane.len() > EDITABLE_EVENTS_PER_BAR {
         return None;
     }
     let mut start = 0i64;
-    let spans = tones
-        .iter()
-        .map(|tone| {
-            let value = WrittenValue::try_from(tone.value).ok()?;
-            if value.tuplet().is_some() || value.dots() > 2 {
-                return None;
-            }
-            let end = start.checked_add(ticks(value.length().value())?)?;
+    let mut spans = Vec::with_capacity(lane.len());
+    for written in lane {
+        let value = WrittenValue::try_from(written.value()).ok()?;
+        if value.tuplet().is_some() || value.dots() > 2 {
+            return None;
+        }
+        let end = start.checked_add(ticks(value.length().value())?)?;
+        if end > limit {
+            return None;
+        }
+        if let Written::Tone(tone) = written {
             let midi = midi_at_stop(tone.stop)?;
-            if end > limit || tone.written.spelled()?.midi() != midi + 12 {
+            if tone.written.spelled()?.midi() != midi + 12 {
                 return None;
             }
-            let span = Span {
+            spans.push(Span {
                 start,
                 end,
                 string: tone.stop.string,
                 midi,
-            };
-            start = end;
-            Some(span)
-        })
-        .collect::<Option<Vec<_>>>()?;
+            });
+        }
+        start = end;
+    }
     (start == limit).then_some(spans)
 }

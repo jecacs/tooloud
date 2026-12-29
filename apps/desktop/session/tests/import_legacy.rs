@@ -908,3 +908,505 @@ fn legacy_review_lifetime_and_edited_preview_survive_save_and_checked_reopen() {
         plan(&mut host, &reopened["page"], 66, frame);
     }
 }
+
+/// One GPIF in a plain and in a compressed Guitar Pro 6 file.
+fn containers(xml: &str) -> [Vec<u8>; 2] {
+    let plain = filesystem(&[("score.gpif", xml.as_bytes())]);
+    let packed = compressed(&plain, &[]);
+    [plain, packed]
+}
+
+fn open_strings() -> &'static str {
+    std::str::from_utf8(SCORE).unwrap()
+}
+
+/// The same chord with the high string sounding again on beat 2.
+fn repeated_string() -> String {
+    open_strings()
+        .replace("<Beats>0 1</Beats>", "<Beats>0 2 1</Beats>")
+        .replace("<AugmentationDot count=\"1\"/>", "")
+        .replace(
+            "</Beat>\n  </Beats>",
+            "</Beat>\n    <Beat id=\"2\"><Dynamic>F</Dynamic><Rhythm ref=\"0\"/><Notes>0</Notes></Beat>\n  </Beats>",
+        )
+}
+
+fn beat(xml: &str, id: u8, added: &str) -> String {
+    define(xml, "Beat", id, added)
+}
+
+fn note(xml: &str, id: u8, added: &str) -> String {
+    define(xml, "Note", id, added)
+}
+
+fn define(xml: &str, element: &str, id: u8, added: &str) -> String {
+    let start = xml.find(&format!("<{element} id=\"{id}\">")).unwrap();
+    let end = xml[start..].find(&format!("</{element}>")).unwrap();
+    let mut edited = xml.to_owned();
+    edited.insert_str(start + end, added);
+    edited
+}
+
+fn on_note(strength: &str) -> String {
+    format!("<Vibrato>{strength}</Vibrato>")
+}
+
+fn on_beat(strength: &str) -> String {
+    format!(
+        "<Properties><Property name=\"VibratoWTremBar\"><Strength>{strength}</Strength></Property></Properties>"
+    )
+}
+
+fn declares(gestures: &str) -> String {
+    format!(
+        "This track declares {gestures}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration."
+    )
+}
+
+fn at_beat(element: u32) -> Location {
+    Location {
+        part: 1,
+        staff: 1,
+        voice: 1,
+        measure: 1,
+        element,
+    }
+}
+
+/// Code, location, first-cause flag and text of one loss.
+type Row<'a> = (&'a str, Option<Location>, bool, &'a str);
+
+/// The whole review in its order.
+fn rows(result: &Prepared) -> Vec<Row<'_>> {
+    let report = &result.report;
+    assert_eq!((report.fatal, report.omitted), (0, 0));
+    assert_eq!(report.losses as usize, report.diagnostics.len());
+    report
+        .diagnostics
+        .iter()
+        .map(|item| {
+            (
+                item.code.as_str(),
+                item.location,
+                item.review_only_cause,
+                item.message.as_str(),
+            )
+        })
+        .collect()
+}
+
+/// The given losses, then what the review of the GP6 exercise adds with its
+/// tempo and written levels.
+fn review_only<'a>(blocking: &[Row<'a>], levels: usize) -> Vec<Row<'a>> {
+    let guitar = Location {
+        part: 1,
+        ..Location::default()
+    };
+    let opening = Location {
+        measure: 1,
+        ..Location::default()
+    };
+    let mut rows = blocking.to_vec();
+    rows.extend([
+        (
+            "gpStaticSound",
+            Some(guitar),
+            false,
+            "The editor leaves the original guitar preset and static mixer settings behind.",
+        ),
+        (
+            "gpInferredSpelling",
+            Some(at_beat(1)),
+            false,
+            "Written spelling is derived from the GP6 stop and key when the source supplies no separate spelling.",
+        ),
+        (
+            "tempoDisplay",
+            Some(opening),
+            false,
+            "Written tempo is preserved. The editor cannot show it.",
+        ),
+    ]);
+    let level = "The editor cannot draw this preserved dynamic marking.";
+    rows.extend(vec![
+        ("dynamicDisplay", Some(opening), false, level);
+        levels
+    ]);
+    rows
+}
+
+/// Source beat, string, fret and MIDI key of every tone in the projection.
+fn tones(result: &Prepared) -> Vec<(u32, u8, u8, u8)> {
+    let project = result.project.as_ref().unwrap();
+    let mut tones: Vec<_> = result
+        .associations
+        .iter()
+        .map(|source| {
+            let note = project.describe_note(source.note).unwrap();
+            let stop = note.fingering().unwrap();
+            (
+                source.location.element,
+                stop.string().get(),
+                stop.fret().get(),
+                note.midi().unwrap(),
+            )
+        })
+        .collect();
+    tones.sort_unstable();
+    tones
+}
+
+#[test]
+fn gp6_vibrato_review_names_both_gestures_and_their_strengths() {
+    let controls = containers(open_strings()).map(|clean| worker("vibrato.gpx", &clean));
+    for (note_strength, bar_strength, gestures) in [
+        ("", "", ""),
+        ("Slight", "", "note vibrato (Slight)"),
+        ("Wide", "", "note vibrato (Wide)"),
+        ("", "Slight", "tremolo-bar vibrato (Slight)"),
+        ("", "Wide", "tremolo-bar vibrato (Wide)"),
+        (
+            "Slight",
+            "Slight",
+            "note vibrato (Slight) and tremolo-bar vibrato (Slight)",
+        ),
+        (
+            "Slight",
+            "Wide",
+            "note vibrato (Slight) and tremolo-bar vibrato (Wide)",
+        ),
+        (
+            "Wide",
+            "Slight",
+            "note vibrato (Wide) and tremolo-bar vibrato (Slight)",
+        ),
+        (
+            "Wide",
+            "Wide",
+            "note vibrato (Wide) and tremolo-bar vibrato (Wide)",
+        ),
+    ] {
+        let mut source = open_strings().to_owned();
+        if !note_strength.is_empty() {
+            source = note(&source, 0, &on_note(note_strength));
+        }
+        if !bar_strength.is_empty() {
+            source = beat(&source, 0, &on_beat(bar_strength));
+        }
+        for (input, control) in containers(&source).iter().zip(&controls) {
+            let wire = worker("vibrato.gpx", input);
+            for fact in ["/score", "/report/capabilities"] {
+                assert_eq!(wire.pointer(fact), control.pointer(fact), "{fact}");
+            }
+            let result = prepare(wire);
+            assert_eq!(result.report.source.format, SourceFormat::Gp6);
+            assert_eq!(tones(&result), [(1, 1, 0, 64), (1, 6, 0, 40)]);
+            assert_eq!(result.report.editable, gestures.is_empty());
+            if !gestures.is_empty() {
+                let text = declares(gestures);
+                assert_eq!(
+                    rows(&result),
+                    review_only(&[("gpVibrato", Some(at_beat(1)), true, &text)], 2)
+                );
+            }
+        }
+    }
+}
+
+/// The same score with its beats, notes and chord tones declared in the
+/// opposite order.
+fn reversed(xml: &str) -> String {
+    let mut edited = xml.replace("<Notes>0 1</Notes>", "<Notes>1 0</Notes>");
+    for (table, item) in [("Beats", "</Beat>"), ("Notes", "</Note>")] {
+        let (head, rest) = edited.rsplit_once(&format!("<{table}>")).unwrap();
+        let (body, tail) = rest.split_once(&format!("</{table}>")).unwrap();
+        let mut definitions: Vec<_> = body.split_inclusive(item).collect();
+        definitions.reverse();
+        let body = definitions.concat();
+        edited = format!("{head}<{table}>{body}</{table}>{tail}");
+    }
+    assert_ne!(edited, xml);
+    edited
+}
+
+#[test]
+fn gp6_vibrato_review_follows_written_beats_in_any_source_order() {
+    let chord = repeated_string();
+    assert!(
+        parse("clean.gpx", &containers(&chord)[0]).report.editable,
+        "the unmarked exercise must open"
+    );
+    // Beat 1 keeps the low string. The high string is first reached on beat 2.
+    let apart = chord.replace("<Notes>0 1</Notes>", "<Notes>1</Notes>");
+    let (slight, wide) = (on_note("Slight"), on_note("Wide"));
+    let (bar_slight, bar_wide) = (on_beat("Slight"), on_beat("Wide"));
+    let both_bar = bar_wide.replace(
+        "</Properties>",
+        "<Property name=\"VibratoWTremBar\"><Strength>Slight</Strength></Property></Properties>",
+    );
+    for (source, element, gestures) in [
+        // Two tones of one chord.
+        (
+            note(&note(&chord, 0, &wide), 1, &slight),
+            1,
+            "note vibrato (Slight, Wide)",
+        ),
+        // One marked definition with two attacks.
+        (note(&chord, 0, &wide), 1, "note vibrato (Wide)"),
+        // One gesture on each of two beats.
+        (
+            beat(&note(&chord, 1, &wide), 2, &bar_slight),
+            1,
+            "note vibrato (Wide) and tremolo-bar vibrato (Slight)",
+        ),
+        (
+            beat(&note(&apart, 0, &slight), 0, &bar_wide),
+            1,
+            "note vibrato (Slight) and tremolo-bar vibrato (Wide)",
+        ),
+        // Only the later beat is marked.
+        (note(&apart, 0, &slight), 2, "note vibrato (Slight)"),
+        (beat(&chord, 2, &bar_wide), 2, "tremolo-bar vibrato (Wide)"),
+        // Competing strengths in one place.
+        (
+            note(&chord, 0, &[&*wide, &*slight].concat()),
+            1,
+            "note vibrato (Slight, Wide)",
+        ),
+        (
+            beat(&chord, 0, &both_bar),
+            1,
+            "tremolo-bar vibrato (Slight, Wide)",
+        ),
+        // Every strength in both places.
+        (
+            beat(
+                &beat(&note(&note(&chord, 0, &slight), 1, &wide), 0, &bar_wide),
+                2,
+                &bar_slight,
+            ),
+            1,
+            "note vibrato (Slight, Wide) and tremolo-bar vibrato (Slight, Wide)",
+        ),
+    ] {
+        let text = declares(gestures);
+        for xml in [reversed(&source), source] {
+            for input in containers(&xml) {
+                let result = parse("vibrato.gpx", &input);
+                assert!(!result.report.editable);
+                assert_eq!(
+                    rows(&result),
+                    review_only(&[("gpVibrato", Some(at_beat(element)), true, &text)], 3)
+                );
+                let tones = tones(&result);
+                assert!(tones.contains(&(1, 6, 0, 40)) && tones.contains(&(2, 1, 0, 64)));
+            }
+        }
+    }
+}
+
+#[test]
+fn gp6_unrecognized_vibrato_keeps_its_profile_loss_and_never_takes_the_location() {
+    const NOTE_PROFILE: &str =
+        "GP note markings or techniques outside pitches and positions are excluded.";
+    const BEAT_PROFILE: &str = "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.";
+    let clean = repeated_string();
+    let bar = Location {
+        voice: 0,
+        ..at_beat(0)
+    };
+    for (source, profile) in [
+        (note(&clean, 0, "<Vibrato/>"), NOTE_PROFILE),
+        (note(&clean, 0, &on_note("private-value")), NOTE_PROFILE),
+        (
+            note(&clean, 0, "<Vibrato Strength=\"Wide\">Slight</Vibrato>"),
+            NOTE_PROFILE,
+        ),
+        (
+            beat(
+                &clean,
+                0,
+                "<Properties><Property name=\"VibratoWTremBar\"/></Properties>",
+            ),
+            BEAT_PROFILE,
+        ),
+        (beat(&clean, 0, &on_beat("private-value")), BEAT_PROFILE),
+        (
+            beat(&clean, 0, &on_beat("Slight</Strength><Strength>Wide")),
+            BEAT_PROFILE,
+        ),
+    ] {
+        let known = beat(&source, 2, &on_beat("Wide"));
+        let text = declares("tremolo-bar vibrato (Wide)");
+        for (alone, known) in containers(&source).iter().zip(containers(&known)) {
+            let alone = parse("vibrato.gpx", alone);
+            assert!(!alone.report.editable);
+            assert_eq!(
+                rows(&alone),
+                review_only(&[("gpProfile", Some(bar), true, profile)], 3)
+            );
+            // A known declaration on beat 2 brings its own loss at its own beat.
+            let known = parse("vibrato.gpx", &known);
+            assert!(!known.report.editable);
+            assert_eq!(
+                rows(&known),
+                review_only(
+                    &[
+                        ("gpVibrato", Some(at_beat(2)), true, &text),
+                        ("gpProfile", Some(bar), false, profile),
+                    ],
+                    3
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn gp6_vibrato_keeps_the_separate_dead_note_loss() {
+    let dead = open_strings().replace(
+        "<Property name=\"String\"><String>0</String></Property>",
+        "<Property name=\"String\"><String>0</String></Property><Property name=\"Muted\"><Enable/></Property>",
+    );
+    let marked = beat(&note(&dead, 0, &on_note("Wide")), 0, &on_beat("Slight"));
+    let text = declares("note vibrato (Wide) and tremolo-bar vibrato (Slight)");
+    for (dead, marked) in containers(&dead).iter().zip(containers(&marked)) {
+        let dead = parse("dead.gpx", dead);
+        assert!(dead.report.editable, "{:?}", dead.report);
+        diagnostic(&dead, "gpDeadPreview");
+        let marked = parse("vibrato.gpx", &marked);
+        assert!(!marked.report.editable);
+        assert_eq!(
+            rows(&marked),
+            review_only(
+                &[
+                    ("gpVibrato", Some(at_beat(1)), true, &text),
+                    (
+                        "gpDead",
+                        Some(at_beat(1)),
+                        false,
+                        "Dead notes require a qualified Guitar Pro 6 filesystem or an explicitly identified Guitar Pro 7 or 8 score.",
+                    ),
+                ],
+                2
+            )
+        );
+    }
+}
+
+#[test]
+fn a_gp5_vibrato_flag_keeps_its_general_loss() {
+    let control = gp5(10, 96, true);
+    let clean = parse("clean.gp5", &control.bytes);
+    assert!(clean.report.editable, "{:?}", clean.report);
+    // The note gains an effect record that holds only the vibrato flag.
+    let mut marked = control.bytes;
+    marked[control.note] |= 8;
+    marked.splice(control.note + 4..control.note + 4, [0, 0x40]);
+    let result = parse("vibrato.gp5", &marked);
+    assert_eq!(result.report.source.format, SourceFormat::Gp5);
+    assert!(!result.report.editable);
+    assert_eq!(
+        rows(&result)[0],
+        (
+            "gpProfile",
+            Some(at_beat(1)),
+            true,
+            "A GP5 note must include a fret and use only ordinary-note flags for editing.",
+        )
+    );
+}
+
+#[test]
+fn a_denied_gp6_vibrato_review_keeps_the_edited_score_and_its_undo() {
+    let marked = beat(
+        &note(open_strings(), 0, &on_note("Slight")),
+        0,
+        &on_beat("Wide"),
+    );
+    let request = json!({
+        "first":1, "count":1, "step":{"base":"quarter","dots":0,"tuplet":null},
+        "staff":null, "voice":1, "caret":null,
+    });
+    let open = json!({"call":"open", "score":"guitar", "page":request});
+    for (clean, marked) in containers(open_strings()).iter().zip(containers(&marked)) {
+        let mut host = Host::default();
+        let opened = call(&mut host, open.clone());
+        let session = &opened["score"]["session"];
+        let submit = |from: &Value, id, action: Value| {
+            json!({
+                "call":"submit", "page":request,
+                "intent":{
+                    "session":session, "expected":from["score"]["revision"],
+                    "operation":operation(id), "action":action,
+                },
+            })
+        };
+        let insert = json!({"do":"edit", "edits":[{
+            "do":"insertFret",
+            "at":{
+                "staff":opened["staff"], "voice":1,
+                "measure":opened["score"]["measures"][0]["measure"], "onset":"0",
+            },
+            "value":{"base":"quarter","dots":0}, "stop":{"string":1,"fret":5},
+        }]});
+        call(&mut host, submit(&opened, 1, insert));
+        let read = json!({"call":"read", "session":session, "page":request});
+        let edited = call(&mut host, read.clone());
+        assert_eq!(edited["canUndo"], true);
+
+        let token = start(&mut host, &edited, "vibrato.gpx", &marked);
+        let report = review(&mut host, &token);
+        assert_eq!(report["editable"], false);
+        assert_eq!(report["source"]["contentId"], source_id(&marked));
+        assert_eq!(
+            report["diagnostics"][0],
+            json!({
+                "severity":"loss", "code":"gpVibrato",
+                "message":"This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.",
+                "location":{"part":1,"staff":1,"voice":1,"measure":1,"element":1},
+                "reviewOnlyCause":true,
+            })
+        );
+        let accept = json!({"call":"importAccept", "token":token, "operation":operation(2)});
+        assert_eq!(
+            answer(&mut host, accept.clone())["error"]["reason"],
+            "importNotEditable"
+        );
+        assert_eq!(call(&mut host, read.clone()), edited);
+        call(&mut host, json!({"call":"importCancel", "token":token}));
+        for late in [json!({"call":"importStatus", "token":token}), accept] {
+            assert_eq!(answer(&mut host, late)["error"]["reason"], "staleImport");
+        }
+        assert_eq!(call(&mut host, read), edited);
+        assert!(host.imported_source().is_none());
+        let undone = call(&mut host, submit(&edited, 3, json!({"do":"undo"})));
+        assert_eq!(undone["reply"]["result"], "done", "{undone}");
+        assert_eq!(undone["page"]["score"]["parts"], opened["score"]["parts"]);
+        assert_eq!(undone["page"]["canUndo"], false);
+        assert_eq!(undone["page"]["canRedo"], true);
+
+        let mut host = Host::default();
+        let scratch = call(&mut host, open.clone());
+        let token = start(&mut host, &scratch, "clean.gpx", clean);
+        assert_eq!(review(&mut host, &token)["editable"], true);
+        let accept = json!({"call":"importAccept", "token":token, "operation":operation(1)});
+        let page = call(&mut host, accept)["page"].clone();
+        let cells = &page["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"];
+        let mut stops: Vec<_> = cells[0]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|note| {
+                let part = |value: &Value| value.as_u64().unwrap();
+                (
+                    part(&note["stop"]["string"]),
+                    part(&note["stop"]["fret"]),
+                    part(&note["midi"]),
+                )
+            })
+            .collect();
+        stops.sort_unstable();
+        assert_eq!(stops, [(1, 0, 64), (6, 0, 40)]);
+    }
+}
