@@ -656,7 +656,11 @@ pub(in crate::import) struct GpQualification {
     pub blank_suffix: Option<GpBlankSuffix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electric_setup: Option<GpElectricSetup>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "pair::optional_proof",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub paired_voices: Option<pair::Proof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changing_dynamics: Option<dynamics::Proof>,
@@ -738,13 +742,18 @@ impl GpQualification {
             }
             _ => false,
         };
-        if !tempo_matches
-            || (multipart || self.blank_suffix.is_some() || self.ties.is_some())
-                && !Self::shared_keys_match(first, additional, data.bars.len())
+        if !tempo_matches {
+            return Err(None);
+        }
+        let paired_voices = self.paired_voices.as_ref();
+        if let Some(proof) = paired_voices.filter(|_| multipart) {
+            proof.check_keys(data)?;
+        } else if (multipart || self.blank_suffix.is_some() || self.ties.is_some())
+            && !Self::shared_keys_match(first, additional, data.bars.len())
         {
             return Err(None);
         }
-        if let Some(proof) = &self.paired_voices {
+        if let Some(proof) = paired_voices {
             return proof.check(data, candidate, self);
         }
         let allow_ties = self.ties.is_some();

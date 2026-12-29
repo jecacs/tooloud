@@ -20,6 +20,7 @@ pub(super) struct BeatSource<'a> {
     pub node: &'a Node,
     pub rhythm: (&'a str, &'a Node),
     pub notes: Vec<(&'a str, &'a Node)>,
+    explicit_dynamic: bool,
 }
 
 pub(super) struct Graph<'a> {
@@ -27,6 +28,7 @@ pub(super) struct Graph<'a> {
     pub measures: Vec<Vec<StaffBar<'a>>>,
     pub has_orphans: bool,
     pub blank_start: Option<Location>,
+    pub paired: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,7 @@ impl<'a> Graph<'a> {
         track_count: usize,
         allow_blank_suffix: bool,
         allow_pair: bool,
+        mixed_out: &mut bool,
     ) -> Result<Self, Issue> {
         let definitions = Definitions {
             bars: by_id(required(root, "Bars")?, "Bar")?,
@@ -51,14 +54,37 @@ impl<'a> Graph<'a> {
             notes: by_id(required(root, "Notes")?, "Note")?,
             rhythms: by_id(required(root, "Rhythms")?, "Rhythm")?,
         };
-        let mut used = Reachability::default();
+        let multipart = track_count > 1;
+        // Look only at the bounded opening row to select diagnostic and budget
+        // policy. The main walk still checks every reference and its owner.
+        let mixed = multipart
+            && allow_pair
+            && master_bars.first().is_some_and(|bar| {
+                refs(bar, "Bars").is_ok_and(|ids| {
+                    ids.take(track_count).any(|id| {
+                        definitions.bars.get(id).is_some_and(|bar| {
+                            refs(bar, "Voices").is_ok_and(|mut ids| {
+                                ids.next().is_some_and(|id| id != "-1")
+                                    && ids.next().is_some_and(|id| id != "-1")
+                            })
+                        })
+                    })
+                })
+            });
+        *mixed_out = mixed;
+        let mut used = Reachability {
+            mixed: mixed.then(MixedLimits::default),
+            ..Reachability::default()
+        };
         let mut measures = Vec::with_capacity(master_bars.len());
         let mut blank_start = None;
-        let mut pairing = if allow_pair {
+        let initial = if allow_pair {
             Pairing::Eligible
         } else {
             Pairing::Single
         };
+        let mut pairing = vec![initial; track_count];
+        let mut paired = false;
         for (measure, master_bar) in master_bars.iter().enumerate() {
             if master_bar.name != "MasterBar" {
                 return Err(problem(
@@ -85,15 +111,18 @@ impl<'a> Graph<'a> {
                     &definitions,
                     id,
                     location,
-                    track_count > 1,
-                    allow_blank_suffix && location.measure > 1,
-                    pairing,
+                    multipart,
+                    allow_blank_suffix && !mixed && location.measure > 1,
+                    pairing[index],
                 )?;
-                pairing = if bar.second_voice.is_some() {
-                    Pairing::Required
-                } else {
-                    Pairing::Single
-                };
+                if location.measure == 1 {
+                    pairing[index] = if bar.second_voice.is_some() {
+                        paired = true;
+                        Pairing::Required
+                    } else {
+                        Pairing::Single
+                    };
+                }
                 measure.push(bar);
             }
             if measure.len() != track_count {
@@ -104,34 +133,50 @@ impl<'a> Graph<'a> {
                 };
                 return Err(bar_count().at(location));
             }
-            let first_blank = measure.iter().position(|bar| bar.voice.is_none());
-            match (blank_start, first_blank) {
-                (Some(first), None) => return Err(missing_first_voice().at(first)),
-                (_, Some(part)) => {
-                    let first = Location {
-                        part: part as u16 + 1,
-                        staff: 1,
-                        ..location
-                    };
-                    if part != 0 || measure.iter().any(|bar| bar.voice.is_some()) {
-                        return Err(missing_first_voice().at(blank_start.unwrap_or(first)));
+            if !mixed {
+                let first_blank = measure.iter().position(|bar| bar.voice.is_none());
+                match (blank_start, first_blank) {
+                    (Some(first), None) => return Err(missing_first_voice().at(first)),
+                    (_, Some(part)) => {
+                        let first = Location {
+                            part: part as u16 + 1,
+                            staff: 1,
+                            ..location
+                        };
+                        if part != 0 || measure.iter().any(|bar| bar.voice.is_some()) {
+                            return Err(missing_first_voice().at(blank_start.unwrap_or(first)));
+                        }
+                        blank_start.get_or_insert(first);
                     }
-                    blank_start.get_or_insert(first);
+                    (None, None) => {}
                 }
-                (None, None) => {}
             }
             measures.push(measure);
+        }
+        // Check authored references and ownership first. A missing slot can
+        // itself orphan a definition, so its profile issue precedes orphans.
+        if let Some(issue) = used.profile_issue {
+            return Err(issue);
         }
         let has_orphans = used.bars.len() != definitions.bars.len()
             || used.voices.len() != definitions.voices.len()
             || used.beats.len() != definitions.beats.len()
             || used.notes.len() != definitions.notes.len()
             || used.rhythms.len() != definitions.rhythms.len();
+        // Unreachable definitions and malformed references remain earlier
+        // failures than the stricter budgets of the qualified profile.
+        if !has_orphans
+            && let Some(limits) = used.mixed
+            && let Some(issue) = limits.exceeded
+        {
+            return Err(issue);
+        }
         Ok(Self {
             beats: used.beats,
             measures,
             has_orphans,
             blank_start,
+            paired,
         })
     }
 }
@@ -158,6 +203,54 @@ struct Reachability<'a> {
     notes: BTreeSet<&'a str>,
     rhythms: BTreeSet<&'a str>,
     occurrences: usize,
+    mixed: Option<MixedLimits>,
+    profile_issue: Option<Issue>,
+}
+
+#[derive(Default)]
+struct MixedLimits {
+    written: usize,
+    dynamics: [usize; GP_TRACK_LIMIT],
+    exceeded: Option<Issue>,
+}
+
+impl MixedLimits {
+    fn count(&mut self, beat: &BeatSource<'_>, location: Location) {
+        if self.exceeded.is_none() {
+            self.exceeded = self.check(beat, location).err();
+        }
+    }
+
+    fn check(&mut self, beat: &BeatSource<'_>, location: Location) -> Result<(), Issue> {
+        if location.element as usize > EDITABLE_EVENTS_PER_BAR {
+            return Err(problem(
+                "gpProjectionLimit",
+                "A paired GP voice has too many written events in one bar.",
+            )
+            .at(location));
+        }
+        self.written = self
+            .written
+            .checked_add(beat.notes.len().max(1))
+            .filter(|&written| written <= pair::WRITTEN_EVENT_LIMIT)
+            .ok_or_else(|| {
+                problem(
+                    "gpProjectionLimit",
+                    "The paired GP score expands to too many written tones and rests.",
+                )
+            })?;
+        let dynamics = &mut self.dynamics[usize::from(location.part) - 1];
+        // Each mark already consumes one of the checked written events.
+        *dynamics += usize::from(beat.explicit_dynamic);
+        if *dynamics > librecompose_project_core::Staff::MAX_DYNAMICS {
+            return Err(problem(
+                "gpProjectionLimit",
+                "A paired GP staff has too many explicit dynamic marks.",
+            )
+            .at(location));
+        }
+        Ok(())
+    }
 }
 
 impl<'a> Reachability<'a> {
@@ -178,6 +271,9 @@ impl<'a> Reachability<'a> {
                 ));
             }
             let node = lookup(&definitions.bars, id)?;
+            if self.mixed.is_some() {
+                return self.read_mixed_bar(definitions, node, location, pairing);
+            }
             let mut voices = refs(node, "Voices")?;
             let first = voices.next().filter(|id| *id != "-1");
             let Some(voice_id) = first else {
@@ -222,6 +318,64 @@ impl<'a> Reachability<'a> {
         result.map_err(|issue| located(issue, location))
     }
 
+    fn read_mixed_bar(
+        &mut self,
+        definitions: &Definitions<'a>,
+        node: &'a Node,
+        location: Location,
+        pairing: Pairing,
+    ) -> Result<StaffBar<'a>, Issue> {
+        let mut slots = refs(node, "Voices")?;
+        let first = slots.next().filter(|id| *id != "-1");
+        let second = slots.next().filter(|id| *id != "-1");
+        let paired = second.is_some();
+        let at_slot = |voice| Location { voice, ..location };
+        let occupied = |at| {
+            problem(
+                "gpVoice",
+                "A GP guitar needs the same occupied Voice 1 or Voices 1 and 2 slots in every bar.",
+            )
+            .at(at)
+        };
+        let extras = slots.clone().enumerate().filter(|&(_, id)| id != "-1");
+        let extra_slot = |index| at_slot(u8::try_from(index + 3).unwrap_or(0));
+        if self.profile_issue.is_none() {
+            self.profile_issue = if first.is_none() {
+                Some(missing_first_voice().at(at_slot(1)))
+            } else if (pairing == Pairing::Required && !paired)
+                || (pairing == Pairing::Single && paired)
+            {
+                Some(occupied(at_slot(2)))
+            } else if let Some((index, _)) = extras.clone().next() {
+                Some(occupied(extra_slot(index)))
+            } else if paired && !slots.eq(["-1", "-1"]) {
+                Some(problem(
+                    "gpVoice",
+                    "A paired GP staff bar needs exactly four slots, ending in two inactive slots.",
+                ).at(location))
+            } else {
+                None
+            };
+        }
+
+        let voice = first
+            .map(|id| self.read_voice(definitions, id, 1, location, true, paired))
+            .transpose()?;
+        let second_voice = second
+            .map(|id| self.read_voice(definitions, id, 2, location, true, paired))
+            .transpose()?;
+        // Check the IDs of unsupported slots. Their contents are not lanes of
+        // the profile and never enter the occurrence lists or reader input.
+        for (index, id) in extras {
+            lookup(&definitions.voices, id).map_err(|issue| issue.at(extra_slot(index)))?;
+        }
+        Ok(StaffBar {
+            node,
+            voice,
+            second_voice,
+        })
+    }
+
     fn read_voice(
         &mut self,
         definitions: &Definitions<'a>,
@@ -231,32 +385,50 @@ impl<'a> Reachability<'a> {
         multipart: bool,
         paired: bool,
     ) -> Result<&'a Node, Issue> {
+        let voice_location = Location {
+            voice: ordinal,
+            ..location
+        };
         if !self.voices.insert(voice_id) {
-            if paired {
+            if paired || self.mixed.is_some() {
                 return Err(problem(
                     "gpVoice",
                     "A paired GP staff bar reuses a voice definition.",
                 )
-                .at(Location {
-                    voice: ordinal,
-                    ..location
-                }));
+                .at(voice_location));
             }
             return Err(problem(
                 "gpVoice",
                 "A GP staff bar reuses the first voice of another staff bar.",
             ));
         }
-        let voice = lookup(&definitions.voices, voice_id)?;
-        let mut beats = refs(voice, "Beats")?.peekable();
+        let locate = |issue| {
+            if self.mixed.is_some() {
+                located(issue, voice_location)
+            } else {
+                issue
+            }
+        };
+        let voice = lookup(&definitions.voices, voice_id).map_err(locate)?;
+        let mut beats = refs(voice, "Beats").map_err(locate)?.peekable();
         if (multipart || paired) && beats.peek().is_none() {
+            if self.mixed.is_some() {
+                self.profile_issue.get_or_insert_with(|| {
+                    problem(
+                        "gpEmptyBeat",
+                        "A GP voice needs written notes or rests for each staff bar.",
+                    )
+                    .at(voice_location)
+                });
+                return Ok(voice);
+            }
             if paired {
                 return Err(super::super::pair::ineligible());
             }
-            return Err(problem(
+            return Err(locate(problem(
                 "gpEmptyBeat",
                 "A GP voice needs written notes or rests for each staff bar.",
-            ));
+            )));
         }
         for (index, id) in beats.enumerate() {
             let beat_location = Location {
@@ -266,6 +438,9 @@ impl<'a> Reachability<'a> {
             };
             self.read_beat(definitions, id)
                 .map_err(|issue| issue.at(beat_location))?;
+            if let Some(mixed) = &mut self.mixed {
+                mixed.count(&self.beats[id], beat_location);
+            }
         }
         Ok(voice)
     }
@@ -310,19 +485,23 @@ impl<'a> Reachability<'a> {
                 node: beat,
                 rhythm: (rhythm, rhythm_node),
                 notes,
+                explicit_dynamic: self.mixed.is_some() && beat.child("Dynamic").is_some(),
             },
         );
         Ok(())
     }
 
     fn count_occurrences(&mut self, count: usize) -> Result<(), Issue> {
-        self.occurrences += count;
-        if self.occurrences > MAX_PROJECTION {
-            return Err(problem(
-                "gpProjectionLimit",
-                "The GP source expands to too many beats and notes.",
-            ));
-        }
+        self.occurrences = self
+            .occurrences
+            .checked_add(count)
+            .filter(|&total| total <= MAX_PROJECTION)
+            .ok_or_else(|| {
+                problem(
+                    "gpProjectionLimit",
+                    "The GP source expands to too many beats and notes.",
+                )
+            })?;
         Ok(())
     }
 }

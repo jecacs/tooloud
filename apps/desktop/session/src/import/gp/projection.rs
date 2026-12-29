@@ -154,7 +154,18 @@ pub(super) struct Child {
 
 pub(super) enum PairChild {
     Dynamic(Location),
+    Rest(Location),
     Note { source: Location, consumed: bool },
+}
+
+impl Child {
+    pub fn pair_location(&self) -> Option<Location> {
+        Some(match self.pair.as_ref()? {
+            PairChild::Dynamic(source)
+            | PairChild::Rest(source)
+            | PairChild::Note { source, .. } => *source,
+        })
+    }
 }
 
 impl Projection {
@@ -212,6 +223,7 @@ pub(super) fn score_xml(
     if source.map_or(scores.len() != 1, |tracks| tracks.len() != scores.len()) {
         return Err(disagrees());
     }
+    let paired = source.is_some_and(super::has_pair);
     let mut xml = String::from("<score-partwise version=\"4.0\"><part-list>");
     for part in 1..=scores.len() {
         let _ = write!(xml, "<score-part id=\"guitar-{part}\"><part-name>Guitar");
@@ -278,7 +290,16 @@ pub(super) fn score_xml(
                 .at(location));
             }
             let source_bar = track.map(|track| &track.bars[index]);
-            if let Some(raw) = source_bar.filter(|raw| !raw.second_voice.is_empty()) {
+            let source_second = source_bar
+                .map(|raw| raw.second_voice.len())
+                .filter(|&count| count != 0);
+            if bar.second_voice.as_ref().map(Vec::len) != source_second {
+                return Err(disagrees().at(Location {
+                    voice: if paired && scores.len() > 1 { 2 } else { 1 },
+                    ..location
+                }));
+            }
+            if let Some(raw) = source_bar.filter(|_| paired) {
                 if let Some((base, groups)) = &raw.beaming {
                     active_beaming = raw.beaming.as_ref();
                     let group_id = groups
@@ -299,8 +320,9 @@ pub(super) fn score_xml(
                     .at(location));
                 }
             }
+            let source = source_bar.map(|bar| SourceMeasure { bar, paired });
             let (children, length) = measure(
-                &mut xml, score, location, bar, source_bar, options, &mut ties,
+                &mut xml, score, location, bar, source, options, &mut ties,
             )
             .map_err(|issue| {
                 if issue.location.is_some() {
@@ -345,12 +367,17 @@ pub(super) fn score_xml(
     Ok(Projection { xml, children })
 }
 
+struct SourceMeasure<'a> {
+    bar: &'a SourceBar,
+    paired: bool,
+}
+
 fn measure(
     xml: &mut String,
     score: &Score,
     location: Location,
     bar: &Bar,
-    source: Option<&SourceBar>,
+    source: Option<SourceMeasure<'_>>,
     options: Options,
     ties: &mut BTreeMap<Address, Tone>,
 ) -> Result<(Vec<Child>, Rational), Issue> {
@@ -360,6 +387,8 @@ fn measure(
         written_vibrato,
         written_bends,
     } = options;
+    let paired = source.as_ref().is_some_and(|source| source.paired);
+    let source = source.map(|source| source.bar);
     let beats = if source.is_some_and(|source| source.blank) {
         if !bar.empty_placeholder
             || !matches!(bar.beats.as_slice(), [beat] if beat.empty
@@ -388,10 +417,7 @@ fn measure(
     }
     let second = bar.second_voice.as_deref().unwrap_or_default();
     let raw_second = source.map_or(&[][..], |raw| &raw.second_voice);
-    let paired = !raw_second.is_empty();
-    if second.len() != raw_second.len() || paired != bar.second_voice.is_some() {
-        return Err(disagrees());
-    }
+    let has_second = !second.is_empty();
     let raw_first = source.map(|source| source.beats.as_slice());
     let lanes = [(beats, raw_first), (second, Some(raw_second))];
     let meter = TimeSignature::new(bar.meter[0], bar.meter[1])
@@ -532,6 +558,9 @@ fn measure(
     if paired {
         let mut scoped = BTreeMap::new();
         for (index, ((lane, raw), values)) in lanes.iter().zip(&values).enumerate() {
+            if index == 1 && !has_second {
+                break;
+            }
             let mut onset = Rational::ZERO;
             let voice = index as u8 + 1;
             let raw = raw.ok_or_else(disagrees)?;
@@ -545,16 +574,18 @@ fn measure(
                 let length = value.length().value();
                 let start = super::pair::ticks(onset).ok_or_else(|| disagrees().at(at))?;
                 let duration = super::pair::ticks(length).ok_or_else(|| disagrees().at(at))?;
-                let dynamic = raw.dynamic.ok_or_else(disagrees)?;
+                let dynamic = raw.dynamic.ok_or_else(|| disagrees().at(at))?;
                 if beat.ticks != Some([start, duration, start, duration])
                     || beat.dynamic != Some(dynamic as u8)
+                    || raw.rhythm != beat.rhythm()
+                    || raw.notes.len() != beat.notes.len()
                 {
                     return Err(disagrees().at(at));
                 }
-                scoped.insert((onset, voice), (at, dynamic));
-                onset = onset
-                    .checked_add(value.length().value())
-                    .ok_or_else(duration_limit)?;
+                if has_second {
+                    scoped.insert((onset, voice), (at, dynamic));
+                }
+                onset = onset.checked_add(length).ok_or_else(duration_limit)?;
             }
             if onset != nominal {
                 return Err(disagrees().at(Location { voice, ..location }));
@@ -577,7 +608,7 @@ fn measure(
 
     for (voice_index, ((beats, raw), values)) in lanes.into_iter().zip(values).enumerate() {
         let voice = voice_index as u8 + 1;
-        if voice == 2 && paired {
+        if voice == 2 && has_second {
             children.push(Child::default());
             let backup = units(length, divisions)?;
             let _ = write!(xml, "<backup><duration>{backup}</duration></backup>");
@@ -602,14 +633,17 @@ fn measure(
                 return Err(disagrees().at(location));
             }
             let raw = raw.map(|lane| &lane[beat_index]);
-            if raw.is_some_and(|raw| {
-                raw.rhythm != beat.rhythm() || raw.notes.len() != beat.notes.len()
-            }) {
+            if !paired
+                && raw.is_some_and(|raw| {
+                    raw.rhythm != beat.rhythm() || raw.notes.len() != beat.notes.len()
+                })
+            {
                 return Err(disagrees().at(location));
             }
-            if !paired && let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
+            if !has_second && let Some(dynamic) = raw.and_then(|raw| raw.dynamic) {
                 children.push(Child {
                     source_beat: beat_ordinal,
+                    pair: paired.then_some(PairChild::Dynamic(location)),
                     ..Child::default()
                 });
                 let dynamic = dynamic.gp_xml();
@@ -622,6 +656,7 @@ fn measure(
             if beat.notes.is_empty() {
                 children.push(Child {
                     source_beat: beat_ordinal,
+                    pair: paired.then_some(PairChild::Rest(location)),
                     ..Child::default()
                 });
                 xml.push_str("<note><rest/>");

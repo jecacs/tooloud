@@ -2,20 +2,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use librecompose_project_core::{NoteValue, Rational, TimeSignature, TupletRatio, WrittenValue};
+use librecompose_project_core::{
+    KeySignature, NoteValue, Rational, TimeSignature, TupletRatio, WrittenValue,
+};
 
 use super::super::{
     Issue, Location, Source, SourceFormat,
     build::{
         DynamicData, EDITABLE_EVENTS_PER_BAR, GP_TRACK_LIMIT, GpElectricProfile, GpElectricSetup,
-        GpMark, GpMarkedTone, GpQualification, editable_written_value,
+        GpMark, GpMarkedTone, GpQualification, editable_written_value, editor_measure_length,
     },
     gpif_major, modern_gp_major,
     xml::Node,
 };
 use super::modern::BarLayer;
 use super::{
-    MAX_PROJECTION, Pitch, Review, bends, modern, problem, ties, transition_source, vibrato,
+    MAX_PROJECTION, Pitch, Review, bends, modern, pair, problem, ties, transition_source, vibrato,
 };
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
@@ -371,6 +373,14 @@ pub(super) fn version(root: &Node, source: &mut Source) -> Result<(), Issue> {
 }
 
 pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issue> {
+    check_with_review(root, format, &mut Review::default())
+}
+
+pub(super) fn check_with_review(
+    root: &Node,
+    format: SourceFormat,
+    outer: &mut Review,
+) -> Result<Vec<Gpif>, Issue> {
     let identified = modern::identified(format);
     let version = optional(root, "GPVersion")?;
     let explicit_modern_version = modern_gp_major(format).is_some_and(|major| {
@@ -438,24 +448,35 @@ pub(super) fn check(root: &Node, format: SourceFormat) -> Result<Vec<Gpif>, Issu
             }
         },
     );
-    read_tracks(
+    let source = ScoreSource {
         root,
         master,
         format,
         explicit_modern_version,
-        losses,
-        review,
-    )
+    };
+    read_tracks(source, losses, review, outer)
+}
+
+#[derive(Clone, Copy)]
+struct ScoreSource<'a> {
+    root: &'a Node,
+    master: &'a Node,
+    format: SourceFormat,
+    explicit_modern_version: bool,
 }
 
 fn read_tracks(
-    root: &Node,
-    master: &Node,
-    format: SourceFormat,
-    explicit_modern_version: bool,
-    mut losses: BTreeSet<&'static str>,
+    source: ScoreSource<'_>,
+    losses: BTreeSet<&'static str>,
     mut review: Review,
+    outer: &mut Review,
 ) -> Result<Vec<Gpif>, Issue> {
+    let ScoreSource {
+        root,
+        master,
+        format,
+        explicit_modern_version,
+    } = source;
     let ids = refs(master, "Tracks")?;
     let count = ids.clone().take(GP_TRACK_LIMIT + 1).count();
     let track_nodes = required(root, "Tracks")?;
@@ -513,14 +534,71 @@ fn read_tracks(
             "The GP score needs between 1 and 1024 master bars.",
         ));
     }
+    let mut mixed = false;
     let graph = references::Graph::read(
         root,
         &master_bars.children,
         count,
         explicit_modern_version,
-        explicit_modern_version && !multipart,
-    )?;
-    let paired = graph.measures[0][0].second_voice.is_some();
+        explicit_modern_version,
+        &mut mixed,
+    );
+    if let Err(issue) = graph.and_then(|graph| {
+        read_score(
+            source,
+            &master_bars.children,
+            graph,
+            &mut tracks,
+            losses,
+            &mut review,
+        )
+    }) {
+        if mixed {
+            outer.warnings.append(&mut review.warnings);
+            for track in &mut tracks {
+                outer.warnings.append(&mut track.guitar.review.warnings);
+            }
+        }
+        return Err(issue);
+    }
+
+    // A caller drains each review in master order. Keep shared notices once.
+    let first = &mut tracks[0].guitar.review;
+    review.losses.append(&mut first.losses);
+    review.warnings.append(&mut first.warnings);
+    *first = review;
+    Ok(tracks
+        .into_iter()
+        .map(|mut track| {
+            track.guitar.review.losses.extend(
+                track
+                    .losses
+                    .into_iter()
+                    .map(|(message, location)| problem("gpProfile", message).at(location)),
+            );
+            track.guitar
+        })
+        .collect())
+}
+
+fn read_score<'a>(
+    source: ScoreSource<'a>,
+    master_bars: &[Node],
+    graph: references::Graph<'a>,
+    tracks: &mut [track::Track<'a>],
+    mut losses: BTreeSet<&'static str>,
+    review: &mut Review,
+) -> Result<(), Issue> {
+    let ScoreSource {
+        root,
+        master,
+        format,
+        explicit_modern_version,
+    } = source;
+    let count = tracks.len();
+    let multipart = count > 1;
+    let paired = graph.paired;
+    let mixed = multipart && paired;
     if graph.has_orphans {
         let message =
             "The GPIF contains unreferenced score definitions outside the projected score.";
@@ -533,38 +611,71 @@ fn read_tracks(
     let identified = modern::identified(format);
     let tempos = tempos(
         master,
-        master_bars.children.len(),
+        master_bars.len(),
         &mut losses,
-        &mut review,
+        review,
         identified,
-        paired,
+        paired && !mixed,
     )?;
-    if multipart {
+    let opening = || {
         opening_tempo(
             tempos
                 .iter()
                 .enumerate()
                 .flat_map(|(bar, marks)| marks.iter().map(move |mark| (bar, mark))),
-        )?;
+        )
+    };
+    if multipart {
+        let bpm = opening()?;
+        if mixed && !bpm.is_some_and(pair::valid_quarter_tempo) {
+            return Err(problem(
+                "gpTempo",
+                "Paired GP guitars need an explicit, supported opening quarter-note tempo.",
+            )
+            .at(Location {
+                measure: 1,
+                ..Location::default()
+            }));
+        }
     }
     let mut event_reader =
-        events::Reader::new(&graph.beats, format, explicit_modern_version, paired);
+        events::Reader::new(&graph.beats, format, explicit_modern_version, paired, mixed);
     let pickup = optional(master, "Anacrusis")?.is_some();
-    if paired {
+    if mixed {
+        if pickup {
+            return Err(problem(
+                "gpPickup",
+                "Paired GP guitars need full written bars throughout.",
+            )
+            .at(Location {
+                measure: 1,
+                ..Location::default()
+            }));
+        }
+        if let Some(part) = tracks
+            .iter()
+            .position(|track| !track.guitar.ordinary_program)
+        {
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need an explicitly declared acoustic program 24 or 25.",
+            )
+            .at(Location {
+                part: part as u16 + 1,
+                staff: 1,
+                ..Location::default()
+            }));
+        }
+    } else if paired {
         let guitar = &tracks[0].guitar;
         if pickup
             || guitar.capo != 0
             || guitar.checked_electric
             || guitar.tuning != track::STANDARD_TUNING
-            || !opening_tempo(
-                tempos
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(index, bar)| bar.iter().map(move |mark| (index, mark))),
-            )
-            .ok()
-            .flatten()
-            .is_some_and(super::pair::valid_quarter_tempo)
+            || !opening()
+                .ok()
+                .flatten()
+                .is_some_and(pair::valid_quarter_tempo)
         {
             return Err(references::additional_voice().at(Location {
                 part: 1,
@@ -600,12 +711,12 @@ fn read_tracks(
         .map(|(&id, _)| id)
         .collect::<BTreeSet<_>>();
     let mut sounded = vec![false; count];
-    for track in &mut tracks {
+    for track in &mut *tracks {
         track.guitar.pickup = pickup;
-        track.guitar.bars.reserve(master_bars.children.len());
+        track.guitar.bars.reserve(master_bars.len());
     }
+    let mut master_losses = BTreeMap::new();
     for (index, ((node, staff_bars), tempos)) in master_bars
-        .children
         .iter()
         .zip(graph.measures)
         .zip(tempos)
@@ -615,25 +726,43 @@ fn read_tracks(
             measure: index as u16 + 1,
             ..Location::default()
         };
-        let beaming = if paired {
-            paired_beaming(node).map_err(|_| super::pair::ineligible())?
+        let beaming = if mixed {
+            paired_beaming(node).map_err(|issue| issue.at(measure))
+        } else if paired {
+            Ok(paired_beaming(node).map_err(|_| pair::ineligible())?)
         } else {
-            None
+            Ok(None)
         };
+        let mut bar_losses = BTreeSet::new();
         let master_bar = read_master_bar(
             node,
             measure,
             identified,
-            beaming.is_some(),
-            &mut losses,
-            &mut review,
+            paired,
+            if mixed { &mut bar_losses } else { &mut losses },
+            review,
         )
         .map_err(|issue| located(issue, measure))?;
+        for message in bar_losses {
+            master_losses.entry(message).or_insert(measure);
+        }
+        let beaming = beaming?;
         if paired && (master_bar.minor || master_bar.repeat_start || master_bar.repeat_count != 0) {
-            return Err(super::pair::ineligible());
+            return Err(if mixed {
+                problem(
+                    "gpVoice",
+                    "Paired GP guitars need a regular major-key timeline without repeats.",
+                )
+                .at(measure)
+            } else {
+                pair::ineligible()
+            });
+        }
+        if mixed {
+            check_mixed_master(node, &master_bar, measure)?;
         }
         let blank = staff_bars[0].voice.is_none();
-        if blank && !plain_blank_master(node)? {
+        if blank && !plain_master_fields(node)? {
             return Err(problem(
                 "gpProfile",
                 "A blank GP measure carries controls outside the ordinary master bar profile.",
@@ -650,24 +779,22 @@ fn read_tracks(
             let beats = event_reader
                 .read(&staff_bar, track, location, 1)
                 .map_err(|issue| located(issue, location))?;
-            let second_voice = if paired {
-                let secondary = event_reader
+            let second_voice = if staff_bar.second_voice.is_some() {
+                event_reader
                     .read(&staff_bar, track, location, 2)
-                    .map_err(|issue| located(issue, location))?;
-                for lane in [&beats, &secondary] {
-                    if lane.iter().any(|beat| {
-                        beat.rhythm.tuplet.is_some()
-                            || beat.dynamic.is_none()
-                            || beat.notes.len() > 1
-                            || beat.notes.iter().any(|note| {
-                                note.mark.is_some()
-                                    || note.tie.is_present()
-                                    || note.concert.is_none()
-                                    || note.written.is_none()
-                            })
-                    }) {
-                        return Err(super::pair::ineligible());
-                    }
+                    .map_err(|issue| located(issue, location))?
+            } else {
+                Vec::new()
+            };
+            if paired {
+                let lanes = [(1, beats.as_slice()), (2, second_voice.as_slice())];
+                if !mixed
+                    && lanes.iter().any(|(_, lane)| {
+                        lane.iter()
+                            .any(|beat| !plain_paired_beat(beat) || beat.dynamic.is_none())
+                    })
+                {
+                    return Err(pair::ineligible());
                 }
                 if !empty_lists.is_empty() {
                     let voices = [staff_bar.voice, staff_bar.second_voice];
@@ -687,19 +814,41 @@ fn read_tracks(
                         }
                     }
                 }
+                if mixed {
+                    check_mixed_lane(
+                        &beats,
+                        master_bar.meter,
+                        Location {
+                            voice: 1,
+                            ..location
+                        },
+                    )?;
+                    if staff_bar.second_voice.is_some() {
+                        check_mixed_lane(
+                            &second_voice,
+                            master_bar.meter,
+                            Location {
+                                voice: 2,
+                                ..location
+                            },
+                        )?;
+                    }
+                }
                 if beats
                     .iter()
-                    .chain(&secondary)
+                    .chain(&second_voice)
                     .all(|beat| beat.notes.is_empty())
                 {
-                    for (voice, lane) in [(1, &beats), (2, &secondary)] {
-                        if let Err(issue) = complete_bar(lane, master_bar.meter, false) {
-                            return Err(match issue.code {
-                                "gpEmptyBeat" | "gpBarOverflow" => {
-                                    issue.at(Location { voice, ..location })
-                                }
-                                _ => super::pair::ineligible(),
-                            });
+                    if !mixed {
+                        for (voice, lane) in lanes {
+                            if let Err(issue) = complete_bar(lane, master_bar.meter, false) {
+                                return Err(match issue.code {
+                                    "gpEmptyBeat" | "gpBarOverflow" => {
+                                        issue.at(Location { voice, ..location })
+                                    }
+                                    _ => pair::ineligible(),
+                                });
+                            }
                         }
                     }
                     return Err(problem(
@@ -712,14 +861,11 @@ fn read_tracks(
                     )
                     .at(location));
                 }
-                secondary
-            } else {
-                Vec::new()
-            };
+            }
             if blank && !sounded[part] {
                 return Err(references::missing_first_voice().at(location));
             }
-            if !blank && (multipart || graph.blank_start.is_some()) {
+            if !blank && !mixed && (multipart || graph.blank_start.is_some()) {
                 let length = complete_bar(&beats, master_bar.meter, pickup && index == 0)
                     .map_err(|issue| issue.at(location))?;
                 if bar_length
@@ -756,7 +902,7 @@ fn read_tracks(
         ));
     }
     if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7)
-        && let [track] = tracks.as_mut_slice()
+        && let [track] = tracks
     {
         let declarations = event_reader.note_vibrato_definitions()
             + track
@@ -770,7 +916,7 @@ fn read_tracks(
     let transition_declarations = transition_source::declarations(root);
     if transition_declarations != 0 {
         let exact = transition_declarations == event_reader.transition_definitions();
-        if let [track] = tracks.as_mut_slice() {
+        if let [track] = tracks {
             track.guitar.exact_transition_declarations = exact;
         }
         if !exact
@@ -790,7 +936,7 @@ fn read_tracks(
     if bend_declarations != 0 {
         let exact = bend_declarations == event_reader.bend_declarations()
             && !bends::source::competing_declarations(root);
-        if let [track] = tracks.as_mut_slice() {
+        if let [track] = tracks {
             track.guitar.exact_bend_declarations = exact;
         }
         let mut has_bend_loss = false;
@@ -822,23 +968,96 @@ fn read_tracks(
             .into_iter()
             .map(|message| problem("gpProfile", message)),
     );
-    // A caller drains each review in master order. Keep shared notices once.
-    let first = &mut tracks[0].guitar.review;
-    review.losses.append(&mut first.losses);
-    review.warnings.append(&mut first.warnings);
-    *first = review;
-    Ok(tracks
-        .into_iter()
-        .map(|mut track| {
-            track.guitar.review.losses.extend(
-                track
-                    .losses
-                    .into_iter()
-                    .map(|(message, location)| problem("gpProfile", message).at(location)),
-            );
-            track.guitar
+    review.losses.extend(
+        master_losses
+            .into_iter()
+            .map(|(message, location)| problem("gpProfile", message).at(location)),
+    );
+    Ok(())
+}
+
+fn check_mixed_master(node: &Node, bar: &MasterBar, location: Location) -> Result<(), Issue> {
+    if !plain_master_fields(node)? {
+        return Err(problem(
+            "gpProfile",
+            "Paired GP guitars need plain master-bar meter and key fields.",
+        )
+        .at(location));
+    }
+    KeySignature::new(bar.key).map_err(|error| problem("gpKey", error.to_string()).at(location))?;
+    let length = TimeSignature::new(bar.meter[0], bar.meter[1])
+        .map_err(|error| problem("gpMeter", error.to_string()).at(location))?
+        .nominal_length()
+        .value();
+    if !editor_measure_length(length) || pair::ticks(length).is_none() {
+        return Err(problem(
+            "gpMeter",
+            "Paired GP guitars need a bar length within 32 quarter notes on the exact GP tick grid.",
+        ).at(location));
+    }
+    Ok(())
+}
+
+fn plain_paired_beat(beat: &Beat) -> bool {
+    beat.rhythm.tuplet.is_none()
+        && beat.notes.len() <= 1
+        && beat.notes.iter().all(|note| {
+            note.mark.is_none()
+                && !note.tie.is_present()
+                && note.concert.is_some()
+                && note.written.is_some()
         })
-        .collect())
+}
+
+fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result<(), Issue> {
+    for (index, beat) in lane.iter().enumerate() {
+        let beat_location = Location {
+            element: index as u32 + 1,
+            ..location
+        };
+        if let [note] = beat.notes.as_slice() {
+            if let Some(mark) = note.mark {
+                let (code, name) = mark.diagnostic();
+                return Err(
+                    problem(code, format!("Paired GP guitars cannot use {name} marks."))
+                        .at(beat_location),
+                );
+            }
+            if note.tie.is_present() {
+                return Err(ties::source_error(
+                    "Paired GP guitars cannot use written ties.",
+                    beat_location,
+                ));
+            }
+        }
+        if !plain_paired_beat(beat) {
+            return Err(problem(
+                "gpVoice",
+                "Paired GP guitars need an ordinary written rest or one unmarked tone with explicit spelling.",
+            ).at(beat_location));
+        }
+        if beat.dynamic.is_none() {
+            return Err(problem(
+                "gpDynamic",
+                "Paired GP guitars need a written dynamic on every note and rest.",
+            )
+            .at(beat_location));
+        }
+        let (value, _) = beat
+            .rhythm
+            .written_value()
+            .map_err(|issue| issue.at(beat_location))?;
+        if !editable_written_value(value) || pair::ticks(value.length().value()).is_none() {
+            return Err(problem(
+                "gpRhythm",
+                "A paired GP written value must fit the exact GP tick grid.",
+            )
+            .at(beat_location));
+        }
+    }
+    complete_bar(lane, meter, false)
+        .map(|_| ())
+        .map_err(|issue| issue.at(location))
 }
 
 fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
@@ -905,7 +1124,7 @@ fn paired_beaming(node: &Node) -> Result<Option<(u8, Vec<u8>)>, Issue> {
     Ok(Some((base, prefix)))
 }
 
-fn plain_blank_master(node: &Node) -> Result<bool, Issue> {
+fn plain_master_fields(node: &Node) -> Result<bool, Issue> {
     let time = required(node, "Time")?;
     let key = required(node, "Key")?;
     Ok(!node.has_attributes()

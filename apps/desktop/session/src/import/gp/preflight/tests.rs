@@ -277,7 +277,7 @@ fn expansions_share_the_global_occurrence_budget() {
         let root = crate::import::xml::read_tree(xml.as_bytes()).unwrap();
         let masters = &root.child("MasterBars").unwrap().children;
         DEFINITION_READS.with(|reads| reads.set([0; 4]));
-        let result = references::Graph::read(&root, masters, 2, false, false);
+        let result = references::Graph::read(&root, masters, 2, false, false, &mut false);
         assert_eq!(DEFINITION_READS.with(std::cell::Cell::get), [1, 0, 0, 0]);
         if expected {
             let issue = result.err().expect("too many combined occurrences");
@@ -591,6 +591,527 @@ fn with_list(xml: String, name: &str, body: &str) -> String {
     let (beginning, old) = xml.rsplit_once(&format!("<{name}>")).unwrap();
     let (_, end) = old.split_once(&format!("</{name}>")).unwrap();
     format!("{beginning}<{name}>{body}</{name}>{end}")
+}
+
+fn mixed() -> String {
+    let master_bars = [("0 1", "4/4"), ("3 2", "4/4")]
+        .into_iter()
+        .map(|(bars, meter)| {
+            format!("<MasterBar><Key><AccidentalCount>0</AccidentalCount><Mode>Major</Mode></Key><Time>{meter}</Time><Bars>{bars}</Bars></MasterBar>")
+        })
+        .collect::<String>();
+    let staff_bars = [
+        (3, "7 -1 -1 -1"),
+        (2, "2 4 -1 -1"),
+        (1, "8 9 -1 -1"),
+        (0, "0 -1 -1 -1"),
+    ]
+    .into_iter()
+    .map(|(id, voices)| format!("<Bar id=\"{id}\"><Clef>G2</Clef><Voices>{voices}</Voices></Bar>"))
+    .collect::<String>();
+    let voices = [
+        (9, "3 4 3 4"),
+        (8, "1 3 1 3"),
+        (7, "2 0 2 0"),
+        (4, "4 3 4 3"),
+        (2, "3 1 3 1"),
+        (0, "0 2 0 2"),
+    ]
+    .into_iter()
+    .map(|(id, beats)| format!("<Voice id=\"{id}\"><Beats>{beats}</Beats></Voice>"))
+    .collect::<String>();
+    let beats = [
+        (4, "F", "<Notes>2</Notes>"),
+        (3, "F", ""),
+        (2, "P", ""),
+        (1, "F", "<Notes>1</Notes>"),
+        (0, "P", "<Notes>0</Notes>"),
+    ]
+    .into_iter()
+    .map(|(id, dynamic, notes)| {
+        format!("<Beat id=\"{id}\"><Rhythm ref=\"0\"/><Dynamic>{dynamic}</Dynamic>{notes}</Beat>")
+    })
+    .collect::<String>();
+    let notes = [
+        stop(0, 64, "E"),
+        stop(1, 65, "F"),
+        stop(0, 59, "B")
+            .replace("<String>5", "<String>4")
+            .replace("<Octave>5", "<Octave>4")
+            .replace("<Octave>6", "<Octave>5"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(id, fields)| format!("<Note id=\"{id}\"><Properties>{fields}</Properties></Note>"))
+    .collect::<String>();
+    [
+        ("MasterBars", master_bars),
+        ("Bars", staff_bars),
+        ("Voices", voices),
+        ("Beats", beats),
+        ("Notes", notes),
+    ]
+    .into_iter()
+    .fold(gp7(), |xml, (name, body)| with_list(xml, name, &body))
+    .replace("</MasterTrack>", "<Automations><Automation><Type>Tempo</Type><Bar>0</Bar><Position>0</Position><Value>120 2</Value></Automation></Automations></MasterTrack>")
+}
+
+#[test]
+fn mixed_occupied_voices_follow_each_track_and_keep_independent_occurrences() {
+    for (major, format) in [(7, SourceFormat::Gp7), (8, SourceFormat::Gp8)] {
+        let input = mixed().replace("<GPVersion>7", &format!("<GPVersion>{major}"));
+        let tracks = inspect(&input, format).unwrap();
+        assert_eq!((tracks[0].program, tracks[1].program), (24, 25));
+        assert!(tracks[0].bars.iter().all(|bar| bar.second_voice.is_empty()));
+        assert!(tracks[1].bars.iter().all(|bar| bar.second_voice.len() == 4));
+        for (index, track) in tracks.iter().enumerate() {
+            let source = Source::new(format, "exercise.gp", input.as_bytes());
+            assert!(track.review.losses.is_empty());
+            assert_eq!(track.bars[0].beats[0].notes[0].midi, Some(64 + index as u8));
+            assert!(track.bars[1].beats[0].notes.is_empty());
+            let qualification = track
+                .qualification(&source, index as u16 + 1, false, &mut Review::default())
+                .unwrap()
+                .0;
+            assert_eq!(qualification.opening_quarter_bpm, Some(120));
+            assert_eq!(
+                qualification.dynamics,
+                Some(if index == 0 {
+                    (DynamicData::P, 8)
+                } else {
+                    (DynamicData::F, 16)
+                })
+            );
+        }
+        let first = &tracks[1].bars[0].second_voice[1].notes[0];
+        let second = &tracks[1].bars[1].second_voice[0].notes[0];
+        assert_eq!((first.midi, second.midi), (Some(59), Some(59)));
+        assert!(!std::ptr::eq(first, second));
+    }
+}
+
+fn mixed_refuses(input: &str, code: &str, [part, staff, measure, voice, element]: [u32; 5]) {
+    let issue = inspect(input, SourceFormat::Gp7)
+        .err()
+        .expect("expected mixed refusal");
+    assert_eq!(issue.code, code, "{issue:?}");
+    let location = issue.location.unwrap();
+    assert_eq!(
+        [
+            location.part.into(),
+            location.staff.into(),
+            location.measure.into(),
+            location.voice.into(),
+            location.element
+        ],
+        [part, staff, measure, voice, element],
+        "{issue:?}"
+    );
+}
+
+#[test]
+fn mixed_coverage_failures_name_the_actual_lane() {
+    let input = mixed();
+    for (changed, code) in [
+        ("", "gpEmptyBeat"),
+        ("4 3 4", "gpEmptyBeat"),
+        ("4 3 4 3 4", "gpBarOverflow"),
+    ] {
+        let bad = input.replace(
+            "<Beats>4 3 4 3</Beats>",
+            &format!("<Beats>{changed}</Beats>"),
+        );
+        mixed_refuses(&bad, code, [2, 1, 2, 2, 0]);
+    }
+}
+
+#[test]
+fn mixed_slots_and_definition_reuse_name_the_original_owner() {
+    let input = mixed();
+    for (slots, code, location) in [
+        ("2 -1 -1 -1", "gpVoice", [2, 1, 2, 2, 0]),
+        ("-1 4 -1 -1", "gpVoice", [2, 1, 2, 1, 0]),
+        ("2 4 6 -1", "gpReference", [2, 1, 2, 3, 0]),
+        ("2 4 9 -1", "gpVoice", [2, 1, 2, 3, 0]),
+        ("2 4", "gpVoice", [2, 1, 2, 0, 0]),
+        ("2 4 -1", "gpVoice", [2, 1, 2, 0, 0]),
+        ("2 2 -1 -1", "gpVoice", [2, 1, 2, 2, 0]),
+        ("2 9 -1 -1", "gpVoice", [2, 1, 2, 2, 0]),
+        ("2 6 -1 -1", "gpReference", [2, 1, 2, 2, 0]),
+    ] {
+        mixed_refuses(
+            &input.replace("<Voices>2 4 -1 -1", &format!("<Voices>{slots}")),
+            code,
+            location,
+        );
+    }
+    mixed_refuses(
+        &input.replace("<Bars>3 2", "<Bars>3 1"),
+        "gpBarReuse",
+        [2, 1, 2, 0, 0],
+    );
+    mixed_refuses(
+        &input.replace("<Voices>8 9 -1 -1", "<Voices>8 -1 -1 -1"),
+        "gpVoice",
+        [2, 1, 2, 0, 0],
+    );
+    // Both rows still have the same slots when the paired guitar comes first.
+    let swapped = input
+        .replace("<Tracks>9 3", "<Tracks>3 9")
+        .replace("<Bars>0 1", "<Bars>1 0")
+        .replace("<Bars>3 2", "<Bars>2 3");
+    let tracks = inspect(&swapped, SourceFormat::Gp7).unwrap();
+    assert_eq!((tracks[0].program, tracks[1].program), (25, 24));
+    assert!(tracks[0].bars.iter().all(|bar| bar.second_voice.len() == 4));
+    assert!(tracks[1].bars.iter().all(|bar| bar.second_voice.is_empty()));
+}
+
+#[test]
+fn malformed_mixed_references_precede_earlier_slot_and_empty_lane_errors() {
+    let input = mixed().replace("<Beats>4 3 4 3", "<Beats>4 3 4 88");
+    for (from, to) in [
+        ("<Beats>0 2 0 2", "<Beats>"),
+        ("<Voices>0 -1 -1 -1", "<Voices>0 -1 9 -1"),
+        ("<Voices>0 -1 -1 -1", "<Voices>-1 -1 -1 -1"),
+        ("<Voices>8 9 -1 -1", "<Voices>8 9"),
+    ] {
+        mixed_refuses(&input.replace(from, to), "gpReference", [2, 1, 2, 2, 4]);
+    }
+}
+
+#[test]
+fn mixed_failure_preserves_disclosures_already_collected_from_other_parts() {
+    let input = mixed();
+    fn renamed_second(review: &Review) -> BTreeSet<&str> {
+        review
+            .warnings
+            .iter()
+            .filter(|issue| issue.location.is_some_and(|at| at.part == 2))
+            .map(|issue| issue.code)
+            .collect::<BTreeSet<_>>()
+    }
+    for (from, to, code) in [
+        ("<Beats>4 3 4 3", "<Beats>4 3 4", "gpEmptyBeat"),
+        ("<Beats>4 3 4 3", "<Beats>4 3 4 88", "gpReference"),
+        ("<Dynamic>P</Dynamic><Notes>0", "<Notes>0", "gpDynamic"),
+    ] {
+        let changed = input.replace(from, to);
+        let root = crate::import::xml::read_tree(changed.as_bytes()).unwrap();
+        let mut outer = Review::default();
+        let issue = check_with_review(&root, SourceFormat::Gp7, &mut outer)
+            .err()
+            .unwrap();
+        assert_eq!(issue.code, code);
+        assert_eq!(
+            renamed_second(&outer),
+            BTreeSet::from(["gpMidiProgram", "gpTrackLabel"])
+        );
+        assert_eq!(outer.warnings.len(), 3);
+    }
+    let root = crate::import::xml::read_tree(input.as_bytes()).unwrap();
+    let mut outer = Review::default();
+    let checked = check_with_review(&root, SourceFormat::Gp7, &mut outer).unwrap();
+    assert!(outer.warnings.is_empty());
+    assert_eq!(
+        renamed_second(&checked[1].review),
+        BTreeSet::from(["gpMidiProgram", "gpTrackLabel"])
+    );
+    assert_eq!(checked[1].review.warnings.len(), 2);
+}
+
+#[test]
+fn later_mixed_master_markup_keeps_its_score_wide_bar_location() {
+    let changed = mixed().replace("<Bars>3 2", "<CustomPresentation/><Bars>3 2");
+    let checked = inspect(&changed, SourceFormat::Gp7).unwrap();
+    let [issue] = checked[0].review.losses.as_slice() else {
+        panic!("one checked master-profile loss expected");
+    };
+    assert_eq!(issue.code, "gpProfile");
+    assert_eq!(
+        issue.location,
+        Some(Location {
+            measure: 2,
+            ..Location::default()
+        })
+    );
+
+    let unchanged = gp7().replace("<Bars>0 1", "<CustomPresentation/><Bars>0 1");
+    let checked = inspect(&unchanged, SourceFormat::Gp7).unwrap();
+    let [issue] = checked[0].review.losses.as_slice() else {
+        panic!("one legacy master-profile loss expected");
+    };
+    assert_eq!(issue.code, "gpProfile");
+    assert_eq!(issue.location, None);
+}
+
+#[test]
+fn mixed_silence_is_checked_per_part_after_precise_errors() {
+    let input = mixed();
+    for lane in ["3 1 3 1", "4 3 4 3"] {
+        let resting = input.replace(&format!("<Beats>{lane}"), "<Beats>3 3 3 3");
+        inspect(&resting, SourceFormat::Gp7).unwrap();
+    }
+    let silent = input
+        .replace("<Beats>3 1 3 1", "<Beats>3 3 3 3")
+        .replace("<Beats>4 3 4 3", "<Beats>3 3 3 3");
+    mixed_refuses(&silent, "gpVoice", [2, 1, 2, 0, 0]);
+    let short = silent.replace(
+        "<Voice id=\"4\"><Beats>3 3 3 3",
+        "<Voice id=\"4\"><Beats>3 3 3",
+    );
+    mixed_refuses(&short, "gpEmptyBeat", [2, 1, 2, 2, 0]);
+    let empty = input.replace("<Beats>4 3 4 3", "<Beats>4 3 4 5");
+    let (beginning, end) = empty.rsplit_once("</Beats>").unwrap();
+    let empty = format!(
+        "{beginning}<Beat id=\"5\"><Rhythm ref=\"0\"/><Dynamic>F</Dynamic><Notes/></Beat></Beats>{end}"
+    );
+    mixed_refuses(&empty, "gpVoice", [2, 1, 2, 2, 4]);
+    // An unsupported control or empty note list cannot hide a bad reference.
+    let invalid = empty
+        .replace(
+            "<Notes>0</Notes></Beat>",
+            "<Notes>0</Notes><Chord>42</Chord></Beat>",
+        )
+        .replace("<Beats>4 3 4 5", "<Beats>4 3 88 5");
+    mixed_refuses(&invalid, "gpReference", [2, 1, 2, 2, 3]);
+    let chord = input.replace(
+        "<Notes>0</Notes></Beat>",
+        "<Notes>0</Notes><Chord>42</Chord></Beat>",
+    );
+    mixed_refuses(&chord, "gpChordReference", [1, 1, 1, 1, 1]);
+}
+
+#[test]
+fn mixed_single_voice_sibling_needs_the_same_explicit_profile() {
+    let input = mixed();
+    mixed_refuses(
+        &input.replace("<Dynamic>P</Dynamic><Notes>0", "<Notes>0"),
+        "gpDynamic",
+        [1, 1, 1, 1, 1],
+    );
+    mixed_refuses(
+        &input.replace("<Program>24", "<Program>024"),
+        "gpVoice",
+        [1, 1, 0, 0, 0],
+    );
+    mixed_refuses(
+        &input.replace("<Value>120 2", "<Value>0 2"),
+        "gpTempo",
+        [0, 0, 1, 0, 0],
+    );
+    let technique = input.replace(
+        "<Notes>0</Notes></Beat>",
+        "<Notes>0</Notes><GraceNotes>BeforeBeat</GraceNotes></Beat>",
+    );
+    let tracks = inspect(&technique, SourceFormat::Gp7).unwrap();
+    let issue = &tracks[0].review.losses[0];
+    assert_eq!(issue.code, "gpProfile");
+    let location = issue.location.unwrap();
+    assert_eq!(
+        (
+            location.part,
+            location.staff,
+            location.measure,
+            location.voice,
+            location.element
+        ),
+        (1, 1, 1, 1, 1)
+    );
+    let changed = input.replace(
+        r#"<Beat id="2"><Rhythm ref="0"/><Dynamic>P</Dynamic>"#,
+        r#"<Beat id="2"><Rhythm ref="0"/><Dynamic>F</Dynamic>"#,
+    );
+    let tracks = inspect(&changed, SourceFormat::Gp7).unwrap();
+    let source = Source::new(SourceFormat::Gp7, "exercise.gp", changed.as_bytes());
+    let mut review = Review::default();
+    assert!(
+        tracks[0]
+            .qualification(&source, 1, false, &mut review)
+            .is_none()
+    );
+    assert_eq!(review.losses[0].code, "gpDynamic");
+    let location = review.losses[0].location.unwrap();
+    assert_eq!(
+        (
+            location.part,
+            location.staff,
+            location.measure,
+            location.voice,
+            location.element
+        ),
+        (1, 1, 1, 1, 2)
+    );
+}
+
+#[test]
+fn mixed_beaming_keeps_only_the_checked_declarations_in_master_order() {
+    const BEAMING: &str = r#"<XProperties><XProperty id="1124139010"><Int>8</Int></XProperty><XProperty id="1124139264"><Int>4</Int></XProperty><XProperty id="1124139265"><Int>4</Int></XProperty><XProperty id="1124139266"><Int>0</Int></XProperty></XProperties>"#;
+    let input = mixed();
+    for (first, second) in [(true, false), (false, true), (true, true)] {
+        let mut layout = input.clone();
+        for (admit, bars) in [(first, "0 1"), (second, "3 2")] {
+            if admit {
+                layout =
+                    layout.replace(&format!("<Bars>{bars}"), &format!("{BEAMING}<Bars>{bars}"));
+            }
+        }
+        let tracks = inspect(&layout, SourceFormat::Gp7).unwrap();
+        for track in &tracks {
+            for (bar, declared) in track.bars.iter().zip([first, second]) {
+                assert_eq!(bar.beaming, declared.then(|| (8, vec![4, 4])));
+            }
+        }
+        assert!(
+            tracks[0]
+                .review
+                .warnings
+                .iter()
+                .any(|issue| issue.code == "gpBarLayout")
+        );
+    }
+    let invalid = BEAMING.replace("1124139265", "1124139266");
+    let layout = input.replace("<Bars>3 2", &format!("{invalid}<Bars>3 2"));
+    mixed_refuses(&layout, "gpPairBeaming", [0, 0, 2, 0, 0]);
+    let all_single = gp7().replace(
+        "<Bars>0 1",
+        r#"<XProperties><XProperty id="1124073984"><Double>1.0</Double></XProperty></XProperties><Bars>0 1"#,
+    );
+    let tracks = inspect(&all_single, SourceFormat::Gp7).unwrap();
+    assert!(tracks[0].bars[0].beaming.is_none());
+    assert!(tracks[0].review.losses.is_empty());
+    assert!(
+        tracks[0]
+            .review
+            .warnings
+            .iter()
+            .any(|issue| issue.code == "gpBarLayout")
+    );
+}
+
+fn dense_mixed(rows: &[[usize; 4]]) -> String {
+    let mut masters = String::new();
+    let mut bars = String::new();
+    let mut voices = String::new();
+    let mut used_beats = BTreeSet::new();
+    for (bar, counts) in rows.iter().enumerate() {
+        let part = bar * 3;
+        let voice = bar * 4;
+        masters.push_str(&format!(
+            "<MasterBar><Key><AccidentalCount>0</AccidentalCount><Mode>Major</Mode></Key><Time>4/4</Time><Bars>{part} {} {}</Bars></MasterBar>",
+            part + 1,
+            part + 2,
+        ));
+        bars.push_str(&format!(
+            "<Bar id=\"{part}\"><Clef>G2</Clef><Voices>{voice} -1 -1 -1</Voices></Bar><Bar id=\"{}\"><Clef>G2</Clef><Voices>{} {} -1 -1</Voices></Bar><Bar id=\"{}\"><Clef>G2</Clef><Voices>{} -1 -1 -1</Voices></Bar>",
+            part + 1,
+            voice + 1,
+            voice + 2,
+            part + 2,
+            voice + 3,
+        ));
+        for (index, &count) in counts.iter().enumerate() {
+            let first = match (count, index == 2) {
+                (1, false) => 4,
+                (1, true) => 5,
+                (127, false) => 2,
+                (127, true) => 3,
+                (128 | 129, false) => 0,
+                (128 | 129, true) => 1,
+                _ => panic!("unsupported density fixture"),
+            };
+            used_beats.insert(first);
+            if count > 1 {
+                used_beats.insert(1);
+            }
+            voices.push_str(&format!(
+                "<Voice id=\"{}\"><Beats>{first}{}</Beats></Voice>",
+                voice + index,
+                " 1".repeat(count - 1),
+            ));
+        }
+    }
+    let mut used_rhythms = BTreeSet::new();
+    let beats = used_beats
+        .into_iter()
+        .map(|id| {
+            let rhythm = id / 2;
+            used_rhythms.insert(rhythm);
+            let notes = if id % 2 == 0 { "<Notes>0</Notes>" } else { "" };
+            format!(
+                "<Beat id=\"{id}\"><Rhythm ref=\"{rhythm}\"/><Dynamic>P</Dynamic>{notes}</Beat>"
+            )
+        })
+        .collect::<String>();
+    let rhythms = used_rhythms
+        .into_iter()
+        .map(|id| {
+            let value = ["128th", "64th", "Whole"][id];
+            format!("<Rhythm id=\"{id}\"><NoteValue>{value}</NoteValue></Rhythm>")
+        })
+        .collect::<String>();
+    [
+        ("MasterBars", masters),
+        ("Bars", bars),
+        ("Voices", voices),
+        ("Beats", beats),
+        ("Rhythms", rhythms),
+        (
+            "Notes",
+            format!(
+                "<Note id=\"0\"><Properties>{}</Properties></Note>",
+                stop(0, 64, "E")
+            ),
+        ),
+    ]
+    .into_iter()
+    .fold(mixed(), |xml, (name, body)| with_list(xml, name, &body))
+    .replace("<Tracks>9 3", "<Tracks>9 3 6")
+    .replace(
+        "</Track></Tracks>",
+        &format!("</Track>{}</Tracks>", guitar(6, 24)),
+    )
+}
+
+#[test]
+fn mixed_written_limit_counts_reused_rests_across_parts_independently_of_dynamics() {
+    let mut rows = vec![[128; 4]; 64];
+    let input = dense_mixed(&rows);
+    let tracks = inspect(&input, SourceFormat::Gp7).unwrap();
+    let written = tracks
+        .iter()
+        .flat_map(|track| &track.bars)
+        .map(|bar| bar.beats.len() + bar.second_voice.len())
+        .sum::<usize>();
+    assert_eq!(written, pair::WRITTEN_EVENT_LIMIT);
+    rows[0] = [128, 127, 127, 127];
+    rows.push([1; 4]);
+    let input = dense_mixed(&rows);
+    let issue = inspect(&input, SourceFormat::Gp7).err().unwrap();
+    assert_eq!(issue.code, "gpProjectionLimit");
+    assert_eq!(issue.location, None);
+    assert!(issue.message.contains("written tones and rests"));
+    // The global reference walk still sees the final invalid beat at the cap.
+    let broken = input.replace("<Voice id=\"259\"><Beats>4", "<Voice id=\"259\"><Beats>6");
+    mixed_refuses(&broken, "gpReference", [3, 1, 65, 1, 1]);
+}
+
+#[test]
+fn mixed_density_and_explicit_staff_dynamics_have_separate_limits() {
+    let mut rows = vec![[128, 1, 1, 1]; 128];
+    let input = dense_mixed(&rows);
+    let tracks = inspect(&input, SourceFormat::Gp7).unwrap();
+    let count = tracks[0]
+        .bars
+        .iter()
+        .flat_map(|bar| &bar.beats)
+        .filter(|beat| beat.dynamic.is_some())
+        .count();
+    assert_eq!(count, librecompose_project_core::Staff::MAX_DYNAMICS);
+    rows.push([1; 4]);
+    mixed_refuses(&dense_mixed(&rows), "gpProjectionLimit", [1, 1, 129, 1, 1]);
+
+    let too_many = dense_mixed(&[[1; 4], [1, 1, 129, 1]]);
+    mixed_refuses(&too_many, "gpProjectionLimit", [2, 1, 2, 2, 129]);
 }
 
 fn reused_chord_and_rests(measures: u16, technical: &str) -> String {

@@ -135,7 +135,8 @@ function project(score, mode, evidence) {
   const bends = evidence === "bends";
   insist(!writtenVibrato || (mode !== "gp5" && score.tracks.length === 1), "Written GP vibrato requires one track.");
   const vibratoOwners = writtenVibrato ? { beats: new Set(), notes: new Set() } : null;
-  insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP7 or GP8 track.");
+  insist(!paired || mode === "gpif", "Paired GP requires a GP7 or GP8 score.");
+  const pairOwners = paired ? { beats: new Set(), notes: new Set() } : null;
   insist(!transitions || (mode === "gpif" && score.tracks.length === 1), "Written GP transitions require one track.");
   const transitionOwners = transitions ? new Map() : null;
   insist(!bends || (mode === "gpif" && score.tracks.length === 1), "Written GP bends require one GP7 track.");
@@ -178,13 +179,18 @@ function project(score, mode, evidence) {
       mode,
       allowExtended,
       remember,
-      paired,
+      pairOwners,
       changingDynamics,
       vibratoOwners,
       transitionOwners,
       bendOwners,
     ),
   );
+  insist(
+    !paired || tracks.some((track) => track.bars[0].secondVoice !== undefined),
+    "The paired GP reader needs two occupied original voices on at least one guitar.",
+  );
+  if (paired && tracks.length > 1) checkPairedMasterGrid(score.masterBars);
   if (transitionOwners) projectTransitions(transitionOwners);
   for (const { note, projection, location } of tied) {
     if (mode !== "gpif") throw new TieLinkError(location);
@@ -201,6 +207,19 @@ function project(score, mode, evidence) {
     projection.tie = { origin: note.isTieOrigin, destination: note.isTieDestination, previous, next };
   }
   return tracks;
+}
+
+function checkPairedMasterGrid(masterBars) {
+  let start = 0;
+  for (const [index, master] of masterBars.entries()) {
+    const ticks = (3840 * master.timeSignatureNumerator) / master.timeSignatureDenominator;
+    insist(
+      Number.isSafeInteger(ticks) && ticks > 0 && master.start === start && master.calculateDuration() === ticks,
+      "The paired GP reader changed the exact master bar grid.",
+      { part: 0, staff: 0, voice: 0, measure: index + 1, element: 0 },
+    );
+    start += ticks;
+  }
 }
 
 // A voice added by ModelUtils.appendPlaceholderVoice is marked empty, but
@@ -253,6 +272,30 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
+function checkPairedVoices(bar, voiceCount, singleTrack, location) {
+  const message = singleTrack
+    ? "The paired GP reader needs two occupied original voices."
+    : "The paired GP reader needs fixed occupied original slots 1 or 1 and 2.";
+  const atVoice = (voice) => (singleTrack ? location : { ...location, voice });
+  insist(
+    voiceCount >= 1 && voiceCount <= 2 && (!singleTrack || voiceCount === 2) && bar.voices.length === voiceCount,
+    message,
+    atVoice(Math.min(bar.voices.length, voiceCount, 2) + 1),
+  );
+  for (const [index, lane] of bar.voices.entries()) {
+    insist(
+      lane?.index === index &&
+        lane.bar === bar &&
+        !lane.isEmpty &&
+        lane.beats.length > 0 &&
+        lane.beats.length <= MAX_EDITABLE_EVENTS_PER_BAR &&
+        lane.isRestOnly === lane.beats.every((beat) => beat.notes.length === 0),
+      message,
+      atVoice(index + 1),
+    );
+  }
+}
+
 function projectTrack(
   score,
   track,
@@ -261,13 +304,14 @@ function projectTrack(
   mode,
   allowExtended,
   remember,
-  paired,
+  pairOwners,
   changingDynamics,
   vibratoOwners,
   transitionOwners,
   bendOwners,
 ) {
   const { masterBars } = score;
+  const paired = pairOwners !== null;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(
     track.index === index && (!(paired || vibratoOwners || transitionOwners || bendOwners) || track.score === score),
@@ -292,6 +336,7 @@ function projectTrack(
     staffLocation,
   );
   insist(staff.bars.length === masterBars.length, "The GP stave and master bar counts disagree.", staffLocation);
+  const voiceCount = staff.bars[0].voices.length;
   return {
     tuning: staff.tuning,
     capo: staff.capo,
@@ -301,22 +346,15 @@ function projectTrack(
       const measure = { ...staffLocation, measure: i + 1 };
       insist(bar.index === i && bar.staff === staff, "The GP bars are out of order.", measure);
       const voice = bar.voices[0];
-      insist(
-        voice?.index === 0 &&
-          (paired
-            ? bar.voices.length === 2 &&
-              bar.voices.every(
-                (lane, index) =>
-                  lane.index === index &&
-                  lane.bar === bar &&
-                  !lane.isEmpty &&
-                  lane.beats.length > 0 &&
-                  lane.isRestOnly === lane.beats.every((beat) => beat.notes.length === 0),
-              )
-            : bar.voices.slice(1).every((other) => other.isEmpty)),
-        paired ? "The paired GP reader needs two occupied original voices." : "The GP score must use only voice 1.",
-        measure,
-      );
+      if (paired) {
+        checkPairedVoices(bar, voiceCount, score.tracks.length === 1, measure);
+      } else {
+        insist(
+          voice?.index === 0 && bar.voices.slice(1).every((other) => other.isEmpty),
+          "The GP score must use only voice 1.",
+          measure,
+        );
+      }
       insist(
         bar.clef === 4 && bar.clefOttava === 2,
         "The GP guitar needs a treble clef with ordinary octave placement.",
@@ -379,7 +417,7 @@ function projectTrack(
                 beat.index === index &&
                 !beat.isEmpty &&
                 beat.isRest === (beat.notes.length === 0) &&
-                (!paired || beat.notes.length <= 1) &&
+                (!paired || (beat.notes.length <= 1 && rememberOwner(beat, pairOwners.beats))) &&
                 !beat.slashed &&
                 !beat.deadSlapped &&
                 !beat.vibrato &&
@@ -392,7 +430,7 @@ function projectTrack(
                     !beat.hasTuplet &&
                     beat.notes.length <= strings &&
                     new Set(beat.notes.map((note) => note.string)).size === beat.notes.length &&
-                    rememberBendOwner(beat, bendOwners.beats))),
+                    rememberOwner(beat, bendOwners.beats))),
               paired
                 ? "The paired GP reader needs ordinary correctly owned beat occurrences."
                 : bendOwners
@@ -467,7 +505,8 @@ function projectTrack(
                     !note.slideInType &&
                     !note.slideOutType &&
                     !note.vibrato &&
-                    !note.isLeftHandTapped,
+                    !note.isLeftHandTapped &&
+                    rememberOwner(note, pairOwners.notes),
                   "The paired GP reader needs ordinary correctly owned fretted tones.",
                   location,
                 );
@@ -527,7 +566,7 @@ function projectTrack(
                     !note.isLeftHandTapped &&
                     !note.isContinuedBend &&
                     note.bendOrigin == null &&
-                    rememberBendOwner(note, bendOwners.notes),
+                    rememberOwner(note, bendOwners.notes),
                   "The GP reader changed the owner or technique of a written bend tone.",
                   location,
                 );
@@ -585,7 +624,7 @@ function projectTrack(
         tempo: master.tempoAutomations.map((tempo) => [tempo.value, tempo.ratioPosition]),
         emptyPlaceholder: mode === "gpif" && isBlankPlaceholder(bar, master, voice) ? true : undefined,
         beats: projectVoice(voice),
-        secondVoice: paired ? projectVoice(bar.voices[1]) : undefined,
+        secondVoice: paired && voiceCount === 2 ? projectVoice(bar.voices[1]) : undefined,
         beamingId: paired && rule ? rule.uniqueId : undefined,
         beaming: paired && rule ? [...rule.groups.entries()][0] : undefined,
       };
@@ -593,7 +632,7 @@ function projectTrack(
   };
 }
 
-function rememberBendOwner(owner, seen) {
+function rememberOwner(owner, seen) {
   if (!Number.isSafeInteger(owner.id) || seen.has(owner.id)) return false;
   seen.add(owner.id);
   return true;

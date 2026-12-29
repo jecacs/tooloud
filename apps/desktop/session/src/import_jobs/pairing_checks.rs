@@ -5,7 +5,7 @@ use librecompose_playback_plan::{PartRoute, Route, ScorePlan, Slot};
 use librecompose_project_core::{SampleRate, SessionId};
 use serde_json::{Value, json};
 
-use super::{SourceUpload, decode, linux, worker_path};
+use super::{SourceUpload, decode, decode_upload, linux, worker_path};
 use crate::import::{CANDIDATE_LIMIT, Location, Source, SourceFormat};
 use crate::protocol::Value as WrittenValue;
 
@@ -1108,4 +1108,741 @@ fn an_older_delayed_pair_cannot_install_after_a_newer_selection() {
             .len(),
         2
     );
+}
+
+const MIXED: &[u8] = include_bytes!("../../../../../tests/fixtures/import/ensemble/mixed.gp");
+const MIXED_GP7: &[u8] =
+    include_bytes!("../../../../../tests/fixtures/import/ensemble/mixed-gp7.gp");
+
+fn mixed_response(name: &str, bytes: &[u8], voices: [usize; 2]) -> (Value, Source) {
+    let upload = SourceUpload {
+        name: name.into(),
+        bytes: bytes.to_vec(),
+    };
+    let expected = Source::new(SourceFormat::MusicXml, name, bytes);
+    let response = linux::parse(
+        &worker_path(),
+        &upload,
+        &std::sync::atomic::AtomicBool::new(false),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let prepared = decode_upload(&response, &expected, Some(bytes)).unwrap();
+    assert!(
+        prepared.report.editable,
+        "{:?}",
+        prepared.report.diagnostics
+    );
+    let project = prepared.project.unwrap();
+    let parts = project.score().unwrap().parts();
+    assert_eq!(parts.len(), 2);
+    for (part, voice_count) in parts.iter().zip(voices) {
+        let staff = &part.staves()[0];
+        assert_eq!(staff.voices().len(), voice_count);
+        assert_eq!(
+            staff.dynamics().len(),
+            if voice_count == 1 { 16 } else { 26 }
+        );
+    }
+    assert_eq!(prepared.associations.len(), 40);
+    (serde_json::from_slice(&response).unwrap(), expected)
+}
+
+fn mixed_proof(wire: &mut Value) -> &mut Value {
+    &mut wire["gp_qualification"]["paired_voices"]
+}
+
+fn mixed_refusal(wire: &Value, expected: &Source, label: &str) -> Option<Location> {
+    let prepared =
+        decode_upload(&serde_json::to_vec(wire).unwrap(), expected, Some(MIXED)).unwrap();
+    assert!(
+        prepared.project.is_none() && prepared.associations.is_empty(),
+        "{label}"
+    );
+    assert!(!prepared.report.editable, "{label}");
+    assert_eq!(prepared.report.fatal, 1, "{label}");
+    let diagnostic = prepared.report.diagnostics.last().unwrap();
+    assert_eq!(diagnostic.code, "gpPairProof", "{label}");
+    diagnostic.location
+}
+
+#[test]
+fn mixed_proof_upload_checks_the_new_shapes_and_the_supplied_zip() {
+    for (name, bytes, version) in [
+        ("mixed.gp", MIXED, "8.0.0"),
+        ("mixed-gp7.gp", MIXED_GP7, "7.2"),
+    ] {
+        let (mut original, expected) = mixed_response(name, bytes, [1, 2]);
+        assert_eq!(original["schema"], 5);
+        let proof = mixed_proof(&mut original);
+        assert_eq!(proof["version"], version);
+        assert_eq!(proof["content_id"], expected.content_id);
+        assert_eq!(proof["program"], 24);
+        assert_eq!(proof["bars"][0]["lanes"].as_array().unwrap().len(), 1);
+        let second = proof["additional_parts"].as_array().unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0]["program"], 25);
+        assert_eq!(second[0]["bars"][0]["lanes"].as_array().unwrap().len(), 2);
+        let part = second[0].clone();
+        let transport_refusal = |encoded: &[u8]| {
+            assert_eq!(
+                decode_upload(encoded, &expected, Some(bytes))
+                    .unwrap_err()
+                    .reason,
+                "importResponse"
+            );
+        };
+        for malformed in [
+            json!(false),
+            Value::Null,
+            json!([]),
+            part.clone(),
+            json!([null]),
+            json!([false]),
+            json!([[25, part["bars"]]]),
+            json!([{"program":25,"bars":part["bars"],"extra":true}]),
+            json!([{"program":25}]),
+            json!(vec![part.clone(); 8]),
+        ] {
+            let mut changed = original.clone();
+            mixed_proof(&mut changed)["additional_parts"] = malformed;
+            transport_refusal(&serde_json::to_vec(&changed).unwrap());
+        }
+        let mut missing = original.clone();
+        mixed_proof(&mut missing)
+            .as_object_mut()
+            .unwrap()
+            .remove("additional_parts");
+        transport_refusal(&serde_json::to_vec(&missing).unwrap());
+
+        let encoded = original.to_string();
+        let duplicate = encoded.replacen(r#""program":25"#, r#""program":25,"program":25"#, 1);
+        assert_ne!(duplicate, encoded);
+        transport_refusal(duplicate.as_bytes());
+        let field = r#""additional_parts":["#;
+        let duplicate = encoded.replacen(field, r#""additional_parts":[],"additional_parts":["#, 1);
+        assert_ne!(duplicate, encoded);
+        transport_refusal(duplicate.as_bytes());
+
+        for (index, malformed) in [
+            (
+                0,
+                json!({"value":part["bars"][0]["lanes"][1][0]["value"],"rest":false}),
+            ),
+            (0, json!([part["bars"][0]["lanes"][1][0]["value"], true])),
+            (
+                1,
+                json!([
+                    part["bars"][0]["lanes"][1][1]["value"],
+                    part["bars"][0]["lanes"][1][1]["stop"],
+                    part["bars"][0]["lanes"][1][1]["written"]
+                ]),
+            ),
+        ] {
+            let mut changed = original.clone();
+            mixed_proof(&mut changed)["additional_parts"][0]["bars"][0]["lanes"][1][index] =
+                malformed;
+            transport_refusal(&serde_json::to_vec(&changed).unwrap());
+        }
+        for malformed in [json!([]), json!([[], [], []]), json!({"1":[]}), Value::Null] {
+            let mut changed = original.clone();
+            mixed_proof(&mut changed)["additional_parts"][0]["bars"][0]["lanes"] = malformed;
+            transport_refusal(&serde_json::to_vec(&changed).unwrap());
+        }
+        let mut wrong_name = original.clone();
+        wrong_name["report"]["source"]["displayName"] = json!("other.gp");
+        transport_refusal(&serde_json::to_vec(&wrong_name).unwrap());
+        let mut wrong_digest = original.clone();
+        wrong_digest["report"]["source"]["contentId"] = json!("sha256:other");
+        transport_refusal(&serde_json::to_vec(&wrong_digest).unwrap());
+
+        // The worker envelope is otherwise coherent and matches the exact
+        // name and digest of the supplied non-ZIP bytes.
+        let substitute = b"BCFZ is not a ZIP local-header signature";
+        let expected = Source::new(SourceFormat::MusicXml, name, substitute);
+        original["report"]["source"]["contentId"] = json!(expected.content_id);
+        mixed_proof(&mut original)["content_id"] = json!(expected.content_id);
+        let encoded = serde_json::to_vec(&original).unwrap();
+        assert!(
+            decode_upload(&encoded, &expected, None)
+                .unwrap()
+                .report
+                .editable
+        );
+        assert_eq!(
+            decode_upload(&encoded, &expected, Some(substitute))
+                .unwrap_err()
+                .reason,
+            "importResponse"
+        );
+    }
+}
+
+#[test]
+fn mixed_proof_covers_every_ordered_part_and_event() {
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let staff = &mut original["score"]["parts"][0]["staves"][0];
+    for mark in staff["dynamics"].as_array_mut().unwrap() {
+        mark[3] = json!("P");
+    }
+    original["gp_qualification"]["dynamics"][0] = json!("P");
+    let mut unison = original.clone();
+    let opening_tone = mixed_proof(&mut unison)["bars"][0]["lanes"][0][0].clone();
+    mixed_proof(&mut unison)["additional_parts"][0]["bars"][0]["lanes"][0][0] =
+        opening_tone.clone();
+    let opening_note = &mut unison["score"]["parts"][1]["staves"][0]["voices"]["1"][0]["notes"][0];
+    opening_note["written"] = opening_tone["written"].clone();
+    opening_note["stop"] = opening_tone["stop"].clone();
+    let prepared = decode_upload(
+        &serde_json::to_vec(&unison).unwrap(),
+        &expected,
+        Some(MIXED),
+    )
+    .unwrap();
+    assert!(prepared.report.editable);
+    let project = prepared.project.unwrap();
+    let opening: Vec<_> = project
+        .describe_notes()
+        .filter(|note| {
+            note.position.measure() == project.timeline().measures()[0].id()
+                && note.position.offset().value() == librecompose_project_core::Rational::ZERO
+        })
+        .collect();
+    assert_eq!(opening.len(), 2);
+    assert_ne!(opening[0].note, opening[1].note);
+    assert_ne!(opening[0].part, opening[1].part);
+    assert!(
+        opening
+            .iter()
+            .all(|note| note.sounding().unwrap().midi() == 67)
+    );
+
+    let location = |part, measure, voice, element| {
+        Some(Location {
+            part,
+            staff: 1,
+            voice,
+            measure,
+            element,
+        })
+    };
+    for label in [
+        "extra part",
+        "missing dynamics",
+        "swapped dynamics",
+        "voice shape",
+        "later omitted voice",
+        "ordinal",
+        "stop",
+        "second bar permutation",
+        "dropped event",
+        "extra event",
+        "damaged rest",
+        "grid",
+        "program",
+        "wrong version",
+        "proof digest",
+        "duplicate claim",
+        "single capability",
+        "ordinary parts capability",
+        "forged articulation",
+        "coordinated collision",
+    ] {
+        let mut wire = original.clone();
+        let at = match label {
+            "extra part" => {
+                let other = mixed_proof(&mut wire)["additional_parts"][0].clone();
+                mixed_proof(&mut wire)["additional_parts"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(other);
+                None
+            }
+            "missing dynamics" => {
+                wire["gp_qualification"]["additional_dynamics"][0] = Value::Null;
+                location(2, 0, 0, 0)
+            }
+            "swapped dynamics" => {
+                let first = wire["gp_qualification"]["dynamics"].clone();
+                wire["gp_qualification"]["dynamics"] =
+                    wire["gp_qualification"]["additional_dynamics"][0].clone();
+                wire["gp_qualification"]["additional_dynamics"][0] = first;
+                location(1, 0, 0, 0)
+            }
+            "voice shape" => {
+                let voices = wire["score"]["parts"][1]["staves"][0]["voices"]
+                    .as_object_mut()
+                    .unwrap();
+                let moved = voices.remove("2").unwrap();
+                voices.insert("3".into(), moved);
+                location(2, 0, 0, 0)
+            }
+            "later omitted voice" => {
+                mixed_proof(&mut wire)["additional_parts"][0]["bars"][1]["lanes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+                location(2, 2, 0, 0)
+            }
+            "ordinal" => {
+                wire["score"]["parts"][0]["staves"][0]["voices"]["1"][8]["notes"][0]["location"]
+                    ["element"] = json!(2);
+                location(1, 2, 1, 1)
+            }
+            "stop" => {
+                wire["score"]["parts"][0]["staves"][0]["voices"]["1"][8]["notes"][0]["stop"]["fret"] =
+                    json!(2);
+                location(1, 2, 1, 1)
+            }
+            "second bar permutation" => {
+                mixed_proof(&mut wire)["additional_parts"][0]["bars"][1]["lanes"][0]
+                    .as_array_mut()
+                    .unwrap()
+                    .swap(4, 5);
+                location(2, 2, 1, 5)
+            }
+            "dropped event" => {
+                wire["score"]["parts"][0]["staves"][0]["voices"]["1"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+                location(1, 2, 1, 8)
+            }
+            "extra event" => {
+                let lane = wire["score"]["parts"][0]["staves"][0]["voices"]["1"]
+                    .as_array_mut()
+                    .unwrap();
+                let mut trailing = lane.last().unwrap().clone();
+                trailing["onset"] = json!([4, 1]);
+                lane.push(trailing);
+                location(1, 0, 0, 0)
+            }
+            "damaged rest" => {
+                wire["score"]["parts"][1]["staves"][0]["voices"]["2"][5]["length"] = json!([1, 2]);
+                location(2, 2, 2, 1)
+            }
+            "grid" => {
+                wire["score"]["bars"][1]["length"] = json!([3, 1]);
+                location(1, 2, 0, 0)
+            }
+            "program" => {
+                mixed_proof(&mut wire)["additional_parts"][0]["program"] = json!(27);
+                location(2, 0, 0, 0)
+            }
+            "wrong version" => {
+                mixed_proof(&mut wire)["version"] = json!("7.2");
+                None
+            }
+            "proof digest" => {
+                mixed_proof(&mut wire)["content_id"] = json!("sha256:other");
+                None
+            }
+            "coordinated collision" => {
+                // Voice 1 is still holding G4 at the first Voice 2 attack.
+                // Move Voice 2 to the same key on a different string.
+                let stop = json!({"string":2,"fret":8});
+                let written = json!({"step":"G","alteration":0,"octave":5});
+                let note =
+                    &mut wire["score"]["parts"][1]["staves"][0]["voices"]["2"][1]["notes"][0];
+                note["stop"] = stop.clone();
+                note["written"] = written.clone();
+                let tone =
+                    &mut mixed_proof(&mut wire)["additional_parts"][0]["bars"][0]["lanes"][1][1];
+                tone["stop"] = stop;
+                tone["written"] = written;
+                location(2, 1, 2, 2)
+            }
+            label => {
+                let capability = match label {
+                    "duplicate claim" => "gpPairedVoices",
+                    "single capability" => "singleGuitarStaffVoice",
+                    "ordinary parts capability" => "orderedGuitarParts",
+                    "forged articulation" => "gpLetRingPreview",
+                    _ => unreachable!(),
+                };
+                wire["report"]["capabilities"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!(capability));
+                None
+            }
+        };
+        assert_ne!(wire, original, "{label}");
+        assert_eq!(mixed_refusal(&wire, &expected, label), at, "{label}");
+    }
+
+    // Preserve the earlier independent gates when multiple claims are bad.
+    for (claim, code) in [
+        ("gpWrittenBends", "gpBendProof"),
+        ("gpWrittenTransitions", "gpTransitionProof"),
+        ("gpWrittenVibrato", "gpVibratoProof"),
+        ("gpChangingDynamics", "gpDynamicProof"),
+    ] {
+        let mut wire = original.clone();
+        mixed_proof(&mut wire)["content_id"] = json!("sha256:other");
+        wire["report"]["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(claim));
+        let result =
+            decode_upload(&serde_json::to_vec(&wire).unwrap(), &expected, Some(MIXED)).unwrap();
+        assert!(result.project.is_none() && result.associations.is_empty());
+        assert_eq!(
+            result.report.diagnostics.last().unwrap().code,
+            code,
+            "{claim}"
+        );
+        wire["schema"] = json!(4);
+        let result =
+            decode_upload(&serde_json::to_vec(&wire).unwrap(), &expected, Some(MIXED)).unwrap();
+        assert_eq!(
+            result.report.diagnostics.last().unwrap().code,
+            "invalidCandidate",
+            "{claim}"
+        );
+    }
+}
+
+#[test]
+fn mixed_part_order_is_checked_even_for_two_single_voice_siblings() {
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let mut third = original["score"]["parts"][0].clone();
+    let lane = third["staves"][0]["voices"]["1"].as_array_mut().unwrap();
+    for event in lane.iter_mut() {
+        event["notes"][0]["location"]["part"] = json!(3);
+    }
+    let stop = json!({"string":1,"fret":5});
+    let pitch = json!({"step":"A","alteration":0,"octave":5});
+    lane[8]["notes"][0]["stop"] = stop.clone();
+    lane[8]["notes"][0]["written"] = pitch.clone();
+    original["score"]["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(third);
+    let dynamic = original["gp_qualification"]["dynamics"].clone();
+    original["gp_qualification"]["additional_dynamics"]
+        .as_array_mut()
+        .unwrap()
+        .push(dynamic);
+    let proof = mixed_proof(&mut original);
+    let mut later_bars = proof["bars"].clone();
+    later_bars[1]["lanes"][0][0]["stop"] = stop;
+    later_bars[1]["lanes"][0][0]["written"] = pitch;
+    proof["additional_parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"program":24,"bars":later_bars}));
+    let result = decode_upload(
+        &serde_json::to_vec(&original).unwrap(),
+        &expected,
+        Some(MIXED),
+    )
+    .unwrap();
+    let project = result.project.unwrap();
+    let parts = project.score().unwrap().parts();
+    for (index, pitch) in [(0, 67), (2, 69)] {
+        let note = project
+            .describe_notes()
+            .find(|note| {
+                note.part == parts[index].id()
+                    && note.position.measure() == project.timeline().measures()[1].id()
+            })
+            .unwrap();
+        assert_eq!(note.sounding().unwrap().midi(), pitch);
+    }
+
+    let proof = mixed_proof(&mut original);
+    let first = proof["bars"].clone();
+    proof["bars"] = proof["additional_parts"][1]["bars"].clone();
+    proof["additional_parts"][1]["bars"] = first;
+    assert_eq!(
+        mixed_refusal(&original, &expected, "permuted single-voice siblings"),
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 1,
+            measure: 2,
+            element: 1,
+        })
+    );
+}
+
+/// Fill 4/4 with dyadic subdivisions. For a count between powers of two,
+/// split that many of the equal beats in two. Each staff sounds once per bar.
+fn dense_sizes(count: usize) -> impl Iterator<Item = usize> {
+    let power = 1 << count.ilog2();
+    let width = 128 / power;
+    (0..power).flat_map(move |index| {
+        let split = index < count - power;
+        std::iter::repeat_n(
+            if split { width / 2 } else { width },
+            1 + usize::from(split),
+        )
+    })
+}
+
+fn dense_response(template: &Value, plan: &[Vec<[usize; 2]>]) -> Value {
+    let mut wire = template.clone();
+    let bar_count = plan[0].len();
+    wire["score"]["bars"] = (1..=bar_count)
+        .map(|number| {
+            json!({
+                "number":number.to_string(), "beats":4, "beat_type":4, "length":[4,1],
+                "pickup":false, "repeat_start":false, "repeat_end":null,
+            })
+        })
+        .collect();
+    let mut parts = Vec::new();
+    let mut additional_parts = Vec::new();
+    let mut additional_dynamics = Vec::new();
+    let fraction = |units: usize| {
+        let r = librecompose_project_core::Rational::new(units as i64, 32).unwrap();
+        [r.numerator(), r.denominator() as i64]
+    };
+    let bases = [
+        "hundredTwentyEighth",
+        "sixtyFourth",
+        "thirtySecond",
+        "sixteenth",
+        "eighth",
+        "quarter",
+        "half",
+        "whole",
+    ];
+    let stop = json!({"string":1,"fret":3});
+    let written = json!({"step":"G","alteration":0,"octave":5});
+    for (part_index, bars) in plan.iter().enumerate() {
+        assert_eq!(bars.len(), bar_count);
+        let paired = bars[0][1] > 0;
+        let mut part = template["score"]["parts"][0].clone();
+        let mut lanes = [Vec::new(), Vec::new()];
+        let mut bars_proof = Vec::new();
+        let mut dynamics = Vec::new();
+        for (bar, counts) in bars.iter().enumerate() {
+            let mut proof = Vec::new();
+            let mut marks = Vec::new();
+            for (voice, &count) in counts.iter().enumerate().take(if paired { 2 } else { 1 }) {
+                let mut onset = 0;
+                let mut beats = Vec::new();
+                for (event, width) in dense_sizes(count).enumerate() {
+                    let value =
+                        json!({"base":bases[width.ilog2() as usize],"dots":0,"tuplet":null});
+                    let notes = if voice == 0 && event == 0 {
+                        beats.push(json!({"value":value,"stop":stop,"written":written}));
+                        json!([{"written":written,"stop":stop,"sound":null,"tie_start":false,"tie_stop":false,
+                            "location":{"part":part_index+1,"staff":1,"voice":voice+1,"measure":bar+1,"element":event+1}}])
+                    } else {
+                        beats.push(json!({"value":value,"rest":true}));
+                        json!([])
+                    };
+                    lanes[voice].push(
+                        json!({"bar":bar,"onset":fraction(onset),"length":fraction(width),
+                        "value":value,"notes":notes,"grace":null}),
+                    );
+                    marks.push((onset, voice));
+                    onset += width;
+                }
+                assert_eq!(onset, 128);
+                proof.push(beats);
+            }
+            marks.sort_unstable();
+            dynamics.extend(marks.into_iter().map(|(onset, voice)| {
+                json!([bar, fraction(onset), paired.then_some(voice + 1), "Mf"])
+            }));
+            bars_proof.push(json!({"meter":[4,4],"key":0,"lanes":proof}));
+        }
+        let staff = &mut part["staves"][0];
+        staff["keys"] = (0..bar_count).map(|bar| json!([bar, 0])).collect();
+        let [first, second] = lanes;
+        staff["voices"] = if paired {
+            json!({"1":first,"2":second})
+        } else {
+            json!({"1":first})
+        };
+        let count = json!(["Mf", dynamics.len()]);
+        staff["dynamics"] = Value::Array(dynamics);
+        parts.push(part);
+        if part_index == 0 {
+            mixed_proof(&mut wire)["bars"] = Value::Array(bars_proof);
+            wire["gp_qualification"]["dynamics"] = count;
+        } else {
+            additional_parts.push(json!({"program":25,"bars":bars_proof}));
+            additional_dynamics.push(count);
+        }
+    }
+    wire["score"]["parts"] = Value::Array(parts);
+    wire["gp_qualification"]["additional_dynamics"] = Value::Array(additional_dynamics);
+    mixed_proof(&mut wire)["additional_parts"] = Value::Array(additional_parts);
+    wire
+}
+
+#[test]
+fn mixed_proof_checks_independent_staff_and_score_budgets() {
+    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let mut plan = vec![vec![[128, 0]; 129], vec![[1, 1]; 129]];
+    plan[0][127] = [127, 0];
+    plan[0][128] = [1, 0];
+    let within = dense_response(&template, &plan);
+    assert_eq!(within["gp_qualification"]["dynamics"][1], 16_384);
+    assert_eq!(within["gp_qualification"]["additional_dynamics"][0][1], 258);
+    assert!(editable(&within, &expected));
+    plan[0][127] = [128, 0];
+    let over = dense_response(&template, &plan);
+    assert_eq!(over["gp_qualification"]["dynamics"][1], 16_385);
+    assert_eq!(
+        mixed_refusal(&over, &expected, "per-staff dynamics"),
+        Some(Location {
+            part: 1,
+            staff: 1,
+            ..Location::default()
+        })
+    );
+
+    let mut plan = vec![vec![[64, 0]; 128]; 4];
+    plan[3].fill([32, 32]);
+    let within = dense_response(&template, &plan);
+    assert_eq!(within["gp_qualification"]["dynamics"][1], 8_192);
+    assert_eq!(
+        within["gp_qualification"]["additional_dynamics"],
+        json!([["Mf", 8192], ["Mf", 8192], ["Mf", 8192]])
+    );
+    assert!(editable(&within, &expected));
+    plan[3][127] = [32, 33];
+    let over = dense_response(&template, &plan);
+    assert_eq!(over["gp_qualification"]["additional_dynamics"][2][1], 8_193);
+    assert_eq!(
+        mixed_refusal(&over, &expected, "aggregate written events"),
+        None
+    );
+}
+
+#[test]
+fn a_legacy_proof_with_one_lane_is_an_invalid_reply_before_semantic_checks() {
+    let (envelope, expected) = rested_response();
+    let mut aliased = envelope.clone();
+    let proof = mixed_proof(&mut aliased);
+    assert!(proof.get("additional_parts").is_none());
+    *proof = json!([
+        proof["version"],
+        proof["content_id"],
+        proof["program"],
+        proof["bars"]
+    ]);
+    assert!(
+        decode_upload(
+            &aliased.to_string().into_bytes(),
+            &expected,
+            Some(fixture::WITH_REST)
+        )
+        .unwrap()
+        .report
+        .editable
+    );
+    for competing_claim in [false, true] {
+        let mut malformed = envelope.clone();
+        mixed_proof(&mut malformed)["bars"][1]["lanes"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        if competing_claim {
+            malformed["report"]["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("gpWrittenBends"));
+        }
+        let encoded = serde_json::to_vec(&malformed).unwrap();
+        assert_eq!(
+            decode_upload(&encoded, &expected, Some(fixture::WITH_REST))
+                .unwrap_err()
+                .reason,
+            "importResponse"
+        );
+    }
+}
+
+#[test]
+fn a_structurally_valid_two_lane_proof_cannot_omit_a_sibling() {
+    // Reverse the checked source's master order along with each master bar's
+    // occurrence order, so the first part now has two voices.
+    let gpif = fixture::gpif(MIXED)
+        .replace("<Tracks>5 2</Tracks>", "<Tracks>2 5</Tracks>")
+        .replace("<Bars>0 1</Bars>", "<Bars>1 0</Bars>")
+        .replace("<Bars>2 3</Bars>", "<Bars>3 2</Bars>");
+    let actual = fixture::archive(&gpif);
+    let (mut wire, expected) = mixed_response("pair-then-solo.gp", &actual, [2, 1]);
+    mixed_proof(&mut wire)
+        .as_object_mut()
+        .unwrap()
+        .remove("additional_parts")
+        .unwrap();
+    let prepared = decode_upload(
+        &serde_json::to_vec(&wire).unwrap(),
+        &expected,
+        Some(&actual),
+    )
+    .unwrap();
+    assert!(
+        !prepared.report.editable && prepared.project.is_none() && prepared.associations.is_empty()
+    );
+    assert_eq!(prepared.report.fatal, 1);
+    assert_eq!(
+        prepared.report.diagnostics.last().unwrap().code,
+        "gpPairProof"
+    );
+}
+
+#[test]
+fn mixed_proof_locates_key_mismatches_on_the_affected_staff_and_measure() {
+    let (mut original, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    original["score"]["parts"][0]["staves"][0]["keys"][1][1] = json!(1);
+    original["score"]["parts"][1]["staves"][0]["keys"][1][1] = json!(1);
+    mixed_proof(&mut original)["bars"][1]["key"] = json!(1);
+    mixed_proof(&mut original)["additional_parts"][0]["bars"][1]["key"] = json!(1);
+    assert!(editable(&original, &expected));
+
+    for (label, part) in [
+        ("projected key", 1),
+        ("projected key", 2),
+        ("proof key", 2),
+        ("missing key", 2),
+        ("extra key", 2),
+        ("coordinated disagreement", 2),
+    ] {
+        let mut changed = original.clone();
+        let keys = &mut changed["score"]["parts"][part - 1]["staves"][0]["keys"];
+        let measure = match label {
+            "projected key" => {
+                keys[1][1] = json!(2);
+                2
+            }
+            "proof key" => {
+                mixed_proof(&mut changed)["additional_parts"][0]["bars"][1]["key"] = json!(2);
+                2
+            }
+            "coordinated disagreement" => {
+                keys[1][1] = json!(2);
+                mixed_proof(&mut changed)["additional_parts"][0]["bars"][1]["key"] = json!(2);
+                2
+            }
+            "missing key" => {
+                keys.as_array_mut().unwrap().pop();
+                2
+            }
+            "extra key" => {
+                keys.as_array_mut().unwrap().push(json!([2, 0]));
+                3
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            mixed_refusal(&changed, &expected, label),
+            Some(Location {
+                part: part as u16,
+                staff: 1,
+                measure,
+                ..Location::default()
+            }),
+            "{label}"
+        );
+    }
 }

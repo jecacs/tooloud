@@ -86,7 +86,7 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                 .as_ref()
                 .is_some_and(|proof| proof.paired_voices.is_some());
             restore_source_locations(&mut candidate, &mut projection, paired);
-            if paired {
+            if paired && candidate.report.editable {
                 candidate.report.capabilities.push(pair::CAPABILITY.into());
             }
             if qualification
@@ -183,7 +183,7 @@ fn restore_source_locations(
     for diagnostic in &mut candidate.report.diagnostics {
         if let Some(location) = &mut diagnostic.location {
             if let Some(child) = projection.source_child(*location) {
-                if let Some(projection::PairChild::Dynamic(source)) = child.pair {
+                if let Some(source) = child.pair_location() {
                     *location = source;
                 } else {
                     location.element = child.source_beat;
@@ -217,11 +217,12 @@ fn restore_source_locations(
                         let Some(projection::PairChild::Note { source, consumed }) =
                             &mut child.pair
                         else {
-                            candidate.issue(pair::proof_issue(Some(location)));
+                            let at = child.pair_location().unwrap_or(note.location);
+                            candidate.issue(pair::proof_issue(Some(at)));
                             return;
                         };
                         if *consumed || note.location != *source {
-                            candidate.issue(pair::proof_issue(Some(location)));
+                            candidate.issue(pair::proof_issue(Some(*source)));
                             return;
                         }
                         *consumed = true;
@@ -411,7 +412,7 @@ fn load(
             Location::default(),
         );
     }
-    let mut inspected = preflight::check(&raw, source.format)?;
+    let mut inspected = preflight::check_with_review(&raw, source.format, review)?;
     if identified && let Some(data) = archive.get("Content/PartConfiguration") {
         match modern::slash_parts(data, inspected.len()) {
             Some(parts) => {
@@ -487,8 +488,8 @@ fn finish_gpif(
     canonical: &[u8],
     container: vibrato::Container,
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
-    if !inspected[0].bars[0].second_voice.is_empty() {
-        for track in &mut inspected {
+    if has_pair(&inspected) {
+        if let [track] = inspected.as_mut_slice() {
             review.losses.extend(
                 track
                     .review
@@ -710,26 +711,45 @@ fn finish_gpif(
     Ok((rendered, qualification))
 }
 
+fn has_pair(tracks: &[preflight::Gpif]) -> bool {
+    tracks
+        .iter()
+        .flat_map(|track| &track.bars)
+        .any(|bar| !bar.second_voice.is_empty())
+}
+
 fn finish_pair(
     source: &Source,
     mut tracks: Vec<preflight::Gpif>,
     review: &mut Review,
     canonical: &[u8],
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
-    let [track] = tracks.as_slice() else {
-        return Err(pair::proof_issue(None));
-    };
-    if !review.losses.is_empty() || !track.review.losses.is_empty() {
+    let mixed = tracks.len() > 1;
+    if mixed {
+        for track in &mut tracks {
+            review.losses.append(&mut track.review.losses);
+            review.warnings.append(&mut track.review.warnings);
+        }
+        if !review.losses.is_empty() {
+            return Err(review.losses.remove(0));
+        }
+    } else if !review.losses.is_empty() || !tracks[0].review.losses.is_empty() {
         return Err(pair::ineligible());
     }
-    // A speculative additional lane leaves the original diagnostics alone on
-    // eligibility failure. Reader and data-integrity failures stay distinct.
     let mut attempt = Review::default();
-    let (mut qualification, _) = track
-        .qualification(source, 1, false, &mut attempt)
-        .filter(|_| attempt.losses.is_empty())
-        .ok_or_else(pair::ineligible)?;
-    qualification.paired_voices = Some(pair::Proof::from_source(source, track)?);
+    let qualification = qualify_tracks(source, &tracks, false, &mut attempt);
+    if !attempt.losses.is_empty() {
+        if mixed {
+            let first = attempt.losses.remove(0);
+            review.losses.append(&mut attempt.losses);
+            return Err(first);
+        }
+        return Err(pair::ineligible());
+    }
+    let (mut qualification, false) = qualification.ok_or_else(pair::ineligible)? else {
+        return Err(pair::ineligible());
+    };
+    qualification.paired_voices = Some(pair::Proof::from_tracks(source, &tracks)?);
     let scores = alpha_tab("gpif", canonical, Some("paired"))?;
     let projection = projection::score_xml(
         &scores,
@@ -737,7 +757,9 @@ fn finish_pair(
         projection::MarkProjection::Compare,
         None,
     )?;
-    review.warnings.append(&mut tracks[0].review.warnings);
+    if let [track] = tracks.as_mut_slice() {
+        review.warnings.append(&mut track.review.warnings);
+    }
     Ok((projection, Some(qualification)))
 }
 

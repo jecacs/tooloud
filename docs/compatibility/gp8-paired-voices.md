@@ -2,6 +2,8 @@
 
 Too Loud can open an explicitly versioned GP7 or GP8 score with two complete written voices on one standard acoustic guitar. Review the import and choose **Open imported score** to work on the score. Voice 1 and Voice 2 keep their own timing, written rests, string and fret choices, spelled written and sounding pitches, and scoped dynamics. The notation and TAB panes share the same notes.
 
+For a score with several guitars, see [Voice 2 on another track](gp-ensemble.md).
+
 ## Try it
 
 1. Import [the two-bar GP8 exercise](../../tests/fixtures/import/paired/two-voices.gp) on Linux. Review the file and any omissions.

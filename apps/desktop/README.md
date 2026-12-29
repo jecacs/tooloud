@@ -421,6 +421,8 @@ On Linux, import the [one-bar GP7 exercise](../../tests/fixtures/import/dynamics
 
 ### Edit two voices from Guitar Pro 7 or 8
 
+For several guitars, try the [two-track example](../../docs/compatibility/gp-ensemble.md). Select the second guitar and **Voice 2**, then refret the sixteenth after the opening rest. The first guitar and the same position in bar 2 stay unchanged.
+
 Import [the generated two-bar example](../../tests/fixtures/import/paired/two-voices.gp). Check the omissions and choose **Open imported score**. Select **Voice 2**, then select the D5 after the first dotted eighth in the staff and on string 2 in TAB. Save, change fret 3 to 4, and try Undo and Redo. Save again. [Compare the two Saves](#compare-two-saves) and check that only the second-voice note changed. The [qualified profile](../../docs/compatibility/gp8-paired-voices.md#qualified-source) requires two complete voices on one standard acoustic guitar.
 
 Then import the same exercise with written rests as [GP7](../../tests/fixtures/import/paired/gp7-with-rest.gp) or [GP8](../../tests/fixtures/import/paired/with-rest.gp). Check the version in the import review. Voice 2 opens both bars with a dotted eighth rest, and the D5 after it accepts the same edit. Every rest needs its own written beat in the source, and at least one voice must sound in every bar.

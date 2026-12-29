@@ -13,7 +13,9 @@ preview.
 
 - Multipart import requires an explicit GP7 or GP8 version that agrees with the
   container and any encoding declaration. One to eight standard six-string
-  guitars share one master bar sequence. Each has one staff, voice 1 and no capo.
+  guitars share one master bar sequence. Each has one staff, Voice 1 and no capo.
+  This section describes the one-voice route. If any guitar uses Voice 2, see
+  [the additional checks for all parts](gp-ensemble.md).
 - The editable profile requires complete ordinary written bars with independent
   notes or rests. A shared opening quarter-note tempo may be supplied. An omitted
   opening tempo uses the existing 120 BPM playback default. Uniform dynamics may

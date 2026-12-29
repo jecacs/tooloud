@@ -55,7 +55,7 @@ The [single-guitar profile](gp7-dynamics.md) preserves explicit levels on attack
 
 ## Two voices in Guitar Pro 7 and 8
 
-A [separate GP7 and GP8 profile](gp8-paired-voices.md) covers two complete voices on one acoustic guitar. It requires an explicit matching GP version, checked guitar setup, independent strings and sounding keys for simultaneous tones, and one opening quarter-note rate. Both written lanes retain their source numbers and their own dynamics. The [original exercise](../../tests/fixtures/import/paired/README.md) includes coincident and separate attacks. Empty secondary lanes, additional instruments and the more general XML voice shapes below are outside this two-voice profile.
+A [separate GP7 and GP8 profile](gp8-paired-voices.md) covers two complete voices on one acoustic guitar. It requires an explicit matching GP version, checked guitar setup, independent strings and sounding keys for simultaneous tones, and one opening quarter-note rate. Both written lanes retain their source numbers and their own dynamics. The [original exercise](../../tests/fixtures/import/paired/README.md) includes coincident and separate attacks. A score with several acoustic guitars can combine [one or two complete voices per track](gp-ensemble.md). Empty secondary lanes, other instruments and the more general XML voice shapes below remain outside those profiles.
 
 ## Numbered guitar voices in MusicXML and MXL
 

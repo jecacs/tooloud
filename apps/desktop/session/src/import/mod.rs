@@ -291,6 +291,10 @@ impl Candidate {
                     .written_bends
                     .as_ref()
                     .is_none_or(|proof| proof.matches_container(bytes))
+                && qualification
+                    .paired_voices
+                    .as_ref()
+                    .is_none_or(|proof| proof.matches_container(bytes))
         })
     }
 

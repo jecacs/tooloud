@@ -17,6 +17,7 @@ pub(super) struct Reader<'graph, 'source> {
     format: SourceFormat,
     explicit_modern_version: bool,
     paired: bool,
+    mixed: bool,
 }
 
 struct CheckedNote {
@@ -32,6 +33,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         format: SourceFormat,
         explicit_modern_version: bool,
         paired: bool,
+        mixed: bool,
     ) -> Self {
         Self {
             beats,
@@ -40,6 +42,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             format,
             explicit_modern_version,
             paired,
+            mixed,
         }
     }
 
@@ -98,8 +101,14 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 "GP staff-bar markings are outside the editable profile.",
                 |field| layout_metadata(field, identified, BarLayer::Staff, review, bar_location),
             );
+            if self.mixed {
+                for message in std::mem::take(&mut losses) {
+                    track.losses.entry(message).or_insert(bar_location);
+                }
+            }
             let clef = required(bar.node, "Clef")?;
             if self.paired
+                && !self.mixed
                 && plain_field(clef)
                 && matches!(clef.text(), "Neutral" | "F4" | "C4" | "C3")
             {
@@ -115,6 +124,15 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             &mut losses,
             "GP voice markings are outside the editable profile.",
         );
+        if self.mixed {
+            let location = Location {
+                voice: ordinal,
+                ..bar_location
+            };
+            for message in std::mem::take(&mut losses) {
+                track.losses.entry(message).or_insert(location);
+            }
+        }
 
         let sources = self.beats;
         let mut beats = Vec::new();
@@ -131,6 +149,11 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             let beat = self
                 .read_beat(&sources[id], track, &mut losses, location)
                 .map_err(|issue| located(issue, location))?;
+            if self.mixed {
+                for message in std::mem::take(&mut losses) {
+                    track.losses.entry(message).or_insert(location);
+                }
+            }
             track.checked_beats.insert(id, beat.clone());
             beats.push(beat);
         }
@@ -167,7 +190,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let mut losses = BTreeSet::new();
-                let rhythm = read_rhythm(rhythm_node, &mut losses, self.paired)?;
+                let rhythm = read_rhythm(rhythm_node, &mut losses, self.paired && !self.mixed)?;
                 entry.insert((rhythm, losses))
             }
         };
@@ -225,7 +248,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             },
         );
         let dynamic = optional(beat_node, "Dynamic")?
-            .map(|node| read_dynamic(node, self.paired))
+            .map(|node| read_dynamic(node, self.paired && !self.mixed))
             .transpose()
             .map_err(|issue| located(issue, location))?;
         let mut notes = Vec::with_capacity(source.notes.len());
@@ -269,6 +292,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 "The editor keeps the sounded notes and omits the chord label and diagram artwork.",
                 location,
             );
+            if self.mixed {
+                losses.insert("Paired GP guitars cannot use chord diagrams on written beats.");
+            }
         }
         if identified
             && !gpx
@@ -287,6 +313,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                 "The editor keeps the explicit sounded notes and omits the slash display.",
                 location,
             );
+            if self.mixed {
+                losses.insert("Paired GP guitars cannot use slash notation.");
+            }
         }
         // GP8 and unidentified archives keep the general wording.
         if matches!(self.format, SourceFormat::Gp6 | SourceFormat::Gp7) {

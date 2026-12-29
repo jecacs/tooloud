@@ -1,9 +1,11 @@
 use super::*;
+use crate::import::Severity;
 
 const EXERCISE: &[u8] =
     include_bytes!("../../../../../../tests/fixtures/import/paired/two-voices.gp");
 const WITH_REST: &[u8] =
     include_bytes!("../../../../../../tests/fixtures/import/paired/with-rest.gp");
+const ENSEMBLE: &[u8] = include_bytes!("../../../../../../tests/fixtures/import/ensemble/mixed.gp");
 
 #[test]
 fn paired_model_and_generated_xml_keep_positions_spelling_and_roles() {
@@ -405,7 +407,11 @@ fn written_rests_keep_reader_time_and_stay_without_a_tone_in_the_generated_xml()
                     if child.child("rest").is_some() {
                         written.push((voice, cursor * 4 / quarter, length * 4 / quarter));
                         // Silence cannot stand in for a source tone.
-                        assert!(mapped.pair.is_none() && mapped.source_beat > 0);
+                        assert!(matches!(
+                            mapped.pair,
+                            Some(projection::PairChild::Rest(source))
+                                if source.voice == voice && source.element == mapped.source_beat
+                        ));
                         assert!(child.child("pitch").is_none());
                         assert!(child.child("notations").is_none());
                     } else {
@@ -435,6 +441,261 @@ fn written_rests_keep_reader_time_and_stay_without_a_tone_in_the_generated_xml()
 
 fn second_lane(scores: &mut [projection::Score]) -> &mut Vec<projection::Beat> {
     scores[0].bars[0].second_voice.as_mut().unwrap()
+}
+
+fn ensemble() -> String {
+    let archive = Archive::read_gp(ENSEMBLE).unwrap();
+    String::from_utf8(archive.get(SCORE_PATH).unwrap().to_vec()).unwrap()
+}
+
+fn ensemble_place(part: u16, voice: u8, measure: u16, element: u32) -> Location {
+    Location {
+        part,
+        staff: 1,
+        voice,
+        measure,
+        element,
+    }
+}
+
+fn check_mixed_zip_review(gpif: &str, fault: Option<(&str, Location)>) {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in [
+        ("VERSION", b"7.0".as_slice()),
+        (SCORE_PATH, gpif.as_bytes()),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let prepared = parse_gp("mixed.gp", &bytes).prepare();
+    assert_eq!(
+        prepared.project.is_some(),
+        fault.is_none(),
+        "{:?}",
+        prepared.report.diagnostics,
+    );
+    assert_eq!(prepared.report.editable, fault.is_none());
+    if let Some((code, location)) = fault {
+        let first = &prepared.report.diagnostics[0];
+        assert_eq!(
+            (first.code.as_str(), &first.severity, first.location),
+            (code, &Severity::Fatal, Some(location)),
+        );
+    }
+    let diagnostics = prepared
+        .report
+        .diagnostics
+        .iter()
+        .filter(|item| {
+            item.severity == Severity::Fatal
+                || matches!(item.code.as_str(), "gpMidiProgram" | "gpTrackLabel")
+        })
+        .map(|item| (item.code.as_str(), &item.severity, item.location))
+        .collect::<Vec<_>>();
+    let part = Location {
+        part: 2,
+        ..Location::default()
+    };
+    let expected = fault
+        .map(|(code, at)| (code, &Severity::Fatal, Some(at)))
+        .into_iter()
+        .chain([
+            ("gpMidiProgram", &Severity::Loss, Some(part)),
+            ("gpTrackLabel", &Severity::Loss, Some(part)),
+        ])
+        .collect::<Vec<_>>();
+    assert_eq!(diagnostics, expected);
+}
+
+#[test]
+fn mixed_zip_reviews_keep_checked_track_disclosures_after_a_fatal() {
+    let gpif = ensemble().replacen("<Name>Guitar 2</Name>", "<Name>Original label</Name>", 1);
+    check_mixed_zip_review(&gpif, None);
+    let short = gpif.replacen(
+        "<Voice id=\"7\"><Beats>2 3 4 4 4</Beats>",
+        "<Voice id=\"7\"><Beats>2 3 4 4</Beats>",
+        1,
+    );
+    check_mixed_zip_review(&short, Some(("gpEmptyBeat", ensemble_place(2, 2, 2, 0))));
+    let marked = gpif.replacen("</Properties></Note>", "</Properties><LetRing/></Note>", 1);
+    check_mixed_zip_review(&marked, Some(("gpLetRing", ensemble_place(1, 1, 1, 1))));
+}
+
+#[test]
+fn mixed_zip_reviews_locate_unsupported_master_controls_in_their_measure() {
+    let gpif = ensemble()
+        .replacen("<Name>Guitar 2</Name>", "<Name>Original label</Name>", 1)
+        .replacen(
+            "<Bars>2 3</Bars>",
+            "<Bars>2 3</Bars><CustomPresentation/>",
+            1,
+        );
+    check_mixed_zip_review(
+        &gpif,
+        Some((
+            "gpProfile",
+            Location {
+                measure: 2,
+                ..Location::default()
+            },
+        )),
+    );
+}
+
+#[test]
+fn mixed_reader_keeps_the_order_and_exact_evidence_of_a_single_voice_sibling() {
+    let gpif = ensemble()
+        .replacen("<Voice id=\"4\"><Beats>0 ", "<Voice id=\"4\"><Beats>5 ", 1)
+        .replacen(
+            "</Beat></Beats>",
+            "</Beat><Beat id=\"5\"><Rhythm ref=\"0\"/><Dynamic>MF</Dynamic></Beat></Beats>",
+            1,
+        );
+    let (source, inspected, mut scores) = read_pair(&gpif);
+    let projected = render(&scores, &inspected).unwrap();
+    let data = parse_musicxml(source, projected.xml.as_bytes())
+        .score
+        .unwrap();
+    assert_eq!(projected.xml.matches("<backup>").count(), 2);
+    assert_eq!(data.tempos.len(), 1);
+    let first = &data.parts[0].staves[0];
+    let second = &data.parts[1].staves[0];
+    assert!(first.voices.keys().copied().eq([1]));
+    assert!(second.voices.keys().copied().eq([1, 2]));
+    assert_eq!(first.dynamics.len(), 16);
+    assert_eq!(second.dynamics.len(), 26);
+    assert!(first.dynamics.iter().all(|mark| mark.2.is_none()));
+    assert!(second.dynamics.iter().all(|mark| mark.2.is_some()));
+    assert!(first.voices[&1][8].notes.is_empty());
+    assert_eq!(
+        first.voices[&1][0].notes[0].written,
+        second.voices[&1][1].notes[0].written
+    );
+    assert_eq!(
+        first.voices[&1][0].notes[0].stop,
+        second.voices[&1][1].notes[0].stop
+    );
+
+    let refused = |scores: &[projection::Score], code, at| {
+        let issue = render(scores, &inspected).err().unwrap();
+        assert_eq!((issue.code, issue.location), (code, Some(at)));
+    };
+    scores.swap(0, 1);
+    refused(
+        &scores,
+        "gpReaderDisagrees",
+        Location {
+            part: 1,
+            ..Location::default()
+        },
+    );
+    scores.swap(0, 1);
+    let rest = &mut scores[0].bars[1].beats[0];
+    assert!(rest.notes.is_empty());
+    assert_eq!(rest.ticks, Some([0, 480, 0, 480]));
+    let level = rest.dynamic.replace(1);
+    refused(&scores, "gpReaderDisagrees", ensemble_place(1, 1, 2, 1));
+    let rest = &mut scores[0].bars[1].beats[0];
+    rest.dynamic = level;
+    let ticks = rest.ticks.replace([0, 480, 0, 479]);
+    refused(&scores, "gpReaderDisagrees", ensemble_place(1, 1, 2, 1));
+    scores[0].bars[1].beats[0].ticks = ticks;
+
+    let first = &mut scores[0].bars[1];
+    let first_tone = first.beats[1].notes[0].accidental;
+    first.beats[1].notes[0].accidental = 5;
+    refused(&scores, "gpPairSpelling", ensemble_place(1, 1, 2, 2));
+    scores[0].bars[1].beats[1].notes[0].accidental = first_tone;
+    let first = &mut scores[0].bars[1];
+    first.beats.swap(1, 2);
+    refused(&scores, "gpReaderDisagrees", ensemble_place(1, 1, 2, 2));
+    scores[0].bars[1].beats.swap(1, 2);
+
+    let second = scores[1].bars[1].second_voice.take();
+    refused(&scores, "gpReaderDisagrees", ensemble_place(2, 2, 2, 0));
+    scores[1].bars[1].second_voice = Some(Vec::new());
+    refused(&scores, "gpReaderDisagrees", ensemble_place(2, 2, 2, 0));
+    scores[0].bars[1].second_voice = second;
+    refused(&scores, "gpReaderDisagrees", ensemble_place(1, 2, 2, 0));
+}
+
+#[test]
+fn mixed_reader_checks_master_beaming_in_the_single_voice_sibling() {
+    let original = with_rest();
+    let (_, rule) = original.split_once("<XProperties>").unwrap();
+    let (rule, _) = rule.split_once("</XProperties>").unwrap();
+    for (declared_at, inherited) in [(0, true), (1, false)] {
+        let gpif = ensemble().replacen(
+            if declared_at == 0 {
+                "<Bars>0 1</Bars>"
+            } else {
+                "<Bars>2 3</Bars>"
+            },
+            &format!(
+                "<Bars>{}</Bars><XProperties>{rule}</XProperties>",
+                if declared_at == 0 { "0 1" } else { "2 3" },
+            ),
+            1,
+        );
+        let (_, inspected, mut scores) = read_pair(&gpif);
+        assert!(render(&scores, &inspected).is_ok());
+        for score in &scores {
+            assert_eq!(score.bars[0].beaming.is_some(), inherited);
+            assert_eq!(score.bars[1].beaming, Some((8, vec![2, 2, 2, 2])));
+        }
+        scores[0].bars[1].beaming_id = Some("unrelated-rule".into());
+        let issue = render(&scores, &inspected).err().unwrap();
+        assert_eq!(
+            (issue.code, issue.location),
+            ("gpPairReaderBeaming", Some(ensemble_place(1, 1, 2, 0))),
+        );
+    }
+}
+
+#[test]
+fn mixed_reader_restores_diagnostics_and_requires_each_associated_tone_once() {
+    let (source, inspected, scores) = read_pair(&ensemble());
+    for (before, after, code, location) in [
+        (
+            "<dynamics><mf/>",
+            "<dynamics><sfz/>",
+            "unsupportedDynamic",
+            ensemble_place(1, 1, 1, 1),
+        ),
+        (
+            "<note><rest/>",
+            "<note><rest><display-step>D</display-step><display-octave>4</display-octave></rest>",
+            "unsupportedRestPlacement",
+            ensemble_place(2, 2, 1, 1),
+        ),
+    ] {
+        let mut projected = render(&scores, &inspected).unwrap();
+        let altered = projected.xml.replacen(before, after, 1);
+        assert_ne!(altered, projected.xml);
+        let mut candidate = parse_musicxml(source.clone(), altered.as_bytes());
+        restore_source_locations(&mut candidate, &mut projected, true);
+        let diagnostic = candidate.report.diagnostics.last().unwrap();
+        assert_eq!(
+            (diagnostic.code.as_str(), diagnostic.location),
+            (code, Some(location))
+        );
+    }
+    for duplicate in [false, true] {
+        let mut projected = render(&scores, &inspected).unwrap();
+        let mut candidate = parse_musicxml(source.clone(), projected.xml.as_bytes());
+        let staff = &mut candidate.score.as_mut().unwrap().parts[0].staves[0];
+        let lane = staff.voices.get_mut(&1).unwrap();
+        if duplicate {
+            lane[1].notes[0].location = lane[0].notes[0].location;
+        } else {
+            lane[0].notes.clear();
+        }
+        restore_source_locations(&mut candidate, &mut projected, true);
+        let diagnostic = candidate.report.diagnostics.last().unwrap();
+        assert_eq!(diagnostic.code, "gpPairProof");
+        assert_eq!(diagnostic.location, Some(ensemble_place(1, 1, 1, 1)));
+    }
 }
 
 #[test]
