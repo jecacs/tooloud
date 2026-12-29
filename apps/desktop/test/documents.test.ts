@@ -142,7 +142,7 @@ function fretOf(editor: Editor): number | undefined {
 
 test("two Guitar documents keep separate input and Undo histories at equal revisions", async () => {
   const port = memoryPort();
-  const hooks = { opened: () => {}, existing: async () => {} };
+  const hooks = { activationOf: () => 1, opened: () => {}, existing: async () => {} };
   const first = new Editor(port, undefined, hooks);
   await first.open("guitar");
   await enter(first, 5);

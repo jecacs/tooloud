@@ -1,4 +1,4 @@
-import type { NoteBase } from "@too-loud/notation-adapter";
+import type { FrettedVibrato, NoteBase } from "@too-loud/notation-adapter";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { selectedBeats } from "../editor/beat-selection.ts";
 import {
@@ -20,6 +20,8 @@ import {
   type TechniqueKind,
   techniqueEdit,
   tieGesture,
+  VIBRATO,
+  vibratoGesture,
   voiceNumbers,
 } from "../editor/editor.ts";
 import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
@@ -31,6 +33,8 @@ import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
 import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
+const vibratoGlyphs = { slight: "slightVibrato", wide: "wideVibrato" } as const;
+const vibratoStrengths = Object.keys(VIBRATO) as FrettedVibrato[];
 const techniqueGlyphs = {
   dead: "dead",
   staccato: "staccato",
@@ -63,7 +67,6 @@ const playingTools: readonly PlannedTool[] = [
   ["Ghost note", "ghost"],
   ["Slide", "slide"],
   ["Bend", "bend"],
-  ["Vibrato", "vibrato"],
   ["Hammer-on or pull-off", "legato"],
   ["Harmonic", "harmonic"],
   ["Downstroke", "downstroke"],
@@ -201,21 +204,28 @@ export function Palette({
   const cell = currentCell(state);
   const note = selectedNote(state);
   const passage = state.range?.kind === "beats" ? state.range : null;
-  const passageMarks = passage
+  const passageTones = passage
     ? selectedBeats(state.page, passage).flatMap(({ cell }) =>
-        cell.kind === "notes" ? cell.notes.filter(({ stop }) => stop).map(markedTechnique) : [],
+        cell.kind === "notes" ? cell.notes.filter(({ stop }) => stop) : [],
       )
     : [];
+  const passageMarks = passageTones.map(markedTechnique);
+  const passageHasVibrato = passageTones.some(({ vibrato }) => vibrato !== undefined);
   const existingMarks = new Set(passageMarks.filter((kind) => kind !== null));
   const mark = passage
     ? existingMarks.size === 1
       ? existingMarks.values().next().value
       : null
     : markedTechnique(note);
-  const conflictHelp =
-    existingMarks.size > 1
+  const conflictHelp = passageHasVibrato
+    ? "Select individual tones to change vibrato."
+    : existingMarks.size > 1
       ? "Select beats with the same playing technique to clear their marks."
-      : mark && `Clear ${TECHNIQUES[mark]} to switch techniques.`;
+      : mark
+        ? `Clear ${TECHNIQUES[mark]} to switch techniques.`
+        : !passage && note?.vibrato
+          ? `Clear ${VIBRATO[note.vibrato]} before applying another playing technique.`
+          : null;
   const instrument = state.page.score.parts.find(({ staves }) =>
     staves.some(({ staff }) => staff === state.page.staff),
   )?.instrument;
@@ -562,7 +572,7 @@ export function Palette({
                 : mark === kind;
               const conflicts = existingMarks.size > 1 || (existingMarks.size === 1 && !existingMarks.has(kind));
               const disabled = passage
-                ? conflicts || !passageReady || !editor.canPassage(kind)
+                ? passageHasVibrato || conflicts || !passageReady || !editor.canPassage(kind)
                 : beatBlocked || !techniqueReady || gesture === null;
               return (
                 <Tool
@@ -583,6 +593,22 @@ export function Palette({
                   ) : (
                     <PaletteGlyph name={techniqueGlyphs[kind]} />
                   )}
+                </Tool>
+              );
+            })}
+            {vibratoStrengths.map((strength) => {
+              const gesture = vibratoGesture(state, strength);
+              return (
+                <Tool
+                  key={strength}
+                  label={VIBRATO[strength]}
+                  pressed={!state.range && note?.vibrato === strength}
+                  disabled={beatBlocked || !techniqueReady || gesture === null}
+                  onUse={() => {
+                    if (gesture) perform(gesture)();
+                  }}
+                >
+                  <PaletteGlyph name={vibratoGlyphs[strength]} />
                 </Tool>
               );
             })}

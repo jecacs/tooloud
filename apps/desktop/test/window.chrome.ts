@@ -758,6 +758,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Accent",
       "Heavy accent",
       "Tenuto",
+      "Slight vibrato",
+      "Wide vibrato",
       "Section marker",
       "Next beat",
       "Next measure",
@@ -818,6 +820,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     "Accent",
     "Heavy accent",
     "Tenuto",
+    "Slight vibrato",
+    "Wide vibrato",
   ]) {
     expect(await button(label).isDisabled()).toBe(true);
   }

@@ -733,6 +733,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
+        | Command::SetVibrato { .. }
         | Command::SetSongMetadata { .. }
         | Command::SetSection { .. } => None,
     };
@@ -751,6 +752,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::LetRingChanged { .. }
         | CommandResult::PalmMuteChanged { .. }
         | CommandResult::ArticulationChanged { .. }
+        | CommandResult::VibratoChanged { .. }
         | CommandResult::WrittenPitchChanged { .. }
         | CommandResult::DurationChanged { .. }
         | CommandResult::EventDeleted { .. }

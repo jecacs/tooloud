@@ -11,6 +11,7 @@ import {
   pitchAtCaret,
   selectedNote,
   TECHNIQUES,
+  VIBRATO,
 } from "../editor/editor.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
@@ -213,6 +214,7 @@ function Track({
 }) {
   const { note, tuning } = facts;
   const mark = markedTechnique(note);
+  const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
   return (
     <>
@@ -260,7 +262,8 @@ function Track({
           {note?.written && <Fact label="Written">{pitchText(note.written)}</Fact>}
           {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
-          {mark && <Fact label="Technique">{TECHNIQUES[mark]}</Fact>}
+          {technique && <Fact label="Technique">{technique}</Fact>}
+          {note?.vibrato && <Fact label="Preview pitch">Unchanged</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>
           <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
           <Fact label="Voice">{facts.voice}</Fact>

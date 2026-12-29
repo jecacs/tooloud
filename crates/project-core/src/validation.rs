@@ -141,7 +141,8 @@ fn fretted_note_facts(
 ) -> Result<NoteFacts, StructureError> {
     let marks = u8::from(note.let_ring())
         + u8::from(note.palm_mute())
-        + u8::from(note.articulation().is_some());
+        + u8::from(note.articulation().is_some())
+        + u8::from(note.vibrato().is_some());
     if marks > 1 {
         return Err(StructureError::ConflictingFrettedMarks(id));
     }
@@ -182,6 +183,7 @@ fn fretted_note_facts(
             let_ring: note.let_ring(),
             palm_mute: note.palm_mute(),
             articulation: note.articulation(),
+            vibrato: note.vibrato(),
         },
         diagnostics,
     })
@@ -795,6 +797,9 @@ impl<'a> Validator<'a> {
                 }
                 if fretted.articulation().is_some() {
                     return Err(StructureError::ArticulationOnGrace(note.id()));
+                }
+                if fretted.vibrato().is_some() {
+                    return Err(StructureError::VibratoOnGrace(note.id()));
                 }
             }
             let facts = note_facts(part, instrument, note)?;

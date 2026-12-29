@@ -155,6 +155,83 @@ const malformedProjection: readonly [string, (fixture: Projection) => void][] = 
 const checked = (received: unknown) =>
   checkedRestoreReply(request, opening, received as ProjectResult, validDocumentPage);
 
+function frettedProjection() {
+  const fixture = visibleProjection();
+  const { part, note, pitch } = fixture;
+  Object.assign(part, {
+    instrument: { kind: "fretted", strings: [{ string: 1, open: pitch, midi: 64 }], capo: 0, highestFret: 24 },
+  });
+  Object.assign(note, { stop: { string: 1, fret: 0 } });
+  return fixture;
+}
+
+it.each([
+  ["pitched", visibleProjection],
+  ["fretted", frettedProjection],
+] as const)("keeps a true hidden tie endpoint on a %s tone", (_instrument, projection) => {
+  const { result, note } = projection();
+  Object.assign(result.page.score, { tieEditingUnavailable: true });
+  Object.assign(note, { tieEndpoint: true });
+  expect(checked(result)).toBe(result);
+});
+
+it.each([false, null, "true", 1, { hidden: true }])("rejects malformed hidden tie membership (%s)", (tieEndpoint) => {
+  const { result, note } = frettedProjection();
+  Object.assign(note, { tieEndpoint });
+  expect(checked(result)).toBeNull();
+});
+
+it.each([{ vibrato: "wide" }, { tieFrom: "s1n2" }, { tieTo: "s1n2" }, { tieCandidate: "s1n2" }])(
+  "rejects hidden tie membership combined with an explicit tone field (%o)",
+  (fields) => {
+    const { result, note } = frettedProjection();
+    Object.assign(note, fields);
+    expect(checked(result)).toBe(result);
+    Object.assign(note, { tieEndpoint: true });
+    expect(checked(result)).toBeNull();
+  },
+);
+
+it.each([
+  [undefined, true],
+  ["slight", true],
+  ["wide", true],
+  ["off", false],
+  ["Wide", false],
+  [null, false],
+  [1, false],
+  [{ strength: "slight" }, false],
+] as const)("validates the vibrato field of a returned tone (%s)", (vibrato, accepted) => {
+  const { result, note } = frettedProjection();
+  if (vibrato !== undefined) Object.assign(note, { vibrato });
+  expect(checked(result) !== null).toBe(accepted);
+});
+
+it.each([
+  ["pitched owner", ({ part }: Projection) => Object.assign(part, { instrument: { kind: "pitched" } })],
+  ["no stop", ({ note }: Projection) => Object.assign(note, { stop: null })],
+  ["missing string", ({ note }: Projection) => Object.assign(note, { stop: { string: 2, fret: 0 } })],
+  ["drum sound", ({ note }: Projection) => Object.assign(note, { percussion: "Snare" })],
+  ["existing tie", ({ note }: Projection) => Object.assign(note, { tieTo: "s1n2" })],
+  ["conflicting mark", ({ note }: Projection) => Object.assign(note, { palmMute: true })],
+] as const)("rejects returned vibrato on an unsupported tone (%s)", (_description, change) => {
+  const fixture = frettedProjection();
+  change(fixture);
+  expect(checked(fixture.result)).not.toBeNull();
+  Object.assign(fixture.note, { vibrato: "wide" });
+  expect(checked(fixture.result)).toBeNull();
+});
+
+it("preserves restored vibrato on an existing stop beyond the playable fretboard", () => {
+  const { result, note } = frettedProjection();
+  Object.assign(note, {
+    stop: { string: 1, fret: 25 },
+    vibrato: "wide",
+    diagnostics: ["This fret lies past the end of the neck."],
+  });
+  expect(checked(result)).toBe(result);
+});
+
 afterEach(() => {
   vi.useRealTimers();
 });

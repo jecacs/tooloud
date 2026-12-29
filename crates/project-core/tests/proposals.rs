@@ -238,6 +238,7 @@ fn expected_g1() -> NoteDescription {
             let_ring: false,
             palm_mute: false,
             articulation: None,
+            vibrato: None,
         },
         diagnostics: Vec::new(),
     }
@@ -256,6 +257,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             let_ring: false,
             palm_mute: false,
             articulation: None,
+            vibrato: None,
         },
         ..expected_g1()
     }

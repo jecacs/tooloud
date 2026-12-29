@@ -17,6 +17,7 @@ import type {
   DynamicLevel,
   Exact,
   FrettedArticulation,
+  FrettedVibrato,
   Name,
   Pitch,
   ScoreWindow,
@@ -103,6 +104,7 @@ export type Edit =
   | { readonly do: "setTie"; readonly from: Name; readonly to: Name; readonly enabled: boolean }
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
+  | { readonly do: "setVibrato"; readonly note: Name; readonly vibrato: FrettedVibrato | "off" }
   | {
       readonly do: "setArticulation";
       readonly note: Name;

@@ -16,7 +16,7 @@ use crate::names::Names;
 use crate::protocol::{
     Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark, Edge,
     Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView,
-    Pitch, Refusal, ScoreWindow, StaffView, Stop, VoiceView, exact,
+    Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
 };
 
 use crate::ties::Ties;
@@ -527,6 +527,8 @@ fn note_views(
         .describe_notes()
         .filter(|note| window.contains(&note.position.measure()))
         .map(|note| {
+            let tie_from = ties.from(note.note);
+            let tie_to = ties.to(note.note);
             let view = NoteView {
                 note: names.notes.name(note.note),
                 written: note.written().map(Pitch::from),
@@ -539,8 +541,10 @@ fn note_views(
                 let_ring: note.let_ring(),
                 palm_mute: note.palm_mute(),
                 articulation: note.articulation().map(Articulation::from),
-                tie_from: ties.from(note.note).map(|id| names.notes.name(id)),
-                tie_to: ties.to(note.note).map(|id| names.notes.name(id)),
+                vibrato: note.vibrato().map(Vibrato::from),
+                tie_from: tie_from.map(|id| names.notes.name(id)),
+                tie_to: tie_to.map(|id| names.notes.name(id)),
+                tie_endpoint: tie_from.is_none() && tie_to.is_none() && ties.is_endpoint(note.note),
                 tie_candidate: candidates.get(&note.note).map(|&id| names.notes.name(id)),
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),

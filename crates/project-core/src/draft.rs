@@ -251,6 +251,7 @@ impl<'a> Draft<'a> {
                 articulation,
                 enabled,
             } => self.set_articulation(note, articulation, enabled),
+            Command::SetVibrato { note, vibrato } => self.set_vibrato(note, vibrato),
             Command::ChangeWrittenPitch {
                 note,
                 written,

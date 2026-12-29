@@ -267,3 +267,25 @@ test("staff articulations coexist with Palm mute and Let ring on distinct tones"
     expect(tabLabels(layout, tone.note)).toEqual([label]);
   }
 });
+
+test("vibrato builds note effects for both strengths and leaves the adjacent chord tone and beat plain", async () => {
+  const slight = { ...open, vibrato: "slight" as const };
+  const wide = { ...note("wide", "C5", { string: 2, fret: 1 }), vibrato: "wide" as const };
+  const plain = note("plain", "A4", { string: 3, fret: 2 });
+  const score = guitar([notes("chord", "0", quarter, slight, wide, plain), ...restOfBar]);
+  const { notes: notation } = buildDrawing(score, new Settings());
+  expect([...notation].map(([tone, { view }]) => [view.note, tone.vibrato, tone.beat.vibrato])).toEqual([
+    [slight.note, model.VibratoType.Slight, model.VibratoType.None],
+    [wide.note, model.VibratoType.Wide, model.VibratoType.None],
+    [plain.note, model.VibratoType.None, model.VibratoType.None],
+  ]);
+  const layout = await render(score);
+  for (const [tone, label] of [
+    [slight, "0"],
+    [wide, "1"],
+    [plain, "2"],
+  ] as const) {
+    expectLinked(layout, tone.note, "chord");
+    expect(tabLabels(layout, tone.note)).toEqual([label]);
+  }
+});

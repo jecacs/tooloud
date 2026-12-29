@@ -12,12 +12,13 @@ use std::fmt;
 
 use crate::{
     Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedArticulation,
-    FrettedInstrument, GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset,
-    MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence, OperationId,
-    OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId, ProposalId,
-    RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata, SourceFrame, SourceId,
-    SourceRange, SpelledPitch, StaffId, StringNumber, StructureError, TempoError, TempoMark,
-    TimeSignature, TrackId, TransactionId, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
+    FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment, KeySignature,
+    LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence,
+    OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId,
+    ProposalId, RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata,
+    SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber, StructureError,
+    TempoError, TempoMark, TimeSignature, TrackId, TransactionId, ValueError, VoiceNumber,
+    VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -199,6 +200,15 @@ pub enum Command {
         articulation: FrettedArticulation,
         /// Whether the named articulation should be present.
         enabled: bool,
+    },
+    /// Sets, replaces or clears written vibrato on an ordinary fretted note.
+    /// Clear a different mark or remove ties first. Only accepted in a trusted,
+    /// local [`Action::Edit`].
+    SetVibrato {
+        /// The existing note to mark or clear.
+        note: NoteId,
+        /// The written strength, or `None` to remove it.
+        vibrato: Option<FrettedVibrato>,
     },
     /// Changes the written pitch of a note, as a notation edit does.
     ChangeWrittenPitch {
@@ -723,6 +733,11 @@ pub enum CommandResult {
         /// The note.
         note: NoteId,
     },
+    /// The note's written vibrato was set, replaced or cleared.
+    VibratoChanged {
+        /// The note.
+        note: NoteId,
+    },
     /// A note was given a written pitch.
     WrittenPitchChanged {
         /// The note.
@@ -1051,6 +1066,8 @@ pub enum Rejection {
     PalmMuteOnGrace(NoteId),
     /// The named articulation applies only to ordinary fretted notes.
     ArticulationOnGrace(NoteId),
+    /// Written vibrato applies only to ordinary fretted notes.
+    VibratoOnGrace(NoteId),
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1266,6 +1283,9 @@ impl fmt::Display for Rejection {
                     formatter,
                     "grace note {note:?} cannot carry a fretted articulation"
                 )
+            }
+            Self::VibratoOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry vibrato")
             }
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")

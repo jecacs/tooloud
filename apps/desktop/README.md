@@ -328,6 +328,10 @@ On Linux, import the [two-string exercise](../../tests/fixtures/import/articulat
 
 Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
 
+## Write vibrato on a note
+
+Select a fretted note in the staff or TAB. Choose **Slight vibrato** or **Wide vibrato** in **Playing techniques**. Choose the active width again to clear it. The Track inspector identifies the selected tone’s technique. [Try the second voice](../../docs/compatibility/note-vibrato.md#try-it-on-the-second-voice) and check that another attack at the same fret stays unchanged. Preview keeps the original pitch.
+
 ## Select written beats
 
 Open **Guitar duo, 20 bars** and select the second guitar in Global view. On the sheet, enter quarter notes on beats 3 and 4 of the first bar. Move back to the second attack and press **Shift+Right** twice. The blue highlight runs from beat 2 through beat 4 on the staff and TAB. The footer identifies both ends, the track and the voice. The cursor stays on the original tone, even within a chord.

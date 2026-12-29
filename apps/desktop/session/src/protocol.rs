@@ -7,8 +7,8 @@
 use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
-    Alteration, Dynamic, FrettedArticulation, LocalOffset, NoteValue, Rational, SongMetadata,
-    SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
+    Alteration, Dynamic, FrettedArticulation, FrettedVibrato, LocalOffset, NoteValue, Rational,
+    SongMetadata, SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
@@ -490,6 +490,7 @@ pub enum Edit {
     SetTie(TieEdit),
     SetPalmMute(PalmMuteEdit),
     SetArticulation(ArticulationEdit),
+    SetVibrato(VibratoEdit),
     ChangeDuration {
         event: Name,
         value: Value,
@@ -781,6 +782,49 @@ impl From<Articulation> for FrettedArticulation {
 
 fn articulation_tag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Articulation, D::Error> {
     Articulation::deserialize(String::deserialize(deserializer)?.into_deserializer())
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VibratoEdit {
+    pub note: Name,
+    /// The required string `off` clears the mark.
+    #[serde(deserialize_with = "vibrato_setting")]
+    pub vibrato: Option<Vibrato>,
+}
+
+/// A written vibrato strength on an ordinary fretted tone.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Vibrato {
+    Slight,
+    Wide,
+}
+
+impl From<FrettedVibrato> for Vibrato {
+    fn from(vibrato: FrettedVibrato) -> Self {
+        match vibrato {
+            FrettedVibrato::Slight => Self::Slight,
+            FrettedVibrato::Wide => Self::Wide,
+        }
+    }
+}
+
+impl From<Vibrato> for FrettedVibrato {
+    fn from(vibrato: Vibrato) -> Self {
+        match vibrato {
+            Vibrato::Slight => Self::Slight,
+            Vibrato::Wide => Self::Wide,
+        }
+    }
+}
+
+fn vibrato_setting<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Vibrato>, D::Error> {
+    let tag = String::deserialize(input)?;
+    if tag == "off" {
+        return Ok(None);
+    }
+    Vibrato::deserialize(tag.into_deserializer()).map(Some)
 }
 
 fn edit_objects<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Edit>, D::Error> {
@@ -1077,12 +1121,18 @@ pub struct NoteView {
     /// A named articulation of this ordinary fretted note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub articulation: Option<Articulation>,
+    /// The written vibrato strength of this ordinary fretted note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vibrato: Option<Vibrato>,
     /// The source of an unambiguous incoming tie.
     #[serde(rename = "tieFrom", skip_serializing_if = "Option::is_none")]
     pub tie_from: Option<Name>,
     /// The destination of an unambiguous outgoing tie.
     #[serde(rename = "tieTo", skip_serializing_if = "Option::is_none")]
     pub tie_to: Option<Name>,
+    /// Marks a tied note with neither directional link projected.
+    #[serde(rename = "tieEndpoint", skip_serializing_if = "std::ops::Not::not")]
+    pub tie_endpoint: bool,
     /// An available new destination selected from the current score.
     #[serde(rename = "tieCandidate", skip_serializing_if = "Option::is_none")]
     pub tie_candidate: Option<Name>,

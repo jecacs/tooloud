@@ -14,8 +14,8 @@ provide the mark. Newly entered tones start plain. Fret, pitch, string and
 retuning edits retain a mark. A copied bar carries each mark to a fresh note
 identity and the copy can be edited independently.
 
-An ordinary fretted tone can carry one mark, including the existing Let ring
-and Palm mute alternatives. `Command::SetArticulation { note, articulation,
+An ordinary fretted tone can carry one mark, including Let ring,
+Palm mute or [written vibrato](note-vibrato.md). `Command::SetArticulation { note, articulation,
 enabled }` sets or clears only the named articulation. Enabling a conflict
 fails. Reapplying the same mark or clearing an absent mark leaves revision and
 history intact. Switch marks by clearing the old mark before setting the new

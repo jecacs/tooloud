@@ -837,6 +837,12 @@ struct NoteRecord {
         deserialize_with = "ArticulationRecord::present"
     )]
     articulation: Option<ArticulationRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "VibratoRecord::present"
+    )]
+    vibrato: Option<VibratoRecord>,
 }
 
 impl NoteRecord {
@@ -853,12 +859,21 @@ impl NoteRecord {
                 Some(NoteMark::Articulation(kind)) => Some(kind),
                 _ => None,
             },
+            vibrato: match mark {
+                Some(NoteMark::Vibrato(kind)) => Some(VibratoRecord(kind)),
+                _ => None,
+            },
         })
     }
 
     fn into_note(self) -> Result<Note, Error> {
         let id = NoteId::from_bytes(self.id.0)?;
-        let mark = NoteMark::from_flags(self.let_ring, self.palm_mute, self.articulation)?;
+        let mark = NoteMark::from_flags(
+            self.let_ring,
+            self.palm_mute,
+            self.articulation,
+            self.vibrato.map(|kind| kind.0),
+        )?;
         let content =
             NoteContentRecord(self.sounding, self.stop, self.written, mark).into_content()?;
         Ok(Note::new(id, content))
@@ -906,11 +921,29 @@ impl ArticulationRecord {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+struct VibratoRecord(#[serde(with = "VibratoKind")] FrettedVibrato);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "FrettedVibrato", rename_all = "snake_case")]
+enum VibratoKind {
+    Slight,
+    Wide,
+}
+
+impl VibratoRecord {
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoteMark {
     LetRing,
     PalmMute,
     Articulation(ArticulationRecord),
+    Vibrato(FrettedVibrato),
 }
 
 impl NoteMark {
@@ -918,11 +951,13 @@ impl NoteMark {
         let_ring: bool,
         palm_mute: bool,
         articulation: Option<ArticulationRecord>,
+        vibrato: Option<FrettedVibrato>,
     ) -> Result<Option<Self>, Error> {
-        Ok(match (let_ring, palm_mute, articulation) {
-            (false, false, kind) => kind.map(Self::Articulation),
-            (true, false, None) => Some(Self::LetRing),
-            (false, true, None) => Some(Self::PalmMute),
+        Ok(match (let_ring, palm_mute, articulation, vibrato) {
+            (false, false, kind, None) => kind.map(Self::Articulation),
+            (false, false, None, Some(kind)) => Some(Self::Vibrato(kind)),
+            (true, false, None, None) => Some(Self::LetRing),
+            (false, true, None, None) => Some(Self::PalmMute),
             _ => return Err(Error::Invalid("conflicting note marks")),
         })
     }
@@ -946,12 +981,15 @@ impl NoteMark {
             }
 
             fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                if value == "palm_mute" {
-                    Ok(Some(NoteMark::PalmMute))
-                } else {
-                    ArticulationRecord::deserialize(de::value::StrDeserializer::new(value))
-                        .map(|kind| Some(NoteMark::Articulation(kind)))
-                }
+                let mark = match value {
+                    "palm_mute" => NoteMark::PalmMute,
+                    "vibrato_slight" => NoteMark::Vibrato(FrettedVibrato::Slight),
+                    "vibrato_wide" => NoteMark::Vibrato(FrettedVibrato::Wide),
+                    _ => NoteMark::Articulation(ArticulationRecord::deserialize(
+                        de::value::StrDeserializer::new(value),
+                    )?),
+                };
+                Ok(Some(mark))
             }
         }
 
@@ -965,6 +1003,8 @@ impl Serialize for NoteMark {
             Self::LetRing => serializer.serialize_bool(true),
             Self::PalmMute => serializer.serialize_str("palm_mute"),
             Self::Articulation(kind) => kind.serialize(serializer),
+            Self::Vibrato(FrettedVibrato::Slight) => serializer.serialize_str("vibrato_slight"),
+            Self::Vibrato(FrettedVibrato::Wide) => serializer.serialize_str("vibrato_wide"),
         }
     }
 }
@@ -982,6 +1022,7 @@ impl TryFrom<NoteContent> for NoteContentRecord {
                     note.let_ring(),
                     note.palm_mute(),
                     note.articulation().map(ArticulationRecord),
+                    note.vibrato(),
                 )?,
             ),
             NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), None),
@@ -1003,6 +1044,7 @@ impl NoteContentRecord {
                     Some(NoteMark::LetRing) => note.with_let_ring(true),
                     Some(NoteMark::PalmMute) => note.with_palm_mute(true),
                     Some(NoteMark::Articulation(kind)) => note.with_articulation(Some(kind.0)),
+                    Some(NoteMark::Vibrato(kind)) => note.with_vibrato(Some(kind)),
                 };
                 NoteContent::Fretted(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
@@ -1019,6 +1061,9 @@ impl NoteContentRecord {
                     }
                     Some(NoteMark::Articulation(_)) => {
                         return Err(Error::Invalid("articulation without a fret stop"));
+                    }
+                    Some(NoteMark::Vibrato(_)) => {
+                        return Err(Error::Invalid("vibrato without a fret stop"));
                     }
                 }
                 let note = PitchedNote::new(sounding);
@@ -1514,6 +1559,78 @@ mod tests {
         }
         assert!(matches!(
             load(&marked(r#""articulation":"heavy\u005faccent""#)),
+            Err(Error::Invalid("noncanonical snapshot"))
+        ));
+    }
+
+    #[test]
+    fn snapshot_vibrato_is_optional_and_strict() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
+        assert!(wire.contains(plain));
+        let marked = |fields: &str| format!("{},{fields}}}", &plain[..plain.len() - 1]);
+        let load = |replacement: &str| {
+            let changed = wire.replacen(plain, replacement, 1);
+            Snapshot::load(changed.as_bytes().to_vec(), digest(changed.as_bytes()))
+        };
+        assert_eq!(load(plain).unwrap().payload, legacy.payload);
+        for (strength, expected) in [
+            ("slight", FrettedVibrato::Slight),
+            ("wide", FrettedVibrato::Wide),
+        ] {
+            let mark = marked(&format!(r#""vibrato":"{strength}""#));
+            let restored = load(&mark).unwrap();
+            assert_eq!(
+                restored.payload.as_ref(),
+                wire.replacen(plain, &mark, 1).as_bytes()
+            );
+            assert_eq!(
+                restored
+                    .project
+                    .describe_note(fixture::g1())
+                    .unwrap()
+                    .vibrato(),
+                Some(expected)
+            );
+        }
+        for fields in [
+            r#""vibrato":null"#,
+            r#""vibrato":true"#,
+            r#""vibrato":0"#,
+            r#""vibrato":[]"#,
+            r#""vibrato":{"slight":true}"#,
+            r#""vibrato":"off""#,
+            r#""vibrato":"vibrato_wide""#,
+            r#""vibrato":"Wide""#,
+            r#""vibrato":"slight","vibrato":"wide""#,
+            r#""vibrato":"slight","unknown":true"#,
+        ] {
+            assert!(
+                matches!(load(&marked(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        for fields in [
+            r#""let_ring":true,"vibrato":"slight""#,
+            r#""palm_mute":true,"vibrato":"slight""#,
+            r#""articulation":"dead","vibrato":"wide""#,
+        ] {
+            assert!(matches!(
+                load(&marked(fields)),
+                Err(Error::Invalid("conflicting note marks"))
+            ));
+        }
+        let mark = marked(r#""vibrato":"slight""#);
+        for stop in [r#""stop":null,"#, ""] {
+            let no_stop = mark.replacen(r#""stop":[1,0],"#, stop, 1);
+            assert!(matches!(
+                load(&no_stop),
+                Err(Error::Invalid("vibrato without a fret stop"))
+            ));
+        }
+        assert!(matches!(
+            load(&marked(r#""vibrato":"wid\u0065""#)),
             Err(Error::Invalid("noncanonical snapshot"))
         ));
     }

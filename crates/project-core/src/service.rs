@@ -970,6 +970,7 @@ impl CommandService {
                             | Command::SetLetRing { .. }
                             | Command::SetPalmMute { .. }
                             | Command::SetArticulation { .. }
+                            | Command::SetVibrato { .. }
                             | Command::SetSongMetadata { .. }
                             | Command::SetSection { .. }
                     )

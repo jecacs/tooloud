@@ -938,6 +938,10 @@ impl Session {
                 articulation: (*articulation).into(),
                 enabled: *enabled,
             },
+            Edit::SetVibrato(VibratoEdit { note, vibrato }) => Command::SetVibrato {
+                note: self.note(note)?,
+                vibrato: vibrato.map(Into::into),
+            },
             Edit::ChangeDuration { event, value } => Command::ChangeDuration {
                 event: EventRef::Existing(self.event(event)?),
                 value: written_value(*value)?,

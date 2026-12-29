@@ -377,6 +377,8 @@ impl Tie {
         match (from, to) {
             (TiePitch::Dead, _) => Err(StructureError::DeadTie(self.from)),
             (_, TiePitch::Dead) => Err(StructureError::DeadTie(self.to)),
+            (TiePitch::Vibrato, _) => Err(StructureError::VibratoTie(self.from)),
+            (_, TiePitch::Vibrato) => Err(StructureError::VibratoTie(self.to)),
             (TiePitch::Percussion, _) | (_, TiePitch::Percussion) => {
                 Err(StructureError::PercussionTie {
                     from: self.from,
@@ -392,12 +394,13 @@ impl Tie {
     }
 }
 
-/// The kind of sound that a tie would need to sustain.
+/// How a note can participate in a tie.
 #[derive(Clone, Copy)]
 pub(crate) enum TiePitch {
     Pitched(u8),
     Percussion,
     Dead,
+    Vibrato,
 }
 
 /// Where one note of a tie sits: its measure, the length that measure holds,
@@ -1145,6 +1148,15 @@ pub enum FrettedArticulation {
     Tenuto,
 }
 
+/// Written vibrato on one ordinary fretted tone.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FrettedVibrato {
+    /// A slight vibrato mark.
+    Slight,
+    /// A wide vibrato mark.
+    Wide,
+}
+
 /// Content of a note on a fretted instrument.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FrettedNote {
@@ -1154,6 +1166,7 @@ pub struct FrettedNote {
     let_ring: bool,
     palm_mute: bool,
     articulation: Option<FrettedArticulation>,
+    vibrato: Option<FrettedVibrato>,
 }
 
 impl FrettedNote {
@@ -1166,6 +1179,7 @@ impl FrettedNote {
             let_ring: false,
             palm_mute: false,
             articulation: None,
+            vibrato: None,
         }
     }
 
@@ -1217,6 +1231,17 @@ impl FrettedNote {
     /// Returns the note's articulation, if any.
     pub const fn articulation(self) -> Option<FrettedArticulation> {
         self.articulation
+    }
+
+    /// Sets or clears written vibrato in raw note content. Project validation
+    /// requires an untied ordinary event tone with at most one mark.
+    pub const fn with_vibrato(self, vibrato: Option<FrettedVibrato>) -> Self {
+        Self { vibrato, ..self }
+    }
+
+    /// Returns the note's written vibrato, if any.
+    pub const fn vibrato(self) -> Option<FrettedVibrato> {
+        self.vibrato
     }
 
     /// Changes the stop while retaining the pitch and its written spelling.
@@ -1417,11 +1442,12 @@ impl Note {
         }
     }
 
-    /// Returns this note's sounding category for tie validation.
+    /// Returns this note's category for tie validation.
     pub(crate) fn tie_pitch(&self) -> TiePitch {
         match self.content {
             NoteContent::Fretted(note) => match note.articulation() {
                 Some(FrettedArticulation::Dead) => TiePitch::Dead,
+                _ if note.vibrato().is_some() => TiePitch::Vibrato,
                 _ => TiePitch::Pitched(note.sounding().midi()),
             },
             NoteContent::Pitched(note) => TiePitch::Pitched(note.sounding().midi()),

@@ -1,5 +1,13 @@
 import type { NoteBase, NoteView, Pitch, WrittenValue } from "@too-loud/notation-adapter";
-import { currentCell, currentStop, type EditorState, isTriplet, pitchAtCaret, selectedNote } from "./editor.ts";
+import {
+  currentCell,
+  currentStop,
+  type EditorState,
+  isTriplet,
+  pitchAtCaret,
+  selectedNote,
+  VIBRATO,
+} from "./editor.ts";
 
 const SIGNS: Readonly<Record<number, string>> = { [-2]: "𝄫", [-1]: "♭", 0: "", 1: "♯", 2: "𝄪" };
 
@@ -43,10 +51,11 @@ function contentText(state: EditorState): string {
   return `${tones}, ${valueText(cell.value)}`;
 }
 
-function noteText({ written, sounding, stop, percussion, articulation }: NoteView): string {
+function noteText({ written, sounding, stop, percussion, articulation, vibrato }: NoteView): string {
   const words = [percussion ?? (written ? pitchText(written) : "note")];
   if (articulation === "dead") words.push("unpitched stroke");
   else if (sounding) words.push(`sounds ${pitchText(sounding)}`);
   if (stop) words.push(`string ${stop.string} fret ${stop.fret}`);
+  if (vibrato) words.push(VIBRATO[vibrato]);
   return words.join(", ");
 }

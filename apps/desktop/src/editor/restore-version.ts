@@ -111,7 +111,7 @@ function projectedValue(value: WrittenValue): boolean {
   );
 }
 
-function projectedNote(note: NoteView): boolean {
+function projectedNote(note: NoteView, instrument: Instrument): boolean {
   if (!note || !named(note.note)) return false;
   const { written, sounding, midi, stop, percussion, diagnostics, tieFrom, tieTo, tieCandidate, articulation } = note;
   return (
@@ -124,13 +124,30 @@ function projectedNote(note: NoteView): boolean {
     (tieFrom === undefined || named(tieFrom)) &&
     (tieTo === undefined || named(tieTo)) &&
     (tieCandidate === undefined || named(tieCandidate)) &&
+    (note.tieEndpoint === undefined ||
+      (note.tieEndpoint === true &&
+        tieFrom === undefined &&
+        tieTo === undefined &&
+        tieCandidate === undefined &&
+        note.vibrato === undefined)) &&
     (articulation === undefined || articulations.has(articulation)) &&
+    (note.vibrato === undefined ||
+      ((note.vibrato === "slight" || note.vibrato === "wide") &&
+        instrument.kind === "fretted" &&
+        stop !== null &&
+        stop.string <= instrument.strings.length &&
+        percussion === null &&
+        !tieFrom &&
+        !tieTo &&
+        !articulation &&
+        !note.letRing &&
+        !note.palmMute)) &&
     optionalBoolean(note.letRing) &&
     optionalBoolean(note.palmMute)
   );
 }
 
-function projectedCell(cell: Cell): boolean {
+function projectedCell(cell: Cell, instrument: Instrument): boolean {
   if (!cell || !onset(cell.onset) || !projectedValue(cell.value)) return false;
   if (cell.kind === "space") return true;
   if (!named(cell.event)) return false;
@@ -139,11 +156,11 @@ function projectedCell(cell: Cell): boolean {
     (cell.kind === "notes" &&
       Array.isArray(cell.notes) &&
       integer(cell.notes.length, 1, 128) &&
-      projectedArray(cell.notes, projectedNote))
+      projectedArray(cell.notes, (note) => projectedNote(note, instrument)))
   );
 }
 
-function projectedBar(bar: BarView, measure: string): boolean {
+function projectedBar(bar: BarView, measure: string, instrument: Instrument): boolean {
   if (
     bar?.measure !== measure ||
     !clefs.has(bar.clef) ||
@@ -159,7 +176,7 @@ function projectedBar(bar: BarView, measure: string): boolean {
     if (
       !integer(voice, 1, 255) ||
       voices.has(voice) ||
-      !projectedArray(cells, projectedCell) ||
+      !projectedArray<Cell>(cells, (cell) => projectedCell(cell, instrument)) ||
       (cellCount !== undefined && !integer(cellCount, 0, Number.MAX_SAFE_INTEGER)) ||
       !optionalBoolean(hasGap)
     ) {
@@ -262,7 +279,7 @@ function validProjection(page: Page): boolean {
         own.bars.length !== score.measures.length ||
         !projectedArray(own.bars, (bar, index) => {
           const head = score.measures[index];
-          return head !== undefined && projectedBar(bar, head.measure);
+          return head !== undefined && projectedBar(bar, head.measure, instrument);
         })
       ) {
         return false;

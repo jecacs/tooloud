@@ -12,10 +12,10 @@ use crate::score::{TieEnd, TiePitch, TieShape};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
-    FrettedArticulation, FrettedNote, GraceEvent, GraceEventId, GraceKind, InstrumentAssignment,
-    LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent, NoteId, NoteInput, NoteRef, Part,
-    PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber, StructureError, Tie, ValueError,
-    Voice, VoiceSlot, WrittenValue,
+    FrettedArticulation, FrettedNote, FrettedVibrato, GraceEvent, GraceEventId, GraceKind,
+    InstrumentAssignment, LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent, NoteId,
+    NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber,
+    StructureError, Tie, ValueError, Voice, VoiceSlot, WrittenValue,
 };
 
 impl Draft<'_> {
@@ -248,6 +248,20 @@ impl Draft<'_> {
         )
     }
 
+    /// Assigns written vibrato to one note in an ordinary event.
+    pub(super) fn set_vibrato(
+        &mut self,
+        note: NoteId,
+        vibrato: Option<FrettedVibrato>,
+    ) -> Result<(), Rejection> {
+        self.change_fretted_mark(
+            note,
+            CommandResult::VibratoChanged { note },
+            Rejection::VibratoOnGrace(note),
+            |fretted| Ok(fretted.with_vibrato(vibrato)),
+        )
+    }
+
     fn change_fretted_mark(
         &mut self,
         note: NoteId,
@@ -326,8 +340,17 @@ impl Draft<'_> {
         )
         .map_err(Rejection::Note)?;
         let changed = note != current;
-        if changed && matches!(note.tie_pitch(), TiePitch::Dead) && self.has_tie(id) {
-            return Err(invalid_tie(StructureError::DeadTie(id)));
+        if changed {
+            let conflict = match note.tie_pitch() {
+                TiePitch::Dead => Some(StructureError::DeadTie(id)),
+                TiePitch::Vibrato => Some(StructureError::VibratoTie(id)),
+                TiePitch::Pitched(_) | TiePitch::Percussion => None,
+            };
+            if let Some(error) = conflict
+                && self.has_tie(id)
+            {
+                return Err(invalid_tie(error));
+            }
         }
         let measure = match home {
             NoteHome::Ordinary(event_id) => {
@@ -894,7 +917,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         | Command::PlaceEvent { .. }
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }
-        | Command::SetArticulation { .. } => command.clone(),
+        | Command::SetArticulation { .. }
+        | Command::SetVibrato { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

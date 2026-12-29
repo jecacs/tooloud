@@ -73,6 +73,11 @@ pub enum Edit {
         articulation: FrettedArticulation,
         enabled: bool,
     },
+    /// Sets, replaces or clears written vibrato on an ordinary fretted tone.
+    SetVibrato {
+        note: NoteId,
+        vibrato: Option<FrettedVibrato>,
+    },
     /// Inserts one pitched or fretted note.
     InsertNote {
         voice: VoiceSlot,
@@ -182,6 +187,7 @@ impl From<Edit> for Command {
                 articulation,
                 enabled,
             },
+            Edit::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
             Edit::InsertNote {
                 voice,
                 at,
@@ -324,6 +330,7 @@ impl TryFrom<&Command> for Edit {
                 articulation,
                 enabled,
             },
+            Command::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
             Command::InsertNote {
                 voice,
                 position: at,
@@ -1131,6 +1138,7 @@ enum EditRecord {
     SetLetRing(Id, bool),
     SetPalmMute(Id, bool),
     SetArticulation(Id, ArticulationRecord, bool),
+    SetVibrato(Id, VibratoEditRecord),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
     AddChordTone(Id, Input),
@@ -1157,6 +1165,34 @@ enum EditRecord {
     SetWrittenKey(Id, Id, i8),
     SetDynamic(Id, Position, Option<u8>, Level),
     RemoveDynamic(Id, Position, Option<u8>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VibratoEditRecord {
+    Slight,
+    Wide,
+    Off,
+}
+
+impl From<Option<FrettedVibrato>> for VibratoEditRecord {
+    fn from(vibrato: Option<FrettedVibrato>) -> Self {
+        match vibrato {
+            Some(FrettedVibrato::Slight) => Self::Slight,
+            Some(FrettedVibrato::Wide) => Self::Wide,
+            None => Self::Off,
+        }
+    }
+}
+
+impl From<VibratoEditRecord> for Option<FrettedVibrato> {
+    fn from(vibrato: VibratoEditRecord) -> Self {
+        match vibrato {
+            VibratoEditRecord::Slight => Some(FrettedVibrato::Slight),
+            VibratoEditRecord::Wide => Some(FrettedVibrato::Wide),
+            VibratoEditRecord::Off => None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1281,6 +1317,9 @@ impl EditRecord {
                 ArticulationRecord(articulation),
                 enabled,
             ),
+            Edit::SetVibrato { note, vibrato } => {
+                Self::SetVibrato(Hex(note.to_bytes()), vibrato.into())
+            }
             Edit::InsertRest { voice, at, value } => {
                 Self::InsertRest(slot(voice), at.into(), value.into())
             }
@@ -1420,6 +1459,10 @@ impl EditRecord {
                 note: NoteId::from_bytes(note.0)?,
                 articulation: articulation.0,
                 enabled,
+            },
+            Self::SetVibrato(note, vibrato) => Edit::SetVibrato {
+                note: NoteId::from_bytes(note.0)?,
+                vibrato: vibrato.into(),
             },
             Self::InsertNote(voice, at, value, input) => Edit::InsertNote {
                 voice: slot(voice)?,
@@ -2979,6 +3022,131 @@ mod tests {
         ] {
             let bad = wire.replacen(marked, malformed, 1);
             assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn placed_vibrato_has_one_canonical_fourth_field() {
+        let legacy = request(vec![placed(MeasureRef::Existing(
+            MeasureId::new(5).unwrap(),
+        ))]);
+        let legacy_wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
+        assert!(legacy_wire.contains(plain));
+        assert_eq!(Request::from_bytes(legacy_wire.as_bytes()).unwrap(), legacy);
+        for (strength, expected) in [
+            ("vibrato_slight", FrettedVibrato::Slight),
+            ("vibrato_wide", FrettedVibrato::Wide),
+        ] {
+            let marked = format!(r#"{},"{strength}"]"#, &plain[..plain.len() - 1]);
+            let wire = legacy_wire.replacen(plain, &marked, 1);
+            let decoded = Request::from_bytes(wire.as_bytes()).unwrap();
+            assert_eq!(decoded.to_bytes().unwrap(), wire.as_bytes());
+            let Intent::Edit(edits) = decoded.intent else {
+                panic!("a placed event edit");
+            };
+            let [Edit::PlaceEvent { notes, .. }] = edits.as_slice() else {
+                panic!("one placed event");
+            };
+            let [NoteContent::Fretted(tone)] = notes.as_slice() else {
+                panic!("one fretted tone");
+            };
+            assert_eq!(tone.vibrato(), Some(expected));
+        }
+        for malformed in [
+            r#"[["f","sharp",4],[1,2],["g","flat",5],null]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"slight"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"vibrato_off"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"vibrato\u005fslight"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],["vibrato_slight","palm_mute"]]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],true,"vibrato_slight"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"palm_mute","vibrato_slight"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"dead","vibrato_slight"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"vibrato_slight",null]"#,
+            r#"[["f","sharp",4],null,["g","flat",5],"vibrato_slight"]"#,
+            r#"[["f","sharp",4],["g","flat",5],"vibrato_slight"]"#,
+        ] {
+            let bad = legacy_wire.replacen(plain, malformed, 1);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_vibrato_requires_exact_arguments_and_an_edit_receipt() {
+        let envelope = |edit: &str| {
+            format!(
+                concat!(
+                    r#"{{"project":"00000000000000000000000000000001","lineage":"02020202020202020202020202020202","#,
+                    r#""session":"00000000000000000000000000000003","operation":"00000000000000000000000000000004","#,
+                    r#""expected":0,"endpoint":{{"edit":[{{"set_vibrato":{}}}]}}}}"#,
+                ),
+                edit
+            )
+        };
+        for (strength, expected) in [
+            ("slight", Some(FrettedVibrato::Slight)),
+            ("wide", Some(FrettedVibrato::Wide)),
+            ("off", None),
+        ] {
+            let wire = envelope(&format!(
+                r#"["00000000000000000000000000000009","{strength}"]"#
+            ));
+            let operation = Request::from_bytes(wire.as_bytes()).unwrap();
+            assert_eq!(
+                operation,
+                request(vec![Edit::SetVibrato {
+                    note: NoteId::new(9).unwrap(),
+                    vibrato: expected,
+                }])
+            );
+            let bytes = operation.to_bytes().unwrap();
+            assert_eq!(bytes, wire.as_bytes());
+            let transaction = Transaction {
+                session: operation.session,
+                id: TransactionId::new(1).unwrap(),
+            };
+            let receipt = Receipt::at(
+                &operation,
+                2,
+                Revision::new(1),
+                Effect::Edited(transaction, vec![]),
+            );
+            assert_eq!(
+                Recorded::new(bytes.clone(), &receipt)
+                    .unwrap()
+                    .validate()
+                    .unwrap(),
+                (operation.clone(), receipt)
+            );
+            for effect in [
+                Effect::Undone(transaction, transaction),
+                Effect::Edited(transaction, vec![Assigned::Rest(EventId::new(10).unwrap())]),
+            ] {
+                let bad = Receipt::at(&operation, 2, Revision::new(1), effect);
+                assert!(
+                    Recorded::new(bytes.clone(), &bad)
+                        .unwrap()
+                        .validate()
+                        .is_err()
+                );
+            }
+        }
+        for malformed in [
+            r#"["00000000000000000000000000000009"]"#,
+            r#"["00000000000000000000000000000009",null]"#,
+            r#"["00000000000000000000000000000009",false]"#,
+            r#"["00000000000000000000000000000009",["off"]]"#,
+            r#"["00000000000000000000000000000009","slight","off"]"#,
+            r#"["00000000000000000000000000000009","vibrato_slight"]"#,
+            r#"["00000000000000000000000000000009","off\u0000"]"#,
+            r#"["00000000000000000000000000000009","wid\u0065"]"#,
+            r#"["00000000000000000000000000000000","slight"]"#,
+            r#"{"note":"00000000000000000000000000000009","vibrato":"off"}"#,
+        ] {
+            assert!(
+                Request::from_bytes(envelope(malformed).as_bytes()).is_err(),
+                "{malformed}"
+            );
         }
     }
 

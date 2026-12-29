@@ -36,6 +36,7 @@ export interface Stop {
 }
 
 export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto";
+export type FrettedVibrato = "slight" | "wide";
 
 export interface NoteView {
   readonly note: Name;
@@ -51,9 +52,13 @@ export interface NoteView {
   readonly palmMute?: boolean;
   /** The articulation of this fretted tone. An absent value means off. */
   readonly articulation?: FrettedArticulation;
+  /** Written vibrato of this fretted tone. An absent value means off. */
+  readonly vibrato?: FrettedVibrato;
   /** Existing tie endpoints, which may be outside the projected window. */
   readonly tieFrom?: Name;
   readonly tieTo?: Name;
+  /** This tone belongs to a tie whose directional links are both hidden in this projection. */
+  readonly tieEndpoint?: true;
   /** The next tone available for a new tie from this tone. */
   readonly tieCandidate?: Name;
   /** The name of the drum sound. Null for pitched notes. */

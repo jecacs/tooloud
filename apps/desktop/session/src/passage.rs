@@ -207,7 +207,12 @@ fn mark(
         if technique.present(note) == enabled {
             continue;
         }
-        if enabled && (note.let_ring() || note.palm_mute() || note.articulation().is_some()) {
+        if enabled
+            && (note.let_ring()
+                || note.palm_mute()
+                || note.articulation().is_some()
+                || note.vibrato().is_some())
+        {
             return Err(refuse(
                 "conflictingFrettedMarks",
                 "Clear the existing mark from each affected tone before applying another.",

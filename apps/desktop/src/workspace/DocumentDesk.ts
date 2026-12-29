@@ -90,6 +90,7 @@ export class DocumentDesk {
   }
 
   readonly #lifecycle: DocumentLifecycle = {
+    activationOf: (source) => (this.#active?.editor === source ? this.#activation : undefined),
     opened: (source, score, page, displayName) => {
       const owner = this.#documents.find((document) => document.editor === source);
       if (!owner || page.score.session === owner.id) throw new Error("The new score reply came from another document.");

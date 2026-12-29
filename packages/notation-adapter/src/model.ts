@@ -495,6 +495,8 @@ function buildNote(view: NoteView, instrument: Instrument): model.Note {
     note.fret = view.stop.fret;
     note.isLetRing = view.letRing === true;
     note.isPalmMute = view.palmMute === true;
+    if (view.vibrato === "slight") note.vibrato = model.VibratoType.Slight;
+    if (view.vibrato === "wide") note.vibrato = model.VibratoType.Wide;
     switch (view.articulation) {
       case "dead":
         note.isDead = true;

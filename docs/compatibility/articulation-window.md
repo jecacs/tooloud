@@ -6,10 +6,10 @@ The button stays pressed for the selected tone. The Track inspector lists its
 **Technique** beside its fingering. After activating the button, the keyboard
 returns to the score.
 
-Each tone of a chord can carry its own mark. A tone with a mark shows a clear
+Each tone of a chord can carry its own mark. A tone with an articulation shows a clear
 instruction and offers just its active technique button. Use that button to
 clear the mark before choosing another. The same rule applies to **Let ring**
-and **Palm mute**.
+and **Palm mute**. [Vibrato](note-vibrato.md) offers a direct change between its two widths.
 
 A dead note has an X head on the staff and an `x` on its TAB string.
 Either sign selects the same tone. The preview plays an unpitched stroke.

@@ -203,6 +203,7 @@ fn expected_g1() -> NoteDescription {
             let_ring: false,
             palm_mute: false,
             articulation: None,
+            vibrato: None,
         },
         diagnostics: Vec::new(),
     }

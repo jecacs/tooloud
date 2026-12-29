@@ -530,6 +530,8 @@ pub enum StructureError {
     PalmMuteOnGrace(NoteId),
     /// A grace note carries an articulation that requires an ordinary event.
     ArticulationOnGrace(NoteId),
+    /// A grace note carries written vibrato, which requires an ordinary event.
+    VibratoOnGrace(NoteId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
@@ -633,6 +635,8 @@ pub enum StructureError {
     },
     /// An endpoint of a tie carries the Dead articulation.
     DeadTie(NoteId),
+    /// An endpoint of a tie carries written vibrato.
+    VibratoTie(NoteId),
     /// A tie involves an unpitched percussion note.
     PercussionTie {
         /// The source note.
@@ -907,6 +911,9 @@ impl fmt::Display for StructureError {
                     "grace note {note:?} cannot carry a fretted articulation"
                 )
             }
+            Self::VibratoOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry vibrato")
+            }
             Self::ConflictingFrettedMarks(note) => {
                 write!(formatter, "fretted note {note:?} can carry only one mark")
             }
@@ -982,6 +989,9 @@ impl fmt::Display for StructureError {
                 "tie from {from:?} to {to:?} crosses between voices"
             ),
             Self::DeadTie(note) => write!(formatter, "dead note {note:?} cannot be tied"),
+            Self::VibratoTie(note) => {
+                write!(formatter, "note {note:?} with vibrato cannot be tied")
+            }
             Self::PercussionTie { from, to } => write!(
                 formatter,
                 "tie from {from:?} to {to:?} involves unpitched percussion"

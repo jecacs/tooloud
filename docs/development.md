@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Written note vibrato on Linux.** Choose [Slight or Wide on a single fretted tone](compatibility/note-vibrato.md). Check an independent chord sibling, change the width in one edit, then clear, Undo, Save and reopen. The linked staff and TAB show the same selection. Preview plays the original pitch. Scores with imported vibrato still require review.
+
 **29 December 2026 · Two GP7 voices on Linux.** Import the [two-bar GP7 exercise](../tests/fixtures/import/paired/gp7-with-rest.gp), review the omissions and open it. [Edit the note after the rest](../apps/desktop/test/import-paired.chrome.ts) in Voice 2 through the linked staff and TAB, then try Undo, Redo, Save and reopen. The [paired profile](compatibility/gp8-paired-voices.md) requires an explicit version and two complete voices on one standard acoustic guitar.
 
 **29 December 2026 · 2/4 practice on Linux.** Loop a full 2/4 bar at half speed with both [practice switches](compatibility/practice-click.md) on. At 120 quarter notes per minute, the two count beats come one second apart. Music starts on the next beat. The metronome accents each new bar without repeating the count.
@@ -442,6 +444,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-28 | UI-03a · 3/4 practice clicks on Linux | [Practise full 3/4 and 4/4 bars](compatibility/practice-click.md) with a count of the first bar and an accent on each downbeat | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
 | 2026-12-29 | S3 · Paired GP7 voices on Linux | [Edit a second voice after a written rest](compatibility/gp8-paired-voices.md) and reopen the saved score | Generated exercises cover the stated profile. Vendor exports and Apple Silicon qualification remain open |
 | 2026-12-29 | UI-03a · 2/4 practice clicks on Linux | [Count two quarter beats](compatibility/practice-click.md) and practise mixed full 2/4, 3/4 and 4/4 bars | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
+| 2026-12-29 | S2 · Written note vibrato on Linux | [Set, change and clear one note’s vibrato](compatibility/note-vibrato.md) and reopen the saved mark | Pitch modulation, tremolo-bar marks, editing imported vibrato and Apple Silicon qualification remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

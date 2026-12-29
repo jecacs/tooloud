@@ -64,6 +64,10 @@ impl<'a> Ties<'a> {
         Self::unambiguous(note, &self.incoming, &self.outgoing)
     }
 
+    pub(crate) fn is_endpoint(&self, note: NoteId) -> bool {
+        self.incoming.contains_key(&note) || self.outgoing.contains_key(&note)
+    }
+
     fn unambiguous(
         note: NoteId,
         side: &HashMap<NoteId, Option<NoteId>>,
@@ -239,7 +243,7 @@ fn unique<K: Eq + Hash, V>(map: &mut HashMap<K, Option<V>>, key: K, value: V) {
 
 #[cfg(test)]
 mod tests {
-    use librecompose_project_core::Tie;
+    use librecompose_project_core::{Rational, Tie};
     use serde_json::{Value as Json, json};
 
     use super::*;
@@ -253,14 +257,14 @@ mod tests {
         serde_json::from_str(&host.answer(&request.to_string())).unwrap()
     }
 
-    fn submit(page: &Json, request: Json, edits: Vec<Json>) -> Json {
+    fn submit(page: &Json, request: Json, operation: u128, edits: Vec<Json>) -> Json {
         json!({"call":"submit","page":request,"intent":{
             "session":page["score"]["session"],"expected":page["score"]["revision"],
-            "operation":"00000000000000000000000000000001","action":{"do":"edit","edits":edits}
+            "operation":format!("{operation:032x}"),"action":{"do":"edit","edits":edits}
         }})
     }
 
-    fn guitar() -> Project {
+    fn guitar(with_sibling: bool) -> Project {
         let mut host = Host::default();
         let request = question(1, 3);
         let opened = call(
@@ -273,8 +277,22 @@ mod tests {
                 "staff":page["staff"],"voice":1,"measure":page["score"]["measures"][bar]["measure"],"onset":onset
             },"value":{"base":"quarter","dots":0},"stop":{"string":1,"fret":0}})
         });
-        let result = call(&mut host, submit(page, request, notes.to_vec()));
+        let result = call(&mut host, submit(page, request.clone(), 1, notes.to_vec()));
         assert_eq!(result["ok"]["reply"]["result"], "done", "{result}");
+        if with_sibling {
+            let page = &result["ok"]["page"];
+            let event = &cell(page, 0, 3)["event"];
+            let chord = call(
+                &mut host,
+                submit(
+                    page,
+                    request,
+                    2,
+                    vec![json!({"do":"addFret","event":event,"stop":{"string":2,"fret":1}})],
+                ),
+            );
+            assert_eq!(chord["ok"]["reply"]["result"], "done", "{chord}");
+        }
         host.legacy_session().unwrap().snapshot().clone()
     }
 
@@ -283,35 +301,51 @@ mod tests {
         serde_json::to_value(host.open_project(project, &request).unwrap()).unwrap()
     }
 
-    fn note(page: &Json, bar: usize, cell: usize) -> &Json {
-        &page["score"]["parts"][0]["staves"][0]["bars"][bar]["voices"][0]["cells"][cell]["notes"][0]
+    fn cell(page: &Json, bar: usize, index: usize) -> &Json {
+        &page["score"]["parts"][0]["staves"][0]["bars"][bar]["voices"][0]["cells"][index]
+    }
+
+    fn tone(page: &Json, bar: usize, index: usize, string: u8) -> &Json {
+        cell(page, bar, index)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tone| tone["stop"]["string"] == string)
+            .unwrap()
+    }
+
+    fn note(page: &Json, bar: usize, index: usize) -> &Json {
+        tone(page, bar, index, 1)
     }
 
     #[test]
     fn page_edge_can_name_the_next_note_without_issuing_other_hidden_names() {
         let mut host = Host::default();
-        let page = project_page(&mut host, guitar(), 1, 1);
+        let page = project_page(&mut host, guitar(false), 1, 1);
         let source = note(&page, 0, 3);
         assert_eq!(source["note"], "s1n1");
         assert_eq!(source["tieCandidate"], "s1n2");
+        assert!(source.get("tieEndpoint").is_none());
         assert_eq!(page["score"]["measures"].as_array().unwrap().len(), 1);
         let tie = |to: &Json| json!({"do":"setTie","from":source["note"],"to":to,"enabled":true});
         let attempted = call(
             &mut host,
-            submit(&page, question(1, 1), vec![tie(&json!("s1n3"))]),
+            submit(&page, question(1, 1), 1, vec![tie(&json!("s1n3"))]),
         );
         assert_eq!(attempted["error"]["reason"], "unknownName");
-        let request = submit(&page, question(1, 1), vec![tie(&source["tieCandidate"])]);
+        let request = submit(&page, question(1, 1), 2, vec![tie(&source["tieCandidate"])]);
         let result = call(&mut host, request);
         assert_eq!(result["ok"]["reply"]["result"], "done", "{result}");
         let after = &result["ok"]["page"];
         assert_eq!(after["caret"], page["caret"]);
         assert_eq!(note(after, 0, 3)["tieTo"], source["tieCandidate"]);
+        assert!(note(after, 0, 3).get("tieEndpoint").is_none());
         let next = call(
             &mut host,
             json!({"call":"read","session":"s1","page":question(2, 1)}),
         );
         assert_eq!(note(&next["ok"], 0, 0)["tieFrom"], source["note"]);
+        assert!(note(&next["ok"], 0, 0).get("tieEndpoint").is_none());
         assert_eq!(
             note(&next["ok"], 0, 0)["tieCandidate"],
             note(&next["ok"], 0, 1)["note"]
@@ -320,18 +354,33 @@ mod tests {
 
     #[test]
     fn nonlinear_form_projects_only_unambiguous_existing_edges_and_blocks_edits() {
-        let project = guitar();
-        let ids = project
-            .describe_notes()
-            .map(|note| note.note)
-            .collect::<Vec<_>>();
+        let project = guitar(true);
+        let original = |bar: usize, beat| {
+            let measure = project.timeline().measures()[bar].id();
+            let onset = Rational::new(beat, 1).unwrap();
+            project
+                .describe_notes()
+                .find(|note| {
+                    note.position.measure() == measure
+                        && note.position.offset().value() == onset
+                        && note.fingering().unwrap().string().get() == 1
+                })
+                .unwrap()
+                .note
+        };
+        let (source, middle, tail, alternate) = (
+            original(0, 3),
+            original(1, 0),
+            original(1, 1),
+            original(2, 0),
+        );
         let mut form = project.timeline().form().collect::<Vec<_>>();
         form.insert(2, form[0]);
         let timeline = project.timeline().clone().with_form(form).unwrap();
         for branch in [false, true] {
-            let mut ties = vec![Tie::new(ids[0], ids[1]), Tie::new(ids[1], ids[2])];
+            let mut ties = vec![Tie::new(source, middle), Tie::new(middle, tail)];
             if branch {
-                ties.push(Tie::new(ids[0], ids[3]));
+                ties.push(Tie::new(source, alternate));
             }
             let score = project.score().unwrap().clone().with_ties(ties).unwrap();
             let repeated = Project::new(project.id(), timeline.clone(), Some(score)).unwrap();
@@ -341,10 +390,16 @@ mod tests {
             let first = note(&page, 0, 3);
             let middle = note(&page, 1, 0);
             let tail = note(&page, 1, 1);
+            let alternate = note(&page, 2, 0);
+            let sibling = tone(&page, 0, 3, 2);
+            assert_eq!(sibling["stop"], json!({"string":2,"fret":1}));
             if branch {
-                assert!(first.get("tieTo").is_none());
+                for hidden in [first, alternate] {
+                    assert!(hidden.get("tieFrom").is_none());
+                    assert!(hidden.get("tieTo").is_none());
+                    assert!(hidden.get("tieCandidate").is_none());
+                }
                 assert!(middle.get("tieFrom").is_none());
-                assert!(note(&page, 2, 0).get("tieFrom").is_none());
             } else {
                 assert_eq!(first["tieTo"], middle["note"]);
                 assert_eq!(middle["tieFrom"], first["note"]);
@@ -357,6 +412,7 @@ mod tests {
                 submit(
                     &page,
                     question(1, 3),
+                    1,
                     vec![
                         json!({"do":"setTie","from":middle["note"],"to":tail["note"],"enabled":false}),
                     ],
@@ -367,6 +423,56 @@ mod tests {
                 "tieEditingUnavailable"
             );
             assert_eq!(removed["ok"]["page"], page);
+
+            if branch {
+                for (operation, endpoint, strength) in
+                    [(2, first, "slight"), (3, alternate, "wide")]
+                {
+                    let result = call(
+                        &mut host,
+                        submit(
+                            &page,
+                            question(1, 3),
+                            operation,
+                            vec![
+                                json!({"do":"setVibrato","note":endpoint["note"],"vibrato":strength}),
+                            ],
+                        ),
+                    );
+                    assert_eq!(result["ok"]["reply"]["result"], "refused", "{result}");
+                    assert_eq!(result["ok"]["reply"]["refusal"]["reason"], "vibratoTie");
+                    assert_eq!(result["ok"]["page"], page);
+                }
+                let live = call(
+                    &mut host,
+                    json!({"call":"read","session":page["score"]["session"],"page":question(1,3)}),
+                );
+                assert_eq!(live["ok"], page);
+                let result = call(
+                    &mut host,
+                    submit(
+                        &page,
+                        question(1, 3),
+                        4,
+                        vec![json!({"do":"setVibrato","note":sibling["note"],"vibrato":"wide"})],
+                    ),
+                );
+                assert_eq!(result["ok"]["reply"]["result"], "done", "{result}");
+                let marked = &result["ok"]["page"];
+                assert_eq!(marked["caret"], page["caret"]);
+                assert_eq!(tone(marked, 0, 3, 2)["vibrato"], "wide");
+                assert_eq!(note(marked, 0, 3), first);
+                assert_eq!(note(marked, 2, 0), alternate);
+
+                assert_eq!(first["tieEndpoint"], true, "hidden outgoing endpoint");
+                assert_eq!(alternate["tieEndpoint"], true, "hidden incoming endpoint");
+            } else {
+                assert!(first.get("tieEndpoint").is_none());
+                assert!(alternate.get("tieEndpoint").is_none());
+            }
+            assert!(sibling.get("tieEndpoint").is_none());
+            assert!(middle.get("tieEndpoint").is_none());
+            assert!(tail.get("tieEndpoint").is_none());
         }
     }
 }

@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Written note vibrato.** [Set Slight or Wide](docs/compatibility/note-vibrato.md) on one guitar note, select it through the staff and TAB, clear the mark and undo the change. Save and reopen to verify the strength. Preview pitch stays unchanged.
+
 **29 December 2026 · Two voices in GP7.** Open [the generated GP7 exercise](tests/fixtures/import/paired/gp7-with-rest.gp) on Linux. Select the D5 after the first rest in Voice 2, change fret 3 to 4, then save and reopen the project. [See which two-voice scores qualify](docs/compatibility/gp8-paired-voices.md).
 
 **29 December 2026 · Practise in 2/4.** Turn on [Count-in and Metronome](docs/compatibility/practice-click.md) and loop a full 2/4 bar. Count two beats once, then listen for the accent on the first beat of each pass.

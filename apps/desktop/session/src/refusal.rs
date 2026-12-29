@@ -25,10 +25,12 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
             "Another action already used this operation number.",
         ),
         CommandError::Rejected { reason, .. } => rejection(reason),
+        CommandError::Invalid(StructureError::VibratoOnGrace(_)) => vibrato_on_grace(),
         CommandError::Invalid(
             error @ (StructureError::TiePitchMismatch { .. }
             | StructureError::InvalidTieAdjacency { .. }
-            | StructureError::DeadTie(_)),
+            | StructureError::DeadTie(_)
+            | StructureError::VibratoTie(_)),
         ) => invalid_tie(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
     }
@@ -77,6 +79,7 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "articulationOnGrace",
             "Choose a fretted note with written duration for this articulation.",
         ),
+        Rejection::VibratoOnGrace(_) => vibrato_on_grace(),
         Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
@@ -115,11 +118,22 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
     }
 }
 
+fn vibrato_on_grace() -> Refusal {
+    refuse(
+        "vibratoOnGrace",
+        "Choose a fretted note with written duration for vibrato.",
+    )
+}
+
 fn invalid_tie(error: &StructureError) -> Refusal {
     match error {
         StructureError::DeadTie(_) => refuse(
             "deadTie",
             "A Dead note cannot be tied. Remove the tie before applying Dead.",
+        ),
+        StructureError::VibratoTie(_) => refuse(
+            "vibratoTie",
+            "Clear vibrato before tying this note. Remove the tie before applying vibrato.",
         ),
         StructureError::TiePitchMismatch { .. } => refuse(
             "tiePitchMismatch",
@@ -200,6 +214,19 @@ mod tests {
             note,
         ))));
         assert_eq!(tied.reason, "deadTie");
+        assert!(tied.message.contains("Remove the tie"));
+    }
+
+    #[test]
+    fn vibrato_refusals_describe_the_note_and_tie_requirements() {
+        let note = NoteId::new(1).unwrap();
+        let grace = rejection(&Rejection::VibratoOnGrace(note));
+        assert_eq!(grace.reason, "vibratoOnGrace");
+        assert!(grace.message.contains("written duration"));
+
+        let tied = refusal(&CommandError::Invalid(StructureError::VibratoTie(note)));
+        assert_eq!(tied.reason, "vibratoTie");
+        assert!(tied.message.contains("Clear vibrato"));
         assert!(tied.message.contains("Remove the tie"));
     }
 }
