@@ -3,7 +3,7 @@
 use super::super::{Source, SourceFormat, xml::Node};
 use super::{
     Review,
-    preflight::{Gpif, Note, STANDARD_TUNING},
+    preflight::{Bar, Gpif, Note, STANDARD_TUNING},
     ties::Address,
     transitions::{Kind, Link, location},
     vibrato::{Container, Declaration as Vibrato},
@@ -104,6 +104,36 @@ fn on_string(notes: &[Note], string: u8) -> Option<&Note> {
         .find(|note| note.physical_string(STANDARD_TUNING.len()) == Some(string))
 }
 
+pub(super) fn ordinary_track(
+    container: Container,
+    source: &Source,
+    track: &Gpif,
+    review: &Review,
+) -> bool {
+    container == Container::Zip
+        && source.format == SourceFormat::Gp7
+        && source.modern_gp_version().is_some()
+        && track.ordinary_program
+        && track.tuning == STANDARD_TUNING
+        && track.capo == 0
+        && !track.checked_electric
+        && !track.pickup
+        && disclosures_match(
+            track.program,
+            review.warnings.iter().map(|issue| issue.code),
+        )
+}
+
+pub(super) fn ordinary_quarter_bar(bar: &Bar) -> bool {
+    bar.meter == [4, 4]
+        && !bar.blank
+        && !bar.minor
+        && !bar.repeat_start
+        && bar.repeat_count == 0
+        && bar.second_voice.is_empty()
+        && bar.beats.len() == 4
+}
+
 pub(super) fn links(
     container: Container,
     source: &Source,
@@ -113,33 +143,15 @@ pub(super) fn links(
     let [track] = tracks else {
         return None;
     };
-    if container != Container::Zip
-        || source.format != SourceFormat::Gp7
-        || source.modern_gp_version().is_none()
+    if !ordinary_track(container, source, track, review)
         || !track.exact_transition_declarations
-        || !track.ordinary_program
-        || track.tuning != STANDARD_TUNING
-        || track.capo != 0
-        || track.checked_electric
-        || track.pickup
-        || !disclosures_match(
-            track.program,
-            review.warnings.iter().map(|issue| issue.code),
-        )
         || !review.losses.iter().all(|issue| is_technique(issue.code))
     {
         return None;
     }
     let mut links = Vec::new();
     for (bar_index, bar) in track.bars.iter().enumerate() {
-        if bar.meter != [4, 4]
-            || bar.blank
-            || bar.minor
-            || bar.repeat_start
-            || bar.repeat_count != 0
-            || !bar.second_voice.is_empty()
-            || bar.beats.len() != 4
-        {
+        if !ordinary_quarter_bar(bar) {
             return None;
         }
         for (index, beat) in bar.beats.iter().enumerate() {

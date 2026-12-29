@@ -91,6 +91,8 @@ pub(super) struct Note {
     pub(super) vibrato: Option<u8>,
     #[serde(default, deserialize_with = "super::transitions::optional_object")]
     pub(super) transition: Option<super::transitions::ReaderRelation>,
+    #[serde(default, deserialize_with = "super::bends::present_object")]
+    pub(super) bend: Option<super::bends::ReaderBend>,
 }
 
 impl Note {
@@ -121,6 +123,7 @@ pub(super) struct Options {
     pub marks: MarkProjection,
     pub spell_standard_tuning: bool,
     pub written_vibrato: bool,
+    pub written_bends: bool,
 }
 
 impl From<MarkProjection> for Options {
@@ -129,6 +132,7 @@ impl From<MarkProjection> for Options {
             marks,
             spell_standard_tuning: false,
             written_vibrato: false,
+            written_bends: false,
         }
     }
 }
@@ -354,6 +358,7 @@ fn measure(
         marks,
         spell_standard_tuning,
         written_vibrato,
+        written_bends,
     } = options;
     let beats = if source.is_some_and(|source| source.blank) {
         if !bar.empty_placeholder
@@ -589,6 +594,10 @@ fn measure(
                     .notes
                     .iter()
                     .any(|note| written_vibrato != note.vibrato.is_some())
+                || beat
+                    .notes
+                    .iter()
+                    .any(|note| written_bends != note.bend.is_some())
             {
                 return Err(disagrees().at(location));
             }
@@ -626,7 +635,7 @@ fn measure(
                     || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
             let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
-            let by_string = marked_chord || tied_chord || written_vibrato;
+            let by_string = marked_chord || tied_chord || written_vibrato || written_bends;
             let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
             if by_string && let Some(raw) = raw {
                 for tone in &raw.notes {
@@ -1026,6 +1035,7 @@ mod tests {
             tie: None,
             vibrato: None,
             transition: None,
+            bend: None,
         }
     }
 

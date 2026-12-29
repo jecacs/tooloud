@@ -166,7 +166,7 @@ fn four_beats<'de, D: Deserializer<'de>>(input: D) -> Result<[Occurrence; 4], D:
     <[Object<Occurrence>; 4]>::deserialize(input).map(|beats| beats.map(|Object(beat)| beat))
 }
 
-fn read_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Stop, D::Error> {
+pub(super) fn read_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Stop, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fields {
@@ -178,7 +178,7 @@ fn read_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Stop, D::Error> {
     Ok(Stop { string, fret })
 }
 
-fn read_pitch<'de, D: Deserializer<'de>>(input: D) -> Result<Pitch, D::Error> {
+pub(super) fn read_pitch<'de, D: Deserializer<'de>>(input: D) -> Result<Pitch, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fields {

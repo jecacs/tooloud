@@ -562,6 +562,9 @@ esac
 }
 
 #[cfg(all(test, target_os = "linux"))]
+mod bend_checks;
+
+#[cfg(all(test, target_os = "linux"))]
 mod pairing_checks;
 
 #[cfg(all(test, target_os = "linux"))]

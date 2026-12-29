@@ -337,6 +337,7 @@ pub(super) fn read(
             ordinary_program,
             exact_vibrato_declarations: false,
             exact_transition_declarations: false,
+            exact_bend_declarations: false,
             pickup: false,
             bars: Vec::new(),
             review,

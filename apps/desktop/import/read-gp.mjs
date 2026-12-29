@@ -132,11 +132,14 @@ function project(score, mode, evidence) {
   const writtenVibrato = evidence === "vibrato" || evidence === "vibratoChangingDynamics";
   const changingDynamics = evidence === "changingDynamics" || evidence === "vibratoChangingDynamics";
   const transitions = evidence === "transitions";
+  const bends = evidence === "bends";
   insist(!writtenVibrato || (mode !== "gp5" && score.tracks.length === 1), "Written GP vibrato requires one track.");
   const vibratoOwners = writtenVibrato ? { beats: new Set(), notes: new Set() } : null;
   insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP7 or GP8 track.");
   insist(!transitions || (mode === "gpif" && score.tracks.length === 1), "Written GP transitions require one track.");
   const transitionOwners = transitions ? new Map() : null;
+  insist(!bends || (mode === "gpif" && score.tracks.length === 1), "Written GP bends require one GP7 track.");
+  const bendOwners = bends ? { beats: new Set(), notes: new Set() } : null;
   const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
     score.tracks.length >= 1 && score.tracks.length <= maxTracks,
@@ -179,6 +182,7 @@ function project(score, mode, evidence) {
       changingDynamics,
       vibratoOwners,
       transitionOwners,
+      bendOwners,
     ),
   );
   if (transitionOwners) projectTransitions(transitionOwners);
@@ -261,11 +265,12 @@ function projectTrack(
   changingDynamics,
   vibratoOwners,
   transitionOwners,
+  bendOwners,
 ) {
   const { masterBars } = score;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(
-    track.index === index && (!(paired || vibratoOwners || transitionOwners) || track.score === score),
+    track.index === index && (!(paired || vibratoOwners || transitionOwners || bendOwners) || track.score === score),
     "The GP reader changed the track order.",
     part,
   );
@@ -317,7 +322,7 @@ function projectTrack(
         "The GP guitar needs a treble clef with ordinary octave placement.",
         measure,
       );
-      if (paired || vibratoOwners || transitionOwners) {
+      if (paired || vibratoOwners || transitionOwners || bendOwners) {
         insist(
           master.index === i &&
             master.score === score &&
@@ -332,17 +337,20 @@ function projectTrack(
           measure,
         );
       }
-      if (transitionOwners) {
+      if (transitionOwners || bendOwners) {
         insist(
           voice.bar === bar &&
             !voice.isEmpty &&
+            (!bendOwners || bar.voices.length === 1) &&
             voice.beats.length === 4 &&
             !master.isAnacrusis &&
             !master.isRepeatStart &&
             !master.isRepeatEnd &&
             master.timeSignatureNumerator === 4 &&
             master.timeSignatureDenominator === 4,
-          "Written GP transitions require a full, linear 4/4 voice.",
+          bendOwners
+            ? "Written GP bends require a full, linear 4/4 voice."
+            : "Written GP transitions require a full, linear 4/4 voice.",
           measure,
         );
       }
@@ -365,7 +373,7 @@ function projectTrack(
           const location = { ...measure, voice: lane.index + 1, element: index + 1 };
           count(1 + beat.notes.length, location);
           insist(beat.graceType === 0, "GP grace notes are outside the projected profile.", location);
-          if (paired || transitionOwners) {
+          if (paired || transitionOwners || bendOwners) {
             insist(
               beat.voice === lane &&
                 beat.index === index &&
@@ -377,10 +385,19 @@ function projectTrack(
                 !beat.vibrato &&
                 !beat.fermata &&
                 !beat.hasWhammyBar &&
-                !beat.isContinuedWhammy,
+                !beat.isContinuedWhammy &&
+                (!bendOwners ||
+                  (beat.duration === 4 &&
+                    beat.dots === 0 &&
+                    !beat.hasTuplet &&
+                    beat.notes.length <= strings &&
+                    new Set(beat.notes.map((note) => note.string)).size === beat.notes.length &&
+                    rememberBendOwner(beat, bendOwners.beats))),
               paired
                 ? "The paired GP reader needs ordinary correctly owned beat occurrences."
-                : "The GP reader needs ordinary correctly owned transition beats.",
+                : bendOwners
+                  ? "The GP reader needs ordinary correctly owned bend beats."
+                  : "The GP reader needs ordinary correctly owned transition beats.",
               location,
             );
           }
@@ -425,10 +442,10 @@ function projectTrack(
                 }
               : undefined,
             ticks:
-              paired || transitionOwners
+              paired || transitionOwners || bendOwners
                 ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
                 : undefined,
-            dynamic: paired || ownedDynamic || transitionOwners ? beat.dynamics : undefined,
+            dynamic: paired || ownedDynamic || transitionOwners || bendOwners ? beat.dynamics : undefined,
             base: beat.duration,
             dots: beat.dots,
             tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
@@ -478,7 +495,7 @@ function projectTrack(
                 string: strings + 1 - note.string,
                 fret: note.fret,
                 sounding: note.realValue,
-                written: note.displayValue,
+                written: bendOwners ? note.displayValueWithoutBend : note.displayValue,
                 accidental: note.accidentalMode,
                 letRing: note.isLetRing,
                 palmMute: note.isPalmMute,
@@ -486,6 +503,36 @@ function projectTrack(
                 staccato: note.isStaccato,
                 accentuated: note.accentuated,
               };
+              if (bendOwners) {
+                insist(
+                  note.beat === beat &&
+                    note.index === noteIndex &&
+                    note.dynamics === beat.dynamics &&
+                    !isTied(note) &&
+                    !note.isHarmonic &&
+                    !note.isLetRing &&
+                    !note.isPalmMute &&
+                    !note.isDead &&
+                    !note.isStaccato &&
+                    !note.accentuated &&
+                    !note.isHammerPullOrigin &&
+                    !note.isHammerPullDestination &&
+                    note.hammerPullOrigin == null &&
+                    note.hammerPullDestination == null &&
+                    !note.slideInType &&
+                    !note.slideOutType &&
+                    note.slideOrigin == null &&
+                    note.slideTarget == null &&
+                    !note.vibrato &&
+                    !note.isLeftHandTapped &&
+                    !note.isContinuedBend &&
+                    note.bendOrigin == null &&
+                    rememberBendOwner(note, bendOwners.notes),
+                  "The GP reader changed the owner or technique of a written bend tone.",
+                  location,
+                );
+                projection.bend = bendEvidence(note, location);
+              }
               if (transitionOwners) {
                 insist(
                   note.beat === beat &&
@@ -544,6 +591,38 @@ function projectTrack(
       };
     }),
   };
+}
+
+function rememberBendOwner(owner, seen) {
+  if (!Number.isSafeInteger(owner.id) || seen.has(owner.id)) return false;
+  seen.add(owner.id);
+  return true;
+}
+
+function bendEvidence(note, location) {
+  const { bendType: kind, bendPoints } = note;
+  if (kind === 0) {
+    insist(!note.hasBend && bendPoints === null, "A plain GP tone has unexpected bend points.", location);
+    return { kind, points: [] };
+  }
+  insist(
+    note.hasBend &&
+      [2, 4, 6, 8].includes(kind) &&
+      Array.isArray(bendPoints) &&
+      bendPoints.length === (kind === 4 ? 4 : 2) &&
+      bendPoints.every(
+        ({ offset, value }) =>
+          Number.isFinite(offset) &&
+          offset >= 0 &&
+          offset <= 60 &&
+          Number.isInteger(value) &&
+          value >= 0 &&
+          value <= 12,
+      ),
+    "The GP reader returned an unsupported bend shape.",
+    location,
+  );
+  return { kind, points: bendPoints.map(({ offset, value }) => [offset, value]) };
 }
 
 function projectTransitions(owners) {

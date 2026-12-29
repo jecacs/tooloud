@@ -33,6 +33,8 @@ The Rust project stores a curve on the fretted note. Each point is a pair of int
 
 Unmarked records keep their encoding. A marked snapshot includes the optional `bend` array. The placed note uses the same array in its fourth slot. No database migration is needed. Earlier readers may refuse marked projects, operations or recovery data. Clearing a shape leaves earlier marked versions in history, so keep a compatible application for those versions.
 
+Try a [GP7 score with an existing bend](gp-bends.md) to edit the same points after import.
+
 ## Checks
 
 From the repository root with desktop dependencies installed, check the session, linked editor and offline instrument.

@@ -13,6 +13,7 @@ flowchart TB
     A --> V
     A --> BEND["Bend points on one stopped tone"]
     BEND --> V1
+    GPB["Checked GP7 occurrence and original curve"] --> BEND
     G --> R["Written transition to the next tone on this string"]
     G2["Destination note g2"] --> R
     R --> N
@@ -42,7 +43,7 @@ A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-co
 
 A [written fretted transition](../compatibility/fretted-transitions.md) connects two existing note identities in one voice, inside a bar or across an exact adjacent boundary. The score owns the directed pair and its kind. The two drawings share the checked endpoints. The desktop session keeps each endpoint independent when grouping equal pitches, then links the two performed holds by index. The player joins retained endpoints into [sounding phrases](../compatibility/fretted-transitions.md#desktop-timing) for each pass. A Shift slide begins a new attack at the destination. Copying a complete pair connects the fresh identities created by the copy. A [qualified vibrato import](../compatibility/gp-vibrato.md) assigns each mark to its written occurrence before the project opens.
 
-The [desktop preview](../compatibility/vibrato-preview.md) resolves performed note curves and vibrato widths before it groups equal pitches. A bend belongs to a single stopped tone. The desktop uses the original performed span to project its time percentages. The linked drawings and the local playback voice use the same checked points. It uses the same projected order for sounding voices and recurring loop edges. The native plan still exposes its original hold sequence. During a cross-bar edit both endpoint cells contribute freshness. A surviving partner read does not replace that partner’s cell when independent work is applied. [Blank-bar insertion](../compatibility/measure-session.md#insert-several-blank-bars) checks the boundary across the shared grid.
+The [desktop preview](../compatibility/vibrato-preview.md) resolves performed note curves and vibrato widths before it groups equal pitches. A bend belongs to a single stopped tone. The [GP7 importer](../compatibility/gp-bends.md) attaches the checked source points to each written occurrence before the project opens. The desktop uses the original performed span to project its time percentages. The linked drawings and the local playback voice use the same checked points. It uses the same projected order for sounding voices and recurring loop edges. The native plan still exposes its original hold sequence. During a cross-bar edit both endpoint cells contribute freshness. A surviving partner read does not replace that partner’s cell when independent work is applied. [Blank-bar insertion](../compatibility/measure-session.md#insert-several-blank-bars) checks the boundary across the shared grid.
 
 ## Invalid structure and conflicting fingering differ
 

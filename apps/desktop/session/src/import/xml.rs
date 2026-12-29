@@ -48,6 +48,16 @@ impl Node {
             .map(|(_, value)| value.as_str())
     }
 
+    pub(super) fn attributes_with_local_name<'a>(
+        &'a self,
+        local_name: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.attributes.iter().filter_map(move |(name, value)| {
+            (!name.starts_with("xmlns:") && name.rsplit(':').next() == Some(local_name))
+                .then_some(value.as_str())
+        })
+    }
+
     pub(super) fn has_qualified_attribute(&self, local_name: &str) -> bool {
         self.attributes.iter().any(|(name, _)| {
             !name.starts_with("xmlns:")

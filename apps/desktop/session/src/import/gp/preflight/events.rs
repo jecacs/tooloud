@@ -64,6 +64,13 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             .count()
     }
 
+    pub fn bend_declarations(&self) -> usize {
+        self.notes
+            .values()
+            .map(|note| note.value.bend.slots())
+            .sum()
+    }
+
     pub fn read(
         &mut self,
         bar: &StaffBar<'source>,
@@ -350,7 +357,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     self.format == SourceFormat::Gp6,
                     self.explicit_modern_version,
                 )?;
-                let (techniques, vibrato) = note_techniques(node);
+                let (mut techniques, vibrato) = note_techniques(node);
+                if !matches!(value.bend, bends::source::Declaration::Absent)
+                    && !techniques.iter().any(|(code, _)| *code == bends::LOSS)
+                {
+                    techniques.push((bends::LOSS, "bend"));
+                }
                 if value.tie.is_present() && (value.mark.is_some() || !techniques.is_empty()) {
                     return Err(problem(
                         "gpTie",
@@ -725,6 +737,7 @@ fn read_note(
         mark,
         tie,
         transition: transition_source::Declaration::read(node, properties),
+        bend: bends::source::Declaration::read(node, properties, concert, written),
         vibrato: Declaration::read(
             node,
             node.children.iter().filter(|field| field.name == "Vibrato"),

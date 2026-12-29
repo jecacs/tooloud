@@ -909,6 +909,7 @@ fn written_note(
             tie_stop,
             mark: None,
             vibrato: Default::default(),
+            bend: None,
             location,
         }));
     }
@@ -962,6 +963,7 @@ fn written_note(
         tie_stop,
         mark: None,
         vibrato: Default::default(),
+        bend: None,
         location,
     }))
 }

@@ -14,7 +14,9 @@ use super::super::{
     xml::Node,
 };
 use super::modern::BarLayer;
-use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties, transition_source, vibrato};
+use super::{
+    MAX_PROJECTION, Pitch, Review, bends, modern, problem, ties, transition_source, vibrato,
+};
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
@@ -31,6 +33,7 @@ pub(super) struct Gpif {
     pub ordinary_program: bool,
     pub exact_vibrato_declarations: bool,
     pub exact_transition_declarations: bool,
+    pub exact_bend_declarations: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -104,6 +107,7 @@ impl Gpif {
                 changing_dynamics: None,
                 written_vibrato: None,
                 written_transitions: None,
+                written_bends: None,
             },
             changing,
         ))
@@ -282,6 +286,7 @@ pub(super) struct Note {
     pub tie: ties::Role,
     pub vibrato: vibrato::Declaration,
     pub transition: transition_source::Declaration,
+    pub bend: bends::source::Declaration,
 }
 
 impl Note {
@@ -778,6 +783,37 @@ fn read_tracks(
             review.losses.push(problem(
                 "gpTransitionDeclaration",
                 "A GP transition declaration is misplaced or has no written occurrence.",
+            ));
+        }
+    }
+    let bend_declarations = bends::source::declarations(root);
+    if bend_declarations != 0 {
+        let exact = bend_declarations == event_reader.bend_declarations()
+            && !bends::source::competing_declarations(root);
+        if let [track] = tracks.as_mut_slice() {
+            track.guitar.exact_bend_declarations = exact;
+        }
+        let mut has_bend_loss = false;
+        for (index, track) in tracks.iter_mut().enumerate() {
+            let guitar = &mut track.guitar;
+            if let Some(issue) = guitar
+                .review
+                .losses
+                .iter_mut()
+                .find(|issue| issue.code == bends::LOSS)
+            {
+                has_bend_loss = true;
+                if let Some(location) =
+                    bends::source::first_invalid_occurrence(&guitar.bars, index as u16 + 1)
+                {
+                    issue.location = Some(location);
+                }
+            }
+        }
+        if !has_bend_loss {
+            review.losses.push(problem(
+                bends::LOSS,
+                "A GP bend declaration is misplaced or has no written occurrence.",
             ));
         }
     }

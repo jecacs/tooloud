@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use librecompose_project_core::{
     BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
-    Fingering, Fret, FrettedArticulation, FrettedInstrument, FrettedNote, GraceEvent, GraceEventId,
-    GraceKind, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure, MeasureId,
-    MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId, PercussionKit,
-    PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount, RepeatMarker,
-    Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie, TimeSignature,
-    Timeline, Transposition, Tuning, TupletRatio, Voice, VoiceNumber, WrittenTempo, WrittenValue,
+    Fingering, Fret, FrettedArticulation, FrettedBend, FrettedInstrument, FrettedNote, GraceEvent,
+    GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
+    MeasureId, MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId,
+    PercussionKit, PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount,
+    RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie,
+    TimeSignature, Timeline, Transposition, Tuning, TupletRatio, Voice, VoiceNumber, WrittenTempo,
+    WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,9 +18,9 @@ use crate::retune::ELECTRIC_HIGHEST_FRET;
 use crate::{Base, Pitch, Stop, Value};
 
 use super::{
-    Association, Candidate, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
+    Association, Candidate, DETAIL_LIMIT, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
     gp::{
-        MAX_PROJECTION, dynamics, pair,
+        MAX_PROJECTION, bends, dynamics, pair,
         ties::{GpTies, proof_error as tie_proof_issue},
         transitions, vibrato,
     },
@@ -217,6 +218,13 @@ pub(in crate::import) struct NoteData {
     pub mark: Option<GpMark>,
     #[serde(default, skip_serializing_if = "vibrato::Width::is_clear")]
     pub vibrato: vibrato::Width,
+    #[serde(
+        default,
+        deserialize_with = "bends::deserialize_curve",
+        serialize_with = "bends::serialize_curve",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bend: Option<FrettedBend>,
     pub location: Location,
 }
 
@@ -660,6 +668,12 @@ pub(in crate::import) struct GpQualification {
         skip_serializing_if = "Option::is_none"
     )]
     pub written_transitions: Option<transitions::Proof>,
+    #[serde(
+        default,
+        deserialize_with = "bends::present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub written_bends: Option<bends::Proof>,
 }
 
 impl GpQualification {
@@ -743,7 +757,8 @@ impl GpQualification {
                 || self.blank_suffix.is_some()
                 || self.electric_setup.is_some()
                 || self.changing_dynamics.is_some()
-                || self.written_vibrato.is_some())
+                || self.written_vibrato.is_some()
+                || self.written_bends.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
             allow_ties,
@@ -1208,7 +1223,8 @@ fn make_note(
                         .with_let_ring(data.mark == Some(GpMark::LetRing))
                         .with_palm_mute(data.mark == Some(GpMark::PalmMute))
                         .with_articulation(data.mark.and_then(GpMark::articulation))
-                        .with_vibrato(data.vibrato.fretted()),
+                        .with_vibrato(data.vibrato.fretted())
+                        .with_bend(data.bend),
                 ),
             )
         }
@@ -1496,6 +1512,16 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let bend_location = qualification
+        .as_ref()
+        .and_then(|qualification| {
+            qualification
+                .written_bends
+                .as_ref()
+                .map(|proof| (proof, qualification))
+        })
+        .map(|(proof, qualification)| proof.check(&data, &candidate.report, qualification))
+        .transpose()?;
     let transition_proof = qualification
         .as_ref()
         .and_then(|proof| proof.written_transitions.as_ref());
@@ -1607,6 +1633,9 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if bend_location.is_some() => {
+                return Err(bends::proof_issue(location));
+            }
             Err(location) if transition_proof.is_some() => {
                 return Err(transitions::proof_issue(location));
             }
@@ -1947,6 +1976,16 @@ pub(in crate::import) fn project(
             "gpVibratoPreview",
             "Written vibrato is preserved on its notes and attacks. It modulates preview pitch on sounding tones.",
             None,
+        );
+    }
+    if let Some(location) = bend_location.filter(|_| candidate.report.editable) {
+        if candidate.report.diagnostics.len() >= DETAIL_LIMIT {
+            return Err(bends::proof_issue(Some(location)));
+        }
+        candidate.warning(
+            bends::NOTICE,
+            "The original bend shape is preserved on its fretted note and changes pitch in MIDI preview.",
+            Some(location),
         );
     }
     if let Some(proof) = marked_proof.filter(|_| candidate.report.editable) {

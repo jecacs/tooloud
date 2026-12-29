@@ -1,6 +1,7 @@
 //! Bounded Guitar Pro input. The parser worker calls this adapter under its
 //! resource limits, then the desktop rebuilds the same validated Rust score.
 
+pub(super) mod bends;
 pub(super) mod dynamics;
 mod gp5;
 mod gpx;
@@ -35,6 +36,24 @@ use super::{
 const MAX_GPIF: usize = 16 * 1024 * 1024;
 pub(super) const MAX_PROJECTION: usize = 65_536;
 const SCORE_PATH: &str = "Content/score.gpif";
+const BASE_CAPABILITIES: [&str; 6] = [
+    "writtenPitch",
+    "exactRhythm",
+    "tuningAndFret",
+    "writtenTempo",
+    "ordinaryRepeats",
+    "reviewBeforeReplace",
+];
+
+fn single_guitar_capabilities() -> impl Iterator<Item = &'static str> {
+    BASE_CAPABILITIES[..3]
+        .iter()
+        .copied()
+        .chain(["singleGuitarStaffVoice"])
+        .chain(BASE_CAPABILITIES[3..].iter().copied())
+        .chain(["writtenDynamics"])
+}
+
 #[derive(Default)]
 struct Review {
     warnings: Vec<Issue>,
@@ -61,7 +80,7 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
     );
     let mut review = Review::default();
     let mut candidate = match load(&mut source, bytes, &mut review) {
-        Ok((mut projection, qualification)) => {
+        Ok((mut projection, mut qualification)) => {
             let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
             let paired = qualification
                 .as_ref()
@@ -117,6 +136,26 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                     .report
                     .capabilities
                     .push(transitions::CAPABILITY.into());
+            }
+            if let Some(qualification) = &mut qualification
+                && let Some(proof) = &qualification.written_bends
+            {
+                let mut restored = false;
+                if candidate.report.editable
+                    && let Some(score) = &mut candidate.score
+                {
+                    match proof.restore(score) {
+                        Ok(()) => {
+                            restored = true;
+                            candidate.report.capabilities.push(bends::CAPABILITY.into());
+                            review.losses.retain(|issue| issue.code != bends::LOSS);
+                        }
+                        Err(issue) => candidate.issue(issue),
+                    }
+                }
+                if !restored {
+                    qualification.written_bends = None;
+                }
             }
             candidate.gp_qualification = qualification;
             candidate
@@ -247,16 +286,7 @@ fn restore_source_locations(
         );
         return;
     }
-    candidate.report.capabilities = [
-        "writtenPitch",
-        "exactRhythm",
-        "tuningAndFret",
-        "writtenTempo",
-        "ordinaryRepeats",
-        "reviewBeforeReplace",
-    ]
-    .map(str::to_owned)
-    .into();
+    candidate.report.capabilities = BASE_CAPABILITIES.map(str::to_owned).into();
     if !paired {
         let shape = if score.parts.len() == 1 {
             "singleGuitarStaffVoice"
@@ -305,6 +335,7 @@ fn load(
                 changing_dynamics: None,
                 written_vibrato: None,
                 written_transitions: None,
+                written_bends: None,
             })
         } else {
             None
@@ -457,6 +488,14 @@ fn finish_gpif(
     container: vibrato::Container,
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
     if !inspected[0].bars[0].second_voice.is_empty() {
+        for track in &mut inspected {
+            review.losses.extend(
+                track
+                    .review
+                    .losses
+                    .extract_if(.., |issue| issue.code == bends::LOSS),
+            );
+        }
         return finish_pair(source, inspected, review, canonical);
     }
     for track in &mut inspected {
@@ -481,23 +520,33 @@ fn finish_gpif(
     let changing = changing == Some(true);
     let written_vibrato =
         eligible_vibrato && qualification.is_some() && qualification_review.losses.is_empty();
+    let written_bends = !changing
+        && ties.is_none()
+        && qualification.is_some()
+        && qualification_review.losses.is_empty()
+        && bends::eligible(container, source, &inspected, review);
     let transition_links =
         if ties.is_none() && qualification.is_some() && qualification_review.losses.is_empty() {
             transition_source::links(container, source, &inspected, review)
         } else {
             None
         };
-    let evidence = match (written_vibrato, changing, transition_links.is_some()) {
-        (true, true, _) => Some("vibratoChangingDynamics"),
-        (true, false, _) => Some("vibrato"),
-        (false, true, _) => Some("changingDynamics"),
-        (false, false, true) => Some("transitions"),
-        (false, false, false) => None,
+    let evidence = if written_bends {
+        Some("bends")
+    } else {
+        match (written_vibrato, changing, transition_links.is_some()) {
+            (true, true, _) => Some("vibratoChangingDynamics"),
+            (true, false, _) => Some("vibrato"),
+            (false, true, _) => Some("changingDynamics"),
+            (false, false, true) => Some("transitions"),
+            (false, false, false) => None,
+        }
     };
     let scores = alpha_tab(mode, canonical, evidence)?;
     review.losses.append(&mut qualification_review.losses);
-    qualification = qualification
-        .filter(|_| review.losses.is_empty() || written_vibrato || transition_links.is_some());
+    qualification = qualification.filter(|_| {
+        review.losses.is_empty() || written_vibrato || written_bends || transition_links.is_some()
+    });
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
     let gpx = source.format == SourceFormat::Gp6;
@@ -617,8 +666,9 @@ fn finish_gpif(
         Some(&inspected),
         projection::Options {
             marks,
-            spell_standard_tuning: changing && qualification.is_some(),
+            spell_standard_tuning: (changing || written_bends) && qualification.is_some(),
             written_vibrato,
+            written_bends,
         },
         ties.as_ref(),
     )?;
@@ -642,6 +692,9 @@ fn finish_gpif(
             review
                 .losses
                 .retain(|issue| !transition_source::is_technique(issue.code));
+        }
+        if written_bends {
+            proof.written_bends = Some(bends::Proof::from_reader(source, &inspected[0], &scores)?);
         }
         if changing {
             proof.changing_dynamics = Some(dynamics::Proof::from_reader(

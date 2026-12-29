@@ -574,6 +574,7 @@ mod tests {
                 tie: None,
                 vibrato: None,
                 transition: None,
+                bend: None,
             }],
         };
         let bytes = [0, 0, 0x40, 0x20, 1, 0, 0, 0, 0];

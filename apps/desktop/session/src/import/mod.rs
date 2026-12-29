@@ -287,7 +287,42 @@ impl Candidate {
                     .written_transitions
                     .as_ref()
                     .is_none_or(|proof| proof.matches_container(bytes))
+                && qualification
+                    .written_bends
+                    .as_ref()
+                    .is_none_or(|proof| proof.matches_container(bytes))
         })
+    }
+
+    fn bend_envelope_is_consistent(&self) -> bool {
+        use gp::bends::{CAPABILITY, LOSS, NOTICE};
+        let claims = self
+            .report
+            .capabilities
+            .iter()
+            .filter(|name| *name == CAPABILITY)
+            .count();
+        let proof = self
+            .gp_qualification
+            .as_ref()
+            .is_some_and(|qualification| qualification.written_bends.is_some());
+        let mut notes = self
+            .score
+            .iter()
+            .flat_map(|score| &score.parts)
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| staff.voices.values().flatten())
+            .flat_map(|event| &event.notes);
+        claims == usize::from(proof)
+            && !self.report.capabilities.iter().any(|name| name == NOTICE)
+            && !self.report.diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == NOTICE || self.report.editable && diagnostic.code == LOSS
+            })
+            && if proof {
+                self.report.editable && self.score.is_some()
+            } else {
+                !notes.any(|note| note.bend.is_some())
+            }
     }
 
     pub fn prepare(mut self) -> Prepared {
@@ -297,6 +332,9 @@ impl Candidate {
                 "invalidCandidate",
                 "The worker returned an invalid score envelope.",
             );
+        } else if !self.bend_envelope_is_consistent() {
+            let issue = gp::bends::proof_issue(None);
+            self = Self::failure(self.report.source, issue.code, issue.message);
         }
         let mut project = None;
         let mut associations = Vec::new();
@@ -313,6 +351,11 @@ impl Candidate {
             }
         }
         self.report.editable &= self.report.fatal == 0 && project.is_some();
+        if !self.report.editable {
+            self.report
+                .capabilities
+                .retain(|name| name != gp::bends::CAPABILITY);
+        }
         Prepared {
             project,
             report: self.report,

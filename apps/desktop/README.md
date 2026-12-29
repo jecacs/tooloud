@@ -397,6 +397,8 @@ A supported MusicXML or MXL guitar can use [several numbered voices](../../docs/
 
 A supported score can open with ordinary written notes and rests from whole notes through 128ths, including single dots, double dots and 3:2 triplets. Double-dotted 128ths open in ordinary time and as 3:2 triplets. The review also blocks other ratios, three or more dots and explicit MusicXML tuplet grouping. See [written rhythm coverage](../../docs/compatibility/s3-import.md#editable-written-rhythm-on-linux).
 
+Open the [GP7 bend exercise](../../docs/compatibility/gp-bends.md) to retime a bend on just one of two strings sounding the same G.
+
 Try the [GP7 transition exercises](../../docs/compatibility/gp-transitions.md) to open and edit written slides, Hammer-ons and Pull-offs. A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
 
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
