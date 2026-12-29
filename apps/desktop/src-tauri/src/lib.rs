@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use librecompose_desktop_session::{
     CallError, Host, ImportAcceptCall, ImportAccepted, ImportCancelCall, ImportChunkCall,
     ImportStartCall, ImportStarted, ImportStatus, ImportTokenCall, OpenCall, Overview,
-    OverviewCall, Page, Preview, PreviewCall, ProjectCall, ProjectResult, ReadCall, SubmitCall,
-    Submitted,
+    OverviewCall, Page, Preview, PreviewCall, ProjectCall, ProjectResult, ReadCall,
+    ScoreExportCall, ScoreExportResult, SubmitCall, Submitted,
 };
 use tauri::plugin::{self, TauriPlugin};
 use tauri::{Builder, Context, Manager, RunEvent, State, Url, Webview, Window, WindowEvent, Wry};
@@ -50,6 +50,18 @@ async fn submit(host: Shared<'_>, call: SubmitCall) -> Result<Submitted, CallErr
 #[tauri::command]
 async fn preview(host: Shared<'_>, call: PreviewCall) -> Result<Preview, CallError> {
     on_session(&host, |host| host.preview_score(call)).await
+}
+
+#[tauri::command]
+async fn score_export(
+    host: Shared<'_>,
+    call: serde_json::Value,
+) -> Result<ScoreExportResult, CallError> {
+    let call: ScoreExportCall = serde_json::from_value(call).map_err(|_| CallError {
+        reason: "badCall",
+        message: "The score export request is invalid.".into(),
+    })?;
+    on_session(&host, |host| host.score_export(call)).await
 }
 
 #[tauri::command]
@@ -174,6 +186,7 @@ pub fn app() -> Builder<Wry> {
             overview,
             submit,
             preview,
+            score_export,
             project,
             import_start,
             import_chunk,
@@ -256,13 +269,16 @@ fn stay() -> TauriPlugin<Wry> {
     plugin::Builder::new("stay")
         .on_navigation(is_own)
         .setup(|app, _| {
+            let mut host = native_host();
             if let Ok(root) = app.path().app_data_dir() {
-                let state = app.state::<Slot>();
-                if let Ok(mut slot) = state.try_lock() {
-                    *slot = EditorHost::Open(Box::new(
-                        native_host().with_native_library(root.join("projects")),
-                    ));
-                }
+                host = host.with_native_library(root.join("projects"));
+            }
+            if let Ok(home) = app.path().home_dir() {
+                host = host.with_native_exports(home);
+            }
+            let state = app.state::<Slot>();
+            if let Ok(mut slot) = state.try_lock() {
+                *slot = EditorHost::Open(Box::new(host));
             }
             Ok(())
         })

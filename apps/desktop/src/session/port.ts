@@ -3,6 +3,7 @@ import type { Preview } from "../playback/player.ts";
 import { hasClickFields, invalidPractice, isRecord } from "../playback/practice.ts";
 import type { Overview } from "./overview.ts";
 import type { ImportAccepted, ImportStatus, Page, ProjectResult, SessionPort, Submitted } from "./protocol.ts";
+import type { ScoreExportResult } from "./score-export.ts";
 
 /** Rust answered that the call itself is wrong, for example because its session is closed. */
 export class CallError extends Error {
@@ -24,14 +25,16 @@ const IMPORT_CALLS = {
 } as const;
 
 type ImportCall = keyof typeof IMPORT_CALLS;
-type Call = "open" | "read" | "overview" | "submit" | "preview" | "project" | ImportCall;
+type Call = "open" | "read" | "overview" | "submit" | "preview" | "project" | "scoreExport" | ImportCall;
 type Send = <T>(call: Call, body: object, signal?: AbortSignal) => Promise<T>;
 const isImport = (call: Call): call is ImportCall => call in IMPORT_CALLS;
 
 /** The native window asks Rust directly. */
 const native: Send = async <T>(call: Call, body: object) => {
   try {
-    return await invoke<T>(isImport(call) ? IMPORT_CALLS[call] : call, { call: body });
+    return await invoke<T>(isImport(call) ? IMPORT_CALLS[call] : call === "scoreExport" ? "score_export" : call, {
+      call: body,
+    });
   } catch (error) {
     const known = error as { reason?: unknown; message?: unknown };
     if (typeof known?.reason === "string") throw new CallError(known.reason, String(known.message));
@@ -54,6 +57,13 @@ function preview(client: string): Send {
     if (!response.ok) throw new Error(await response.text());
     const received: unknown = await response.json();
     if (call === "preview" && (!isRecord(received) || hasClickFields(received))) throw invalidPractice();
+    if (
+      call === "scoreExport" &&
+      (!isRecord(received) ||
+        Object.keys(received).length !== 1 ||
+        !(Object.hasOwn(received, "ok") || Object.hasOwn(received, "error")))
+    )
+      throw new Error("The score export reply was invalid.");
     const answer = received as { ok: T } | { error: { reason: string; message: string } };
     if ("error" in answer) throw new CallError(answer.error.reason, answer.error.message);
     if (
@@ -68,7 +78,8 @@ function preview(client: string): Send {
 
 /** Connects the editor to the one Rust session behind this window. */
 export function connect(): SessionPort {
-  const send = isTauri() ? native : preview(crypto.randomUUID());
+  const desktop = isTauri();
+  const send = desktop ? native : preview(crypto.randomUUID());
   return {
     open: (score, page, documentOperation) => send<Page>("open", { score, page, documentOperation }),
     read: (session, page) => send<Page>("read", { session, page }),
@@ -76,6 +87,8 @@ export function connect(): SessionPort {
     submit: (intent, page) => send<Submitted>("submit", { intent, page }),
     preview: (call) => send<Preview>("preview", call),
     project: (call) => send<ProjectResult>("project", call),
+    scoreExport: (call) => send<ScoreExportResult>("scoreExport", call),
+    scoreExportFolder: desktop ? "homeExports" : "previewExports",
     imports: {
       start: (call, signal) => send<{ token: string }>("importStart", call, signal),
       chunk: (token, offset, data, signal) => send<void>("importChunk", { token, offset, data }, signal),

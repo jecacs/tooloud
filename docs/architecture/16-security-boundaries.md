@@ -35,12 +35,16 @@ The recorder retains custody of active capture files until it finalizes or relin
 
 ## The page of the desktop window
 
-**Local S3 candidate** · The score capability carries the existing editor calls and the scoped import lifecycle.
+**Desktop implementation** · The score capability carries the editor calls, the import lifecycle and one local export command.
 
-- Tauri grants the editor window [open, read, overview, submit, preview, project and six import operations](../../apps/desktop/src-tauri/permissions/score.toml). The import operations carry a bounded upload and a review decision. Window control, events, paths, general file access, shell and network are outside the capability. The [native shell check](../../apps/desktop/src-tauri/linux/shell-check.mjs) covers those boundaries.
+- Tauri grants the editor window [open, read, overview, submit, preview, project, six import operations and score_export](../../apps/desktop/src-tauri/permissions/score.toml). The import operations carry a bounded upload and a review decision. Window control, events, paths, general file access, shell and network are outside the capability. The [native shell check](../../apps/desktop/src-tauri/linux/shell-check.mjs) covers those boundaries.
 - The [content policy](../../apps/desktop/src-tauri/tauri.conf.json) loads scripts, styles, fonts and images only from the program itself and allows no request except the calls to Rust. The policy does not cover navigation, so the [program](../../apps/desktop/src-tauri/src/lib.rs) itself refuses every address except its own. Style attributes are allowed, because the drawings set sizes and places with them.
 - Rust treats every call as unknown input. A name that the session never issued, a revision, an operation number or a time in a wrong form gets an error with a reason, and nothing changes.
 - The development server of the browser preview starts the Rust session for a page in the browser. It is a tool for development. The built program does not contain it.
+
+[Export](14-rendering-and-export.md#local-score-files) is a manual action in the trusted local editor. The page supplies a format, a file stem and an explicit decision about the review for its current document. Rust owns the bytes and the local directory. It rejects conflicting decisions and file replacement. A typed score command cannot open a path, enumerate files or send data elsewhere. The WebView must faithfully display the review and relay the musician's decision. Assigning a score edit to an agent, approving an import and saving a project never authorize this separate effect.
+
+The regular Vite server gives its child sessions no export directory. The private direct stdio test route requires explicit opt-in, a session namespace and a separate private test destination. It exercises the same Rust handler without extending the web server's file access.
 
 The file input supplies a display name and selected bytes. It never gives the import protocol a path. The page sends one chunk in flight, up to 64 KiB decoded. Rust verifies the issued token, offset, decoded size and remaining length before retaining bytes. The preview and stdio apply separate raw bounds for import and ordinary score traffic. Tauri deserializes its typed invoke before the Rust handler, so its IPC allocation precedes the handler's decoded-size check. The worker limits contain ordinary parser faults and resource use. This design assumes the trusted editor page and local development binaries.
 

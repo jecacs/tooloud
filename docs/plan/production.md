@@ -87,4 +87,4 @@ A platform without installed runtime evidence stays **not run**. Linux packaging
 
 ## Beyond this proposal
 
-Prioritize further work from observed sessions. Candidate extensions include advanced engraving and printing, GP and MusicXML export with explicit loss reports, complex repeats, broader instrument articulations, multi-output plugins, write/touch automation, time stretching, additional plugin formats, transcription and collaboration. Each needs its own fixtures, performance or fidelity criteria and release decision.
+Prioritize further work from observed sessions. Candidate extensions include advanced engraving and printing, GP export and broader [MusicXML export](../compatibility/score-export.md) with explicit loss reports, complex repeats, broader instrument articulations, multi-output plugins, write/touch automation, time stretching, additional plugin formats, transcription and collaboration. Each needs its own fixtures, performance or fidelity criteria and release decision.

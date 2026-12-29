@@ -55,6 +55,8 @@ export interface DeskState {
   readonly error: string | null;
 }
 
+type WindowGuard = (nativeClose: boolean) => string | (() => void) | null;
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function titleOf(document: ScoreDocument): string {
@@ -87,7 +89,7 @@ export class DocumentDesk {
   #quit = false;
   #started = false;
   #state: DeskState;
-  #windowBlock: ((nativeClose: boolean) => string | null) | null = null;
+  #windowBlock: WindowGuard | null = null;
 
   constructor(port: SessionPort) {
     this.#port = port;
@@ -130,7 +132,8 @@ export class DocumentDesk {
 
   state = (): DeskState => this.#state;
 
-  bindWindow(block: (nativeClose: boolean) => string | null): () => void {
+  /** A refusal callback presents feedback in its owning view when an action is refused. */
+  bindWindow(block: WindowGuard): () => void {
     this.#windowBlock = block;
     return () => {
       if (this.#windowBlock === block) this.#windowBlock = null;
@@ -436,6 +439,7 @@ export class DocumentDesk {
     if (!blocked) return true;
     if (blocked.kind === "passage") this.#active?.editor.reportPendingPassage();
     else if (blocked.kind === "restore") this.#active?.editor.reportPendingRestore();
+    else if (blocked.kind === "window") blocked.report();
     else this.#refuse(blocked.message);
     return false;
   }
@@ -444,6 +448,7 @@ export class DocumentDesk {
     const active = this.#active?.editor.documentBlock("switch");
     if (active?.kind === "restore") return active;
     const blocked = this.#windowBlock?.(nativeClose);
+    if (typeof blocked === "function") return { kind: "window", report: blocked } as const;
     return blocked ? ({ kind: "other", message: blocked } as const) : active;
   }
 

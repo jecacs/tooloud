@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Write a local score file.** [Export a one-bar guitar score](compatibility/score-export.md) from the Song inspector. Inspect the sounding pitch in MIDI and the written pitch and three rests in MusicXML.
+
 **29 December 2026 · Follow a GP7 phrase across a bar line.** [Open the five-note phrase](compatibility/gp-transitions.md#follow-a-phrase-across-the-bar-line) on Linux. Listen for the new pick on the downbeat, then try the unison and change vibrato on just one string.
 
 **29 December 2026 · Put a bass beside a guitar.** [Add a four-string bass](compatibility/standard-bass.md). Compare an open E with fret 12 of the same string, mute the guitar and reopen both parts together.
@@ -488,6 +490,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | S2 · Standard bass | [Write a bass part](compatibility/standard-bass.md) and check the octave and four TAB lines across Save and reopen | Four standard strings, 20 frets and no capo. File import, other tunings and hardware playback remain separate. |
 | 2026-12-29 | S3 · Multiple guitars with paired voices | [Select Voice 2 on another guitar](compatibility/gp-ensemble.md) after reviewing a GP7 or GP8 score | Complete acoustic lanes, explicit uniform dynamics per part and an opening tempo. Further source profiles and vendor exports need separate checks. |
 | 2026-12-29 | S3 · Connected GP7 notes | [Follow consecutive links and independent vibrato](compatibility/gp-transitions.md) in the linked score and TAB | One acoustic guitar, one voice and complete 4/4 bars in quarters. Check other combinations separately. |
+| 2026-12-29 | Desktop · Local score files | [Review and export](compatibility/score-export.md) one MIDI or MusicXML file in the native Linux editor | Checked fretted scores. Audio, broader notation, external automation and Apple Silicon qualification remain open. |
 | 2026-12-29 | S4 · Performing repeats | [Edit a whole repeat or give it two endings](compatibility/repeat-sections.md) | Separate groups, constant tempo and regular bars. Import and native activation retain their existing limits. |
 | 2026-12-29 | S4 · Bar context | [Resize a complete measure or change a written key or clef](compatibility/bar-context.md) | Pickups, irregular bars and general tempo remapping stay outside this control |
 | 2026-12-29 | S3 · GP7 bends | [Preserve one stopped tone’s curve](compatibility/gp-bends.md) on import and retime it in the editor | Additional source profiles and vendor exports need separate checks |

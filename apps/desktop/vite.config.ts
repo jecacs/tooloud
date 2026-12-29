@@ -34,8 +34,11 @@ class Session {
   constructor(profile: Profile) {
     const directory = profile === "dev" ? "debug" : profile;
     const program = join(crate, "target", directory, "session-stdio");
+    const env = { ...process.env };
+    delete env.TOO_LOUD_PREVIEW_EXPORTS;
     this.#process = spawn(program, ["--preview-namespace", randomUUID()], {
       cwd: crate,
+      env,
       stdio: ["pipe", "pipe", "inherit"],
     });
     createInterface({ input: this.#process.stdout }).on("line", (line) => this.#waiting.shift()?.resolve(line));

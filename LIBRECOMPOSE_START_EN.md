@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Write a local score file.** [Export a one-bar guitar score](docs/compatibility/score-export.md) from the Song inspector. Inspect the sounding pitch in MIDI and the written pitch and three rests in MusicXML.
+
 **29 December 2026 · Follow a GP7 phrase across a bar line.** [Open the five-note phrase](docs/compatibility/gp-transitions.md#follow-a-phrase-across-the-bar-line) on Linux. Listen for the new pick on the downbeat, then try the unison and change vibrato on just one string.
 
 **29 December 2026 · Put a bass beside a guitar.** [Add a four-string bass](docs/compatibility/standard-bass.md). Compare an open E with fret 12 of the same string, mute the guitar and reopen both parts together.

@@ -411,6 +411,7 @@ pub(crate) struct Library {
 impl Host {
     /// Opt in to an existing private absolute directory in development.
     pub fn with_preview_library(mut self, root: PathBuf) -> Self {
+        self.score_exports.retire_pending();
         self.library = Some(Library {
             root,
             create: false,
@@ -420,6 +421,7 @@ impl Host {
 
     /// The native shell supplies its app data directory's projects location.
     pub fn with_native_library(mut self, root: PathBuf) -> Self {
+        self.score_exports.retire_pending();
         self.library = Some(Library { root, create: true });
         self
     }
@@ -493,7 +495,9 @@ impl Host {
                 {
                     return Err(conflicting_operation());
                 }
-                session.save(&self.library, operation)
+                let result = session.save(&self.library, operation);
+                self.invalidate_changed_export_scope(&name);
+                result
             }
             ProjectAction::Open { id } => self.open_slot(&name, id),
             ProjectAction::Recover { id, token } => {
@@ -560,14 +564,17 @@ impl Host {
     }
 
     pub(crate) fn invalidate_choices(&mut self, name: &str) {
+        self.score_exports.retire_for(name);
         self.imports.invalidate_session(name);
-        if self
-            .recovery
-            .as_ref()
-            .is_some_and(|pending| pending.session == name)
-        {
+        if self.has_recovery_for(name) {
             self.recovery = None;
         }
+    }
+
+    pub(crate) fn has_recovery_for(&self, name: &str) -> bool {
+        self.recovery
+            .as_ref()
+            .is_some_and(|pending| pending.session == name)
     }
 
     pub(crate) fn can_replace(&self) -> Result<(), CallError> {
@@ -650,6 +657,7 @@ impl Host {
                 offer,
             };
             let result = pending.result();
+            self.score_exports.retire_for(owner);
             self.recovery = Some(pending);
             return Ok(result);
         }
@@ -1160,6 +1168,10 @@ fn library(value: &Option<Library>) -> Result<&Library, CallError> {
 }
 
 impl Library {
+    pub(crate) fn configured_root(&self) -> &Path {
+        &self.root
+    }
+
     fn root(&self) -> io::Result<&Path> {
         if !self.root.is_absolute() {
             return Err(io::Error::new(

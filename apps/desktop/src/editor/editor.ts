@@ -68,6 +68,7 @@ import {
   type Submitted,
 } from "../session/protocol.ts";
 import { savedVersionReads } from "../session/saved-version-reads.ts";
+import type { ScoreExportFormat } from "../session/score-export.ts";
 
 import {
   agreesWithBarBeat,
@@ -139,6 +140,7 @@ import {
   validProjectedTransaction,
 } from "./restore-version.ts";
 import { type RestoreSelection, SavedVersions } from "./saved-versions.ts";
+import { type ScoreExportBasis, ScoreExportDraft, type ScoreExportOwner } from "./score-export.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
@@ -718,6 +720,7 @@ export class Editor {
   #restore: EditorRestore | null = null;
   #sheetPointerHeld = false;
   #dialogDraft: DialogDraftState | null = null;
+  readonly #scoreExport: ScoreExportDraft;
   /** A neck change invalidates earlier ink even when Undo restores the original pitches. */
   #neckRevision: string | null = null;
   #state: EditorState | null = null;
@@ -775,6 +778,14 @@ export class Editor {
     this.#overview = new ScoreOverview(port, () => this.#state?.page.score ?? null);
     this.overview = this.#overview;
     this.#makePlayer = makePlayer;
+    this.#scoreExport = new ScoreExportDraft(
+      port,
+      () => this.#scoreExportOwner(),
+      () => this.#scoreExportInputBlock(),
+      () => this.#notifyInputAvailability(),
+      newOperation,
+      (call) => withinProjectWait(async () => port.scoreExport?.(call), "No score export reply came."),
+    );
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -886,6 +897,92 @@ export class Editor {
   subscribeSongInformationAvailability = this.subscribeTextEditAvailability;
 
   songInformationAvailable = (): boolean => !this.#dialogDraft && !this.#dialogEditBlock("song information");
+
+  subscribeScoreExport = (listener: () => void): (() => void) => {
+    const stopInput = this.subscribeTextEditAvailability(listener);
+    const stopClipboard = this.#clipboard.subscribe(listener);
+    return () => {
+      stopInput();
+      stopClipboard();
+    };
+  };
+
+  scoreExport = () => this.#scoreExport.state();
+
+  scoreExportBlock = (): string | null => this.#scoreExport.block();
+
+  beginScoreExport(): ScoreExportBasis | null {
+    return this.#scoreExport.begin();
+  }
+
+  reviewScoreExport(basis: ScoreExportBasis, format: ScoreExportFormat, stem: string): Promise<void> {
+    return this.#scoreExport.review(basis, format, stem);
+  }
+
+  approveScoreExport(basis: ScoreExportBasis): Promise<void> {
+    return this.#scoreExport.approve(basis);
+  }
+
+  cancelScoreExport(basis: ScoreExportBasis): Promise<void> {
+    return this.#scoreExport.cancel(basis);
+  }
+
+  checkScoreExport(basis: ScoreExportBasis): Promise<void> {
+    return this.#scoreExport.check(basis);
+  }
+
+  resolveScoreExport(basis: ScoreExportBasis): Promise<void> {
+    return this.#scoreExport.resolve(basis);
+  }
+
+  finishScoreExport(basis: ScoreExportBasis): boolean {
+    return this.#scoreExport.finish(basis);
+  }
+
+  leaveScoreExport(basis: ScoreExportBasis): boolean {
+    return this.#scoreExport.leave(basis);
+  }
+
+  #scoreExportOwner(): ScoreExportOwner | null {
+    const page = this.#state?.page;
+    const activation = this.#documents?.activationOf(this);
+    if (!page || (this.#documents && activation === undefined)) return null;
+    const { score, project } = page;
+    return {
+      session: score.session,
+      revision: score.revision,
+      parts: score.parts.length,
+      writtenBars: score.measureCount,
+      repeats: score.nonlinearForm === "repeat",
+      voices: score.parts.map(({ staves }) =>
+        staves.flatMap(({ bars }) => bars[0]?.voices.map(({ voice }) => voice) ?? []),
+      ),
+      activation: activation ?? null,
+      project: project ? { ...project } : null,
+    };
+  }
+
+  #scoreExportInputBlock(): string | null {
+    if (!this.#state || this.#opening) return "Wait for the score to open.";
+    if (this.#documents && this.#documents.activationOf(this) === undefined) return "Activate this score first.";
+    if (this.#transport.phase === "starting" || this.#transport.phase === "playing")
+      return "Stop MIDI preview before exporting the score.";
+    if (
+      this.#project.prompt ||
+      this.#state?.barDecision ||
+      this.#sectionReading ||
+      this.#voiceReading ||
+      this.#beatRead ||
+      this.#documentClose ||
+      this.#recoveryDecision ||
+      this.#accepting ||
+      this.#clipboard.pending ||
+      this.#pendingTransfer ||
+      this.#passageQueued
+    )
+      return "Finish the current editor action before exporting the score.";
+    return this.#projectBlock("scoreExport") ?? this.#inputBlock("exporting the score");
+  }
 
   barDurationAvailable = (): boolean =>
     !this.#sectionReading && !this.#dialogDraft && !this.#dialogEditBlock("bar duration");
@@ -2285,6 +2382,7 @@ export class Editor {
 
   /** Called directly by the transport gesture so audio activation reaches the player. */
   play(): Promise<void> {
+    if (this.#scoreExport.state()) return Promise.resolve();
     if (this.#restore || this.#project.status === "retryRestore" || this.#project.status === "restoreUnavailable") {
       this.reportPendingRestore();
       return Promise.resolve();
@@ -2375,7 +2473,10 @@ export class Editor {
     return null;
   }
 
-  #projectBlock(allowed: ProjectFlow["status"] | "dialogDraft" | "projectOpen" = "ready"): string | null {
+  #projectBlock(
+    allowed: ProjectFlow["status"] | "dialogDraft" | "projectOpen" | "scoreExport" = "ready",
+  ): string | null {
+    if (this.#scoreExport.state() && allowed !== "scoreExport") return "Finish the open score export first.";
     if (this.#project.status === "restoreUnavailable") return RESTORE_UNAVAILABLE;
     if ((this.#restore || this.#project.status === "retryRestore") && allowed !== "retryRestore")
       return this.#project.restore === "checking" ? RESTORE_WAIT : RESTORE_UNKNOWN;
@@ -2909,6 +3010,7 @@ export class Editor {
   }
 
   #documentSwitchMessage(): string | null {
+    if (this.#scoreExport.state()) return "Finish the open score export first.";
     if (this.#dialogDraft) return `Apply or cancel the draft for ${draftName(this.#dialogDraft.basis)} first.`;
     if (this.#project.prompt) return "Finish the open project decision first.";
     if (this.#projectOpen) return `Check the pending Open for Project ${this.#projectOpen.id} first.`;
@@ -3076,7 +3178,12 @@ export class Editor {
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
     if (this.#restore || this.#project.status === "restoreUnavailable") return Promise.resolve();
-    if (this.#voiceReading || (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis))) return this.idle();
+    if (
+      this.#scoreExport.state() ||
+      this.#voiceReading ||
+      (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis))
+    )
+      return this.idle();
     const painted = gesture.do === "click" ? gesture.click.score : admittedWindow;
     if (painted && this.#paintedOwners.has(painted) && this.#paintedOwners.get(painted) !== this.#inputOwner)
       return this.idle();
@@ -4014,6 +4121,7 @@ export class Editor {
   }
 
   clearRange(): void {
+    if (this.#scoreExport.state()) return;
     this.cancelBeatExtension();
     if (this.#barSubmission?.uncertain || this.#passageQueued || this.#passageSubmission) return;
     if (this.#state?.range || this.#state?.barNotice || this.#state?.barDecision) {
@@ -4174,7 +4282,11 @@ export class Editor {
   }
 
   #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
-    if (this.#voiceReading || (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis)))
+    if (
+      this.#scoreExport.state() ||
+      this.#voiceReading ||
+      (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis))
+    )
       return Promise.resolve(false);
     const page = this.#state?.page;
     if (!page) return Promise.resolve(false);

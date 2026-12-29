@@ -183,6 +183,7 @@ dependencies = [
  "base64",
  "crc32fast",
  "flate2",
+ "getrandom",
  "librecompose-playback-plan",
  "librecompose-project-core",
  "librecompose-project-io",

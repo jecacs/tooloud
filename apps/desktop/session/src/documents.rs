@@ -149,6 +149,7 @@ impl Host {
 
     pub(crate) fn install_session(&mut self, number: u64, session: Session) {
         if session.tab.is_none() {
+            self.score_exports.retire_pending();
             self.sessions.clear();
             self.imports.invalidate();
             self.recovery = None;

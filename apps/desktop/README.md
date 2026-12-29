@@ -437,6 +437,10 @@ On Linux, choose **Import score…** and select a [supported GP8 electric guitar
 
 For a nine-string example with B0 on string 9, select fret 24 on that string. It sounds B2. [Raise string 9](#retune-an-electric-guitar) to C1 and choose **Keep the Fingering**. The same fret now sounds C3. Undo, redo, save and reopen the project to check the change.
 
+## Write a score file
+
+In the native window, open **Song** and choose **Export score…**. [Try MIDI and MusicXML](../../docs/compatibility/score-export.md) on the same one-bar score. Review the destination, score revision and omissions before choosing **Export file**. The output folder is **Too Loud Exports** in your home directory. A project Save and a file export are separate actions. The regular browser preview cannot write these files.
+
 ## Play and reopen a guitar score
 
 The import walkthrough runs on Linux. For a manual control, start with the empty guitar and type `0` on string 1 before step 2. Manual entry, MIDI preview and project storage still need native Apple Silicon qualification.

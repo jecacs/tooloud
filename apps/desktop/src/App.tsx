@@ -45,6 +45,7 @@ import {
   type ScoreInputGate,
   type StructurePlacement,
 } from "./editor/Score.tsx";
+import type { ScoreExportBasis } from "./editor/score-export.ts";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
@@ -78,6 +79,7 @@ import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import { type PassageDrawing, passagePlacement } from "./workspace/passage-controls.ts";
 import { RepeatDialog } from "./workspace/RepeatDialog.tsx";
+import { ScoreExportDialog } from "./workspace/ScoreExport.tsx";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { SCORES } from "./workspace/score-examples.ts";
@@ -228,6 +230,9 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     else setLegacyFixedPage((fixed) => !fixed);
   };
   const state = useSyncExternalStore(editor.subscribe, editor.state);
+  const scoreExport = useSyncExternalStore(editor.subscribeScoreExport, editor.scoreExport);
+  const scoreExportBlock = useSyncExternalStore(editor.subscribeScoreExport, editor.scoreExportBlock);
+  const [exportRefusal, setExportRefusal] = useState<ScoreExportBasis | null>(null);
   const techniqueAvailable = useSyncExternalStore(editor.subscribeTechniqueAvailability, editor.techniqueAvailable);
   const beatBlocked = useSyncExternalStore(editor.subscribeBeatAvailability, editor.beatCommandsBlocked);
   const passageTechniquesReady = useSyncExternalStore(
@@ -273,6 +278,11 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [structureFeedback, setStructureFeedback] = useState<StructureFeedback | null>(null);
   const checkingStructure = useRef(false);
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
+  const exportOpener = useRef<{
+    readonly button: HTMLButtonElement;
+    readonly session: string;
+    readonly stillActive: () => boolean;
+  } | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
   const [barContextDraft, setBarContextDraft] = useState<{
@@ -354,10 +364,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           return "Check the pending import result before closing the window.";
         if (document.querySelector(".import-review") && !nativeClose)
           return "Finish or cancel the import review first.";
+        const exportBasis = editor.scoreExport()?.basis;
+        if (exportBasis) return () => setExportRefusal(exportBasis);
         if (document.querySelector("dialog[open]")) return "Finish or cancel the open dialog first.";
         return null;
       }),
-    [desk],
+    [desk, editor],
   );
 
   const navigationPending = useCallback(() => activation.current.pending > 0, []);
@@ -559,6 +571,52 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     const draft = editor.beginSongInformation();
     if (draft) setSongDraft(draft);
   };
+
+  const exportDisabled = structureBlocked || editingBlocked || trackMenu !== null || mapPointerHeld;
+  const openScoreExport = (button: HTMLButtonElement) => {
+    const live = editor.state();
+    if (
+      exportDisabled ||
+      navigationPending() ||
+      !live ||
+      live !== state ||
+      scoreDialogOpen(editor, live) ||
+      document.querySelector('[role="menu"]')
+    )
+      return;
+    const stillActive = activeInteraction();
+    const basis = editor.beginScoreExport();
+    if (basis) {
+      exportOpener.current = { button, session: basis.session, stillActive };
+    }
+  };
+  const restoreFromScoreExport = useCallback(
+    (dialog: HTMLDialogElement) => {
+      const opener = exportOpener.current;
+      exportOpener.current = null;
+      if (!opener) return;
+      const focus = activation.current.focus;
+      queueMicrotask(() => {
+        const live = editor.state();
+        const focused = document.activeElement;
+        if (
+          !opener.stillActive() ||
+          focus !== activation.current.focus ||
+          !document.hasFocus() ||
+          live?.page.score.session !== opener.session ||
+          scoreDialogOpen(editor, live) ||
+          (focused !== document.body && focused !== opener.button && !dialog.contains(focused))
+        )
+          return;
+        if (!opener.button.disabled && structureControlVisible(opener.button)) {
+          opener.button.focus({ preventScroll: true });
+        } else {
+          focusScore();
+        }
+      });
+    },
+    [editor],
+  );
 
   const sectionBlocked = songInformationDisabled || barActionsBlocked;
   const editSection = (printed?: PrintedSectionTarget) => {
@@ -1053,7 +1111,13 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
               size={size}
               onSelect={setSize}
               disabled={Boolean(
-                songDraft || sectionDraft || tuningDraft || bendDraft || importPanelOpen || chooserOpen(editor, state),
+                songDraft ||
+                  scoreExport ||
+                  sectionDraft ||
+                  tuningDraft ||
+                  bendDraft ||
+                  importPanelOpen ||
+                  chooserOpen(editor, state),
               )}
             />
             <Tool
@@ -1115,6 +1179,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         documents={documents}
         draftingText={
           songDraft !== null ||
+          scoreExport !== null ||
           sectionDraft !== null ||
           tuningDraft !== null ||
           bendDraft !== null ||
@@ -1289,12 +1354,25 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             </>
           }
           songInformation={
-            <SongInformation
-              editor={editor}
-              metadata={state.page.songMetadata}
-              onEdit={editSongInformation}
-              editDisabled={songInformationDisabled}
-            />
+            <>
+              <SongInformation
+                editor={editor}
+                metadata={state.page.songMetadata}
+                onEdit={editSongInformation}
+                editDisabled={songInformationDisabled}
+              />
+              <div className="score-export-action">
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  disabled={exportDisabled || scoreExportBlock !== null}
+                  title={scoreExportBlock ?? undefined}
+                  onClick={(event) => openScoreExport(event.currentTarget)}
+                >
+                  Export score…
+                </button>
+              </div>
+            </>
           }
         />
       )}
@@ -1330,6 +1408,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           basis={songDraft}
           onClose={() => setSongDraft(null)}
           restoreFocus={restoreFromTextDraft}
+        />
+      )}
+      {scoreExport && (
+        <ScoreExportDialog
+          editor={editor}
+          state={scoreExport}
+          navigationRefused={exportRefusal === scoreExport.basis}
+          restoreFocus={restoreFromScoreExport}
         />
       )}
       {sectionDraft && (

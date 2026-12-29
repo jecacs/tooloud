@@ -67,7 +67,7 @@ Measure-relative offsets have no frame conversion. The unsigned absolute-time co
 ```mermaid
 flowchart LR
     Editor["apps/desktop/src: caret, selection, gestures"] --> Contract["Projection and geometry records"]
-    Editor --> Calls["Open, read, overview, submit, preview, project and six import operations"]
+    Editor --> Calls["Open, read, overview, submit, preview, project, six import operations and local score export"]
     Adapter["packages/notation-adapter: drawing, places, hit test"] --> Contract
     Adapter --> Renderer["alphaTab"]
     Native["apps/desktop/src-tauri: native window"] --> Calls
@@ -79,9 +79,12 @@ flowchart LR
     Session --> Core["project-core"]
     Session --> Plan["playback-plan"]
     Session --> Storage["project-io"]
+    Session --> Files["Reviewed MIDI or MusicXML output"]
 ```
 
 - The [session](../../apps/desktop/session/src/lib.rs) owns one `CommandService` per open document. The [local refret exercise](../compatibility/b1-local-refret.md) borrows that document in Rust without extending the window's call list. It turns identities into names, exact times into text and a run of measures into a projection. It knows no window system, so the native window, the browser preview and the tests run the same code.
+- The [local score export](14-rendering-and-export.md#local-score-files) uses the written project for MusicXML and the performed plan for MIDI. File placement requires a separate local destination and explicit approval. The development server supplies no export grant.
+
 - The [editor](../../apps/desktop/src/editor/editor.ts) holds a caret, a selection and a queue. It holds no music. Every pitch, fret, length and onset that it shows or sends came from Rust.
 - The [adapter](../../packages/notation-adapter/src/contract.ts) is the only package that knows the renderer. No object of alphaTab leaves it.
 

@@ -1,0 +1,167 @@
+.score-export-action {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--panel-line);
+}
+
+.score-export-dialog {
+  width: min(31rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 1rem;
+  border: 1px solid var(--panel-line);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  color-scheme: dark;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.score-export-dialog::backdrop {
+  background: rgb(16 18 24 / 50%);
+}
+
+.score-export-content,
+.score-export-fields,
+.score-export-fields label {
+  display: grid;
+  gap: 0.6em;
+  min-width: 0;
+}
+
+.score-export-dialog h2,
+.score-export-dialog h3,
+.score-export-dialog p {
+  margin: 0;
+}
+
+.score-export-dialog h2 {
+  font-size: 1.15em;
+  font-weight: 650;
+}
+
+.score-export-dialog h3 {
+  font-size: 1em;
+  font-weight: 650;
+}
+
+.score-export-dialog p,
+.score-export-dialog li {
+  line-height: 1.4;
+}
+
+.score-export-dialog :is(input[type="text"], select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2em;
+  padding: 3px 6px;
+  border: 1px solid var(--panel-line);
+  border-radius: 3px;
+  background: var(--panel-inset);
+  color: inherit;
+  font: inherit;
+}
+
+.score-export-action button,
+.score-export-dialog button {
+  min-height: 2em;
+  padding: 3px 8px;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--panel-raised);
+  color: inherit;
+  font: inherit;
+}
+
+.score-export-action button:where(:hover:not(:disabled)),
+.score-export-dialog button:where(:hover:not(:disabled)) {
+  background: var(--panel-hover);
+}
+
+.score-export-action button:disabled,
+.score-export-dialog button:disabled {
+  opacity: 0.6;
+}
+
+.score-export-dialog .score-export-primary:not(:disabled) {
+  border-color: var(--focus);
+}
+
+.score-export-dialog :is(button, input, select, .score-export-status, .score-export-issues section):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.score-export-facts {
+  display: grid;
+  gap: 0.3em;
+  margin: 0;
+  padding: 0.6em;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--panel-inset);
+}
+
+.score-export-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, min(9em, 45%)) minmax(0, 1fr);
+  gap: 0.5em;
+}
+
+.score-export-facts dt,
+.score-export-note,
+.score-export-issues small {
+  color: var(--muted);
+}
+
+.score-export-facts dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-export-dialog .score-export-status {
+  padding: 0.3em 0.5em;
+  border-radius: 3px;
+}
+
+.score-export-note[data-invalid],
+.score-export-status[role="alert"] {
+  color: var(--active-voice);
+}
+
+.score-export-issues section {
+  max-height: clamp(4em, 24dvh, 10em);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-top: 0.4em;
+  padding: 0.5em;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--panel-inset);
+}
+
+.score-export-issues ul {
+  display: grid;
+  gap: 0.4em;
+  margin: 0;
+  padding-inline-start: 1.5em;
+}
+
+.score-export-issues small {
+  display: block;
+}
+
+.score-export-confirm-leave {
+  display: flex;
+  gap: 0.5em;
+  align-items: flex-start;
+}
+
+.score-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.4em;
+}

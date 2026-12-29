@@ -843,12 +843,21 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   await window.press("Tab");
   const songInformation = songPanel.getByRole("button", { name: "Edit song information" });
   expect(await songInformation.evaluate((element) => element === document.activeElement)).toBe(true);
-  for (const section of ["Score", "Position"]) {
+  const exportScore = songPanel.getByRole("button", { name: "Export score…", exact: true });
+  const scoreSummary = songPanel.locator("summary").filter({ hasText: /^Score$/ });
+  const positionSummary = songPanel.locator("summary").filter({ hasText: /^Position$/ });
+  expect(await exportScore.isEnabled()).toBe(true);
+  for (const target of [exportScore, scoreSummary, positionSummary]) {
     await window.press("Tab");
-    const summary = songPanel.locator("summary").filter({ hasText: new RegExp(`^${section}$`) });
-    expect(await summary.evaluate((element) => element === document.activeElement)).toBe(true);
+    expect(await target.evaluate((element) => element === document.activeElement), `Tab expected ${target}`).toBe(true);
   }
-  await window.press("Shift+Tab", "Shift+Tab", "Shift+Tab", "Shift+Tab", "End", "Tab", "Tab", "Tab", "Space");
+  for (const target of [scoreSummary, exportScore, songInformation, songPanel, song]) {
+    await window.press("Shift+Tab");
+    expect(await target.evaluate((element) => element === document.activeElement), `Shift+Tab expected ${target}`).toBe(
+      true,
+    );
+  }
+  await window.press("End", "Tab", "Tab", "Tab", "Space");
   expect(await tuning.evaluate((summary) => summary === document.activeElement)).toBe(true);
   expect(await tuning.evaluate((summary) => summary.closest("details")?.open)).toBe(false);
   await window.press("Space");

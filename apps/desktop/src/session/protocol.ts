@@ -30,6 +30,7 @@ import type {
 } from "@too-loud/notation-adapter";
 import type { Preview, PreviewCall } from "../playback/player.ts";
 import type { Overview, OverviewCall } from "./overview.ts";
+import type { ScoreExportCall, ScoreExportFolder, ScoreExportResult } from "./score-export.ts";
 
 /** The scores that the session can open. All of them are original examples. */
 export type ScoreChoice =
@@ -549,5 +550,7 @@ export interface SessionPort {
   submit(intent: Intent, page: PageRequest): Promise<Submitted>;
   preview?(call: PreviewCall): Promise<Preview>;
   project?(call: ProjectCall): Promise<ProjectResult>;
+  scoreExport?(call: ScoreExportCall): Promise<ScoreExportResult>;
+  readonly scoreExportFolder?: ScoreExportFolder;
   readonly imports?: ImportPort;
 }

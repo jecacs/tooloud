@@ -92,6 +92,8 @@ Pass when synthetic samples, channel identity, frame ranges and recovered timeli
 
 ## A6
 
+The [desktop score exporter](../compatibility/score-export.md) already writes local files from the current working score. The work below also needs the studio graph, mix and renderer.
+
 **Export an acknowledged snapshot with aligned stems and master.**
 
 Prerequisites are A4 and P2.

@@ -26,6 +26,7 @@ mod protocol;
 mod refusal;
 mod repeats;
 mod retune;
+mod score_export;
 mod scores;
 mod structure;
 mod ties;
@@ -61,6 +62,8 @@ use project::{
 pub use project::{ProjectCall, ProjectResult, ProjectStatus};
 pub use protocol::*;
 use refusal::{refusal, refuse, rejection};
+use score_export::Exports;
+pub use score_export::{ScoreExportCall, ScoreExportResult};
 
 const MAX_TRANSFER_COMMANDS: usize = 256;
 
@@ -76,6 +79,7 @@ pub struct Host {
     unkeyed_closes: HashMap<String, CheckedClose>,
     recovery_receipts: HashMap<String, RecoveryReceipt>,
     imports: Imports,
+    score_exports: Exports,
     library: Option<Library>,
     recovery: Option<PendingRecovery>,
     /// Captured musical values remain available after their source tab closes.
@@ -91,6 +95,7 @@ enum Call {
     Overview(OverviewCall),
     Submit(SubmitCall),
     Preview(PreviewCall),
+    ScoreExport(ScoreExportCall),
     Project(ProjectCall),
     ImportStart(ImportStartCall),
     ImportChunk(ImportChunkCall),
@@ -110,17 +115,7 @@ enum Answer<T> {
 impl Host {
     /// Gives a browser preview process its server-generated UUID namespace.
     pub fn preview(namespace: String) -> Result<Self, CallError> {
-        let valid = namespace.len() == 36
-            && namespace
-                .bytes()
-                .enumerate()
-                .all(|(index, byte)| match index {
-                    8 | 13 | 18 | 23 => byte == b'-',
-                    14 => byte == b'4',
-                    19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
-                    _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
-                });
-        if !valid {
+        if !valid_preview_namespace(&namespace) {
             return Err(CallError::new(
                 "badPreviewNamespace",
                 "The preview namespace must be a canonical UUID v4.",
@@ -227,6 +222,10 @@ impl Host {
             Ok(Call::Overview(call)) => json(self.overview(call)),
             Ok(Call::Submit(call)) => json(self.submit(call)),
             Ok(Call::Preview(call)) => json(self.preview_score(call)),
+            Ok(Call::ScoreExport(call)) if score_export::is_export_call(line) => {
+                json(self.score_export(call))
+            }
+            Ok(Call::ScoreExport(_)) => json::<()>(Err(score_export::bad_export_call())),
             Ok(Call::Project(call)) => json(self.project(call)),
             Ok(Call::ImportStart(call)) => json(self.import_start(call)),
             Ok(Call::ImportChunk(call)) => json(self.import_chunk(call)),
@@ -234,6 +233,9 @@ impl Host {
             Ok(Call::ImportStatus(call)) => json(self.import_status(call)),
             Ok(Call::ImportCancel(call)) => json(self.import_cancel(call)),
             Ok(Call::ImportAccept(call)) => json(self.import_accept(call)),
+            Err(_) if score_export::is_export_call(line) => {
+                json::<()>(Err(score_export::bad_export_call()))
+            }
             Err(error) => json::<()>(Err(CallError::new("badCall", error.to_string()))),
         }
     }
@@ -243,6 +245,19 @@ impl Host {
         check_revision(revision(expected)?, session.revision())?;
         Ok(session)
     }
+}
+
+fn valid_preview_namespace(namespace: &str) -> bool {
+    namespace.len() == 36
+        && namespace
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => byte == b'-',
+                14 => byte == b'4',
+                19 => matches!(byte, b'8' | b'9' | b'a' | b'b'),
+                _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            })
 }
 
 fn check_revision(expected: Revision, actual: Revision) -> Result<(), CallError> {

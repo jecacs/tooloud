@@ -2,6 +2,35 @@
 
 [Architecture](README.md) · [Export plan](../plan/audio.md#a6) · [Mastering plan](../plan/production.md#m31)
 
+## Local score files
+
+**Desktop implementation** · [Export a score](../compatibility/score-export.md) in MIDI or MusicXML from the current committed working revision. The application writes a single explicitly reviewed file. This operation uses no device, instrument renderer or studio job.
+
+```mermaid
+flowchart TD
+    Start[Review request from the active score] --> Scope{Live revision and separate local destination?}
+    Scope -->|No| Stop[Report the limit without writing]
+    Scope -->|Yes| Snapshot[Check the entire working score]
+    Snapshot --> Plan[Exact performed positions for MIDI]
+    Snapshot --> Bars[Written voices and positions for MusicXML]
+    Plan --> Encode[Bound output size and collect omissions]
+    Bars --> Encode
+    Encode --> Review{Ready for the musician to approve?}
+    Review -->|No| Stop
+    Review -->|Cancel| Cancel[Retire the review]
+    Review -->|Approve| Check{Same review, authority and project state?}
+    Check -->|No| Cancel
+    Check -->|Yes| Stage[Create a private temporary file and verify its bytes]
+    Stage --> Place{Place without replacing an entry}
+    Place -->|Collision or failure before placement| Keep[Preserve the previous file]
+    Place -->|Publication uncertain| Inspect[Keep the output and report uncertainty]
+    Place -->|Placement and sync verified| Done[Return the file receipt]
+```
+
+The score session owns a bounded pending review and its bytes. It captures the score revision, project status, exact format, destination, file identity and omissions. The user approves those same facts. Checking a receipt never writes a file. Cancellation that reaches the session before write admission prevents that decision from publishing. A later cancellation cannot retract a completed file. The result remains separate from score Undo and Save. Receipts belong to one running host. A restart can leave the musician responsible for checking the destination.
+
+The file sink uses the approved directory and a single checked name. A pending decision pins up to two directory handles to keep their identities live. On Linux the project and output roots must pass the same-mount check and the independent ancestry check. A first creation requires a verified owner-preserving creation mask. The sink still verifies the actual directory after creation because inherited access rules can affect its mode. It verifies the staged bytes, uses a no-replacement operation and checks the resulting entry and directory state. A crash may leave an incomplete hidden stage. No directory sweep or automatic replacement runs on startup. A previously confirmed file can still be changed by another program. See [the desktop permission boundary](16-security-boundaries.md#the-page-of-the-desktop-window).
+
 ## Borrow the idle worker and restore it on every exit
 
 **Accepted** · A6 renders a coherent acknowledged snapshot exclusively and preserves playback and capture ownership.

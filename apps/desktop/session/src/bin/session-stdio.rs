@@ -24,6 +24,9 @@ fn main() -> io::Result<()> {
     if let Some(path) = std::env::var_os("TOO_LOUD_PREVIEW_LIBRARY") {
         host = host.with_preview_library(path.into());
     }
+    if let Some(path) = std::env::var_os("TOO_LOUD_PREVIEW_EXPORTS") {
+        host = host.with_preview_exports(path.into());
+    }
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut frame = Vec::new();
@@ -69,6 +72,7 @@ enum CallName {
     Submit,
     Preview,
     Project,
+    ScoreExport,
     ImportStart,
     ImportChunk,
     ImportFinish,
@@ -85,7 +89,8 @@ impl CallName {
             | Self::Overview
             | Self::Submit
             | Self::Preview
-            | Self::Project => false,
+            | Self::Project
+            | Self::ScoreExport => false,
             Self::ImportStart
             | Self::ImportChunk
             | Self::ImportFinish
@@ -186,5 +191,18 @@ mod tests {
         );
         assert!(read_call(&mut input, &mut frame).unwrap().unwrap().is_ok());
         assert_eq!(read_call(&mut input, &mut frame).unwrap(), None);
+    }
+
+    #[test]
+    fn score_export_uses_only_the_regular_session_channel() {
+        let line = r#"{"call":"scoreExport","session":"s1","revision":"0","operation":"00000000000000000000000000000001","format":"midi","stem":"Exercise","action":{"do":"check"}}"#;
+        let text = format!("import {line}\n{line}\n");
+        let mut input = text.as_bytes();
+        let mut frame = Vec::new();
+        assert_eq!(
+            read_call(&mut input, &mut frame).unwrap(),
+            Some(Err(BAD_FRAME))
+        );
+        assert_eq!(read_call(&mut input, &mut frame).unwrap(), Some(Ok(line)));
     }
 }

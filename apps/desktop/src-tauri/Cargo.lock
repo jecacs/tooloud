@@ -1630,6 +1630,7 @@ name = "librecompose-desktop"
 version = "0.1.0-dev"
 dependencies = [
  "librecompose-desktop-session",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-runtime-wry",
@@ -1643,6 +1644,7 @@ dependencies = [
  "base64 0.22.1",
  "crc32fast",
  "flate2",
+ "getrandom 0.4.4",
  "librecompose-playback-plan",
  "librecompose-project-core",
  "librecompose-project-io",
