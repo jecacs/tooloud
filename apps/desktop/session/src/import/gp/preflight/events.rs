@@ -57,6 +57,13 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             .count()
     }
 
+    pub fn transition_definitions(&self) -> usize {
+        self.notes
+            .values()
+            .filter(|note| note.value.transition.is_exact())
+            .count()
+    }
+
     pub fn read(
         &mut self,
         bar: &StaffBar<'source>,
@@ -285,6 +292,22 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             plain_quarter: rhythm.base == 4
                 && rhythm_node.children.len() == 1
                 && (!notes.is_empty() || beat_node.child("Notes").is_none()),
+            simple_rhythm: rhythm.tuplet.is_none()
+                && !rhythm_node.has_marked_text()
+                && !rhythm_node.has_normalized_attribute()
+                && rhythm_node
+                    .children
+                    .iter()
+                    .all(|field| match field.name.as_str() {
+                        "NoteValue" => !field.has_marked_text(),
+                        "AugmentationDot" => {
+                            !field.has_marked_text()
+                                && !field.has_normalized_attribute()
+                                && matches!(field.attribute("count"), Some("1" | "2"))
+                        }
+                        _ => false,
+                    })
+                && (!notes.is_empty() || beat_node.child("Notes").is_none()),
             notes,
             vibrato: Declaration::read(
                 beat_node,
@@ -389,9 +412,11 @@ fn technique(review: &mut Review, code: &'static str, name: &'static str, locati
                 if code == "gpVibrato" {
                     "Written vibrato is outside the editable profile for this file.".into()
                 } else {
-                    format!(
-                        "The source uses the {name} technique, which the editor cannot represent."
-                    )
+                    match code {
+                        "gpSlide" => "This GP slide is outside the editable profile for Shift and Legato slides.".into(),
+                        "gpHammerOnPullOff" => "This GP hammer-on or pull-off is outside the editable profile for explicitly paired endpoints.".into(),
+                        _ => format!("The source uses the {name} technique, which the editor cannot represent."),
+                    }
                 },
             )
             .at(location),
@@ -698,6 +723,7 @@ fn read_note(
         written,
         mark,
         tie,
+        transition: transition_source::Declaration::read(node, properties),
         vibrato: Declaration::read(
             node,
             node.children.iter().filter(|field| field.name == "Vibrato"),

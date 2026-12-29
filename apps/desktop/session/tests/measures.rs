@@ -74,8 +74,12 @@ impl Wire {
         } else {
             ""
         };
+        self.call_line(&format!("{prefix}{call}"))
+    }
+
+    fn call_line(&mut self, call: &str) -> Json {
         let input = self.input.as_mut().unwrap();
-        writeln!(input, "{prefix}{call}").unwrap();
+        writeln!(input, "{call}").unwrap();
         input.flush().unwrap();
         let mut line = String::new();
         assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "{call}");
@@ -878,4 +882,427 @@ fn matching_meter_is_required_for_replacement_but_copies_can_insert_their_meter(
     let restored =
         done(wire.call(submit(&cleared, 4, json!({"do":"undo"}), window(1, 16))))["page"].clone();
     assert_eq!(ids(&restored, 2), ids(&inserted, 2));
+}
+
+fn insert_bars(
+    page: &Json,
+    operation: u128,
+    command: &str,
+    from: usize,
+    to: usize,
+    count: usize,
+    meter: (u8, u8),
+) -> Json {
+    let mut call = bars(page, operation, command, from, to);
+    let (beats, unit) = meter;
+    call["intent"]["action"]["insert"] = json!({"count":count,"meter":{"beats":beats,"unit":unit}});
+    call
+}
+
+fn track_events(page: &Json, track: usize, number: usize) -> Vec<Json> {
+    let measure = endpoint(page, number)["measure"].clone();
+    let bars = page["score"]["parts"][track]["staves"][0]["bars"]
+        .as_array()
+        .unwrap();
+    let bar = bars.iter().find(|bar| bar["measure"] == measure).unwrap();
+    bar["voices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|lane| {
+            lane["cells"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|cell| cell["kind"] != "space")
+        })
+        .cloned()
+        .collect()
+}
+
+fn assert_inserted_duo(page: &Json, original: &Json) {
+    assert_eq!(page["score"]["measureCount"], 22);
+    for (old, shifted) in [(1, 1), (2, 4), (3, 5)] {
+        assert_eq!(
+            endpoint(page, shifted)["measure"],
+            endpoint(original, old)["measure"]
+        );
+        for track in 0..2 {
+            assert_eq!(
+                track_events(page, track, shifted),
+                track_events(original, track, old)
+            );
+        }
+    }
+    for number in [2, 3] {
+        assert_eq!(
+            page["score"]["measures"][number - 1]["meter"],
+            json!({"beats":9,"unit":8})
+        );
+        for track in 0..2 {
+            assert!(track_events(page, track, number).is_empty());
+        }
+    }
+}
+
+#[test]
+fn insert_bars_is_one_edit_on_both_guitars_and_keeps_music_on_reopen() {
+    let library = Library::new();
+    let mut wire = Wire::start(Some(&library.0), FIRST);
+    let duo = wire.open("guitarDuo");
+    let edits: Vec<_> = (0..2)
+        .map(|track| {
+            json!({
+                "do":"insertFret",
+                "at":{"staff":duo["score"]["parts"][track]["staves"][0]["staff"],
+                    "voice":1,"measure":endpoint(&duo, 2)["measure"],"onset":"0"},
+                "value":{"base":"quarter","dots":0},"stop":{"string":1,"fret":track+2}
+            })
+        })
+        .collect();
+    let original = done(wire.call(submit(
+        &duo,
+        1,
+        json!({"do":"edit","edits":edits}),
+        window(1, 16),
+    )))["page"]
+        .clone();
+    for track in 0..2 {
+        assert_eq!(
+            track_events(&original, track, 2)[0]["notes"][0]["stop"]["fret"],
+            track + 2
+        );
+    }
+    let clip = done(wire.call(bars(&original, 2, "copy", 1, 1)))["page"].clone();
+    let insertion = insert_bars(&clip, 3, "insertAfter", 1, 1, 2, (9, 8));
+    let before = wire.preview(&original);
+    let accepted = done(wire.call(insertion.clone()));
+    let page = &accepted["page"];
+    assert_inserted_duo(page, &original);
+    assert_eq!(page["clipboard"], clip["clipboard"]);
+    assert_eq!(caret(page)["number"], 2);
+    assert_eq!(caret(page)["onset"], "0");
+    let after = wire.preview(page);
+    let attacks = |plan: Json| {
+        plan["holds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|hold| {
+                (
+                    hold["key"].as_u64().unwrap(),
+                    hold["start"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected: Vec<_> = attacks(before)
+        .into_iter()
+        .map(|(key, frame)| {
+            (
+                key,
+                if frame >= 96_000 {
+                    frame + 216_000
+                } else {
+                    frame
+                },
+            )
+        })
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .filter(|(_, frame)| *frame == 312_000)
+            .count(),
+        2
+    );
+    assert_eq!(attacks(after), expected);
+
+    let practice = |first, last| {
+        json!({
+            "call":"preview","session":page["score"]["session"],"revision":page["score"]["revision"],
+            "rate":48000,"practice":{"percent":100,"startBar":first,"throughBar":last}
+        })
+    };
+    let mixed = ok(wire.call(practice(2, 4)));
+    assert_eq!(mixed["practice"]["last"], 3);
+    let silent = wire.call(practice(2, 3));
+    assert_eq!(silent["error"]["reason"], "previewSilentLoop", "{silent}");
+
+    for (field, value) in [("count", json!(1)), ("meter", json!({"beats":6,"unit":8}))] {
+        let mut changed = insertion.clone();
+        changed["intent"]["action"]["insert"][field] = value;
+        assert_eq!(
+            refused(wire.call(changed), "operationConflict")["score"],
+            page["score"]
+        );
+    }
+    let undone =
+        done(wire.call(submit(page, 4, json!({"do":"undo"}), window(1, 16))))["page"].clone();
+    assert_eq!(undone["score"]["measures"], original["score"]["measures"]);
+    assert_eq!(undone["score"]["parts"], original["score"]["parts"]);
+    let replayed = done(wire.call(insertion));
+    assert_eq!(replayed["reply"], accepted["reply"]);
+    assert_eq!(replayed["page"]["score"], undone["score"]);
+    assert_eq!(replayed["page"]["canRedo"], true);
+    let redone =
+        done(wire.call(submit(&undone, 5, json!({"do":"redo"}), window(1, 16))))["page"].clone();
+    assert_eq!(redone["score"]["measures"], page["score"]["measures"]);
+    assert_inserted_duo(&redone, &original);
+    let saved = ok(wire.project(&redone, json!({"action":"save","operation":op(6)})));
+    drop(wire);
+
+    let mut fresh = Wire::start(Some(&library.0), SECOND);
+    let scratch = fresh.open("guitar");
+    let reopened = ok(fresh.project(
+        &scratch,
+        json!({"action":"open","id":saved["project"]["id"]}),
+    ))["page"]
+        .clone();
+    assert_eq!(reopened["score"]["measureCount"], 22);
+    for (number, measure) in reopened["score"]["measures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(measure["number"], number + 1);
+        assert_eq!(
+            measure["meter"],
+            redone["score"]["measures"][number]["meter"]
+        );
+    }
+    for track in 0..2 {
+        assert!(track_events(&reopened, track, 2).is_empty());
+        assert!(track_events(&reopened, track, 3).is_empty());
+        assert_eq!(
+            track_events(&reopened, track, 4)[0]["notes"][0]["stop"]["fret"],
+            track + 2
+        );
+    }
+    assert_eq!(attacks(fresh.preview(&reopened)), expected);
+    assert_eq!(reopened["canUndo"], false);
+    assert_eq!(reopened["canRedo"], false);
+}
+
+#[test]
+fn insert_bars_supports_all_meters_range_edges_and_the_full_batch() {
+    let mut wire = Wire::start(None, FIRST);
+    for (index, (beats, unit)) in [(2, 4), (3, 4), (4, 4), (6, 8), (9, 8), (12, 8)]
+        .into_iter()
+        .enumerate()
+    {
+        let opened = wire.open("guitarDuo");
+        let original = wire.read(&opened, window(5, 16));
+        let (command, from, to, count, first) = match index {
+            4 => ("insertAfter", 15, 16, 2, 17),
+            5 => ("insertAfter", 19, 20, 64, 21),
+            _ => ("insertBefore", 15, 16, 1, 15),
+        };
+        let call = insert_bars(&original, 1, command, from, to, count, (beats, unit));
+        let inserted = done(wire.call(call))["page"].clone();
+        assert_eq!(inserted["score"]["measureCount"], 20 + count);
+        assert_eq!(caret(&inserted)["number"], first);
+        let requested_meter = json!({"beats":beats,"unit":unit});
+        for start in (first..first + count).step_by(16) {
+            let view = wire.read(&inserted, window(start, 16));
+            for number in start..(start + 16).min(first + count) {
+                let expected = endpoint(&view, number);
+                let measure = view["score"]["measures"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|head| head["measure"] == expected["measure"])
+                    .unwrap();
+                assert_eq!(measure["meter"], requested_meter);
+                for track in 0..2 {
+                    assert!(track_events(&view, track, number).is_empty());
+                }
+            }
+        }
+        let tail = wire.read(&inserted, window(first, 16));
+        if first <= 20 {
+            assert_eq!(
+                endpoint(&tail, first + count)["measure"],
+                endpoint(&original, first)["measure"]
+            );
+        }
+        let undone =
+            done(wire.call(submit(&inserted, 2, json!({"do":"undo"}), window(5, 16))))["page"]
+                .clone();
+        assert_eq!(undone["score"]["measureCount"], 20);
+        assert_eq!(undone["canUndo"], false);
+        assert_eq!(undone["canRedo"], true);
+    }
+}
+
+#[test]
+fn insert_bars_refusal_preserves_cross_bar_tie_and_pending_approval() {
+    use librecompose_desktop_session::{
+        Host,
+        proposal::{Access, Status},
+    };
+
+    let mut host = Host::default();
+    let mut call =
+        |request: Json| serde_json::from_str(&host.answer(&request.to_string())).unwrap();
+    let opened = ok(call(json!({
+        "call":"open","score":"guitarDuo","documentOperation":op(100),"page":window(1,16)
+    })));
+    let edits: Vec<_> = [(1, "3"), (2, "0")].into_iter().map(|(number, onset)| json!({
+        "do":"insertFret",
+        "at":{"staff":opened["staff"],"voice":1,"measure":endpoint(&opened, number)["measure"],"onset":onset},
+        "value":{"base":"quarter","dots":0},"stop":{"string":1,"fret":5}
+    })).collect();
+    let entered = done(call(submit(
+        &opened,
+        1,
+        json!({"do":"edit","edits":edits}),
+        window(1, 16),
+    )))["page"]
+        .clone();
+    let source = &track_events(&entered, 0, 1).last().unwrap()["notes"][0]["note"].clone();
+    let destination = &track_events(&entered, 0, 2)[0]["notes"][0]["note"];
+    let tied = done(call(submit(
+        &entered,
+        2,
+        json!({"do":"edit","edits":[
+            {"do":"setTie","from":source,"to":destination,"enabled":true}
+        ]}),
+        window(1, 16),
+    )))["page"]
+        .clone();
+    let tied = done(call(bars(&tied, 3, "copy", 1, 2)))["page"].clone();
+    let session = tied["score"]["session"].as_str().unwrap();
+    let revision = tied["score"]["revision"].as_str().unwrap().parse().unwrap();
+    let note_name = track_events(&tied, 1, 1)[0]["notes"][0]["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let permit = host
+        .grant_refret(session, revision, &note_name, Access::ReadAndPropose)
+        .unwrap();
+    let pending = host
+        .refret_caller(&permit)
+        .unwrap()
+        .propose(201, revision, &note_name, 2)
+        .unwrap();
+    let review = host.review_refret(&pending).unwrap();
+    for (command, number) in [("insertBefore", 2), ("insertAfter", 1)] {
+        let mut call = insert_bars(&tied, 4, command, number, number, 2, (9, 8));
+        call["page"] = window(1, 16);
+        let answer = serde_json::from_str(&host.answer(&call.to_string())).unwrap();
+        let unchanged = refused(answer, "barInsertionSplitsTie");
+        for key in [
+            "score",
+            "clipboard",
+            "project",
+            "lastOperation",
+            "canUndo",
+            "canRedo",
+        ] {
+            assert_eq!(unchanged[key], tied[key]);
+        }
+    }
+    assert_eq!(
+        host.refret_caller(&permit).unwrap().status(&pending),
+        Ok(Status::Open)
+    );
+    assert_eq!(
+        host.approve_refret(&pending, &review, 4, revision)
+            .unwrap()
+            .revision,
+        revision + 1
+    );
+}
+
+#[test]
+fn legacy_insert_inherits_each_edge_and_explicit_insert_can_choose_another_meter() {
+    let original = std::str::from_utf8(XML).unwrap();
+    let second = r#"<measure number="2"><attributes><time><beats>2</beats><beat-type>2</beat-type></time></attributes>
+        <note><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure>"#;
+    let mixed = original.replace("</part>", &format!("{second}</part>"));
+    let mut wire = Wire::start(None, FIRST);
+    let page = wire.import("mixed-insertion.musicxml", mixed.as_bytes());
+    let before = done(wire.call(bars(&page, 1, "insertBefore", 1, 2)))["page"].clone();
+    assert_eq!(
+        before["score"]["measures"][0]["meter"],
+        json!({"beats":4,"unit":4})
+    );
+    let after = done(wire.call(bars(&before, 2, "insertAfter", 2, 3)))["page"].clone();
+    assert_eq!(
+        after["score"]["measures"][3]["meter"],
+        json!({"beats":2,"unit":2})
+    );
+    assert_eq!(
+        endpoint(&after, 3)["measure"],
+        endpoint(&page, 2)["measure"]
+    );
+    let explicit =
+        done(wire.call(insert_bars(&after, 3, "insertAfter", 3, 3, 1, (4, 4))))["page"].clone();
+    assert_eq!(
+        explicit["score"]["measures"][3]["meter"],
+        json!({"beats":4,"unit":4})
+    );
+}
+
+#[test]
+fn insert_bars_refuses_invalid_or_misplaced_options_without_consuming_the_operation() {
+    let mut wire = Wire::start(None, FIRST);
+    let original = wire.open("guitarDuo");
+    let page = done(wire.call(bars(&original, 1, "copy", 1, 1)))["page"].clone();
+    let valid = insert_bars(&page, 2, "insertBefore", 2, 2, 1, (4, 4));
+    let encoded = valid.to_string();
+    for malformed in [
+        "null",
+        "[]",
+        "[1,{\"beats\":4,\"unit\":4}]",
+        "{}",
+        r#"{"meter":{"beats":4,"unit":4}}"#,
+        r#"{"count":1}"#,
+        r#"{"count":1,"meter":null}"#,
+        r#"{"count":1,"meter":[4,4]}"#,
+        r#"{"count":1,"meter":{"beats":4}}"#,
+        r#"{"count":1,"count":2,"meter":{"beats":4,"unit":4}}"#,
+        r#"{"count":1,"meter":{"beats":4,"unit":4,"unit":8}}"#,
+        r#"{"count":1,"meter":{"beats":4,"unit":4,"extra":false}}"#,
+        r#"{"count":1,"meter":{"beats":4,"unit":4},"extra":false}"#,
+        r#"{"count":"1","meter":{"beats":4,"unit":4}}"#,
+        r#"{"count":1.5,"meter":{"beats":4,"unit":4}}"#,
+        r#"{"count":1,"meter":{"beats":"4","unit":4}}"#,
+    ] {
+        let answer = wire
+            .call_line(&encoded.replace(r#"{"count":1,"meter":{"beats":4,"unit":4}}"#, malformed));
+        assert_eq!(
+            answer["error"]["reason"], "badCall",
+            "{malformed}: {answer}"
+        );
+    }
+    for (command, count, meter, reason) in [
+        ("insertBefore", 0, (4, 4), "invalidBarInsertCount"),
+        ("insertAfter", 65, (4, 4), "invalidBarInsertCount"),
+        ("insertAfter", 1, (2, 2), "unsupportedBarInsertMeter"),
+        ("insertAfter", 1, (9, 4), "unsupportedBarInsertMeter"),
+        ("copy", 1, (4, 4), "invalidBarOptions"),
+        ("cut", 1, (4, 4), "invalidBarOptions"),
+        ("clear", 1, (4, 4), "invalidBarOptions"),
+        ("paste", 1, (4, 4), "invalidBarOptions"),
+        ("pasteInsert", 1, (4, 4), "invalidBarOptions"),
+        ("duplicate", 1, (4, 4), "invalidBarOptions"),
+        ("delete", 1, (4, 4), "invalidBarOptions"),
+    ] {
+        let request = insert_bars(&page, 2, command, 1, 1, count, meter);
+        let unchanged = refused(wire.call(request), reason);
+        for key in [
+            "score",
+            "clipboard",
+            "project",
+            "lastOperation",
+            "canUndo",
+            "canRedo",
+        ] {
+            assert_eq!(unchanged[key], page[key], "{command} {key}");
+        }
+    }
+    assert_eq!(done(wire.call(valid))["page"]["score"]["measureCount"], 21);
 }

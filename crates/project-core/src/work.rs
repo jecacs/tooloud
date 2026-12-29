@@ -581,6 +581,8 @@ impl Footprint {
         }
 
         let mut relied = Marks::default();
+        // A surviving edge depends on its partner's note, even in another
+        // cell. This leaves edits with a shared unmodified partner independent.
         relied
             .music
             .extend(finished.transition_reads.iter().map(endpoint_span));

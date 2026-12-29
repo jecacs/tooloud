@@ -76,7 +76,13 @@ fn the_unmarked_control_uses_the_ordinary_reader_without_vibrato_proof() {
 
 #[test]
 fn altered_pinned_reader_evidence_is_refused_at_the_written_occurrence() {
-    let bytes = fixture("");
+    let bytes = rewrite_gpif(&fixture(""), |xml| {
+        xml.replace("<Time>4/4</Time>", "<Time>12/8</Time>")
+            .replace(
+                "</NoteValue>",
+                r#"</NoteValue><AugmentationDot count="1"/>"#,
+            )
+    });
     let mut source = Source::new(SourceFormat::GpFamily, "mixed.gp", &bytes);
     let archive = Archive::read_gp(&bytes).unwrap();
     let gpif = archive.get(SCORE_PATH).unwrap();
@@ -96,10 +102,18 @@ fn altered_pinned_reader_evidence_is_refused_at_the_written_occurrence() {
 
     let mut reordered = read();
     reordered[0].bars[0].beats[0].notes.reverse();
+    assert_eq!(
+        reordered[0].bars[0].beats[2]
+            .vibrato
+            .as_ref()
+            .unwrap()
+            .ticks,
+        [2880, 1440, 2880, 1440],
+    );
     assert!(prove(&reordered).is_ok());
 
     type Change = (u32, &'static str, fn(&mut projection::Beat));
-    let changes: [Change; 9] = [
+    let changes: [Change; 13] = [
         (1, "wrong physical string", |beat| {
             beat.notes[0].string = beat.notes[1].string
         }),
@@ -120,6 +134,18 @@ fn altered_pinned_reader_evidence_is_refused_at_the_written_occurrence() {
         (2, "changed onset", |beat| {
             beat.vibrato.as_mut().unwrap().ticks[0] += 1
         }),
+        (2, "changed playback onset", |beat| {
+            beat.vibrato.as_mut().unwrap().ticks[2] += 1
+        }),
+        (2, "changed display duration", |beat| {
+            beat.vibrato.as_mut().unwrap().ticks[1] -= 1
+        }),
+        (
+            2,
+            "empty reader placeholder instead of written rest",
+            |beat| beat.empty = true,
+        ),
+        (3, "changed dotted duration spelling", |beat| beat.dots = 0),
         (2, "lost rest dynamic", |beat| {
             beat.vibrato.as_mut().unwrap().level = 5
         }),
@@ -147,6 +173,20 @@ fn altered_pinned_reader_evidence_is_refused_at_the_written_occurrence() {
             "{label}"
         );
     }
+
+    let mut scores = read();
+    scores[0].bars[0].meter = [6, 4];
+    let mismatch = prove(&scores).unwrap_err();
+    assert_eq!(mismatch.code, "gpVibratoProof");
+    assert_eq!(
+        mismatch.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            measure: 1,
+            ..Location::default()
+        })
+    );
 }
 
 #[test]

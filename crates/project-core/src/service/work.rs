@@ -382,9 +382,17 @@ impl CommandService {
                 .with_identity_sequence(reached);
             let effect = Effect::derive(before, &after, &mut finished, diagnostics);
             self.within(grant, before, &after, &effect.writes, &effect.occurrences)?;
+            let transition_reads = self
+                .live_grant(grant)?
+                .admit_transition_reads(before, finished.input_transition_cells())
+                .map_err(|dependency| CommandError::OutOfScope { grant, dependency })?;
             let footprint = Footprint::of(before, &after, &open, &finished, &effect);
             let change = Staged {
-                admitted: admitted.by_ref().take(open.len()).collect(),
+                admitted: admitted
+                    .by_ref()
+                    .take(open.len())
+                    .chain(transition_reads)
+                    .collect(),
                 commands: open,
                 results: finished.results,
                 effect,

@@ -275,6 +275,35 @@ impl Grant {
             .collect())
     }
 
+    /// Admits the endpoint reads discovered by an edit and keeps the original
+    /// cell context for any later narrowing of the grant.
+    pub(crate) fn admit_transition_reads(
+        &self,
+        snapshot: &Project,
+        cells: impl Iterator<Item = crate::draft::Cell>,
+    ) -> Result<Option<Admitted>, Dependency> {
+        let mut seen = HashSet::new();
+        let names: Vec<_> = cells
+            .filter(|&cell| seen.insert(cell))
+            .map(|(voice, measure)| Named::Fact(Access::Read, Dependency::Cell { voice, measure }))
+            .collect();
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let layout = self.layout(snapshot);
+        if let Some(dependency) = names
+            .iter()
+            .find_map(|named| self.uncovered_name(&layout, named, false))
+        {
+            return Err(dependency);
+        }
+        Ok(Some(Admitted {
+            places: Arc::new(layout.places.named_by(names.iter())),
+            names,
+            scope_count: self.edit.0.len(),
+        }))
+    }
+
     /// The first target of an admitted command that narrowing took away.
     pub(crate) fn uncovered_admission(&self, admitted: &Admitted) -> Option<Dependency> {
         if self.edit.0.len() == admitted.scope_count {

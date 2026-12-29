@@ -847,7 +847,7 @@ fn later_vibrato_completes_its_loss_between_other_techniques() {
             (
                 "gpSlide",
                 [2, 1, 1],
-                "The source uses the slide technique, which the editor cannot represent."
+                "This GP slide is outside the editable profile for Shift and Legato slides."
             ),
             ("gpVibrato", [2, 1, 2], &*vibrato),
             (

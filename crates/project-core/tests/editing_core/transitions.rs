@@ -444,8 +444,191 @@ fn no_op_batches_keep_revision_and_review_and_local_authoring_needs_no_ai_grant(
     }
 }
 
+fn across_bar(source_onset: i64, target_bar: u128, target_onset: i64) -> Project {
+    project(
+        Timeline::new(plain_bars(3)).unwrap(),
+        vec![guitar(
+            boundary_tones(at(1, source_onset, 1), at(target_bar, target_onset, 1)),
+            vec![],
+        )],
+        vec![],
+    )
+}
+
+fn boundary_tones(from: MeasurePosition, to: MeasurePosition) -> Vec<Event> {
+    vec![
+        stopped(1, from, NoteValue::Quarter, &[(1, pitch(Step::E, 4), 1, 0)]),
+        stopped(2, to, NoteValue::Quarter, &[(2, pitch(Step::G, 4), 1, 3)]),
+    ]
+}
+
 #[test]
-fn does_not_connect_across_a_bar_a_voice_a_rest_or_a_different_string() {
+fn connects_exactly_adjacent_bars_and_preserves_both_attacks() {
+    let plain = across_bar(3, 2, 0);
+    let mut service = open(&plain);
+    accept(
+        &mut service,
+        1,
+        edit(vec![connection(1, 2, Some(HammerOn))]),
+    );
+    let marked = service.snapshot();
+    assert_eq!(
+        transitions(marked),
+        &[FrettedTransition::new(note_id(1), note_id(2), HammerOn)]
+    );
+    let playback = |project: &Project| project.playback(SampleRate::new(48_000).unwrap()).unwrap();
+    assert_eq!(playback(marked).events(), playback(&plain).events());
+    let score = marked.score().unwrap();
+    let timeline = marked.timeline();
+    assert_eq!(
+        FrettedTransitionIndex::for_window(score, timeline, &[bar(1), bar(2)])
+            .candidates()
+            .collect::<Vec<_>>(),
+        vec![(note_id(1), note_id(2), true)]
+    );
+    assert_eq!(
+        FrettedTransitionIndex::for_window(score, timeline, &[bar(1)])
+            .candidates()
+            .count(),
+        0
+    );
+    let frames: Vec<_> = playback(marked)
+        .events()
+        .iter()
+        .map(PlaybackEvent::start)
+        .collect();
+    assert_eq!(frames, [OutputFrame::new(72_000), OutputFrame::new(96_000)]);
+    accept(&mut service, 2, Action::Undo);
+    assert_eq!(service.snapshot(), &plain);
+    accept(&mut service, 3, Action::Redo);
+    assert_eq!(transitions(service.snapshot()).len(), 1);
+}
+
+#[test]
+fn a_pickup_connects_to_a_different_meter_and_grace_at_either_boundary_blocks_it() {
+    let four = TimeSignature::new(4, 4).unwrap();
+    let six_eight = TimeSignature::new(6, 8).unwrap();
+    let plain = project(
+        Timeline::new([
+            Measure::pickup(bar(1), quarters(1), four).unwrap(),
+            Measure::with_time_signature(bar(2), six_eight),
+        ])
+        .unwrap(),
+        vec![guitar(boundary_tones(at(1, 0, 1), at(2, 0, 1)), vec![])],
+        vec![],
+    );
+    let marked = with_transition(&plain, HammerOn);
+    for (measure, beat) in [(1, 1), (2, 0)] {
+        let grace = Command::InsertGraceNote {
+            voice: slot(NECK, 1),
+            position: at(measure, beat, 1),
+            sequence: 0,
+            kind: GraceKind::Acciaccatura,
+            value: written(NoteValue::Eighth),
+            input: NoteInput::Fret {
+                fingering: fingering(2, 0),
+                key: key(0),
+            },
+        };
+        assert_invalid_edit(&marked, vec![grace.clone()]);
+        let blocked = commit(&plain, vec![grace]).after;
+        reject_edit(
+            &mut open(&blocked),
+            vec![connection(1, 2, Some(HammerOn))],
+            0,
+            Rejection::TransitionTarget,
+        );
+        assert_eq!(
+            FrettedTransitionIndex::new(blocked.score().unwrap(), blocked.timeline())
+                .direction(note_id(1), note_id(2)),
+            None
+        );
+    }
+}
+
+#[test]
+fn inserting_a_gap_fails_until_the_link_is_explicitly_cleared() {
+    let marked = with_transition(&across_bar(3, 2, 0), HammerOn);
+    let insert = Command::InsertMeasure {
+        before: Some(bar(2)),
+        length: quarters(4),
+        time_signature: None,
+        kind: MeasureKind::Regular,
+        form: MeasureFormPlacement::InForm,
+    };
+    assert_invalid_edit(&marked, vec![insert.clone()]);
+    assert_invalid_edit(
+        &marked,
+        vec![Command::SetMeasureLength {
+            measure: bar(1),
+            length: quarters(5),
+            time_signature: None,
+            kind: MeasureKind::Regular,
+        }],
+    );
+    let clear = connection(1, 2, None);
+    for batch in [vec![clear.clone(), insert.clone()], vec![insert, clear]] {
+        let inserted = commit(&marked, batch).after;
+        assert_eq!(inserted.timeline().measures().len(), 4);
+        assert!(transitions(&inserted).is_empty());
+        assert!(inserted.describe_note(note_id(1)).is_some());
+        assert!(inserted.describe_note(note_id(2)).is_some());
+    }
+    for delete in [
+        Command::DeleteNote { note: note_id(1) },
+        Command::DeleteNote { note: note_id(2) },
+        Command::DeleteMeasure { measure: bar(1) },
+        Command::DeleteMeasure { measure: bar(2) },
+    ] {
+        assert!(transitions(&commit(&marked, vec![delete]).after).is_empty());
+    }
+}
+
+#[test]
+fn copies_only_remap_consecutive_occurrences_and_recheck_destination_bars() {
+    let fixture = |length_of_four| {
+        let mut measures = plain_bars(8);
+        measures[3] = Measure::new(bar(4), quarters(length_of_four));
+        project(
+            Timeline::new(measures).unwrap(),
+            vec![guitar(boundary_tones(at(1, 3, 1), at(2, 0, 1)), vec![])],
+            vec![],
+        )
+    };
+    let marked = with_transition(&fixture(4), LegatoSlide);
+    let repeated = commit(&marked, vec![copy_to(4, &[1, 2, 1, 2])]);
+    let CommandResult::MeasuresCopied { notes, .. } = &repeated.results[0] else {
+        panic!("copy result")
+    };
+    assert_eq!(notes.iter().copied().collect::<HashSet<_>>().len(), 4);
+    assert_eq!(
+        transitions(&repeated.after),
+        &[
+            FrettedTransition::new(note_id(1), note_id(2), LegatoSlide),
+            FrettedTransition::new(notes[0], notes[1], LegatoSlide),
+            FrettedTransition::new(notes[2], notes[3], LegatoSlide),
+        ]
+    );
+    let overlapping = commit(&marked, vec![copy_to(2, &[1, 2])]);
+    let CommandResult::MeasuresCopied { notes, .. } = &overlapping.results[0] else {
+        panic!("copy result")
+    };
+    assert_eq!(
+        transitions(&overlapping.after),
+        &[FrettedTransition::new(notes[0], notes[1], LegatoSlide)]
+    );
+    for selection in [&[1][..], &[2, 1], &[1, 3, 2]] {
+        let partial = commit(&marked, vec![copy_to(4, selection)]).after;
+        assert_eq!(transitions(&partial), transitions(&marked));
+    }
+    assert_invalid_edit(
+        &with_transition(&fixture(5), LegatoSlide),
+        vec![copy_to(4, &[1, 2])],
+    );
+}
+
+#[test]
+fn does_not_connect_across_a_gap_a_voice_a_rest_or_a_different_string() {
     let source = tones(1, pitch(Step::G, 4));
     let next = |position, string, fret| {
         stopped(
@@ -468,15 +651,6 @@ fn does_not_connect_across_a_bar_a_voice_a_rest_or_a_different_string() {
         )],
     )
     .unwrap();
-    let across_bar = from_events(vec![
-        stopped(
-            1,
-            at(1, 3, 1),
-            NoteValue::Quarter,
-            &[(1, pitch(Step::E, 4), 1, 0)],
-        ),
-        next(at(2, 0, 1), 1, 3),
-    ]);
     let with_rest = from_events(vec![
         source[0].clone(),
         Event::rest(event_id(40), at(1, 1, 1), written(NoteValue::Quarter)).unwrap(),
@@ -488,7 +662,14 @@ fn does_not_connect_across_a_bar_a_voice_a_rest_or_a_different_string() {
         vec![other_voice],
         vec![],
     );
-    for project in [across_bar, with_rest, other_string, cross_voice] {
+    for project in [
+        across_bar(2, 2, 0),
+        across_bar(3, 2, 1),
+        across_bar(3, 3, 0),
+        with_rest,
+        other_string,
+        cross_voice,
+    ] {
         let index = FrettedTransitionIndex::new(project.score().unwrap(), project.timeline());
         assert_eq!(index.direction(note_id(1), note_id(2)), None);
         reject_edit(
@@ -926,6 +1107,398 @@ fn stage_refret(note: u128, fret: u8) -> Command {
         fingering: fingering(1, fret),
         key: key(0),
     }
+}
+
+fn target_bars(measures: &[u128]) -> Target {
+    Target::Measures {
+        part: part_id(GUITAR),
+        measures: measures.iter().copied().map(bar).collect(),
+    }
+}
+
+#[test]
+fn scoped_boundary_edits_need_both_reads_and_both_writes_only_for_changed_edges() {
+    let marked = with_transition(&across_bar(3, 2, 0), HammerOn);
+    for (reads, edits) in [(&[2][..], &[2][..]), (&[1, 2], &[2]), (&[1, 2], &[1, 2])] {
+        let both_readable = reads.len() == 2;
+        let mut service = open(&marked);
+        let grant = service
+            .grant_work(&WorkScope {
+                read: vec![target_bars(reads)],
+                edit: vec![target_bars(edits)],
+            })
+            .unwrap();
+        let mut delegate = service.work_delegate(grant);
+        assert_eq!(
+            delegate.view(None).unwrap().transitions.len(),
+            usize::from(both_readable)
+        );
+        let work = delegate.open(Playability::Report).unwrap();
+        let refret = delegate.stage(work, WorkRevision::INITIAL, &[stage_refret(2, 4)]);
+        if both_readable {
+            let revision = refret.unwrap();
+            let change = &service.work(work).unwrap().changes()[0];
+            assert_eq!(change.effect().writes, [cell(slot(NECK, 1), 2)]);
+            assert!(change.effect().reads.contains(&cell(slot(NECK, 1), 1)));
+            let id = change.id();
+            let proposal = service
+                .work_delegate(grant)
+                .select(work, revision, &[id])
+                .unwrap();
+            approve(&mut service, 1, proposal).unwrap();
+            assert_eq!(transitions(service.snapshot()), transitions(&marked));
+        } else {
+            assert_eq!(refret, Err(WorkError::Withheld));
+        }
+
+        let mut delegate = service.work_delegate(grant);
+        let work = delegate.open(Playability::Report).unwrap();
+        let delete = delegate.stage(
+            work,
+            WorkRevision::INITIAL,
+            &[Command::DeleteNote { note: note_id(2) }],
+        );
+        if edits.len() == 2 {
+            delete.unwrap();
+            assert!(delegate.view(Some(work)).unwrap().transitions.is_empty());
+        } else if both_readable {
+            assert_eq!(
+                delete,
+                Err(WorkError::from(CommandError::OutOfScope {
+                    grant,
+                    dependency: cell(slot(NECK, 1), 1),
+                }))
+            );
+        } else {
+            assert_eq!(delete, Err(WorkError::Withheld));
+        }
+    }
+}
+
+#[test]
+fn narrowing_a_grant_rechecks_the_read_only_boundary_partner() {
+    let marked = with_transition(&across_bar(3, 2, 0), HammerOn);
+    let mut service = open(&marked);
+    let grant = service
+        .grant_work(&WorkScope {
+            read: vec![target_bars(&[1, 2])],
+            edit: vec![target_bars(&[2])],
+        })
+        .unwrap();
+    let mut delegate = service.work_delegate(grant);
+    let work = delegate.open(Playability::Report).unwrap();
+    let revision = delegate
+        .stage(work, WorkRevision::INITIAL, &[stage_refret(2, 4)])
+        .unwrap();
+    let id = service.work(work).unwrap().changes()[0].id();
+    service
+        .narrow_grant(
+            grant,
+            &WorkScope {
+                read: vec![target_bars(&[2])],
+                edit: vec![target_bars(&[2])],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        service.work_delegate(grant).select(work, revision, &[id]),
+        Err(WorkError::Withheld)
+    );
+}
+
+#[test]
+fn scoped_boundary_copy_needs_source_reads_and_cannot_overwrite_a_hidden_link() {
+    let mut notes = boundary_tones(at(1, 3, 1), at(2, 0, 1));
+    notes.push(stopped(
+        3,
+        at(3, 0, 1),
+        NoteValue::Quarter,
+        &[(3, pitch(Step::E, 4), 1, 0)],
+    ));
+    let plain = project(
+        Timeline::new(plain_bars(6)).unwrap(),
+        vec![guitar(notes, vec![])],
+        vec![],
+    );
+    let marked = with_transition(&plain, HammerOn);
+    let mut service = open(&marked);
+    let grant = service
+        .grant_work(&WorkScope {
+            read: vec![target_bars(&[1, 2])],
+            edit: vec![target_bars(&[4, 5])],
+        })
+        .unwrap();
+    let mut delegate = service.work_delegate(grant);
+    let work = delegate.open(Playability::Report).unwrap();
+    let revision = delegate
+        .stage(work, WorkRevision::INITIAL, &[copy_to(4, &[1, 2])])
+        .unwrap();
+    assert_eq!(
+        delegate.view(Some(work)).unwrap().transitions,
+        transitions(&marked)
+    );
+    let change = &service.work(work).unwrap().changes()[0];
+    let destination = [cell(slot(NECK, 1), 4), cell(slot(NECK, 1), 5)];
+    assert_eq!(change.effect().writes, destination);
+    assert!(
+        destination
+            .iter()
+            .all(|cell| change.effect().reads.contains(cell))
+    );
+    let CommandResult::MeasuresCopied { notes, .. } = &change.results()[0] else {
+        panic!("copy result")
+    };
+    let copied = FrettedTransition::new(notes[0], notes[1], HammerOn);
+    let id = change.id();
+    let proposal = service
+        .work_delegate(grant)
+        .select(work, revision, &[id])
+        .unwrap();
+    accept(&mut service, 1, edit(vec![stage_refret(3, 1)]));
+    approve(&mut service, 2, proposal).unwrap();
+    let links = [transitions(&marked)[0], copied];
+    assert_eq!(transitions(service.snapshot()), &links);
+    assert_eq!(
+        service
+            .snapshot()
+            .describe_note(note_id(3))
+            .unwrap()
+            .fingering(),
+        Some(fingering(1, 1))
+    );
+
+    for read in [&[5, 6][..], &[4, 5, 6]] {
+        let grant = service
+            .grant_work(&WorkScope {
+                read: vec![target_bars(read)],
+                edit: vec![target_bars(&[4, 5])],
+            })
+            .unwrap();
+        let mut delegate = service.work_delegate(grant);
+        let work = delegate.open(Playability::Report).unwrap();
+        let overwrite = delegate.stage(work, WorkRevision::INITIAL, &[copy_to(5, &[6])]);
+        if read.len() == 2 {
+            assert_eq!(overwrite, Err(WorkError::Withheld));
+        } else {
+            let revision = overwrite.unwrap();
+            let change = &service.work(work).unwrap().changes()[0];
+            assert!(
+                destination
+                    .iter()
+                    .all(|cell| change.effect().writes.contains(cell))
+            );
+            let id = change.id();
+            let proposal = service
+                .work_delegate(grant)
+                .select(work, revision, &[id])
+                .unwrap();
+            approve(&mut service, 3, proposal).unwrap();
+            assert_eq!(transitions(service.snapshot()), transitions(&marked));
+            accept(&mut service, 4, Action::Undo);
+            assert_eq!(transitions(service.snapshot()), &links);
+        }
+    }
+}
+
+#[test]
+fn transition_partners_count_toward_the_expanded_read_budget() {
+    let notes = (1..=259).map(|id| {
+        let (beat, step, fret) = if matches!(id, 1 | 258) {
+            (3, Step::E, 0)
+        } else {
+            (0, Step::G, 3)
+        };
+        stopped(
+            id,
+            at(id, beat, 1),
+            NoteValue::Quarter,
+            &[(id, pitch(step, 4), 1, fret)],
+        )
+    });
+    let mut voices = vec![voice(1, notes.collect(), vec![])];
+    voices.extend((2..=255).map(|number| voice(number, vec![], vec![])));
+    let part = Part::new(
+        part_id(GUITAR),
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        [staff(NECK, voices, Markings::default())],
+    )
+    .unwrap();
+    let plain = project(Timeline::new(plain_bars(259)).unwrap(), vec![part], vec![]);
+    let one_link = with_transition(&plain, HammerOn);
+    let two_links = commit(&one_link, vec![connection(258, 259, Some(HammerOn))]).after;
+    let commands = || {
+        (2..=258)
+            .map(|id| stage_refret(id, if id == 258 { 1 } else { 4 }))
+            .collect()
+    };
+    let (reads, writes) = facts(&one_link, commands());
+    // The edits reach 257 bars in a 255-voice part. The read-only partner
+    // adds just its cell, not the other 254 voices in its measure.
+    let cells = reads
+        .iter()
+        .filter(|fact| matches!(fact, Dependency::Cell { .. }));
+    assert_eq!(cells.count(), 65_536);
+    assert!(reads.contains(&cell(slot(NECK, 1), 1)));
+    assert!(!reads.contains(&Dependency::Document));
+    assert!(!writes.contains(&cell(slot(NECK, 1), 1)));
+
+    let (reads, compact_writes) = facts(&two_links, commands());
+    assert_eq!(reads, HashSet::from([Dependency::Document]));
+    assert_eq!(compact_writes, writes);
+}
+
+#[test]
+fn opposite_boundary_edits_keep_work_and_proposals_stale_after_undo() {
+    let marked = with_transition(&across_bar(3, 2, 0), HammerOn);
+    let cases = [
+        (Command::DeleteNote { note: note_id(2) }, 1, 1, 1, true),
+        (copy_to(2, &[3]), 1, 1, 1, true),
+        (stage_refret(1, 1), 2, 2, 4, false),
+    ];
+    for (command, partner_bar, partner_note, fret, changes_edge) in cases {
+        let mut service = open(&marked);
+        let grant = service
+            .grant_work(&WorkScope {
+                read: vec![target_bars(&[1, 2, 3])],
+                edit: vec![target_bars(&[1, 2, 3])],
+            })
+            .unwrap();
+        let mut delegate = service.work_delegate(grant);
+        let work = delegate.open(Playability::Report).unwrap();
+        let revision = delegate
+            .stage(work, WorkRevision::INITIAL, std::slice::from_ref(&command))
+            .unwrap();
+        let change = &service.work(work).unwrap().changes()[0];
+        let partner = cell(slot(NECK, 1), partner_bar);
+        assert!(change.effect().reads.contains(&partner));
+        assert_eq!(change.effect().writes.contains(&partner), changes_edge);
+        let id = change.id();
+        let proposal = service
+            .work_delegate(grant)
+            .select(work, revision, &[id])
+            .unwrap();
+
+        accept(
+            &mut service,
+            1,
+            edit(vec![stage_refret(partner_note, fret)]),
+        );
+        for operation in [2, 4] {
+            assert_eq!(service.changed(proposal), Ok(vec![partner]));
+            assert_eq!(
+                service.work_delegate(grant).select(work, revision, &[id]),
+                Err(WorkError::BaseChanged {
+                    work,
+                    changed: vec![partner]
+                })
+            );
+            assert_eq!(
+                approve(&mut service, operation, proposal),
+                Err(CommandError::StaleProposal {
+                    proposal,
+                    changed: vec![partner]
+                })
+            );
+            if operation == 2 {
+                accept(&mut service, 3, Action::Undo);
+                assert_eq!(service.snapshot(), &marked);
+            }
+        }
+    }
+}
+
+#[test]
+fn disjoint_bar_edits_rebase_a_boundary_removal_and_independent_chain_ends() {
+    let mut notes = boundary_tones(at(1, 3, 1), at(2, 0, 1));
+    notes[1] = stopped(
+        2,
+        at(2, 0, 1),
+        NoteValue::Whole,
+        &[(2, pitch(Step::G, 4), 1, 3)],
+    );
+    notes.push(stopped(
+        3,
+        at(3, 0, 1),
+        NoteValue::Quarter,
+        &[(3, pitch(Step::E, 4), 1, 0)],
+    ));
+    let marked = commit(
+        &from_events(notes),
+        vec![
+            connection(1, 2, Some(HammerOn)),
+            connection(2, 3, Some(PullOff)),
+        ],
+    )
+    .after;
+    let mut service = open(&marked);
+    let left = proposed(&accept(&mut service, 1, propose(vec![stage_refret(1, 1)])));
+    accept(&mut service, 2, edit(vec![stage_refret(3, 1)]));
+    assert_eq!(service.changed(left), Ok(vec![]));
+    approve(&mut service, 3, left).unwrap();
+    assert_eq!(transitions(service.snapshot()), transitions(&marked));
+    for id in [1, 3] {
+        assert_eq!(
+            service
+                .snapshot()
+                .describe_note(note_id(id))
+                .unwrap()
+                .fingering(),
+            Some(fingering(1, 1))
+        );
+    }
+
+    let mut service = open(&marked);
+    let remove = proposed(&accept(
+        &mut service,
+        1,
+        propose(vec![Command::DeleteNote { note: note_id(1) }]),
+    ));
+    accept(&mut service, 2, edit(vec![stage_refret(3, 2)]));
+    assert_eq!(service.changed(remove), Ok(vec![]));
+    approve(&mut service, 3, remove).unwrap();
+    assert_eq!(
+        transitions(service.snapshot()),
+        &[FrettedTransition::new(note_id(2), note_id(3), PullOff)]
+    );
+    assert_eq!(
+        service
+            .snapshot()
+            .describe_note(note_id(3))
+            .unwrap()
+            .fingering(),
+        Some(fingering(1, 2))
+    );
+    accept(&mut service, 4, Action::Undo);
+    assert_eq!(transitions(service.snapshot()), transitions(&marked));
+    assert!(service.snapshot().describe_note(note_id(1)).is_some());
+
+    let (grant, work) = {
+        let grant = service
+            .grant_work(&WorkScope {
+                read: vec![target_bars(&[1, 2, 3])],
+                edit: vec![target_bars(&[1, 3])],
+            })
+            .unwrap();
+        let work = service
+            .work_delegate(grant)
+            .open(Playability::Report)
+            .unwrap();
+        (grant, work)
+    };
+    let mut delegate = service.work_delegate(grant);
+    let first = delegate
+        .stage(work, WorkRevision::INITIAL, &[stage_refret(1, 1)])
+        .unwrap();
+    let second = delegate.stage(work, first, &[stage_refret(3, 1)]).unwrap();
+    let right = &service.work(work).unwrap().changes()[1];
+    assert!(right.requires().is_empty());
+    let id = right.id();
+    let proposal = service
+        .work_delegate(grant)
+        .select(work, second, &[id])
+        .unwrap();
+    approve(&mut service, 5, proposal).unwrap();
+    assert_eq!(transitions(service.snapshot()), transitions(&marked));
 }
 
 #[test]

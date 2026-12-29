@@ -873,6 +873,8 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             clearContext={clearContext}
             drawingGate={drawingGate}
             passageDrawing={passageDrawing}
+            captureActivation={activeInteraction}
+            focusScore={focusScore}
             // A notice or confirmation leaves the passage in place. Keep the menu trigger focusable.
             passageReady={Boolean(state && passageReady && samePassagePlacement(state, passageReady))}
             editingBlocked={barActionsBlocked}

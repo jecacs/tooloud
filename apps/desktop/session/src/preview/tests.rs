@@ -1116,6 +1116,205 @@ fn refuses_percussion_and_audio_clips_without_a_partial_preview() {
     );
 }
 
+fn guitar_tone(string: u8, fret: u8) -> librecompose_project_core::FrettedNote {
+    let pitch = SpelledPitch::new(Step::E, Alteration::Natural, 4).unwrap();
+    let fingering = Fingering::new(StringNumber::new(string).unwrap(), Fret::new(fret));
+    // All stops used by these fixtures are E4 on standard tuning.
+    librecompose_project_core::FrettedNote::new(pitch, fingering)
+}
+
+fn unison_parts(
+    count: usize,
+    mark: Option<librecompose_project_core::FrettedVibrato>,
+) -> Vec<Part> {
+    use librecompose_project_core::NoteContent;
+
+    (0..count.div_ceil(5))
+        .map(|index| {
+            let number = index as u128 + 1;
+            let stops = [0, 5, 9, 14, 19];
+            let notes = stops[..(count - 5 * index).min(5)]
+                .iter()
+                .enumerate()
+                .map(|(i, &fret)| {
+                    let id = (5 * index + i) as u128 + 1;
+                    Note::new(
+                        NoteId::new(id).unwrap(),
+                        NoteContent::Fretted(guitar_tone(i as u8 + 1, fret)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            part(
+                number,
+                InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+                &[voice(
+                    1,
+                    [
+                        event(number, 1, 0, NoteValue::Whole, &notes)
+                            .with_tremolo_bar_vibrato(mark),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_same_unisons_fit_plain_and_exceed_the_marked_voice_limit() {
+    use librecompose_project_core::FrettedVibrato;
+
+    let plain = project(timeline(1), &unison_parts(65, None), &[]);
+    assert_eq!(compile(&plain, 48_000).unwrap().holds.len(), 13);
+
+    let at_limit = project(
+        timeline(1),
+        &unison_parts(64, Some(FrettedVibrato::Slight)),
+        &[],
+    );
+    let over_limit = project(
+        timeline(1),
+        &unison_parts(65, Some(FrettedVibrato::Slight)),
+        &[],
+    );
+    assert!(
+        compile(&over_limit, 48_000)
+            .unwrap_err()
+            .message
+            .contains("64 simultaneous voices")
+    );
+    assert_eq!(compile(&at_limit, 48_000).unwrap().holds.len(), 64);
+}
+
+#[test]
+fn shared_width_preserves_each_release_in_both_occurrences_of_the_same_event() {
+    use librecompose_project_core::{FrettedArticulation, FrettedVibrato, NoteContent};
+
+    let notes = [
+        guitar_tone(1, 0).with_vibrato(Some(FrettedVibrato::Slight)),
+        guitar_tone(2, 5).with_articulation(Some(FrettedArticulation::Dead)),
+        guitar_tone(3, 9).with_articulation(Some(FrettedArticulation::Staccato)),
+        guitar_tone(4, 14).with_let_ring(true),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, note)| {
+        Note::new(
+            NoteId::new(i as u128 + 1).unwrap(),
+            NoteContent::Fretted(note),
+        )
+    })
+    .collect::<Vec<_>>();
+    let next = Note::new(
+        NoteId::new(5).unwrap(),
+        NoteContent::Fretted(
+            guitar_tone(1, 0).with_articulation(Some(FrettedArticulation::HeavyAccent)),
+        ),
+    );
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[voice(
+            1,
+            [
+                event(1, 1, 0, NoteValue::Quarter, &notes)
+                    .with_tremolo_bar_vibrato(Some(FrettedVibrato::Wide)),
+                event(2, 1, 1, NoteValue::Quarter, &[next]),
+            ],
+        )],
+    );
+    let repeated = timeline(2).with_form([bar(1), bar(2), bar(1)]).unwrap();
+    let exercise = project(repeated, &[guitar], &[]);
+    let (mut host, page) = open(exercise.clone(), 2);
+    let response: Value = serde_json::from_str(&wire_preview(&mut host, &page, 48_000)).unwrap();
+    let owner = &page.score.parts[0].part;
+    let expected: Vec<_> = [0, 192_000]
+        .into_iter()
+        .flat_map(|start| {
+            [
+                json!({"part":owner,"key":64,"velocity":80,"start":start,"end":start + 24_000,
+                    "vibrato":"slight","tremoloBarVibrato":"wide"}),
+                json!({"part":owner,"key":64,"velocity":80,"start":start,"end":start + 2_880,
+                    "dead":true}),
+                json!({"part":owner,"key":64,"velocity":80,"start":start,"end":start + 12_000,
+                    "tremoloBarVibrato":"wide"}),
+                json!({"part":owner,"key":64,"velocity":80,"start":start,"end":start + 48_000,
+                    "tremoloBarVibrato":"wide"}),
+                json!({"part":owner,"key":64,"velocity":112,"start":start + 24_000,"end":start + 48_000}),
+            ]
+        })
+        .collect();
+    assert_eq!(response["ok"]["holds"], json!(expected));
+
+    let id = SourceId::new(1).unwrap();
+    let source = Source::new(id, SampleRate::new(48_000).unwrap(), 480).unwrap();
+    let range = SourceRange::new(SourceFrame::new(0), SourceFrame::new(480)).unwrap();
+    let clip = Clip::new(ClipId::new(1).unwrap(), id, range, Anchor::Beat(q(0)));
+    let track = Track::new(TrackId::new(1).unwrap(), [clip]).unwrap();
+    let media = Media::new([source], [track]).unwrap();
+    let with_clip = Project::with_media(
+        exercise.id(),
+        exercise.timeline().clone(),
+        exercise.score().cloned(),
+        media,
+    )
+    .unwrap();
+    assert_eq!(
+        compile(&with_clip, 48_000).unwrap_err().reason,
+        "previewClips"
+    );
+}
+
+#[test]
+fn marked_repeated_unisons_count_towards_the_hold_limit() {
+    use librecompose_project_core::FrettedVibrato;
+
+    let fast = TempoMark::quarter(q(2_000).quarters()).unwrap();
+    let tempo = TempoMap::new([TempoChange::new(q(0), fast)]).unwrap();
+    let repeated = timeline(1)
+        .with_form(std::iter::repeat_n(bar(1), MAX_BARS))
+        .unwrap()
+        .with_tempo(tempo);
+    let at_limit = project(
+        repeated.clone(),
+        &unison_parts(4, Some(FrettedVibrato::Wide)),
+        &[],
+    );
+    let over_limit = project(
+        repeated.clone(),
+        &unison_parts(5, Some(FrettedVibrato::Wide)),
+        &[],
+    );
+    let plain = project(repeated, &unison_parts(5, None), &[]);
+    assert_eq!(compile(&plain, 48_000).unwrap().holds.len(), 4096);
+    assert_eq!(compile(&at_limit, 48_000).unwrap().holds.len(), 16_384);
+    let refused = compile(&over_limit, 48_000).unwrap_err();
+    assert_eq!(refused.reason, "previewLimit");
+    assert!(refused.message.contains("16,384 note holds"));
+}
+
+#[test]
+fn marked_hold_fits_its_compact_framed_allowance() {
+    let both = Hold {
+        part: "a".repeat(79),
+        key: 127,
+        velocity: 127,
+        start: 100_000_000,
+        end: 100_000_001,
+        dead: false,
+        vibrato: Some(Vibrato::Slight),
+        tremolo_bar_vibrato: Some(Vibrato::Slight),
+    };
+    let encoded = serde_json::to_string(&both).unwrap();
+    assert_eq!(encoded.len() + 1, 198); // list separator
+    assert_eq!(
+        encoded,
+        format!(
+            r#"{{"part":"{}","key":127,"velocity":127,"start":100000000,"end":100000001,"vibrato":"slight","tremoloBarVibrato":"slight"}}"#,
+            both.part,
+        )
+    );
+}
+
 #[test]
 fn enforces_parts_bar_duration_and_voice_bounds() {
     let over_parts = (1..=33)
@@ -1161,6 +1360,8 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
                 start: 0,
                 end: 100,
                 dead: false,
+                vibrato: None,
+                tremolo_bar_vibrato: None,
             })
             .collect::<Vec<_>>()
     };
@@ -1172,6 +1373,8 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         start: 100,
         end: 200,
         dead: false,
+        vibrato: None,
+        tremolo_bar_vibrato: None,
     });
     peak(&adjacent).unwrap();
     assert!(

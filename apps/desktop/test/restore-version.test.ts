@@ -238,6 +238,165 @@ it("restores an eligible transition pair in a visible inactive voice", () => {
   expect(checked(inactive.result)).not.toBeNull();
 });
 
+function crossBar() {
+  const fixture = marked();
+  const { result, bar, barHead, staff, cell, destination } = fixture;
+  Object.assign(barHead, { actualLength: "3/2" });
+  Object.assign(cell, { onset: "1/2" });
+  Object.assign(destination, { onset: "0" });
+  const nextHead = { measure: "s1m2", number: 2, meter: { beats: 3, unit: 4 } };
+  const nextBar = { ...bar, measure: nextHead.measure, voices: [{ voice: 1, cells: [destination] }] };
+  Object.assign(bar, { voices: [{ voice: 1, cells: [cell] }] });
+  Object.assign(staff, { bars: [bar, nextBar] });
+  Object.assign(result.page.score, { measures: [barHead, nextHead], measureCount: 2 });
+  Object.assign(result.page.stops[0] ?? {}, { onset: cell.onset });
+  return { ...fixture, nextHead, nextBar };
+}
+
+function clippedOutgoing() {
+  const fixture = crossBar();
+  const { bar, barHead, staff, note, target, result } = fixture;
+  Object.assign(staff, { bars: [bar] });
+  Object.assign(result.page.score, { measures: [barHead] });
+  Object.assign(note, {
+    transitionTo: { note: target.note, kind: "hammerOn", ascending: true },
+    transitionCandidate: { note: target.note, ascending: true, clipped: true },
+  });
+  return fixture;
+}
+
+function clippedIncoming() {
+  const fixture = crossBar();
+  const { result, staff, note, target, nextHead, nextBar, destination } = fixture;
+  Object.assign(staff, { bars: [nextBar] });
+  Object.assign(result.page.score, { measures: [nextHead] });
+  Object.assign(result.page.stops[0] ?? {}, {
+    measure: nextHead.measure,
+    number: nextHead.number,
+    onset: "0",
+    event: destination.event,
+  });
+  Object.assign(target, { transitionFrom: { note: note.note, kind: "hammerOn", ascending: true } });
+  return fixture;
+}
+
+it("restores a pickup into a different meter and clipped links only at an actual window edge", () => {
+  for (const fixture of [crossBar(), clippedOutgoing(), clippedIncoming()])
+    expect(checked(fixture.result)).toBe(fixture.result);
+  const { result, target, note } = clippedIncoming();
+  Object.assign(target, { transitionFrom: { note: note.note, kind: "hammerOn", ascending: false } });
+  expect(checked(result)).toBeNull();
+});
+
+it.each([
+  [clippedOutgoing, true, true],
+  [clippedOutgoing, true, false],
+  [clippedIncoming, false, true],
+  [clippedIncoming, false, false],
+] as const)(
+  "requires playable room for a clipped direction (outgoing %s, ascending %s)",
+  (projection, outgoing, ascending) => {
+    const { part, result, note, target, pitch } = projection();
+    Object.assign(part, {
+      instrument: { kind: "fretted", strings: [{ string: 1, open: pitch, midi: 64 }], capo: 2, highestFret: 4 },
+    });
+    const visible = outgoing ? note : target;
+    const hidden = outgoing ? target.note : note.note;
+    const higher = outgoing === ascending;
+    const near = (fret: 0 | 2) =>
+      Object.assign(visible, {
+        stop: { string: 1, fret },
+        midi: 66 + fret,
+        sounding: { step: fret === 0 ? "F" : "G", alteration: 1, octave: 4 },
+      });
+    Object.assign(visible, {
+      [outgoing ? "transitionTo" : "transitionFrom"]: { note: hidden, kind: "shiftSlide", ascending },
+    });
+    if (outgoing) Object.assign(visible, { transitionCandidate: { note: hidden, ascending, clipped: true } });
+    near(higher ? 0 : 2);
+    expect(checked(result)).toBe(result);
+    near(higher ? 2 : 0);
+    expect(checked(result)).toBeNull();
+    if (outgoing) {
+      Reflect.deleteProperty(visible, "transitionTo");
+      expect(checked(result)).toBeNull();
+      near(higher ? 0 : 2);
+      expect(checked(result)).toBe(result);
+    }
+  },
+);
+
+it("rejects transition projections that advertise a nonlinear score", () => {
+  for (const { result } of [crossBar(), clippedOutgoing(), clippedIncoming()]) {
+    Object.assign(result.page.score, { tieEditingUnavailable: true });
+    expect(checked(result)).toBeNull();
+  }
+});
+
+it("rejects malformed length, gaps, unplayable stops, visible clipping and reused hidden names in Restore", () => {
+  const invalidPairs: Array<(fixture: ReturnType<typeof crossBar>) => unknown> = [
+    ({ barHead }) => Reflect.deleteProperty(barHead, "actualLength"),
+    ({ barHead }) => Object.assign(barHead, { actualLength: "6/4" }),
+    ({ barHead }) => Object.assign(barHead, { actualLength: "0" }),
+    ({ nextHead }) => Object.assign(nextHead, { number: 3 }),
+    ({ destination }) => Object.assign(destination, { onset: "1/2" }),
+    ({ note, target }) =>
+      Object.assign(note, { transitionTo: { note: target.note, kind: "hammerOn", ascending: true } }),
+    ({ note, target }) =>
+      Object.assign(note, { transitionCandidate: { note: target.note, ascending: true, clipped: true } }),
+    ({ target }) => Object.assign(target, { stop: { string: 1, fret: 4 } }),
+  ];
+  for (const change of invalidPairs) {
+    const fixture = crossBar();
+    change(fixture);
+    expect(checked(fixture.result)).toBeNull();
+  }
+  const invalidClips: Array<(fixture: ReturnType<typeof clippedOutgoing>) => unknown> = [
+    ({ result }) => Object.assign(result.page.score, { measureCount: 1 }),
+    ({ result, staff, bar, nextHead }) => {
+      Object.assign(result.page.score, { measureCount: 3, measures: [result.page.score.measures[0], nextHead] });
+      const empty = { kind: "space", onset: "0", value: { ...step, base: "half", dots: 1 } };
+      Object.assign(staff, {
+        bars: [bar, { ...bar, measure: nextHead.measure, voices: [{ voice: 1, cells: [empty] }] }],
+      });
+    },
+    ({ note, target }) =>
+      Object.assign(note, { transitionCandidate: { note: target.note, ascending: true, clipped: false } }),
+    ({ note, target }) =>
+      Object.assign(note, { transitionCandidate: { note: target.note, ascending: false, clipped: true } }),
+    ({ note, target }) => Object.assign(note, { transitionTo: { note: target.note, kind: "hammerOn" } }),
+    ({ part, bar, cell, note, pitch, target }) => {
+      const b = { ...pitch, step: "B", octave: 3 };
+      Object.assign(part, {
+        instrument: {
+          kind: "fretted",
+          strings: [
+            { string: 1, open: pitch, midi: 64 },
+            { string: 2, open: b, midi: 59 },
+          ],
+          capo: 0,
+          highestFret: 24,
+        },
+      });
+      const another = {
+        ...note,
+        note: "s1n3",
+        written: b,
+        sounding: b,
+        midi: 59,
+        stop: { string: 2, fret: 0 },
+        transitionTo: { note: target.note, kind: "hammerOn", ascending: true },
+      };
+      Object.assign(bar, { voices: [{ voice: 1, cells: [{ ...cell, notes: [note, another] }] }] });
+    },
+  ];
+  for (const change of invalidClips) {
+    const fixture = clippedOutgoing();
+    change(fixture);
+    expect(checked(fixture.result)).toBeNull();
+  }
+});
+
 it.each([
   ["pitched", visibleProjection],
   ["fretted", frettedProjection],

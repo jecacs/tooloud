@@ -1,32 +1,49 @@
 //! Evidence for written vibrato on an ordinary GP7 or GP6 occurrence.
 
-use librecompose_project_core::{FrettedVibrato, KeySignature, Rational};
-use serde::{Deserialize, Serialize};
+use librecompose_project_core::{
+    FrettedVibrato, KeySignature, Rational, TimeSignature, WrittenValue,
+};
+use serde::{Deserialize, Deserializer, Serialize, de::IntoDeserializer};
 
-use crate::{Base, Pitch, Stop, Value};
+use crate::{Base, Pitch, Stop, Value, protocol::object};
 
 use super::super::{
     Issue, Location, Report, Source, SourceFormat,
     build::{
-        BAR_LIMIT, DynamicData, Fraction, GpMark, GpQualification, IMPORTED_GUITAR_FRET_LIMIT,
-        ScoreData,
+        BAR_LIMIT, DynamicData, EDITABLE_EVENTS_PER_BAR, Fraction, GpMark, GpQualification,
+        IMPORTED_GUITAR_FRET_LIMIT, ScoreData, editable_written_value,
     },
     gpif_major,
     xml::Node,
 };
 use super::{
     MAX_PROJECTION, Review,
-    preflight::{Gpif, STANDARD_TUNING},
+    pair::ticks,
+    preflight::{Gpif, STANDARD_TUNING, complete_bar},
     problem, projection,
 };
 
 pub(in crate::import) const CAPABILITY: &str = "gpWrittenVibrato";
-const QUARTER: Value = Value {
-    base: Base::Quarter,
-    dots: 0,
-    tuplet: None,
-};
-const QUARTER_TICKS: i64 = 960;
+
+fn meter_length(meter: [u8; 2]) -> Option<Rational> {
+    let [beats, unit] = meter;
+    match (beats, unit) {
+        (2, 2 | 4) | (3 | 4, 4) | (6 | 9 | 12, 8) => TimeSignature::new(beats, unit)
+            .ok()
+            .map(|meter| meter.nominal_length().value()),
+        _ => None,
+    }
+}
+
+fn timing(onset: Rational, value: WrittenValue) -> Option<(Rational, [i64; 4])> {
+    if value.tuplet().is_some() || !editable_written_value(value) {
+        return None;
+    }
+    let length = value.length().value();
+    let start = ticks(onset)?;
+    let duration = ticks(length)?;
+    Some((length, [start, duration, start, duration]))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,16 +182,21 @@ pub(super) fn eligible(
             .iter()
             .all(|issue| permitted_disclosure(issue.code))
         && track.bars.iter().all(|bar| {
-            bar.meter == [4, 4]
+            meter_length(bar.meter).is_some()
                 && !bar.blank
                 && !bar.minor
                 && !bar.repeat_start
                 && bar.repeat_count == 0
                 && bar.second_voice.is_empty()
-                && bar.beats.len() == 4
+                && (1..=EDITABLE_EVENTS_PER_BAR).contains(&bar.beats.len())
+                && complete_bar(&bar.beats, bar.meter, false).is_ok()
                 && bar.beats.iter().all(|beat| {
                     let mut strings = [false; 6];
-                    beat.plain_quarter
+                    beat.simple_rhythm
+                        && beat
+                            .rhythm
+                            .written_value()
+                            .is_ok_and(|(value, _)| timing(Rational::ZERO, value).is_some())
                         && !matches!(beat.vibrato, Declaration::Invalid)
                         && (beat.vibrato.width().is_none()
                             || beat
@@ -231,16 +253,42 @@ pub(in crate::import) struct Proof {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Bar {
+    meter: [u8; 2],
     key: i8,
-    beats: [Occurrence; 4],
+    beats: Vec<Occurrence>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Occurrence {
+    #[serde(deserialize_with = "object")]
+    value: SimpleRhythm,
+    ticks: [i64; 4],
     vibrato: Width,
     dynamic: Option<DynamicData>,
     tones: Vec<Tone>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SimpleRhythm {
+    #[serde(deserialize_with = "read_base")]
+    base: Base,
+    dots: u8,
+}
+
+fn read_base<'de, D: Deserializer<'de>>(input: D) -> Result<Base, D::Error> {
+    Base::deserialize(String::deserialize(input)?.into_deserializer())
+}
+
+impl From<SimpleRhythm> for Value {
+    fn from(rhythm: SimpleRhythm) -> Self {
+        Self {
+            base: rhythm.base,
+            dots: rhythm.dots,
+            tuplet: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -293,7 +341,10 @@ impl Proof {
         let mut bars = Vec::with_capacity(guitar.bars.len());
         let mut occurrences = 0;
         for (index, (written, modeled)) in guitar.bars.iter().zip(&score.bars).enumerate() {
-            if modeled.beats.len() != written.beats.len()
+            let bar_issue = || proof_issue(Some(location(index, 0)));
+            let nominal_length = meter_length(written.meter).ok_or_else(bar_issue)?;
+            if !(1..=EDITABLE_EVENTS_PER_BAR).contains(&written.beats.len())
+                || modeled.beats.len() != written.beats.len()
                 || modeled.second_voice.is_some()
                 || modeled.empty_placeholder
                 || modeled.meter != written.meter
@@ -303,11 +354,11 @@ impl Proof {
                 || modeled.repeat_start
                 || modeled.repeat_count != 0
             {
-                return Err(proof_issue(Some(location(index, 0))));
+                return Err(bar_issue());
             }
-            let key = KeySignature::new(written.key)
-                .map_err(|_| proof_issue(Some(location(index, 0))))?;
-            let mut beats = Vec::with_capacity(4);
+            let key = KeySignature::new(written.key).map_err(|_| bar_issue())?;
+            let mut beats = Vec::with_capacity(written.beats.len());
+            let mut onset = Rational::ZERO;
             for (beat, (raw, read)) in written.beats.iter().zip(&modeled.beats).enumerate() {
                 let at = location(index, beat + 1);
                 let disagree = || {
@@ -317,16 +368,20 @@ impl Proof {
                     )
                     .at(at)
                 };
+                let (value, _) = raw.rhythm.written_value().map_err(|_| disagree())?;
+                let (length, expected_ticks) = timing(onset, value).ok_or_else(disagree)?;
+                let end = onset.checked_add(length).ok_or_else(disagree)?;
                 let vibrato = raw.vibrato.width().unwrap_or_default();
                 let evidence = read.vibrato.as_ref().ok_or_else(disagree)?;
-                let onset = beat as i64 * QUARTER_TICKS;
                 occurrences += 1 + read.notes.len();
                 if occurrences > MAX_PROJECTION
+                    || !raw.simple_rhythm
+                    || end > nominal_length
                     || read.empty
                     || read.ticks.is_some()
                     || raw.rhythm != read.rhythm()
                     || raw.notes.len() != read.notes.len()
-                    || evidence.ticks != [onset, QUARTER_TICKS, onset, QUARTER_TICKS]
+                    || evidence.ticks != expected_ticks
                     || Width::from_reader(evidence.width) != Some(vibrato)
                     || evidence.level > DynamicData::Fff as u8
                     || raw
@@ -374,17 +429,23 @@ impl Proof {
                         vibrato: width,
                     });
                 }
+                let Value { base, dots, .. } = value.into();
                 beats.push(Occurrence {
+                    value: SimpleRhythm { base, dots },
+                    ticks: evidence.ticks,
                     vibrato,
                     dynamic: raw.dynamic,
                     tones: tones.into_iter().flatten().collect(),
                 });
+                onset = end;
+            }
+            if onset != nominal_length {
+                return Err(bar_issue());
             }
             bars.push(Bar {
+                meter: written.meter,
                 key: written.key,
-                beats: beats
-                    .try_into()
-                    .map_err(|_| proof_issue(Some(location(index, 0))))?,
+                beats,
             });
         }
         Ok(Self {
@@ -428,6 +489,7 @@ impl Proof {
             || qualification.blank_suffix.is_some()
             || qualification.electric_setup.is_some()
             || qualification.ties.is_some()
+            || qualification.written_transitions.is_some()
             || qualification.final_trailing_gap
         {
             return Err(proof_issue(None));
@@ -450,46 +512,45 @@ impl Proof {
         {
             return Err(proof_issue(None));
         }
-        let events = staff.voices.get_mut(&1).ok_or_else(|| proof_issue(None))?;
-        if events.len() != self.bars.len() * 4 {
-            return Err(proof_issue(None));
-        }
-        let (bars_of_events, _) = events.as_chunks_mut::<4>();
+        let mut events = staff
+            .voices
+            .get_mut(&1)
+            .ok_or_else(|| proof_issue(None))?
+            .iter_mut();
         let mut dynamics = staff.dynamics.iter();
         let mut marked = false;
         let mut occurrences = 0;
-        for (index, ((bar, proof), events)) in data
-            .bars
-            .iter()
-            .zip(&self.bars)
-            .zip(bars_of_events)
-            .enumerate()
-        {
-            let at = location(index, 0);
-            let four = Rational::new(4, 1).expect("four quarters is representable");
-            if (bar.beats, bar.beat_type) != (4, 4)
-                || bar.length != four.into()
+        for (index, (bar, proof)) in data.bars.iter().zip(&self.bars).enumerate() {
+            let bar_issue = || proof_issue(Some(location(index, 0)));
+            let nominal_length = meter_length(proof.meter).ok_or_else(bar_issue)?;
+            if [bar.beats, bar.beat_type] != proof.meter
+                || bar.length != nominal_length.into()
                 || bar.pickup
                 || bar.repeat_start
                 || bar.repeat_end.is_some()
                 || staff.keys[index] != (index as u16, proof.key)
                 || KeySignature::new(proof.key).is_err()
+                || !(1..=EDITABLE_EVENTS_PER_BAR).contains(&proof.beats.len())
             {
-                return Err(proof_issue(Some(at)));
+                return Err(bar_issue());
             }
-            for (offset, (expected, event)) in proof.beats.iter().zip(events).enumerate() {
+            let mut onset = Rational::ZERO;
+            for (offset, expected) in proof.beats.iter().enumerate() {
                 let at = location(index, offset + 1);
                 let mismatch = || proof_issue(Some(at));
-                let onset: Fraction = Rational::new(offset as i64, 1)
-                    .map_err(|_| mismatch())?
-                    .into();
-                let length: Fraction = Rational::new(1, 1).map_err(|_| mismatch())?.into();
+                let event = events.next().ok_or_else(mismatch)?;
+                let expected_value = Value::from(expected.value);
+                let value = WrittenValue::try_from(expected_value).map_err(|_| mismatch())?;
+                let (length, expected_ticks) = timing(onset, value).ok_or_else(mismatch)?;
+                let end = onset.checked_add(length).ok_or_else(mismatch)?;
                 occurrences += 1 + event.notes.len();
                 if occurrences > MAX_PROJECTION
+                    || end > nominal_length
+                    || expected.ticks != expected_ticks
                     || event.bar != index as u16
-                    || event.onset != onset
-                    || event.length != length
-                    || event.value != QUARTER
+                    || event.onset != onset.into()
+                    || event.length != length.into()
+                    || event.value != expected_value
                     || event.grace.is_some()
                     || event.notes.len() != expected.tones.len()
                     || event.notes.len() > STANDARD_TUNING.len()
@@ -506,7 +567,7 @@ impl Proof {
                     return Err(mismatch());
                 }
                 if let Some(level) = expected.dynamic
-                    && dynamics.next() != Some(&(index as u16, onset, None, level))
+                    && dynamics.next() != Some(&(index as u16, Fraction::from(onset), None, level))
                 {
                     return Err(mismatch());
                 }
@@ -545,9 +606,13 @@ impl Proof {
                     match_width(&mut note.vibrato, tone.vibrato, restore).ok_or_else(mismatch)?;
                     marked |= tone.vibrato != Width::Clear;
                 }
+                onset = end;
+            }
+            if onset != nominal_length {
+                return Err(bar_issue());
             }
         }
-        if !marked || dynamics.next().is_some() {
+        if !marked || dynamics.next().is_some() || events.next().is_some() {
             return Err(proof_issue(None));
         }
         Ok(())

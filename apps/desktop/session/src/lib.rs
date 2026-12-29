@@ -938,9 +938,16 @@ impl Session {
             Edit::SetTie(TieEdit { from, to, enabled }) => wish
                 .tie_command(self.snapshot(), self.note(from)?, self.note(to)?, *enabled)
                 .map_err(Refused::Action)?,
-            Edit::SetTransition(TransitionEdit { from, to, kind }) => wish
-                .transition_command(self.snapshot(), self.note(from)?, self.note(to)?, *kind)
-                .map_err(Refused::Action)?,
+            Edit::SetTransition(TransitionEdit { from, to, kind }) => {
+                let from = self.note(from)?;
+                let destination = self
+                    .names
+                    .notes
+                    .transition_destination(to)
+                    .ok_or_else(|| unknown(to))?;
+                wish.transition_command(self.snapshot(), from, destination, *kind)
+                    .map_err(Refused::Action)?
+            }
             Edit::SetPalmMute(PalmMuteEdit { note, enabled }) => Command::SetPalmMute {
                 note: self.note(note)?,
                 enabled: *enabled,

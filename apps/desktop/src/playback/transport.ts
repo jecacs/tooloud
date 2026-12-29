@@ -1,3 +1,4 @@
+import { pitchMotionKey, preparePitchMotion } from "./pitch-motion.ts";
 import type {
   PerformedContext,
   PlaybackCursor,
@@ -56,6 +57,7 @@ interface Voice {
   readonly source: AudioScheduledSourceNode;
   readonly endFrame: number;
   envelope?: GainNode;
+  modulation?: AudioBufferSourceNode;
 }
 
 interface Position {
@@ -194,6 +196,7 @@ export class PreviewTransport {
     level: number,
     private readonly parts: ReadonlySet<string>,
     mix: TrackMix | undefined,
+    private readonly pitchMotion: Map<number, AudioBuffer> | undefined,
   ) {
     this.normalizedGain = 0.12 / Math.sqrt(polyphony);
     const soloed = validateTrackMix(parts, mix);
@@ -275,7 +278,7 @@ export class PreviewTransport {
         this.soundClick(click, clickStart, this.outputFrame(pass, click.end, click.endToken), checkOutput);
         this.nextClick += 1;
       } else if (hold) {
-        this.soundHold(hold, holdStart, this.outputFrame(pass, hold.end, hold.endToken), checkOutput);
+        this.soundHold(hold, pass, holdStart, this.outputFrame(pass, hold.end, hold.endToken), checkOutput);
         this.nextHold += 1;
       }
     }
@@ -412,6 +415,7 @@ export class PreviewTransport {
     this.disposed = true;
     this.disconnectMix();
     for (const voice of this.voices) this.forget(voice, true);
+    this.pitchMotion?.clear();
   }
 
   private createGain(value: number): SmoothedGain {
@@ -433,7 +437,13 @@ export class PreviewTransport {
     return checkedFrame(Math.round(this.context.currentTime * this.context.sampleRate));
   }
 
-  private soundHold(hold: PreviewHold, startFrame: number, endFrame: number, checkOutput?: () => void): void {
+  private soundHold(
+    hold: ScheduledHold,
+    pass: FramePass,
+    startFrame: number,
+    endFrame: number,
+    checkOutput?: () => void,
+  ): void {
     const bus = this.buses.get(hold.part);
     if (!bus) throw new Error("MIDI preview returned an invalid track route.");
     const { sampleRate } = this.context;
@@ -449,27 +459,48 @@ export class PreviewTransport {
     const attack = Math.min(0.003, length / 4);
     const release = Math.min(0.018, length / 4);
     const decay = Math.min(0.075, (length - attack - release) / 2);
+    const attackEdge = hold.originalAttack;
+    const age = attackEdge
+      ? PreviewClock.within(pass, hold.start, hold.startToken) -
+        PreviewClock.within(pass, attackEdge.frame, attackEdge.token)
+      : 0;
+    const motionKey = pitchMotionKey(hold);
+    const modulation = this.pitchMotion?.get(motionKey);
+    if (motionKey !== 0 && !modulation) throw new Error("Audio preview could not prepare pitch motion.");
 
     const source = stroke ? this.context.createBufferSource() : this.context.createOscillator();
     const voice: Voice = { source, endFrame };
-    this.schedule(voice, startFrame, checkOutput, () => {
-      if ("frequency" in source) {
-        source.type = "triangle";
-        source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
-      } else {
-        source.buffer = stroke ?? null;
-      }
-      const envelope = this.context.createGain();
-      voice.envelope = envelope;
-      envelope.gain.setValueAtTime(0, start);
-      envelope.gain.linearRampToValueAtTime(peak, start + attack);
-      envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
-      envelope.gain.setValueAtTime(peak * 0.3, end - release);
-      envelope.gain.linearRampToValueAtTime(0, end);
-      source.connect(envelope);
-      envelope.connect(bus.left.node);
-      envelope.connect(bus.right.node);
-    });
+    this.schedule(
+      voice,
+      startFrame,
+      checkOutput,
+      () => {
+        if ("frequency" in source) {
+          source.type = "triangle";
+          source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
+          if (modulation) {
+            const control = this.context.createBufferSource();
+            voice.modulation = control;
+            control.buffer = modulation;
+            control.loop = true;
+            control.connect(source.detune);
+          }
+        } else {
+          source.buffer = stroke ?? null;
+        }
+        const envelope = this.context.createGain();
+        voice.envelope = envelope;
+        envelope.gain.setValueAtTime(0, start);
+        envelope.gain.linearRampToValueAtTime(peak, start + attack);
+        envelope.gain.exponentialRampToValueAtTime(peak * 0.3, start + attack + decay);
+        envelope.gain.setValueAtTime(peak * 0.3, end - release);
+        envelope.gain.linearRampToValueAtTime(0, end);
+        source.connect(envelope);
+        envelope.connect(bus.left.node);
+        envelope.connect(bus.right.node);
+      },
+      (age % sampleRate) / sampleRate,
+    );
   }
 
   private soundClick(tick: ClickTick, startFrame: number, boundary: number, checkOutput?: () => void): void {
@@ -504,26 +535,44 @@ export class PreviewTransport {
     if (this.disposed) throw new Error("Audio output was interrupted.");
   }
 
-  private schedule(voice: Voice, startFrame: number, checkOutput: (() => void) | undefined, connect: () => void): void {
+  private checkStart(start: number, checkOutput?: () => void): void {
+    // The audio clock may advance while a node is being set up.
+    if (this.context.currentTime > start) throw new Error(UNDERRUN);
+    this.checkLive(checkOutput);
+  }
+
+  private schedule(
+    voice: Voice,
+    startFrame: number,
+    checkOutput: (() => void) | undefined,
+    connect: () => void,
+    phaseOffset = 0,
+  ): void {
     const { source, endFrame } = voice;
     const { sampleRate } = this.context;
     const start = startFrame / sampleRate;
     let attemptedStart = false;
+    let attemptedModulation = false;
     try {
       this.checkLive(checkOutput);
       connect();
-      // The audio clock may advance while this voice is being set up.
-      if (this.context.currentTime > start) throw new Error(UNDERRUN);
-      this.checkLive(checkOutput);
+      if (voice.modulation) {
+        this.checkStart(start, checkOutput);
+        attemptedModulation = true;
+        voice.modulation.start(start, phaseOffset);
+      }
+      this.checkStart(start, checkOutput);
       attemptedStart = true;
       source.start(start);
       this.checkLive(checkOutput);
       source.stop(endFrame / sampleRate);
       this.checkLive(checkOutput);
+      voice.modulation?.stop(endFrame / sampleRate);
+      if (voice.modulation) this.checkLive(checkOutput);
       source.onended = () => this.forget(voice);
       this.voices.add(voice);
     } catch (error) {
-      this.retire(voice, attemptedStart);
+      this.retire(voice, attemptedStart, attemptedModulation);
       throw error;
     }
   }
@@ -532,16 +581,21 @@ export class PreviewTransport {
     if (this.voices.delete(voice)) this.retire(voice, stop);
   }
 
-  private retire(voice: Voice, stop: boolean): void {
+  private retire(voice: Voice, stop: boolean, stopModulation = stop): void {
     voice.source.onended = null;
     voice.source.disconnect();
+    voice.modulation?.disconnect();
     voice.envelope?.disconnect();
-    if (!stop) return;
-    try {
-      voice.source.stop();
-    } catch {
-      // The voice is detached. Retire the other voices even if Stop fails.
-    }
+    if (stop) stopSource(voice.source);
+    if (stopModulation && voice.modulation) stopSource(voice.modulation);
+  }
+}
+
+function stopSource(source: AudioScheduledSourceNode): void {
+  try {
+    source.stop();
+  } catch {
+    // The source is detached. Retire the other sources even if Stop fails.
   }
 }
 
@@ -631,6 +685,9 @@ export function transportFor(
             end: Math.min(hold.end, to) - from,
             startToken: 0,
             endToken: 0,
+            ...(hold.start < from && (hold.vibrato || hold.tremoloBarVibrato)
+              ? { originalAttack: { frame: hold.start - from, token: 0 } }
+              : {}),
           },
         ],
   );
@@ -644,7 +701,7 @@ export function transportFor(
   }
   const received =
     scope || Object.hasOwn(preview, "practice")
-      ? verifiedPractice(scope, preview.practice, firstBar, last, polyphony)
+      ? verifiedPractice(scope, preview.practice, firstBar, last, polyphony, effectiveHolds)
       : undefined;
   const length = to - from;
   const phase = received?.mode === "fractional" ? received.phase : undefined;
@@ -716,7 +773,9 @@ export function transportFor(
     ...(tokens ? { tokens } : {}),
   };
   beforeGraph?.();
-  return new PreviewTransport(context, timeline, received?.peak ?? polyphony, level, parts, mix);
+  // Fill the bounded cache before the transport captures its 30 ms quiet lead.
+  const pitchMotion = preparePitchMotion(context, timeline.holds, beforeGraph);
+  return new PreviewTransport(context, timeline, received?.peak ?? polyphony, level, parts, mix, pitchMotion);
 }
 
 function validPart(part: unknown): part is string {
@@ -758,8 +817,18 @@ function trackLevels(settings: ReturnType<TrackMix["get"]>, soloed: boolean): re
   return [gain * (1 - Math.max(0, pan)), gain * (1 + Math.min(0, pan))];
 }
 
+function invalidTimeline(): Error {
+  return new Error("MIDI preview returned an invalid performance timeline.");
+}
+
+function pitchWidth(hold: Record<string, unknown>, key: "vibrato" | "tremoloBarVibrato"): PreviewHold["vibrato"] {
+  if (!Object.hasOwn(hold, key)) return undefined;
+  const width = hold[key];
+  if (width !== "slight" && width !== "wide") throw invalidTimeline();
+  return width;
+}
+
 function validate(preview: Preview, rate: number, scoped: boolean) {
-  const invalid = () => new Error("MIDI preview returned an invalid performance timeline.");
   if (
     !isRecord(preview) ||
     Object.hasOwn(preview, "phase") ||
@@ -767,7 +836,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     preview.rate !== rate ||
     !integer(rate, 32_000, 192_000)
   ) {
-    throw invalid();
+    throw invalidTimeline();
   }
   const { endFrame, holds: offeredHolds, bars: offeredBars } = preview;
   if (
@@ -777,18 +846,18 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     !Array.isArray(offeredBars) ||
     !integer(offeredBars.length, 1, MAX_PERFORMED_BARS)
   ) {
-    throw invalid();
+    throw invalidTimeline();
   }
   const bars: PreviewBar[] = [];
   let end = 0;
   for (const bar of offeredBars) {
-    if (!isRecord(bar)) throw invalid();
+    if (!isRecord(bar)) throw invalidTimeline();
     const { start, end: boundary, number } = bar;
-    if (start !== end || !integer(boundary, end + 1, endFrame) || !integer(number, 1, 65_536)) throw invalid();
+    if (start !== end || !integer(boundary, end + 1, endFrame) || !integer(number, 1, 65_536)) throw invalidTimeline();
     bars.push({ start, end: boundary, number });
     end = boundary;
   }
-  if (end !== endFrame) throw invalid();
+  if (end !== endFrame) throw invalidTimeline();
 
   // Scoped replies already cap Dead at its original attack. Older previews
   // still need the cap before slicing and normalization.
@@ -799,23 +868,35 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
   for (const hold of offeredHolds) {
     if (!isRecord(hold) || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
     const { part, key, velocity, start, end, dead } = hold;
+    const vibrato = pitchWidth(hold, "vibrato");
+    const tremoloBarVibrato = pitchWidth(hold, "tremoloBarVibrato");
     parts.add(part);
     if (parts.size > MAX_SOUNDING_PARTS) throw new Error("MIDI preview has more than 32 sounding tracks.");
     if (
+      Object.hasOwn(hold, "tremolo_bar_vibrato") ||
       (Object.hasOwn(hold, "dead") && dead !== true) ||
+      (dead === true && (vibrato !== undefined || tremoloBarVibrato !== undefined)) ||
       !integer(key, 0, 127) ||
       !integer(velocity, 1, 127) ||
       !integer(start, priorStart, endFrame) ||
       !integer(end, start + 1, endFrame)
     ) {
-      throw invalid();
+      throw invalidTimeline();
     }
-    if (scoped && dead === true && end > start + strokeFrames) throw invalid();
+    if (scoped && dead === true && end > start + strokeFrames) throw invalidTimeline();
     priorStart = start;
     holds.push(
       dead === true
         ? { part, key, velocity, start, end: Math.min(end, start + strokeFrames), dead }
-        : { part, key, velocity, start, end },
+        : {
+            part,
+            key,
+            velocity,
+            start,
+            end,
+            ...(vibrato ? { vibrato } : {}),
+            ...(tremoloBarVibrato ? { tremoloBarVibrato } : {}),
+          },
     );
   }
 
@@ -829,7 +910,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     while ((ends[released] ?? Number.POSITIVE_INFINITY) <= hold.start) released += 1;
     polyphony = Math.max(polyphony, index + 1 - released);
   }
-  if (polyphony > MAX_ACTIVE_VOICES) throw invalid();
+  if (polyphony > MAX_ACTIVE_VOICES) throw invalidTimeline();
   return { bars, endFrame, holds, polyphony, parts };
 }
 

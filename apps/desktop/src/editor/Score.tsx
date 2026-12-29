@@ -33,7 +33,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BarPoint } from "../session/protocol.ts";
+import type { BarPoint, CaretStop } from "../session/protocol.ts";
 import {
   type BarDrawingGate,
   chooserOpen,
@@ -734,13 +734,18 @@ export function Score({
   );
 
   const toneInk = useCallback(
-    (target: EditorState, selected: string, paired = false, drawingView = target.view) => {
+    (
+      target: EditorState,
+      selected: string,
+      position: Pick<CaretStop, "measure" | "cell" | "event"> = currentStop(target),
+      drawingView = target.view,
+    ) => {
       if (!current || !acknowledgesDrawing(target) || targetHidden()) return undefined;
-      const { measure, cell, event } = currentStop(target);
+      const { measure, cell, event } = position;
       const { cells, notes } = current.layout.geometry;
       const visibleNote = notes.find(
         ({ note, view, event: home, box }) =>
-          note === selected && view === drawingView && (paired || home === event) && box.width > 0 && box.height > 0,
+          note === selected && view === drawingView && home === event && box.width > 0 && box.height > 0,
       );
       if (
         !visibleNote ||
@@ -749,7 +754,7 @@ export function Score({
             box.staff === target.page.staff &&
             box.voice === target.page.voice &&
             box.measure === measure &&
-            (paired || box.index === cell) &&
+            box.index === cell &&
             box.event === visibleNote.event,
         )
       )
@@ -760,7 +765,12 @@ export function Score({
   );
 
   const writtenPositionVisible = useCallback(
-    (target: EditorState, note: DynamicGesture["note"], requireUncovered = false, paired = false) => {
+    (
+      target: EditorState,
+      note: DynamicGesture["note"],
+      requireUncovered = false,
+      position?: Pick<CaretStop, "measure" | "cell" | "event">,
+    ) => {
       const outer = sheet.current;
       const inner = host.current;
       if (!outer || !inner || !current || targetHidden() || !acknowledgesDrawing(target)) return false;
@@ -783,7 +793,7 @@ export function Score({
         return !statusBox || x < statusBox.left || x >= statusBox.right || y < statusBox.top || y >= statusBox.bottom;
       };
       if (note !== null) {
-        const ink = toneInk(target, note, paired);
+        const ink = toneInk(target, note, position);
         return ink !== undefined && visible(ink);
       }
       const { measure } = currentStop(target);
@@ -798,12 +808,12 @@ export function Score({
   );
 
   const transitionPlaced = useCallback(
-    (target: EditorState, from: string, to: string) =>
+    (target: EditorState, { from, to, target: anchor }: NonNullable<ReturnType<typeof transitionSelection>>) =>
       !navigationPending() &&
       writtenPositionVisible(target, from, true) &&
-      writtenPositionVisible(target, to, true, true) &&
+      (!anchor || writtenPositionVisible(target, to, true, anchor)) &&
       (["staff", "tab"] as const).every(
-        (view) => toneInk(target, from, false, view) && toneInk(target, to, true, view),
+        (view) => toneInk(target, from, undefined, view) && (!anchor || toneInk(target, to, anchor, view)),
       ),
     [navigationPending, toneInk, writtenPositionVisible],
   );
@@ -818,7 +828,7 @@ export function Score({
     const tie = tieGesture(state) ?? incomingTieGesture(state);
     onTieReady(tie && writtenPositionVisible(state, tie.edit[tie.endpoint]) ? state : null);
     const transition = transitionSelection(state);
-    onTransitionReady(transition && transitionPlaced(state, transition.from, transition.to) ? state : null);
+    onTransitionReady(transition && transitionPlaced(state, transition) ? state : null);
   }, [writtenPositionVisible, onDynamicReady, onTieReady, onTransitionReady, state, transitionPlaced]);
 
   const readyForInput = useCallback<ScoreInputGate>(
@@ -842,7 +852,10 @@ export function Score({
         );
       }
       if (gesture.do === "transition") {
-        return target === marked && transitionPlaced(target, gesture.edit.from, gesture.edit.to);
+        const pair = target === marked && transitionSelection(target);
+        return (
+          !!pair && pair.from === gesture.edit.from && pair.to === gesture.edit.to && transitionPlaced(target, pair)
+        );
       }
       const problem = target.problem;
       if (

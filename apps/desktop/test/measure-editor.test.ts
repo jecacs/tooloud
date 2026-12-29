@@ -20,6 +20,7 @@ const nextBeat = { do: "time", by: 1 } as const;
 const extend = { do: "extendBars", by: 1 } as const;
 const initialRequest = { first: 1, count: 16, step: quarter, staff: null, voice: 1, caret: null } as const;
 const clip = { token: "1234567890abcdef1234567890abcdef", count: 2 };
+const locateInserted = "Bars inserted. Press Enter to locate the first new bar or Escape to keep the current caret.";
 const occupied = {
   result: "refused",
   refusal: { reason: "replaceRequired", message: "Replace the contents of the selected bars?", choices: [] },
@@ -550,6 +551,330 @@ test("queued Backspace erases a pending digit first and otherwise clears exactly
     expect.objectContaining({ action: { do: "bars", command: "clear", from: range?.anchor, to: range?.focus } }),
     expect.objectContaining({ caret: { number: 1, onset: "first" } }),
   );
+});
+
+test("a chosen insertion cannot submit after its drawing is retired while waiting for the bar queue", async () => {
+  const submit = vi.fn();
+  const editor = new Editor({ open: async (_score, request) => examplePage(request), read: vi.fn(), submit });
+  await editor.open("guitar");
+  await select(editor, 1, 2);
+  const original = now(editor);
+  let visible = true;
+  const placed = vi.fn(() => visible);
+  const attempted = editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed });
+  expect(placed).toHaveBeenCalledOnce();
+  visible = false;
+  await attempted;
+  expect(placed).toHaveBeenCalledTimes(2);
+  expect(submit).not.toHaveBeenCalled();
+  expect(now(editor)).toMatchObject({
+    page: original.page,
+    range: original.range,
+    barNotice: "The score or bar selection changed. Select the bars again.",
+  });
+});
+
+test.each(["missing reply", "wrong caret"] as const)(
+  "a confirmed insertion keeps its placement check after a %s",
+  async (failure) => {
+    let accepted: Intent | undefined;
+    const submit = vi.fn(async (intent: Intent): Promise<Submitted> => {
+      accepted = intent;
+      return undefined as unknown as Submitted;
+    });
+    const placed = { number: 3, onset: "first" } as const;
+    let focusReads = 0;
+    const read = vi.fn(async (_session: string, request: PageRequest) => {
+      if (!accepted) throw new Error("The insertion was never submitted.");
+      const options = { revision: "1", last: accepted.operation, count: 34, undo: true };
+      if (request.caret && "number" in request.caret && request.caret.number === placed.number) {
+        focusReads += 1;
+        if (focusReads === 1) {
+          if (failure === "missing reply") throw new Error("The page did not return.");
+          return examplePage({ ...request, caret: { number: 4, onset: "first" } }, options);
+        }
+      }
+      return examplePage(request, options);
+    });
+    const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+    await editor.open("guitar");
+    await select(editor, 1, 2);
+    const originalCaret = currentStop(now(editor));
+    await editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed: () => true });
+    expect(now(editor)).toMatchObject({
+      range: null,
+      barNotice: locateInserted,
+      page: { score: { revision: "1", measureCount: 34 }, lastOperation: accepted?.operation },
+    });
+    expect(currentStop(now(editor))).toEqual(originalCaret);
+    expect(read).toHaveBeenLastCalledWith("score-one", expect.objectContaining({ caret: placed }));
+    expect(focusReads).toBe(1);
+    expect(submit).toHaveBeenCalledOnce();
+    await expect(editor.open("piano")).rejects.toThrow("Check the previous bar action");
+
+    await editor.perform({ do: "confirm" });
+    expect(focusReads).toBe(2);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(now(editor)).toMatchObject({ range: null, page: { score: { revision: "1", measureCount: 34 } } });
+    expect(currentStop(now(editor))).toMatchObject({ number: 3, onset: "0" });
+    await editor.open("piano");
+  },
+);
+
+test("a newer checked page wins when the score advances during insertion placement recovery", async () => {
+  let accepted: Intent | undefined;
+  const submit = vi.fn(async (intent: Intent): Promise<Submitted> => {
+    accepted = intent;
+    return undefined as unknown as Submitted;
+  });
+  const read = vi.fn(async (_session: string, request: PageRequest) => {
+    if (!accepted) throw new Error("The insertion was never submitted.");
+    if (request.caret && "number" in request.caret && request.caret.number === 3) {
+      return examplePage(request, {
+        revision: "2",
+        last: "competing-edit",
+        count: 33,
+        undo: true,
+        cells: { 1: [note(1, 7, "0")] },
+      });
+    }
+    return examplePage(request, { revision: "1", last: accepted.operation, count: 34, undo: true });
+  });
+  const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+  await editor.open("guitar");
+  await select(editor, 1, 2);
+  const originalCaret = currentStop(now(editor));
+  await editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed: () => true });
+  expect(now(editor)).toMatchObject({
+    range: null,
+    barNotice: "The score changed after insertion. Review the current bars.",
+    page: { score: { revision: "2", measureCount: 33 }, lastOperation: "competing-edit" },
+  });
+  expect(currentStop(now(editor))).toMatchObject({ measure: originalCaret.measure, onset: originalCaret.onset });
+  expect(music(editor, 1)).toMatchObject([{ kind: "notes", notes: [{ stop: { fret: 7 } }] }]);
+  expect(submit).toHaveBeenCalledOnce();
+  await editor.open("piano");
+});
+
+test.each(["projectUncertain", "closedSession", "sessionUnavailable"] as const)(
+  "a confirmed insertion exposes %s from its placement read",
+  async (reason) => {
+    let accepted: Intent | undefined;
+    const submit = vi.fn(async (intent: Intent): Promise<Submitted> => {
+      accepted = intent;
+      return undefined as unknown as Submitted;
+    });
+    const read = vi.fn(async (_session: string, request: PageRequest) => {
+      if (!accepted) throw new Error("The insertion was never submitted.");
+      if (request.caret && "number" in request.caret && request.caret.number === 2) {
+        throw new CallError(reason, "The confirmed project's storage is unavailable.");
+      }
+      return {
+        ...examplePage(request, { revision: "1", last: accepted.operation, count: 34, undo: true }),
+        project: { id: "1", dirty: true },
+      };
+    });
+    const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+    await editor.open("guitar");
+    await editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed: () => true });
+    expect(now(editor).page.score).toMatchObject({ revision: "1", measureCount: 34 });
+    if (reason === "projectUncertain") {
+      expect(editor.project()).toMatchObject({ status: "uncertain" });
+    } else {
+      expect(now(editor).barNotice).toMatch(/Restart Too Loud to check project recovery/);
+    }
+    expect(submit).toHaveBeenCalledOnce();
+  },
+);
+
+test("a pending insertion placement check cannot multiply and retains late writer uncertainty", async () => {
+  vi.useFakeTimers();
+  try {
+    let accepted: Intent | undefined;
+    let rejectFocus: (error: Error) => void = () => {
+      throw new Error("The focused read did not start.");
+    };
+    const submit = vi.fn(async (intent: Intent): Promise<Submitted> => {
+      accepted = intent;
+      return undefined as unknown as Submitted;
+    });
+    const read = vi.fn(async (_session: string, request: PageRequest) => {
+      if (!accepted) throw new Error("The insertion was never submitted.");
+      if (request.caret && "number" in request.caret && request.caret.number === 2) {
+        return new Promise<Page>((_resolve, reject) => {
+          rejectFocus = reject;
+        });
+      }
+      return examplePage(request, { revision: "1", last: accepted.operation, count: 34, undo: true });
+    });
+    const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+    await editor.open("guitar");
+    const pending = editor.bars("insertAfter", {
+      options: { count: 2, meter: { beats: 9, unit: 8 } },
+      placed: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(5_001);
+    await pending;
+    await editor.perform({ do: "confirm" });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(now(editor)).toMatchObject({
+      barNotice: locateInserted,
+      page: { score: { revision: "1", measureCount: 34 } },
+    });
+    rejectFocus(new CallError("projectUncertain", "A later storage check found writer uncertainty."));
+    await vi.advanceTimersByTimeAsync(0);
+    await editor.perform({ do: "confirm" });
+    expect(editor.project()).toMatchObject({
+      status: "uncertain",
+      error: "A later storage check found writer uncertainty.",
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([
+  "no reply",
+  "late page",
+  "live storage failure",
+  "old-document storage failure",
+  "closed storage failure",
+] as const)("Escape leaves a confirmed insertion usable with %s", async (outcome) => {
+  vi.useFakeTimers();
+  try {
+    let accepted: Intent | undefined;
+    let arrived = false;
+    let deliverPage = () => {};
+    let deliverError = () => {};
+    let finishSave: () => void = () => {
+      throw new Error("Save did not start.");
+    };
+    const closed = outcome === "closed storage failure";
+    const liveFailure = outcome === "live storage failure";
+    const projectPage = (request: PageRequest, options?: Parameters<typeof examplePage>[1]): Page => ({
+      ...examplePage(request, options),
+      tabbed: true,
+      scratchDirty: false,
+    });
+    const read = vi.fn(async (_session: string, request: PageRequest) => {
+      if (!accepted) throw new Error("The insertion was never submitted.");
+      const options = { revision: "1", last: accepted.operation, count: 34, undo: true };
+      if (request.caret && "number" in request.caret && request.caret.number === 2) {
+        return new Promise<Page>((resolve, reject) => {
+          arrived = true;
+          deliverPage = () => resolve(projectPage(request, options));
+          deliverError = () => reject(new CallError("projectUncertain", "The original project needs recovery."));
+        });
+      }
+      return projectPage(request, options);
+    });
+    const submit = vi.fn(async (intent: Intent, request: PageRequest): Promise<Submitted> => {
+      if (intent.action.do === "bars") {
+        accepted = intent;
+        return undefined as unknown as Submitted;
+      }
+      expect(intent).toMatchObject({ expected: "1", action: { do: "edit" } });
+      return {
+        reply: {
+          result: "done",
+          revision: "2",
+          operation: intent.operation,
+          change: { kind: "edited", notes: ["note-1"], events: ["event-1"], transaction: "tx" },
+        },
+        page: projectPage(request, {
+          revision: "2",
+          count: 34,
+          last: intent.operation,
+          cells: { 1: [note(1, 5, "0")] },
+        }),
+      };
+    });
+    const project = vi.fn(async (call: ProjectCall): Promise<ProjectResult> => {
+      if (call.action === "closeProject") return { kind: "closed", session: call.session };
+      expect(call).toMatchObject({ action: "save", revision: "2" });
+      if (liveFailure) {
+        await new Promise<void>((resolve) => {
+          finishSave = resolve;
+        });
+      }
+      return { kind: "saved", project: { id: "1", dirty: false }, version: "a".repeat(48) };
+    });
+    const editor = new Editor(
+      {
+        open: async (score, request) =>
+          projectPage(request, { session: score === "guitar" ? "score-one" : "score-two" }),
+        read,
+        submit,
+        project,
+      },
+      undefined,
+      closed ? { activationOf: () => 1, opened: vi.fn(), existing: vi.fn() } : undefined,
+    );
+    await editor.open("guitar");
+    const pending = editor.bars("insertAfter", {
+      options: { count: 2, meter: { beats: 9, unit: 8 } },
+      placed: () => true,
+    });
+    await vi.advanceTimersByTimeAsync(outcome === "late page" ? 0 : 5_001);
+    expect(arrived).toBe(true);
+    expect(editor.documentCloseBlock()).toMatch(/Wait for|Check the previous bar action/);
+    await editor.perform({ do: "cancel" });
+    await pending;
+    expect(editor.documentCloseBlock()).toBeNull();
+    expect(now(editor).page.score).toMatchObject({ revision: "1", measureCount: 34 });
+    expect(currentStop(now(editor))).toMatchObject({ number: 1 });
+    await editor.perform(fret(5));
+    expect(now(editor).page.score).toMatchObject({ revision: "2", measureCount: 34 });
+    expect(selectedNote(now(editor))).toMatchObject({ stop: { fret: 5 } });
+    const saving = editor.saveProject();
+    if (liveFailure) {
+      await vi.advanceTimersByTimeAsync(0);
+      deliverError();
+      await vi.advanceTimersByTimeAsync(0);
+      finishSave();
+    }
+    await saving;
+    await editor.idle();
+    expect(project).toHaveBeenCalledOnce();
+    if (outcome === "old-document storage failure") await editor.open("piano");
+    if (closed) await editor.closeDocument(false, false, false);
+
+    const current = now(editor).page;
+    if (outcome === "late page") deliverPage();
+    if (!liveFailure && outcome.endsWith("storage failure")) deliverError();
+    await vi.advanceTimersByTimeAsync(0);
+    await editor.idle();
+    expect(now(editor).page).toBe(current);
+    if (liveFailure) {
+      expect(editor.project()).toMatchObject({ status: "uncertain", error: "The original project needs recovery." });
+    } else {
+      expect(editor.project().status).toBe("ready");
+    }
+    expect(submit.mock.calls.map(([intent]) => intent.action.do)).toEqual(["bars", "edit"]);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("Escape keeps an unchecked explicit insertion fenced", async () => {
+  const submit = vi.fn(async (): Promise<Submitted> => undefined as unknown as Submitted);
+  const read = vi.fn(async (_session: string, request: PageRequest) => examplePage(request));
+  const editor = new Editor({ open: async (_score, request) => examplePage(request), read, submit });
+  await editor.open("guitar");
+  await editor.bars("insertAfter", { options: { count: 2, meter: { beats: 9, unit: 8 } }, placed: () => true });
+  await editor.perform({ do: "cancel" });
+  expect(now(editor)).toMatchObject({
+    barNotice: "The bar result is still unknown. Press Enter to retry the same action.",
+    page: { score: { revision: "0", measureCount: 32 } },
+  });
+  expect(editor.documentCloseBlock()).toMatch(/Check the previous bar action/);
+  expect(submit).toHaveBeenCalledOnce();
 });
 
 test("a same-revision read cannot retire a timed-out write, and a checked late receipt releases the fence", async () => {

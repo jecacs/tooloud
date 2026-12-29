@@ -13,6 +13,7 @@ import type {
   ScoreWindow,
   StaffView,
   Stop,
+  TransitionCandidate,
   TransitionKind,
   View,
   WrittenValue,
@@ -33,6 +34,7 @@ import { CallError } from "../session/port.ts";
 import {
   type Action,
   type BarCommand,
+  type BarInsertion,
   type BarPoint,
   type BeatClipboard,
   type CaretRequest,
@@ -99,7 +101,7 @@ import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOvervie
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
-import { validTransitionProjection } from "./transitions.ts";
+import { comparableTransitionBars, validTransitionProjection } from "./transitions.ts";
 import { eligibleTremoloBarAttack, TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import {
   ELECTRIC_HIGHEST_FRET,
@@ -332,6 +334,8 @@ interface BarSubmission {
   reading: boolean;
   uncertain: boolean;
   acceptedRevision: string | null;
+  /** Escape can dismiss this phase after the accepted revision is visible. */
+  placement: AbortController | null;
   storageError: CallError | null;
 }
 
@@ -460,6 +464,8 @@ const STALE_BEATS = "The beat selection could not be verified on the current sco
 const STALE_BARS = "The score or bar selection changed. Select the bars again.";
 const CHECK_BARS = "The bar action could not be verified. Review the current score before continuing.";
 const RETRY_BARS = "The bar result is still unknown. Press Enter to retry the same action.";
+const LOCATE_INSERTED_BARS =
+  "Bars inserted. Press Enter to locate the first new bar or Escape to keep the current caret.";
 const BAR_ATTEMPTS = 3;
 const RETRY_PASSAGE = "The beat action result is unknown. Press Enter to check the same action.";
 const PASSAGE_WAITING = "The beat action result is unknown. Waiting for the current request.";
@@ -2378,6 +2384,7 @@ export class Editor {
       if (result.kind !== "closed" || result.session !== request.session)
         throw new Error("The Close reply did not identify this document.");
       this.#documentClose = null;
+      this.#barOwnerRetired = true;
     } catch (error) {
       if (error instanceof CallError && error.reason === "staleRevision") {
         this.#documentClose = null;
@@ -2564,7 +2571,16 @@ export class Editor {
       return this.bars("clear");
     }
     if (this.#barOwnerRetired) return Promise.resolve();
-    if (this.#barSubmission?.uncertain && !this.#answer) return this.#queueBarRecovery(gesture.do === "confirm");
+    const barSubmission = this.#barSubmission;
+    if (barSubmission?.uncertain && !this.#answer) {
+      if (gesture.do === "cancel" && barSubmission.placement && !barSubmission.storageError) {
+        this.#finishBars(barSubmission);
+        barSubmission.placement.abort();
+        this.#barNotice("Bars inserted.");
+        return this.idle();
+      }
+      return this.#queueBarRecovery(gesture.do === "confirm");
+    }
     if (this.#project.busy) {
       const message = "Wait for the current project action to finish, then try the score input again.";
       if (this.#state?.problem?.message !== message) this.#update({ problem: { kind: "refused", message } });
@@ -3812,12 +3828,16 @@ export class Editor {
       : null;
   }
 
-  bars(command: BarCommand): Promise<void> {
+  bars(
+    command: BarCommand,
+    insertion?: { readonly options: BarInsertion; readonly placed: (state: EditorState) => boolean },
+  ): Promise<void> {
     const state = this.#state;
     if (!state) return Promise.resolve();
     if (this.#refuseBeatCommand()) return Promise.resolve();
     const target = barTarget(state);
     if (!target) return Promise.resolve();
+    if (insertion && !insertion.placed(state)) return Promise.resolve(this.#barRefusal(command, STALE_BARS));
     const paste = command === "paste" || command === "pasteInsert";
     const dependency = this.#pendingTransfer;
     const clipboard = state.page.clipboard?.token ?? null;
@@ -3832,7 +3852,9 @@ export class Editor {
         if (paste && dependency && (!dependency.token || dependency.token !== current.page.clipboard?.token)) {
           return this.#barRefusal(command, "Copy or Cut those bars successfully before pasting.");
         }
-        if (!sameBarTarget(current, target)) return this.#barRefusal(command, STALE_BARS);
+        if (!sameBarTarget(current, target) || (insertion && !insertion.placed(current))) {
+          return this.#barRefusal(command, STALE_BARS);
+        }
         if (current.barDecision) return this.#barRefusal(command, "Finish or cancel the current bar confirmation.");
         const token = dependency?.token ?? clipboard;
         const pasteBlocked = this.#barPasteBlock(target, token);
@@ -3849,7 +3871,15 @@ export class Editor {
           this.#confirmBars("delete", target, clipboard, `Delete ${barQuantity(barCount(target))} from ${scope}?`);
           return;
         }
-        const installed = await this.#sendBars(command, target, paste ? token : null, false, transfer);
+        if (insertion) this.setFollowing(false);
+        const installed = await this.#sendBars(
+          command,
+          target,
+          paste ? token : null,
+          false,
+          transfer,
+          insertion?.options,
+        );
         if (transfer) transfer.token = installed;
       },
       { command, transfer },
@@ -3998,6 +4028,7 @@ export class Editor {
     clipboard: string | null,
     replace = false,
     transfer: BarTransfer | null = null,
+    insert?: BarInsertion,
   ): Promise<string | null> {
     const { session, revision, from, to } = target;
     const action: BarAction = {
@@ -4007,6 +4038,7 @@ export class Editor {
       to,
       ...(clipboard ? { clipboard } : {}),
       ...(replace ? { replace } : {}),
+      ...(insert ? { insert } : {}),
     };
     const submission: BarSubmission = {
       intent: { session, expected: revision, operation: newOperation(), action },
@@ -4020,6 +4052,7 @@ export class Editor {
       reading: false,
       uncertain: false,
       acceptedRevision: null,
+      placement: null,
       storageError: null,
     };
     this.#barSubmission = submission;
@@ -4072,6 +4105,8 @@ export class Editor {
   async #retryBars(submission: BarSubmission): Promise<string | null> {
     await this.#refreshBars(submission);
     if (this.#barSubmission !== submission) return null;
+    // A confirmed batch needs a checked drawing, never another write.
+    if (submission.intent.action.insert && submission.acceptedRevision !== null) return null;
     if (submission.pending >= MAX_PENDING_BAR_ATTEMPTS) {
       this.#barNotice("The original bar requests are still pending. Press Enter to check again.");
       return null;
@@ -4165,23 +4200,91 @@ export class Editor {
     return null;
   }
 
+  async #readBarRecoveryPage(submission: BarSubmission, caret: CaretRequest, number?: number): Promise<Page> {
+    const { intent } = submission;
+    submission.reading = true;
+    try {
+      return await this.#port.read(intent.session, this.#request(caret, number));
+    } catch (error) {
+      if (intent.action.insert && error instanceof CallError && error.reason === "projectUncertain") {
+        submission.storageError = error;
+        const ownsSession = () => !this.#barOwnerRetired && this.#state?.page.score.session === intent.session;
+        if (submission.placement?.signal.aborted && ownsSession()) {
+          // Finish any newer project action before publishing the old read's storage warning.
+          void this.#enqueue(async () => {
+            if (ownsSession()) this.#projectUncertain(error.message);
+          }).catch(() => {});
+        }
+      }
+      throw error;
+    } finally {
+      submission.reading = false;
+    }
+  }
+
+  async #locateInsertedBar(submission: BarSubmission, before: EditorState, message: string): Promise<void> {
+    const signal = submission.placement?.signal;
+    if (!signal || signal.aborted) return;
+    const { intent } = submission;
+    const { session } = intent;
+    const { command, from, to } = intent.action;
+    const number = command === "insertBefore" ? from.number : to.number + 1;
+    const { page } = before;
+    let dismiss = () => {};
+    const dismissed = new Promise<undefined>((resolve) => {
+      dismiss = () => resolve(undefined);
+    });
+    signal.addEventListener("abort", dismiss, { once: true });
+    const focused = await withinProjectWait(
+      () => Promise.race([this.#readBarRecoveryPage(submission, { number, onset: "first" }, number), dismissed]),
+      "No score page came.",
+    ).finally(() => signal.removeEventListener("abort", dismiss));
+    if (this.#barSubmission !== submission || this.#now().page !== page || this.#opening) return;
+    this.#checkBarStorage(submission);
+    if (!verifiedPage(focused, session, page.score.revision)) return;
+
+    if (focused.score.revision !== page.score.revision) {
+      // The old bar number may now name different music. Keep the last checked caret if it still exists.
+      const previous = currentStop(before);
+      const caret = focused.stops.findIndex(
+        (stop) => stop?.measure === previous.measure && stop.onset === previous.onset && listedBar(focused.score, stop),
+      );
+      if (!this.#show(focused, caret < 0 ? focused.caret : caret, { range: null })) return;
+      this.#select(before.selected);
+      this.#finishBars(submission);
+      this.#barNotice("The score changed after insertion. Review the current bars.");
+      return;
+    }
+    const stop = focused.stops[focused.caret];
+    if (
+      focused.lastOperation !== intent.operation ||
+      focused.staff !== page.staff ||
+      focused.voice !== page.voice ||
+      stop?.number !== number ||
+      stop.onset !== "0" ||
+      !this.#show(focused, focused.caret, { range: null })
+    )
+      return;
+    this.#select();
+    this.#finishBars(submission);
+    this.#barNotice(message);
+  }
+
   async #refreshBars(submission: BarSubmission, message = CHECK_BARS): Promise<void> {
     this.#checkBarStorage(submission);
     const before = this.#now();
     const { session, revision } = before.page.score;
     const { intent, acceptedRevision } = submission;
     if (this.#opening > 0 || session !== intent.session || this.#barSubmission !== submission) return;
-    if (submission.reading) return this.#barNotice(RETRY_BARS);
+    const retryNotice = () => this.#barNotice(submission.placement ? LOCATE_INSERTED_BARS : RETRY_BARS);
+    if (submission.reading) return retryNotice();
     const read = (caret: CaretRequest) =>
-      withinProjectWait(async () => {
-        submission.reading = true;
-        try {
-          return await this.#port.read(session, this.#request(caret));
-        } finally {
-          submission.reading = false;
-        }
-      }, "No score page came.");
+      withinProjectWait(() => this.#readBarRecoveryPage(submission, caret), "No score page came.");
     try {
+      if (submission.placement) {
+        await this.#locateInsertedBar(submission, before, message);
+        return;
+      }
       const page = await read(this.#caretRequest()).catch((error: unknown) => {
         if (error instanceof CallError && error.reason === "unknownName") {
           return read({ number: currentStop(before).number, onset: "first" });
@@ -4190,7 +4293,7 @@ export class Editor {
       });
       this.#checkBarStorage(submission);
       if (!verifiedPage(page, session, revision)) {
-        this.#barNotice(RETRY_BARS);
+        retryNotice();
         return;
       }
       // A checked read is conclusive only if it fences the old expected revision
@@ -4200,7 +4303,20 @@ export class Editor {
         page.clipboard?.token !== intent.operation &&
         !(acceptedRevision && revisionAtLeast(page.score.revision, acceptedRevision))
       ) {
-        this.#barNotice(RETRY_BARS);
+        retryNotice();
+        return;
+      }
+      if (
+        intent.action.insert &&
+        page.lastOperation === intent.operation &&
+        page.score.revision === String(BigInt(intent.expected) + 1n)
+      ) {
+        submission.acceptedRevision = page.score.revision;
+        if (!this.#show(page, page.caret, { range: null })) return retryNotice();
+        this.#select(before.selected);
+        submission.placement = new AbortController();
+        this.#barNotice(LOCATE_INSERTED_BARS);
+        await this.#locateInsertedBar(submission, this.#now(), message);
         return;
       }
       const installed =
@@ -4218,6 +4334,7 @@ export class Editor {
         this.#barNotice(message);
       }
     } catch (error) {
+      if (submission.placement?.signal.aborted) return;
       if (error instanceof CallError && error.reason === "projectUncertain") {
         submission.storageError = error;
         this.#checkBarStorage(submission);
@@ -4227,7 +4344,7 @@ export class Editor {
       ) {
         this.#loseBarAuthority();
       } else {
-        this.#barNotice(RETRY_BARS);
+        retryNotice();
       }
     }
   }
@@ -5225,6 +5342,7 @@ function overviewNavigationPage(
     !Array.isArray(score.parts) ||
     !sameAuthority(score, source) ||
     score.measureCount !== source.measureCount ||
+    score.tieEditingUnavailable !== source.tieEditingUnavailable ||
     score.measures.length !== Math.min(request.count, source.measureCount) ||
     score.parts.length !== source.parts.length ||
     page.staff !== request.staff ||
@@ -5244,6 +5362,7 @@ function overviewNavigationPage(
       (matching &&
         (matching.measure !== head.measure ||
           matching.section !== head.section ||
+          matching.actualLength !== head.actualLength ||
           JSON.stringify(matching.meter) !== JSON.stringify(head.meter))) ||
       (previousIndex !== undefined && source.measures[previousIndex]?.number !== head.number)
     ) {
@@ -5251,6 +5370,7 @@ function overviewNavigationPage(
     }
     names.add(head.measure);
   }
+  const overlap: [BarView, BarView][] = [];
   for (const [index, part] of source.parts.entries()) {
     const received = score.parts[index];
     if (
@@ -5289,10 +5409,15 @@ function overviewNavigationPage(
           return false;
         }
         const old = staff.bars[head.number - previousFirst];
-        // Both views of an overlapping measure use Rust's same projection at the same revision.
-        if (old && !sameBarVoices(old, bar)) return false;
+        if (old && !sameBarVoices(old, bar)) overlap.push([old, bar]);
       }
     }
+  }
+  if (!validTransitionProjection(before) || !validTransitionProjection(page)) return false;
+  if (overlap.length) {
+    const previousBar = comparableTransitionBars(source);
+    const currentBar = comparableTransitionBars(score);
+    if (overlap.some(([left, right]) => previousBar(left) !== currentBar(right))) return false;
   }
   const active = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
   return (
@@ -5610,6 +5735,27 @@ function matchesSetupProjection(edit: SetupEdit, before: Page, after: Page): boo
   });
 }
 
+/** Structure and setup can change which bars need their actual length projected. */
+function matchesDialogMeasureGrid(before: Page, after: Page): boolean {
+  const { measures, measureCount } = before.score;
+  if (
+    measureCount !== after.score.measureCount ||
+    measures.length !== after.score.measures.length ||
+    !validTransitionProjection(before) ||
+    !validTransitionProjection(after)
+  )
+    return false;
+  return after.score.measures.every(({ actualLength, ...head }, index) => {
+    const previous = measures[index];
+    if (!previous) return false;
+    const { actualLength: priorLength, ...priorHead } = previous;
+    return (
+      (actualLength === undefined || priorLength === undefined || actualLength === priorLength) &&
+      JSON.stringify(head) === JSON.stringify(priorHead)
+    );
+  });
+}
+
 function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
   const { intent, request, sectionOrigin, origin } = submission;
   const action = intent.action;
@@ -5620,8 +5766,7 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
       page.score.revision !== String(BigInt(intent.expected) + 1n) ||
       !page.canUndo ||
       page.canRedo ||
-      page.score.measureCount !== origin.page.score.measureCount ||
-      JSON.stringify(page.score.measures) !== JSON.stringify(origin.page.score.measures)
+      !matchesDialogMeasureGrid(origin.page, page)
     )
       return false;
     const staff = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
@@ -5677,6 +5822,7 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
         sameBar(bar, before) &&
         bar.meter?.beats === before.meter?.beats &&
         bar.meter?.unit === before.meter?.unit &&
+        bar.actualLength === before.actualLength &&
         (bar === head || bar.section === before.section)
       );
     });
@@ -6289,19 +6435,45 @@ function matchesTie(state: EditorState, { endpoint, edit }: TieGesture): boolean
 /** No target is inferred from pitch, vocabulary, or position. The host supplies the exact pair. */
 export function transitionSelection(state: EditorState) {
   if (anchoredEditBlocked(state)) return null;
+  const { page } = state;
+  const origin = currentStop(state);
+  const attack = currentCell(state);
   const note = selectedNote(state);
   const target = note?.transitionCandidate;
   if (
     !note ||
     !target ||
-    typeof target.note !== "string" ||
-    target.note === note.note ||
-    typeof target.ascending !== "boolean" ||
-    (note.transitionTo !== undefined &&
-      (note.transitionTo.note !== target.note || !isTransitionKind(note.transitionTo.kind)))
+    origin.within !== 0 ||
+    attack.kind !== "notes" ||
+    attack.event !== origin.event ||
+    attack.onset !== origin.onset ||
+    !validTransitionProjection(page)
   )
     return null;
-  return { from: note.note, to: target.note, ascending: target.ascending, current: note.transitionTo?.kind };
+  const anchor = transitionTarget(page, origin, target);
+  return anchor === undefined
+    ? null
+    : {
+        from: note.note,
+        to: target.note,
+        ascending: target.ascending,
+        current: note.transitionTo?.kind,
+        target: anchor,
+      };
+}
+
+/** A checked candidate either has a visible position or explicitly names the off-page destination. */
+function transitionTarget(page: Page, origin: CaretStop, target: TransitionCandidate) {
+  if (target.clipped === true) return null;
+  const find = (measure: Name, cell: number) => {
+    const attack = cellIn(page.score, page.staff, page.voice, measure, cell);
+    return attack?.kind === "notes" && attack.notes.some(({ note }) => note === target.note)
+      ? { measure, cell, event: attack.event, onset: attack.onset }
+      : undefined;
+  };
+  const index = page.score.measures.findIndex(({ measure }) => measure === origin.measure);
+  const next = page.score.measures[index + 1];
+  return find(origin.measure, origin.cell + 1) ?? (next && find(next.measure, 0));
 }
 
 export function transitionGesture(state: EditorState, kind: TransitionKind): TransitionGesture | null {
@@ -6352,11 +6524,10 @@ function verifiedTransitionReply(
   if (!caret || !verifiedTransitionWindow(page, request)) return false;
   const current = score.revision;
   const initial = intent.expected;
-  if (
-    current === initial &&
-    (!sameMeasureWindow(sourcePage.score.measures, score.measures) || sourcePage.lastOperation !== page.lastOperation)
-  )
-    return false;
+  const sameWindow = () =>
+    sourcePage.score.measureCount === score.measureCount &&
+    sameMeasureWindow(sourcePage.score.measures, score.measures);
+  if (current === initial && (!sameWindow() || sourcePage.lastOperation !== page.lastOperation)) return false;
   if (reply.result === "refused") {
     return (
       typeof reply.refusal?.reason === "string" &&
@@ -6373,10 +6544,40 @@ function verifiedTransitionReply(
   if (!revisionAtLeast(page.score.revision, revision)) return false;
   if (page.score.revision !== revision) return true;
   if (change.kind === "edited" && page.lastOperation !== intent.operation) return false;
-  if (!sameMeasureWindow(sourcePage.score.measures, score.measures)) return false;
+  if (!sameWindow()) return false;
   const source = cellIn(page.score, page.staff, page.voice, caret.measure, caret.cell);
   const tone = source?.kind === "notes" ? source.notes.find((note) => note.note === edit.from) : undefined;
-  if (!tone) return false;
+  const candidate = tone?.transitionCandidate;
+  const issued = selectedNote(before)?.transitionCandidate;
+  if (
+    !tone ||
+    !candidate ||
+    !issued ||
+    candidate.note !== issued.note ||
+    candidate.ascending !== issued.ascending ||
+    candidate.clipped !== issued.clipped ||
+    origin.event !== caret.event ||
+    origin.onset !== caret.onset
+  )
+    return false;
+  const originalTarget = transitionTarget(sourcePage, origin, issued);
+  const acknowledgedTarget = transitionTarget(page, caret, candidate);
+  if (
+    originalTarget === undefined ||
+    acknowledgedTarget === undefined ||
+    originalTarget?.measure !== acknowledgedTarget?.measure ||
+    originalTarget?.cell !== acknowledgedTarget?.cell ||
+    originalTarget?.event !== acknowledgedTarget?.event ||
+    originalTarget?.onset !== acknowledgedTarget?.onset
+  )
+    return false;
+  // An unrelated cross-bar candidate can appear or disappear at quota on the same-bar source measure.
+  if (
+    originalTarget?.measure !== origin.measure &&
+    sourcePage.score.measures.find(({ measure }) => measure === origin.measure)?.actualLength !==
+      score.measures.find(({ measure }) => measure === caret.measure)?.actualLength
+  )
+    return false;
   const link = tone.transitionTo;
   return edit.kind === "off" ? link === undefined : link?.note === edit.to && link.kind === edit.kind;
 }

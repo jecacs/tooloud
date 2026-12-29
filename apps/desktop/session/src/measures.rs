@@ -12,8 +12,8 @@ use librecompose_project_core::{
 
 use crate::ties;
 use crate::{
-    BarAction, BarCommand, BarEndpoint, ClipboardStatus, MAX_TRANSFER_COMMANDS as MAX_COMMANDS,
-    Names, Refusal, refuse,
+    BarAction, BarCommand, BarEndpoint, BarInsert, ClipboardStatus,
+    MAX_TRANSFER_COMMANDS as MAX_COMMANDS, Names, Refusal, refuse,
 };
 
 const MAX_BARS: usize = 64;
@@ -149,6 +149,17 @@ pub(crate) fn plan(
             "Only a paste can use captured bars, and only an occupied paste can replace them.",
         ));
     }
+    if action.insert.is_some()
+        && !matches!(
+            action.command,
+            BarCommand::InsertBefore | BarCommand::InsertAfter
+        )
+    {
+        return Err(refuse(
+            "invalidBarOptions",
+            "Choose Insert bars to set the number and time signature of new bars.",
+        ));
+    }
     match action.command {
         BarCommand::Copy => {
             return Ok(Plan::Copy(Clipboard {
@@ -244,8 +255,15 @@ pub(crate) fn plan(
                     selection.bars.last().expect("nonempty range"),
                 )
             };
-            check_insertion(project, before, 1)?;
-            commands.push(insert(grid.get(before).map(Measure::id), meter(neighbour)?));
+            let (count, meter) = match action.insert {
+                Some(option) => insertion_options(option)?,
+                None => (1, meter(neighbour)?),
+            };
+            check_insertion(project, before, count)?;
+            let anchor = grid.get(before).map(Measure::id);
+            for _ in 0..count {
+                push(&mut commands, insert(anchor, meter))?;
+            }
         }
         BarCommand::Delete => selection.delete(project, &mut commands)?,
     }
@@ -742,6 +760,30 @@ fn insert(before: Option<MeasureId>, meter: TimeSignature) -> Command {
     }
 }
 
+fn insertion_options(option: BarInsert) -> Result<(usize, TimeSignature), Refusal> {
+    let count = usize::try_from(option.count)
+        .ok()
+        .filter(|count| (1..=MAX_BARS).contains(count))
+        .ok_or_else(|| {
+            refuse(
+                "invalidBarInsertCount",
+                "Insert between 1 and 64 bars at once.",
+            )
+        })?;
+    let (beats, unit) = (option.meter.beats, option.meter.unit);
+    let meter = match (beats, unit) {
+        (2..=4, 4) | (6 | 9 | 12, 8) => TimeSignature::new(beats as u8, unit as u8).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        refuse(
+            "unsupportedBarInsertMeter",
+            "Choose a time signature of 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8.",
+        )
+    })?;
+    Ok((count, meter))
+}
+
 fn check_insertion(project: &Project, before: usize, added: usize) -> Result<(), Refusal> {
     let timeline = project.timeline();
     if timeline.measures().len() + added > Timeline::MAX_OCCURRENCES {
@@ -763,7 +805,7 @@ fn check_insertion(project: &Project, before: usize, added: usize) -> Result<(),
         .and_then(|index| timeline.measures().get(index))
         && let Some(next) = timeline.measures().get(before)
         && let Some(score) = project.score()
-        && !score.ties().is_empty()
+        && !(score.ties().is_empty() && score.transitions().is_empty())
     {
         let previous = previous.id();
         let next = next.id();
@@ -791,6 +833,16 @@ fn check_insertion(project: &Project, before: usize, added: usize) -> Result<(),
             return Err(refuse(
                 "barInsertionSplitsTie",
                 "Inserting bars here would split a tie. Choose another bar line or remove the tie first.",
+            ));
+        }
+        if score
+            .transitions()
+            .iter()
+            .any(|edge| sources.contains(&edge.from()) && targets.contains(&edge.to()))
+        {
+            return Err(refuse(
+                "barInsertionSplitsTransition",
+                "Inserting bars here would split a written transition. Choose another bar line or remove the transition first.",
             ));
         }
     }

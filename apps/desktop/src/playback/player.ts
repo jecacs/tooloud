@@ -1,3 +1,4 @@
+import type { FrettedVibrato } from "@too-loud/notation-adapter";
 import {
   type BeatCount,
   DEFAULT_PREVIEW_SPEED,
@@ -25,6 +26,8 @@ export interface PreviewHold {
   readonly start: number;
   readonly end: number;
   readonly dead?: true;
+  readonly vibrato?: FrettedVibrato;
+  readonly tremoloBarVibrato?: FrettedVibrato;
 }
 
 export interface PreviewBar {

@@ -8,9 +8,13 @@ Missing first voices, additional voices and voice references reused across staff
 
 The [editable import profile](import-modern.md) and [host reconstruction checks](gp-track-qualification.md) govern approval. The review keeps its existing bounds and omitted count.
 
+## Slides and legato
+
+For [eligible GP7 files](gp-transitions.md), the review allows opening the written connections. Other slide types, missing Hammer-on or Pull-off endpoints, and ambiguous or conflicting declarations remain outside that profile. A reader can infer a destination even if a required declaration is absent. The import checks the original declarations as well.
+
 ## Vibrato
 
-For a [qualifying GP7 or GPX score](gp-vibrato.md), the review explains that the editor keeps written vibrato and the preview keeps the original pitch. Outside that profile, the review of a GP6 or GP7 file names the vibrato that each guitar declares. Note vibrato is marked on a note. Tremolo-bar vibrato is marked on a beat. The parentheses list the recognized strengths, `Slight` and `Wide`. A guitar with one mark of each kind can report:
+For a [qualifying GP7 or GPX score](gp-vibrato.md), the review explains that the editor keeps written vibrato and the [preview](vibrato-preview.md) moves the pitch of marked notes. Outside that profile, the review of a GP6 or GP7 file names the vibrato that each guitar declares. Note vibrato is marked on a note. Tremolo-bar vibrato is marked on a beat. The parentheses list the recognized strengths, `Slight` and `Wide`. A guitar with one mark of each kind can report:
 
 > This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration.
 

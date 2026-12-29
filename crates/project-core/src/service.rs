@@ -36,7 +36,7 @@ use std::fmt;
 
 use crate::draft::{Draft, Finished, transplant_score};
 use crate::identity::IdentitySequence;
-use crate::proposal::{Built, Heard, Pending, Review, State, Versions, cells_of};
+use crate::proposal::{Built, Heard, Pending, Review, State, Versions};
 use crate::scope::Grant;
 use crate::{
     Action, Command, CommandResult, Delegate, Dependency, Diagnostic, Effect, Evidence,
@@ -1341,14 +1341,14 @@ impl CommandService {
         reviewed: &Proposal,
         candidate: &Project,
     ) -> Option<Result<Project, StructureError>> {
-        let cells = cells_of(reviewed.region());
+        let mut cells = Vec::new();
         let mut written_markings: Vec<StaffId> = Vec::new();
         let mut written_ties: Vec<(VoiceSlot, MeasureId, MeasureId)> = Vec::new();
         let mut timeline = self.snapshot.timeline().clone();
         let mut media = self.snapshot.media().clone();
         for fact in reviewed.writes() {
             match *fact {
-                Dependency::Cell { .. } => {}
+                Dependency::Cell { voice, measure } => cells.push((voice, measure)),
                 Dependency::StaffMarkings(staff) => written_markings.push(staff),
                 Dependency::Tie {
                     voice,

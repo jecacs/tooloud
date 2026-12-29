@@ -2,6 +2,16 @@
 
 Copy, Cut, Clear, Paste, Paste before, Duplicate, Insert Before, Insert After and Delete use the existing desktop score submit call. A range names both ends with their absolute one-based written positions. The session checks both issued names against the exact revision and current grid. The ends may come from separate windows of the same session. Each musical action reaches the existing command service as one edit batch with playability diagnostics. Undo and Redo use the same history as individual note edits.
 
+## Insert several blank bars
+
+Select the bar that should precede the new music. Choose **Bar** → **Insert bars…**, set placement to After, enter 2 and choose 9/8. Apply once. Both new measures are empty on every track. The original next bar keeps its music and shifts by two positions. At 120 quarter notes per minute, this moves the next attack by 4.5 seconds. Undo and Redo move the whole group.
+
+The chooser supports 1–64 full measures in 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8. Before uses the beginning of a selected range. After uses its end. Check the displayed meter before applying. Cancel leaves the score as it was when the chooser opened. The original one-bar actions still inherit the adjacent meter. A tie or [written transition](fretted-transitions.md) across the insertion point protects that boundary on all tracks.
+
+The existing bars action accepts an optional `insert` object on `insertBefore` and `insertAfter`. The two-bar example sends `{"count":2,"meter":{"beats":9,"unit":8}}` in that field. Omitting it keeps the single-bar behavior. The request names the same checked endpoints, revision and operation used by other whole-bar edits. An exact retry cannot insert a second group. Changing a choice requires a new operation.
+
+If a lost reply leaves the result uncertain, follow the bar action prompt. Once the editor confirms that the bars were inserted, a separate prompt can offer to locate the first new bar. Enter checks its position again. Escape keeps the current caret and the inserted bars. Neither choice sends another insertion.
+
 ## Clipboard and identity
 
 [Ties](tie-editing.md) travel with a copied range when both tones are inside it. Paste recreates each internal link with fresh tone identities in the same transaction.

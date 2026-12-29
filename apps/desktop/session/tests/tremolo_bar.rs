@@ -112,7 +112,7 @@ fn preview(host: &mut Host, page: &Json) -> Json {
 }
 
 #[test]
-fn event_width_is_independent_of_notes_and_preview() {
+fn event_width_reaches_eligible_preview_siblings_and_preserves_their_spans() {
     let mut host = Host::default();
     let chord = chord(&mut host);
     let event = &first_chord(&chord)["event"];
@@ -136,13 +136,43 @@ fn event_width_is_independent_of_notes_and_preview() {
     assert_eq!(later["stop"], tone(first_chord(before), 2)["stop"]);
     assert_ne!(later["note"], *note);
     let plan = preview(&mut host, before);
+    let expected_preview = |width: &str| {
+        let mut expected = plan.clone();
+        let holds = expected["holds"].as_array_mut().unwrap();
+        let guitar = &before["score"]["parts"][1]["part"];
+        let (mut doubled, mut shortened) = (false, false);
+        for hold in holds {
+            if hold["part"] == *guitar && hold["start"] == 0 {
+                assert_eq!(hold["velocity"], 80);
+                match hold["key"].as_u64().unwrap() {
+                    60 => {
+                        assert_eq!(hold["vibrato"], "slight");
+                        assert_eq!(hold["end"], 24000);
+                        doubled = true;
+                    }
+                    64 => {
+                        assert!(hold.get("vibrato").is_none());
+                        assert_eq!(hold["end"], 12000);
+                        shortened = true;
+                    }
+                    pitch => panic!("unexpected opening pitch {pitch}"),
+                }
+                hold["tremoloBarVibrato"] = json!(width);
+            }
+        }
+        assert!(doubled && shortened);
+        expected
+    };
     let request = edit(before, 3, vec![mark(event, "wide")]);
     let wide = done(&mut host, request.clone());
     let wide_page = &wide["page"];
     assert_eq!(wide["reply"]["change"]["kind"], "edited");
     assert_eq!(wide["reply"]["change"]["notes"], json!([]));
     assert_eq!(wide["reply"]["change"]["events"], json!([]));
-    assert_eq!(preview(&mut host, wide_page), plan);
+    let played = preview(&mut host, wide_page);
+    let expected = expected_preview("wide");
+    assert_eq!(played["holds"], expected["holds"]);
+    assert_eq!(played, expected);
     let noop = done(&mut host, edit(wide_page, 4, vec![mark(event, "wide")]));
     assert_eq!(noop["reply"]["change"]["kind"], "unchanged");
     assert_eq!(noop["page"], *wide_page);
@@ -151,7 +181,10 @@ fn event_width_is_independent_of_notes_and_preview() {
     assert_eq!(stale["reply"]["result"], "stale");
     assert_eq!(stale["page"], *wide_page);
     let slight = done(&mut host, edit(wide_page, 6, vec![mark(event, "slight")]));
-    assert_eq!(preview(&mut host, &slight["page"]), plan);
+    let played = preview(&mut host, &slight["page"]);
+    let expected = expected_preview("slight");
+    assert_eq!(played["holds"], expected["holds"]);
+    assert_eq!(played, expected);
     let retry = done(&mut host, request);
     assert_eq!(retry["reply"], wide["reply"]);
     assert_eq!(retry["page"], slight["page"]);

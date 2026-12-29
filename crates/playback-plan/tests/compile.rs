@@ -277,21 +277,36 @@ fn strict_overlap_is_transitive_and_adjacent_or_separate_routes_keep_attacks() {
     )
     .unwrap();
     assert_eq!(plan.notes().len(), 7);
-    let actual = plan
-        .holds()
-        .iter()
-        .map(|hold| {
-            let ids = hold
-                .contributors
-                .iter()
-                .map(|&index| plan.notes()[index].segments[0].id.note)
-                .collect::<Vec<_>>();
-            (hold.start, hold.end, hold.route.channel, hold.velocity, ids)
-        })
-        .collect::<Vec<_>>();
+    let details = |holds: &[librecompose_playback_plan::Hold]| {
+        holds
+            .iter()
+            .map(|hold| {
+                let ids = hold
+                    .contributors
+                    .iter()
+                    .map(|&index| plan.notes()[index].segments[0].id.note)
+                    .collect::<Vec<_>>();
+                (hold.start, hold.end, hold.route.channel, hold.velocity, ids)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(plan.holds_with_independent_attacks(|_| false), plan.holds());
+    let independent = plan
+        .holds_with_independent_attacks(|index| plan.notes()[index].segments[0].id.note == id(5));
+    assert_eq!(
+        details(&independent),
+        [
+            (q(0, 1), q(2, 1), 0, 48, vec![id(1), id(3)]),
+            (q(0, 1), q(1, 1), 1, 80, vec![id(6)]),
+            (q(1, 1), q(3, 1), 0, 80, vec![id(5)]),
+            (q(2, 1), q(4, 1), 0, 80, vec![id(7)]),
+            (q(4, 1), q(5, 1), 0, 80, vec![id(4)]),
+            (q(5, 1), q(6, 1), 0, 48, vec![id(2)]),
+        ]
+    );
     // [0,2) and [2,4) overlap [1,3), but share only an endpoint with each other.
     assert_eq!(
-        actual,
+        details(plan.holds()),
         [
             (q(0, 1), q(4, 1), 0, 48, vec![id(1), id(3), id(5), id(7)]),
             (q(0, 1), q(1, 1), 1, 80, vec![id(6)]),

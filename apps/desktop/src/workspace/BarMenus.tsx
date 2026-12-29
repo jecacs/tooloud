@@ -1,8 +1,9 @@
 import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { currentStop, type Editor, type EditorState } from "../editor/editor.ts";
+import { barTarget, currentStop, type Editor, type EditorState } from "../editor/editor.ts";
 import { isMac } from "../editor/keys.ts";
-import type { BarCommand } from "../session/protocol.ts";
+import type { BarCommand, BarInsertion } from "../session/protocol.ts";
 import { command } from "./Frame.tsx";
+import { InsertBarsDialog, type InsertPlacement } from "./InsertBarsDialog.tsx";
 import {
   type EditPassageCommand,
   editPassageCommand,
@@ -29,10 +30,16 @@ const WHOLE_BAR_TRANSFERS = [
 const BAR = [
   { id: "insertBefore", label: "Insert bar before", hint: isMac ? "" : "Insert" },
   { id: "insertAfter", label: "Insert bar after", hint: "" },
+  { id: "chooseInsert", label: "Insert bars…", hint: "" },
   { id: "delete", label: "Delete bars", hint: isMac ? "⌃−" : "Ctrl+Delete" },
 ] as const;
 
-type Item = { readonly id: BarCommand; readonly label: string; readonly hint: string; readonly wholeBars?: boolean };
+type Item = {
+  readonly id: BarCommand | "chooseInsert";
+  readonly label: string;
+  readonly hint: string;
+  readonly wholeBars?: boolean;
+};
 const EDIT_AT_CARET: readonly Item[] = [...EDIT, ...WHOLE_BAR_TRANSFERS];
 
 const TITLES = ["Edit", "Bar"] as const;
@@ -50,6 +57,14 @@ export interface MeasureContext {
 }
 
 type Menu = { readonly kind: Title | "Measure"; readonly from: HTMLElement; readonly x: number; readonly y: number };
+
+interface InsertChoice {
+  readonly editor: Editor;
+  readonly source: EditorState;
+  readonly target: NonNullable<ReturnType<typeof barTarget>>;
+  readonly stillActive: () => boolean;
+  readonly placed: BarDrawingGate;
+}
 
 export const sameBarTarget = (before: EditorState, after: EditorState | null) =>
   before.page.score.session === after?.page.score.session &&
@@ -121,6 +136,8 @@ export function BarMenus({
   drawingGate,
   passageDrawing,
   passageReady,
+  captureActivation,
+  focusScore,
   editingBlocked = false,
   blocked = false,
 }: {
@@ -131,10 +148,13 @@ export function BarMenus({
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly passageDrawing: RefObject<PassageDrawing | null>;
   readonly passageReady: boolean;
+  readonly captureActivation: () => () => boolean;
+  readonly focusScore: () => void;
   readonly editingBlocked?: boolean;
   readonly blocked?: boolean;
 }) {
   const [toolbar, setToolbar] = useState<{ source: EditorState; menu: Menu; bottom: boolean } | null>(null);
+  const [insert, setInsert] = useState<InsertChoice | null>(null);
   const [active, setActive] = useState(0);
   const popup = useRef<HTMLDivElement>(null);
   const titles = useRef(new Map<Title, HTMLButtonElement>());
@@ -161,6 +181,7 @@ export function BarMenus({
     );
   const canUse =
     !blocked &&
+    !insert &&
     (context
       ? !beatBlocked && (context.drawingGate ? context.drawingGate(state) : !editingBlocked)
       : toolbar && toolbar.menu.kind !== "Measure" && titleEnabled(toolbar.menu.kind));
@@ -205,6 +226,10 @@ export function BarMenus({
       close(false);
     }
   }, [menu, opened]);
+
+  useLayoutEffect(() => {
+    if (insert && (blocked || beatBlocked || editor !== insert.editor || !insert.stillActive())) setInsert(null);
+  }, [insert, blocked, beatBlocked, editor]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the menu element is focused only on opening or changing menus
   useLayoutEffect(() => {
@@ -251,6 +276,24 @@ export function BarMenus({
       close(true);
       return;
     }
+    if (item.id === "chooseInsert") {
+      const pointerGate = context?.drawingGate;
+      const gate = pointerGate ?? drawingGate.current;
+      const target = barTarget(live);
+      if (!target || editor.beatCommandsBlocked() || !gate?.(live)) return;
+      const stillActive = captureActivation();
+      const current = (candidate: EditorState | null) =>
+        stillActive() &&
+        menu.from.isConnected &&
+        candidate?.page.voice === live.page.voice &&
+        sameBarTarget(live, candidate) &&
+        (pointerGate !== undefined || drawingGate.current === gate);
+      const placed = (candidate: EditorState | null) =>
+        current(candidate) && !scoreDialogOpen(editor, candidate) && gate(candidate);
+      close(true);
+      setInsert({ editor, source: live, target, stillActive, placed });
+      return;
+    }
     const currentPassage =
       menu.kind === "Edit" && !item.wholeBars ? editPassageCommand(live, item.id, editor.hasPassageClipboard()) : null;
     close(true);
@@ -268,6 +311,13 @@ export function BarMenus({
       editor.setFollowing(false);
       void editor.bars(item.id);
     }
+  }
+
+  function applyInsert(choice: InsertChoice, placement: InsertPlacement, options: BarInsertion) {
+    setInsert(null);
+    if (choice.editor !== editor || !choice.stillActive() || blocked || editor.beatCommandsBlocked()) return;
+    if (choice.placed(editor.state())) focusScore();
+    void editor.bars(placement, { options, placed: choice.placed });
   }
 
   function menuKey(event: KeyboardEvent<HTMLDivElement>) {
@@ -361,13 +411,16 @@ export function BarMenus({
             const label = clearAtCaret ? "Clear bar contents" : item.label;
             const hint = clearAtCaret ? "" : item.hint;
             const passage =
-              menu.kind === "Edit" && state && !wholeBars
+              menu.kind === "Edit" && state && !wholeBars && id !== "chooseInsert"
                 ? editPassageCommand(state, id, beatClipboardPreferred)
                 : null;
             const unavailable = passage
               ? !passageReady || !canPassage[passage]
               : beatBlocked || ((id === "paste" || id === "pasteInsert") && !barPasteReady);
-            const action = !passage && state && state.page.score.parts.length > 1 ? `${label} on all tracks` : label;
+            const action =
+              !passage && id !== "chooseInsert" && state && state.page.score.parts.length > 1
+                ? `${label} on all tracks`
+                : label;
             const key = wholeBars ? `${id}-bars` : id;
             return (
               <button
@@ -389,6 +442,15 @@ export function BarMenus({
             );
           })}
         </div>
+      )}
+      {insert && (
+        <InsertBarsDialog
+          from={insert.target.from}
+          to={insert.target.to}
+          score={insert.source.page.score}
+          onCancel={() => setInsert(null)}
+          onApply={(placement, options) => applyInsert(insert, placement, options)}
+        />
       )}
     </>
   );

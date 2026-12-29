@@ -123,7 +123,12 @@ async function selected(window: Window, string: number, fret: number, shared: st
   expect(await button(window, "Slight vibrato").getAttribute("aria-pressed")).toBe(String(own));
   expect(await inspector(window).getByText(shared, { exact: true }).isVisible()).toBe(true);
   expect(await inspector(window).getByText("Preview pitch", { exact: true }).isVisible()).toBe(true);
-  expect(await inspector(window).getByText("Unchanged", { exact: true }).isVisible()).toBe(true);
+  expect(
+    await inspector(window)
+      .locator("dt", { hasText: /^Preview pitch$/ })
+      .locator("xpath=following-sibling::dd[1]")
+      .innerText(),
+  ).toBe(own ? "Note and tremolo-bar vibrato" : "Tremolo-bar vibrato");
 }
 
 test("the chord's two glyphs and both tone owners remain independent through Copy, Save and Restore", async () => {

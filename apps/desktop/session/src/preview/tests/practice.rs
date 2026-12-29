@@ -182,6 +182,73 @@ fn exact_loop_peak_detects_the_sixty_fifth_voice_and_normalizes_sixty_four() {
 }
 
 #[test]
+fn an_expressive_loop_rejects_a_sixty_fifth_exact_voice_at_original_speed() {
+    use librecompose_project_core::FrettedVibrato;
+
+    let timeline = short_timeline(&[6], &[(1, 1), (1, 1), (6, 5), (1, 5), (3, 1), (1, 5)]);
+    for count in [63, 64] {
+        let mut parts = unison_parts(count, Some(FrettedVibrato::Slight));
+        parts.push(part(
+            14,
+            InstrumentAssignment::piano(),
+            &[voice(
+                1,
+                [event(14, 1, 3, NoteValue::Half, &[pitched(65, Step::E)])],
+            )],
+        ));
+        let score = project(timeline.clone(), &parts, &[]);
+        let rendered = compile(&score, 44_100).unwrap();
+        assert_eq!(rendered.holds[0].end, 3);
+        assert_eq!(rendered.holds[count].start, 3);
+        assert_eq!(peak(&rendered.holds).unwrap(), count);
+        let (mut host, page) = open(score, 1);
+        let looping = scoped(&mut host, &page, 44_100, 100, 1, Some(1));
+        if count == 64 {
+            assert_eq!(looping["error"]["reason"], "previewLimit");
+            assert!(looping.get("ok").is_none());
+        } else {
+            assert_eq!(looping["ok"]["practice"]["mode"], "fractional");
+            assert_eq!(looping["ok"]["practice"]["peak"], 64);
+            assert_eq!(
+                looping["ok"]["practice"]["phase"]["holds"][count],
+                json!([3, 4])
+            );
+        }
+    }
+}
+
+#[test]
+fn a_later_short_hold_preserves_compatibility_only_for_the_plain_control() {
+    use librecompose_project_core::{FrettedVibrato, NoteContent};
+
+    for mark in [None, Some(FrettedVibrato::Slight)] {
+        let note = Note::new(
+            NoteId::new(1).unwrap(),
+            NoteContent::Fretted(guitar_tone(1, 0).with_vibrato(mark)),
+        );
+        let score = project(
+            short_timeline(&[4], &[(3, 10), (13, 10), (1, 1), (1, 2)]),
+            &[part(
+                1,
+                InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+                &[voice(1, [event(1, 1, 1, NoteValue::Quarter, &[note])])],
+            )],
+            &[],
+        );
+        let (mut host, page) = open(score, 1);
+        let result = scoped(&mut host, &page, 44_100, 100, 1, Some(1));
+        if mark.is_some() {
+            assert_eq!(result["error"]["reason"], "previewShortHold");
+            assert!(result.get("ok").is_none());
+        } else {
+            assert_eq!(result["ok"]["practice"]["mode"], "compatibility");
+            assert_eq!(result["ok"]["holds"][0]["end"], 2);
+            assert!(result["ok"]["practice"].get("phase").is_none());
+        }
+    }
+}
+
+#[test]
 fn a_hold_just_outside_a_rounded_boundary_keeps_the_unequal_phase() {
     let (mut host, page) = open(
         short_score(
@@ -1351,6 +1418,34 @@ fn running_click_reserves_one_voice_from_the_authoritative_peak() {
                 running["error"]["reason"], "previewClickVoices",
                 "{running}"
             );
+        }
+    }
+}
+
+#[test]
+fn running_click_reserves_the_sixty_fourth_voice_for_marked_holds() {
+    use librecompose_project_core::FrettedVibrato;
+
+    for count in [63, 64] {
+        let score = project(
+            timeline(1),
+            &unison_parts(count, Some(FrettedVibrato::Wide)),
+            &[],
+        );
+        let (mut host, page) = open(score, 1);
+        let count_in = scoped_click(&mut host, &page, 48_000, 1, Some(1), "countIn");
+        assert_eq!(count_in["ok"]["practice"]["peak"], count);
+        assert_eq!(count_in["ok"]["holds"].as_array().unwrap().len(), count);
+        let running = scoped_click(&mut host, &page, 48_000, 1, Some(1), "both");
+        if count == 63 {
+            assert_eq!(running["ok"]["practice"]["peak"], 63);
+            assert_eq!(
+                running["ok"]["practice"]["beats"],
+                json!([[0, 24_000, 48_000, 72_000]])
+            );
+        } else {
+            assert_eq!(running["error"]["reason"], "previewClickVoices");
+            assert!(running.get("ok").is_none());
         }
     }
 }

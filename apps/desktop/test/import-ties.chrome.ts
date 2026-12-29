@@ -130,17 +130,27 @@ function writtenOccurrences(page: Page) {
   const position = (name: string | undefined) => {
     if (name === undefined) return undefined;
     const at = locations.get(name);
-    if (!at) throw new Error("A tie references a tone outside the written exercise.");
+    if (!at) throw new Error("A relationship references a tone outside the written exercise.");
     return at;
   };
-  return occurrences.map(({ value, tone: { note, tieFrom, tieTo, tieCandidate, ...tone } }) => ({
-    at: position(note),
-    value,
-    ...tone,
-    tieFrom: position(tieFrom),
-    tieTo: position(tieTo),
-    tieCandidate: position(tieCandidate),
-  }));
+  const transition = <Link extends { readonly note: string }>(relation: Link | undefined) =>
+    relation && { ...relation, note: position(relation.note) };
+  return occurrences.map(
+    ({
+      value,
+      tone: { note, tieFrom, tieTo, tieCandidate, transitionFrom, transitionTo, transitionCandidate, ...tone },
+    }) => ({
+      at: position(note),
+      value,
+      ...tone,
+      tieFrom: position(tieFrom),
+      tieTo: position(tieTo),
+      tieCandidate: position(tieCandidate),
+      transitionFrom: transition(transitionFrom),
+      transitionTo: transition(transitionTo),
+      transitionCandidate: transition(transitionCandidate),
+    }),
+  );
 }
 
 function checkChain(page: Page) {
@@ -159,6 +169,21 @@ function checkChain(page: Page) {
     expect(neighbor.tieTo).toBeUndefined();
   }
   return high;
+}
+
+function checkReopenedNeighborCandidate(page: Page, destinationFret: number) {
+  const attacks = tones(page);
+  const other = attacks.filter(({ stop }) => stop?.string === 2);
+  expect(other.map(({ stop }) => stop?.fret)).toEqual([1, destinationFret]);
+  const [from, to] = other;
+  if (!from || !to) throw new Error("Missing both untied tones on string 2.");
+  expect(attacks.filter(({ transitionFrom, transitionTo }) => transitionFrom || transitionTo)).toEqual([]);
+  expect(
+    attacks
+      .filter(({ transitionCandidate }) => transitionCandidate)
+      .map(({ note, transitionCandidate }) => ({ note, transitionCandidate })),
+  ).toEqual([{ note: from.note, transitionCandidate: { note: to.note, ascending: true } }]);
+  return to.note;
 }
 
 async function answer<T>(response: Response) {
@@ -264,6 +289,7 @@ test("edits and reopens only the indicated tones of reordered cross-bar chords a
     const edited = await window.change("2", "Enter");
     expect(checkChain(edited.page)).toEqual(high);
     expect(tones(edited.page).find(({ note }) => note === other[1]?.note)?.stop).toEqual({ string: 2, fret: 2 });
+    const candidate = checkReopenedNeighborCandidate(edited.page, 2);
     expect(tones((await window.change(shortcuts.undo)).page)).toEqual(tones(initial));
     expect(tones((await window.change(shortcuts.redo)).page)).toEqual(tones(edited.page));
 
@@ -280,6 +306,9 @@ test("edits and reopens only the indicated tones of reordered cross-bar chords a
       expect(reopened.page.score.session).not.toBe(initial.score.session);
       expect(reopened.page.canUndo).toBe(false);
       checkChain(reopened.page);
+      expect(checkReopenedNeighborCandidate(reopened.page, 2)).not.toBe(candidate);
+      const previousNames = new Set(tones(edited.page).map(({ note }) => note));
+      expect(tones(reopened.page).every(({ note }) => !previousNames.has(note))).toBe(true);
       expect(writtenOccurrences(reopened.page)).toEqual(writtenOccurrences(edited.page));
       expect(fresh.complaints).toEqual([]);
     } finally {

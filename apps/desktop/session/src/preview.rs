@@ -1,20 +1,22 @@
 //! Compiles the committed snapshot for the desktop's local MIDI preview.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use librecompose_playback_plan::{
-    Diagnostic, Error, Hold as PlannedHold, MAX_INPUT_ENTRIES, PartRoute, PerformedNote, Route,
-    ScorePlan, Slot,
+    Diagnostic, Error, Hold as PlannedHold, PartRoute, PerformedNote, Route, ScorePlan, Slot,
 };
 use librecompose_project_core::{OutputFrame, PartId, Project, SampleRate, SessionId};
 use serde::{Deserialize, Serialize};
 
 use crate::CallError;
 use crate::names::Table;
+use crate::protocol::Vibrato;
 
 mod beats;
 mod context;
 mod cursor;
+mod expressions;
 mod practice;
 mod timing;
 
@@ -33,15 +35,18 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // Frames have nine digits, authored quarter rates 40 characters and local
 // positions 41. A finite JSON float uses at most 24 bytes. A phase token has
 // at most 16 digits. Header room covers the bounded session/revision names,
-// both wrappers and all array fields. Four nine-digit frames, three inner
+// both wrappers and all array fields. A hold with both optional `slight`
+// fields is the largest at 198 bytes including its separator. It has no
+// `dead` flag. Four nine-digit frames, three inner
 // commas, brackets and an outer separator cost 42 bytes per performed bar.
 // Optional beat counts add a digit and a separator per performed bar, plus
 // 16 bytes for their key, colon, brackets and outer separator.
 // Four sixteen-digit phase tokens cost 70 bytes per selected loop bar.
 // Each list has a construction bound.
 const _: () = assert!(
-    2_048
-        + 162 * MAX_HOLDS
+    1 // terminal LF
+        + 2_048
+        + 198 * MAX_HOLDS
         + (51 + 44 + 3) * MAX_BARS
         + 55 * context::MAX_CUTS
         + 81 * cursor::MAX_PAIRS
@@ -127,6 +132,7 @@ pub struct Preview {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Hold {
     part: String,
     key: u8,
@@ -135,6 +141,16 @@ struct Hold {
     end: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     dead: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vibrato: Option<Vibrato>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tremolo_bar_vibrato: Option<Vibrato>,
+}
+
+impl Hold {
+    fn has_expression(&self) -> bool {
+        self.vibrato.is_some() || self.tremolo_bar_vibrato.is_some()
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -186,28 +202,7 @@ pub(crate) fn prepare(
         return Err(limit("10 minutes"));
     }
     let end_frame = frame(end)?;
-    let mut parts = Vec::new();
-    for (index, note) in project.describe_notes().enumerate() {
-        if index == MAX_INPUT_ENTRIES {
-            return Err(limit("65,536 written notes"));
-        }
-        if timeline.occurrences_of(note.position.measure()).len() == 0 {
-            continue;
-        }
-        if note.sounding().is_none() {
-            return Err(CallError::new(
-                "previewPercussion",
-                "MIDI preview cannot play unpitched percussion.",
-            ));
-        }
-        // The core visits all notes of each part together, in score order.
-        if parts.last() != Some(&note.part) {
-            parts.push(note.part);
-        }
-        if parts.len() > MAX_PARTS {
-            return Err(limit("32 sounding parts"));
-        }
-    }
+    let (parts, written_expressions) = expressions::inputs(project)?;
     let routes = parts
         .into_iter()
         .zip(
@@ -244,13 +239,20 @@ pub(crate) fn prepare(
         };
         return Err(CallError::new(refusal.0, refusal.1));
     }
-    if plan.holds().is_empty() {
+    let performed_expressions = expressions::performed(plan.notes(), &written_expressions)?;
+    let planned = match &performed_expressions {
+        Some(gestures) => {
+            Cow::Owned(plan.holds_with_independent_attacks(|index| !gestures[index].is_plain()))
+        }
+        None => Cow::Borrowed(plan.holds()),
+    };
+    if planned.is_empty() {
         return Err(CallError::new(
             "previewEmpty",
             "There are no sounding notes to preview.",
         ));
     }
-    if plan.holds().len() > MAX_HOLDS {
+    if planned.len() > MAX_HOLDS {
         return Err(limit("16,384 note holds"));
     }
     let part_by_route: HashMap<_, _> = routes
@@ -263,11 +265,15 @@ pub(crate) fn prepare(
 
     // The local noise burst can finish before the score plan's musical release.
     let stroke_frames = rate.hertz() * DEAD_STROKE_MILLISECONDS / 1_000;
-    let holds = plan
-        .holds()
+    let holds = planned
         .iter()
         .map(|hold| {
             let part = origin(hold, plan.notes(), &part_by_route)?;
+            let gesture = performed_expressions
+                .as_ref()
+                .map_or_else(expressions::Widths::default, |gestures| {
+                    gestures[hold.contributors[0]]
+                });
             let start = placement.planned(hold.start, hold.first_frame)?;
             let end = placement.planned(hold.end, hold.end_frame)?;
             Ok(Hold {
@@ -281,6 +287,8 @@ pub(crate) fn prepare(
                     end
                 },
                 dead: hold.dead,
+                vibrato: gesture.note,
+                tremolo_bar_vibrato: gesture.bar,
             })
         })
         .collect::<Result<Vec<_>, CallError>>()?;
@@ -316,7 +324,7 @@ pub(crate) fn prepare(
                     timing: &placement,
                     positions: &positions,
                     bars: &bars,
-                    planned: plan.holds(),
+                    planned: &planned,
                     holds: &holds,
                     stroke_frames,
                     peak,

@@ -245,6 +245,20 @@ impl ScorePlan {
         &self.holds
     }
 
+    /// Projects holds for a consumer that needs some attacks to sound independently.
+    ///
+    /// The predicate receives the index in [`Self::notes`]. A selected attack
+    /// keeps its own span and cannot extend or absorb a grouped hold. Other
+    /// pitched attacks still group on strict overlap within their route and
+    /// key. Dead strokes always remain independent. The plan's original
+    /// holds and suppression diagnostics are unchanged.
+    pub fn holds_with_independent_attacks(
+        &self,
+        mut independent: impl FnMut(usize) -> bool,
+    ) -> Vec<Hold> {
+        compile::holds(&self.notes, |index| !independent(index), |_, _| {})
+    }
+
     pub fn clips(&self) -> &[PlacedClip] {
         &self.clips
     }

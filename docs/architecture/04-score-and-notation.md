@@ -16,6 +16,13 @@ flowchart TB
     R --> N
     R --> T
     A --> D["Attack, release and pitched or unpitched output"]
+    D --> V1["Desktop preview groups only overlapping plain pitches"]
+    E["Ordinary attack"] --> G
+    E --> W["Shared tremolo-bar width"]
+    W --> V1
+    G --> V2["Individual note width"]
+    V2 --> V1
+    V1 --> V3["Separate pitch control per marked voice"]
     V --> N["Notation E5"]
     V --> T["TAB string 1, fret 0"]
     V --> P["Playback MIDI 64"]
@@ -30,7 +37,9 @@ A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and 
 
 A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-core.md), [Let ring](../compatibility/let-ring-core.md), [five articulations](../compatibility/fretted-articulation-core.md) and [written vibrato](../compatibility/note-vibrato.md). Each string in a chord has its own choice. The ordinary event separately owns any [tremolo-bar vibrato](../compatibility/tremolo-bar-vibrato.md) shared by the attack. The [plan compiler](../compatibility/articulation-playback.md) determines emphasis and release per tone. It keeps Dead strokes separate from overlapping pitched holds. The written duration and fingering stay on the original tone.
 
-A [written fretted transition](../compatibility/fretted-transitions.md) connects two existing note identities in the same bar and voice. The score owns the directed pair and its kind. The two drawings share the checked endpoints. Playback keeps the original attacks. Copying a complete pair connects the fresh identities created by the copy. A [qualified vibrato import](../compatibility/gp-vibrato.md) assigns each mark to its written occurrence before the project opens.
+A [written fretted transition](../compatibility/fretted-transitions.md) connects two existing note identities in one voice, inside a bar or across an exact adjacent boundary. The score owns the directed pair and its kind. The two drawings share the checked endpoints. Playback keeps the original attacks. Copying a complete pair connects the fresh identities created by the copy. A [qualified vibrato import](../compatibility/gp-vibrato.md) assigns each mark to its written occurrence before the project opens.
+
+The [desktop preview](../compatibility/vibrato-preview.md) resolves performed note and event widths before it groups equal pitches. It uses the same projected order for sounding voices and recurring loop edges. The native plan still exposes its original hold sequence. During a cross-bar edit both endpoint cells contribute freshness. A surviving partner read does not replace that partner’s cell when independent work is applied. [Blank-bar insertion](../compatibility/measure-session.md#insert-several-blank-bars) checks the boundary across the shared grid.
 
 ## Invalid structure and conflicting fingering differ
 

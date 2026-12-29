@@ -21,7 +21,7 @@ use super::{
     gp::{
         MAX_PROJECTION, dynamics, pair,
         ties::{GpTies, proof_error as tie_proof_issue},
-        vibrato,
+        transitions, vibrato,
     },
     gpif_major,
 };
@@ -61,13 +61,21 @@ impl From<Rational> for Fraction {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct ScoreData {
     pub bars: Vec<Bar>,
     pub parts: Vec<PartData>,
     pub tempos: Vec<TempoData>,
+    #[serde(
+        default,
+        deserialize_with = "transitions::object_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub gp_transitions: Vec<transitions::Link>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct Bar {
     pub number: String,
     pub beats: u8,
@@ -85,6 +93,7 @@ impl Bar {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct PartData {
     pub staves: Vec<StaffData>,
     pub tuning: Vec<Pitch>,
@@ -102,6 +111,7 @@ pub(in crate::import) struct Sound {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct StaffData {
     pub voices: BTreeMap<u8, Vec<EventData>>,
     pub clefs: Vec<(u16, Fraction, ClefData)>,
@@ -644,6 +654,12 @@ pub(in crate::import) struct GpQualification {
     pub changing_dynamics: Option<dynamics::Proof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_vibrato: Option<vibrato::Proof>,
+    #[serde(
+        default,
+        deserialize_with = "transitions::optional_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub written_transitions: Option<transitions::Proof>,
 }
 
 impl GpQualification {
@@ -1212,6 +1228,7 @@ struct Allocation {
     ties: Vec<Tie>,
     tie_locations: Vec<(Location, bool)>,
     associations: Vec<Association>,
+    transition_notes: Option<HashMap<(Location, u8), NoteId>>,
     events: usize,
 }
 
@@ -1300,6 +1317,14 @@ fn voices(
             let mut notes = Vec::new();
             for source in event.notes {
                 let id = core(NoteId::new(alloc.id()))?;
+                if let Some(notes) = &mut alloc.transition_notes {
+                    let stop = source
+                        .stop
+                        .ok_or_else(|| transitions::proof_issue(Some(source.location)))?;
+                    if notes.insert((source.location, stop.string), id).is_some() {
+                        return Err(transitions::proof_issue(Some(source.location)));
+                    }
+                }
                 alloc.associations.push(Association {
                     note: id,
                     event: event_id,
@@ -1471,6 +1496,23 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let transition_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.written_transitions.as_ref());
+    let transition_claims = candidate
+        .report
+        .capabilities
+        .iter()
+        .filter(|name| *name == transitions::CAPABILITY)
+        .count();
+    if transition_claims != usize::from(transition_proof.is_some())
+        || data.gp_transitions.is_empty() == transition_proof.is_some()
+    {
+        return Err(transitions::proof_issue(None));
+    }
+    if let Some((proof, qualification)) = transition_proof.zip(qualification.as_ref()) {
+        proof.check(&data, &candidate.report, qualification)?;
+    }
     let gp_source = !matches!(
         candidate.source().format,
         SourceFormat::MusicXml | SourceFormat::Mxl
@@ -1565,6 +1607,9 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if transition_proof.is_some() => {
+                return Err(transitions::proof_issue(location));
+            }
             Err(location) if vibrato_proof.is_some() => {
                 return Err(vibrato::proof_issue(location));
             }
@@ -1623,7 +1668,10 @@ pub(in crate::import) fn project(
         part_display(candidate);
     }
     let mut parts = Vec::new();
-    let mut alloc = Allocation::default();
+    let mut alloc = Allocation {
+        transition_notes: transition_proof.map(|_| HashMap::new()),
+        ..Allocation::default()
+    };
     for (part_index, part) in data.parts.into_iter().enumerate() {
         if part.staves.is_empty() || part.staves.len() > STAFF_LIMIT {
             return Err(Issue::new(
@@ -1743,6 +1791,12 @@ pub(in crate::import) fn project(
     }
     let project_id = core(ProjectId::new(alloc.id()))?;
     let score = core(core(Score::new(parts))?.with_ties(alloc.ties))?;
+    let score = if let Some((proof, notes)) = transition_proof.zip(alloc.transition_notes.as_ref())
+    {
+        core(score.with_transitions(proof.bind(notes)?))?
+    } else {
+        score
+    };
     let mut project = core(Project::new(project_id, timeline, Some(score)))?;
     let locations: HashMap<_, _> = alloc
         .associations
@@ -1881,10 +1935,17 @@ pub(in crate::import) fn project(
             );
         }
     }
+    if transition_proof.is_some() && candidate.report.editable {
+        candidate.warning(
+            "gpTransitionPreview",
+            "Written transitions are preserved. Preview keeps a separate attack at each endpoint.",
+            None,
+        );
+    }
     if vibrato_proof.is_some() && candidate.report.editable {
         candidate.warning(
             "gpVibratoPreview",
-            "Written vibrato is preserved on its notes and attacks. It leaves preview pitch unchanged.",
+            "Written vibrato is preserved on its notes and attacks. It modulates preview pitch on sounding tones.",
             None,
         );
     }

@@ -12,7 +12,7 @@ SCORE = "Content/score.gpif"
 SECTOR = 4096
 
 
-def make_xml(modern, reverse):
+def make_xml(modern, reverse, compound=False):
     if modern:
         with ZipFile(HERE.parent / "dynamics/explicit-levels.gp") as archive:
             root = ET.fromstring(archive.read(SCORE))
@@ -57,6 +57,10 @@ def make_xml(modern, reverse):
 
     rhythms = root.find("Rhythms")
     rhythms[:] = [rhythms.find("Rhythm[@id='0']")]
+    if compound:
+        for time in root.findall("./MasterBars/MasterBar/Time"):
+            time.text = "12/8"
+        ET.SubElement(rhythms[0], "AugmentationDot", count="1")
     beats = root.find("Beats")
     beats[:] = []
     for index, refs, dynamic, width in (
@@ -131,11 +135,15 @@ def bcfz(image):
 
 
 def main():
-    for reverse, name in ((False, "mixed-reused"), (True, "mixed-reversed")):
+    for reverse, compound, name in (
+        (False, False, "mixed-reused"),
+        (True, False, "mixed-reversed"),
+        (True, True, "compound-reversed"),
+    ):
         with ZipFile(HERE / f"{name}.gp", "w") as archive:
             archive.writestr(ZipInfo("VERSION"), b"7.0")
-            archive.writestr(ZipInfo(SCORE), make_xml(modern=True, reverse=reverse))
-        legacy = bcfs(make_xml(modern=False, reverse=reverse))
+            archive.writestr(ZipInfo(SCORE), make_xml(modern=True, reverse=reverse, compound=compound))
+        legacy = bcfs(make_xml(modern=False, reverse=reverse, compound=compound))
         (HERE / f"{name}-bcfs.gpx").write_bytes(legacy)
         (HERE / f"{name}-bcfz.gpx").write_bytes(bcfz(legacy))
 

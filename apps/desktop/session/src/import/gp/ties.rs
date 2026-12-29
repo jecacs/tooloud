@@ -87,7 +87,7 @@ pub(super) fn source_error(message: &'static str, at: Location) -> Issue {
     problem("gpTie", message).at(at)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Address {
     part: u16,
@@ -110,7 +110,7 @@ impl Address {
         }
     }
 
-    fn location(self) -> Location {
+    pub(super) fn location(self) -> Location {
         Location {
             part: self.part,
             staff: self.staff,
@@ -118,6 +118,10 @@ impl Address {
             measure: self.measure,
             element: self.beat,
         }
+    }
+
+    pub(super) fn string(self) -> u8 {
+        self.string
     }
 
     fn same_lane(self, other: Self) -> bool {

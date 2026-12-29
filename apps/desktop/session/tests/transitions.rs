@@ -158,6 +158,242 @@ fn read(host: &mut Host, page: &Json, view: Json) -> Json {
     )
 }
 
+fn at_window(first: usize, count: usize) -> Json {
+    let mut view = window();
+    view["first"] = json!(first);
+    view["count"] = json!(count);
+    view
+}
+
+#[test]
+fn cross_bar_transition_keeps_distinct_attacks_and_a_real_gap_is_ineligible() {
+    let mut host = Host::default();
+    let blank = open(&mut host);
+    let entered = done(
+        &mut host,
+        &edit(
+            &blank,
+            1,
+            vec![
+                fret(&blank, 0, "3", 1, 0),
+                fret(&blank, 1, "0", 1, 3),
+                fret(&blank, 2, "2", 1, 5),
+                fret(&blank, 3, "0", 1, 7),
+            ],
+        ),
+    );
+    let page = &entered["page"];
+    let from = &tone(page, 0, 3, 1)["note"];
+    let to = &tone(page, 1, 0, 1)["note"];
+    let across_gap = tone(page, 2, 2, 1);
+    assert!(across_gap.get("transitionCandidate").is_none());
+    assert!(page["score"]["measures"][2].get("actualLength").is_none());
+    refused(
+        &mut host,
+        page,
+        &edit(
+            page,
+            2,
+            vec![transition(
+                &across_gap["note"],
+                &tone(page, 3, 0, 1)["note"],
+                "shiftSlide",
+            )],
+        ),
+        "transitionTarget",
+    );
+    let marked = done(
+        &mut host,
+        &edit(page, 2, vec![transition(from, to, "hammerOn")]),
+    );
+    let marked = &marked["page"];
+    assert_eq!(page["score"]["measures"][0]["actualLength"], "4");
+    assert!(page["score"]["measures"][1].get("actualLength").is_none());
+    assert_eq!(
+        tone(page, 0, 3, 1)["transitionCandidate"],
+        json!({"note":to,"ascending":true})
+    );
+    assert_eq!(
+        tone(marked, 0, 3, 1)["transitionTo"],
+        json!({"note":to,"kind":"hammerOn"})
+    );
+    assert_eq!(
+        tone(marked, 1, 0, 1)["transitionFrom"],
+        json!({"note":from,"kind":"hammerOn"})
+    );
+    let preview = ok(
+        &mut host,
+        &json!({"call":"preview","session":marked["score"]["session"],
+        "revision":marked["score"]["revision"],"rate":48000}),
+    );
+    let attacks: Vec<_> = preview["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hold| json!([hold["key"], hold["start"], hold["end"]]))
+        .collect();
+    assert_eq!(
+        attacks[..2],
+        [json!([64, 72000, 96000]), json!([67, 96000, 120000])]
+    );
+}
+
+#[test]
+fn a_note_named_in_an_edit_acknowledgment_keeps_its_ordinary_authority_while_clipped() {
+    let mut host = Host::default();
+    let blank = open(&mut host);
+    let mut enter = edit(
+        &blank,
+        1,
+        vec![fret(&blank, 0, "3", 1, 0), fret(&blank, 1, "0", 1, 3)],
+    );
+    enter["page"] = at_window(1, 1);
+    let receipt = done(&mut host, &enter);
+    let page = &receipt["page"];
+    assert_eq!(page["score"]["measures"].as_array().unwrap().len(), 1);
+    let from = tone(page, 0, 3, 1);
+    let to = &receipt["reply"]["change"]["notes"][1];
+    assert!(to.is_string());
+    assert_eq!(
+        from["transitionCandidate"],
+        json!({"note":to,"ascending":true,"clipped":true})
+    );
+
+    let mut mark = edit(
+        page,
+        2,
+        vec![json!({"do":"setLetRing","note":to,"enabled":true})],
+    );
+    mark["page"] = at_window(1, 1);
+    let marked = done(&mut host, &mark);
+    assert!(
+        tone(&marked["page"], 0, 3, 1)
+            .get("transitionCandidate")
+            .is_none()
+    );
+    let next = read(&mut host, &marked["page"], at_window(2, 1));
+    assert_eq!(tone(&next, 0, 0, 1)["note"], *to);
+    assert_eq!(tone(&next, 0, 0, 1)["letRing"], true);
+}
+
+#[test]
+fn page_boundary_admits_only_the_current_outgoing_partner_and_preserves_receipts() {
+    let mut host = Host::default();
+    let blank = ok(
+        &mut host,
+        &json!({"call":"open","score":"guitarDuo","page":at_window(16,2)}),
+    );
+    let mut enter = edit(
+        &blank,
+        3,
+        vec![
+            fret(&blank, 0, "3", 1, 5),
+            fret(&blank, 1, "0", 1, 0),
+            fret(&blank, 1, "1", 1, 3),
+        ],
+    );
+    enter["page"] = at_window(16, 2);
+    let both = done(&mut host, &enter)["page"].clone();
+    let (from, to, wrong) = (
+        &tone(&both, 0, 3, 1)["note"],
+        &tone(&both, 1, 0, 1)["note"],
+        &tone(&both, 1, 1, 1)["note"],
+    );
+    let edge = |page: &Json, view: Json, op, start: &Json, end: &Json, kind| {
+        let mut request = edit(page, op, vec![transition(start, end, kind)]);
+        request["page"] = view;
+        request
+    };
+    let ahead = read(&mut host, &both, at_window(1, 16));
+    assert_eq!(ahead["score"]["measures"][15]["number"], 16);
+    assert_eq!(ahead["score"]["measures"][15]["actualLength"], "4");
+    assert_eq!(
+        tone(&ahead, 15, 3, 1)["transitionCandidate"],
+        json!({"note":to,"ascending":false,"clipped":true})
+    );
+    let before_source = read(&mut host, &both, at_window(1, 15));
+    assert!(
+        before_source["score"]["measures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|bar| bar.get("actualLength").is_none())
+    );
+    refused(
+        &mut host,
+        &ahead,
+        &edge(&ahead, at_window(1, 16), 4, from, wrong, "off"),
+        "transitionTarget",
+    );
+    let stale = edge(&blank, at_window(1, 16), 4, from, to, "pullOff");
+    assert_eq!(ok(&mut host, &stale)["reply"]["result"], "stale");
+    let original = edge(&ahead, at_window(1, 16), 4, from, to, "pullOff");
+    let accepted = done(&mut host, &original);
+    let marked = &accepted["page"];
+    assert_eq!(
+        tone(marked, 15, 3, 1)["transitionTo"],
+        json!({"note":to,"kind":"pullOff","ascending":false})
+    );
+
+    let behind = read(&mut host, marked, at_window(17, 1));
+    assert_eq!(behind["score"]["measures"][0]["number"], 17);
+    assert!(behind["score"]["measures"][0].get("actualLength").is_none());
+    assert_eq!(
+        tone(&behind, 0, 0, 1)["transitionFrom"],
+        json!({"note":from,"kind":"pullOff","ascending":false})
+    );
+    refused(
+        &mut host,
+        &behind,
+        &edge(&behind, at_window(17, 1), 5, from, to, "off"),
+        "transitionTarget",
+    );
+    let chain = done(
+        &mut host,
+        &edge(&behind, at_window(17, 1), 5, to, wrong, "hammerOn"),
+    );
+    let middle = tone(&chain["page"], 0, 0, 1);
+    assert_eq!(
+        middle["transitionFrom"],
+        json!({"note":from,"kind":"pullOff","ascending":false})
+    );
+    assert_eq!(
+        middle["transitionTo"],
+        json!({"note":wrong,"kind":"hammerOn"})
+    );
+    let ahead = read(&mut host, &chain["page"], at_window(1, 16));
+    let cleared = done(
+        &mut host,
+        &edge(&ahead, at_window(1, 16), 6, from, to, "off"),
+    );
+    assert!(
+        tone(&cleared["page"], 15, 3, 1)
+            .get("transitionTo")
+            .is_none()
+    );
+    let retry = done(&mut host, &original);
+    assert_eq!(retry["reply"], accepted["reply"]);
+    assert_eq!(retry["page"], cleared["page"]);
+    refused(
+        &mut host,
+        &retry["page"],
+        &edge(&ahead, at_window(1, 16), 4, from, to, "off"),
+        "operationConflict",
+    );
+
+    let mut undo = submit(&cleared["page"], 7, json!({"do":"undo"}));
+    undo["page"] = at_window(16, 2);
+    let undone = done(&mut host, &undo);
+    assert_eq!(
+        tone(&undone["page"], 0, 3, 1)["transitionTo"],
+        json!({"note":to,"kind":"pullOff"})
+    );
+    assert_eq!(
+        tone(&undone["page"], 1, 0, 1)["transitionFrom"],
+        json!({"note":from,"kind":"pullOff"})
+    );
+}
+
 fn assert_link(page: &Json, bar: usize, first: usize, second: usize, kind: &str) {
     let head = tone(page, bar, first, 1);
     let tail = tone(page, bar, second, 1);
@@ -598,12 +834,80 @@ fn beat_transfers_omit_partial_copy_refuse_destructive_splits_and_rebind_full_pa
     );
     let full_token = &full["beatClipboard"]["token"];
     let changed = set(&mut host, source, 6, "hammerOn");
-    let split = ok(&mut host, &paste(&changed, 7, 2, "3", full_token, false));
-    assert_eq!(split["reply"]["refusal"]["reason"], "beatTransitionFit");
+    let split = ok(&mut host, &paste(&changed, 7, 2, "7/2", full_token, false));
+    assert_eq!(split["reply"]["refusal"]["reason"], "beatPasteFit");
     assert_eq!(split["page"], changed);
     assert_eq!(split["beatClipboard"], full["beatClipboard"]);
 
-    let placed = done(&mut host, &paste(&changed, 7, 2, "1", full_token, false));
+    let crossing = done(&mut host, &paste(&changed, 7, 2, "3", full_token, false));
+    let pasted = &crossing["page"];
+    let from = tone(pasted, 1, 3, 1);
+    let to = tone(pasted, 2, 0, 1);
+    assert_ne!(from["note"], *pair(&changed).0);
+    assert_ne!(to["note"], *pair(&changed).1);
+    assert_eq!(
+        from["transitionTo"],
+        json!({"note":to["note"],"kind":"legatoSlide"})
+    );
+    assert_eq!(
+        to["transitionFrom"],
+        json!({"note":from["note"],"kind":"legatoSlide"})
+    );
+
+    let tail = json!({"bar":bar(pasted,3),"onset":"0","event":cell(pasted,2,0,0)["event"]});
+    let mut partial = scope(pasted);
+    partial["from"] = tail.clone();
+    partial["to"] = tail;
+    let cut = ok(
+        &mut host,
+        &beats(
+            pasted,
+            20,
+            json!({"command":"cut","range":partial,"previous":full_token}),
+        ),
+    );
+    assert_eq!(cut["reply"]["refusal"]["reason"], "beatTransitionBoundary");
+    assert_eq!(cut["page"], *pasted);
+    assert_eq!(cut["beatClipboard"], full["beatClipboard"]);
+    let single = done(
+        &mut host,
+        &beats(
+            pasted,
+            20,
+            json!({"command":"copy","range":partial,"previous":full_token}),
+        ),
+    );
+    let single_token = &single["beatClipboard"]["token"];
+    let isolated = done(&mut host, &paste(pasted, 21, 4, "0", single_token, false));
+    assert!(
+        tone(&isolated["page"], 3, 0, 1)
+            .get("transitionFrom")
+            .is_none()
+    );
+    let undone = done(
+        &mut host,
+        &submit(&isolated["page"], 22, json!({"do":"undo"})),
+    );
+    assert_eq!(undone["page"]["score"]["parts"], pasted["score"]["parts"]);
+
+    let mut complete = partial;
+    complete["from"] = json!({"bar":bar(pasted,2),"onset":"3","event":cell(pasted,1,0,3)["event"]});
+    let intact = done(
+        &mut host,
+        &beats(
+            &undone["page"],
+            23,
+            json!({"command":"copy","range":complete,"previous":single_token}),
+        ),
+    );
+    let full_token = &intact["beatClipboard"]["token"];
+    let undone = done(
+        &mut host,
+        &submit(&intact["page"], 24, json!({"do":"undo"})),
+    );
+    let changed = &undone["page"];
+
+    let placed = done(&mut host, &paste(changed, 25, 2, "1", full_token, false));
     let placed_page = &placed["page"];
     assert_link(placed_page, 0, 0, 1, "hammerOn");
     assert_link(placed_page, 1, 1, 2, "legatoSlide");
@@ -662,6 +966,102 @@ fn whole_bar_cut_paste_and_duplicate_restore_each_internal_link_once() {
     let copied = &tone(result, 2, 0, 1)["note"];
     assert_ne!(copied, duplicated);
     assert_ne!(copied, pair(&marked).0);
+}
+
+fn second_track_tone(page: &Json, bar: usize, index: usize) -> &Json {
+    &page["score"]["parts"][1]["staves"][0]["bars"][bar]["voices"][0]["cells"][index]["notes"][0]
+}
+
+#[test]
+fn every_bar_insertion_guards_an_unselected_track_and_complete_copies_rebind_it() {
+    let mut host = Host::default();
+    let first = ok(
+        &mut host,
+        &json!({"call":"open","score":"guitarDuo","page":at_window(1,6)}),
+    );
+    let mut second_view = at_window(1, 6);
+    second_view["staff"] = first["score"]["parts"][1]["staves"][0]["staff"].clone();
+    let second = read(&mut host, &first, second_view);
+    let entered = done(
+        &mut host,
+        &edit(
+            &second,
+            1,
+            vec![fret(&second, 0, "3", 1, 0), fret(&second, 1, "0", 1, 3)],
+        ),
+    );
+    let page = &entered["page"];
+    let from = &second_track_tone(page, 0, 3)["note"];
+    let to = &second_track_tone(page, 1, 0)["note"];
+    let marked = done(
+        &mut host,
+        &edit(page, 2, vec![transition(from, to, "hammerOn")]),
+    );
+    let switched = read(&mut host, &marked["page"], at_window(1, 4));
+    assert_eq!(switched["staff"], first["staff"]);
+    refused(
+        &mut host,
+        &switched,
+        &edit(&switched, 3, vec![transition(from, to, "off")]),
+        "transitionTarget",
+    );
+    let mut copy = bars(&switched, 3, "copy", 1);
+    copy["intent"]["action"]["to"] = bar(&switched, 2);
+    let copied = done(&mut host, &copy);
+    let page = &copied["page"];
+    for (command, point) in [
+        ("insertAfter", 1),
+        ("insertBefore", 2),
+        ("duplicate", 1),
+        ("pasteInsert", 2),
+        ("paste", 2),
+    ] {
+        let mut attempt = bars(page, 4, command, point);
+        if command.starts_with("paste") {
+            attempt["intent"]["action"]["clipboard"] = page["clipboard"]["token"].clone();
+        }
+        refused(&mut host, page, &attempt, "barInsertionSplitsTransition");
+    }
+    let mut overwrite = bars(page, 4, "paste", 1);
+    overwrite["intent"]["action"]["to"] = bar(page, 2);
+    overwrite["intent"]["action"]["clipboard"] = page["clipboard"]["token"].clone();
+    refused(&mut host, page, &overwrite, "replaceRequired");
+    let mut duplicate = bars(page, 4, "duplicate", 1);
+    duplicate["intent"]["action"]["to"] = bar(page, 2);
+    let duplicated = done(&mut host, &duplicate);
+    let page = read(&mut host, &duplicated["page"], at_window(1, 4));
+    let source = second_track_tone(&page, 2, 3);
+    let target = second_track_tone(&page, 3, 0);
+    assert_ne!(source["note"], *from);
+    assert_ne!(target["note"], *to);
+    assert_eq!(
+        source["transitionTo"],
+        json!({"note":target["note"],"kind":"hammerOn"})
+    );
+    assert_eq!(
+        target["transitionFrom"],
+        json!({"note":source["note"],"kind":"hammerOn"})
+    );
+
+    let cut = done(&mut host, &bars(&page, 5, "cut", 2));
+    assert!(
+        second_track_tone(&cut["page"], 0, 3)
+            .get("transitionTo")
+            .is_none()
+    );
+    let undone = done(&mut host, &submit(&cut["page"], 6, json!({"do":"undo"})));
+    assert_eq!(undone["page"]["score"]["parts"], page["score"]["parts"]);
+    let deleted = done(&mut host, &bars(&undone["page"], 7, "delete", 2));
+    assert!(
+        second_track_tone(&deleted["page"], 0, 3)
+            .get("transitionTo")
+            .is_none()
+    );
+    let undone = done(
+        &mut host,
+        &submit(&deleted["page"], 8, json!({"do":"undo"})),
+    );
+    assert_eq!(undone["page"]["score"]["parts"], page["score"]["parts"]);
 }
 
 #[test]
@@ -728,9 +1128,11 @@ mod saved {
     struct Library(PathBuf);
 
     impl Library {
-        fn new() -> Self {
-            let path =
-                std::env::temp_dir().join(format!("too-loud-transitions-{}", std::process::id()));
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "too-loud-transitions-{label}-{}",
+                std::process::id()
+            ));
             fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
             Self(path)
         }
@@ -768,7 +1170,7 @@ mod saved {
 
     #[test]
     fn saved_kind_comparison_and_restore_keep_ids_without_note_or_event_diffs() {
-        let library = Library::new();
+        let library = Library::new("same-bar");
         let mut host = library.host(1);
         let page = quarters(&mut host, [0, 3]);
         let plain = save(&mut host, &page, 2);
@@ -863,5 +1265,134 @@ mod saved {
         let redo = done(&mut host, &submit(&undo["page"], 9, json!({"do":"redo"})));
         assert_eq!(redo["page"]["score"]["parts"], working["score"]["parts"]);
         assert_eq!(redo["page"]["project"]["dirty"], true);
+    }
+
+    #[test]
+    fn a_cross_bar_restore_projects_the_clipped_pair_with_reopened_names() {
+        let library = Library::new("cross-bar");
+        let mut host = library.host(1);
+        let blank = ok(
+            &mut host,
+            &json!({"call":"open","score":"guitarDuo","page":at_window(16,2)}),
+        );
+        let across = |page: &Json, op, edits| {
+            let mut request = edit(page, op, edits);
+            request["page"] = at_window(16, 2);
+            request
+        };
+        let written = done(
+            &mut host,
+            &across(
+                &blank,
+                1,
+                vec![fret(&blank, 0, "3", 1, 0), fret(&blank, 1, "0", 1, 3)],
+            ),
+        );
+        let page = &written["page"];
+        let from = &tone(page, 0, 3, 1)["note"];
+        let to = &tone(page, 1, 0, 1)["note"];
+        let linked = done(
+            &mut host,
+            &across(page, 2, vec![transition(from, to, "shiftSlide")]),
+        );
+        let first = save(&mut host, &linked["page"], 3);
+        let replaced = done(
+            &mut host,
+            &across(&linked["page"], 4, vec![transition(from, to, "hammerOn")]),
+        );
+        let head = save(&mut host, &replaced["page"], 5);
+        drop(host);
+
+        let mut host = library.host(2);
+        let launcher = open(&mut host);
+        let opened = project(&mut host, &launcher, json!({"action":"open","id":"1"}));
+        assert_eq!(opened["page"]["score"]["measures"][15]["number"], 16);
+        let fresh = read(&mut host, &opened["page"], at_window(16, 1));
+        let attack = tone(&fresh, 0, 3, 1);
+        let partner = &attack["transitionTo"]["note"];
+        assert_ne!(attack["note"], *from);
+        assert_ne!(*partner, *to);
+        assert_eq!(
+            attack["transitionTo"],
+            json!({"note":partner,"kind":"hammerOn","ascending":true})
+        );
+        assert_eq!(fresh["canUndo"], false);
+        let narrow = |page: &Json, op, edits| {
+            let mut request = edit(page, op, edits);
+            request["page"] = at_window(16, 1);
+            request
+        };
+        let delete = |page, op| narrow(page, op, vec![json!({"do":"deleteNote","note":partner})]);
+        assert_eq!(
+            call(&mut host, &delete(&fresh, 6))["error"]["reason"],
+            "unknownName"
+        );
+        assert_eq!(read(&mut host, &fresh, at_window(16, 1)), fresh);
+
+        let diff = project(
+            &mut host,
+            &fresh,
+            json!({"action":"compareVersions","head":head,"before":first,"after":head}),
+        );
+        assert_eq!(diff["transitions"]["changed"], 1);
+        let change = &diff["transitions"]["sample"][0];
+        assert_eq!(change["before"], "shiftSlide");
+        assert_eq!(change["after"], "hammerOn");
+        for field in ["notes", "events"] {
+            assert_eq!(
+                diff[field],
+                json!({"added":0,"removed":0,"changed":0,"omitted":0,"sample":[]})
+            );
+        }
+        let restored = project(
+            &mut host,
+            &fresh,
+            json!({
+                "action":"restoreVersion","id":"1","operation":format!("{:032x}",6),
+                "source":first,"head":head,"page":at_window(16,1),
+            }),
+        );
+        assert_eq!(restored["kind"], "restored");
+        let working = &restored["page"];
+        assert_eq!(working["score"]["measures"][0]["actualLength"], "4");
+        assert_eq!(tone(working, 0, 3, 1)["note"], attack["note"]);
+        assert_eq!(
+            tone(working, 0, 3, 1)["transitionTo"],
+            json!({"note":partner,"kind":"shiftSlide","ascending":true})
+        );
+        assert_eq!(
+            call(&mut host, &delete(working, 7))["error"]["reason"],
+            "unknownName"
+        );
+        let mut undo = submit(working, 7, json!({"do":"undo"}));
+        undo["page"] = at_window(16, 1);
+        let undone = done(&mut host, &undo);
+        let page = &undone["page"];
+        assert_eq!(tone(page, 0, 3, 1), attack);
+        assert_eq!(page["project"]["dirty"], false);
+
+        let exact = |kind| vec![transition(&attack["note"], partner, kind)];
+        let cleared = done(&mut host, &narrow(page, 8, exact("off")));
+        let page = &cleared["page"];
+        assert_eq!(page["caret"], fresh["caret"]);
+        assert!(tone(page, 0, 3, 1).get("transitionTo").is_none());
+        assert_eq!(tone(page, 0, 3, 1)["transitionCandidate"]["note"], *partner);
+        assert_eq!(
+            call(&mut host, &delete(page, 9))["error"]["reason"],
+            "unknownName"
+        );
+        let joined = done(&mut host, &narrow(page, 9, exact("legatoSlide")));
+        let active = read(&mut host, &joined["page"], at_window(16, 2));
+        assert_eq!(tone(&active, 1, 0, 1)["note"], *partner);
+        assert_eq!(
+            tone(&active, 1, 0, 1)["transitionFrom"],
+            json!({"note":attack["note"],"kind":"legatoSlide"})
+        );
+        let deleted = done(&mut host, &delete(&active, 10));
+        assert!(
+            tone(&deleted["page"], 0, 3, 1)
+                .get("transitionTo")
+                .is_none()
+        );
     }
 }

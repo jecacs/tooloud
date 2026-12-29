@@ -330,15 +330,15 @@ Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mar
 
 ## Connect two notes on one string
 
-Enter two consecutive notes on different frets of the same string in one bar. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. The preview keeps both original attacks.
+Enter consecutive notes at different frets on one string. They can meet at a bar line. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. The preview keeps both original attacks.
 
 ## Write vibrato on a note
 
-Select a fretted note in the staff or TAB. Choose **Slight vibrato** or **Wide vibrato** in **Playing techniques**. Choose the active width again to clear it. The Track inspector identifies the selected tone’s technique. [Try the second voice](../../docs/compatibility/note-vibrato.md#try-it-on-the-second-voice) and check that another attack at the same fret stays unchanged. Preview keeps the original pitch.
+Select a fretted note in the staff or TAB. Choose **Slight vibrato** or **Wide vibrato** in **Playing techniques**. Choose the active width again to clear it. The Track inspector identifies the selected tone’s technique. [Try the second voice](../../docs/compatibility/note-vibrato.md#try-it-on-the-second-voice) and check that another attack at the same fret stays unchanged. [Play the preview](../../docs/compatibility/vibrato-preview.md) to hear the pitch move.
 
 ## Write vibrato on the entire attack
 
-Choose one tone of a fretted chord. In **Playing techniques**, set **Slight tremolo-bar vibrato** or **Wide tremolo-bar vibrato**. Select a different string in the chord to see the same shared gesture. [Compare two saved widths](../../docs/compatibility/tremolo-bar-vibrato.md#try-it-on-a-chord) and check that only the event changed. Preview keeps the original pitch.
+Choose one tone of a fretted chord. In **Playing techniques**, set **Slight tremolo-bar vibrato** or **Wide tremolo-bar vibrato**. Select a different string in the chord to see the same shared gesture. [Compare two saved widths](../../docs/compatibility/tremolo-bar-vibrato.md#try-it-on-a-chord) and check that only the event changed. [Play the preview](../../docs/compatibility/vibrato-preview.md) to hear the pitch move.
 
 ## Select written beats
 
@@ -366,6 +366,10 @@ In **Guitar duo, 20 bars**, choose the second guitar. Add a tone to beat 2 on an
 
 If a beat action's result is unknown, wait for the score to offer Enter to check the same action. A menu action returns focus to its sheet for recovery when focus stayed with that interaction. When earlier requests fill all four places, wait for a reply or for an attempt to settle before retrying. An unanswered write can keep Close and dependent actions blocked until the session confirms the result or the score session is lost. Check the pending beat action before starting an import or opening a newly reviewed score from that tab.
 
+## Insert blank bars in a chosen meter
+
+Choose a bar or range and open **Bar** → **Insert bars…**. Choose Before or After, the number of bars from 1 to 64 and a time signature. Apply once to insert the entire group on every track. One Undo removes it. [Try two new 9/8 bars](../../docs/compatibility/measure-session.md#insert-several-blank-bars) between existing attacks.
+
 ## Edit whole bars
 
 Select a bar number in **Global view** and Shift-click the last number of the range. Use **Edit → Copy**, then select a matching range and use **Edit → Paste**. An occupied destination requires confirmation. **Edit → Duplicate** inserts an independent copy after the selection. **Bar** changes the grid. Undo reverses a musical command in one step.
@@ -389,7 +393,7 @@ A supported MusicXML or MXL guitar can use [several numbered voices](../../docs/
 
 A supported score can open with ordinary written notes and rests from whole notes through 128ths, including single dots, double dots and 3:2 triplets. Double-dotted 128ths open in ordinary time and as 3:2 triplets. The review also blocks other ratios, three or more dots and explicit MusicXML tuplet grouping. See [written rhythm coverage](../../docs/compatibility/s3-import.md#editable-written-rhythm-on-linux).
 
-A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
+Try the [GP7 transition exercises](../../docs/compatibility/gp-transitions.md) to open and edit written slides, Hammer-ons and Pull-offs. A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
 
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
 

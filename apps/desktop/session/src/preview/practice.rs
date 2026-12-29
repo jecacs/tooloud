@@ -244,7 +244,8 @@ pub(super) fn project(
                 }),
             ))
         }
-        Err(_) if request.percent == 100 => {
+        // Expressive voices require their original recurring attack edges.
+        Err(_) if request.percent == 100 && !input.holds.iter().any(Hold::has_expression) => {
             practice.mode = Mode::Compatibility;
             Ok((practice, None))
         }

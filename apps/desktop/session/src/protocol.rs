@@ -415,6 +415,27 @@ pub struct BarAction {
     pub clipboard: Option<String>,
     #[serde(default)]
     pub replace: bool,
+    #[serde(default, deserialize_with = "present_bar_insert")]
+    pub insert: Option<BarInsert>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BarInsert {
+    pub count: i64,
+    #[serde(deserialize_with = "object")]
+    pub meter: BarInsertMeter,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BarInsertMeter {
+    pub beats: i64,
+    pub unit: i64,
+}
+
+fn present_bar_insert<'de, D: Deserializer<'de>>(input: D) -> Result<Option<BarInsert>, D::Error> {
+    object(input).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -1047,6 +1068,9 @@ pub struct MeasureHead {
     pub meter: Option<Meter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// Exact quarter-note length of the source bar for a projected cross-bar transition.
+    #[serde(rename = "actualLength", skip_serializing_if = "Option::is_none")]
+    pub actual_length: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -1198,10 +1222,10 @@ pub struct NoteView {
     /// An available new destination selected from the current score.
     #[serde(rename = "tieCandidate", skip_serializing_if = "Option::is_none")]
     pub tie_candidate: Option<Name>,
-    /// Visible source and kind of the incoming connection.
+    /// Written source and kind of the incoming connection.
     #[serde(rename = "transitionFrom", skip_serializing_if = "Option::is_none")]
     pub transition_from: Option<TransitionLink>,
-    /// Visible destination and kind of the outgoing connection.
+    /// Written destination and kind of the outgoing connection.
     #[serde(rename = "transitionTo", skip_serializing_if = "Option::is_none")]
     pub transition_to: Option<TransitionLink>,
     /// A valid destination in the same staff and voice.
@@ -1218,12 +1242,18 @@ pub struct NoteView {
 pub struct TransitionLink {
     pub note: Name,
     pub kind: TransitionMark,
+    /// The direction from source to destination when the partner is off-page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ascending: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct TransitionCandidate {
     pub note: Name,
     pub ascending: bool,
+    /// The destination is just beyond the last visible measure.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clipped: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

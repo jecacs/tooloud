@@ -29,6 +29,8 @@ pub(crate) struct Finished {
     pub(crate) transition_writes: Vec<RegionSpan>,
     /// Endpoint spans relied on by edits that leave a link in place.
     pub(crate) transition_reads: Vec<RegionSpan>,
+    /// The prefixes of those lists that existed before the change.
+    input_transition_spans: (usize, usize),
     /// Notes the batch created or changed, for playability reporting.
     pub(crate) touched: HashSet<NoteId>,
     /// Every voice and measure that commands touched, including empty ones,
@@ -55,6 +57,27 @@ pub(crate) struct Finished {
     pub(crate) reached: Vec<Dependency>,
     /// Every fact that this batch would write.
     pub(crate) writes: Vec<Dependency>,
+}
+
+impl Finished {
+    /// Cells whose note facts a changed or surviving transition relies on.
+    pub(crate) fn transition_cells(&self) -> impl Iterator<Item = Cell> + '_ {
+        self.transition_writes
+            .iter()
+            .chain(&self.transition_reads)
+            .map(|span| (span.voice, span.measure))
+    }
+
+    /// Existing endpoint cells whose contents must be visible to edit the
+    /// relation. Newly copied endpoints are covered by the copy's source
+    /// reads and destination writes.
+    pub(crate) fn input_transition_cells(&self) -> impl Iterator<Item = Cell> + '_ {
+        let (writes, reads) = self.input_transition_spans;
+        self.transition_writes[..writes]
+            .iter()
+            .chain(&self.transition_reads[..reads])
+            .map(|span| (span.voice, span.measure))
+    }
 }
 
 impl Draft<'_> {
@@ -155,6 +178,7 @@ impl Draft<'_> {
         let transitions_changed = final_transitions != self.base_transitions;
         let mut transition_writes = Vec::new();
         let mut transition_reads = Vec::new();
+        let mut input_transition_spans = (0, 0);
         if transitions_changed || (!final_transitions.is_empty() && !touched.is_empty()) {
             let from_notes =
                 changed_transition_endpoints(self.base_transitions, &final_transitions, &touched);
@@ -167,6 +191,7 @@ impl Draft<'_> {
                 &mut transition_writes,
                 &mut transition_reads,
             );
+            input_transition_spans = (transition_writes.len(), transition_reads.len());
             collect_transition_spans(
                 &self.parts,
                 &changed_events,
@@ -174,7 +199,7 @@ impl Draft<'_> {
                 &mut transition_writes,
                 &mut transition_reads,
             );
-            for span in transition_writes.iter().chain(&transition_reads) {
+            for span in &transition_writes {
                 widen_span(&mut spans, (span.voice, span.measure), span.start, span.end);
             }
         }
@@ -426,6 +451,7 @@ impl Draft<'_> {
             region,
             transition_writes,
             transition_reads,
+            input_transition_spans,
             touched,
             touched_cells,
             created_notes: self.earlier_notes,
@@ -582,8 +608,8 @@ pub(crate) fn transplant_score(
     )
 }
 
-/// Transitions belong to the same cell as their two endpoints. A rebase
-/// substitutes the reviewed relations in written cells, leaving the rest live.
+/// A rebase substitutes only relations whose two endpoint cells it writes.
+/// Transitions that were only read can straddle these cells.
 fn transplant_transitions(
     current: &Score,
     reviewed: &Score,
@@ -602,9 +628,11 @@ fn transplant_transitions(
             .map(|edge| {
                 (
                     edge,
-                    locations
-                        .get(&edge.from())
-                        .is_some_and(|cell| written.contains(cell)),
+                    [edge.from(), edge.to()].iter().all(|note| {
+                        locations
+                            .get(note)
+                            .is_some_and(|cell| written.contains(cell))
+                    }),
                 )
             })
             .collect::<Vec<_>>()

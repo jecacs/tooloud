@@ -89,6 +89,8 @@ pub(super) struct Note {
     pub(super) accentuated: u8,
     pub(super) tie: Option<ReaderTie>,
     pub(super) vibrato: Option<u8>,
+    #[serde(default, deserialize_with = "super::transitions::optional_object")]
+    pub(super) transition: Option<super::transitions::ReaderRelation>,
 }
 
 impl Note {
@@ -1023,6 +1025,7 @@ mod tests {
             accentuated: 0,
             tie: None,
             vibrato: None,
+            transition: None,
         }
     }
 

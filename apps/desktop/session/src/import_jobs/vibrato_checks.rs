@@ -36,12 +36,37 @@ fn the_host_requires_the_workers_exact_written_vibrato_proof() {
     );
 
     type Alteration = (&'static str, fn(&mut Value));
-    let proof_alterations: [Alteration; 8] = [
+    let proof_alterations: [Alteration; 16] = [
         ("other content", |proof| {
             proof["content_id"] = json!("sha256:0")
         }),
         ("other version", |proof| proof["version"] = json!("7.3")),
         ("other format", |proof| proof["format"] = json!("gp8")),
+        ("other meter with the same length", |proof| {
+            proof["bars"][0]["meter"] = json!([2, 2])
+        }),
+        ("missing written occurrence", |proof| {
+            proof["bars"][0]["beats"].as_array_mut().unwrap().pop();
+        }),
+        ("too many written occurrences in the bar", |proof| {
+            let beats = proof["bars"][0]["beats"].as_array_mut().unwrap();
+            beats.resize(129, beats[0].clone());
+        }),
+        ("wrong note value", |proof| {
+            proof["bars"][0]["beats"][0]["value"]["base"] = json!("half")
+        }),
+        ("wrong dot count", |proof| {
+            proof["bars"][0]["beats"][0]["value"]["dots"] = json!(1)
+        }),
+        ("changed display duration", |proof| {
+            proof["bars"][0]["beats"][0]["ticks"][1] = json!(959)
+        }),
+        ("changed playback start of the rest", |proof| {
+            proof["bars"][0]["beats"][1]["ticks"][2] = json!(961)
+        }),
+        ("extra timing field", |proof| {
+            proof["bars"][0]["beats"][0]["playbackTime"] = json!(0)
+        }),
         ("other strength", |proof| {
             proof["bars"][0]["beats"][0]["vibrato"] = json!("slight")
         }),
@@ -65,7 +90,7 @@ fn the_host_requires_the_workers_exact_written_vibrato_proof() {
             tones[1] = tones[0].clone();
         }),
     ];
-    let score_alterations: [Alteration; 9] = [
+    let score_alterations: [Alteration; 12] = [
         ("wrong string", |events| {
             events[2]["notes"][0]["stop"]["string"] = json!(2)
         }),
@@ -100,6 +125,16 @@ fn the_host_requires_the_workers_exact_written_vibrato_proof() {
         ("wrong duration", |events| {
             events[2]["length"] = json!([1, 2])
         }),
+        ("wrong written spelling", |events| {
+            events[2]["value"]["base"] = json!("eighth")
+        }),
+        ("missing written rest", |events| {
+            events.as_array_mut().unwrap().remove(1);
+        }),
+        ("surplus event", |events| {
+            let events = events.as_array_mut().unwrap();
+            events.push(events[0].clone());
+        }),
     ];
 
     let assert_refused = |copy: &Value, label| {
@@ -123,18 +158,56 @@ fn the_host_requires_the_workers_exact_written_vibrato_proof() {
         assert_ne!(copy, received, "{label}");
         if matches!(
             label,
-            "unknown strength" | "missing absence at rest" | "extra occurrence"
+            "unknown strength" | "missing absence at rest" | "extra timing field"
         ) {
             assert_eq!(read(&copy).unwrap_err().reason, "importResponse", "{label}");
         } else {
             assert_refused(&copy, label);
         }
     }
+    let rhythm_alterations: [Alteration; 6] = [
+        ("extra member", |rhythm| rhythm["unexpected"] = json!(true)),
+        ("explicit tuplet", |rhythm| rhythm["tuplet"] = Value::Null),
+        ("missing base", |rhythm| {
+            rhythm.as_object_mut().unwrap().remove("base");
+        }),
+        ("missing dots", |rhythm| {
+            rhythm.as_object_mut().unwrap().remove("dots");
+        }),
+        ("object-wrapped base", |rhythm| {
+            rhythm["base"] = json!({ "quarter":null })
+        }),
+        ("positional rhythm", |rhythm| {
+            *rhythm = json!(["quarter", 0])
+        }),
+    ];
+    for (label, alter) in rhythm_alterations {
+        let mut copy = received.clone();
+        alter(&mut copy["gp_qualification"]["written_vibrato"]["bars"][0]["beats"][0]["value"]);
+        assert_ne!(copy, received, "{label}");
+        let Err(error) = read(&copy) else {
+            panic!("The Host accepted {label} in a written vibrato rhythm.");
+        };
+        assert_eq!(error.reason, "importResponse", "{label}");
+    }
+    assert_eq!(
+        received["gp_qualification"]["written_vibrato"]["bars"][0]["beats"][0]["value"],
+        json!({ "base":"quarter", "dots":0 })
+    );
     for (label, alter) in score_alterations {
         let mut copy = received.clone();
         alter(&mut copy["score"]["parts"][0]["staves"][0]["voices"]["1"]);
         assert_refused(&copy, label);
     }
+
+    let mut copy = received.clone();
+    copy["score"]["bars"][0]["beats"] = json!(2);
+    copy["score"]["bars"][0]["beat_type"] = json!(2);
+    assert_refused(&copy, "changed score meter with the same duration");
+
+    let mut copy = received.clone();
+    copy["score"]["bars"][0]["length"] = json!([3, 1]);
+    assert_refused(&copy, "changed score bar length");
 
     let mut copy = received.clone();
     let report = &mut copy["report"];

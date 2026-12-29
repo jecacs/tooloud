@@ -219,6 +219,14 @@ function Track({
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
+  const previewPitch =
+    mark === "dead"
+      ? "Unpitched"
+      : note?.vibrato && tremoloBarVibrato
+        ? "Note and tremolo-bar vibrato"
+        : note?.vibrato
+          ? "Note vibrato"
+          : "Tremolo-bar vibrato";
   return (
     <>
       <div className="inspector-identity" data-track={facts.trackNumber}>
@@ -272,7 +280,7 @@ function Track({
             <Fact label="Preview">Plays both notes with separate attacks</Fact>
           )}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
-          {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">Unchanged</Fact>}
+          {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>
           <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
           <Fact label="Voice">{facts.voice}</Fact>

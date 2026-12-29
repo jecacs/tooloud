@@ -1,61 +1,92 @@
-import { isTransitionKind, type Layout, type Name, type TransitionKind, type View } from "./contract.ts";
+import type { Layout, Name, ScoreWindow, TransitionKind, View } from "./contract.ts";
 import { type ConnectionAnchor, centerOf, unisonSideOf } from "./geometry.ts";
+import { validScoreTransitions } from "./transition-projection.ts";
 import { mutedInk, type VoiceInk } from "./voice-ink.ts";
 
 type Piece = Layout["pieces"][number];
+type Continuation = "incoming" | "outgoing";
 interface Point {
   readonly x: number;
   readonly y: number;
 }
 
-/** Draw within one written bar, using the individual note or fret boxes in each view. */
+/** Use real note and fret boxes for every visible endpoint. */
 export function drawTransitions(
   anchors: readonly ConnectionAnchor[],
+  score: ScoreWindow,
   systems: ReadonlyMap<number, number>,
   pieces: Piece[],
   ink?: VoiceInk,
 ): void {
+  if (!validScoreTransitions(score)) return;
   const byView: Record<View, Map<Name, ConnectionAnchor>> = { staff: new Map(), tab: new Map() };
   for (const anchor of anchors) byView[anchor.lines.view].set(anchor.tone.note, anchor);
   const marks = new Map<number, string[]>();
+  const add = (
+    anchor: ConnectionAnchor,
+    kind: TransitionKind,
+    ascending: boolean,
+    points: (piece: Piece) => readonly [Point, Point],
+    continuation?: Continuation,
+  ) => {
+    const index = systems.get(anchor.system);
+    const piece = index === undefined ? undefined : pieces[index];
+    if (index === undefined || !piece) return;
+    const [start, end] = points(piece);
+    if (!(end.x > start.x)) return;
+    const { view, staff, gap } = anchor.lines;
+    const color = mutedInk(ink, staff, anchor.voice)?.dim.rgba ?? "#000";
+    const group = marks.get(index) ?? [];
+    group.push(drawing(kind, view, start, end, gap, color, ascending, continuation));
+    marks.set(index, group);
+  };
+  const continueAt = (anchor: ConnectionAnchor, kind: TransitionKind, ascending: boolean, side: Continuation) => {
+    add(anchor, kind, ascending, (piece) => continuationPoints(anchor, piece, ascending, side), side);
+  };
+
   for (const from of anchors) {
-    const link = from.tone.transitionTo;
-    if (!link || !isTransitionKind(link.kind)) continue;
+    const { transitionTo: link, transitionFrom: incoming, midi } = from.tone;
+    if (incoming?.ascending !== undefined) continueAt(from, incoming.kind, incoming.ascending, "incoming");
+    if (!link) continue;
+    if (link.ascending !== undefined) {
+      continueAt(from, link.kind, link.ascending, "outgoing");
+      continue;
+    }
     const { view, staff, gap } = from.lines;
     const to = byView[view].get(link.note);
-    if (
-      !to ||
-      to.tone.transitionFrom?.note !== from.tone.note ||
-      to.tone.transitionFrom.kind !== link.kind ||
-      from.system !== to.system ||
-      from.bar !== to.bar ||
-      staff !== to.lines.staff ||
-      from.voice !== to.voice ||
-      !from.tone.stop ||
-      !to.tone.stop ||
-      from.tone.stop.string !== to.tone.stop.string ||
-      from.tone.midi === null ||
-      to.tone.midi === null ||
-      from.tone.midi === to.tone.midi
-    )
-      continue;
-    const index = systems.get(from.system);
-    const piece = index === undefined ? undefined : pieces[index];
-    if (index === undefined || !piece || to.chord.left <= from.chord.right) continue;
-    const ascending = from.tone.midi < to.tone.midi;
-    const inset = Math.min(gap * 0.18, (to.chord.left - from.chord.right) * 0.08);
-    const start = tip(from, piece, inset, true, ascending);
-    const end = tip(to, piece, inset, false, ascending);
-    const color = mutedInk(ink, staff, from.voice)?.dim.rgba ?? "#000";
-    const mark = drawing(link.kind, view, start, end, gap, color, ascending);
-    const group = marks.get(index) ?? [];
-    group.push(mark);
-    marks.set(index, group);
+    if (!to || to.lines.staff !== staff || to.voice !== from.voice || midi === null || to.tone.midi === null) continue;
+    const ascending = midi < to.tone.midi;
+    if (from.system === to.system) {
+      const room = to.chord.left - from.chord.right;
+      if (room <= 0) continue;
+      const inset = Math.min(gap * 0.18, room * 0.08);
+      add(from, link.kind, ascending, (piece) => [
+        tip(from, piece, inset, true, ascending),
+        tip(to, piece, inset, false, ascending),
+      ]);
+    } else {
+      continueAt(from, link.kind, ascending, "outgoing");
+      continueAt(to, link.kind, ascending, "incoming");
+    }
   }
   for (const [index, group] of marks) {
     const piece = pieces[index];
     if (piece) pieces[index] = { ...piece, svg: piece.svg.replace(/<\/svg>$/, `${group.join("")}</svg>`) };
   }
+}
+
+function continuationPoints(anchor: ConnectionAnchor, piece: Piece, ascending: boolean, side: Continuation) {
+  const { chord, lines, beatLeft } = anchor;
+  const source = side === "outgoing";
+  const boundary = source
+    ? Math.min(lines.right, chord.right + 2.4 * lines.gap)
+    : Math.max(lines.left, beatLeft - 0.5 * lines.gap, chord.left - 2.4 * lines.gap);
+  const room = source ? boundary - chord.right : chord.left - boundary;
+  const own = tip(anchor, piece, Math.min(lines.gap * 0.18, Math.max(0, room) * 0.08), source, ascending);
+  const x = boundary - piece.box.x;
+  const rise = Math.min(lines.gap * 0.7, Math.abs(x - own.x) * 0.5);
+  const edge = { x, y: own.y + (source === ascending ? -rise : rise) };
+  return source ? ([own, edge] as const) : ([edge, own] as const);
 }
 
 function tip(anchor: ConnectionAnchor, piece: Piece, inset: number, source: boolean, ascending: boolean): Point {
@@ -91,6 +122,7 @@ function drawing(
   gap: number,
   color: string,
   ascending: boolean,
+  continuation?: Continuation,
 ): string {
   const width = end.x - start.x;
   const middle = { x: start.x + width / 2, y: (start.y + end.y) / 2 };
@@ -100,7 +132,10 @@ function drawing(
   const shaft = slide
     ? `M${start.x} ${start.y} L${end.x} ${end.y}`
     : `M${start.x} ${start.y} Q${middle.x} ${upper} ${end.x} ${end.y}`;
-  const arrowhead = arrow(slide ? start : { x: middle.x, y: upper }, end, Math.min(gap * 0.43, width * 0.22));
+  const arrowhead =
+    continuation === "outgoing"
+      ? ""
+      : arrow(slide ? start : { x: middle.x, y: upper }, end, Math.min(gap * 0.43, width * 0.22));
   const slur =
     kind === "legatoSlide"
       ? ` M${start.x} ${start.y - gap * 0.17} Q${middle.x} ${upper} ${end.x} ${end.y - gap * 0.17}`
@@ -108,5 +143,6 @@ function drawing(
   const letter = slide
     ? ""
     : `<text x="${middle.x}" y="${middle.y - bend / 2 - gap * 0.2}" fill="${color}" font-family="sans-serif" font-size="${gap * 0.91}" font-weight="600" text-anchor="middle">${kind === "hammerOn" ? "H" : "P"}</text>`;
-  return `<g data-transition="${kind}" data-view="${view}" data-direction="${ascending ? "up" : "down"}" aria-hidden="true" pointer-events="none"><path d="${shaft} ${arrowhead}${slur}" fill="none" stroke="${color}" stroke-width="${gap * 0.12}" stroke-linecap="round" stroke-linejoin="round"/>${letter}</g>`;
+  const side = continuation ? ` data-continuation="${continuation}"` : "";
+  return `<g data-transition="${kind}" data-view="${view}" data-direction="${ascending ? "up" : "down"}"${side} aria-hidden="true" pointer-events="none"><path d="${shaft} ${arrowhead}${slur}" fill="none" stroke="${color}" stroke-width="${gap * 0.12}" stroke-linecap="round" stroke-linejoin="round"/>${letter}</g>`;
 }

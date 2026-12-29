@@ -24,11 +24,11 @@ fn tone(step: Step, octave: i8, string: u8, fret: u8) -> FrettedNote {
     )
 }
 
-fn place(quarter_offset: i64, notes: Vec<NoteContent>) -> Edit {
+fn place(number: u128, quarter_offset: i64, notes: Vec<NoteContent>) -> Edit {
     Edit::PlaceEvent {
         voice: voice(),
-        measure: MeasureRef::Existing(bar(3)),
-        offset: at(3, quarter_offset).offset(),
+        measure: MeasureRef::Existing(bar(number)),
+        offset: at(number, quarter_offset).offset(),
         value: quarter(),
         notes,
         tremolo_bar_vibrato: None,
@@ -48,7 +48,7 @@ fn transitions(project: &Project) -> &[FrettedTransition] {
 }
 
 #[test]
-fn transition_history_compares_reopens_and_recovers_exact_pairs() {
+fn cross_bar_transition_history_compares_reopens_and_recovers_exact_pairs() {
     let directory = TempProject::new().unwrap();
     let fixture = Fixture::shared(120);
     let mut writer = Writer::create(
@@ -63,10 +63,11 @@ fn transition_history_compares_reopens_and_recovers_exact_pairs() {
     let placement = writer.request(
         op(1),
         Intent::Edit(vec![
-            place(2, vec![NoteContent::Fretted(tone(Step::F, 4, 1, 1))]),
-            place(1, vec![NoteContent::Fretted(tone(Step::G, 4, 1, 3))]),
+            place(4, 1, vec![NoteContent::Fretted(tone(Step::F, 4, 1, 1))]),
+            place(4, 0, vec![NoteContent::Fretted(tone(Step::G, 4, 1, 3))]),
             place(
-                0,
+                3,
+                3,
                 vec![
                     NoteContent::Fretted(tone(Step::E, 4, 1, 0)),
                     NoteContent::Fretted(tone(Step::B, 3, 2, 0).with_vibrato(Some(vibrato))),
@@ -280,7 +281,7 @@ fn placement_and_inserted_note_link_share_one_durable_batch() {
     let request = writer.request(
         op(1),
         Intent::Edit(vec![
-            place(0, vec![NoteContent::Fretted(tone(Step::E, 4, 1, 0))]),
+            place(3, 0, vec![NoteContent::Fretted(tone(Step::E, 4, 1, 0))]),
             Edit::InsertNote {
                 voice: voice(),
                 at: at(3, 1),

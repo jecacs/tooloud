@@ -8,6 +8,12 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](docs/compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
+
+**29 December 2026 · More guitar score imports.** Try [GP7 slides, Hammer-ons and Pull-offs](docs/compatibility/gp-transitions.md) or [GP7 and GPX vibrato in mixed rhythms](docs/compatibility/gp-vibrato.md). Verify both endpoints or the exact note and attack after opening.
+
+**29 December 2026 · Bar lines in the linked editor.** [Cross a bar line](docs/compatibility/fretted-transitions.md#cross-a-bar-line) on a single string. [Insert a group of bars](docs/compatibility/measure-session.md#insert-several-blank-bars) elsewhere with a chosen meter. Undo once.
+
 **29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](docs/compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Preview keeps both original attacks.
 
 **29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](docs/compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
@@ -18,7 +24,7 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 **29 December 2026 · Practise in 6/8.** [Count two dotted-quarter pulses](docs/compatibility/practice-click.md) and check the written 6/8 meter in the count display. The first pulse of each bar is accented.
 
-**29 December 2026 · Written note vibrato.** [Set Slight or Wide](docs/compatibility/note-vibrato.md) on one guitar note, select it through the staff and TAB, clear the mark and undo the change. Save and reopen to verify the strength. Preview pitch stays unchanged.
+**29 December 2026 · Written note vibrato.** [Set Slight or Wide](docs/compatibility/note-vibrato.md) on one guitar note, select it through the staff and TAB, clear the mark and undo the change. Save and reopen to verify the strength. See the current [pitch motion settings](docs/compatibility/vibrato-preview.md).
 
 **29 December 2026 · Two voices in GP7.** Open [the generated GP7 exercise](tests/fixtures/import/paired/gp7-with-rest.gp) on Linux. Select the D5 after the first rest in Voice 2, change fret 3 to 4, then save and reopen the project. [See which two-voice scores qualify](docs/compatibility/gp8-paired-voices.md).
 

@@ -219,14 +219,13 @@ impl Capture {
         self.check_ties(timeline, &layout)?;
         if !self.transitions.is_empty()
             && (!timeline.is_linear()
-                || self
-                    .transitions
-                    .iter()
-                    .any(|&(from, to, _)| layout[from.event].end != layout[to.event].start))
+                || self.transitions.iter().any(|&(from, to, _)| {
+                    targets.after(layout[from.event].end) != layout[to.event].start
+                }))
         {
             return Err(refuse(
                 "beatTransitionFit",
-                "Keep each copied transition on adjacent beats in one bar of a score without repeats.",
+                "Keep each copied transition on consecutive beats of a score without repeats.",
             ));
         }
         if !occupied.is_empty() && !replace {

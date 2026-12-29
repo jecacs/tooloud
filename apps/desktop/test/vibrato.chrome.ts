@@ -120,7 +120,7 @@ test("the second guitar chord keeps both strengths and independent staff and TAB
     expect(await effect(window, wide).count()).toBe(0);
     await checkSelection(window, 2, 1, slight);
     expect(await inspector(window).getByText("Preview pitch", { exact: true }).isVisible()).toBe(true);
-    expect(await inspector(window).getByText("Unchanged", { exact: true }).isVisible()).toBe(true);
+    expect(await inspector(window).getByText("Note vibrato", { exact: true }).isVisible()).toBe(true);
 
     const strong = await use(window, wide);
     expect(secondGuitar(strong)).toEqual([[muted, { ...target, vibrato: "wide" }], [later]]);

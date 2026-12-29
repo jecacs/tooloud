@@ -1764,6 +1764,7 @@ pub(in crate::import) fn score(root: &Node, candidate: &mut Candidate) -> Result
         bars: Vec::new(),
         parts: Vec::new(),
         tempos: Vec::new(),
+        gp_transitions: Vec::new(),
     };
     let mut notes = 0;
     let mut bodies = root.named("part");

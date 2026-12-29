@@ -9,7 +9,7 @@ use crate::edit::{
 };
 use crate::identity::IdentitySequence;
 use crate::score::{TieEnd, TiePitch, TieShape, TieTone, supports_tremolo_bar_vibrato};
-use crate::transition::{TransitionTone, first_grace_after};
+use crate::transition::{TransitionTiming, TransitionTone};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
@@ -777,8 +777,7 @@ impl Draft<'_> {
                 self.transitions.set(FrettedTransition::new(from, to, kind));
             }
         }
-        // They are in the same cell. The finished diff widens to both
-        // endpoints if this edit actually changes the stored relation.
+        // The finished diff adds both endpoints if the stored relation changes.
         if let Some((voice, (_, time))) = self.transition_event(from) {
             let measure = self.timeline.measures()[time.0].id();
             self.mark(voice, measure);
@@ -796,10 +795,14 @@ impl Draft<'_> {
         let (_, event) = self.event(slot, time, event_id).ok()?;
         let note = event.notes().iter().find(|note| note.id() == id)?;
         let instrument = self.part_of_staff(slot.staff())?.instrument().fretted()?;
-        let grace = first_grace_after(self.grace_events_slice(slot), event, |id| {
-            self.measures.get(&id).map(|&(rank, _)| rank)
-        });
-        TransitionTone::new(slot, event, note, instrument, grace)
+        let timing = TransitionTiming::new(
+            event,
+            time.0,
+            self.timeline.measures()[time.0].actual_length(),
+            self.grace_events_slice(slot),
+            |id| self.measures.get(&id).map(|&(rank, _)| rank),
+        );
+        TransitionTone::new(slot, event, note, instrument, timing)
     }
 
     fn transition_event(&mut self, note: NoteId) -> Option<(VoiceSlot, (EventId, TimeKey))> {

@@ -154,12 +154,11 @@ fn diagnostic<'a>(report: &'a Value, code: &str) -> Option<&'a Value> {
 fn assert_preview_disclosure(report: &Value) {
     assert_eq!(report["fatal"], 0, "{report}");
     assert!(diagnostic(report, "gpVibrato").is_none(), "{report}");
-    let disclosure =
-        diagnostic(report, "gpVibratoPreview").expect("written-only vibrato disclosure");
+    let disclosure = diagnostic(report, "gpVibratoPreview").expect("vibrato preview disclosure");
     assert_ne!(disclosure["reviewOnlyCause"], true);
     let text = disclosure["message"].as_str().unwrap().to_lowercase();
     assert!(
-        text.contains("pitch") && text.contains("preview"),
+        text.contains("modulates preview pitch on sounding tones"),
         "{disclosure}"
     );
     assert_eq!(
@@ -605,7 +604,7 @@ fn assert_editable_twin(envelope: Envelope, stem: &str, xml: &str) {
 }
 
 #[test]
-fn vibrato_cannot_widen_existing_format_meter_or_rhythm_admission() {
+fn cut_time_and_split_written_eighth_rests_are_editable() {
     let envelope = Envelope::Gp7;
     let mixed = envelope.original();
     let uniform = mixed
@@ -624,12 +623,56 @@ fn vibrato_cannot_widen_existing_format_meter_or_rhythm_admission() {
             "</Rhythms>",
             r#"<Rhythm id="1"><NoteValue>Eighth</NoteValue></Rhythm></Rhythms>"#,
         );
-    let gp8 = uniform.replace("<GPVersion>7.2</GPVersion>", "<GPVersion>8.1.4</GPVersion>");
-    for (stem, marked, format) in [
-        ("cut-time", cut_time, "gp7"),
-        ("eighth-rests", eighths, "gp7"),
-        ("gp8", gp8, "gp8"),
+    for (stem, marked, beats, unit, expected_counts) in [
+        ("cut-time", cut_time, 2, 2, [4, 4]),
+        ("eighth-rests", eighths, 4, 4, [5, 6]),
     ] {
+        assert_editable_twin(envelope, stem, &unmarked(&marked));
+        let mut host = Host::default();
+        let before = scratch(&mut host);
+        let name = envelope.named(stem);
+        let (token, report) = upload(&mut host, &before, &name, &envelope.write(&marked), 1);
+        assert_eq!(report["editable"], true, "{name}: {report}");
+        assert_preview_disclosure(&report);
+        let reply = call(&mut host, approval(&token, 2));
+        let page = &reply["page"];
+        assert_eq!(
+            page["score"]["measures"][0]["meter"],
+            json!({ "beats":beats, "unit":unit })
+        );
+        let bars = page["score"]["parts"][0]["staves"][0]["bars"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            bars.iter()
+                .map(|bar| bar["voices"][0]["cells"].as_array().unwrap().len())
+                .collect::<Vec<_>>(),
+            expected_counts
+        );
+        if stem == "eighth-rests" {
+            let cells = bars[0]["voices"][0]["cells"].as_array().unwrap();
+            for (index, onset) in [(1, "1"), (2, "3/2")] {
+                assert_eq!(cells[index]["kind"], "rest");
+                assert_eq!(cells[index]["onset"], onset);
+                assert_eq!(
+                    cells[index]["value"],
+                    json!({ "base":"eighth", "dots":0, "tuplet":null })
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unsupported_formats_and_meters_keep_the_existing_review() {
+    let envelope = Envelope::Gp7;
+    let uniform = envelope
+        .original()
+        .replace("<Dynamic>P</Dynamic>", "<Dynamic>F</Dynamic>")
+        .replace("<Dynamic>MF</Dynamic>", "<Dynamic>F</Dynamic>");
+    let gp8 = uniform.replace("<GPVersion>7.2</GPVersion>", "<GPVersion>8.1.4</GPVersion>");
+    let eight_eighths = uniform.replace("<Time>4/4</Time>", "<Time>8/8</Time>");
+    for (stem, marked, format) in [("gp8", gp8, "gp8"), ("eight-eighths", eight_eighths, "gp7")] {
         assert_ne!(marked, uniform, "{stem}");
         assert_editable_twin(envelope, stem, &unmarked(&marked));
         let report = assert_refusal(envelope, stem, &marked, "gpVibrato", at_beat((1, 1, 1)));
@@ -751,3 +794,6 @@ fn written_vibrato_does_not_hide_an_additional_tempo() {
         assert_closed(&mut host, &before, &token, &report, name);
     }
 }
+
+#[path = "support/vibrato_rhythms.rs"]
+mod vibrato_rhythms;

@@ -7,7 +7,7 @@
 3. In **Playing techniques**, choose **Slight vibrato**. Check the mark, the selected button and the technique in the Track inspector. Click the same D5 on the staff. Both views select the same tone.
 4. Choose **Wide vibrato** to change the width in one edit. Choose it again to clear the mark. Undo the clear, save and reopen the project. The first D5 retains Wide. The D5 after the rest in bar 2 is still unmarked.
 
-The wave above the music indicates vibrato at that position. For a chord, select each tone to see its own strength. Notes on different strings can carry different marks. An edit that changes the score stops a running preview. **MIDI preview keeps the original pitch and timing.** It does not simulate the pitch movement.
+The wave above the music indicates vibrato at that position. For a chord, select each tone to see its own strength. Notes on different strings can carry different marks. An edit that changes the score stops a running preview. [Desktop MIDI preview](vibrato-preview.md) moves the selected note’s pitch at five cycles per second. It keeps the original timing.
 
 ## Which tones qualify
 

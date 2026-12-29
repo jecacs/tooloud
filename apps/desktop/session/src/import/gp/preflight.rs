@@ -14,7 +14,7 @@ use super::super::{
     xml::Node,
 };
 use super::modern::BarLayer;
-use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties, vibrato};
+use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties, transition_source, vibrato};
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
@@ -30,6 +30,7 @@ pub(super) struct Gpif {
     pub checked_electric: bool,
     pub ordinary_program: bool,
     pub exact_vibrato_declarations: bool,
+    pub exact_transition_declarations: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -102,6 +103,7 @@ impl Gpif {
                 paired_voices: None,
                 changing_dynamics: None,
                 written_vibrato: None,
+                written_transitions: None,
             },
             changing,
         ))
@@ -230,6 +232,7 @@ pub(super) struct Beat {
     pub notes: Vec<Note>,
     pub dynamic: Option<DynamicData>,
     pub plain_quarter: bool,
+    pub simple_rhythm: bool,
     pub vibrato: vibrato::Declaration,
 }
 
@@ -278,6 +281,7 @@ pub(super) struct Note {
     pub mark: Option<GpMark>,
     pub tie: ties::Role,
     pub vibrato: vibrato::Declaration,
+    pub transition: transition_source::Declaration,
 }
 
 impl Note {
@@ -757,6 +761,25 @@ fn read_tracks(
                 .count();
         track.guitar.exact_vibrato_declarations =
             declarations != 0 && declarations == vibrato::declarations(root);
+    }
+    let transition_declarations = transition_source::declarations(root);
+    if transition_declarations != 0 {
+        let exact = transition_declarations == event_reader.transition_definitions();
+        if let [track] = tracks.as_mut_slice() {
+            track.guitar.exact_transition_declarations = exact;
+        }
+        if !exact
+            && losses.is_empty()
+            && review.losses.is_empty()
+            && tracks
+                .iter()
+                .all(|track| track.losses.is_empty() && track.guitar.review.losses.is_empty())
+        {
+            review.losses.push(problem(
+                "gpTransitionDeclaration",
+                "A GP transition declaration is misplaced or has no written occurrence.",
+            ));
+        }
     }
     review.losses.extend(
         losses

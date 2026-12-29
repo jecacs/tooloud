@@ -25,7 +25,9 @@
 //! staves and voices. A change of form
 //! reads the whole document, since it moves every later occurrence. A batch
 //! writes the voices and measures whose music changed and the tempo map, the
-//! form or the tracks it changed. Each fact has a version: the revision of the last
+//! form or the tracks it changed. A written transition change writes both
+//! endpoint cells. An edit that preserves a transition reads its partner's
+//! cell. Each fact has a version: the revision of the last
 //! transaction of the session that wrote it. Edits, approvals, Undo and Redo
 //! all advance the versions of what they write, so a version never returns to
 //! an earlier value, even when Undo restores identical music. A proposal stays
@@ -239,6 +241,7 @@ impl Effect {
                 &finished.touched_cells,
                 &finished.reads,
                 &finished.reached,
+                finished.transition_cells(),
             ),
             region,
             placement: std::mem::take(&mut finished.placement),
@@ -579,7 +582,8 @@ impl Versions {
 /// Derives the facts a batch read from the cells its commands touched: those
 /// cells and every other voice of the same part in the same measures, the
 /// staff's contextual markings, the part's instrument, the measure grid and
-/// the form. `others` are the facts that commands read themselves, and
+/// the form. Transition endpoints also depend on their exact cells.
+/// `others` are the facts that commands read themselves, and
 /// `reached` those that decide which bars and voices a copy reached. Past the
 /// budget of cells the whole document stands for the cells and for what the
 /// copies reached.
@@ -588,6 +592,7 @@ fn reads_of(
     touched: &[Cell],
     others: &[Dependency],
     reached: &[Dependency],
+    endpoints: impl Iterator<Item = Cell>,
 ) -> Vec<Dependency> {
     let mut reads = Vec::new();
     let mut seen = HashSet::new();
@@ -609,7 +614,23 @@ fn reads_of(
             None => sum.saturating_add(1),
         }
     });
-    if listed > Proposal::MAX_CELL_READS {
+    let remaining = if touched.is_empty() && others.contains(&Dependency::Document) {
+        // The draft already compacted its cell reads.
+        0
+    } else {
+        Proposal::MAX_CELL_READS.saturating_sub(listed) + 1
+    };
+    let mut counted_endpoints = HashSet::new();
+    let endpoints: Vec<_> = endpoints
+        .filter(|&(slot, measure)| {
+            parts
+                .get(&slot.staff())
+                .is_none_or(|part| !counted.contains(&(part.id(), measure)))
+                && counted_endpoints.insert((slot, measure))
+        })
+        .take(remaining)
+        .collect();
+    if listed.saturating_add(endpoints.len()) > Proposal::MAX_CELL_READS {
         add(Dependency::Document);
         for &fact in others {
             add(fact);
@@ -646,6 +667,9 @@ fn reads_of(
         // The measures fix where an event fits, and the form where it sounds.
         add(Dependency::Grid);
         add(Dependency::Form);
+    }
+    for (voice, measure) in endpoints {
+        add(Dependency::Cell { voice, measure });
     }
     for &fact in others.iter().chain(reached) {
         add(fact);
@@ -725,14 +749,6 @@ fn occurrences_of(base: &Timeline, candidate: &Timeline, writes: &[Dependency]) 
     let after: HashSet<Occurrence> = occurrences.iter().copied().collect();
     occurrences.extend(in_order(base).filter(|occurrence| !after.contains(occurrence)));
     occurrences
-}
-
-/// Returns the cells of a change, for a transplant.
-pub(crate) fn cells_of(region: &[RegionSpan]) -> Vec<Cell> {
-    region
-        .iter()
-        .map(|span| (span.voice, span.measure))
-        .collect()
 }
 
 /// Compares the base and the candidate in the changed spans, by event, grace

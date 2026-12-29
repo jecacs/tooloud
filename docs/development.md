@@ -4,17 +4,23 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
+
+**29 December 2026 · More guitar score imports.** Try [GP7 slides, Hammer-ons and Pull-offs](compatibility/gp-transitions.md) or [GP7 and GPX vibrato in mixed rhythms](compatibility/gp-vibrato.md). Verify both endpoints or the exact note and attack after opening.
+
+**29 December 2026 · Bar lines in the linked editor.** [Cross a bar line](compatibility/fretted-transitions.md#cross-a-bar-line) on a single string. [Insert a group of bars](compatibility/measure-session.md#insert-several-blank-bars) elsewhere with a chosen meter. Undo once.
+
 **29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Preview keeps both original attacks.
 
 **29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
 
 **29 December 2026 · Compound practice on Linux in 9/8 and 12/8.** [Count three or four dotted quarters](compatibility/practice-click.md#count-into-98-or-128). Check the meter before the first attack and the downbeat after the loop wraps.
 
-**29 December 2026 · Tremolo-bar vibrato on Linux.** [Mark an entire attack](compatibility/tremolo-bar-vibrato.md) and set a different width on an individual tone. The shared mark survives beat and measure copies and appears in saved event details. Preview pitch stays unchanged. See the [current source requirements](compatibility/gp-vibrato.md).
+**29 December 2026 · Tremolo-bar vibrato on Linux.** [Mark an entire attack](compatibility/tremolo-bar-vibrato.md) and set a different width on an individual tone. The shared mark survives beat and measure copies and appears in saved event details. See the current [pitch motion settings](compatibility/vibrato-preview.md). See the [current source requirements](compatibility/gp-vibrato.md).
 
 **29 December 2026 · Compound practice on Linux.** [Count and loop full 6/8 bars](compatibility/practice-click.md) with two dotted-quarter pulses. At 120 quarter notes per minute and half speed the two pulses come 1.5 seconds apart.
 
-**29 December 2026 · Written note vibrato on Linux.** Choose [Slight or Wide on a single fretted tone](compatibility/note-vibrato.md). Check an independent chord sibling, change the width in one edit, then clear, Undo, Save and reopen. The linked staff and TAB show the same selection. Preview plays the original pitch. The [import guide](compatibility/gp-vibrato.md) lists supported scores.
+**29 December 2026 · Written note vibrato on Linux.** Choose [Slight or Wide on a single fretted tone](compatibility/note-vibrato.md). Check an independent chord sibling, change the width in one edit, then clear, Undo, Save and reopen. The linked staff and TAB show the same selection. Desktop preview now plays the marked pitch movement. The [import guide](compatibility/gp-vibrato.md) lists supported scores.
 
 **29 December 2026 · Two GP7 voices on Linux.** Import the [two-bar GP7 exercise](../tests/fixtures/import/paired/gp7-with-rest.gp), review the omissions and open it. [Edit the note after the rest](../apps/desktop/test/import-paired.chrome.ts) in Voice 2 through the linked staff and TAB, then try Undo, Redo, Save and reopen. The [paired profile](compatibility/gp8-paired-voices.md) requires an explicit version and two complete voices on one standard acoustic guitar.
 
@@ -460,6 +466,9 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | S2 · Written fretted transitions on Linux | [Write all four techniques](compatibility/fretted-transitions.md) and compare the saved links | Cross-bar links, imported transitions, realized playback and Apple Silicon remain open |
 | 2026-12-29 | S3 · GP7 and GPX vibrato on Linux | [Check separate note and attack owners](compatibility/gp-vibrato.md) after reopening a generated score | Other profiles, vendor exports, audible vibrato and Apple Silicon remain open |
 | 2026-12-29 | UI-03a · 9/8 and 12/8 on Linux | [Count and loop](compatibility/practice-click.md) full compound bars | Pickups, other meters and physical audio remain open |
+| 2026-12-29 | UI-03 · Desktop vibrato | [Separate pitch motion](compatibility/vibrato-preview.md) for notes and whole attacks on Linux | Hardware monitoring and Apple Silicon remain open |
+| 2026-12-29 | S3 · More GP score techniques | [Within-bar transitions](compatibility/gp-transitions.md) from GP7 and [more vibrato rhythms](compatibility/gp-vibrato.md) from GP7 and GPX on Linux | Wider source profiles and vendor exports need separate checks |
+| 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | Audible slide and legato realization remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

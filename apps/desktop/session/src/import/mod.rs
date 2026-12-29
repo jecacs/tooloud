@@ -277,11 +277,17 @@ impl Candidate {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn matches_vibrato_container(&self, bytes: &[u8]) -> bool {
-        self.gp_qualification
-            .as_ref()
-            .and_then(|proof| proof.written_vibrato.as_ref())
-            .is_none_or(|proof| proof.matches_container(bytes))
+    pub(crate) fn matches_gp_proof_container(&self, bytes: &[u8]) -> bool {
+        self.gp_qualification.as_ref().is_none_or(|qualification| {
+            qualification
+                .written_vibrato
+                .as_ref()
+                .is_none_or(|proof| proof.matches_container(bytes))
+                && qualification
+                    .written_transitions
+                    .as_ref()
+                    .is_none_or(|proof| proof.matches_container(bytes))
+        })
     }
 
     pub fn prepare(mut self) -> Prepared {

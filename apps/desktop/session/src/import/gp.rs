@@ -9,6 +9,8 @@ pub(super) mod pair;
 mod preflight;
 mod projection;
 pub(super) mod ties;
+mod transition_source;
+pub(super) mod transitions;
 pub(super) mod vibrato;
 
 use std::io::{Cursor, Read, Write};
@@ -104,6 +106,17 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                         .push(vibrato::CAPABILITY.into()),
                     Err(issue) => candidate.issue(issue),
                 }
+            }
+            if let Some(proof) = qualification
+                .as_ref()
+                .and_then(|proof| proof.written_transitions.as_ref())
+                && let Some(score) = &mut candidate.score
+            {
+                score.gp_transitions = proof.links().to_vec();
+                candidate
+                    .report
+                    .capabilities
+                    .push(transitions::CAPABILITY.into());
             }
             candidate.gp_qualification = qualification;
             candidate
@@ -291,6 +304,7 @@ fn load(
                 paired_voices: None,
                 changing_dynamics: None,
                 written_vibrato: None,
+                written_transitions: None,
             })
         } else {
             None
@@ -467,15 +481,23 @@ fn finish_gpif(
     let changing = changing == Some(true);
     let written_vibrato =
         eligible_vibrato && qualification.is_some() && qualification_review.losses.is_empty();
-    let evidence = match (written_vibrato, changing) {
-        (true, true) => Some("vibratoChangingDynamics"),
-        (true, false) => Some("vibrato"),
-        (false, true) => Some("changingDynamics"),
-        (false, false) => None,
+    let transition_links =
+        if ties.is_none() && qualification.is_some() && qualification_review.losses.is_empty() {
+            transition_source::links(container, source, &inspected, review)
+        } else {
+            None
+        };
+    let evidence = match (written_vibrato, changing, transition_links.is_some()) {
+        (true, true, _) => Some("vibratoChangingDynamics"),
+        (true, false, _) => Some("vibrato"),
+        (false, true, _) => Some("changingDynamics"),
+        (false, false, true) => Some("transitions"),
+        (false, false, false) => None,
     };
     let scores = alpha_tab(mode, canonical, evidence)?;
     review.losses.append(&mut qualification_review.losses);
-    qualification = qualification.filter(|_| review.losses.is_empty() || written_vibrato);
+    qualification = qualification
+        .filter(|_| review.losses.is_empty() || written_vibrato || transition_links.is_some());
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
     let gpx = source.format == SourceFormat::Gp6;
@@ -609,6 +631,17 @@ fn finish_gpif(
                 &inspected[0],
                 &scores,
             )?);
+        }
+        if let Some(links) = transition_links {
+            proof.written_transitions = Some(transitions::Proof::from_reader(
+                source,
+                &inspected[0],
+                &scores,
+                links,
+            )?);
+            review
+                .losses
+                .retain(|issue| !transition_source::is_technique(issue.code));
         }
         if changing {
             proof.changing_dynamics = Some(dynamics::Proof::from_reader(

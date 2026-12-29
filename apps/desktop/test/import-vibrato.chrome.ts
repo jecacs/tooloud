@@ -101,8 +101,9 @@ async function openingHighString(window: Window, staff: boolean) {
 }
 
 test.each([
-  ["mixed-reused.gp", "application/zip", { palmMute: true }],
-  ["mixed-reversed-bcfz.gpx", "application/octet-stream", { articulation: "dead" }],
+  ["compound-reversed.gp", "application/zip", { palmMute: true }],
+  ["compound-reversed-bcfs.gpx", "application/octet-stream", { articulation: "dead" }],
+  ["compound-reversed-bcfz.gpx", "application/octet-stream", { articulation: "dead" }],
 ] as const)("edits and restores separate imported note and event widths in %s", async (name, mimeType, companion) => {
   const window = await desk.open({ width: 1440, height: 1000 });
   const { page, shortcuts } = window;
@@ -111,7 +112,7 @@ test.each([
     await chooser.setFiles({ name, mimeType, buffer: await readFile(new URL(name, fixtures)) });
     const review = page.getByRole("region", { name: "Review score import" });
     await review.getByText(name, { exact: true }).waitFor();
-    expect(await review.getByText(/vibrato.*preview|preview.*vibrato/i).isVisible()).toBe(true);
+    expect(await review.getByText(/modulates preview pitch on sounding tones/i).isVisible()).toBe(true);
     const imported = await reply<ImportAccepted>(window, "/session/import", "importAccept", () =>
       review.getByRole("button", { name: "Open imported score", exact: true }).click(),
     );
@@ -119,6 +120,25 @@ test.each([
     if (!initial) throw new Error("Missing imported page.");
     expect(initial.canUndo).toBe(false);
     expect(initial.canRedo).toBe(false);
+    expect(initial.score.measures[0]?.meter).toEqual({ beats: 12, unit: 8 });
+    expect(
+      bars(initial).map((bar) =>
+        bar.voices[0]?.cells.map(({ kind, onset, value }) => [kind, onset, value.base, value.dots]),
+      ),
+    ).toEqual([
+      [
+        ["notes", "0", "quarter", 1],
+        ["rest", "3/2", "quarter", 1],
+        ["notes", "3", "quarter", 1],
+        ["notes", "9/2", "quarter", 1],
+      ],
+      [
+        ["notes", "0", "quarter", 1],
+        ["rest", "3/2", "quarter", 1],
+        ["notes", "3", "quarter", 1],
+        ["rest", "9/2", "quarter", 1],
+      ],
+    ]);
     const [first, , repeated, , later] = cells(initial);
     if (first?.kind !== "notes" || repeated?.kind !== "notes" || later?.kind !== "notes") {
       throw new Error("Missing the opening chord or one of its reused occurrences.");
@@ -198,6 +218,7 @@ test.each([
       expect(restored.page.score.session).not.toBe(initial.score.session);
       expect(restored.page.canUndo).toBe(false);
       expect(restored.page.canRedo).toBe(false);
+      expect(restored.page.score.measures[0]?.meter).toEqual({ beats: 12, unit: 8 });
       expect(music(restored.page)).toEqual(music(edited));
       await markCounts(reopened, [4, 4, 4, 2]);
       await openingHighString(reopened, false);

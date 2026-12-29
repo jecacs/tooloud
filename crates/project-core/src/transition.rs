@@ -8,7 +8,7 @@ use crate::identity::IdentityValue;
 
 use crate::{
     Event, Fingering, FrettedInstrument, GraceEvent, LocalOffset, MeasureId, Note, NoteContent,
-    NoteId, Occurrence, Score, StructureError, Timeline, VoiceSlot,
+    NoteId, Occurrence, OrdinaryLength, Score, StructureError, Timeline, VoiceSlot,
 };
 
 /// The written technique connecting two ordinary fretted tones.
@@ -86,12 +86,12 @@ impl FrettedTransitionIndex {
     /// Indexes only the requested written measures in all score voices. The
     /// score and timeline must be validated together. The global transition
     /// count still controls admission even when the window omits relations.
+    /// Include the adjacent measures to look up pairs crossing either edge
+    /// of a displayed window.
     pub fn for_window(score: &Score, timeline: &Timeline, measures: &[MeasureId]) -> Self {
         let mut tones = HashMap::new();
         if !measures.is_empty() && timeline.is_linear() {
-            // In a linear form the first occurrence index is the grid rank.
-            // Use the existing index to find each measure's contiguous slice.
-            let rank = |id| timeline.form_index_of(Occurrence::new(id, 1).ok()?);
+            let rank = |id| linear_rank(timeline, id);
             let mut measures: Vec<_> = measures.iter().copied().filter_map(rank).collect();
             measures.sort_unstable();
             measures.dedup();
@@ -116,7 +116,7 @@ impl FrettedTransitionIndex {
                                     event,
                                     instrument,
                                     voice.grace_events(),
-                                    rank,
+                                    timeline,
                                     None,
                                 );
                             }
@@ -134,10 +134,10 @@ impl FrettedTransitionIndex {
         let positions: HashMap<_, _> = self
             .tones
             .iter()
-            .map(|(&id, tone)| ((tone.cell(), tone.onset, tone.fingering.string()), id))
+            .map(|(&id, tone)| ((tone.slot, tone.onset, tone.fingering.string()), id))
             .collect();
         self.tones.iter().filter_map(move |(&from, tone)| {
-            let &to = positions.get(&(tone.cell(), tone.end, tone.fingering.string()))?;
+            let &to = positions.get(&(tone.slot, tone.destination, tone.fingering.string()))?;
             self.direction(from, to)
                 .map(|ascending| (from, to, ascending))
         })
@@ -164,7 +164,6 @@ impl FrettedTransitionIndex {
     ) -> Self {
         let mut tones = HashMap::new();
         if timeline.is_linear() {
-            let rank = |id| timeline.form_index_of(Occurrence::new(id, 1).ok()?);
             for part in score.parts() {
                 let Some(instrument) = part.instrument().fretted() else {
                     continue;
@@ -182,7 +181,7 @@ impl FrettedTransitionIndex {
                                 event,
                                 instrument,
                                 voice.grace_events(),
-                                rank,
+                                timeline,
                                 only_notes,
                             );
                         }
@@ -214,13 +213,18 @@ impl FrettedTransitionIndex {
     }
 }
 
+// In a linear form the first occurrence index is also the written grid rank.
+fn linear_rank(timeline: &Timeline, measure: MeasureId) -> Option<usize> {
+    timeline.form_index_of(Occurrence::new(measure, 1).ok()?)
+}
+
 fn index_event(
     tones: &mut HashMap<NoteId, TransitionTone>,
     slot: VoiceSlot,
     event: &Event,
     instrument: &FrettedInstrument,
     graces: &[GraceEvent],
-    rank: impl Fn(MeasureId) -> Option<usize>,
+    timeline: &Timeline,
     only_notes: Option<&HashSet<NoteId>>,
 ) {
     let mut notes = event
@@ -228,10 +232,14 @@ fn index_event(
         .iter()
         .filter(|note| only_notes.is_none_or(|wanted| wanted.contains(&note.id())))
         .peekable();
-    if notes.peek().is_some() {
-        let grace = first_grace_after(graces, event, rank);
+    if notes.peek().is_some()
+        && let Some(rank) = linear_rank(timeline, event.position().measure())
+    {
+        let length = timeline.measures()[rank].actual_length();
+        let timing =
+            TransitionTiming::new(event, rank, length, graces, |id| linear_rank(timeline, id));
         for note in notes {
-            if let Some(tone) = TransitionTone::new(slot, event, note, instrument, grace) {
+            if let Some(tone) = TransitionTone::new(slot, event, note, instrument, timing) {
                 tones.insert(note.id(), tone);
             }
         }
@@ -338,12 +346,56 @@ impl TransitionLinks {
 #[derive(Clone, Copy)]
 pub(crate) struct TransitionTone {
     slot: VoiceSlot,
-    measure: MeasureId,
-    onset: LocalOffset,
-    end: LocalOffset,
+    onset: WrittenPosition,
+    destination: WrittenPosition,
     fingering: Fingering,
     pitch: u8,
-    grace: Option<LocalOffset>,
+    blocked: bool,
+}
+
+/// One position in written order, independent of performed time.
+type WrittenPosition = (usize, LocalOffset);
+
+/// The attack and the only written position it can connect to.
+#[derive(Clone, Copy)]
+pub(crate) struct TransitionTiming {
+    onset: WrittenPosition,
+    destination: WrittenPosition,
+    blocked: bool,
+}
+
+impl TransitionTiming {
+    pub(crate) fn new(
+        event: &Event,
+        measure: usize,
+        actual_length: OrdinaryLength,
+        graces: &[GraceEvent],
+        rank: impl Fn(MeasureId) -> Option<usize>,
+    ) -> Self {
+        let onset = (measure, event.position().offset());
+        let end = event.end();
+        let destination = if end.value() == actual_length.value() {
+            (measure + 1, LocalOffset::ZERO)
+        } else {
+            (measure, end)
+        };
+        let position = |grace: &GraceEvent| {
+            let position = grace.position();
+            rank(position.measure()).map(|rank| (rank, position.offset()))
+        };
+        let next_grace = graces.partition_point(|grace| position(grace) <= Some(onset));
+        // Keep the grace's written bar, so both a grace at the bar's end and
+        // a grace at the next zero are at or before a cross-bar destination.
+        let blocked = graces
+            .get(next_grace)
+            .and_then(position)
+            .is_some_and(|grace| grace <= destination);
+        Self {
+            onset,
+            destination,
+            blocked,
+        }
+    }
 }
 
 impl TransitionTone {
@@ -352,7 +404,7 @@ impl TransitionTone {
         event: &Event,
         note: &Note,
         instrument: &FrettedInstrument,
-        grace: Option<LocalOffset>,
+        timing: TransitionTiming,
     ) -> Option<Self> {
         let NoteContent::Fretted(tone) = note.content() else {
             return None;
@@ -377,24 +429,19 @@ impl TransitionTone {
         }
         Some(Self {
             slot,
-            measure: event.position().measure(),
-            onset: event.position().offset(),
-            end: event.end(),
+            onset: timing.onset,
+            destination: timing.destination,
             fingering,
             pitch,
-            grace,
+            blocked: timing.blocked,
         })
     }
 
-    pub(crate) fn cell(self) -> (VoiceSlot, MeasureId) {
-        (self.slot, self.measure)
-    }
-
     pub(crate) fn direction_to(self, other: Self) -> Option<bool> {
-        if self.cell() != other.cell()
-            || self.end != other.onset
+        if self.slot != other.slot
+            || self.destination != other.onset
             || self.fingering.string() != other.fingering.string()
-            || self.grace.is_some_and(|grace| grace <= other.onset)
+            || self.blocked
         {
             return None;
         }
@@ -409,23 +456,6 @@ impl TransitionTone {
             _ => None,
         }
     }
-}
-
-/// Returns the first grace offset in the same bar strictly after the note's
-/// onset. A grace attached directly to the destination blocks the relation.
-pub(crate) fn first_grace_after(
-    graces: &[GraceEvent],
-    event: &Event,
-    rank: impl Fn(MeasureId) -> Option<usize>,
-) -> Option<LocalOffset> {
-    let position = event.position();
-    let here = (rank(position.measure())?, position.offset());
-    let index = graces.partition_point(|grace| {
-        let position = grace.position();
-        rank(position.measure()).is_some_and(|rank| (rank, position.offset()) <= here)
-    });
-    let position_after = graces.get(index)?.position();
-    (position_after.measure() == position.measure()).then_some(position_after.offset())
 }
 
 #[cfg(test)]

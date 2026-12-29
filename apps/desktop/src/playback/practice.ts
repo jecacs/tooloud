@@ -118,6 +118,8 @@ interface PhaseEdge {
 export interface ScheduledHold extends PreviewHold {
   readonly startToken: number;
   readonly endToken: number;
+  /** Signed output frame relative to the selected bar, before the attack was clipped. */
+  readonly originalAttack?: PhaseEdge;
 }
 
 function compare(left: PhaseEdge, right: PhaseEdge): number {
@@ -183,6 +185,7 @@ export function verifiedPractice(
   first: number,
   last: number,
   fullPeak: number,
+  fullHolds: readonly PreviewHold[],
 ) {
   if (
     !scope ||
@@ -219,7 +222,14 @@ export function verifiedPractice(
       }
       return { mode, peak, phase, beats, beatCounts } as const;
     case "compatibility":
-      if (scope.throughBar === null || scope.percent !== DEFAULT_PREVIEW_SPEED) throw invalidPractice();
+      // This fallback covers the full score. Expressive holds need their original recurring attack edges.
+      if (
+        scope.throughBar === null ||
+        scope.percent !== DEFAULT_PREVIEW_SPEED ||
+        fullHolds.some(({ vibrato, tremoloBarVibrato }) => vibrato !== undefined || tremoloBarVibrato !== undefined)
+      ) {
+        throw invalidPractice();
+      }
       if (running) throw new Error("The metronome is unavailable for this loop timing.");
       break;
     case "integral":
@@ -361,6 +371,9 @@ export function checkedPhase(
       end: clippedEnd.frame - first.frame,
       startToken: clippedStart.token,
       endToken: clippedEnd.token,
+      ...(clippedStart !== start && (hold.vibrato || hold.tremoloBarVibrato)
+        ? { originalAttack: { frame: start.frame - first.frame, token: start.token } }
+        : {}),
     });
   }
 

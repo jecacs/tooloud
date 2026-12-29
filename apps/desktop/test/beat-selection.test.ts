@@ -1,6 +1,13 @@
 import { expect, test, vi } from "vitest";
 import { selectedBeats } from "../src/editor/beat-selection.ts";
-import { currentCell, currentStop, Editor, type Gesture, selectedNote } from "../src/editor/editor.ts";
+import {
+  currentCell,
+  currentStop,
+  Editor,
+  type Gesture,
+  selectedNote,
+  transitionGesture,
+} from "../src/editor/editor.ts";
 import { gestureFor } from "../src/editor/keys.ts";
 import type { BarCommand, Page } from "../src/session/protocol.ts";
 import { startRust } from "./rust.ts";
@@ -147,7 +154,7 @@ async function writeFret(editor: Editor, digit: number) {
   await editor.perform({ do: "confirm" });
 }
 
-async function tripletAtEdge(editor: Editor) {
+async function tripletAtEdge(editor: Editor, marked = false) {
   await editor.open("guitarDuo");
   await editor.perform({ do: "goto", bar: 16 });
   for (let i = 0; i < 3; i++) await editor.perform(move());
@@ -161,6 +168,13 @@ async function tripletAtEdge(editor: Editor) {
   await editor.perform(move());
   expect(currentStop(now(editor))).toMatchObject({ number: 17, onset: "0" });
   await writeFret(editor, 6);
+  if (marked) {
+    await editor.perform(move(-1));
+    const gesture = transitionGesture(now(editor), "shiftSlide");
+    if (!gesture) throw new Error("Missing the written triplet transition.");
+    await editor.perform(gesture, gesture.basis.page.score, () => true);
+    expect(selectedNote(now(editor))?.transitionTo?.kind).toBe("shiftSlide");
+  }
   await editor.perform({ do: "goto", bar: 1 });
   await editor.perform({ do: "goto", bar: 16 });
   const start = now(editor).page.stops.find(({ number, onset }) => number === 16 && onset === "3");
@@ -185,45 +199,48 @@ async function tripletAtEdge(editor: Editor) {
   return now(editor);
 }
 
-test("requests one adjacent window with the exact triplet anchor and preserves the written rest", async () => {
-  const rust = startRust();
-  try {
-    const read = vi.fn(rust.read);
-    const editor = new Editor({ ...rust, read });
-    const before = await tripletAtEdge(editor);
-    read.mockClear();
-    expect(before.page.score.measures.at(-1)?.number).toBe(16);
-    await editor.perform(extend());
-    expect(read).toHaveBeenCalledExactlyOnceWith(
-      before.page.score.session,
-      expect.objectContaining({ first: 2, count: 16, caret: { measure: currentStop(before).measure, onset: "3" } }),
-    );
-    const after = now(editor);
-    const range = after.range;
-    if (range?.kind !== "beats") throw new Error("Missing boundary selection.");
-    expect(selectedBeats(after.page, range).map(({ stop, cell }) => [stop.number, stop.onset, cell.kind])).toEqual([
-      [16, "3", "notes"],
-      [16, "10/3", "rest"],
-      [16, "11/3", "notes"],
-      [17, "0", "notes"],
-    ]);
-    expect(after.selected).toBe(before.selected);
-    expect(currentStop(after)).toEqual(currentStop(before));
-    expect(after.page.canUndo).toEqual(before.page.canUndo);
-    expect(after.page.clipboard).toEqual(before.page.clipboard);
+test.each([false, true])(
+  "requests one adjacent window with the exact triplet anchor and preserves the written rest (marked %s)",
+  async (marked) => {
+    const rust = startRust();
+    try {
+      const read = vi.fn(rust.read);
+      const editor = new Editor({ ...rust, read });
+      const before = await tripletAtEdge(editor, marked);
+      read.mockClear();
+      expect(before.page.score.measures.at(-1)?.number).toBe(16);
+      await editor.perform(extend());
+      expect(read).toHaveBeenCalledExactlyOnceWith(
+        before.page.score.session,
+        expect.objectContaining({ first: 2, count: 16, caret: { measure: currentStop(before).measure, onset: "3" } }),
+      );
+      const after = now(editor);
+      const range = after.range;
+      if (range?.kind !== "beats") throw new Error("Missing boundary selection.");
+      expect(selectedBeats(after.page, range).map(({ stop, cell }) => [stop.number, stop.onset, cell.kind])).toEqual([
+        [16, "3", "notes"],
+        [16, "10/3", "rest"],
+        [16, "11/3", "notes"],
+        [17, "0", "notes"],
+      ]);
+      expect(after.selected).toBe(before.selected);
+      expect(currentStop(after)).toEqual(currentStop(before));
+      expect(after.page.canUndo).toEqual(before.page.canUndo);
+      expect(after.page.clipboard).toEqual(before.page.clipboard);
 
-    // In the next bar the selected triplet is followed by empty time.
-    await editor.perform(extend());
-    expect(now(editor).range).toBe(range);
-    expect(now(editor).barNotice).toMatch(/unwritten time/);
-    await editor.perform(extend(-1));
-    expect(now(editor).range).toMatchObject({ kind: "beats", focus: { onset: "11/3" } });
-  } finally {
-    rust.end();
-  }
-});
+      // In the next bar the selected triplet is followed by empty time.
+      await editor.perform(extend());
+      expect(now(editor).range).toBe(range);
+      expect(now(editor).barNotice).toMatch(/unwritten time/);
+      await editor.perform(extend(-1));
+      expect(now(editor).range).toMatchObject({ kind: "beats", focus: { onset: "11/3" } });
+    } finally {
+      rust.end();
+    }
+  },
+);
 
-test.each(["cancel", "escape", "stale", "malformed", "timeout", "valid"] as const)(
+test.each(["cancel", "escape", "stale", "malformed", "forged clipping", "gap", "timeout", "valid"] as const)(
   "a %s boundary read never queues refused writes for later",
   async (mode) => {
     const rust = startRust();
@@ -260,6 +277,17 @@ test.each(["cancel", "escape", "stale", "malformed", "timeout", "valid"] as cons
       if (mode === "timeout") {
         await vi.advanceTimersByTimeAsync(5001);
         await move;
+      }
+      if (mode === "forged clipping" || mode === "gap") {
+        const byNumber = (number: number) => {
+          const index = reply.score.measures.findIndex((head) => head.number === number);
+          return reply.score.parts[0]?.staves[0]?.bars[index]?.voices[0]?.cells;
+        };
+        const attack = byNumber(16)?.at(-1);
+        const source = attack?.kind === "notes" ? attack.notes[0] : undefined;
+        if (!source?.transitionCandidate) throw new Error("Missing a now-visible transition candidate.");
+        if (mode === "forged clipping") Object.assign(source.transitionCandidate, { clipped: true });
+        else Object.assign(byNumber(17)?.[0] ?? {}, { onset: "1/3" });
       }
       release.resolve(
         mode === "stale"

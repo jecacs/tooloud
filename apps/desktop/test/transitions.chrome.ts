@@ -1,8 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import type {
+  ImportAccepted,
+  ImportStatus,
   Page,
   ProjectResult,
   RestoreVersionResult,
@@ -45,7 +47,7 @@ function tones(page: Page, bar = 1) {
 async function answer<T>(window: Window, call: string, run: () => Promise<unknown>, action?: string) {
   const [response] = await Promise.all([
     window.page.waitForResponse((response) => {
-      if (new URL(response.url()).pathname !== "/session") return false;
+      if (!["/session", "/session/import"].includes(new URL(response.url()).pathname)) return false;
       const request = response.request().postDataJSON();
       return request?.call === call && (action === undefined || request.action === action);
     }),
@@ -250,6 +252,236 @@ test("draws the selected pair in both views and keeps independent endpoints thro
     );
     expect(restored.kind).toBe("restored");
     await checkDrawing(window, "legatoSlide", "up");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+test("edits a written barline in both views and keeps the link after reopening", async () => {
+  let window = await desk.open({ width: 1440, height: 900 });
+  try {
+    await window.press("End");
+    const source = await window.change("0");
+    expect(await window.text()).toMatch(/^Bar 1, beat 4,/);
+    await window.goTo(2);
+    const written = await window.change("3");
+    const [from] = tones(source.page);
+    const [to] = tones(written.page, 2);
+    if (!from || !to) throw new Error("Missing adjacent attacks.");
+    expect(written.page.score.measures[0]?.actualLength).toBe("4");
+    expect(tones(written.page)[0]?.transitionCandidate).toEqual({ note: to.note, ascending: true });
+    expect(await button(window, "Hammer-on").isDisabled()).toBe(true);
+
+    await window.click((await window.frets()).find(({ text }) => text === "0"));
+    await expect.poll(() => button(window, "Hammer-on").isEnabled()).toBe(true);
+    const marked = await apply(window, "Hammer-on");
+    expect(tones(marked)[0]?.transitionTo).toEqual({ note: to.note, kind: "hammerOn" });
+    expect(tones(marked, 2)[0]?.transitionFrom).toEqual({ note: from.note, kind: "hammerOn" });
+    await checkDrawing(window, "hammerOn", "up");
+
+    const [head] = await window.heads();
+    await window.click(head);
+    expect(await window.text()).toMatch(/^Bar 1, beat 4, at E5:/);
+    const replaced = await apply(window, "Legato slide");
+    expect(tones(replaced)[0]?.transitionTo?.kind).toBe("legatoSlide");
+    await checkDrawing(window, "legatoSlide", "up");
+    for (const [view, ink] of [
+      ["staff", await window.heads()],
+      ["tab", await window.frets()],
+    ] as const) {
+      const path = await marks(window)
+        .and(window.page.locator(`[data-view="${view}"]`))
+        .locator("path")
+        .boundingBox();
+      const [left, right] = ink;
+      if (!path || !left || !right) throw new Error(`Missing the ${view} endpoints.`);
+      expect(path.x).toBeGreaterThan(left.x);
+      expect(path.x + path.width).toBeLessThan(right.x);
+    }
+    await apply(window, "Legato slide");
+    await expect.poll(() => marks(window).count()).toBe(0);
+    await window.change(window.shortcuts.undo);
+    await checkDrawing(window, "legatoSlide", "up");
+    const saved = await save(window);
+    const libraryToggle = button(window, /^Project library,/u);
+    if ((await libraryToggle.getAttribute("aria-expanded")) !== "true") await libraryToggle.click();
+    await answer(window, "project", () => button(window, "Close project…").click(), "closeProject");
+    await window.page.close();
+
+    window = await desk.open({ width: 1440, height: 900 });
+    await button(window, "Project library, Unsaved score").click();
+    const opened = await answer<ProjectResult>(
+      window,
+      "project",
+      () => button(window, `Open Project ${saved.project.id}`).click(),
+      "open",
+    );
+    if (opened.kind !== "opened") throw new Error("Missing reopened score.");
+    const [freshFrom] = tones(opened.page);
+    const [freshTo] = tones(opened.page, 2);
+    expect(freshFrom?.note).not.toBe(from.note);
+    expect(freshFrom?.transitionTo).toEqual({ note: freshTo?.note, kind: "legatoSlide" });
+    expect(freshTo?.transitionFrom).toEqual({ note: freshFrom?.note, kind: "legatoSlide" });
+    await checkDrawing(window, "legatoSlide", "up");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+test("an anchored source can set and clear a clipped link while its other lane cannot", async () => {
+  const window = await desk.open({ width: 1440, height: 1050 });
+  const sourceFret = async () => window.click((await window.frets()).find(({ text }) => text === "7"));
+  try {
+    await window.choose("guitarDuo");
+    await window.goTo(16);
+    await window.press("End");
+    const source = await window.change("7");
+    expect(await window.text()).toMatch(/^Bar 16, beat 4,/);
+    await window.goTo(17);
+    const destination = await window.change("9");
+    const [from] = tones(source.page, 16);
+    const [to] = tones(destination.page, 17);
+    if (!from || !to) throw new Error("Missing the window-spanning pair.");
+    await window.goTo(1);
+    await window.goTo(16);
+    await sourceFret();
+    await expect.poll(() => button(window, "Hammer-on").isEnabled()).toBe(true);
+    const marked = await apply(window, "Hammer-on");
+    expect(marked.score.measures.at(-1)?.number).toBe(16);
+    expect(tones(marked, 16)[0]).toMatchObject({
+      transitionCandidate: { note: to.note, ascending: true, clipped: true },
+      transitionTo: { note: to.note, kind: "hammerOn", ascending: true },
+    });
+    const clipped = () => marks(window).and(window.page.locator('[data-continuation="outgoing"]'));
+    await expect.poll(() => clipped().count()).toBe(2);
+    expect(await marks(window).count()).toBe(2);
+    expect(
+      await clipped().evaluateAll((groups) =>
+        groups.every((group) => {
+          const path = group.querySelector("path");
+          return (
+            path instanceof SVGPathElement &&
+            path.getTotalLength() > 0 &&
+            getComputedStyle(path).pointerEvents === "none"
+          );
+        }),
+      ),
+    ).toBe(true);
+
+    const inspector = window.page.getByRole("tabpanel", { name: "Track", exact: true });
+    const selectTrack = (number: number) =>
+      answer<Page>(window, "read", () =>
+        inspector.getByRole("button", { name: `Select track ${number}`, exact: true }).click(),
+      );
+    await selectTrack(2);
+    expect(await button(window, "Hammer-on").isDisabled()).toBe(true);
+    expect(await marks(window).count()).toBe(0);
+    await selectTrack(1);
+    await sourceFret();
+    await expect.poll(() => button(window, "Hammer-on").getAttribute("aria-pressed")).toBe("true");
+
+    const cleared = await apply(window, "Hammer-on");
+    expect(tones(cleared, 16)[0]?.transitionTo).toBeUndefined();
+    await expect.poll(() => marks(window).count()).toBe(0);
+    await window.change(window.shortcuts.undo);
+    await expect.poll(() => clipped().count()).toBe(2);
+
+    const wide = await answer<Page>(window, "read", () => window.goTo(17));
+    expect(tones(wide, 16)[0]?.transitionTo).toEqual({ note: to.note, kind: "hammerOn" });
+    expect(tones(wide, 17)[0]?.transitionFrom).toEqual({ note: from.note, kind: "hammerOn" });
+    expect(await button(window, "Hammer-on").isDisabled()).toBe(true);
+
+    await window.page.setViewportSize({ width: 940, height: 1100 });
+    await window.settle();
+    const incoming = () => marks(window).and(window.page.locator('[data-continuation="incoming"]'));
+    for (let step = 0; step < 3 && (await incoming().count()) === 0; step++) {
+      await window.press(window.shortcuts.zoomIn);
+    }
+    await expect.poll(() => incoming().count()).toBe(2);
+    expect(await clipped().count()).toBe(2);
+    for (const view of ["staff", "tab"]) {
+      const byView = window.page.locator(`[data-view="${view}"]`);
+      const before = await clipped().and(byView).locator("path").boundingBox();
+      const after = await incoming().and(byView).locator("path").boundingBox();
+      if (!before || !after) throw new Error(`Missing the wrapped ${view} link.`);
+      expect(before.width).toBeGreaterThan(0);
+      expect(after.width).toBeGreaterThan(0);
+      expect(before.y + before.height).toBeLessThan(after.y);
+    }
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await window.page.close();
+  }
+});
+
+test("uses the actual mixed-meter barline and restores the written transition", async () => {
+  // Use the repository-owned guitar setup with a 3/4 source and a 2/4 destination.
+  const seed = await readFile(new URL("../../../tests/fixtures/import/guitar.musicxml", import.meta.url), "utf8");
+  const header = seed.split('<measure number="1">')[0];
+  const setup = seed.match(/<attributes>[\s\S]*?<\/attributes>/)?.[0].replace("<beats>4</beats>", "<beats>3</beats>");
+  if (!header || !setup) throw new Error("Missing the guitar fixture setup.");
+  const fret = (step: string, number: number, duration: number, base: string) =>
+    `<note><pitch><step>${step}</step><octave>5</octave></pitch><duration>${duration}</duration><voice>1</voice><type>${base}</type>` +
+    `<notations><technical><string>1</string><fret>${number}</fret></technical></notations></note>`;
+  const rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+  const xml =
+    `${header}<measure number="1">${setup}${rest.repeat(2)}${fret("E", 0, 1, "quarter")}</measure>` +
+    `<measure number="2"><attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes>${fret("G", 3, 2, "half")}</measure>` +
+    `<measure number="3">${rest}${fret("E", 0, 1, "quarter")}</measure></part></score-partwise>`;
+  const window = await desk.open({ width: 1440, height: 900 });
+  try {
+    const [chooser] = await Promise.all([
+      window.page.waitForEvent("filechooser"),
+      button(window, "Import score…").click(),
+    ]);
+    const ready = window.page.waitForResponse(
+      async (response) =>
+        new URL(response.url()).pathname === "/session/import" &&
+        response.request().postDataJSON()?.call === "importStatus" &&
+        ((await response.json()) as { ok?: ImportStatus }).ok?.state === "review",
+    );
+    await Promise.all([
+      ready,
+      chooser.setFiles({ name: "mixed-barline.musicxml", mimeType: "application/xml", buffer: Buffer.from(xml) }),
+    ]);
+    const imported = await answer<ImportAccepted>(window, "importAccept", () =>
+      button(window, "Open imported score").click(),
+    );
+    if (!imported.page) throw new Error("Missing the imported guitar score.");
+    expect(imported.page.score.measures.slice(0, 2)).toMatchObject([
+      { meter: { beats: 3, unit: 4 }, actualLength: "3" },
+      { meter: { beats: 2, unit: 4 } },
+    ]);
+    await window.click((await window.frets()).find(({ text }) => text === "3"));
+    expect(await button(window, "Pull-off").isDisabled()).toBe(true);
+    expect(await button(window, "Shift slide").isDisabled()).toBe(true);
+    await window.click((await window.frets())[0]);
+    expect(await window.text()).toMatch(/^Bar 1, beat 3,/);
+    const joined = await apply(window, "Hammer-on");
+    expect(tones(joined)[0]?.transitionTo).toEqual({ note: tones(joined, 2)[0]?.note, kind: "hammerOn" });
+    await checkDrawing(window, "hammerOn", "up");
+    const original = await save(window);
+    await apply(window, "Hammer-on");
+    await save(window);
+    expect(await marks(window).count()).toBe(0);
+
+    const libraryToggle = button(window, /^Project library,/u);
+    if ((await libraryToggle.getAttribute("aria-expanded")) !== "true") await libraryToggle.click();
+    await answer(window, "project", () => button(window, "Saved versions").click(), "listVersions");
+    await window.page.getByRole("combobox", { name: "Before", exact: true }).selectOption(original.version);
+    await button(window, "Restore Save 1…").click();
+    const confirm = window.page.getByRole("dialog", { name: "Restore Save 1?" });
+    const restored = await answer<RestoreVersionResult>(
+      window,
+      "project",
+      () => confirm.getByRole("button", { name: "Restore Save", exact: true }).click(),
+      "restoreVersion",
+    );
+    expect(restored.kind).toBe("restored");
+    expect(tones(restored.page)[0]?.transitionTo?.kind).toBe("hammerOn");
+    await checkDrawing(window, "hammerOn", "up");
     expect(window.complaints).toEqual([]);
   } finally {
     await window.page.close();

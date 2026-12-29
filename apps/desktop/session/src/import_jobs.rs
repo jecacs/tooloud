@@ -250,7 +250,7 @@ fn decode_upload(response: &[u8], expected: &Source, supplied: Option<&[u8]>) ->
     let source = candidate.source();
     if source.content_id != expected.content_id
         || source.display_name != expected.display_name
-        || supplied.is_some_and(|bytes| !candidate.matches_vibrato_container(bytes))
+        || supplied.is_some_and(|bytes| !candidate.matches_gp_proof_container(bytes))
     {
         return Err(CallError::new(
             "importResponse",
@@ -563,6 +563,9 @@ esac
 
 #[cfg(all(test, target_os = "linux"))]
 mod pairing_checks;
+
+#[cfg(all(test, target_os = "linux"))]
+mod transition_checks;
 
 #[cfg(all(test, target_os = "linux"))]
 mod vibrato_checks;

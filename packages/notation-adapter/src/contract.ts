@@ -48,11 +48,15 @@ export function isTransitionKind(value: unknown): value is TransitionKind {
 export interface TransitionLink {
   readonly note: Name;
   readonly kind: TransitionKind;
+  /** Present only when the partner is outside the window. Direction is from source to destination. */
+  readonly ascending?: boolean;
 }
 
 export interface TransitionCandidate {
   readonly note: Name;
   readonly ascending: boolean;
+  /** The target is just beyond the right edge of the window. */
+  readonly clipped?: true;
 }
 
 export interface NoteView {
@@ -78,7 +82,7 @@ export interface NoteView {
   readonly tieEndpoint?: true;
   /** The next tone available for a new tie from this tone. */
   readonly tieCandidate?: Name;
-  /** Both ends of a written transition are present in this window. */
+  /** Existing transition partners, which may be just outside the projected window. */
   readonly transitionFrom?: TransitionLink;
   readonly transitionTo?: TransitionLink;
   /** Host-issued target in this visible lane, including replacement of an existing transition. */
@@ -169,6 +173,8 @@ export interface MeasureHead {
   /** The bar number, counted from 1 in the whole score. */
   readonly number: number;
   readonly meter: { readonly beats: number; readonly unit: number } | null;
+  /** The actual length when this bar is shown as the source of a cross-bar relation. */
+  readonly actualLength?: Exact;
   readonly section?: string;
 }
 

@@ -10,7 +10,7 @@ A tremolo-bar gesture belongs to the whole attack on one staff and voice. It can
 4. Save the project. Choose **Slight tremolo-bar vibrato** and save again. Compare the two Saves. One event changed and no individual note changed.
 5. Choose the active tremolo-bar button again to clear the shared mark. The second tone keeps its note vibrato. Undo and Redo the clear. Reopen a saved version to check the stored widths.
 
-Both marks describe the written performance. MIDI preview retains its original pitch and timing. Editing the score stops a running preview. No hardware capability is inferred from a written gesture.
+[Desktop MIDI preview](vibrato-preview.md) moves the pitch of every sounding member of the chord at four cycles per second. An independent note gesture adds its own motion. A Dead stroke remains unpitched. Editing the score stops a running preview. No hardware capability is inferred from a written gesture.
 
 ## Editing rules
 

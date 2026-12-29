@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { currentBar, Editor, openingPage, selectedNote, transitionGesture } from "../src/editor/editor.ts";
+import { validTransitionProjection } from "../src/editor/transitions.ts";
 import type { Intent, Page, Submitted } from "../src/session/protocol.ts";
 import { DocumentDesk } from "../src/workspace/DocumentDesk.ts";
-import { deferred, enterFret, operation, requestFor, startManagedRust, state } from "./guitar-test.ts";
+import { deferred, enterFret, operation, requestFor, startManagedRust, state, structure } from "./guitar-test.ts";
 import { type RustPort, startRust } from "./rust.ts";
 
 let rust: RustPort;
@@ -362,6 +363,270 @@ test("a stale envelope at the submitted revision is retried before applying any 
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toBe(attempts[0]);
   expect(selectedNote(state(editor))?.transitionTo?.kind).toBe("hammerOn");
+});
+
+/** Use real written events and receipts, with other transitions at quota outside the returned page. */
+test.each(["set", "clear"] as const)(
+  "accepts a same-bar %s when the unrelated cross-bar candidate changes at quota",
+  async (action) => {
+    const projectCandidateAtQuota = (page: Page) => {
+      const projection = structuredClone(page);
+      const first = projection.score.measures[0];
+      const unrelated = projection.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells.at(-1);
+      const tone = unrelated?.kind === "notes" ? unrelated.notes[0] : undefined;
+      if (!first?.actualLength || !tone?.transitionCandidate)
+        throw new Error("Missing the unrelated cross-bar candidate.");
+      Reflect.deleteProperty(first, "actualLength");
+      Reflect.deleteProperty(tone, "transitionCandidate");
+      return projection;
+    };
+    const attempts: Intent[] = [];
+    const editor = new Editor({
+      ...rust,
+      open: async () => {
+        const request = openingPage();
+        const blank = await rust.open("guitar", request);
+        const [first, second] = blank.score.measures;
+        if (!first || !second) throw new Error("Missing neighboring bars.");
+        const { staff, voice } = blank;
+        const written = await rust.submit(
+          {
+            session: blank.score.session,
+            expected: blank.score.revision,
+            operation: operation(),
+            action: {
+              do: "edit",
+              edits: (
+                [
+                  [first, "0", 0],
+                  [first, "1", 3],
+                  [first, "3", 5],
+                  [second, "0", 7],
+                ] as const
+              ).map(([bar, onset, fret]) => ({
+                do: "insertFret",
+                at: { staff, voice, measure: bar.measure, onset },
+                value: request.step,
+                stop: { string: 1, fret },
+              })),
+            },
+          },
+          request,
+        );
+        expect(written.reply.result).toBe("done");
+        if (action === "set") return written.page;
+        const [from, to] = written.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells ?? [];
+        if (from?.kind !== "notes" || to?.kind !== "notes" || !from.notes[0] || !to.notes[0])
+          throw new Error("Missing the same-bar pair.");
+        const marked = await rust.submit(
+          {
+            session: blank.score.session,
+            expected: written.page.score.revision,
+            operation: operation(),
+            action: {
+              do: "edit",
+              edits: [{ do: "setTransition", from: from.notes[0].note, to: to.notes[0].note, kind: "shiftSlide" }],
+            },
+          },
+          request,
+        );
+        expect(marked.reply.result).toBe("done");
+        return projectCandidateAtQuota(marked.page);
+      },
+      submit: async (intent, request) => {
+        attempts.push(intent);
+        const result = await rust.submit(intent, request);
+        return action === "set" ? { ...result, page: projectCandidateAtQuota(result.page) } : result;
+      },
+    });
+    await editor.open("guitar");
+    const before = state(editor);
+    expect(before.page.score.measures[0]?.actualLength).toBe(action === "set" ? "4" : undefined);
+    expect(tones(editor).at(-1)?.transitionCandidate?.ascending).toBe(action === "set" ? true : undefined);
+    const pending = apply(editor, "shiftSlide");
+    try {
+      await vi.waitFor(
+        () => {
+          const current = state(editor);
+          expect(current.problem?.kind).not.toBe("lost");
+          expect(current.page.score.revision).toBe(String(BigInt(before.page.score.revision) + 1n));
+        },
+        { timeout: 1000 },
+      );
+      expect(attempts).toHaveLength(1);
+      expect(selectedNote(state(editor))?.transitionTo?.kind).toBe(action === "set" ? "shiftSlide" : undefined);
+      expect(state(editor).page.score.measures[0]?.actualLength).toBe(action === "set" ? undefined : "4");
+      expect(tones(editor).at(-1)?.transitionCandidate?.ascending).toBe(action === "set" ? undefined : true);
+    } finally {
+      if (state(editor).problem?.kind === "lost") await editor.perform({ do: "cancel" });
+      await pending;
+    }
+  },
+);
+
+test.each([0, 1])("rejects a coherent exact receipt that replaced attack %s of the issued pair", async (index) => {
+  const attempts: Intent[] = [];
+  const editor = new Editor({
+    ...rust,
+    submit: async (intent, request) => {
+      const answer = await rust.submit(intent, request);
+      if (intent.action.do !== "edit" || intent.action.edits[0]?.do !== "setTransition") return answer;
+      attempts.push(intent);
+      if (attempts.length !== 1) return answer;
+      const forged = structuredClone(answer);
+      const attack = forged.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells[index];
+      if (attack?.kind !== "notes") throw new Error("Missing selected pair.");
+      const old = attack.event;
+      const event = `${old}-replaced`;
+      Object.assign(attack, { event });
+      for (const stop of forged.page.stops) if (stop.event === old) Object.assign(stop, { event });
+      expect(validTransitionProjection(forged.page)).toBe(true);
+      return forged;
+    },
+  });
+  await pair(editor);
+  await apply(editor, "shiftSlide");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toBe(attempts[0]);
+  expect(tones(editor)[0]?.transitionTo?.kind).toBe("shiftSlide");
+});
+
+test("a clipped slide cannot acknowledge a different direction or source length for the issued target", async () => {
+  const attempts: Intent[] = [];
+  const editor = new Editor({
+    ...rust,
+    open: async () => {
+      const request = openingPage();
+      const blank = await rust.open("guitarDuo", { ...request, first: 5 });
+      const from = blank.score.measures.find(({ number }) => number === 16);
+      const to = blank.score.measures.find(({ number }) => number === 17);
+      if (!from || !to) throw new Error("Missing neighboring bars.");
+      const { staff, voice } = blank;
+      const position = { measure: from.measure, onset: "3" };
+      const written = await rust.submit(
+        {
+          session: blank.score.session,
+          expected: blank.score.revision,
+          operation: operation(),
+          action: {
+            do: "edit",
+            edits: [
+              {
+                do: "insertFret",
+                at: { staff, voice, ...position },
+                value: request.step,
+                stop: { string: 1, fret: 1 },
+              },
+              {
+                do: "insertFret",
+                at: { staff, voice, measure: to.measure, onset: "0" },
+                value: request.step,
+                stop: { string: 1, fret: 3 },
+              },
+            ],
+          },
+        },
+        { ...request, staff, voice, caret: position },
+      );
+      expect(written.reply.result).toBe("done");
+      return written.page;
+    },
+    submit: async (intent, request) => {
+      const answer = await rust.submit(intent, request);
+      attempts.push(intent);
+      const copy = structuredClone(answer);
+      const last = copy.page.score.measures.at(-1);
+      const attack = copy.page.score.parts[0]?.staves[0]?.bars.at(-1)?.voices[0]?.cells.at(-1);
+      const from = attack?.kind === "notes" ? attack.notes[0] : undefined;
+      if (!last || !from?.transitionTo || !from.transitionCandidate) throw new Error("Missing the clipped source.");
+      if (attempts.length === 1) {
+        Object.assign(from.transitionTo, { ascending: false });
+        Object.assign(from.transitionCandidate, { ascending: false });
+        expect(validTransitionProjection(copy.page)).toBe(true);
+        return copy;
+      }
+      if (attempts.length === 2) {
+        Object.assign(last, { actualLength: "9/2" });
+        Object.assign(attack?.value ?? {}, { dots: 1 });
+        expect(validTransitionProjection(copy.page)).toBe(true);
+        return copy;
+      }
+      return answer;
+    },
+  });
+  await editor.open("guitarDuo");
+  expect(state(editor).page.score.measures.at(-1)).toMatchObject({ number: 16, actualLength: "4" });
+  const from = selectedNote(state(editor));
+  expect(from?.transitionCandidate).toMatchObject({ ascending: true, clipped: true });
+  const edit = await apply(editor, "shiftSlide");
+  expect(attempts).toHaveLength(3);
+  expect(attempts.every((attempt) => attempt === attempts[0])).toBe(true);
+  expect(selectedNote(state(editor))?.transitionTo).toEqual({
+    note: edit.edit.to,
+    kind: "shiftSlide",
+    ascending: true,
+  });
+  expect(state(editor).page.score.measures.at(-1)?.actualLength).toBe("4");
+});
+
+async function writeCrossBar(editor: Editor) {
+  await editor.open("guitarDuo");
+  await editor.perform({ do: "edge", to: "last" });
+  await enterFret(editor, 0);
+  await editor.perform({ do: "goto", bar: 2 });
+  await enterFret(editor, 3);
+  await editor.perform({ do: "time", by: -1 });
+  const { page } = state(editor);
+  expect(page.score.measures[0]?.actualLength).toBe("4");
+  expect(selectedNote(state(editor))?.transitionCandidate?.ascending).toBe(true);
+  return page;
+}
+
+test("accepts deletion of the only track projecting exact cross-bar length evidence", async () => {
+  const submit = vi.fn(rust.submit);
+  const editor = new Editor({ ...rust, submit });
+  const before = await writeCrossBar(editor);
+  await apply(editor, "hammerOn");
+  const [first, second] = before.score.parts;
+  if (!first || !second) throw new Error("Missing both guitar tracks.");
+  submit.mockClear();
+  const { draft, result } = await structure(editor, { do: "deletePart", part: first.part, confirmed: true });
+  expect(result.kind).toBe("applied");
+  expect(submit).toHaveBeenCalledOnce();
+  expect(editor.finishStructure(draft)).toBe(true);
+  expect(state(editor).page.score.parts.map(({ part }) => part)).toEqual([second.part]);
+  expect(state(editor).page.score.measures[0]?.actualLength).toBeUndefined();
+  await editor.perform({ do: "undo" });
+  expect(state(editor).page.score.measures[0]?.actualLength).toBe("4");
+  expect(tones(editor).at(-1)?.transitionTo?.kind).toBe("hammerOn");
+});
+
+test("an unchanged measure grid cannot acknowledge a changed shared actual length", async () => {
+  const attempts: Intent[] = [];
+  const editor = new Editor({
+    ...rust,
+    submit: async (intent, request) => {
+      const answer = await rust.submit(intent, request);
+      if (intent.action.do !== "addVoice") return answer;
+      attempts.push(intent);
+      if (attempts.length !== 1) return answer;
+      const forged = structuredClone(answer);
+      const first = forged.page.score.measures[0];
+      const attack = forged.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells.at(-1);
+      if (!first || attack?.kind !== "notes") throw new Error("Missing cross-bar source measure.");
+      Object.assign(first, { actualLength: "9/2" });
+      Object.assign(attack.value, { dots: 1 });
+      expect(validTransitionProjection(forged.page)).toBe(true);
+      return forged;
+    },
+  });
+  const { staff } = await writeCrossBar(editor);
+  const { draft, result } = await structure(editor, { do: "addVoice", staff, voice: 2 });
+  expect(result.kind).toBe("applied");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toBe(attempts[0]);
+  expect(state(editor).page.score.measures[0]?.actualLength).toBe("4");
+  expect(editor.finishStructure(draft)).toBe(true);
 });
 
 test.each(["ordinary", "malformed receipt", "stale recovery", "retired"] as const)(

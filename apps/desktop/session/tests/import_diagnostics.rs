@@ -387,7 +387,7 @@ fn tempo_changes_and_nonopening_placement_have_conductor_locations() {
 #[test]
 fn independent_technique_keeps_priority_and_supported_marks_do_not_take_it() {
     let changed = changed_rest(&single());
-    let vibrato = parse(&cut_time(&changed).replace(
+    let vibrato = parse(&outside_vibrato_meter(&changed).replace(
         "</Properties></Note>",
         "</Properties><Vibrato>Wide</Vibrato></Note>",
     ));
@@ -570,9 +570,9 @@ fn open_strings() -> String {
         .replace("<Dynamic>MF</Dynamic>", "<Dynamic>F</Dynamic>")
 }
 
-fn cut_time(xml: &str) -> String {
-    // The full bar still has four quarter beats. Vibrato admission requires 4/4.
-    xml.replace("<Time>4/4</Time>", "<Time>2/2</Time>")
+fn outside_vibrato_meter(xml: &str) -> String {
+    // Keep four written quarters in a complete bar outside the vibrato meter profile.
+    xml.replace("<Time>4/4</Time>", "<Time>8/8</Time>")
 }
 
 fn on_note(strength: &str) -> String {
@@ -670,7 +670,7 @@ fn tones(result: &Prepared) -> Vec<(u32, u8, u8, u8)> {
 
 #[test]
 fn vibrato_review_names_both_gestures_and_their_strengths() {
-    let clean = cut_time(&open_strings());
+    let clean = outside_vibrato_meter(&open_strings());
     let control = worker(&stored(&clean));
     assert!(prepare(control.clone()).report.editable);
     for (note_strength, bar_strength, gestures) in [
@@ -747,7 +747,7 @@ fn reversed(xml: &str) -> String {
 
 #[test]
 fn vibrato_review_follows_written_beats_in_any_source_order() {
-    let chord = cut_time(&open_strings());
+    let chord = outside_vibrato_meter(&open_strings());
     assert!(prepare(worker(&stored(&chord))).report.editable);
     // Beat 1 keeps the low string. The high string is first reached on beat 3.
     let apart = chord.replace("<Notes>1 0</Notes>", "<Notes>1</Notes>");
@@ -885,7 +885,7 @@ const PALM_MUTE: &str = "The palm mute mark requires a qualified Guitar Pro 7 or
 
 #[test]
 fn vibrato_leaves_palm_mute_and_changing_levels_as_separate_facts() {
-    let outside = cut_time(&gpif(LEVELS));
+    let outside = outside_vibrato_meter(&gpif(LEVELS));
     let marked = beat(&note(&outside, 0, &on_note("Slight")), 0, &on_beat("Wide"));
     let original = worker(&stored(&outside));
     let marked = worker(&stored(&marked));
@@ -982,7 +982,7 @@ fn a_blank_ending_refuses_with_the_complete_vibrato_explanation() {
 
     // An earlier technique stays the reason, beside the complete vibrato loss.
     let later = beat(&note(&apart, 0, &on_note("Slight")), 2, &on_beat("Wide"));
-    let slide = "The source uses the slide technique, which the editor cannot represent.";
+    let slide = "This GP slide is outside the editable profile for Shift and Legato slides.";
     refused(
         &low_string(
             &later,
@@ -1076,7 +1076,11 @@ fn vibrato_beside_a_valid_tie_refuses_and_a_marked_tie_endpoint_stays_a_tie_refu
 #[test]
 fn only_an_identified_gp7_archive_names_its_vibrato_gestures() {
     let marked = beat(
-        &note(&cut_time(&open_strings()), 0, &on_note("Slight")),
+        &note(
+            &outside_vibrato_meter(&open_strings()),
+            0,
+            &on_note("Slight"),
+        ),
         0,
         &on_beat("Wide"),
     );
@@ -1159,7 +1163,7 @@ fn each_guitar_names_only_the_vibrato_on_its_own_written_beats() {
 
 #[test]
 fn a_denied_vibrato_review_keeps_the_edited_score_and_its_undo() {
-    let clean = cut_time(&open_strings());
+    let clean = outside_vibrato_meter(&open_strings());
     let opened = host_review(&stored(&clean), None);
     let cells = &opened["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"];
     let chord = cells[0]["notes"].as_array().unwrap();

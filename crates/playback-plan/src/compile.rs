@@ -259,7 +259,13 @@ pub(super) fn compile(
     // Core preserves score order for attacks rounded to the same frame.
     // Stable sort restores exact ordering inside each such group.
     notes.sort_by_key(|note| note.start);
-    let holds = holds(&notes, &mut diagnostics);
+    let holds = holds(
+        &notes,
+        |_| true,
+        |attack, held_by| {
+            diagnostics.push(Diagnostic::SuppressedAttack { attack, held_by });
+        },
+    );
     Ok(ScorePlan {
         project: project.id(),
         revision: project.revision(),
@@ -469,27 +475,32 @@ fn resolve_span(
     }
 }
 
-fn holds(notes: &[PerformedNote], diagnostics: &mut Vec<Diagnostic>) -> Vec<Hold> {
+pub(super) fn holds(
+    notes: &[PerformedNote],
+    mut can_group: impl FnMut(usize) -> bool,
+    mut suppressed: impl FnMut(PerformedId, PerformedId),
+) -> Vec<Hold> {
     let mut holds: Vec<Hold> = Vec::new();
     let mut latest = BTreeMap::<(Route, u8), usize>::new();
     for (index, note) in notes.iter().enumerate() {
         let key = (note.route, note.key);
-        if !note.dead
+        let grouped = !note.dead && can_group(index);
+        if grouped
             && let Some(&held) = latest.get(&key)
             && note.start < holds[held].end
         {
             let hold = &mut holds[held];
-            diagnostics.push(Diagnostic::SuppressedAttack {
-                attack: note.segments[0].id,
-                held_by: notes[hold.contributors[0]].segments[0].id,
-            });
+            suppressed(
+                note.segments[0].id,
+                notes[hold.contributors[0]].segments[0].id,
+            );
             hold.contributors.push(index);
             if note.end > hold.end {
                 hold.end = note.end;
                 hold.end_frame = note.end_frame;
             }
         } else {
-            if !note.dead {
+            if grouped {
                 latest.insert(key, holds.len());
             }
             holds.push(Hold {

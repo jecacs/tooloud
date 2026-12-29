@@ -74,7 +74,8 @@
   gap: 4px;
 }
 
-.song-information-dialog input {
+.song-information-dialog input,
+.insert-bars-dialog select {
   box-sizing: border-box;
   width: 100%;
   min-height: 27px;
@@ -108,7 +109,7 @@
   opacity: 0.6;
 }
 
-.song-information-dialog :is(button, input):focus-visible {
+.song-information-dialog :is(button, input, select):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }

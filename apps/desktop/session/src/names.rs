@@ -6,7 +6,7 @@
 //! name of its session. A name that a closed session left behind therefore
 //! never finds an entity of the next one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use librecompose_project_core::{EventId, MeasureId, NoteId, PartId, StaffId, TransactionId};
@@ -51,6 +51,54 @@ impl<I: Copy + Eq + Hash> Table<I> {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct NoteNames {
+    table: Table<NoteId>,
+    reference_only: HashSet<NoteId>,
+}
+
+pub(crate) struct TransitionDestination {
+    pub(crate) note: NoteId,
+    pub(crate) reference_only: bool,
+}
+
+impl NoteNames {
+    fn new(session: &str) -> Self {
+        Self {
+            table: Table::new(session, "n"),
+            reference_only: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn name(&mut self, note: NoteId) -> Name {
+        self.reference_only.remove(&note);
+        self.table.name(note)
+    }
+
+    /// Name a transition partner without issuing a new editable note name.
+    /// The note keeps this name when a page or receipt names it directly.
+    pub(crate) fn transition_reference(&mut self, note: NoteId) -> Name {
+        if !self.table.places.contains_key(&note) {
+            self.reference_only.insert(note);
+        }
+        self.table.name(note)
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<NoteId> {
+        self.table
+            .find(name)
+            .filter(|note| !self.reference_only.contains(note))
+    }
+
+    pub(crate) fn transition_destination(&self, name: &str) -> Option<TransitionDestination> {
+        let note = self.table.find(name)?;
+        Some(TransitionDestination {
+            note,
+            reference_only: self.reference_only.contains(&note),
+        })
+    }
+}
+
 /// Every name that one session issued.
 #[derive(Debug)]
 pub(crate) struct Names {
@@ -61,7 +109,7 @@ pub(crate) struct Names {
     pub(crate) parts: Table<PartId>,
     pub(crate) staves: Table<StaffId>,
     pub(crate) events: Table<EventId>,
-    pub(crate) notes: Table<NoteId>,
+    pub(crate) notes: NoteNames,
     pub(crate) transactions: Table<TransactionId>,
 }
 
@@ -73,7 +121,7 @@ impl Names {
             parts: Table::new(&session, "p"),
             staves: Table::new(&session, "f"),
             events: Table::new(&session, "e"),
-            notes: Table::new(&session, "n"),
+            notes: NoteNames::new(&session),
             transactions: Table::new(&session, "t"),
             session,
         }

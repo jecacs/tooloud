@@ -336,6 +336,7 @@ pub(super) fn read(
             checked_electric,
             ordinary_program,
             exact_vibrato_declarations: false,
+            exact_transition_declarations: false,
             pickup: false,
             bars: Vec::new(),
             review,

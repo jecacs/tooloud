@@ -307,8 +307,8 @@ impl Draft<'_> {
             }
         }
 
-        // A transition is entirely inside one cell. Reconnect for each
-        // selected occurrence of that cell, even when a bar is copied twice.
+        // Reconnect only the two source occurrences selected together: in
+        // one bar or in successive positions in the source list.
         let surviving_transitions = self
             .transitions
             .edges()
@@ -318,22 +318,23 @@ impl Draft<'_> {
             .count();
         let mut reconnected_transitions = Vec::new();
         for edge in self.transitions.edges() {
-            if let Some((_, _, selections)) = copies.get(&edge.from()) {
-                for &index in selections {
-                    if let (Some(&from), Some(&to)) = (
-                        note_map.get(&(edge.from(), index)),
-                        note_map.get(&(edge.to(), index)),
-                    ) {
-                        if surviving_transitions + reconnected_transitions.len()
-                            >= Score::MAX_TRANSITIONS
-                        {
-                            return Err(Rejection::InvalidStructure(Box::new(
-                                StructureError::TooManyTransitions,
-                            )));
-                        }
-                        reconnected_transitions.push(FrettedTransition::new(from, to, edge.kind()));
-                    }
+            let (Some((_, _, from_copies)), Some((_, _, to_copies))) =
+                (copies.get(&edge.from()), copies.get(&edge.to()))
+            else {
+                continue;
+            };
+            let across_bar = usize::from(source[from_copies[0]] != source[to_copies[0]]);
+            for &index in from_copies {
+                let Some(&to) = note_map.get(&(edge.to(), index + across_bar)) else {
+                    continue;
+                };
+                if surviving_transitions + reconnected_transitions.len() >= Score::MAX_TRANSITIONS {
+                    return Err(Rejection::InvalidStructure(Box::new(
+                        StructureError::TooManyTransitions,
+                    )));
                 }
+                let from = note_map[&(edge.from(), index)];
+                reconnected_transitions.push(FrettedTransition::new(from, to, edge.kind()));
             }
         }
 

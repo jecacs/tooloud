@@ -12,7 +12,7 @@ use librecompose_project_core::{
     VoiceNumber, VoiceSlot, WrittenValue,
 };
 
-use crate::names::Names;
+use crate::names::{Names, TransitionDestination};
 use crate::protocol::{
     Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark, Edge,
     Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView,
@@ -243,12 +243,12 @@ impl Wish {
         &self,
         project: &Project,
         from: NoteId,
-        to: NoteId,
+        destination: TransitionDestination,
         kind: Option<TransitionKind>,
     ) -> Result<Command, Refusal> {
         let first = self.window.first;
-        let window = &project.timeline().measures()[first..first + self.window.count];
-        transitions::command(project, window, self.active, from, to, kind)
+        let window = first..first + self.window.count;
+        transitions::command(project, window, self.active, from, destination, kind)
     }
 
     /// Rebuilds the bounds and reports whether the original lane needed repair.
@@ -373,7 +373,7 @@ pub(crate) fn page(
     let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
     let ties = Ties::new(project, first, count);
     let mut notes = note_views(project, names, &window_ids, &ties);
-    transitions::project(project, &window_ids, names, &mut notes);
+    let cross_bar_sources = transitions::project(project, first..first + count, names, &mut notes);
     let mut stops = Vec::new();
     let mut parts = Vec::new();
     for part in project.score().map_or(&[][..], |score| score.parts()) {
@@ -476,6 +476,9 @@ pub(crate) fn page(
                         .timeline()
                         .section_label(measure.id())
                         .map(|label| label.as_str().to_owned()),
+                    actual_length: cross_bar_sources
+                        .contains(&measure.id())
+                        .then(|| measure.actual_length().value().to_string()),
                 })
                 .collect(),
             parts,
@@ -529,7 +532,7 @@ fn note_views(
     names: &mut Names,
     window: &HashSet<MeasureId>,
     ties: &Ties<'_>,
-) -> HashMap<NoteId, NoteView> {
+) -> HashMap<NoteId, (MeasureId, NoteView)> {
     let candidates = ties.candidates();
     let mut findings: HashMap<NoteId, Vec<String>> = HashMap::new();
     for diagnostic in project.diagnostics() {
@@ -566,7 +569,7 @@ fn note_views(
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };
-            (note.note, view)
+            (note.note, (note.position.measure(), view))
         })
         .collect()
 }
@@ -590,7 +593,7 @@ fn cells<'a>(
     slot: VoiceSlot,
     measure: &Measure,
     events: impl Iterator<Item = &'a Event>,
-    notes: &HashMap<NoteId, NoteView>,
+    notes: &HashMap<NoteId, (MeasureId, NoteView)>,
 ) -> (Vec<TimedCell>, Option<bool>) {
     let mut cells: Vec<TimedCell> = events
         .map(|event| {
@@ -611,7 +614,7 @@ fn cells<'a>(
                     notes: event
                         .notes()
                         .iter()
-                        .filter_map(|note| notes.get(&note.id()).cloned())
+                        .filter_map(|note| notes.get(&note.id()).map(|(_, view)| view.clone()))
                         .collect(),
                     tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(Vibrato::from),
                 }

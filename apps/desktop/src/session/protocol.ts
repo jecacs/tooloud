@@ -125,6 +125,11 @@ export type Edit =
 export type BarCommand =
   "copy" | "cut" | "clear" | "paste" | "pasteInsert" | "duplicate" | "insertBefore" | "insertAfter" | "delete";
 
+export interface BarInsertion {
+  readonly count: number;
+  readonly meter: { readonly beats: number; readonly unit: number };
+}
+
 export interface BarPoint {
   readonly measure: Name;
   readonly number: number;
@@ -195,6 +200,7 @@ export type Action =
       readonly to: BarPoint;
       readonly clipboard?: string | null;
       readonly replace?: boolean;
+      readonly insert?: BarInsertion;
     };
 
 export interface Intent {

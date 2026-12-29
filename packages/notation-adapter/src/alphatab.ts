@@ -64,7 +64,7 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
     const { geometry, ties, transitions } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
     if (ties.length) drawTies(ties, score, drawing, systems, pieces, ink);
-    if (transitions.length) drawTransitions(transitions, systems, pieces, ink);
+    if (transitions.length) drawTransitions(transitions, score, systems, pieces, ink);
     return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();

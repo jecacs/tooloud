@@ -117,7 +117,7 @@ fn preview(host: &mut Host, page: &Json) -> Json {
 }
 
 #[test]
-fn written_strength_changes_only_one_tone_and_leaves_preview_identical() {
+fn written_strength_changes_only_one_tone_and_its_preview_hold() {
     let mut host = Host::default();
     let chord = chord(&mut host);
     let sibling = &tone(&chord, 1, 0, 0, 1)["note"];
@@ -175,10 +175,187 @@ fn written_strength_changes_only_one_tone_and_leaves_preview_identical() {
             expected["vibrato"] = json!(strength);
         }
         assert_eq!(page["score"]["parts"], parts);
-        assert_eq!(preview(&mut host, &page), original_plan);
+        let mut expected = original_plan.clone();
+        let holds = expected["holds"].as_array_mut().unwrap();
+        let attack = holds
+            .iter_mut()
+            .find(|hold| {
+                hold["part"] == before["score"]["parts"][1]["part"]
+                    && hold["key"] == 60
+                    && hold["start"] == 0
+            })
+            .unwrap();
+        assert_eq!(attack["velocity"], 80);
+        assert_eq!(attack["end"], 24000);
+        if strength != "off" {
+            attack["vibrato"] = json!(strength);
+        }
+        let played = preview(&mut host, &page);
+        assert_eq!(played["holds"], expected["holds"]);
+        assert_eq!(played, expected);
     }
     let undone = done(&mut host, submit(&page, 6, json!({"do":"undo"})));
     assert_eq!(tone(&undone["page"], 1, 0, 0, 2)["vibrato"], "wide");
+}
+
+#[test]
+fn same_key_marks_own_their_attacks_and_do_not_bridge_adjacent_plain_holds() {
+    let mut host = Host::default();
+    let duo = open(&mut host, "guitarDuo");
+    let guitar = staff(&duo, 1)["staff"].clone();
+    let mut add = edit(&duo, 1, vec![add_fret(&cell(&duo, 1, 0, 0)["event"], 5)]);
+    add["page"]["staff"] = guitar.clone();
+    let chord = done(&mut host, add)["page"].clone();
+    let voices = done(
+        &mut host,
+        submit(&chord, 2, json!({"do":"addVoice","staff":guitar,"voice":2})),
+    );
+    let place = |measure: usize, voice: u8, onset: &str, string: u8, fret: u8| {
+        json!({"do":"insertFret","value":{"base":"quarter","dots":0},
+            "stop":{"string":string,"fret":fret},"at":{"staff":guitar,"voice":voice,
+                "measure":voices["page"]["score"]["measures"][measure]["measure"],"onset":onset}})
+    };
+    let written = done(
+        &mut host,
+        edit(
+            &voices["page"],
+            3,
+            vec![place(0, 2, "1/2", 3, 9), place(1, 1, "0", 1, 0)],
+        ),
+    );
+    let before = &written["page"];
+    let right = &before["score"]["parts"][1]["part"];
+    let left = &before["score"]["parts"][0]["part"];
+    let opening = cell(before, 1, 0, 0);
+    let crossing = &staff(before, 1)["bars"][0]["voices"][1]["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cell| cell["onset"] == "1/2")
+        .unwrap()["notes"][0]["note"];
+    let change = |a: &str, b: &str, bridge: &str, bar: &str| {
+        vec![
+            vibrato(&tone(before, 1, 0, 0, 1)["note"], a),
+            vibrato(&tone(before, 1, 0, 0, 2)["note"], b),
+            vibrato(crossing, bridge),
+            json!({"do":"setTremoloBarVibrato","event":opening["event"],"vibrato":bar}),
+        ]
+    };
+    let clip = |host: &mut Host, page: &Json, rate: u32, percent: u8| {
+        let mut response = ok(
+            host,
+            json!({"call":"preview","session":page["score"]["session"],
+            "revision":page["score"]["revision"],"rate":rate,"practice":{
+                "startBar":1,"throughBar":1,"percent":percent,"click":"both"
+            }}),
+        );
+        assert_eq!(
+            response
+                .as_object_mut()
+                .unwrap()
+                .remove("revision")
+                .unwrap(),
+            page["score"]["revision"]
+        );
+        response
+    };
+    let at = |part: &Json, start: u32, end: u32| json!({"part":part,"key":64,"velocity":80,"start":start,"end":end});
+    let baseline = preview(&mut host, before);
+    assert_eq!(
+        baseline["holds"],
+        json!([
+            at(left, 0, 24_000),
+            at(right, 0, 48_000),
+            at(right, 96_000, 120_000)
+        ])
+    );
+
+    let mut page = done(
+        &mut host,
+        edit(before, 4, change("off", "off", "wide", "off")),
+    )["page"]
+        .clone();
+    let mut third_voice = at(right, 12_000, 36_000);
+    third_voice["vibrato"] = json!("wide");
+    assert_eq!(
+        preview(&mut host, &page)["holds"],
+        json!([
+            at(left, 0, 24_000),
+            at(right, 0, 24_000),
+            third_voice,
+            at(right, 24_000, 48_000),
+            at(right, 96_000, 120_000)
+        ])
+    );
+
+    for (operation, a, b, bridge, bar) in [
+        (5, "slight", "wide", "wide", "wide"),
+        (6, "wide", "slight", "slight", "slight"),
+    ] {
+        page = done(&mut host, edit(&page, operation, change(a, b, bridge, bar)))["page"].clone();
+        for (rate, speed, [half, beat, cross_end, second_end, seam, last_end]) in [
+            (
+                48_000,
+                50,
+                [24_000, 48_000, 72_000, 96_000, 192_000, 240_000],
+            ),
+            (
+                44_100,
+                70,
+                [15_750, 31_500, 47_250, 63_000, 126_000, 157_500],
+            ),
+            (
+                48_000,
+                70,
+                [17_143, 34_286, 51_429, 68_571, 137_143, 171_429],
+            ),
+        ] {
+            let played = clip(&mut host, &page, rate, speed);
+            let mut first = at(right, 0, beat);
+            first["vibrato"] = json!(a);
+            first["tremoloBarVibrato"] = json!(bar);
+            let mut second = at(right, 0, beat);
+            second["vibrato"] = json!(b);
+            second["tremoloBarVibrato"] = json!(bar);
+            let mut overlap = at(right, half, cross_end);
+            overlap["vibrato"] = json!(bridge);
+            assert_eq!(
+                played["holds"],
+                json!([
+                    at(left, 0, beat),
+                    first,
+                    second,
+                    overlap,
+                    at(right, beat, second_end),
+                    at(right, seam, last_end)
+                ])
+            );
+            assert_eq!(played["practice"]["peak"], 4);
+            let practice = &played["practice"];
+            if (rate, speed) == (48_000, 70) {
+                assert_eq!(practice["mode"], "fractional");
+                let phase = &practice["phase"];
+                assert_eq!(phase["whole"], 137_142);
+                assert_eq!(phase["increment"], 6);
+                assert_eq!(phase["denominator"], 7);
+                assert_eq!(phase["bars"], json!([3, 2]));
+                assert_eq!(
+                    phase["holds"],
+                    json!([[3, 1], [3, 1], [3, 1], [2, 0], [1, 6], [2, 0]])
+                );
+            } else {
+                assert_eq!(practice["mode"], "integral");
+                assert!(practice.get("phase").is_none());
+            }
+        }
+    }
+
+    page = done(
+        &mut host,
+        edit(&page, 7, change("off", "off", "off", "off")),
+    )["page"]
+        .clone();
+    assert_eq!(preview(&mut host, &page), baseline);
 }
 
 #[test]

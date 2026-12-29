@@ -73,6 +73,7 @@ fn action(
         to: endpoint(to),
         clipboard: clipboard.map(str::to_owned),
         replace,
+        insert: None,
     }
 }
 
@@ -111,6 +112,56 @@ fn submit(service: &mut CommandService, operation: u128, action: Action) {
             action,
         })
         .unwrap();
+}
+
+#[test]
+fn explicit_insertion_keeps_source_meter_and_opening_tempo_fences() {
+    use librecompose_project_core::{OrdinaryLength, TempoMark, WrittenTempo};
+
+    let mut names = Names::new("s1".into());
+    let mut before = action(&mut names, BarCommand::InsertBefore, 1, 1, None, false);
+    before.insert = Some(BarInsert {
+        count: 2,
+        meter: crate::BarInsertMeter { beats: 9, unit: 8 },
+    });
+    let meter = TimeSignature::COMMON_TIME;
+    let short = OrdinaryLength::new(Rational::new(1, 1).unwrap()).unwrap();
+    let pickup = Measure::pickup(measure(1), short, meter).unwrap();
+    let unmetered = Measure::new(measure(1), short);
+    let first = Measure::with_time_signature(measure(1), meter);
+    let second = Measure::with_time_signature(measure(2), meter);
+    let tempo = WrittenTempo::new(
+        MeasurePosition::new(measure(1), LocalOffset::ZERO),
+        TempoMark::new(
+            WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+            Rational::new(120, 1).unwrap(),
+        )
+        .unwrap(),
+    );
+    for (timeline, reason) in [
+        (
+            Timeline::new([pickup, second]).unwrap(),
+            "unsupportedBarMeter",
+        ),
+        (
+            Timeline::new([unmetered, second]).unwrap(),
+            "unsupportedBarMeter",
+        ),
+        (
+            Timeline::new([first, second])
+                .unwrap()
+                .with_written_tempos([tempo])
+                .unwrap(),
+            "barTempoUnsupported",
+        ),
+    ] {
+        let score = Score::new([part(1, 1, &[1], standard(24, 0))]).unwrap();
+        let project = Project::new(ProjectId::new(1).unwrap(), timeline, Some(score)).unwrap();
+        let Err(refusal) = plan(&project, &names, &before, "test-explicit-insert", None) else {
+            panic!("Explicit insertion must be refused as {reason}");
+        };
+        assert_eq!(refusal.reason, reason);
+    }
 }
 
 #[test]
