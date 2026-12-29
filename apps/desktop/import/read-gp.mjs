@@ -127,7 +127,10 @@ function readScore(bytes, format) {
 
 function project(score, mode, evidence) {
   const paired = evidence === "paired";
-  const changingDynamics = evidence === "changingDynamics";
+  const writtenVibrato = evidence === "vibrato" || evidence === "vibratoChangingDynamics";
+  const changingDynamics = evidence === "changingDynamics" || evidence === "vibratoChangingDynamics";
+  insist(!writtenVibrato || (mode !== "gp5" && score.tracks.length === 1), "Written GP vibrato requires one track.");
+  const vibratoOwners = writtenVibrato ? { beats: new Set(), notes: new Set() } : null;
   insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP7 or GP8 track.");
   const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
@@ -159,7 +162,7 @@ function project(score, mode, evidence) {
     tied.push({ note, projection, location });
   };
   const tracks = score.tracks.map((track, index) =>
-    projectTrack(score, track, index, count, mode, allowExtended, remember, paired, changingDynamics),
+    projectTrack(score, track, index, count, mode, allowExtended, remember, paired, changingDynamics, vibratoOwners),
   );
   for (const { note, projection, location } of tied) {
     if (mode !== "gpif") throw new TieLinkError(location);
@@ -228,10 +231,25 @@ function isBlankPlaceholder(bar, master, voice) {
   );
 }
 
-function projectTrack(score, track, index, count, mode, allowExtended, remember, paired, changingDynamics) {
+function projectTrack(
+  score,
+  track,
+  index,
+  count,
+  mode,
+  allowExtended,
+  remember,
+  paired,
+  changingDynamics,
+  vibratoOwners,
+) {
   const { masterBars } = score;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
-  insist(track.index === index && (!paired || track.score === score), "The GP reader changed the track order.", part);
+  insist(
+    track.index === index && (!(paired || vibratoOwners) || track.score === score),
+    "The GP reader changed the track order.",
+    part,
+  );
   insist(track.staves.length === 1, "Each GP guitar needs one staff.", part);
   const staff = track.staves[0];
   const staffLocation = { ...part, staff: 1 };
@@ -280,7 +298,7 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
         "The GP guitar needs a treble clef with ordinary octave placement.",
         measure,
       );
-      if (paired) {
+      if (paired || vibratoOwners) {
         insist(
           master.index === i &&
             master.score === score &&
@@ -291,7 +309,21 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
             !master.directions?.size &&
             !master.fermata?.size &&
             !bar.simileMark,
-          "The paired GP reader changed the linear measure.",
+          paired ? "The paired GP reader changed the linear measure." : "The GP reader changed the linear measure.",
+          measure,
+        );
+      }
+      if (vibratoOwners) {
+        insist(
+          voice.bar === bar &&
+            !voice.isEmpty &&
+            voice.beats.length === 4 &&
+            !master.isAnacrusis &&
+            !master.isRepeatStart &&
+            !master.isRepeatEnd &&
+            master.timeSignatureNumerator === 4 &&
+            master.timeSignatureDenominator === 4,
+          "Written GP vibrato requires a full, linear 4/4 voice.",
           measure,
         );
       }
@@ -330,8 +362,30 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
             beat.notes.every(
               (note, noteIndex) => note.beat === beat && note.index === noteIndex && note.dynamics === beat.dynamics,
             );
+          if (vibratoOwners) {
+            insist(
+              beat.voice === lane &&
+                beat.index === index &&
+                !beat.isEmpty &&
+                beat.isRest === (beat.notes.length === 0) &&
+                !beat.deadSlapped &&
+                !beat.fermata &&
+                !beat.hasWhammyBar &&
+                !beat.isContinuedWhammy &&
+                checkVibratoOwner(beat, vibratoOwners.beats),
+              "The GP reader changed the owner of an ordinary written attack or rest.",
+              location,
+            );
+          }
           return {
             empty: beat.isEmpty,
+            vibrato: vibratoOwners
+              ? {
+                  width: beat.vibrato,
+                  level: beat.dynamics,
+                  ticks: [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration],
+                }
+              : undefined,
             ticks: paired
               ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
               : undefined,
@@ -362,7 +416,26 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
                   location,
                 );
               }
+              if (vibratoOwners) {
+                insist(
+                  note.beat === beat &&
+                    note.index === noteIndex &&
+                    note.dynamics === beat.dynamics &&
+                    !isTied(note) &&
+                    !note.isHarmonic &&
+                    !note.hasBend &&
+                    !note.isHammerPullOrigin &&
+                    !note.isHammerPullDestination &&
+                    !note.slideInType &&
+                    !note.slideOutType &&
+                    !note.isLeftHandTapped &&
+                    checkVibratoOwner(note, vibratoOwners.notes),
+                  "The GP reader changed the owner of a written guitar tone.",
+                  location,
+                );
+              }
               const projection = {
+                vibrato: vibratoOwners ? note.vibrato : undefined,
                 string: strings + 1 - note.string,
                 fret: note.fret,
                 sounding: note.realValue,
@@ -404,6 +477,18 @@ function projectTrack(score, track, index, count, mode, allowExtended, remember,
       };
     }),
   };
+}
+
+function checkVibratoOwner(owner, seen) {
+  if (
+    !Number.isSafeInteger(owner.id) ||
+    !Object.hasOwn(owner, "vibrato") ||
+    ![0, 1, 2].includes(owner.vibrato) ||
+    seen.has(owner.id)
+  )
+    return false;
+  seen.add(owner.id);
+  return true;
 }
 
 let response;

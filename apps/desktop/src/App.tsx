@@ -224,6 +224,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       (Object.keys(TECHNIQUES) as TechniqueKind[]).some((kind) => editor.canPassage(kind)),
   );
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
+  const transitionAvailable = useSyncExternalStore(editor.subscribeTransitionAvailability, editor.transitionAvailable);
   const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
   const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
   const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
@@ -268,6 +269,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [editingBlocked, setEditingBlocked] = useState(false);
   const [barActionsBlocked, setBarActionsBlocked] = useState(false);
   const [tieReady, setTieReady] = useState<EditorState | null>(null);
+  const [transitionReady, setTransitionReady] = useState<EditorState | null>(null);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
   const [passageReady, setPassageReady] = useState<EditorState | null>(null);
   const [dynamicReady, setDynamicReady] = useState<{ state: EditorState; attack: boolean; bar: boolean } | null>(null);
@@ -646,12 +648,15 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   };
 
   const performInScore = (gesture: Gesture, live: EditorState): Promise<void> => {
-    if (gesture.do === "tie") {
+    if (gesture.do === "tie" || gesture.do === "transition") {
       const drawing = inputGate.current;
       const placed = (target: EditorState) =>
         drawing !== null && inputGate.current === drawing && !chooserOpen(editor, target) && drawing(target, gesture);
-      if (live !== state || tieReady !== live || importPanelOpen || !editor.tieAvailable() || !placed(live))
-        return Promise.resolve();
+      const ready =
+        gesture.do === "tie"
+          ? tieReady === live && editor.tieAvailable()
+          : transitionReady === live && editor.transitionAvailable();
+      if (live !== state || !ready || importPanelOpen || !placed(live)) return Promise.resolve();
       const done = editor.perform(gesture, live.page.score, placed);
       focusScore();
       return done;
@@ -811,7 +816,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const onPaletteInput = (gesture: Gesture) => {
     if (closeBlocked) return;
     const live = editor.state();
-    if (gesture.do === "tie") {
+    if (gesture.do === "tie" || gesture.do === "transition") {
       if (live) void performInScore(gesture, live);
       return;
     }
@@ -955,6 +960,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           state={state}
           techniqueReady={!closeBlocked && techniqueAvailable && techniqueReady === state && !importPanelOpen}
           tieReady={!closeBlocked && tieAvailable && tieReady === state && !importPanelOpen}
+          transitionReady={!closeBlocked && transitionAvailable && transitionReady === state && !importPanelOpen}
           dynamicAttackReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
           dynamicBarReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked || closeBlocked}
@@ -985,6 +991,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
             onTieReady={setTieReady}
+            onTransitionReady={setTransitionReady}
             onTechniqueReady={setTechniqueReady}
             onPassageReady={setPassageReady}
             onDynamicReady={onDynamicReady}

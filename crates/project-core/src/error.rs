@@ -476,6 +476,10 @@ pub enum StructureError {
     TooManyDynamics(StaffId),
     /// A score would hold more ties than [`Score::MAX_TIES`](crate::Score::MAX_TIES).
     TooManyTies,
+    /// The score has more than [`Score::MAX_TRANSITIONS`](crate::Score::MAX_TRANSITIONS) relations.
+    TooManyTransitions,
+    /// A written fretted transition has incompatible or conflicting endpoints.
+    InvalidTransition,
     /// A timeline would hold more written tempo marks than
     /// [`Timeline::MAX_WRITTEN_TEMPOS`](crate::Timeline::MAX_WRITTEN_TEMPOS).
     TooManyWrittenTempos,
@@ -849,6 +853,12 @@ impl fmt::Display for StructureError {
                 "staff {staff:?} holds at most {} dynamic markings",
                 crate::Staff::MAX_DYNAMICS
             ),
+            Self::TooManyTransitions => write!(
+                formatter,
+                "a score can have at most {} written fretted transitions",
+                crate::Score::MAX_TRANSITIONS
+            ),
+            Self::InvalidTransition => formatter.write_str("invalid written fretted transition"),
             Self::TooManyTies => write!(
                 formatter,
                 "a score holds at most {} ties",

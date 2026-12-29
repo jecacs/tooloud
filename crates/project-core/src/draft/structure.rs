@@ -92,7 +92,7 @@ impl Draft<'_> {
                 self.grace_voices.remove(&slot);
             }
         }
-        self.remove_ties_for(&deleted_notes);
+        self.remove_links_for(&deleted_notes);
         self.index = None;
         self.results
             .push(CommandResult::PartDeleted { part: part_id });
@@ -199,7 +199,7 @@ impl Draft<'_> {
             }
             self.grace_voices.remove(&slot);
         }
-        self.remove_ties_for(&deleted_notes);
+        self.remove_links_for(&deleted_notes);
         self.index = None;
         self.results.push(CommandResult::StaffDeleted {
             part: part_id,
@@ -537,7 +537,7 @@ impl Draft<'_> {
         for slot in slots_to_mark {
             self.mark(slot, measure_id);
         }
-        self.remove_ties_for(&deleted_notes);
+        self.remove_links_for(&deleted_notes);
         self.timeline = candidate;
         self.measures = build_measures(&self.timeline);
         self.index = None;

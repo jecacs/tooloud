@@ -4,6 +4,7 @@ import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
 import { buildDrawing, type Drawing } from "./model.ts";
 import { drawTies } from "./ties.ts";
+import { drawTransitions } from "./transitions.ts";
 import { type VoiceInk, voiceInkOf } from "./voice-ink.ts";
 
 export { loadNotationFonts } from "./fonts.ts";
@@ -61,8 +62,9 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
     // Not renderScore, which hides an exception in an event.
     renderer.renderTracks(drawing.score.tracks);
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
-    const { geometry, ties } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
+    const { geometry, ties, transitions } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
     if (ties.length) drawTies(ties, score, drawing, systems, pieces, ink);
+    if (transitions.length) drawTransitions(transitions, systems, pieces, ink);
     return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();

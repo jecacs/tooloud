@@ -9,8 +9,8 @@ interface ChordLimits {
   headsByHeight?: Map<number, { left: number; right: number }>;
 }
 
-/** An existing tie end with its box, the other tones of its beat and its system. */
-export interface TieAnchor {
+/** A connection endpoint with its box, the other tones of its beat and its system. */
+export interface ConnectionAnchor {
   readonly tone: NoteView;
   readonly box: NoteBox["box"];
   readonly chord: Readonly<ChordLimits>;
@@ -28,11 +28,12 @@ export function readGeometry(
   lookup: rendering.BoundsLookup,
   settings: Settings,
   pieces: Layout["pieces"],
-): { geometry: Geometry; ties: readonly TieAnchor[] } {
+): { geometry: Geometry; ties: readonly ConnectionAnchor[]; transitions: readonly ConnectionAnchor[] } {
   const notes: NoteBox[] = [];
   const cells: CellBox[] = [];
   const lines: LinesBox[] = [];
-  const ties: TieAnchor[] = [];
+  const ties: ConnectionAnchor[] = [];
+  const transitions: ConnectionAnchor[] = [];
   const staves = new Set<model.Bar>();
   const { scale } = settings.display;
   let painted: ReadonlyMap<number, PaintedBeat> | null = null;
@@ -72,14 +73,15 @@ export function readGeometry(
         };
         const tone = known.view;
         notes.push({ note: tone.note, event: known.event, view, box: placed });
-        if (!(tone.tieFrom || tone.tieTo) || !tone.written || note.isPercussion || tone.articulation === "dead")
-          continue;
+        const tie = tone.tieFrom || tone.tieTo;
+        const transition = tone.transitionFrom || tone.transitionTo;
+        if (!(tie || transition) || !tone.written || note.isPercussion || tone.articulation === "dead") continue;
         const master = bounds.masterBarBounds;
         const system = master.staffSystemBounds?.bars[0]?.index;
         const voice = drawn.bar.voices[beat.beat.voice.index]?.voice;
         if (system === undefined || voice === undefined) continue;
         chord ??= { left: Infinity, right: -Infinity };
-        ties.push({
+        const anchor: ConnectionAnchor = {
           tone,
           box: placed,
           chord,
@@ -88,10 +90,12 @@ export function readGeometry(
           voice,
           bar: master.index,
           system,
-        });
+        };
+        if (tie) ties.push(anchor);
+        if (transition) transitions.push(anchor);
       }
       if (chord) {
-        // A tie leaves the chord horizontally clear of its other heads or fret digits.
+        // A connection leaves the chord horizontally clear of its other heads or fret digits.
         if (view === "staff" && notes.length - first > 1) chord.headsByHeight = new Map();
         for (let index = first; index < notes.length; index++) {
           const box = notes[index]?.box;
@@ -112,7 +116,18 @@ export function readGeometry(
       }
     }
   }
-  return { geometry: { notes, cells, lines }, ties };
+  return { geometry: { notes, cells, lines }, ties, transitions };
+}
+
+export function centerOf({ y, height }: Box): number {
+  return y + height / 2;
+}
+
+/** Displaced unison heads use opposite sides, even if only one of them has a connection. */
+export function unisonSideOf({ chord, box }: ConnectionAnchor): -1 | 1 | undefined {
+  const row = chord.headsByHeight?.get(centerOf(box));
+  if (!row || row.left === row.right) return;
+  return box.x - row.left < row.right - box.x ? -1 : 1;
 }
 
 /** alphaTab reports the lower edge of the top line. The lines repeat at a fixed distance. */

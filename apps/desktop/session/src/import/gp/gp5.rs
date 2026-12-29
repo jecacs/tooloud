@@ -559,6 +559,7 @@ mod tests {
             tuplet: None,
             ticks: None,
             dynamic: None,
+            vibrato: None,
             notes: vec![Note {
                 string: 1,
                 fret: 0,
@@ -571,6 +572,7 @@ mod tests {
                 staccato: false,
                 accentuated: 0,
                 tie: None,
+                vibrato: None,
             }],
         };
         let bytes = [0, 0, 0x40, 0x20, 1, 0, 0, 0, 0];

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { type PlaybackState, Player, type Preview, type PreviewCall } from "../src/playback/player.ts";
-import type { PreviewClick, PreviewLoop } from "../src/playback/practice.ts";
+import { type PreviewClick, type PreviewLoop, practiceCountMeter } from "../src/playback/practice.ts";
 import { connect } from "../src/session/port.ts";
 import { integralPreview } from "./preview-fixture.ts";
 
@@ -550,6 +550,22 @@ test("a fractional 6/8 loop keeps its written count meter and exact pulses throu
   } finally {
     player.dispose();
   }
+});
+
+test.each([
+  { meter: { beats: 3, unit: 4 }, width: 3, supported: true },
+  { meter: { beats: 9, unit: 8 }, width: 3, supported: true },
+  { meter: { beats: 4, unit: 4 }, width: 4, supported: true },
+  { meter: { beats: 12, unit: 8 }, width: 4, supported: true },
+  { meter: { beats: 6, unit: 8 }, width: 2, supported: true },
+  { meter: { beats: 9, unit: 8 }, width: 2, supported: false },
+  { meter: { beats: 9, unit: 8 }, width: 4, supported: false },
+  { meter: { beats: 12, unit: 8 }, width: 2, supported: false },
+  { meter: { beats: 12, unit: 8 }, width: 3, supported: false },
+  { meter: { beats: 12, unit: 16 }, width: 4, supported: false },
+  { meter: undefined, width: 4, supported: false },
+] as const)("checks written count meter $meter against $width pulses", ({ meter, width, supported }) => {
+  expect(practiceCountMeter(meter, width)).toEqual(supported ? meter : undefined);
 });
 
 test.each([

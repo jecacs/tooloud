@@ -574,6 +574,43 @@ struct ScoreRecord {
     parts: List<PartRecord, { Score::MAX_PARTS }>,
     #[serde(default = "List::empty", skip_serializing_if = "List::is_empty")]
     ties: List<(Id, Id), { Score::MAX_TIES }>,
+    #[serde(default = "List::empty", skip_serializing_if = "List::is_empty")]
+    transitions: List<(Id, Id, TransitionKindRecord), { Score::MAX_TRANSITIONS }>,
+}
+
+/// Durable transition names shared by snapshots and edits. Only edits can clear a mark.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TransitionKindRecord {
+    ShiftSlide,
+    LegatoSlide,
+    HammerOn,
+    PullOff,
+    Off,
+}
+
+impl From<Option<TransitionKind>> for TransitionKindRecord {
+    fn from(kind: Option<TransitionKind>) -> Self {
+        match kind {
+            Some(TransitionKind::ShiftSlide) => Self::ShiftSlide,
+            Some(TransitionKind::LegatoSlide) => Self::LegatoSlide,
+            Some(TransitionKind::HammerOn) => Self::HammerOn,
+            Some(TransitionKind::PullOff) => Self::PullOff,
+            None => Self::Off,
+        }
+    }
+}
+
+impl From<TransitionKindRecord> for Option<TransitionKind> {
+    fn from(kind: TransitionKindRecord) -> Self {
+        match kind {
+            TransitionKindRecord::ShiftSlide => Some(TransitionKind::ShiftSlide),
+            TransitionKindRecord::LegatoSlide => Some(TransitionKind::LegatoSlide),
+            TransitionKindRecord::HammerOn => Some(TransitionKind::HammerOn),
+            TransitionKindRecord::PullOff => Some(TransitionKind::PullOff),
+            TransitionKindRecord::Off => None,
+        }
+    }
 }
 
 impl ScoreRecord {
@@ -582,6 +619,13 @@ impl ScoreRecord {
             parts: List::map_from(score.parts(), PartRecord::from_part)?,
             ties: List::map_from(score.ties(), |tie| {
                 Ok((Hex(tie.from().to_bytes()), Hex(tie.to().to_bytes())))
+            })?,
+            transitions: List::map_from(score.transitions(), |transition| {
+                Ok((
+                    Hex(transition.from().to_bytes()),
+                    Hex(transition.to().to_bytes()),
+                    Some(transition.kind()).into(),
+                ))
             })?,
         })
     }
@@ -594,7 +638,17 @@ impl ScoreRecord {
                 NoteId::from_bytes(to.0)?,
             ))
         })?;
-        Ok(score.with_ties(ties)?)
+        let score = score.with_ties(ties)?;
+        let transitions = self.transitions.unpack(|(from, to, kind)| {
+            let kind = Option::<TransitionKind>::from(kind)
+                .ok_or(Error::Invalid("off score transition"))?;
+            Ok(FrettedTransition::new(
+                NoteId::from_bytes(from.0)?,
+                NoteId::from_bytes(to.0)?,
+                kind,
+            ))
+        })?;
+        Ok(score.with_transitions(transitions)?)
     }
 }
 
@@ -1357,6 +1411,128 @@ mod tests {
                 "{malformed}"
             );
         }
+    }
+
+    #[test]
+    fn snapshot_transitions_are_optional_bounded_and_validated() {
+        let project = fixture::Fixture::shared(120).project;
+        let session = SessionId::new(1).unwrap();
+        let mut service = CommandService::open(project, session);
+        let commands = [(0, Step::E, 0), (1, Step::G, 3), (2, Step::F, 1)]
+            .into_iter()
+            .map(|(quarter, step, fret)| Command::PlaceEvent {
+                voice: fixture::voice(),
+                measure: MeasureRef::Existing(fixture::bar(3)),
+                offset: fixture::at(3, quarter).offset(),
+                value: fixture::quarter(),
+                notes: vec![NoteContent::Fretted(FrettedNote::new(
+                    SpelledPitch::new(step, Alteration::Natural, 4).unwrap(),
+                    Fingering::new(StringNumber::new(1).unwrap(), Fret::new(fret)),
+                ))],
+                tremolo_bar_vibrato: None,
+            })
+            .collect();
+        let Outcome::Edited { results, .. } = service
+            .submit(Request {
+                project: service.snapshot().id(),
+                session,
+                operation: fixture::op(1),
+                expected: service.snapshot().revision(),
+                action: Action::Edit {
+                    commands,
+                    playability: Playability::Report,
+                },
+            })
+            .unwrap()
+            .outcome
+        else {
+            panic!("three notes placed")
+        };
+        let notes: Vec<_> = results
+            .iter()
+            .map(|result| match result {
+                CommandResult::EventPlaced { notes, .. } => {
+                    format!("{:032x}", u128::from_be_bytes(notes[0].to_bytes()))
+                }
+                _ => panic!("placed event"),
+            })
+            .collect();
+        let plain = Snapshot::new(service.snapshot().clone()).unwrap();
+        let wire = std::str::from_utf8(&plain.payload).unwrap();
+        assert!(!wire.contains(r#""transitions":"#));
+        assert_eq!(
+            Snapshot::load(plain.payload.to_vec(), plain.digest)
+                .unwrap()
+                .payload,
+            plain.payload
+        );
+        let load = |wire: &str, field: &str| {
+            let payload = wire
+                .replacen(r#"},"sources":"#, &format!(r#",{field}}},"sources":"#), 1)
+                .into_bytes();
+            assert_ne!(payload, wire.as_bytes());
+            let checksum = digest(&payload);
+            Snapshot::load(payload, checksum)
+        };
+        let triple = |from: usize, to: usize, kind: &str| {
+            format!(r#"["{}","{}","{kind}"]"#, notes[from], notes[to])
+        };
+        let field = |triples| format!(r#""transitions":[{triples}]"#);
+        for (from, to, kind) in [
+            (0, 1, "shift_slide"),
+            (0, 1, "legato_slide"),
+            (0, 1, "hammer_on"),
+            (1, 2, "pull_off"),
+        ] {
+            load(wire, &field(triple(from, to, kind))).unwrap();
+        }
+
+        let shift = triple(0, 1, "shift_slide");
+        for malformed in [
+            r#""transitions":null"#.to_owned(),
+            field(triple(0, 1, "unknown")),
+            field(format!(r#"["{}","{}"]"#, notes[0], notes[1])),
+            field(r#"[null,"01","shift_slide"]"#.to_owned()),
+            format!(r#"{},"transitions":[]"#, field(shift.clone())),
+            field(format!("{shift},").repeat(Score::MAX_TIES) + &shift),
+        ] {
+            assert!(matches!(load(wire, &malformed), Err(Error::Json(_))));
+        }
+        assert!(matches!(
+            load(wire, r#""transitions":[]"#),
+            Err(Error::Invalid("noncanonical snapshot"))
+        ));
+        let orphan = shift.replace(&notes[1], "00000000000000000000000000000001");
+        for invalid in [
+            orphan,
+            triple(0, 2, "shift_slide"),
+            triple(0, 1, "pull_off"),
+            format!("{shift},{}", triple(0, 1, "legato_slide")),
+        ] {
+            assert!(
+                matches!(
+                    load(wire, &field(invalid.clone())),
+                    Err(Error::Structure(_))
+                ),
+                "{invalid}"
+            );
+        }
+        assert!(load(wire, &field(triple(0, 1, "off"))).is_err());
+
+        let endpoint = format!(
+            r#"{{"id":"{}","sounding":["e","natural",4],"stop":[1,0],"written":null}}"#,
+            notes[0]
+        );
+        assert!(wire.contains(&endpoint));
+        let palm_muted = wire.replacen(
+            &endpoint,
+            &format!(r#"{},"palm_mute":true}}"#, &endpoint[..endpoint.len() - 1]),
+            1,
+        );
+        assert!(matches!(
+            load(&palm_muted, &field(shift)),
+            Err(Error::Structure(_))
+        ));
     }
 
     #[test]

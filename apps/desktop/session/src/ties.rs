@@ -1,6 +1,9 @@
 //! Chooses editable ties from the written score and describes existing links.
 
-use std::{collections::HashMap, hash::Hash};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::Hash,
+};
 
 use librecompose_project_core::{
     Command, Event, FrettedArticulation, LocalOffset, Measure, MeasureId, Note, NoteContent,
@@ -81,7 +84,8 @@ impl<'a> Ties<'a> {
         if !self.can_add() {
             return HashMap::new();
         }
-        self.score
+        let mut candidates: HashMap<_, _> = self
+            .score
             .into_iter()
             .flat_map(Score::parts)
             .flat_map(|part| part.staves())
@@ -89,7 +93,26 @@ impl<'a> Ties<'a> {
             .flat_map(|voice| voice.events().windows(2))
             .filter_map(|pair| self.matches(&pair[0], &pair[1]))
             .flatten()
-            .collect()
+            .collect();
+        let mut endpoints = self.transition_endpoints().peekable();
+        if !candidates.is_empty() && endpoints.peek().is_some() {
+            // A tie may offer a destination in the next bar outside the
+            // page. Consider both ends of each already chosen candidate.
+            let possible: HashSet<_> = candidates
+                .iter()
+                .flat_map(|(&from, &to)| [from, to])
+                .collect();
+            let occupied: HashSet<_> = endpoints.filter(|id| possible.contains(id)).collect();
+            candidates.retain(|from, to| !occupied.contains(from) && !occupied.contains(to));
+        }
+        candidates
+    }
+
+    fn transition_endpoints(&self) -> impl Iterator<Item = NoteId> + '_ {
+        self.score
+            .into_iter()
+            .flat_map(Score::transitions)
+            .flat_map(|edge| [edge.from(), edge.to()])
     }
 
     pub(crate) fn command(
@@ -134,6 +157,7 @@ impl<'a> Ties<'a> {
             && let Some(next) = events.get(index + 1)
             && let Some(mut links) = self.matches(&events[index], next)
             && links.any(|link| link == (from, to))
+            && !self.transition_endpoints().any(|id| id == from || id == to)
         {
             return Ok(Command::AddTie {
                 from: NoteRef::Existing(from),
@@ -218,10 +242,7 @@ impl<'a> Ties<'a> {
 }
 
 pub(crate) fn linear(timeline: &Timeline) -> bool {
-    timeline.repeat_markers().is_empty()
-        && timeline
-            .form()
-            .eq(timeline.measures().iter().map(Measure::id))
+    timeline.is_linear()
 }
 
 fn pitched_midi(note: &Note) -> Option<u8> {

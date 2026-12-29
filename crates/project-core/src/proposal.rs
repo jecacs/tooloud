@@ -84,8 +84,8 @@ use crate::{
 /// A fact of the project that a proposal reads or writes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Dependency {
-    /// The ordinary and grace events of one voice within one measure, also
-    /// while the voice is empty there.
+    /// The ordinary and grace events and written fretted transitions of one
+    /// voice within one measure, also while the voice is empty there.
     Cell {
         /// The voice.
         voice: VoiceSlot,

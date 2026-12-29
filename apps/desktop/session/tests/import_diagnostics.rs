@@ -387,7 +387,7 @@ fn tempo_changes_and_nonopening_placement_have_conductor_locations() {
 #[test]
 fn independent_technique_keeps_priority_and_supported_marks_do_not_take_it() {
     let changed = changed_rest(&single());
-    let vibrato = parse(&changed.replace(
+    let vibrato = parse(&cut_time(&changed).replace(
         "</Properties></Note>",
         "</Properties><Vibrato>Wide</Vibrato></Note>",
     ));
@@ -570,6 +570,11 @@ fn open_strings() -> String {
         .replace("<Dynamic>MF</Dynamic>", "<Dynamic>F</Dynamic>")
 }
 
+fn cut_time(xml: &str) -> String {
+    // The full bar still has four quarter beats. Vibrato admission requires 4/4.
+    xml.replace("<Time>4/4</Time>", "<Time>2/2</Time>")
+}
+
 fn on_note(strength: &str) -> String {
     format!("<Vibrato>{strength}</Vibrato>")
 }
@@ -582,7 +587,7 @@ fn on_beat(strength: &str) -> String {
 
 fn declares(gestures: &str) -> String {
     format!(
-        "This track declares {gestures}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration."
+        "This track declares {gestures}. These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration."
     )
 }
 
@@ -665,8 +670,9 @@ fn tones(result: &Prepared) -> Vec<(u32, u8, u8, u8)> {
 
 #[test]
 fn vibrato_review_names_both_gestures_and_their_strengths() {
-    let clean = open_strings();
+    let clean = cut_time(&open_strings());
     let control = worker(&stored(&clean));
+    assert!(prepare(control.clone()).report.editable);
     for (note_strength, bar_strength, gestures) in [
         ("", "", ""),
         ("Slight", "", "note vibrato (Slight)"),
@@ -741,7 +747,8 @@ fn reversed(xml: &str) -> String {
 
 #[test]
 fn vibrato_review_follows_written_beats_in_any_source_order() {
-    let chord = open_strings();
+    let chord = cut_time(&open_strings());
+    assert!(prepare(worker(&stored(&chord))).report.editable);
     // Beat 1 keeps the low string. The high string is first reached on beat 3.
     let apart = chord.replace("<Notes>1 0</Notes>", "<Notes>1</Notes>");
     let (slight, wide) = (on_note("Slight"), on_note("Wide"));
@@ -878,12 +885,9 @@ const PALM_MUTE: &str = "The palm mute mark requires a qualified Guitar Pro 7 or
 
 #[test]
 fn vibrato_leaves_palm_mute_and_changing_levels_as_separate_facts() {
-    let marked = beat(
-        &note(&gpif(LEVELS), 0, &on_note("Slight")),
-        0,
-        &on_beat("Wide"),
-    );
-    let original = worker(LEVELS);
+    let outside = cut_time(&gpif(LEVELS));
+    let marked = beat(&note(&outside, 0, &on_note("Slight")), 0, &on_beat("Wide"));
+    let original = worker(&stored(&outside));
     let marked = worker(&stored(&marked));
     for wire in [&original, &marked] {
         assert_eq!(
@@ -1072,12 +1076,12 @@ fn vibrato_beside_a_valid_tie_refuses_and_a_marked_tie_endpoint_stays_a_tie_refu
 #[test]
 fn only_an_identified_gp7_archive_names_its_vibrato_gestures() {
     let marked = beat(
-        &note(&open_strings(), 0, &on_note("Slight")),
+        &note(&cut_time(&open_strings()), 0, &on_note("Slight")),
         0,
         &on_beat("Wide"),
     );
     let named = declares("note vibrato (Slight) and tremolo-bar vibrato (Wide)");
-    let generic = "The source uses the vibrato technique, which the editor cannot represent.";
+    let generic = "Written vibrato is outside the editable profile for this file.";
     for (declaration, format, text) in [
         ("<GPVersion>7.2</GPVersion>", SourceFormat::Gp7, &*named),
         (
@@ -1155,7 +1159,7 @@ fn each_guitar_names_only_the_vibrato_on_its_own_written_beats() {
 
 #[test]
 fn a_denied_vibrato_review_keeps_the_edited_score_and_its_undo() {
-    let clean = open_strings();
+    let clean = cut_time(&open_strings());
     let opened = host_review(&stored(&clean), None);
     let cells = &opened["score"]["parts"][0]["staves"][0]["bars"][0]["voices"][0]["cells"];
     let chord = cells[0]["notes"].as_array().unwrap();
@@ -1179,7 +1183,7 @@ fn a_denied_vibrato_review_keeps_the_edited_score_and_its_undo() {
         report["diagnostics"][0],
         json!({
             "severity":"loss","code":"gpVibrato",
-            "message":"This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.",
+            "message":"This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration.",
             "location":{"part":1,"staff":1,"voice":1,"measure":1,"element":1},
             "reviewOnlyCause":true
         })

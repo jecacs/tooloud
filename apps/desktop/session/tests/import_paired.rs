@@ -446,7 +446,8 @@ fn import(host: &mut Host, bytes: &[u8]) -> Json {
 }
 
 fn edit_second_voice(host: &mut Host, initial: &Json) -> Json {
-    let note = &bar(initial, 0)["voices"][1]["cells"][1]["notes"][0]["note"];
+    let cells = &bar(initial, 0)["voices"][1]["cells"];
+    let note = &cells[1]["notes"][0]["note"];
     let edited = submit(
         host,
         initial,
@@ -457,13 +458,28 @@ fn edit_second_voice(host: &mut Host, initial: &Json) -> Json {
         ]}),
     )["page"]
         .clone();
-    let mut expected = bar(&edited, 0).clone();
-    let changed = &mut expected["voices"][1]["cells"][1]["notes"][0];
+    let mut edited_bar = bar(&edited, 0).clone();
+    let changed = &mut edited_bar["voices"][1]["cells"][1]["notes"][0];
     assert_eq!(changed["note"], *note);
     assert_eq!(changed["midi"], 63);
     assert_eq!(changed["stop"], json!({"string":2,"fret":4}));
-    *changed = bar(initial, 0)["voices"][1]["cells"][1]["notes"][0].clone();
-    assert_eq!(written_bar(expected), written_bar(bar(initial, 0).clone()));
+    assert_eq!(
+        changed["transitionCandidate"],
+        json!({"note":cells[2]["notes"][0]["note"],"ascending":false})
+    );
+    assert!(changed.get("transitionFrom").is_none());
+    assert!(changed.get("transitionTo").is_none());
+    *changed = cells[1]["notes"][0].clone();
+
+    let mut expected = bar(initial, 0).clone();
+    let predecessor = &mut expected["voices"][1]["cells"][0];
+    if let Some(tone) = predecessor
+        .get_mut("notes")
+        .and_then(|notes| notes.get_mut(0))
+    {
+        tone["transitionCandidate"] = json!({"note":note,"ascending":true});
+    }
+    assert_eq!(written_bar(edited_bar), written_bar(expected));
     assert_eq!(bar(&edited, 1), bar(initial, 1));
     edited
 }

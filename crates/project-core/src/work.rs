@@ -55,7 +55,7 @@ use crate::scope::Admitted;
 use crate::{
     ChangeId, ClipId, Command, CommandError, CommandResult, Dependency, Effect, Event, GraceEvent,
     GrantId, LocalOffset, MeasureId, NoteId, PartId, PerformancePosition, Playability, Project,
-    Rejection, StaffId, Tie, VoiceSlot, WorkVersionId,
+    RegionSpan, Rejection, StaffId, Tie, VoiceSlot, WorkVersionId,
 };
 
 /// How many stages have changed the music of a work version.
@@ -567,11 +567,23 @@ impl Footprint {
             }
         }
         altered.music.extend(retied(before, after));
+        let endpoint_span = |span: &RegionSpan| {
+            (
+                (span.voice, span.measure),
+                Stretch::Span(span.start, span.end),
+            )
+        };
+        altered
+            .music
+            .extend(finished.transition_writes.iter().map(endpoint_span));
         for &fact in &effect.writes {
             altered.places.extend(shared_place(fact));
         }
 
         let mut relied = Marks::default();
+        relied
+            .music
+            .extend(finished.transition_reads.iter().map(endpoint_span));
         // What several commands altered together does not say what each of
         // them found, and a copy depends on all that it read.
         let whole = commands.len() > 1
@@ -735,6 +747,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetArticulation { .. }
         | Command::SetVibrato { .. }
         | Command::SetTremoloBarVibrato { .. }
+        | Command::SetTransition { .. }
         | Command::SetSongMetadata { .. }
         | Command::SetSection { .. } => None,
     };
@@ -770,6 +783,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::GraceEventDeleted { .. }
         | CommandResult::TieAdded { .. }
         | CommandResult::TieRemoved { .. }
+        | CommandResult::TransitionSet { .. }
         | CommandResult::ClefSet { .. }
         | CommandResult::ClefRemoved { .. }
         | CommandResult::WrittenKeySet { .. }

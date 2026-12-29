@@ -721,7 +721,7 @@ test.each([
       await c.play.click();
       const alert = page.getByRole("region", { name: "Score document", exact: true }).getByRole("alert");
       const expected =
-        "Bar 1 needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.";
+        "Bar 1 needs an explicit, full 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8 measure for practice clicks. Choose another start or range.";
       await expect.poll(() => alert.innerText()).toBe(expected);
       expect(await c.position.innerText()).toBe("Bar 1");
       expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
@@ -793,6 +793,19 @@ test.each([
     }
   },
 );
+
+/** Fills both bars with eighths, with an attack at each downbeat. */
+async function laterCompoundExercise(beats: 9 | 12) {
+  const xml = (await guitarExercise())
+    .replace("<divisions>1</divisions>", "<divisions>2</divisions>")
+    .replaceAll("<type>quarter</type>", "<type>eighth</type>");
+  const note = xml.match(/<note>[\s\S]*?<\/note>/)?.[0];
+  if (!note) throw new Error("Missing synthetic attack.");
+  const rest = "<note><rest/><duration>1</duration><voice>1</voice><type>eighth</type></note>";
+  const firstNotes = note + rest.repeat(7);
+  const secondMeasure = `<measure number="2"><attributes><time><beats>${beats}</beats><beat-type>8</beat-type></time></attributes>${note}${rest.repeat(beats - 1)}</measure>`;
+  return xml.replace(/<note>[\s\S]*?<\/measure>/, `${firstNotes}</measure>${secondMeasure}`);
+}
 
 /** Retimes the original exercise's bar by keeping only the rests that fit. */
 async function exerciseIn(beats: number, unit: 4 | 8) {
@@ -944,6 +957,116 @@ test.each(
       expect(await window.text()).toBe(caret);
       expect((await clock.runs()).every(({ closed }) => closed)).toBe(true);
       expect(await page.getByRole("alert").count()).toBe(0);
+      expect(window.complaints).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test.each([
+  {
+    written: 9,
+    count: [1_440, 73_440, 145_440],
+    metronome: [217_440, 289_440, 361_440],
+    wrap: 433_440,
+  },
+  {
+    written: 12,
+    count: [1_440, 73_440, 145_440, 217_440],
+    metronome: [289_440, 361_440, 433_440, 505_440],
+    wrap: 577_440,
+  },
+] as const)(
+  "a selected $written/8 bar counts once with its written meter and loops at its exclusive edge",
+  async ({ written, count, metronome, wrap }) => {
+    const window = await desk.open({ width: 720, height: 480, scale: 2 });
+    const { page } = window;
+    try {
+      const { imported } = await importExercise(
+        page,
+        `compound-${written}-exercise.musicxml`,
+        await laterCompoundExercise(written),
+      );
+      await window.settle();
+      const c = controls(page);
+      const meter = c.display.locator(".preview-meter");
+      expect(await meter.getAttribute("title")).toBe("Meter 4/4");
+      await window.goTo(2);
+      const caret = await window.text();
+      expect(caret).toMatch(/^Bar 2, beat 1,/);
+      const signature = `${written}/8`;
+      expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
+      const clock = await silentClock(page, 48_000);
+      const calls = requests(page);
+      const height = () => page.locator("header.bar").evaluate((node) => node.getBoundingClientRect().height);
+      const stoppedHeight = await height();
+      await c.disclosure.click();
+      await c.count.click();
+      await c.metronome.click();
+      await page.keyboard.press("Escape");
+      await c.loop.click();
+      await c.speed.selectOption("50");
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      expect(calls.previews).toEqual([
+        {
+          call: "preview",
+          session: imported.session,
+          revision: imported.revision,
+          rate: 48_000,
+          practice: { percent: 50, startBar: 2, throughBar: 2, click: "both" },
+        },
+      ]);
+      for (const [index, frame] of count.entries()) {
+        await clock.tick(frame);
+        await expect.poll(() => c.position.innerText()).toBe(`Count ${index + 1} / ${count.length}`);
+        expect(await meter.innerText()).toContain(signature);
+        expect(await meter.getAttribute("title")).toBe(`Count-in meter ${signature}`);
+        expect(await height()).toBe(stoppedHeight);
+        expect(await c.display.getByRole("progressbar").count()).toBe(0);
+        for (const part of [c.position, meter]) {
+          expect(await part.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+        }
+      }
+      expect((await meterStrip(page)).noHorizontalOverflow).toBe(true);
+      await clock.tick(metronome[0] - 1);
+      expect(await c.position.innerText()).toBe(`Count ${count.length} / ${count.length}`);
+      for (const frame of [...metronome, wrap - 1, wrap]) {
+        await clock.tick(frame);
+        await expect.poll(() => c.position.innerText()).toBe("Bar 2");
+        expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
+        expect(await c.display.getByRole("status").count()).toBe(0);
+      }
+      const starts = (await clock.runs())[0]?.starts ?? [];
+      const clicks = starts.filter(({ kind }) => kind === "click");
+      expect(clicks.map(({ frame }) => frame)).toEqual([...count, ...metronome, wrap]);
+      expect(starts.filter(({ kind }) => kind === "guitar").map(({ frame }) => frame)).toEqual([metronome[0], wrap]);
+      const accent = Math.max(...clicks.map(({ amplitude }) => amplitude));
+      expect(clicks.filter(({ amplitude }) => amplitude === accent).map(({ frame }) => frame)).toEqual([
+        count[0],
+        metronome[0],
+        wrap,
+      ]);
+      await c.stop.click();
+      expect(await window.text()).toBe(caret);
+      expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
+      expect(await c.display.getByRole("status").count()).toBe(0);
+      expect((await clock.runs())[0]?.closed).toBe(true);
+
+      await c.play.click();
+      await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+      await clock.tick(count[0]);
+      await expect.poll(() => c.position.innerText()).toBe(`Count 1 / ${count.length}`);
+      await c.stop.click();
+      expect(await window.text()).toBe(caret);
+      expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
+      expect(await c.display.getByRole("status").count()).toBe(0);
+      expect((await clock.runs())[1]).toMatchObject({
+        starts: [{ kind: "click", frame: count[0] }],
+        closed: true,
+      });
+      expect(calls.writes).toEqual([]);
       expect(window.complaints).toEqual([]);
     } finally {
       await page.close();

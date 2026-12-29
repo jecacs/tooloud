@@ -30,7 +30,7 @@ A marked snapshot stores the optional field `tremolo_bar_vibrato` on the event. 
 
 Legacy unmarked records retain their encoding. No database migration is needed. Older applications can reject a marked Save or an operation containing the new gesture. Even after clearing it, an earlier Save can contain the mark. Keep a compatible application for that history.
 
-An imported score with a vibrato declaration remains subject to [source review](gp-diagnostics.md#vibrato). The editor needs a verified mapping of each source occurrence before it can retain those declarations on import.
+A [qualifying GP7 or GPX import](gp-vibrato.md) retains one shared gesture per marked attack. Clear any [slide, Hammer-on or Pull-off](fretted-transitions.md) on the attack before adding a shared gesture.
 
 ## Linux checks
 

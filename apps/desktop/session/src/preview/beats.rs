@@ -67,7 +67,7 @@ pub(super) fn project(
             CallError::new(
                 "previewClickMeter",
                 format!(
-                    "Bar {} needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.",
+                    "Bar {} needs an explicit, full 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8 measure for practice clicks. Choose another start or range.",
                     bar.number
                 ),
             )
@@ -99,7 +99,7 @@ pub(super) fn project(
 /// Selects exact local quarter offsets by the written meter of a full bar.
 fn pulse_offsets(measure: &Measure) -> Option<&'static [(i64, u64)]> {
     const QUARTERS: [(i64, u64); 4] = [(0, 1), (1, 1), (2, 1), (3, 1)];
-    const DOTTED_QUARTERS: [(i64, u64); 2] = [(0, 1), (3, 2)];
+    const DOTTED_QUARTERS: [(i64, u64); 4] = [(0, 1), (3, 2), (3, 1), (9, 2)];
     let meter = measure.time_signature()?;
     if measure.is_pickup() || measure.actual_length() != meter.nominal_length() {
         return None;
@@ -108,7 +108,9 @@ fn pulse_offsets(measure: &Measure) -> Option<&'static [(i64, u64)]> {
         (2, 4) => Some(&QUARTERS[..2]),
         (3, 4) => Some(&QUARTERS[..3]),
         (4, 4) => Some(&QUARTERS),
-        (6, 8) => Some(&DOTTED_QUARTERS),
+        (6, 8) => Some(&DOTTED_QUARTERS[..2]),
+        (9, 8) => Some(&DOTTED_QUARTERS[..3]),
+        (12, 8) => Some(&DOTTED_QUARTERS),
         _ => None,
     }
 }

@@ -352,7 +352,7 @@ test("the palette clears the lower stroke of the mixed chord and keeps its linke
       if (body?.call === "submit") writes.push(body.intent);
     });
     expect(await button("Voice 1").getAttribute("aria-current")).toBe("true");
-    for (const name of ["Heavy accent", "Lyrics", "Slide"]) {
+    for (const name of ["Heavy accent", "Lyrics", "Shift slide"]) {
       const control = button(name);
       expect(await control.isDisabled(), name).toBe(true);
       await control.evaluate((element: HTMLButtonElement) => element.click());

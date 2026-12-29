@@ -267,10 +267,22 @@ test("a reviewed GP container edits across the shared bar grid and reopens with 
   for (const track of [1, 2]) {
     const saved = notes(pasted.page, track, 3);
     const reopened = notes(opened.page, track, 3);
-    expect(reopened?.map(({ note }) => note)).not.toEqual(saved?.map(({ note }) => note));
-    expect(reopened?.map(({ note: _handle, ...music }) => music)).toEqual(
-      saved?.map(({ note: _handle, ...music }) => music),
-    );
+    if (!saved || !reopened) throw new Error(`Missing notes on track ${track}`);
+    expect(reopened).toHaveLength(saved.length);
+    for (const [index, note] of saved.entries()) {
+      const fresh = reopened[index];
+      if (!fresh) throw new Error(`Missing reopened tone ${index} on track ${track}`);
+      expect(fresh.note).not.toBe(note.note);
+      const expected = { ...note, note: fresh.note };
+      if (track === 2 && index === 0) {
+        const savedTarget = saved[1];
+        const freshTarget = reopened[1];
+        if (!savedTarget || !freshTarget) throw new Error("Missing the next tone on track 2");
+        expect(note.transitionCandidate).toEqual({ note: savedTarget.note, ascending: false });
+        expected.transitionCandidate = { note: freshTarget.note, ascending: false };
+      }
+      expect(fresh).toEqual(expected);
+    }
   }
   expect(await page.locator(".measure-selection").count()).toBe(0);
   expect(window.complaints).toEqual([]);

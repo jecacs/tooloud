@@ -9,9 +9,10 @@ use crate::identity::IdentitySequence;
 use crate::proposal::writes_of;
 use crate::validation::note_facts;
 use crate::{
-    Clip, ClipId, CommandResult, Dependency, Event, EventId, GraceEvent, GraceEventId, LocalOffset,
-    MeasureId, Media, Note, NoteId, Part, PartId, PerformancePosition, PlacementChange, Project,
-    RegionSpan, Score, SongMetadata, Staff, StaffId, Tie, Timeline, Track, Voice, VoiceSlot,
+    Clip, ClipId, CommandResult, Dependency, Event, EventId, FrettedTransition, GraceEvent,
+    GraceEventId, LocalOffset, MeasureId, Media, Note, NoteId, Part, PartId, PerformancePosition,
+    PlacementChange, Project, RegionSpan, Score, SongMetadata, Staff, StaffId, StructureError, Tie,
+    Timeline, Track, Voice, VoiceSlot,
 };
 
 /// The result of a batch whose commands all applied, ready for validation.
@@ -24,6 +25,10 @@ pub(crate) struct Finished {
     pub(crate) results: Vec<CommandResult>,
     /// The spans that changed, in the order that [`RegionSpan`] describes.
     pub(crate) region: Vec<RegionSpan>,
+    /// Individual endpoint spans for links added, removed or replaced.
+    pub(crate) transition_writes: Vec<RegionSpan>,
+    /// Endpoint spans relied on by edits that leave a link in place.
+    pub(crate) transition_reads: Vec<RegionSpan>,
     /// Notes the batch created or changed, for playability reporting.
     pub(crate) touched: HashSet<NoteId>,
     /// Every voice and measure that commands touched, including empty ones,
@@ -143,6 +148,34 @@ impl Draft<'_> {
                         }
                     }
                 }
+            }
+        }
+
+        let final_transitions: Vec<_> = self.transitions.edges().collect();
+        let transitions_changed = final_transitions != self.base_transitions;
+        let mut transition_writes = Vec::new();
+        let mut transition_reads = Vec::new();
+        if transitions_changed || (!final_transitions.is_empty() && !touched.is_empty()) {
+            let from_notes =
+                changed_transition_endpoints(self.base_transitions, &final_transitions, &touched);
+            let to_notes =
+                changed_transition_endpoints(&final_transitions, self.base_transitions, &touched);
+            collect_transition_spans(
+                self.base_parts,
+                &HashMap::new(),
+                &from_notes,
+                &mut transition_writes,
+                &mut transition_reads,
+            );
+            collect_transition_spans(
+                &self.parts,
+                &changed_events,
+                &to_notes,
+                &mut transition_writes,
+                &mut transition_reads,
+            );
+            for span in transition_writes.iter().chain(&transition_reads) {
+                widen_span(&mut spans, (span.voice, span.measure), span.start, span.end);
             }
         }
 
@@ -294,11 +327,15 @@ impl Draft<'_> {
             || !changed_graces.is_empty()
             || !changed_instruments.is_empty()
             || !changed_markings.is_empty()
-            || ties_changed;
+            || ties_changed
+            || transitions_changed;
 
         let rebuilt_score = score_changed.then(|| {
-            self.has_score
-                .then(|| rebuild_score(&self.parts, final_ties, changed_events, changed_graces))
+            self.has_score.then(|| {
+                rebuild_score(&self.parts, final_ties, changed_events, changed_graces)
+                    .with_transitions(final_transitions)
+                    .expect("draft transitions respect Score::MAX_TRANSITIONS")
+            })
         });
 
         // Compute tie write dependencies by comparing base ties vs new ties.
@@ -387,6 +424,8 @@ impl Draft<'_> {
             identities: self.identities,
             results: self.results,
             region,
+            transition_writes,
+            transition_reads,
             touched,
             touched_cells,
             created_notes: self.earlier_notes,
@@ -403,15 +442,17 @@ impl Draft<'_> {
 }
 
 /// Builds the score of `current` with the reviewed proposal's disjoint cell
-/// edits (ordinary and grace events), staff markings and tie changes applied,
-/// leaving everything else as `current` has it.
+/// edits (events, grace events and fretted transitions), staff markings and
+/// tie changes applied, leaving everything else as `current` has it.
+/// Missing cells return None. A shared transition budget failure returns the
+/// structural error for the merged score.
 pub(crate) fn transplant_score(
     current: &Project,
     reviewed: &Project,
     cells: &[Cell],
     written_markings: &[StaffId],
     written_ties: &[(VoiceSlot, MeasureId, MeasureId)],
-) -> Option<Score> {
+) -> Option<Result<Score, StructureError>> {
     let current_score = current.score()?;
     let reviewed_score = reviewed.score()?;
     let measures = build_measures(current.timeline());
@@ -534,12 +575,104 @@ pub(crate) fn transplant_score(
         merged
     };
 
-    Some(rebuild_score(
-        &new_parts,
-        &ties,
-        changed_events,
-        changed_graces,
-    ))
+    let transitions = transplant_transitions(current_score, reviewed_score, cells);
+    Some(
+        rebuild_score(&new_parts, &ties, changed_events, changed_graces)
+            .with_transitions(transitions),
+    )
+}
+
+/// Transitions belong to the same cell as their two endpoints. A rebase
+/// substitutes the reviewed relations in written cells, leaving the rest live.
+fn transplant_transitions(
+    current: &Score,
+    reviewed: &Score,
+    cells: &[Cell],
+) -> Vec<FrettedTransition> {
+    if cells.is_empty() || (current.transitions().is_empty() && reviewed.transitions().is_empty()) {
+        return current.transitions().to_vec();
+    }
+    let written: HashSet<_> = cells.iter().copied().collect();
+    let listed = |score: &Score| {
+        let locations = note_locations(score.parts());
+        score
+            .transitions()
+            .iter()
+            .copied()
+            .map(|edge| {
+                (
+                    edge,
+                    locations
+                        .get(&edge.from())
+                        .is_some_and(|cell| written.contains(cell)),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    listed(current)
+        .into_iter()
+        .filter_map(|(edge, replaced)| (!replaced).then_some(edge))
+        .chain(
+            listed(reviewed)
+                .into_iter()
+                .filter_map(|(edge, replaced)| replaced.then_some(edge)),
+        )
+        .collect()
+}
+
+/// Collects endpoints and whether each relation was written. Endpoints of
+/// a surviving relation are read when either note changes, so independent
+/// edits can share a partner without depending on each other's writes.
+fn changed_transition_endpoints(
+    edges: &[FrettedTransition],
+    other: &[FrettedTransition],
+    touched: &HashSet<NoteId>,
+) -> HashMap<NoteId, bool> {
+    let compared: HashSet<_> = other.iter().copied().collect();
+    let mut endpoints = HashMap::new();
+    for edge in edges {
+        let written = !compared.contains(edge);
+        if written || touched.contains(&edge.from()) || touched.contains(&edge.to()) {
+            for id in [edge.from(), edge.to()] {
+                *endpoints.entry(id).or_default() |= written;
+            }
+        }
+    }
+    endpoints
+}
+
+fn collect_transition_spans(
+    parts: &[Part],
+    changes: &HashMap<VoiceSlot, Vec<Event>>,
+    notes: &HashMap<NoteId, bool>,
+    writes: &mut Vec<RegionSpan>,
+    reads: &mut Vec<RegionSpan>,
+) {
+    if notes.is_empty() {
+        return;
+    }
+    for staff in parts.iter().flat_map(Part::staves) {
+        for voice in staff.voices() {
+            let slot = VoiceSlot::new(staff.id(), voice.number());
+            let events = changes.get(&slot).map_or(voice.events(), Vec::as_slice);
+            for event in events {
+                if let Some(written) = event
+                    .notes()
+                    .iter()
+                    .filter_map(|note| notes.get(&note.id()).copied())
+                    .max()
+                {
+                    let spans = if written { &mut *writes } else { &mut *reads };
+                    spans.push(RegionSpan {
+                        voice: slot,
+                        measure: event.position().measure(),
+                        start: event.position().offset(),
+                        end: event.end(),
+                    });
+                }
+            }
+        }
+    }
 }
 
 fn part_skeleton_changed(before: &Part, after: &Part) -> bool {
@@ -781,11 +914,22 @@ fn compare_graces(
 }
 
 fn widen(spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>, slot: VoiceSlot, event: &Event) {
-    let (onset, end) = (event.position().offset(), event.end());
-    let span = spans
-        .entry((slot, event.position().measure()))
-        .or_insert((onset, end));
-    span.0 = span.0.min(onset);
+    widen_span(
+        spans,
+        (slot, event.position().measure()),
+        event.position().offset(),
+        event.end(),
+    );
+}
+
+fn widen_span(
+    spans: &mut HashMap<Cell, (LocalOffset, LocalOffset)>,
+    cell: Cell,
+    start: LocalOffset,
+    end: LocalOffset,
+) {
+    let span = spans.entry(cell).or_insert((start, end));
+    span.0 = span.0.min(start);
     span.1 = span.1.max(end);
 }
 

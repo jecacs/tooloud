@@ -661,6 +661,10 @@ fn scope(project: &Project, note: NoteId) -> Result<(Target, Stop), Error> {
         .ties()
         .iter()
         .any(|tie| tie.from() == note || tie.to() == note)
+        || score
+            .transitions()
+            .iter()
+            .any(|link| link.from() == note || link.to() == note)
     {
         return Err(Error::Unavailable);
     }

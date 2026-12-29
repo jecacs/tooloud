@@ -62,6 +62,16 @@ pub(super) struct Beat {
     pub(super) ticks: Option<[i64; 4]>,
     #[serde(default)]
     pub(super) dynamic: Option<u8>,
+    #[serde(default)]
+    pub(super) vibrato: Option<VibratoEvidence>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VibratoEvidence {
+    pub(super) width: u8,
+    pub(super) level: u8,
+    pub(super) ticks: [i64; 4],
 }
 
 #[derive(Deserialize)]
@@ -78,6 +88,7 @@ pub(super) struct Note {
     pub(super) staccato: bool,
     pub(super) accentuated: u8,
     pub(super) tie: Option<ReaderTie>,
+    pub(super) vibrato: Option<u8>,
 }
 
 impl Note {
@@ -107,6 +118,7 @@ pub(super) enum MarkProjection {
 pub(super) struct Options {
     pub marks: MarkProjection,
     pub spell_standard_tuning: bool,
+    pub written_vibrato: bool,
 }
 
 impl From<MarkProjection> for Options {
@@ -114,6 +126,7 @@ impl From<MarkProjection> for Options {
         Self {
             marks,
             spell_standard_tuning: false,
+            written_vibrato: false,
         }
     }
 }
@@ -338,6 +351,7 @@ fn measure(
     let Options {
         marks,
         spell_standard_tuning,
+        written_vibrato,
     } = options;
     let beats = if source.is_some_and(|source| source.blank) {
         if !bar.empty_placeholder
@@ -568,6 +582,14 @@ fn measure(
                 voice,
                 ..location
             };
+            if written_vibrato != beat.vibrato.is_some()
+                || beat
+                    .notes
+                    .iter()
+                    .any(|note| written_vibrato != note.vibrato.is_some())
+            {
+                return Err(disagrees().at(location));
+            }
             let raw = raw.map(|lane| &lane[beat_index]);
             if raw.is_some_and(|raw| {
                 raw.rhythm != beat.rhythm() || raw.notes.len() != beat.notes.len()
@@ -602,7 +624,7 @@ fn measure(
                     || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
             let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
-            let by_string = marked_chord || tied_chord;
+            let by_string = marked_chord || tied_chord || written_vibrato;
             let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
             if by_string && let Some(raw) = raw {
                 for tone in &raw.notes {
@@ -788,7 +810,7 @@ fn tempos(bar: &Bar, source: Option<&SourceBar>, first: bool) -> Result<Vec<Temp
     Ok(tempos)
 }
 
-fn written_note(
+pub(super) fn written_note(
     score: &Score,
     key: KeySignature,
     note: &Note,
@@ -1000,6 +1022,7 @@ mod tests {
             staccato: false,
             accentuated: 0,
             tie: None,
+            vibrato: None,
         }
     }
 
@@ -1011,6 +1034,7 @@ mod tests {
             tuplet: None,
             ticks: None,
             dynamic: None,
+            vibrato: None,
             notes,
         }
     }

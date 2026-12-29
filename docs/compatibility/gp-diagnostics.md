@@ -10,15 +10,15 @@ The [editable import profile](import-modern.md) and [host reconstruction checks]
 
 ## Vibrato
 
-The review of a GP6 or GP7 file names the vibrato that each guitar declares. Note vibrato is marked on a note. Tremolo-bar vibrato is marked on a beat. The parentheses list the recognized strengths, `Slight` and `Wide`. A guitar with one mark of each kind can report:
+For a [qualifying GP7 or GPX score](gp-vibrato.md), the review explains that the editor keeps written vibrato and the preview keeps the original pitch. Outside that profile, the review of a GP6 or GP7 file names the vibrato that each guitar declares. Note vibrato is marked on a note. Tremolo-bar vibrato is marked on a beat. The parentheses list the recognized strengths, `Slight` and `Wide`. A guitar with one mark of each kind can report:
 
-> This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.
+> This track declares note vibrato (Slight) and tremolo-bar vibrato (Wide). These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration.
 
 The message covers the whole track. When both strengths are listed, the track declares each of them at least once. The review does not choose between competing marks, count notes or claim that the gestures sound together. The location is the first recognized declaration in written order on that guitar.
 
 A missing or unknown strength keeps its own profile message and never changes the vibrato message or its location. The identified format decides the wording, not the version number. A file that is identified as GP6 or GP7 names its vibrato even without a `GPVersion`. GP8 files and Guitar Pro files whose format cannot be identified keep the general vibrato message.
 
-Vibrato blocks editing in all of these files. If the score also has a blank ending or a tie, the vibrato message can become the reason for refusing the whole file. Note vibrato on a tied note is refused as a tie.
+Files with vibrato outside the supported profile stay in review. If the score also has a blank ending or a tie, the vibrato message can become the reason for refusing the whole file. Note vibrato on a tied note is refused as a tie.
 
 ## Linux checks
 

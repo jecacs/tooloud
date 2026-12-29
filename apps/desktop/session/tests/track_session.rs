@@ -173,6 +173,12 @@ fn material(page: &Json, track: usize, number: usize) -> Vec<Json> {
     voice_material(page, track, number, 1)
 }
 
+fn descending_to_second_note(page: &Json, track: usize, number: usize) -> Json {
+    let target = &music(page, track, number)[1]["notes"][0];
+    assert_eq!(target["stop"], json!({"string":1,"fret":0}));
+    json!({"note":target["note"],"ascending":false})
+}
+
 fn voice_material(page: &Json, track: usize, number: usize, voice: u8) -> Vec<Json> {
     voice_music(page, track, number, voice)
         .into_iter()
@@ -357,6 +363,10 @@ fn second_track_edits_survive_history_preview_and_a_saved_restart() {
     );
     assert_eq!(edited["notes"][0]["midi"], 66);
     assert_eq!(music(changed, 1, 1)[1], music(&original, 1, 1)[1]);
+    assert_eq!(
+        edited["notes"][0]["transitionCandidate"],
+        descending_to_second_note(changed, 1, 1)
+    );
     let expected = [(0, 24_000, 64), (0, 24_000, 66), (24_000, 48_000, 64)];
     let plan = ok(wire.call(preview(changed)));
     assert_eq!(plan["rate"], 48_000);
@@ -386,7 +396,16 @@ fn second_track_edits_survive_history_preview_and_a_saved_restart() {
     );
     assert_eq!(duplicated["score"]["measureCount"], 21);
     for track in 0..2 {
-        assert_eq!(material(&duplicated, track, 2), material(&redone, track, 1));
+        let mut expected = material(&redone, track, 1);
+        if track == 1 {
+            let candidate = descending_to_second_note(&duplicated, track, 2);
+            assert_ne!(
+                expected[0]["notes"][0]["transitionCandidate"]["note"],
+                candidate["note"]
+            );
+            expected[0]["notes"][0]["transitionCandidate"] = candidate;
+        }
+        assert_eq!(material(&duplicated, track, 2), expected);
         assert_ne!(
             music(&duplicated, track, 2)[0]["event"],
             music(&redone, track, 1)[0]["event"]
@@ -436,10 +455,16 @@ fn second_track_edits_survive_history_preview_and_a_saved_restart() {
     assert_eq!(opened["score"]["parts"].as_array().unwrap().len(), 2);
     for track in 0..2 {
         for number in [1, 2] {
-            assert_eq!(
-                material(&opened, track, number),
-                material(&duplicated, track, number)
-            );
+            let mut expected = material(&duplicated, track, number);
+            if track == 1 {
+                let candidate = descending_to_second_note(&opened, track, number);
+                assert_ne!(
+                    expected[0]["notes"][0]["transitionCandidate"]["note"],
+                    candidate["note"]
+                );
+                expected[0]["notes"][0]["transitionCandidate"] = candidate;
+            }
+            assert_eq!(material(&opened, track, number), expected);
         }
     }
     assert_eq!(
@@ -504,6 +529,10 @@ fn copy_cut_clear_and_paste_keep_each_track_and_confirm_hidden_music() {
         1,
     ))["page"].clone();
     assert_ne!(material(&copied, 1, 1), material(&changed, 1, 1));
+    assert_eq!(
+        music(&changed, 1, 1)[0]["notes"][0]["transitionCandidate"],
+        descending_to_second_note(&changed, 1, 1)
+    );
 
     let hidden_note = ok(wire.call(read(&changed, staff(&changed, 1), 5)));
     assert!(music(&hidden_note, 1, 5).is_empty());
@@ -593,10 +622,16 @@ fn copy_cut_clear_and_paste_keep_each_track_and_confirm_hidden_music() {
     );
     for track in 0..2 {
         for number in [1, 2] {
-            assert_eq!(
-                material(&inserted, track, number + 1),
-                material(&changed, track, number)
-            );
+            let mut expected = material(&changed, track, number);
+            if track == 1 && number == 1 {
+                let candidate = descending_to_second_note(&inserted, track, number + 1);
+                assert_ne!(
+                    expected[0]["notes"][0]["transitionCandidate"]["note"],
+                    candidate["note"]
+                );
+                expected[0]["notes"][0]["transitionCandidate"] = candidate;
+            }
+            assert_eq!(material(&inserted, track, number + 1), expected);
         }
     }
 }

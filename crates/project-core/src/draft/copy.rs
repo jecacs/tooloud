@@ -6,8 +6,8 @@ use super::{Draft, Measures, grace_time_key, invalid_tie, issue, time_key};
 use crate::score::{TieEnd, TieShape};
 use crate::validation::fits_measure;
 use crate::{
-    Command, CommandResult, CopyScope, Dependency, Event, EventId, GraceEvent, GraceEventId,
-    LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, Rejection, Score,
+    Command, CommandResult, CopyScope, Dependency, Event, EventId, FrettedTransition, GraceEvent,
+    GraceEventId, LocalOffset, Measure, MeasureId, MeasurePosition, Note, NoteId, Rejection, Score,
     StructureError, Tie, Timeline, Voice, VoiceSlot,
 };
 
@@ -307,6 +307,36 @@ impl Draft<'_> {
             }
         }
 
+        // A transition is entirely inside one cell. Reconnect for each
+        // selected occurrence of that cell, even when a bar is copied twice.
+        let surviving_transitions = self
+            .transitions
+            .edges()
+            .filter(|edge| {
+                !overwritten_set.contains(&edge.from()) && !overwritten_set.contains(&edge.to())
+            })
+            .count();
+        let mut reconnected_transitions = Vec::new();
+        for edge in self.transitions.edges() {
+            if let Some((_, _, selections)) = copies.get(&edge.from()) {
+                for &index in selections {
+                    if let (Some(&from), Some(&to)) = (
+                        note_map.get(&(edge.from(), index)),
+                        note_map.get(&(edge.to(), index)),
+                    ) {
+                        if surviving_transitions + reconnected_transitions.len()
+                            >= Score::MAX_TRANSITIONS
+                        {
+                            return Err(Rejection::InvalidStructure(Box::new(
+                                StructureError::TooManyTransitions,
+                            )));
+                        }
+                        reconnected_transitions.push(FrettedTransition::new(from, to, edge.kind()));
+                    }
+                }
+            }
+        }
+
         // Commit the copy into draft state.
         let command_index = self.results.len();
         self.identities = identities;
@@ -373,10 +403,13 @@ impl Draft<'_> {
             graces.sort_by_key(|g| grace_time_key(&self.measures, g));
             self.grace_voices.insert(slot, graces);
         }
-        self.remove_ties_for(&overwritten_notes);
+        self.remove_links_for(&overwritten_notes);
         // Copied ties join freshly issued notes, so none of them exists yet.
         for tie in reconnected_ties {
             self.push_tie(tie);
+        }
+        for edge in reconnected_transitions {
+            self.transitions.set(edge);
         }
         self.index = None;
         self.results.push(CommandResult::MeasuresCopied {

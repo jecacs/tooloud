@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use crate::media::bounded;
 use crate::{
-    EventId, Fingering, GraceEventId, InstrumentAssignment, KeySignature, LocalOffset, MeasureId,
-    MeasurePosition, NoteId, OrdinaryLength, PartId, PercussionSoundId, SpelledPitch, StaffId,
-    StructureError, Transposition, ValueError, WrittenValue,
+    EventId, Fingering, FrettedTransition, GraceEventId, InstrumentAssignment, KeySignature,
+    LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId, PercussionSoundId,
+    SpelledPitch, StaffId, StructureError, Transposition, ValueError, WrittenValue,
 };
 
 /// A musical clef attached to a staff.
@@ -462,6 +462,7 @@ impl TieShape {
 pub struct Score {
     parts: Arc<[Part]>,
     ties: Arc<[Tie]>,
+    transitions: Arc<[FrettedTransition]>,
 }
 
 impl Score {
@@ -471,7 +472,10 @@ impl Score {
     /// The most ties one score may hold.
     pub const MAX_TIES: usize = 65_536;
 
-    /// Creates a score from its parts without ties.
+    /// The most written fretted transitions one score may hold.
+    pub const MAX_TRANSITIONS: usize = Self::MAX_TIES;
+
+    /// Creates a score from its parts without ties or fretted transitions.
     ///
     /// Returns [`StructureError::TooManyParts`] for more than
     /// [`MAX_PARTS`](Self::MAX_PARTS) parts. Input whose size hint already
@@ -482,6 +486,7 @@ impl Score {
         Ok(Self {
             parts,
             ties: Arc::from([]),
+            transitions: Arc::from([]),
         })
     }
 
@@ -495,6 +500,30 @@ impl Score {
     pub fn with_ties(self, ties: impl IntoIterator<Item = Tie>) -> Result<Self, StructureError> {
         let ties = bounded(ties, Self::MAX_TIES).ok_or(StructureError::TooManyTies)?;
         Ok(Self { ties, ..self })
+    }
+
+    /// Returns the same score with a bounded list of written fretted
+    /// transitions in canonical endpoint order.
+    ///
+    /// Returns [`StructureError::TooManyTransitions`] above the limit.
+    /// The project validates endpoint compatibility with the score and form.
+    pub fn with_transitions(
+        self,
+        transitions: impl IntoIterator<Item = FrettedTransition>,
+    ) -> Result<Self, StructureError> {
+        let mut transitions = bounded(transitions, Self::MAX_TRANSITIONS)
+            .ok_or(StructureError::TooManyTransitions)?;
+        Arc::make_mut(&mut transitions)
+            .sort_unstable_by_key(|edge| (edge.from().to_bytes(), edge.to().to_bytes()));
+        Ok(Self {
+            transitions,
+            ..self
+        })
+    }
+
+    /// Returns the written fretted transitions in endpoint order.
+    pub fn transitions(&self) -> &[FrettedTransition] {
+        &self.transitions
     }
 
     /// Returns the parts.

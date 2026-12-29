@@ -6,7 +6,6 @@ pub(in crate::import::gp) const STANDARD_TUNING: [u8; 6] = [64, 59, 55, 50, 45, 
 
 pub(super) struct Track<'a> {
     pub guitar: Gpif,
-    pub ordinary_program: bool,
     pub diagrams: BTreeSet<&'a str>,
     pub checked_beats: BTreeMap<&'a str, Beat>,
     pub legacy_bank: Option<&'a str>,
@@ -46,7 +45,7 @@ impl Vibrato {
         .filter_map(|(gesture, strengths)| Some(format!("{gesture} ({})", strengths.names()?)))
         .collect();
         format!(
-            "This track declares {}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration.",
+            "This track declares {}. These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration.",
             gestures.join(" and ")
         )
     }
@@ -335,11 +334,12 @@ pub(super) fn read(
             capo,
             program,
             checked_electric,
+            ordinary_program,
+            exact_vibrato_declarations: false,
             pickup: false,
             bars: Vec::new(),
             review,
         },
-        ordinary_program,
         diagrams,
         checked_beats: BTreeMap::new(),
         legacy_bank,

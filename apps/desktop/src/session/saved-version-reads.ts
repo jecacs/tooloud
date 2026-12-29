@@ -1,8 +1,9 @@
-import type { NoteBase, Pitch, WrittenValue } from "@too-loud/notation-adapter";
+import { isTransitionKind, type NoteBase, type Pitch, type WrittenValue } from "@too-loud/notation-adapter";
 import { validPitch } from "../editor/tuning.ts";
 import { CallError } from "./port.ts";
 import {
   PROJECT_REPLY_MS,
+  type SavedChange,
   type SavedChanges,
   type SavedEventFacts,
   type SavedNoteFacts,
@@ -128,7 +129,22 @@ function eventFacts(value: unknown): value is SavedEventFacts {
   return count === 8 && value.noteCount > 0 && (tremoloBarVibrato === "slight" || tremoloBarVibrato === "wide");
 }
 
-function changes<T>(value: unknown, facts: (fact: unknown) => fact is T): value is SavedChanges<T> {
+function entityRow(row: RecordValue): string | null {
+  return Object.keys(row).length === 3 && entity(row.id) ? row.id : null;
+}
+
+function transitionRow(row: RecordValue): string | null {
+  const { from, to, before, after } = row;
+  return Object.keys(row).length === 4 && entity(from) && entity(to) && from !== to && before !== after
+    ? from + to
+    : null;
+}
+
+function changes<T, Row = SavedChange<T>>(
+  value: unknown,
+  facts: (fact: unknown) => fact is T,
+  rowKey: (row: RecordValue) => string | null = entityRow,
+): value is SavedChanges<T, Row> {
   if (!record(value) || Object.keys(value).length !== 5) return false;
   const { added, removed, changed, omitted, sample } = value;
   if (
@@ -147,8 +163,9 @@ function changes<T>(value: unknown, facts: (fact: unknown) => fact is T): value 
   let previous = "";
   const remaining = { added, removed, changed };
   for (const row of sample) {
-    if (!record(row) || Object.keys(row).length !== 3 || !entity(row.id) || row.id <= previous) return false;
-    previous = row.id;
+    const key = record(row) ? rowKey(row) : null;
+    if (key === null || key <= previous) return false;
+    previous = key;
     const { before, after } = row;
     if ((before !== null && !facts(before)) || (after !== null && !facts(after))) return false;
     if (before === null && after === null) return false;
@@ -183,11 +200,22 @@ function listReply(call: Extract<SavedVersionCall, { action: "listVersions" }>, 
 }
 
 function comparisonReply(call: Extract<SavedVersionCall, { action: "compareVersions" }>, value: RecordValue): boolean {
-  const { head, before, after, notes, events, scoreChanged, timelineChanged, mediaChanged, songMetadataChanged } =
-    value;
+  const {
+    head,
+    before,
+    after,
+    notes,
+    events,
+    transitions,
+    scoreChanged,
+    timelineChanged,
+    mediaChanged,
+    songMetadataChanged,
+  } = value;
+  const hasTransitions = Object.hasOwn(value, "transitions");
   if (
     value.kind !== "versionComparison" ||
-    Object.keys(value).length !== 13 ||
+    Object.keys(value).length !== (hasTransitions ? 14 : 13) ||
     !version(head) ||
     call.head !== head ||
     call.before !== before ||
@@ -203,6 +231,13 @@ function comparisonReply(call: Extract<SavedVersionCall, { action: "compareVersi
   ) {
     return false;
   }
+  if (
+    hasTransitions &&
+    (!scoreChanged ||
+      !changes(transitions, isTransitionKind, transitionRow) ||
+      transitions.added + transitions.removed + transitions.changed === 0)
+  )
+    return false;
   const ordinaryChanges = notes.added + notes.removed + notes.changed + events.added + events.removed + events.changed;
   const unchanged = !scoreChanged && !timelineChanged && !mediaChanged && !songMetadataChanged && ordinaryChanges === 0;
   return value.unchanged === unchanged && (before !== after || unchanged);

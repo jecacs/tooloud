@@ -9,6 +9,7 @@ pub(super) mod pair;
 mod preflight;
 mod projection;
 pub(super) mod ties;
+pub(super) mod vibrato;
 
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
@@ -90,6 +91,19 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                     .report
                     .capabilities
                     .push(GP_TIE_OCCURRENCES.into());
+            }
+            if let Some(proof) = qualification
+                .as_ref()
+                .and_then(|proof| proof.written_vibrato.as_ref())
+                && let Some(score) = &mut candidate.score
+            {
+                match proof.restore(score) {
+                    Ok(()) => candidate
+                        .report
+                        .capabilities
+                        .push(vibrato::CAPABILITY.into()),
+                    Err(issue) => candidate.issue(issue),
+                }
             }
             candidate.gp_qualification = qualification;
             candidate
@@ -276,6 +290,7 @@ fn load(
                 electric_setup: None,
                 paired_voices: None,
                 changing_dynamics: None,
+                written_vibrato: None,
             })
         } else {
             None
@@ -285,11 +300,12 @@ fn load(
             qualification,
         ));
     }
-    if bytes.starts_with(b"BCFS") || bytes.starts_with(b"BCFZ") {
+    let container = vibrato::Container::identify(bytes);
+    if let Some(container @ (vibrato::Container::Bcfs | vibrato::Container::Bcfz)) = container {
         source.format = SourceFormat::Gp6;
-        let (gpif, container, archive_review) = gpx::unpack(bytes)?;
+        let (gpif, canonical, archive_review) = gpx::unpack(bytes)?;
         *review = archive_review;
-        return load_gpif(source, &gpif, review, &container);
+        return load_gpif(source, &gpif, review, &canonical, container);
     }
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err(problem(
@@ -377,7 +393,14 @@ fn load(
     let canonical = canonical_zip(gpif)?;
     drop(raw);
     drop(archive);
-    finish_gpif(source, inspected, review, "gpif", &canonical)
+    finish_gpif(
+        source,
+        inspected,
+        review,
+        "gpif",
+        &canonical,
+        vibrato::Container::Zip,
+    )
 }
 
 fn load_gpif(
@@ -385,11 +408,12 @@ fn load_gpif(
     gpif: &[u8],
     review: &mut Review,
     canonical: &[u8],
+    container: vibrato::Container,
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
     let raw = checked_gpif(source, gpif)?;
     let inspected = preflight::check(&raw, source.format)?;
     drop(raw);
-    finish_gpif(source, inspected, review, "gpx", canonical)
+    finish_gpif(source, inspected, review, "gpx", canonical, container)
 }
 
 fn checked_gpif(source: &mut Source, gpif: &[u8]) -> Result<xml::Node, Issue> {
@@ -416,6 +440,7 @@ fn finish_gpif(
     review: &mut Review,
     mode: &'static str,
     canonical: &[u8],
+    container: vibrato::Container,
 ) -> Result<(projection::Projection, Option<GpQualification>), Issue> {
     if !inspected[0].bars[0].second_voice.is_empty() {
         return finish_pair(source, inspected, review, canonical);
@@ -428,7 +453,10 @@ fn finish_gpif(
     // Select any additional reader evidence now, but keep the ordinary reader's
     // failures ahead of speculative qualification diagnostics.
     let mut qualification_review = Review::default();
-    let permit_changes = inspected.len() == 1 && ties.is_none() && review.losses.is_empty();
+    let eligible_vibrato =
+        ties.is_none() && vibrato::eligible(container, source, &inspected, review);
+    let permit_changes =
+        inspected.len() == 1 && ties.is_none() && (review.losses.is_empty() || eligible_vibrato);
     let (mut qualification, changing) = qualify_tracks(
         source,
         &inspected,
@@ -437,9 +465,17 @@ fn finish_gpif(
     )
     .unzip();
     let changing = changing == Some(true);
-    let scores = alpha_tab(mode, canonical, changing.then_some("changingDynamics"))?;
+    let written_vibrato =
+        eligible_vibrato && qualification.is_some() && qualification_review.losses.is_empty();
+    let evidence = match (written_vibrato, changing) {
+        (true, true) => Some("vibratoChangingDynamics"),
+        (true, false) => Some("vibrato"),
+        (false, true) => Some("changingDynamics"),
+        (false, false) => None,
+    };
+    let scores = alpha_tab(mode, canonical, evidence)?;
     review.losses.append(&mut qualification_review.losses);
-    qualification = qualification.filter(|_| review.losses.is_empty());
+    qualification = qualification.filter(|_| review.losses.is_empty() || written_vibrato);
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
     let gpx = source.format == SourceFormat::Gp6;
@@ -560,11 +596,20 @@ fn finish_gpif(
         projection::Options {
             marks,
             spell_standard_tuning: changing && qualification.is_some(),
+            written_vibrato,
         },
         ties.as_ref(),
     )?;
     if let Some(proof) = &mut qualification {
         proof.ties = ties;
+        if written_vibrato {
+            proof.written_vibrato = Some(vibrato::Proof::from_reader(
+                container,
+                source,
+                &inspected[0],
+                &scores,
+            )?);
+        }
         if changing {
             proof.changing_dynamics = Some(dynamics::Proof::from_reader(
                 source,
@@ -572,6 +617,9 @@ fn finish_gpif(
                 &scores[0],
             )?);
         }
+    }
+    if written_vibrato {
+        review.losses.retain(|issue| issue.code != "gpVibrato");
     }
     Ok((rendered, qualification))
 }
@@ -816,3 +864,6 @@ fn problem(code: &'static str, message: impl Into<String>) -> Issue {
 
 #[cfg(test)]
 mod pairing_checks;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod vibrato_checks;

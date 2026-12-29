@@ -17,8 +17,8 @@ use crate::{
     OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId,
     ProposalId, RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata,
     SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber, StructureError,
-    TempoError, TempoMark, TimeSignature, TrackId, TransactionId, ValueError, VoiceNumber,
-    VoiceSlot, WrittenValue,
+    TempoError, TempoMark, TimeSignature, TrackId, TransactionId, TransitionKind, ValueError,
+    VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -337,7 +337,8 @@ pub enum Command {
         string: Option<StringNumber>,
     },
     /// Deletes a single note from a chord or grace chord, or deletes its
-    /// containing event when it is the sole note, cleaning up any attached ties.
+    /// containing event when it is the sole note. Removes the note’s ties
+    /// and transitions.
     DeleteNote {
         /// The note to delete.
         note: NoteId,
@@ -375,6 +376,15 @@ pub enum Command {
         from: NoteId,
         /// Destination note.
         to: NoteId,
+    },
+    /// Sets or clears a written fretted relation in a trusted local edit.
+    SetTransition {
+        /// Source note.
+        from: NoteRef,
+        /// Destination note.
+        to: NoteRef,
+        /// A kind replaces the exact pair. None clears it.
+        kind: Option<TransitionKind>,
     },
     /// Sets or replaces a clef on a staff at `position`.
     SetClef {
@@ -455,7 +465,7 @@ pub enum Command {
         /// Number of initial empty voices per staff (`1..=Staff::MAX_VOICES`).
         voices_per_staff: u8,
     },
-    /// Deletes a part and cleans up all ties referencing its notes.
+    /// Deletes a part and cleans up all ties and transitions referencing its notes.
     DeletePart {
         /// The part to delete.
         part: PartId,
@@ -475,7 +485,7 @@ pub enum Command {
         /// Number of initial empty voices (`1..=Staff::MAX_VOICES`).
         voices: u8,
     },
-    /// Deletes a source staff and cleans up all ties referencing its notes.
+    /// Deletes a source staff and cleans up all ties and transitions referencing its notes.
     DeleteStaff {
         /// The staff to delete.
         staff: StaffId,
@@ -513,17 +523,17 @@ pub enum Command {
         kind: MeasureKind,
     },
     /// Deletes a measure from the grid and form, removing all events, grace
-    /// events, ties, staff markings, repeat markers, written tempos and the
-    /// section label attached to it. Refuses if it is the last measure,
+    /// events, ties, transitions, staff markings, repeat markers, written
+    /// tempos and the section label attached to it. Refuses if it is the last measure,
     /// empties the form, or breaks any clip's [`OccurrenceLink`](crate::OccurrenceLink).
     DeleteMeasure {
         /// The measure to delete.
         measure: MeasureId,
     },
-    /// Copies written music (events, grace events and internal ties) from
-    /// `source` measures into consecutive measures starting at `target_start`,
-    /// minting fresh identities for every copied entity and dropping
-    /// boundary-crossing ties cleanly.
+    /// Copies written music (events, grace events, internal ties and written
+    /// transitions) from `source` measures into consecutive measures starting
+    /// at `target_start`, minting fresh identities for every copied entity
+    /// and dropping boundary-crossing ties.
     ///
     /// The copy fills the voices that the parts in its scope hold when it
     /// runs. A proposal or a change of a work version that holds it therefore
@@ -858,6 +868,15 @@ pub enum CommandResult {
         from: NoteId,
         /// Destination note.
         to: NoteId,
+    },
+    /// The requested kind is now set or cleared for this pair.
+    TransitionSet {
+        /// Source note.
+        from: NoteId,
+        /// Destination note.
+        to: NoteId,
+        /// The resulting kind, if present.
+        kind: Option<TransitionKind>,
     },
     /// A clef change was set or replaced on a staff.
     ClefSet {
@@ -1207,6 +1226,8 @@ pub enum Rejection {
     },
     /// A tie command would violate structural tie validity.
     InvalidTie(Box<StructureError>),
+    /// The pair cannot carry the requested written fretted transition.
+    TransitionTarget,
     /// The score has no staff with this identity.
     UnknownStaff(StaffId),
     /// A staff already contains a voice with this number.
@@ -1412,6 +1433,9 @@ impl fmt::Display for Rejection {
             ),
             Self::UnknownTie { from, to } => {
                 write!(formatter, "no tie exists from {from:?} to {to:?}")
+            }
+            Self::TransitionTarget => {
+                formatter.write_str("invalid written fretted transition target")
             }
             Self::InvalidTie(error) => write!(formatter, "invalid tie: {error}"),
             Self::UnknownStaff(staff) => write!(formatter, "the score has no staff {staff:?}"),

@@ -29,6 +29,10 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
         CommandError::Invalid(StructureError::InvalidTremoloBarVibrato(_)) => {
             tremolo_bar_vibrato_target()
         }
+        CommandError::Invalid(StructureError::InvalidTransition) => refuse(
+            "invalidTransition",
+            "This edit would invalidate a written transition. Clear the transition first.",
+        ),
         CommandError::Invalid(
             error @ (StructureError::TiePitchMismatch { .. }
             | StructureError::InvalidTieAdjacency { .. }
@@ -86,6 +90,7 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
         Rejection::VibratoOnGrace(_) => vibrato_on_grace(),
         Rejection::TremoloBarVibratoTarget => tremolo_bar_vibrato_target(),
         Rejection::InvalidTie(error) => invalid_tie(error),
+        Rejection::TransitionTarget => crate::transitions::target(),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
             "unknownEvent",

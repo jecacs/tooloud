@@ -90,6 +90,46 @@ function controlledPort() {
 afterEach(() => vi.useRealTimers());
 
 describe("saved version replies", () => {
+  it("keeps changed transition pairs with truthful omissions and rejects ambiguous or incoherent records", () => {
+    const row = { from: entity(5), to: entity(6), before: "shiftSlide", after: "legatoSlide" };
+    const envelope = { ...empty, changed: 1, sample: [row] };
+    const reply = { ...diff, notes: empty, transitions: envelope };
+    expect(checkedSavedVersionReply(compare, reply)).toMatchObject({
+      notes: empty,
+      events: empty,
+      transitions: envelope,
+      scoreChanged: true,
+    });
+    const bounded = Array.from({ length: 32 }, (_, index) => ({ ...row, from: entity(index + 16) }));
+    expect(
+      checkedSavedVersionReply(compare, {
+        ...reply,
+        transitions: { ...empty, changed: 33, omitted: 1, sample: bounded },
+      }),
+    ).toMatchObject({ transitions: { omitted: 1 } });
+    for (const transitions of [
+      null,
+      empty,
+      { ...envelope, changed: 0 },
+      { ...envelope, changed: 2 },
+      { ...envelope, omitted: 1 },
+      { ...envelope, added: 1, changed: 0 },
+      { ...envelope, sample: [{ ...row, from: row.to }] },
+      { ...envelope, sample: [{ ...row, from: "s1n5" }] },
+      { ...envelope, sample: [{ ...row, after: "off" }] },
+      { ...envelope, sample: [{ ...row, after: row.before }] },
+      { ...envelope, sample: [{ ...row, before: null, after: null }] },
+      { ...envelope, sample: [{ ...row, note: row.from }] },
+      { ...envelope, changed: 2, sample: [row, row] },
+      { ...envelope, changed: 2, sample: [{ ...row, to: entity(7) }, row] },
+      { ...envelope, changed: 2, sample: [{ ...row, from: entity(7) }, row] },
+    ]) {
+      expect(checkedSavedVersionReply(compare, { ...reply, transitions })).toBeNull();
+    }
+    expect(checkedSavedVersionReply(compare, { ...reply, scoreChanged: false })).toBeNull();
+    expect(checkedSavedVersionReply(compare, { ...reply, unchanged: true })).toBeNull();
+  });
+
   it("keeps historical positions, frets, written pitch and sounding MIDI in the ordered pair", () => {
     const result = checkedSavedVersionReply(compare, diff);
     if (result?.kind !== "versionComparison") throw new Error("comparison was rejected");

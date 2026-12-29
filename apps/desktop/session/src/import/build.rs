@@ -21,6 +21,7 @@ use super::{
     gp::{
         MAX_PROJECTION, dynamics, pair,
         ties::{GpTies, proof_error as tie_proof_issue},
+        vibrato,
     },
     gpif_major,
 };
@@ -30,6 +31,7 @@ pub(in crate::import) const STAFF_LIMIT: usize = 8;
 pub(in crate::import) const VOICE_LIMIT: u8 = 16;
 pub(in crate::import) const BAR_LIMIT: usize = 1024;
 pub(in crate::import) const GP_TRACK_LIMIT: usize = 8;
+pub(in crate::import) const IMPORTED_GUITAR_FRET_LIMIT: u8 = 24;
 pub(in crate::import) const GP_TIE_OCCURRENCES: &str = "gpTieOccurrences";
 pub(in crate::import) const EDITABLE_EVENTS_PER_BAR: usize = 128;
 const EDITABLE_NOTES_PER_CHORD: usize = 16;
@@ -175,6 +177,7 @@ impl From<DynamicData> for Dynamic {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::import) struct EventData {
     pub bar: u16,
     pub onset: Fraction,
@@ -182,6 +185,8 @@ pub(in crate::import) struct EventData {
     pub value: Value,
     pub notes: Vec<NoteData>,
     pub grace: Option<GraceData>,
+    #[serde(default, skip_serializing_if = "vibrato::Width::is_clear")]
+    pub tremolo_bar_vibrato: vibrato::Width,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -200,6 +205,8 @@ pub(in crate::import) struct NoteData {
     pub tie_stop: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<GpMark>,
+    #[serde(default, skip_serializing_if = "vibrato::Width::is_clear")]
+    pub vibrato: vibrato::Width,
     pub location: Location,
 }
 
@@ -635,6 +642,8 @@ pub(in crate::import) struct GpQualification {
     pub paired_voices: Option<pair::Proof>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changing_dynamics: Option<dynamics::Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_vibrato: Option<vibrato::Proof>,
 }
 
 impl GpQualification {
@@ -717,7 +726,8 @@ impl GpQualification {
                 || self.ties.is_some()
                 || self.blank_suffix.is_some()
                 || self.electric_setup.is_some()
-                || self.changing_dynamics.is_some())
+                || self.changing_dynamics.is_some()
+                || self.written_vibrato.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
             allow_ties,
@@ -1118,7 +1128,7 @@ fn instrument(part: &PartData, electric: bool) -> Result<InstrumentAssignment, I
         }
         return core(InstrumentAssignment::fretted_instrument(
             tuning,
-            Fret::new(24),
+            Fret::new(IMPORTED_GUITAR_FRET_LIMIT),
             capo,
             transpose,
         ));
@@ -1181,7 +1191,8 @@ fn make_note(
                     FrettedNote::new(sounding, fingering)
                         .with_let_ring(data.mark == Some(GpMark::LetRing))
                         .with_palm_mute(data.mark == Some(GpMark::PalmMute))
-                        .with_articulation(data.mark.and_then(GpMark::articulation)),
+                        .with_articulation(data.mark.and_then(GpMark::articulation))
+                        .with_vibrato(data.vibrato.fretted()),
                 ),
             )
         }
@@ -1363,6 +1374,7 @@ fn voices(
                     core(Event::rest(event_id, at, value))?
                 } else {
                     core(Event::chord(event_id, at, value, notes))?
+                        .with_tremolo_bar_vibrato(event.tremolo_bar_vibrato.fretted())
                 });
             }
         }
@@ -1449,7 +1461,7 @@ fn staff(
 }
 
 pub(in crate::import) fn project(
-    data: ScoreData,
+    mut data: ScoreData,
     candidate: &mut Candidate,
 ) -> Result<(Project, Vec<Association>), Issue> {
     if data.parts.is_empty() || data.parts.len() > PART_LIMIT {
@@ -1463,6 +1475,32 @@ pub(in crate::import) fn project(
         candidate.source().format,
         SourceFormat::MusicXml | SourceFormat::Mxl
     );
+    let vibrato_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.written_vibrato.as_ref());
+    let vibrato_claims = candidate
+        .report
+        .capabilities
+        .iter()
+        .filter(|name| *name == vibrato::CAPABILITY)
+        .count();
+    if vibrato_claims != usize::from(vibrato_proof.is_some()) {
+        return Err(vibrato::proof_issue(None));
+    }
+    if let Some((proof, qualification)) = vibrato_proof.zip(qualification.as_ref()) {
+        proof.check(&mut data, &candidate.report, qualification)?;
+    } else if data
+        .parts
+        .iter()
+        .flat_map(|part| &part.staves)
+        .flat_map(|staff| staff.voices.values().flatten())
+        .any(|event| {
+            !event.tremolo_bar_vibrato.is_clear()
+                || event.notes.iter().any(|note| !note.vibrato.is_clear())
+        })
+    {
+        return Err(vibrato::proof_issue(None));
+    }
     let changing_proof = qualification
         .as_ref()
         .and_then(|proof| proof.changing_dynamics.as_ref());
@@ -1527,6 +1565,9 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if vibrato_proof.is_some() => {
+                return Err(vibrato::proof_issue(location));
+            }
             Err(location) if changing_proof.is_some() => {
                 return Err(dynamics::proof_issue(location));
             }
@@ -1839,6 +1880,13 @@ pub(in crate::import) fn project(
                 Some(location),
             );
         }
+    }
+    if vibrato_proof.is_some() && candidate.report.editable {
+        candidate.warning(
+            "gpVibratoPreview",
+            "Written vibrato is preserved on its notes and attacks. It leaves preview pitch unchanged.",
+            None,
+        );
     }
     if let Some(proof) = marked_proof.filter(|_| candidate.report.editable) {
         for kind in GpMark::ALL {

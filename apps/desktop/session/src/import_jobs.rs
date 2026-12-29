@@ -225,7 +225,7 @@ fn parse(
         // The format-specific reader identifies the format and version. The
         // supervisor independently binds the report to this upload's bytes.
         let expected = Source::new(SourceFormat::MusicXml, &source.name, &source.bytes);
-        decode(&response, &expected)
+        decode_upload(&response, &expected, Some(&source.bytes))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -234,8 +234,13 @@ fn parse(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn decode(response: &[u8], expected: &Source) -> Completion {
+    decode_upload(response, expected, None)
+}
+
+#[cfg(target_os = "linux")]
+fn decode_upload(response: &[u8], expected: &Source, supplied: Option<&[u8]>) -> Completion {
     let candidate = serde_json::from_slice::<Candidate>(response).map_err(|_| {
         CallError::new(
             "importResponse",
@@ -243,7 +248,10 @@ fn decode(response: &[u8], expected: &Source) -> Completion {
         )
     })?;
     let source = candidate.source();
-    if source.content_id != expected.content_id || source.display_name != expected.display_name {
+    if source.content_id != expected.content_id
+        || source.display_name != expected.display_name
+        || supplied.is_some_and(|bytes| !candidate.matches_vibrato_container(bytes))
+    {
         return Err(CallError::new(
             "importResponse",
             "The import worker returned a result for a different score.",
@@ -555,3 +563,6 @@ esac
 
 #[cfg(all(test, target_os = "linux"))]
 mod pairing_checks;
+
+#[cfg(all(test, target_os = "linux"))]
+mod vibrato_checks;

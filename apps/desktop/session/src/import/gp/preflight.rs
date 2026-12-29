@@ -14,7 +14,7 @@ use super::super::{
     xml::Node,
 };
 use super::modern::BarLayer;
-use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties};
+use super::{MAX_PROJECTION, Pitch, Review, modern, problem, ties, vibrato};
 use crate::Stop;
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 
@@ -28,6 +28,8 @@ pub(super) struct Gpif {
     pub capo: u8,
     pub program: u8,
     pub checked_electric: bool,
+    pub ordinary_program: bool,
+    pub exact_vibrato_declarations: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -99,6 +101,7 @@ impl Gpif {
                 electric_setup,
                 paired_voices: None,
                 changing_dynamics: None,
+                written_vibrato: None,
             },
             changing,
         ))
@@ -226,6 +229,8 @@ pub(super) struct Beat {
     pub rhythm: Rhythm,
     pub notes: Vec<Note>,
     pub dynamic: Option<DynamicData>,
+    pub plain_quarter: bool,
+    pub vibrato: vibrato::Declaration,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -272,6 +277,7 @@ pub(super) struct Note {
     pub written: Option<Pitch>,
     pub mark: Option<GpMark>,
     pub tie: ties::Role,
+    pub vibrato: vibrato::Declaration,
 }
 
 impl Note {
@@ -558,7 +564,7 @@ fn read_tracks(
                 ..Location::default()
             }));
         }
-        if !tracks[0].ordinary_program {
+        if !tracks[0].guitar.ordinary_program {
             return Err(super::pair::ineligible());
         }
         if graph.beats.values().any(|beat| {
@@ -739,6 +745,18 @@ fn read_tracks(
             "A GP tie declaration is misplaced or has no written occurrence.",
             Location::default(),
         ));
+    }
+    if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7)
+        && let [track] = tracks.as_mut_slice()
+    {
+        let declarations = event_reader.note_vibrato_definitions()
+            + track
+                .checked_beats
+                .values()
+                .filter(|beat| beat.vibrato.width().is_some())
+                .count();
+        track.guitar.exact_vibrato_declarations =
+            declarations != 0 && declarations == vibrato::declarations(root);
     }
     review.losses.extend(
         losses

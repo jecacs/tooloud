@@ -6,9 +6,9 @@ use crate::project::describe;
 use crate::scope::Grant;
 use crate::score::NoteInContext;
 use crate::{
-    ClefChange, Dependency, DynamicMark, Event, GraceEvent, InstrumentAssignment, KeyChange,
-    Measure, MeasureId, NoteDescription, NoteId, PartId, Project, RepeatMarker, StaffId, TempoMap,
-    Tie, Track, VoiceNumber, VoiceSlot, WrittenTempo,
+    ClefChange, Dependency, DynamicMark, Event, FrettedTransition, GraceEvent,
+    InstrumentAssignment, KeyChange, Measure, MeasureId, NoteDescription, NoteId, PartId, Project,
+    RepeatMarker, StaffId, TempoMap, Tie, Track, VoiceNumber, VoiceSlot, WrittenTempo,
 };
 
 /// The facts of one snapshot that a grant lets its holder read.
@@ -25,6 +25,8 @@ pub struct View {
     pub notes: Vec<NoteDescription>,
     /// The ties between two notes of `music`.
     pub ties: Vec<Tie>,
+    /// Written fretted techniques with both endpoints in `music`.
+    pub transitions: Vec<FrettedTransition>,
     /// The covered instruments, by part.
     pub instruments: Vec<(PartId, InstrumentAssignment)>,
     /// The covered staff markings.
@@ -190,6 +192,12 @@ impl View {
             .iter()
             .copied()
             .filter(|tie| shown.contains(&tie.from()) && shown.contains(&tie.to()))
+            .collect();
+        view.transitions = score
+            .transitions()
+            .iter()
+            .copied()
+            .filter(|edge| shown.contains(&edge.from()) && shown.contains(&edge.to()))
             .collect();
         view
     }

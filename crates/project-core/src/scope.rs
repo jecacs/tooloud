@@ -366,6 +366,12 @@ impl Grant {
                         })
                     })
                 }
+                // Transition capacity is shared by the whole score.
+                Rejection::InvalidStructure(ref error)
+                    if **error == StructureError::TooManyTransitions =>
+                {
+                    reads(Dependency::Document)
+                }
                 // These tell of what their command names, which the holder
                 // has to be able to read as well.
                 Rejection::UnknownVoice { .. }
@@ -379,6 +385,7 @@ impl Grant {
                 | Rejection::Overlap { .. }
                 | Rejection::Value { .. }
                 | Rejection::Note { .. }
+                | Rejection::TransitionTarget
                 | Rejection::TremoloBarVibratoTarget
                 | Rejection::ChooseString { .. }
                 | Rejection::NoPlayableString
@@ -424,6 +431,7 @@ impl Grant {
             // The whole project was checked, so these can name anything in
             // it. Only the ones known to name readable music are told.
             CommandError::Invalid(invalid) => match *invalid {
+                StructureError::TooManyTransitions => reads(Dependency::Document),
                 StructureError::TiePitchMismatch { from, to }
                 | StructureError::InvalidTieAdjacency { from, to } => {
                     readable(&Command::RemoveTie { from, to })

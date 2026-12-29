@@ -13,6 +13,7 @@ import {
   TECHNIQUES,
   VIBRATO,
 } from "../editor/editor.ts";
+import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
@@ -265,6 +266,11 @@ function Track({
           {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {technique && <Fact label="Technique">{technique}</Fact>}
+          {note?.transitionFrom && <Fact label="From previous note">{TRANSITIONS[note.transitionFrom.kind]}</Fact>}
+          {note?.transitionTo && <Fact label="To next note">{TRANSITIONS[note.transitionTo.kind]}</Fact>}
+          {(note?.transitionFrom || note?.transitionTo) && (
+            <Fact label="Preview">Plays both notes with separate attacks</Fact>
+          )}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
           {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">Unchanged</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>

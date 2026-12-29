@@ -30,11 +30,12 @@ pub(crate) use notes::bound;
 
 use crate::edit::{Rewritten, percussion_note, refretted, rewritten, rewritten_on};
 use crate::identity::{IdentitySequence, IdentityValue};
+use crate::transition::TransitionLinks;
 use crate::{
     ClefChange, ClipId, Command, CommandResult, Dependency, DynamicMark, Event, EventId,
-    GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId, Media, NoteId, OrdinaryLength,
-    Part, PartId, Project, Proposal, Rejection, Score, SongMetadata, Staff, StaffId,
-    StructureError, Tie, Timeline, Voice, VoiceSlot,
+    FrettedTransition, GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId, Media, NoteId,
+    OrdinaryLength, Part, PartId, Project, Proposal, Rejection, Score, SongMetadata, Staff,
+    StaffId, StructureError, Tie, Timeline, Voice, VoiceSlot,
 };
 
 /// An ordinary event by its measure's grid index and local onset.
@@ -60,9 +61,11 @@ pub(crate) struct Draft<'a> {
     base_score_present: bool,
     base_parts: &'a [Part],
     base_ties: &'a [Tie],
+    base_transitions: &'a [FrettedTransition],
     has_score: bool,
     parts: Vec<Part>,
     ties: Vec<Tie>,
+    transitions: TransitionLinks,
     /// Built on the first attempt to set Dead. Counts include both directions,
     /// since a note can participate in more than one tie.
     tie_endpoints: Option<HashMap<NoteId, usize>>,
@@ -125,13 +128,16 @@ impl<'a> Draft<'a> {
         let base_score_present = snapshot.score().is_some();
         let base_parts = snapshot.score().map_or(&[][..], Score::parts);
         let base_ties = snapshot.score().map_or(&[][..], Score::ties);
+        let base_transitions = snapshot.score().map_or(&[][..], Score::transitions);
         Self {
             base_score_present,
             base_parts,
             base_ties,
+            base_transitions,
             has_score: base_score_present,
             parts: base_parts.to_vec(),
             ties: base_ties.to_vec(),
+            transitions: TransitionLinks::from_edges(base_transitions),
             tie_endpoints: None,
             measures,
             voices: HashMap::new(),
@@ -300,6 +306,7 @@ impl<'a> Draft<'a> {
             } => self.insert_grace_note(voice, position, sequence, kind, value, input),
             Command::DeleteGraceEvent { grace } => self.delete_grace_event(grace),
             Command::AddTie { from, to } => self.add_tie(from, to),
+            Command::SetTransition { from, to, kind } => self.set_transition(from, to, kind),
             Command::RemoveTie { from, to } => self.remove_tie(from, to),
             Command::SetClef {
                 staff,
@@ -485,7 +492,12 @@ impl<'a> Draft<'a> {
         self.grace_voices.get_mut(&slot).expect("inserted above")
     }
 
-    fn remove_ties_for(&mut self, deleted_notes: &[NoteId]) {
+    fn remove_links_for(&mut self, deleted_notes: &[NoteId]) {
+        if !self.transitions.is_empty() {
+            for &note in deleted_notes {
+                self.transitions.forget_note(note);
+            }
+        }
         if deleted_notes.is_empty() || self.ties.is_empty() {
             return;
         }

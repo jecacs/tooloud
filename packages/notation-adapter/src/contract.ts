@@ -38,6 +38,23 @@ export interface Stop {
 export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto";
 export type FrettedVibrato = "slight" | "wide";
 
+export const TRANSITION_KINDS = ["shiftSlide", "legatoSlide", "hammerOn", "pullOff"] as const;
+export type TransitionKind = (typeof TRANSITION_KINDS)[number];
+
+export function isTransitionKind(value: unknown): value is TransitionKind {
+  return TRANSITION_KINDS.some((kind) => kind === value);
+}
+
+export interface TransitionLink {
+  readonly note: Name;
+  readonly kind: TransitionKind;
+}
+
+export interface TransitionCandidate {
+  readonly note: Name;
+  readonly ascending: boolean;
+}
+
 export interface NoteView {
   readonly note: Name;
   /** What the staff shows. Null for percussion. */
@@ -61,6 +78,11 @@ export interface NoteView {
   readonly tieEndpoint?: true;
   /** The next tone available for a new tie from this tone. */
   readonly tieCandidate?: Name;
+  /** Both ends of a written transition are present in this window. */
+  readonly transitionFrom?: TransitionLink;
+  readonly transitionTo?: TransitionLink;
+  /** Host-issued target in this visible lane, including replacement of an existing transition. */
+  readonly transitionCandidate?: TransitionCandidate;
   /** The name of the drum sound. Null for pitched notes. */
   readonly percussion: string | null;
   /** Playability findings in plain words. The music stays as it is. */

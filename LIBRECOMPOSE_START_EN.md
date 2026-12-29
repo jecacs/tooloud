@@ -8,6 +8,12 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Written transitions on Linux.** [Connect two notes on one string](docs/compatibility/fretted-transitions.md) with Shift slide, Legato slide, Hammer-on or Pull-off. Save and compare the links. Preview keeps both original attacks.
+
+**29 December 2026 · Editable vibrato on Linux.** [Open GP7 and GPX exercises](docs/compatibility/gp-vibrato.md) with independent marks on notes and attacks. Edit one occurrence of a repeated chord. Check that the other keeps its original strengths.
+
+**29 December 2026 · Compound practice on Linux in 9/8 and 12/8.** [Count three or four dotted quarters](docs/compatibility/practice-click.md#count-into-98-or-128). Check the meter before the first attack and the downbeat after the loop wraps.
+
 **29 December 2026 · Vibrato on an attack.** [Add a tremolo-bar gesture](docs/compatibility/tremolo-bar-vibrato.md) to a chord. Compare two Saves with different widths. The event changes and both note identities stay the same.
 
 **29 December 2026 · Practise in 6/8.** [Count two dotted-quarter pulses](docs/compatibility/practice-click.md) and check the written 6/8 meter in the count display. The first pulse of each bar is accented.

@@ -11,6 +11,10 @@ flowchart TB
     G["Source note g1"] --> V["Read-only musical projections"]
     G --> A["Optional technique on this string"]
     A --> V
+    G --> R["Written transition to the next tone on this string"]
+    G2["Destination note g2"] --> R
+    R --> N
+    R --> T
     A --> D["Attack, release and pitched or unpitched output"]
     V --> N["Notation E5"]
     V --> T["TAB string 1, fret 0"]
@@ -25,6 +29,8 @@ On standard guitar with capo 0, `g1` stores spelled sounding E4 and the chosen s
 A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement as a preview without publishing it. In M0.3 a command carries the edit as typed intent with the project identity, expected revision and key, and the command path recomputes the replacement on the authoritative snapshot. A preview alone establishes neither authority nor freshness. Both views refresh from the acknowledged snapshot. Their hit-test geometry belongs to one drawing of one revision, so a resize cannot change musical identity or make an obsolete rectangle current. See [the desktop page](15-desktop-ui.md#which-note-did-the-musician-click).
 
 A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-core.md), [Let ring](../compatibility/let-ring-core.md), [five articulations](../compatibility/fretted-articulation-core.md) and [written vibrato](../compatibility/note-vibrato.md). Each string in a chord has its own choice. The ordinary event separately owns any [tremolo-bar vibrato](../compatibility/tremolo-bar-vibrato.md) shared by the attack. The [plan compiler](../compatibility/articulation-playback.md) determines emphasis and release per tone. It keeps Dead strokes separate from overlapping pitched holds. The written duration and fingering stay on the original tone.
+
+A [written fretted transition](../compatibility/fretted-transitions.md) connects two existing note identities in the same bar and voice. The score owns the directed pair and its kind. The two drawings share the checked endpoints. Playback keeps the original attacks. Copying a complete pair connects the fresh identities created by the copy. A [qualified vibrato import](../compatibility/gp-vibrato.md) assigns each mark to its written occurrence before the project opens.
 
 ## Invalid structure and conflicting fingering differ
 

@@ -13,9 +13,11 @@ import type {
   ScoreWindow,
   StaffView,
   Stop,
+  TransitionKind,
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
+import { isTransitionKind } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
 import {
   DEFAULT_PREVIEW_SPEED,
@@ -97,6 +99,7 @@ import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOvervie
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
+import { validTransitionProjection } from "./transitions.ts";
 import { eligibleTremoloBarAttack, TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import {
   ELECTRIC_HIGHEST_FRET,
@@ -109,22 +112,13 @@ import {
   validPitch,
 } from "./tuning.ts";
 
+import { BASES, compare, EXACT_ONSET, type Fraction, fraction, writtenEnd, writtenLength } from "./written-time.ts";
+
 export type { PassageCommand } from "./passage-target.ts";
+export { BASES } from "./written-time.ts";
 
 /** How many bars the window shows of a long score. */
 export const WINDOW = 16;
-
-/** The input durations, from long to short. */
-export const BASES = [
-  "whole",
-  "half",
-  "quarter",
-  "eighth",
-  "sixteenth",
-  "thirtySecond",
-  "sixtyFourth",
-  "hundredTwentyEighth",
-] as const satisfies readonly NoteBase[];
 
 const TRIPLET = { actual: 3, normal: 2 } as const;
 
@@ -183,6 +177,13 @@ export interface TieGesture {
   readonly endpoint: "from" | "to";
   readonly basis: EditorState;
   readonly edit: Extract<Edit, { do: "setTie" }>;
+}
+
+export interface TransitionGesture {
+  readonly do: "transition";
+  readonly basis: EditorState;
+  readonly kind: TransitionKind;
+  readonly edit: Extract<Edit, { do: "setTransition" }>;
 }
 
 export type TechniqueKind = Exclude<TechniqueEdit["do"], "setArticulation"> | FrettedArticulation;
@@ -412,6 +413,7 @@ export type Gesture =
   | TremoloBarVibratoGesture
   | DynamicGesture
   | TieGesture
+  | TransitionGesture
   | { readonly do: "bars"; readonly command: BarCommand }
   | { readonly do: "extendBars"; readonly by: -1 | 1 }
   | { readonly do: "extendBeats"; readonly by: -1 | 1 }
@@ -439,6 +441,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "tremoloBarVibrato",
   "dynamic",
   "tie",
+  "transition",
   "eraseDigit",
   "delete",
   "rest",
@@ -627,6 +630,7 @@ export class Editor {
   #presentation = Symbol();
   #inputOwner = Symbol();
   #vibratoSubmitting = false;
+  #transitionSubmitting = false;
   #paintedOwners = new WeakMap<ScoreWindow, symbol>();
   #queue: Promise<void> = Promise.resolve();
   /** Ends the open question. Null leaves the matter as it is. */
@@ -698,6 +702,7 @@ export class Editor {
   subscribeDynamicAvailability = this.#subscribeInputAvailability;
 
   subscribeTieAvailability = this.#subscribeInputAvailability;
+  subscribeTransitionAvailability = this.#subscribeInputAvailability;
 
   subscribeFollowAvailability = this.#subscribeInputAvailability;
 
@@ -763,6 +768,15 @@ export class Editor {
     !this.#projectBlock() &&
     !this.#project.prompt &&
     (tieGesture(this.#state) !== null || incomingTieGesture(this.#state) !== null);
+
+  transitionAvailable = (): boolean =>
+    this.#state !== null &&
+    !this.#opening &&
+    !this.#inputBlock("editing a transition") &&
+    !this.#projectBlock() &&
+    !this.#project.prompt &&
+    (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
+    transitionSelection(this.#state) !== null;
 
   subscribeTextEditAvailability = (listener: () => void): (() => void) => {
     const input = this.#subscribeInputAvailability(listener);
@@ -2313,6 +2327,7 @@ export class Editor {
     if (this.#projectOpen) return `Check the pending Open for Project ${this.#projectOpen.id} first.`;
     if (this.#state?.barDecision || this.#answer) return "Finish or cancel the open score decision first.";
     if (this.#vibratoSubmitting) return "Wait for the current vibrato edit to finish.";
+    if (this.#transitionSubmitting) return "Wait for the current transition edit to finish.";
     if (this.#importDecision) return "Check the pending import result first.";
     if (this.#project.busy || this.#sectionReading || this.#voiceReading)
       return "Wait for the current score action to finish.";
@@ -2500,6 +2515,7 @@ export class Editor {
     const vibrato = isVibratoChoice(gesture);
     const vibratoActivation = vibrato ? this.#documents?.activationOf(this) : undefined;
     if (vibrato && this.#documents && vibratoActivation === undefined) return Promise.resolve();
+    const transitionActivation = gesture.do === "transition" ? this.#documents?.activationOf(this) : undefined;
     const dynamicSource = gesture.do === "dynamic" ? this.#state : null;
     if (
       gesture.do === "dynamic" &&
@@ -2517,6 +2533,16 @@ export class Editor {
         this.#state !== gesture.basis ||
         !this.tieAvailable() ||
         !matchesTie(gesture.basis, gesture) ||
+        !stillPlaced?.(gesture.basis))
+    ) {
+      return Promise.resolve();
+    }
+    if (
+      gesture.do === "transition" &&
+      (admittedWindow !== gesture.basis.page.score ||
+        this.#state !== gesture.basis ||
+        !this.transitionAvailable() ||
+        !matchesTransition(gesture.basis, gesture) ||
         !stillPlaced?.(gesture.basis))
     ) {
       return Promise.resolve();
@@ -2607,6 +2633,16 @@ export class Editor {
             (this.#state !== gesture.basis ||
               this.#barBlock(false) ||
               !matchesTie(gesture.basis, gesture) ||
+              !stillPlaced?.(gesture.basis))
+          ) {
+            return;
+          }
+          if (
+            gesture.do === "transition" &&
+            (this.#state !== gesture.basis ||
+              this.#documents?.activationOf(this) !== transitionActivation ||
+              this.#barBlock(false) ||
+              !matchesTransition(gesture.basis, gesture) ||
               !stillPlaced?.(gesture.basis))
           ) {
             return;
@@ -2910,12 +2946,20 @@ export class Editor {
       case "setLetRing":
       case "setPalmMute":
       case "setArticulation":
+        await this.#submit({ do: "edit", edits: [gesture] });
+        return;
       case "dynamic":
       case "tie":
-        await this.#submit({
-          do: "edit",
-          edits: [gesture.do === "dynamic" || gesture.do === "tie" ? gesture.edit : gesture],
-        });
+        await this.#submit({ do: "edit", edits: [gesture.edit] });
+        return;
+      case "transition":
+        // Once sent, the edit owns the tab through its receipt or recovery.
+        this.#transitionSubmitting = true;
+        try {
+          await this.#submit({ do: "edit", edits: [gesture.edit] });
+        } finally {
+          this.#transitionSubmitting = false;
+        }
         return;
       case "vibrato":
       case "tremoloBarVibrato":
@@ -4510,22 +4554,63 @@ export class Editor {
     const dynamic =
       action.do === "edit" && action.edits.some((edit) => edit.do === "setDynamic" || edit.do === "removeDynamic");
     const tie = action.do === "edit" ? action.edits.find((edit) => edit.do === "setTie") : undefined;
+    const transition = action.do === "edit" ? action.edits.find((edit) => edit.do === "setTransition") : undefined;
     const techniqueNote = vibrato?.do === "setVibrato" ? vibrato.note : technique?.note;
-    const anchoredNote = tie || barVibrato ? before.selected : (techniqueNote ?? (dynamic ? before.selected : null));
+    const anchoredNote =
+      tie || transition || barVibrato ? before.selected : (techniqueNote ?? (dynamic ? before.selected : null));
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     // A musical history step follows its changed region in Rust. Song information has no region.
     const request = this.#request(this.#caretRequest());
     const owner = this.#inputOwner;
+    const transitionActivation = transition ? this.#documents?.activationOf(this) : undefined;
+    const transitionCurrent = transition
+      ? () => {
+          const live = this.#state;
+          return (
+            this.#opening === 0 &&
+            !this.#barOwnerRetired &&
+            this.#inputOwner === owner &&
+            this.#documents?.activationOf(this) === transitionActivation &&
+            live?.page === before.page &&
+            sameDraftPlacement(before, live) &&
+            live.range === before.range
+          );
+        }
+      : undefined;
     const submit = () => this.#port.submit(intent, request);
     const answer = await this.#reach(
-      vibrato ? () => withinProjectWait(submit, "No vibrato edit answer came.") : submit,
+      transition && transitionCurrent
+        ? async () => {
+            if (!transitionCurrent()) return null;
+            const result = await withinProjectWait(submit, "No transition edit answer came.");
+            if (!transitionCurrent()) return null;
+            if (verifiedTransitionReply(intent, result, transition, before, request)) return result;
+            if (recoverableTransitionReply(intent, result, before, request)) {
+              // A repaired receipt does not authorize displaying its fallback lane.
+              // Ask for the original lane and use only a separately checked recovery page.
+              const current = await this.#readRecoveryPlacement(before, request, transitionCurrent);
+              if (!transitionCurrent()) return null;
+              if (
+                current &&
+                revisionAtLeast(current.score.revision, result.page.score.revision) &&
+                !hasTransitionLane(current, before.page) &&
+                verifiedTransitionWindow(current, request) &&
+                validTransitionProjection(current)
+              )
+                return { ...result, page: current };
+            }
+            throw new Error("Invalid transition reply.");
+          }
+        : vibrato
+          ? () => withinProjectWait(submit, "No vibrato edit answer came.")
+          : submit,
     );
     const live = this.#state;
     const retired = () => this.#inputOwner !== owner || live?.page !== before.page || !sameDraftPlacement(before, live);
-    if (vibrato && retired()) return null;
+    if ((transitionCurrent && !transitionCurrent()) || (vibrato && retired())) return null;
     if (!answer) {
-      await this.#refresh(intent.operation, before, anchoredNote, request, owner);
+      await this.#refresh(intent.operation, before, anchoredNote, request, owner, transitionCurrent);
       return null;
     }
     if (tie && retired()) return null;
@@ -4575,7 +4660,8 @@ export class Editor {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
       if (lostTone) return reply;
-      const created = !dynamic && !tie && !barVibrato && reply.change.kind === "edited" ? reply.change : null;
+      const created =
+        !dynamic && !tie && !transition && !barVibrato && reply.change.kind === "edited" ? reply.change : null;
       const restored =
         history &&
         !sameRevisionHistory &&
@@ -4601,6 +4687,11 @@ export class Editor {
     } else if (reply.result === "refused") {
       this.#protectWaitingUndo();
       this.#update({ problem: { kind: "refused", message: reply.refusal.message } });
+    } else if (transition) {
+      this.#protectWaitingUndo();
+      this.#update({
+        problem: { kind: "refused", message: "The score changed. Select the tone and choose the transition again." },
+      });
     } else if (dynamic || tie) {
       this.#protectWaitingUndo();
       const tieTool = tie?.to === anchoredNote ? "Remove tie from previous note" : "Tie";
@@ -4715,6 +4806,7 @@ export class Editor {
     anchoredNote: Name | null,
     request: PageRequest,
     owner: symbol,
+    transitionCurrent?: () => boolean,
   ): Promise<void> {
     const source = before.page;
     const { revision } = source.score;
@@ -4722,6 +4814,7 @@ export class Editor {
     const current = () => {
       const live = this.#state;
       return (
+        (!transitionCurrent || transitionCurrent()) &&
         this.#opening === 0 &&
         !this.#barOwnerRetired &&
         this.#inputOwner === owner &&
@@ -4731,7 +4824,7 @@ export class Editor {
       );
     };
     const page = await this.#readRecoveryPlacement(before, request, current);
-    if (!page || !current()) return;
+    if (!page || !current() || (transitionCurrent && !validTransitionProjection(page))) return;
     const lostTone = anchoredNote !== null && lostNoteTarget(before, page, anchoredNote);
     // Publishing the new page fences writes admitted during the read too. Undo still uses the cutoff from Escape.
     const inputFence = lostTone ? { noteInputRevision: page.score.revision } : undefined;
@@ -4986,28 +5079,6 @@ function matchesAdmittedWindow(admitted: AdmittedWindow, page: Page): boolean {
     admitted.part === activePart(page)?.part &&
     sameMeasureWindow(admitted.measures, score.measures)
   );
-}
-
-const EXACT_ONSET = /^(0|[1-9]\d{0,18})(\/[1-9]\d{0,19})?$/;
-type Fraction = readonly [numerator: bigint, denominator: bigint];
-
-function fraction(exact: Exact): Fraction {
-  const [numerator = "0", denominator = "1"] = exact.split("/");
-  return [BigInt(numerator), BigInt(denominator)];
-}
-
-const compare = ([a, b]: Fraction, [c, d]: Fraction): bigint => a * d - c * b;
-
-/** The written value expresses a length in quarters. This is used only to check a page. */
-function writtenLength({ base, dots, tuplet }: WrittenValue): Fraction {
-  const dotted = (1n << BigInt(dots + 1)) - 1n;
-  const unit = 1n << BigInt(BASES.indexOf(base) + dots);
-  return [4n * dotted * BigInt(tuplet?.normal ?? 1), unit * BigInt(tuplet?.actual ?? 1)];
-}
-
-function writtenEnd([at, unit]: Fraction, value: WrittenValue): Fraction {
-  const [length, denominator] = writtenLength(value);
-  return [at * denominator + length * unit, unit * denominator];
 }
 
 const mayBeSpacePlaceholder = (cell: Cell): boolean =>
@@ -6215,6 +6286,159 @@ function matchesTie(state: EditorState, { endpoint, edit }: TieGesture): boolean
   return available?.from === edit.from && available.to === edit.to && available.enabled === edit.enabled;
 }
 
+/** No target is inferred from pitch, vocabulary, or position. The host supplies the exact pair. */
+export function transitionSelection(state: EditorState) {
+  if (anchoredEditBlocked(state)) return null;
+  const note = selectedNote(state);
+  const target = note?.transitionCandidate;
+  if (
+    !note ||
+    !target ||
+    typeof target.note !== "string" ||
+    target.note === note.note ||
+    typeof target.ascending !== "boolean" ||
+    (note.transitionTo !== undefined &&
+      (note.transitionTo.note !== target.note || !isTransitionKind(note.transitionTo.kind)))
+  )
+    return null;
+  return { from: note.note, to: target.note, ascending: target.ascending, current: note.transitionTo?.kind };
+}
+
+export function transitionGesture(state: EditorState, kind: TransitionKind): TransitionGesture | null {
+  const match = transitionSelection(state);
+  if (
+    !match ||
+    !isTransitionKind(kind) ||
+    (kind === "hammerOn" && !match.ascending) ||
+    (kind === "pullOff" && match.ascending)
+  )
+    return null;
+  return {
+    do: "transition",
+    basis: state,
+    kind,
+    edit: { do: "setTransition", from: match.from, to: match.to, kind: match.current === kind ? "off" : kind },
+  };
+}
+
+function matchesTransition(state: EditorState, { kind, edit }: TransitionGesture): boolean {
+  const available = transitionGesture(state, kind)?.edit;
+  return (
+    edit.do === "setTransition" &&
+    available?.from === edit.from &&
+    available.to === edit.to &&
+    available.kind === edit.kind
+  );
+}
+
+/** Bind even a historical receipt, stale result or refusal to the requested document and placement. */
+function verifiedTransitionReply(
+  intent: Intent,
+  { page, reply }: Submitted,
+  edit: TransitionGesture["edit"],
+  before: EditorState,
+  request: PageRequest,
+): boolean {
+  const origin = currentStop(before);
+  const sourcePage = before.page;
+  if (
+    !verifiedRecoveryPage(page, sourcePage, request, origin) ||
+    activePart(page)?.part !== activePart(sourcePage)?.part ||
+    !validTransitionProjection(page)
+  )
+    return false;
+  const { score } = page;
+  const caret = page.stops[page.caret];
+  if (!caret || !verifiedTransitionWindow(page, request)) return false;
+  const current = score.revision;
+  const initial = intent.expected;
+  if (
+    current === initial &&
+    (!sameMeasureWindow(sourcePage.score.measures, score.measures) || sourcePage.lastOperation !== page.lastOperation)
+  )
+    return false;
+  if (reply.result === "refused") {
+    return (
+      typeof reply.refusal?.reason === "string" &&
+      typeof reply.refusal.message === "string" &&
+      Array.isArray(reply.refusal.choices) &&
+      page.lastOperation !== intent.operation
+    );
+  }
+  if (reply.result === "stale") {
+    return reply.current === current && current !== initial && page.lastOperation !== intent.operation;
+  }
+  if (!verifiedTransitionReceipt(intent, reply)) return false;
+  const { change, revision } = reply;
+  if (!revisionAtLeast(page.score.revision, revision)) return false;
+  if (page.score.revision !== revision) return true;
+  if (change.kind === "edited" && page.lastOperation !== intent.operation) return false;
+  if (!sameMeasureWindow(sourcePage.score.measures, score.measures)) return false;
+  const source = cellIn(page.score, page.staff, page.voice, caret.measure, caret.cell);
+  const tone = source?.kind === "notes" ? source.notes.find((note) => note.note === edit.from) : undefined;
+  if (!tone) return false;
+  const link = tone.transitionTo;
+  return edit.kind === "off" ? link === undefined : link?.note === edit.to && link.kind === edit.kind;
+}
+
+function verifiedTransitionReceipt(intent: Intent, reply: Reply): reply is Extract<Reply, { result: "done" }> {
+  if (reply.result !== "done" || reply.operation !== intent.operation) return false;
+  const { change, revision } = reply;
+  if (change?.kind === "unchanged") return revision === intent.expected;
+  return (
+    change?.kind === "edited" &&
+    typeof change.transaction === "string" &&
+    !!change.transaction &&
+    Array.isArray(change.notes) &&
+    change.notes.length === 0 &&
+    Array.isArray(change.events) &&
+    change.events.length === 0 &&
+    revision === String(BigInt(intent.expected) + 1n)
+  );
+}
+
+function verifiedTransitionWindow(page: Page, request: PageRequest): boolean {
+  const { score } = page;
+  const caret = page.stops[page.caret];
+  if (!caret || !Number.isSafeInteger(score.measureCount) || score.measureCount < 1) return false;
+  const count = Math.min(request.count, score.measureCount);
+  // Match the host's clamped window, which moves only far enough to include the resolved caret.
+  const first = Math.max(
+    Math.min(request.first, score.measureCount - count + 1, caret.number),
+    caret.number - count + 1,
+  );
+  return score.measures.length === count && score.measures.every((bar, index) => bar.number === first + index);
+}
+
+function hasTransitionLane(page: Page, original: Page): boolean {
+  const staff = partForStaff(page.score, original.staff)?.staves.find(({ staff }) => staff === original.staff);
+  return staffVoices(staff).includes(original.voice);
+}
+
+/** Only an authentic historical receipt can lead to checking a reported missing lane. */
+function recoverableTransitionReply(
+  intent: Intent,
+  { page, reply }: Submitted,
+  before: EditorState,
+  request: PageRequest,
+): boolean {
+  return (
+    verifiedTransitionReceipt(intent, reply) &&
+    verifiedRecoveryPage(
+      page,
+      before.page,
+      { ...request, staff: page.staff, voice: page.voice },
+      currentStop(before),
+    ) &&
+    revisionAtLeast(page.score.revision, reply.revision) &&
+    page.score.revision !== reply.revision &&
+    page.lastOperation !== intent.operation &&
+    !hasTransitionLane(page, before.page) &&
+    verifiedTransitionWindow(page, request) &&
+    validTransitionProjection(page)
+  );
+}
+
 export function dynamicAttack(state: EditorState) {
   const { staff } = state.page;
   const { measure, onset, event } = currentStop(state);
@@ -6288,7 +6512,7 @@ export function techniqueTarget(state: EditorState): NoteView | null {
     return null;
   }
   const note = selectedNote(state);
-  return note?.stop ? note : null;
+  return note?.stop && !note.transitionFrom && !note.transitionTo ? note : null;
 }
 
 export function markedTechnique(note: NoteView | null): TechniqueKind | null {

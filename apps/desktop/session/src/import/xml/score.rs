@@ -908,6 +908,7 @@ fn written_note(
             tie_start,
             tie_stop,
             mark: None,
+            vibrato: Default::default(),
             location,
         }));
     }
@@ -960,6 +961,7 @@ fn written_note(
         tie_start,
         tie_stop,
         mark: None,
+        vibrato: Default::default(),
         location,
     }))
 }
@@ -1145,6 +1147,7 @@ fn measure_note(
             value,
             notes: source.into_iter().collect(),
             grace,
+            tremolo_bar_vibrato: Default::default(),
         });
         measure.cursor = sum(measure.cursor, length)?;
         measure.high_water = measure.high_water.max(measure.cursor);

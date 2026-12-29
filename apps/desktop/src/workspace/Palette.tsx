@@ -1,4 +1,4 @@
-import type { FrettedVibrato, NoteBase } from "@too-loud/notation-adapter";
+import { type FrettedVibrato, type NoteBase, TRANSITION_KINDS, type TransitionKind } from "@too-loud/notation-adapter";
 import { type ReactNode, useSyncExternalStore } from "react";
 import { selectedBeats } from "../editor/beat-selection.ts";
 import {
@@ -20,12 +20,14 @@ import {
   type TechniqueKind,
   techniqueEdit,
   tieGesture,
+  transitionGesture,
   tremoloBarVibratoGesture,
   VIBRATO,
   vibratoGesture,
   voiceNumbers,
 } from "../editor/editor.ts";
 import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
+import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
@@ -37,6 +39,12 @@ import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
 const vibratoGlyphs = { slight: "slightVibrato", wide: "wideVibrato" } as const;
 const tremoloBarGlyphs = { slight: "slightTremoloBarVibrato", wide: "wideTremoloBarVibrato" } as const;
+const transitionGlyphs = {
+  shiftSlide: "slide",
+  legatoSlide: "legatoSlide",
+  hammerOn: "hammerOn",
+  pullOff: "pullOff",
+} as const satisfies Record<TransitionKind, PaletteGlyphName>;
 const vibratoStrengths = Object.keys(VIBRATO) as FrettedVibrato[];
 const techniqueGlyphs = {
   dead: "dead",
@@ -68,9 +76,7 @@ const rhythmTools: readonly PlannedTool[] = [
 
 const playingTools: readonly PlannedTool[] = [
   ["Ghost note", "ghost"],
-  ["Slide", "slide"],
   ["Bend", "bend"],
-  ["Hammer-on or pull-off", "legato"],
   ["Harmonic", "harmonic"],
   ["Downstroke", "downstroke"],
 ];
@@ -139,6 +145,7 @@ export function Palette({
   state,
   techniqueReady = false,
   tieReady = false,
+  transitionReady = false,
   dynamicAttackReady = false,
   dynamicBarReady = false,
   editingBlocked = false,
@@ -156,6 +163,7 @@ export function Palette({
   readonly state: EditorState;
   readonly techniqueReady?: boolean;
   readonly tieReady?: boolean;
+  readonly transitionReady?: boolean;
   readonly dynamicAttackReady?: boolean;
   readonly dynamicBarReady?: boolean;
   readonly editingBlocked?: boolean;
@@ -628,6 +636,23 @@ export function Palette({
                   }}
                 >
                   <PaletteGlyph name={tremoloBarGlyphs[strength]} />
+                </Tool>
+              );
+            })}
+            {TRANSITION_KINDS.map((kind) => {
+              const gesture = transitionGesture(state, kind);
+              return (
+                <Tool
+                  key={kind}
+                  label={TRANSITIONS[kind]}
+                  pressed={!state.range && note?.transitionTo?.kind === kind}
+                  disabled={beatBlocked || !transitionReady || gesture === null}
+                  disabledReason={gesture ? "Bring both notes into view" : "Select an eligible source tone"}
+                  onUse={() => {
+                    if (gesture && transitionReady) perform(gesture)();
+                  }}
+                >
+                  <PaletteGlyph name={transitionGlyphs[kind]} />
                 </Tool>
               );
             })}

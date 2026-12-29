@@ -754,7 +754,7 @@ fn tremolo_bar(strength: &str) -> String {
 
 fn declares(gestures: &str) -> String {
     format!(
-        "This track declares {gestures}. The editor cannot preserve these markings. The location shows the first recognized vibrato declaration."
+        "This track declares {gestures}. These markings are outside the editable profile for this file. The location shows the first recognized vibrato declaration."
     )
 }
 

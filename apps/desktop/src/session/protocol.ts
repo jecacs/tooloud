@@ -22,6 +22,7 @@ import type {
   Pitch,
   ScoreWindow,
   Stop,
+  TransitionKind,
   WrittenValue,
 } from "@too-loud/notation-adapter";
 import type { Preview, PreviewCall } from "../playback/player.ts";
@@ -102,6 +103,7 @@ export type Edit =
   | { readonly do: "addWritten"; readonly event: Name; readonly pitch: Pitch; readonly string: number | null }
   | { readonly do: "changeFret"; readonly note: Name; readonly stop: Stop }
   | { readonly do: "setTie"; readonly from: Name; readonly to: Name; readonly enabled: boolean }
+  | { readonly do: "setTransition"; readonly from: Name; readonly to: Name; readonly kind: TransitionKind | "off" }
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setVibrato"; readonly note: Name; readonly vibrato: FrettedVibrato | "off" }
@@ -344,13 +346,22 @@ export interface SavedChange<T> {
   readonly after: T | null;
 }
 
-export interface SavedChanges<T> {
+export interface SavedChanges<T, Row = SavedChange<T>> {
   readonly added: number;
   readonly removed: number;
   readonly changed: number;
   readonly omitted: number;
-  readonly sample: readonly SavedChange<T>[];
+  readonly sample: readonly Row[];
 }
+
+export interface SavedTransitionChange {
+  readonly from: Name;
+  readonly to: Name;
+  readonly before: TransitionKind | null;
+  readonly after: TransitionKind | null;
+}
+
+export type SavedTransitionChanges = SavedChanges<TransitionKind, SavedTransitionChange>;
 
 export interface SavedVersionComparison extends ProjectTarget {
   readonly kind: "versionComparison";
@@ -360,6 +371,7 @@ export interface SavedVersionComparison extends ProjectTarget {
   readonly unchanged: boolean;
   readonly notes: SavedChanges<SavedNoteFacts>;
   readonly events: SavedChanges<SavedEventFacts>;
+  readonly transitions?: SavedTransitionChanges;
   readonly scoreChanged: boolean;
   readonly timelineChanged: boolean;
   readonly mediaChanged: boolean;

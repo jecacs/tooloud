@@ -1,6 +1,13 @@
 import { useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import type { SavedChanges, SavedEventFacts, SavedNoteFacts, SavedVersionComparison } from "../session/protocol.ts";
+import type {
+  SavedChanges,
+  SavedEventFacts,
+  SavedNoteFacts,
+  SavedTransitionChanges,
+  SavedVersionComparison,
+} from "../session/protocol.ts";
 import { type RestoreSelection, type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
+import { TRANSITIONS } from "./transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import { pitchText, valueText } from "./words.ts";
 import "./saved-versions.css";
@@ -88,6 +95,44 @@ function ChangeTable<T extends Facts>({ name, changes }: { readonly name: string
   );
 }
 
+function TransitionChanges({ changes }: { readonly changes: SavedTransitionChanges }) {
+  return (
+    <div className="saved-versions-group">
+      <div className="saved-versions-summary">
+        <h4>Transitions</h4>
+        <p>
+          {changes.added} added · {changes.removed} removed · {changes.changed} changed
+        </p>
+      </div>
+      {changes.omitted > 0 && (
+        <p>
+          {changes.omitted} {changes.omitted === 1 ? "row omitted" : "rows omitted"}
+        </p>
+      )}
+      <table aria-label="Transitions detail">
+        <thead>
+          <tr>
+            <th scope="col">Change</th>
+            <th scope="col">Before</th>
+            <th scope="col">After</th>
+          </tr>
+        </thead>
+        <tbody>
+          {changes.sample.map(({ from, to, before, after }) => (
+            <tr key={from + to}>
+              <th scope="row" title={`Note ${from} to note ${to}`}>
+                {before === null ? "Added" : after === null ? "Removed" : "Changed"}
+              </th>
+              <td>{before === null ? "Absent" : TRANSITIONS[before]}</td>
+              <td>{after === null ? "Absent" : TRANSITIONS[after]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Comparison({ result }: { readonly result: SavedVersionComparison }) {
   const areas = [
     result.scoreChanged && "Score",
@@ -107,11 +152,12 @@ function Comparison({ result }: { readonly result: SavedVersionComparison }) {
               : "Ordinary notes or events changed."}
         </p>
       </div>
-      {!result.unchanged && !result.notes.sample.length && !result.events.sample.length && (
+      {!result.unchanged && !result.notes.sample.length && !result.events.sample.length && !result.transitions && (
         <p>This change has no ordinary note or event rows.</p>
       )}
       <ChangeTable name="Notes" changes={result.notes} />
       <ChangeTable name="Events" changes={result.events} />
+      {result.transitions && <TransitionChanges changes={result.transitions} />}
     </div>
   );
 }

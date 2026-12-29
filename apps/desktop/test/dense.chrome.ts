@@ -110,6 +110,11 @@ test.concurrent("a note entered between two 32nds at fret 12 changes neither of 
   const inserted = await window.change("7");
   const after = notesOf(inserted);
   const [added] = after.filter(({ onset }) => onset === "1/8");
+  const [first, second] = before;
+  const firstTone = first?.notes[0];
+  const secondTone = second?.notes[0];
+  const addedTone = added?.notes[0];
+  if (!first || !firstTone || !secondTone || !addedTone) throw new Error("Missing written tones around the gap");
   expect(added).toMatchObject({
     value: { base: "thirtySecond", dots: 0, tuplet: null },
     notes: [
@@ -122,12 +127,22 @@ test.concurrent("a note entered between two 32nds at fret 12 changes neither of 
       },
     ],
   });
+  expect(addedTone.transitionCandidate).toEqual({ note: secondTone.note, ascending: true });
   expect(inserted.reply).toMatchObject({
     result: "done",
     revision: "17",
     change: { kind: "edited", events: [added?.event], notes: [added?.notes[0]?.note] },
   });
-  expect(after.filter((event) => event !== added)).toEqual(before);
+  expect(after.filter((event) => event !== added)).toEqual([
+    {
+      ...first,
+      notes: [
+        { ...firstTone, transitionCandidate: { note: addedTone.note, ascending: false } },
+        ...first.notes.slice(1),
+      ],
+    },
+    ...before.slice(1),
+  ]);
   const [before12, seven, after12] = await window.frets();
   expect([before12, seven, after12].map((ink) => ink?.text)).toEqual(["12", "7", "12"]);
   // The caret frames the new number and touches neither of its neighbors.

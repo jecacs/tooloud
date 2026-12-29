@@ -3,18 +3,20 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    Action, Capo, Command, Event, EventRef, FrettedInstrument, FrettedVibrato,
+    Action, Capo, Command, Event, EventRef, FrettedInstrument, FrettedTransition, FrettedVibrato,
     InstrumentAssignment, LocalOffset, Measure, MeasureFormPlacement, MeasureId, MeasureKind,
     MeasurePosition, MeasureRef, NoteContent, NoteRef, Occurrence, Part, PartId, Playability,
-    Project, Staff, StaffId, Tie, TimeSignature, Timeline, Transposition, Tuning, VoiceNumber,
-    VoiceSlot, WrittenValue,
+    Project, Staff, StaffId, Tie, TimeSignature, Timeline, TransitionKind, Transposition, Tuning,
+    VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::ties;
-use crate::{BarAction, BarCommand, BarEndpoint, ClipboardStatus, Names, Refusal, refuse};
+use crate::{
+    BarAction, BarCommand, BarEndpoint, ClipboardStatus, MAX_TRANSFER_COMMANDS as MAX_COMMANDS,
+    Names, Refusal, refuse,
+};
 
 const MAX_BARS: usize = 64;
-const MAX_COMMANDS: usize = 256;
 const MAX_NEW_IDS: usize = 1_024;
 const MAX_CHORD_TONES: usize = 16;
 pub(crate) const MAX_GUITAR_PARTS: usize = 8;
@@ -40,6 +42,7 @@ struct Capture {
     parts: HashMap<PartId, CapturedPart>,
     bars: Vec<CapturedBar>,
     ties: Vec<(CapturedTone, CapturedTone)>,
+    transitions: Vec<(CapturedTone, CapturedTone, TransitionKind)>,
     new_ids: usize,
 }
 
@@ -260,6 +263,7 @@ struct Selection<'a> {
     bars: &'a [Measure],
     parts: &'a [Part],
     ties: &'a [Tie],
+    transitions: &'a [FrettedTransition],
 }
 
 impl<'a> Selection<'a> {
@@ -311,6 +315,7 @@ impl<'a> Selection<'a> {
             bars,
             parts,
             ties: score.ties(),
+            transitions: score.transitions(),
         };
         if selection
             .staves()
@@ -398,8 +403,19 @@ impl<'a> Selection<'a> {
                 ))
             })
             .collect::<Vec<_>>();
+        let transitions = self
+            .transitions
+            .iter()
+            .filter_map(|link| {
+                Some((
+                    *captured_notes.get(&link.from())?,
+                    *captured_notes.get(&link.to())?,
+                    link.kind(),
+                ))
+            })
+            .collect::<Vec<_>>();
         let events: usize = bars.iter().map(|bar| bar.events.len()).sum();
-        if events + ties.len() > MAX_COMMANDS {
+        if events + ties.len() + transitions.len() > MAX_COMMANDS {
             return Err(bar_limit());
         }
         Ok(Capture {
@@ -410,6 +426,7 @@ impl<'a> Selection<'a> {
                 .collect(),
             bars,
             ties,
+            transitions,
             new_ids,
         })
     }
@@ -612,7 +629,7 @@ impl Capture {
             push(commands, insert(before, bar.meter))?;
             placements.push(bar.place(commands, MeasureRef::Inserted(insert_at))?);
         }
-        self.place_ties(commands, &placements)
+        self.place_links(commands, &placements)
     }
 
     fn overwrite(&self, commands: &mut Vec<Command>, targets: &[Measure]) -> Result<(), Refusal> {
@@ -622,10 +639,10 @@ impl Capture {
             .zip(targets)
             .map(|(bar, target)| bar.place(commands, MeasureRef::Existing(target.id())))
             .collect::<Result<Vec<_>, _>>()?;
-        self.place_ties(commands, &placements)
+        self.place_links(commands, &placements)
     }
 
-    fn place_ties(
+    fn place_links(
         &self,
         commands: &mut Vec<Command>,
         placements: &[Vec<usize>],
@@ -636,6 +653,16 @@ impl Capture {
                 Command::AddTie {
                     from: from.placed(placements),
                     to: to.placed(placements),
+                },
+            )?;
+        }
+        for &(from, to, kind) in &self.transitions {
+            push(
+                commands,
+                Command::SetTransition {
+                    from: from.placed(placements),
+                    to: to.placed(placements),
+                    kind: Some(kind),
                 },
             )?;
         }

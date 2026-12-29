@@ -165,6 +165,79 @@ function frettedProjection() {
   return fixture;
 }
 
+function marked() {
+  const fixture = frettedProjection();
+  const { note, cell, bar } = fixture;
+  const target = {
+    ...note,
+    note: "s1n2",
+    written: { step: "G", octave: 4, alteration: 0 },
+    sounding: { step: "G", octave: 4, alteration: 0 },
+    midi: 67,
+    stop: { string: 1, fret: 3 },
+    transitionFrom: { note: note.note, kind: "hammerOn" },
+  };
+  Object.assign(note, {
+    transitionTo: { note: target.note, kind: "hammerOn" },
+    transitionCandidate: { note: target.note, ascending: true },
+  });
+  const destination = { ...cell, event: "s1e3", onset: "1", notes: [target] };
+  Object.assign(bar, { voices: [{ voice: 1, cells: [cell, destination] }, fixture.secondary] });
+  return { ...fixture, target, destination };
+}
+
+it("restores reciprocal fretted pairs and rejects malformed or misattributed transition endpoints", () => {
+  expect(checked(marked().result)).not.toBeNull();
+  const tuplet = marked();
+  Object.assign(tuplet.cell, { value: { ...step, dots: 1, tuplet: { actual: 3, normal: 4 } } });
+  Object.assign(tuplet.destination, { onset: "2" });
+  expect(checked(tuplet.result)).not.toBeNull();
+
+  const invalidCases: Array<(fixture: ReturnType<typeof marked>) => unknown> = [
+    ({ note }) => Object.assign(note, { transitionTo: null }),
+    ({ destination }) => Object.assign(destination, { onset: "2" }),
+    ({ destination, note, target }) => {
+      Object.assign(destination, { onset: "2" });
+      Reflect.deleteProperty(note, "transitionTo");
+      Reflect.deleteProperty(target, "transitionFrom");
+    },
+    ({ destination }) => Object.assign(destination, { onset: "1/0" }),
+    ({ note, target }) => Object.assign(note, { transitionTo: { note: target.note, kind: "off" } }),
+    ({ note, target }) => Object.assign(note, { transitionCandidate: { note: target.note, ascending: false } }),
+    ({ note, target }) =>
+      Object.assign(note, { transitionCandidate: { note: target.note, ascending: true, extra: true } }),
+    ({ target }) => Reflect.deleteProperty(target, "transitionFrom"),
+    ({ note, target }) => Object.assign(target, { transitionFrom: { note: note.note, kind: "legatoSlide" } }),
+    ({ note, target }) => Object.assign(target, { note: note.note }),
+    ({ cell, destination, bar, secondary }) =>
+      Object.assign(bar, {
+        voices: [
+          { voice: 1, cells: [cell] },
+          { ...secondary, cells: [destination] },
+        ],
+      }),
+  ];
+  for (const change of invalidCases) {
+    const fixture = marked();
+    change(fixture);
+    expect(checked(fixture.result)).toBeNull();
+  }
+});
+
+it("restores an eligible transition pair in a visible inactive voice", () => {
+  const inactive = marked();
+  Object.assign(inactive.bar, {
+    voices: [
+      { ...inactive.secondary, voice: 1 },
+      { voice: 2, cells: [inactive.cell, inactive.destination] },
+    ],
+  });
+  const firstStop = inactive.result.page.stops[0];
+  if (!firstStop) throw new Error("Missing first caret stop.");
+  Object.assign(firstStop, { event: inactive.cell2.event });
+  expect(checked(inactive.result)).not.toBeNull();
+});
+
 it.each([
   ["pitched", visibleProjection],
   ["fretted", frettedProjection],

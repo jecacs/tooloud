@@ -2,7 +2,7 @@
 
 use std::collections::btree_map::Entry;
 
-use super::super::pair;
+use super::super::{pair, vibrato::Declaration};
 use super::{
     references::{BeatSource, StaffBar},
     track::{Strengths, Track},
@@ -47,6 +47,13 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         self.notes
             .values()
             .filter(|note| note.value.tie.is_present())
+            .count()
+    }
+
+    pub fn note_vibrato_definitions(&self) -> usize {
+        self.notes
+            .values()
+            .filter(|note| note.value.vibrato.width().is_some())
             .count()
     }
 
@@ -152,7 +159,8 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         };
         let rhythm = *rhythm;
         losses.extend(rhythm_losses.iter().copied());
-        if let Some(properties) = optional(beat_node, "Properties")? {
+        let properties = optional(beat_node, "Properties")?;
+        if let Some(properties) = properties {
             for property in &properties.children {
                 if beat_vibrato(property) {
                     technique(review, "gpVibrato", "vibrato", location);
@@ -273,8 +281,30 @@ impl<'graph, 'source> Reader<'graph, 'source> {
 
         Ok(Beat {
             rhythm,
-            notes,
             dynamic,
+            plain_quarter: rhythm.base == 4
+                && rhythm_node.children.len() == 1
+                && (!notes.is_empty() || beat_node.child("Notes").is_none()),
+            notes,
+            vibrato: Declaration::read(
+                beat_node,
+                properties
+                    .into_iter()
+                    .flat_map(|node| &node.children)
+                    .filter(|field| field.attribute("name") == Some("VibratoWTremBar")),
+                |field| {
+                    let properties = properties.expect("each property has a parent");
+                    (field.has_only_attribute("name")
+                        && !field.has_normalized_attribute()
+                        && !field.has_marked_text()
+                        && !field.children.first().is_some_and(Node::has_marked_text)
+                        && !properties.has_attributes()
+                        && !properties.has_marked_text()
+                        && properties.text().is_empty()
+                        && beat_vibrato(field))
+                    .then(|| field.children[0].text())
+                },
+            ),
         })
     }
 
@@ -356,7 +386,13 @@ fn technique(review: &mut Review, code: &'static str, name: &'static str, locati
         review.losses.push(
             problem(
                 code,
-                format!("The source uses the {name} technique, which the editor cannot represent."),
+                if code == "gpVibrato" {
+                    "Written vibrato is outside the editable profile for this file.".into()
+                } else {
+                    format!(
+                        "The source uses the {name} technique, which the editor cannot represent."
+                    )
+                },
             )
             .at(location),
         );
@@ -662,6 +698,11 @@ fn read_note(
         written,
         mark,
         tie,
+        vibrato: Declaration::read(
+            node,
+            node.children.iter().filter(|field| field.name == "Vibrato"),
+            |field| (note_vibrato(field) && !field.has_marked_text()).then(|| field.text()),
+        ),
     })
 }
 

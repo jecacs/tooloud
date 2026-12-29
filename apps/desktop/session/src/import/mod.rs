@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 pub mod archive;
 mod build;
 pub mod gp;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use gp::vibrato_checks::fixture as marked_gp_fixture;
 pub mod xml;
 
 pub const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
@@ -272,6 +274,14 @@ impl Candidate {
 
     pub fn source(&self) -> &Source {
         &self.report.source
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn matches_vibrato_container(&self, bytes: &[u8]) -> bool {
+        self.gp_qualification
+            .as_ref()
+            .and_then(|proof| proof.written_vibrato.as_ref())
+            .is_none_or(|proof| proof.matches_container(bytes))
     }
 
     pub fn prepare(mut self) -> Prepared {

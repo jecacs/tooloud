@@ -1,5 +1,5 @@
 import type { Layout, Name, ScoreWindow, View } from "./contract.ts";
-import type { TieAnchor } from "./geometry.ts";
+import { type ConnectionAnchor, centerOf, unisonSideOf } from "./geometry.ts";
 import type { Drawing } from "./model.ts";
 import { mutedInk, type VoiceInk } from "./voice-ink.ts";
 
@@ -8,7 +8,7 @@ type Side = -1 | 1;
 
 /** Engrave the projected edges after layout. Both notes keep their own alphaTab glyphs. */
 export function drawTies(
-  anchors: readonly TieAnchor[],
+  anchors: readonly ConnectionAnchor[],
   score: ScoreWindow,
   drawing: Drawing,
   systems: ReadonlyMap<number, number>,
@@ -17,7 +17,7 @@ export function drawTies(
 ): void {
   const visible = new Set<Name>();
   for (const { view } of drawing.notes.values()) visible.add(view.note);
-  const placed: Record<View, Map<Name, TieAnchor>> = { staff: new Map(), tab: new Map() };
+  const placed: Record<View, Map<Name, ConnectionAnchor>> = { staff: new Map(), tab: new Map() };
   for (const anchor of anchors) placed[anchor.lines.view].set(anchor.tone.note, anchor);
 
   const first = score.measures[0];
@@ -27,7 +27,7 @@ export function drawTies(
   // In a nonlinear form a written interior bar can play next to a bar outside the window.
   const jumpsOutside = score.tieEditingUnavailable === true && (clippedAtStart || clippedAtEnd);
   const paths = new Map<number, string[]>();
-  const add = (from: TieAnchor | undefined, to: TieAnchor | undefined, direction: Side) => {
+  const add = (from: ConnectionAnchor | undefined, to: ConnectionAnchor | undefined, direction: Side) => {
     const anchor = from ?? to;
     if (!anchor) return;
     const index = systems.get(anchor.system);
@@ -81,31 +81,20 @@ export function drawTies(
 }
 
 /** A direct arc follows written time within a system and cannot skip a written bar. */
-function followsOnTheLine(from: TieAnchor, to: TieAnchor): boolean {
+function followsOnTheLine(from: ConnectionAnchor, to: ConnectionAnchor): boolean {
   return from.system === to.system && to.bar >= from.bar && to.bar <= from.bar + 1 && from.chord.right < to.chord.left;
 }
 
-function centerOf({ y, height }: TieAnchor["box"]): number {
-  return y + height / 2;
-}
-
 /** Bend toward the outer side of the staff or TAB. */
-function sideOf(from: TieAnchor, to = from): Side {
+function sideOf(from: ConnectionAnchor, to = from): Side {
   const unison = unisonSideOf(from) ?? unisonSideOf(to);
   if (unison !== undefined) return unison;
-  const place = ({ box, lines }: TieAnchor) => (centerOf(box) - lines.top) / lines.gap - (lines.count - 1) / 2;
+  const place = ({ box, lines }: ConnectionAnchor) => (centerOf(box) - lines.top) / lines.gap - (lines.count - 1) / 2;
   return place(from) + place(to) < 0 ? -1 : 1;
 }
 
-/** Displaced unison heads use opposite sides, even if only one of them has a tie. */
-function unisonSideOf({ chord, box }: TieAnchor): Side | undefined {
-  const row = chord.headsByHeight?.get(centerOf(box));
-  if (!row || row.left === row.right) return;
-  return box.x - row.left < row.right - box.x ? -1 : 1;
-}
-
 /** A unison tip points to its own head, above or below the ink of both heads. */
-function tipOf(anchor: TieAnchor, horizontal: Side, vertical: Side) {
+function tipOf(anchor: ConnectionAnchor, horizontal: Side, vertical: Side) {
   const { box, lines, chord } = anchor;
   const y = centerOf(box);
   if (unisonSideOf(anchor) !== undefined) {
@@ -115,11 +104,11 @@ function tipOf(anchor: TieAnchor, horizontal: Side, vertical: Side) {
 }
 
 /** Short continuations remain near their real note and inside their written bar. */
-function outgoingEnd({ chord, lines }: TieAnchor): number {
+function outgoingEnd({ chord, lines }: ConnectionAnchor): number {
   return Math.min(lines.right, chord.right + 2.4 * lines.gap);
 }
 
-function incomingStart({ chord, lines, beatLeft }: TieAnchor): number {
+function incomingStart({ chord, lines, beatLeft }: ConnectionAnchor): number {
   // The beat begins after the system's clef and signatures. Keep just a little of its leading space.
   return Math.max(lines.left, beatLeft - 0.5 * lines.gap, chord.left - 2.4 * lines.gap);
 }

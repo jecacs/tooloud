@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
     MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, Score,
-    SpelledPitch, Staff, StaffId, Step, TempoMap, Transposition, TupletRatio, VoiceNumber,
-    VoiceSlot, WrittenValue,
+    SpelledPitch, Staff, StaffId, Step, TempoMap, TransitionKind, Transposition, TupletRatio,
+    VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::names::Names;
@@ -20,6 +20,7 @@ use crate::protocol::{
 };
 
 use crate::ties::Ties;
+use crate::transitions;
 
 /// A cell with its place in time.
 struct TimedCell {
@@ -238,6 +239,18 @@ impl Wish {
         )
     }
 
+    pub(crate) fn transition_command(
+        &self,
+        project: &Project,
+        from: NoteId,
+        to: NoteId,
+        kind: Option<TransitionKind>,
+    ) -> Result<Command, Refusal> {
+        let first = self.window.first;
+        let window = &project.timeline().measures()[first..first + self.window.count];
+        transitions::command(project, window, self.active, from, to, kind)
+    }
+
     /// Rebuilds the bounds and reports whether the original lane needed repair.
     pub(crate) fn reclamp(&mut self, project: &Project) -> bool {
         let score = project.score().expect("an editable project has a score");
@@ -359,7 +372,8 @@ pub(crate) fn page(
     let window = &measures[first..first + count];
     let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
     let ties = Ties::new(project, first, count);
-    let notes = note_views(project, names, &window_ids, &ties);
+    let mut notes = note_views(project, names, &window_ids, &ties);
+    transitions::project(project, &window_ids, names, &mut notes);
     let mut stops = Vec::new();
     let mut parts = Vec::new();
     for part in project.score().map_or(&[][..], |score| score.parts()) {
@@ -546,6 +560,9 @@ fn note_views(
                 tie_to: tie_to.map(|id| names.notes.name(id)),
                 tie_endpoint: tie_from.is_none() && tie_to.is_none() && ties.is_endpoint(note.note),
                 tie_candidate: candidates.get(&note.note).map(|&id| names.notes.name(id)),
+                transition_from: None,
+                transition_to: None,
+                transition_candidate: None,
                 percussion: note.percussion().map(|(_, name)| name.to_owned()),
                 diagnostics: findings.remove(&note.note).unwrap_or_default(),
             };

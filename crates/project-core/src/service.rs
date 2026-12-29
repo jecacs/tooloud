@@ -972,6 +972,7 @@ impl CommandService {
                             | Command::SetArticulation { .. }
                             | Command::SetVibrato { .. }
                             | Command::SetTremoloBarVibrato { .. }
+                            | Command::SetTransition { .. }
                             | Command::SetSongMetadata { .. }
                             | Command::SetSection { .. }
                     )
@@ -1329,8 +1330,8 @@ impl CommandService {
     }
 
     /// Applies only what a proposal changed to the current snapshot: its
-    /// voices and measures (ordinary and grace events), its staff markings, its
-    /// ties, its tempo map and the clips of its tracks. Every other branch
+    /// voices and measures (events, grace events and fretted transitions), its
+    /// staff markings, its ties, its tempo map and the clips of its tracks. Every other branch
     /// stays as the current snapshot has it. Returns `None` when a changed
     /// voice, measure, staff or track no longer exists, or when the proposal
     /// writes a structural fact (`Form`, `Grid`, `Instrument`,
@@ -1377,13 +1378,16 @@ impl CommandService {
         let score = if cells.is_empty() && written_markings.is_empty() && written_ties.is_empty() {
             self.snapshot.score().cloned()
         } else {
-            Some(transplant_score(
+            match transplant_score(
                 &self.snapshot,
                 candidate,
                 &cells,
                 &written_markings,
                 &written_ties,
-            )?)
+            )? {
+                Ok(score) => Some(score),
+                Err(error) => return Some(Err(error)),
+            }
         };
         Some(
             Project::with_media(self.snapshot.id(), timeline, score, media)

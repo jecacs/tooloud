@@ -7,7 +7,7 @@ use crate::{
     codec::{
         ArticulationRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level, List,
         NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop,
-        VibratoRecord, digest, encode,
+        TransitionKindRecord, VibratoRecord, digest, encode,
     },
     retune::part_notes,
 };
@@ -141,6 +141,15 @@ pub enum Edit {
     AddTie { from: NoteRef, to: NoteRef },
     /// Removes an existing connection between notes of the project before this batch.
     RemoveTie { from: NoteId, to: NoteId },
+    /// Sets or clears a written transition between compatible fretted notes.
+    SetTransition {
+        /// The first tone, which may have been created earlier in the batch.
+        from: NoteRef,
+        /// The following tone, which may have been created earlier in the batch.
+        to: NoteRef,
+        /// The written technique, or `None` to clear the pair.
+        kind: Option<TransitionKind>,
+    },
     /// Sets the clef at a position in an existing measure.
     SetClef {
         staff: StaffId,
@@ -267,6 +276,7 @@ impl From<Edit> for Command {
             },
             Edit::AddTie { from, to } => Self::AddTie { from, to },
             Edit::RemoveTie { from, to } => Self::RemoveTie { from, to },
+            Edit::SetTransition { from, to, kind } => Self::SetTransition { from, to, kind },
             Edit::SetClef {
                 staff,
                 position,
@@ -422,6 +432,7 @@ impl TryFrom<&Command> for Edit {
             }
             Command::AddTie { from, to } => Self::AddTie { from, to },
             Command::RemoveTie { from, to } => Self::RemoveTie { from, to },
+            Command::SetTransition { from, to, kind } => Self::SetTransition { from, to, kind },
             Command::SetClef {
                 staff,
                 position,
@@ -1184,6 +1195,7 @@ enum EditRecord {
     ),
     AddTie(NoteReference, NoteReference),
     RemoveTie(Id, Id),
+    SetTransition(NoteReference, NoteReference, TransitionKindRecord),
     SetClef(Id, Position, ClefRecord),
     SetWrittenKey(Id, Id, i8),
     SetDynamic(Id, Position, Option<u8>, Level),
@@ -1418,6 +1430,9 @@ impl EditRecord {
             Edit::RemoveTie { from, to } => {
                 Self::RemoveTie(Hex(from.to_bytes()), Hex(to.to_bytes()))
             }
+            Edit::SetTransition { from, to, kind } => {
+                Self::SetTransition(from.into(), to.into(), kind.into())
+            }
             Edit::SetClef {
                 staff,
                 position,
@@ -1594,6 +1609,11 @@ impl EditRecord {
                 from: NoteId::from_bytes(from.0)?,
                 to: NoteId::from_bytes(to.0)?,
             },
+            Self::SetTransition(from, to, kind) => Edit::SetTransition {
+                from: from.into_reference()?,
+                to: to.into_reference()?,
+                kind: kind.into(),
+            },
             Self::SetClef(staff, position, clef) => Edit::SetClef {
                 staff: StaffId::from_bytes(staff.0)?,
                 position: position.into_position()?,
@@ -1655,7 +1675,7 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
                 }
                 1 + notes.len()
             }
-            Edit::AddTie { from, to } => {
+            Edit::AddTie { from, to } | Edit::SetTransition { from, to, .. } => {
                 validate_note_reference(*from, &edits[..index])?;
                 validate_note_reference(*to, &edits[..index])?;
                 0
@@ -2734,6 +2754,65 @@ mod tests {
         assert!(matches!(
             validate(r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#, "[]"),
             Err(Error::Invalid("placed tone reference"))
+        ));
+    }
+
+    #[test]
+    fn transition_envelopes_require_a_known_kind_and_prior_note_references() {
+        let placement = placed(MeasureRef::Existing(MeasureId::new(8).unwrap()));
+        let insert = Edit::InsertNote {
+            voice: fixture::voice(),
+            at: fixture::at(1, 0),
+            value: fixture::quarter(),
+            input: NoteInput::Fret {
+                fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(0)),
+                key: KeySignature::new(0).unwrap(),
+            },
+        };
+        let tie = Edit::AddTie {
+            from: NoteRef::Placed {
+                command: 0,
+                tone: 0,
+            },
+            to: NoteRef::Inserted(1),
+        };
+        let old = r#"{"add_tie":[{"placed":[0,0]},{"inserted":1}]}"#;
+        let bytes = request(vec![placement, insert, tie]).to_bytes().unwrap();
+        let wire = std::str::from_utf8(&bytes).unwrap();
+        assert!(wire.contains(old));
+        let decode = |payload: &str| {
+            let bytes = wire.replacen(old, payload, 1).into_bytes();
+            Request::from_bytes(&bytes).map(|request| (request, bytes))
+        };
+        for kind in [
+            "shift_slide",
+            "legato_slide",
+            "hammer_on",
+            "pull_off",
+            "off",
+        ] {
+            let (request, bytes) = decode(&format!(
+                r#"{{"set_transition":[{{"placed":[0,0]}},{{"inserted":1}},"{kind}"]}}"#
+            ))
+            .unwrap();
+            assert_eq!(request.to_bytes().unwrap(), bytes);
+        }
+        for malformed in [
+            r#"{"set_transition":[{"placed":[0,0]},{"inserted":1}]}"#,
+            r#"{"set_transition":[{"placed":[0,0]},{"inserted":1},null]}"#,
+            r#"{"set_transition":[{"placed":[0,0]},{"inserted":1},"unknown"]}"#,
+            r#"{"set_transition":[{"placed":[0,0]},{"inserted":1},"off","off"]}"#,
+            r#"{"set_transition":[{"placed":[0,0]},{"inserted":1},"off"],"set_transition":[]}"#,
+        ] {
+            assert!(matches!(decode(malformed), Err(Error::Json(_))));
+        }
+        assert!(matches!(
+            decode(r#"{"set_transition":[{"placed":[0,1]},{"inserted":1},"shift_slide"]}"#),
+            Err(Error::Invalid("placed tone reference"))
+        ));
+        assert!(matches!(
+            decode(r#"{"set_transition":[{"placed":[0,0]},{"inserted":2},"off"]}"#),
+            Err(Error::Invalid("inserted note reference"))
         ));
     }
 

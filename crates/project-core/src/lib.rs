@@ -545,6 +545,7 @@ mod service;
 mod spelling;
 mod tempo;
 mod timeline;
+mod transition;
 mod validation;
 mod view;
 mod work;
@@ -602,6 +603,7 @@ pub use timeline::{
     BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, SectionLabel,
     Timeline, WrittenTempo,
 };
+pub use transition::{FrettedTransition, FrettedTransitionIndex, TransitionKind};
 pub use view::{GridView, PartView, StaffView, View, VoiceView};
 pub use work::{Change, Selection, WorkError, WorkRevision, WorkVersion};
 

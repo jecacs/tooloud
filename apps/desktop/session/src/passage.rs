@@ -11,7 +11,7 @@ use librecompose_project_core::{
     Playability, Project, Tie, VoiceSlot,
 };
 
-use crate::{Names, Refusal, refuse};
+use crate::{MAX_TRANSFER_COMMANDS as MAX_COMMANDS, Names, Refusal, refuse, transitions};
 use selection::{Selection, Targets};
 pub(crate) use transfer::Capture;
 use transfer::check_stop;
@@ -19,7 +19,6 @@ pub use wire::Passage;
 use wire::Technique;
 
 const MAX_BARS: usize = 16;
-const MAX_COMMANDS: usize = 256;
 const MAX_NEW_IDS: usize = 1_024;
 const MAX_CHORD_TONES: usize = 16;
 
@@ -44,21 +43,28 @@ pub(crate) fn plan(
         active,
     };
     let ties = targets.score.ties();
+    let links = targets.score.transitions();
     let mut capture = None;
     let commands = match passage {
         Passage::Copy { range, .. } => {
-            return Ok(Plan::Copy(Capture::read(&targets.selection(range)?, ties)?));
+            return Ok(Plan::Copy(Capture::read(
+                &targets.selection(range)?,
+                targets.score,
+            )?));
         }
         Passage::Cut { range, .. } => {
             let selected = targets.selection(range)?;
             let commands = clear(&selected, active)?;
-            capture = Some(Capture::read(&selected, ties)?);
+            let captured = Capture::read(&selected, targets.score)?;
+            transitions::check_boundary(selected.events.iter(), links)?;
+            capture = Some(captured);
             commands
         }
         Passage::Clear { range } => {
             let selected = targets.selection(range)?;
             let commands = clear(&selected, active)?;
             check_tie_boundary(selected.events.iter(), ties)?;
+            transitions::check_boundary(selected.events.iter(), links)?;
             commands
         }
         Passage::Paste {

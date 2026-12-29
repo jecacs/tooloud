@@ -509,7 +509,7 @@ fn scoped_click(
 fn click_meter_refusal(bar: usize) -> Value {
     json!({"error":{
         "reason":"previewClickMeter",
-        "message":format!("Bar {bar} needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.")
+        "message":format!("Bar {bar} needs an explicit, full 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8 measure for practice clicks. Choose another start or range.")
     }})
 }
 
@@ -521,6 +521,8 @@ fn click_needs_an_explicit_full_bar_in_a_supported_meter() {
     let two_four = TimeSignature::new(2, 4).unwrap();
     let three_four = TimeSignature::new(3, 4).unwrap();
     let six_eight = TimeSignature::new(6, 8).unwrap();
+    let nine_eight = TimeSignature::new(9, 8).unwrap();
+    let twelve_eight = TimeSignature::new(12, 8).unwrap();
     let length = |n| OrdinaryLength::new(q(n).quarters()).unwrap();
     let notes = voice(
         1,
@@ -539,11 +541,15 @@ fn click_needs_an_explicit_full_bar_in_a_supported_meter() {
         Measure::pickup(bar(1), length(2), three_four).unwrap(),
         Measure::pickup(bar(1), length(1), two_four).unwrap(),
         Measure::pickup(bar(1), length(2), six_eight).unwrap(),
+        Measure::pickup(bar(1), length(4), nine_eight).unwrap(),
+        Measure::pickup(bar(1), length(5), twelve_eight).unwrap(),
         Measure::with_meter(bar(1), length(3), meter, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(2), three_four, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(4), three_four, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(1), two_four, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(2), six_eight, MeasureKind::Regular).unwrap(),
+        Measure::with_meter(bar(1), length(4), nine_eight, MeasureKind::Regular).unwrap(),
+        Measure::with_meter(bar(1), length(5), twelve_eight, MeasureKind::Regular).unwrap(),
         // As long as a full 4/4 bar.
         metered(2, 2),
         metered(8, 8),
@@ -556,7 +562,7 @@ fn click_needs_an_explicit_full_bar_in_a_supported_meter() {
         metered(3, 2),
         metered(3, 8),
         metered(5, 4),
-        metered(9, 8),
+        metered(5, 8),
     ] {
         let timeline = Timeline::new([measure]).unwrap();
         let (mut host, page) = open(short_score(timeline, std::slice::from_ref(&notes), &[]), 1);
@@ -755,6 +761,45 @@ fn six_eight_projects_the_second_pulse_through_an_earlier_tempo_cut() {
                 assert_eq!(reply["ok"]["endFrame"], end);
             }
         }
+    }
+}
+
+#[test]
+fn twelve_eight_projects_pulses_across_a_tempo_change_inside_the_first_beat() {
+    let meter = TimeSignature::new(12, 8).unwrap();
+    let tempo = [(0, 120), (1, 60)].map(|(eighth, tempo)| {
+        let at = PerformancePosition::new(Rational::new(eighth, 2).unwrap());
+        TempoChange::new(at, TempoMark::quarter(q(tempo).quarters()).unwrap())
+    });
+    let timeline = Timeline::new([Measure::with_time_signature(bar(1), meter)])
+        .unwrap()
+        .with_tempo(TempoMap::new(tempo).unwrap());
+    let length = value(NoteValue::Eighth);
+    let rests = (1..12).map(|eighth| {
+        Event::rest(
+            EventId::new(eighth as u128 + 1).unwrap(),
+            fraction_at(1, eighth, 2),
+            length,
+        )
+        .unwrap()
+    });
+    let notes = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Eighth, &[pitched(1, Step::E)])]
+            .into_iter()
+            .chain(rests),
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 1);
+    // The opening eighth lasts 1/4 second. Each remaining eighth lasts 1/2 second.
+    for (rate, row, end) in [
+        (44_100, [0, 55_125, 121_275, 187_425], 253_575),
+        (48_000, [0, 60_000, 132_000, 204_000], 276_000),
+    ] {
+        let reply = scoped_click(&mut host, &page, rate, 1, Some(1), "both");
+        let plan = &reply["ok"];
+        assert_eq!(plan["practice"]["beats"], json!([row]), "{reply}");
+        assert!(plan["practice"].get("beatCounts").is_none());
+        assert_eq!(plan["bars"][0]["end"], end);
     }
 }
 

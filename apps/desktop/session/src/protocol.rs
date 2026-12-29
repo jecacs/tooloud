@@ -8,7 +8,7 @@ use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
     Alteration, Dynamic, FrettedArticulation, FrettedVibrato, LocalOffset, NoteValue, Rational,
-    SongMetadata, SpelledPitch, Step, TupletRatio, ValueError, WrittenValue,
+    SongMetadata, SpelledPitch, Step, TransitionKind, TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
@@ -488,6 +488,7 @@ pub enum Edit {
         enabled: bool,
     },
     SetTie(TieEdit),
+    SetTransition(TransitionEdit),
     SetPalmMute(PalmMuteEdit),
     SetArticulation(ArticulationEdit),
     SetVibrato(VibratoEdit),
@@ -728,6 +729,54 @@ pub struct TieEdit {
     pub from: Name,
     pub to: Name,
     pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionEdit {
+    pub from: Name,
+    pub to: Name,
+    /// The required string `off` clears the connection.
+    #[serde(deserialize_with = "transition_setting")]
+    pub kind: Option<TransitionKind>,
+}
+
+/// One of the written connections the editor can set.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransitionMark {
+    ShiftSlide,
+    LegatoSlide,
+    HammerOn,
+    PullOff,
+}
+
+impl From<TransitionKind> for TransitionMark {
+    fn from(kind: TransitionKind) -> Self {
+        match kind {
+            TransitionKind::ShiftSlide => Self::ShiftSlide,
+            TransitionKind::LegatoSlide => Self::LegatoSlide,
+            TransitionKind::HammerOn => Self::HammerOn,
+            TransitionKind::PullOff => Self::PullOff,
+        }
+    }
+}
+
+fn transition_setting<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<TransitionKind>, D::Error> {
+    let tag = String::deserialize(input)?;
+    if tag == "off" {
+        return Ok(None);
+    }
+    TransitionMark::deserialize(tag.into_deserializer()).map(|mark| {
+        Some(match mark {
+            TransitionMark::ShiftSlide => TransitionKind::ShiftSlide,
+            TransitionMark::LegatoSlide => TransitionKind::LegatoSlide,
+            TransitionMark::HammerOn => TransitionKind::HammerOn,
+            TransitionMark::PullOff => TransitionKind::PullOff,
+        })
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -1149,8 +1198,32 @@ pub struct NoteView {
     /// An available new destination selected from the current score.
     #[serde(rename = "tieCandidate", skip_serializing_if = "Option::is_none")]
     pub tie_candidate: Option<Name>,
+    /// Visible source and kind of the incoming connection.
+    #[serde(rename = "transitionFrom", skip_serializing_if = "Option::is_none")]
+    pub transition_from: Option<TransitionLink>,
+    /// Visible destination and kind of the outgoing connection.
+    #[serde(rename = "transitionTo", skip_serializing_if = "Option::is_none")]
+    pub transition_to: Option<TransitionLink>,
+    /// A valid destination in the same staff and voice.
+    #[serde(
+        rename = "transitionCandidate",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transition_candidate: Option<TransitionCandidate>,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TransitionLink {
+    pub note: Name,
+    pub kind: TransitionMark,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TransitionCandidate {
+    pub note: Name,
+    pub ascending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

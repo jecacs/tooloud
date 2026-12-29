@@ -26,6 +26,7 @@ mod structural_deletion;
 mod structural_proposals;
 mod structure;
 mod ties;
+mod transitions;
 mod tremolo_bar;
 mod vibrato;
 

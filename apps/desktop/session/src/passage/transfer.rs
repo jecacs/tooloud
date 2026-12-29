@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
     Capo, Command, Event, FrettedInstrument, FrettedNote, FrettedVibrato, InstrumentAssignment,
-    LocalOffset, Measure, MeasureRef, NoteContent, NoteRef, StringNumber, Tie, Timeline,
-    Transposition, Tuning, VoiceSlot, WrittenValue,
+    LocalOffset, Measure, MeasureRef, NoteContent, NoteRef, Score, StringNumber, Timeline,
+    TransitionKind, Transposition, Tuning, VoiceSlot, WrittenValue,
 };
 
 use super::selection::{Position, Scope, Selection, Targets, invalid_target};
@@ -11,7 +11,7 @@ use super::{
     MAX_BARS, MAX_CHORD_TONES, MAX_COMMANDS, MAX_NEW_IDS, check_tie_boundary, delete, limit,
     tie_boundary,
 };
-use crate::{Refusal, refuse};
+use crate::{Refusal, refuse, transitions};
 
 #[derive(Debug)]
 enum Instrument {
@@ -93,13 +93,14 @@ impl Tone {
     }
 }
 
-/// A detached written passage. Ties name chord tones by their order in the
+/// A detached written passage. Links name chord tones by their order in the
 /// capture. Every pasted event and note is allocated by the destination edit.
 #[derive(Debug)]
 pub(crate) struct Capture {
     instrument: Instrument,
     events: Vec<WrittenEvent>,
     ties: Vec<(Tone, Tone)>,
+    transitions: Vec<(Tone, Tone, TransitionKind)>,
 }
 
 struct Placement {
@@ -112,8 +113,8 @@ impl Capture {
         self.events.len()
     }
 
-    pub(super) fn read(selected: &Selection<'_>, ties: &[Tie]) -> Result<Self, Refusal> {
-        let tie_budget = MAX_COMMANDS
+    pub(super) fn read(selected: &Selection<'_>, score: &Score) -> Result<Self, Refusal> {
+        let link_budget = MAX_COMMANDS
             .checked_sub(selected.events.len())
             .ok_or_else(limit)?;
         let instrument = Instrument::read(selected.scope.part.instrument())?;
@@ -128,7 +129,8 @@ impl Capture {
             }
         }
         let mut captured_ties = Vec::new();
-        if !ties.is_empty() {
+        let mut captured_transitions = Vec::new();
+        if !score.ties().is_empty() || !score.transitions().is_empty() {
             let membership: HashMap<_, _> = selected
                 .events
                 .iter()
@@ -141,16 +143,26 @@ impl Capture {
                         .map(move |(tone, note)| (note.id(), Tone { event, tone }))
                 })
                 .collect();
-            for tie in ties {
+            for tie in score.ties() {
                 match (membership.get(&tie.from()), membership.get(&tie.to())) {
                     (None, None) => {}
                     (Some(&from), Some(&to)) => {
-                        if captured_ties.len() >= tie_budget {
+                        if captured_ties.len() >= link_budget {
                             return Err(limit());
                         }
                         captured_ties.push((from, to));
                     }
                     _ => return Err(tie_boundary()),
+                }
+            }
+            for link in score.transitions() {
+                if let (Some(&from), Some(&to)) =
+                    (membership.get(&link.from()), membership.get(&link.to()))
+                {
+                    if captured_ties.len() + captured_transitions.len() >= link_budget {
+                        return Err(limit());
+                    }
+                    captured_transitions.push((from, to, link.kind()));
                 }
             }
         }
@@ -167,6 +179,7 @@ impl Capture {
             instrument,
             events,
             ties: captured_ties,
+            transitions: captured_transitions,
         })
     }
 
@@ -182,6 +195,7 @@ impl Capture {
         let deletion_budget = MAX_COMMANDS
             .checked_sub(self.events.len())
             .and_then(|remaining| remaining.checked_sub(self.ties.len()))
+            .and_then(|remaining| remaining.checked_sub(self.transitions.len()))
             .ok_or_else(limit)?;
         if range
             .as_ref()
@@ -201,7 +215,20 @@ impl Capture {
         let occupied = covered(scope.events, targets.grid, start, end, deletion_budget)?;
         let ties = targets.score.ties();
         check_tie_boundary(occupied.iter().copied(), ties)?;
+        transitions::check_boundary(occupied.iter().copied(), targets.score.transitions())?;
         self.check_ties(timeline, &layout)?;
+        if !self.transitions.is_empty()
+            && (!timeline.is_linear()
+                || self
+                    .transitions
+                    .iter()
+                    .any(|&(from, to, _)| layout[from.event].end != layout[to.event].start))
+        {
+            return Err(refuse(
+                "beatTransitionFit",
+                "Keep each copied transition on adjacent beats in one bar of a score without repeats.",
+            ));
+        }
         if !occupied.is_empty() && !replace {
             return Err(refuse(
                 "beatReplacementRequired",
@@ -226,6 +253,13 @@ impl Capture {
             commands.push(Command::AddTie {
                 from: from.placed(first),
                 to: to.placed(first),
+            });
+        }
+        for &(from, to, kind) in &self.transitions {
+            commands.push(Command::SetTransition {
+                from: from.placed(first),
+                to: to.placed(first),
+                kind: Some(kind),
             });
         }
         Ok(commands)

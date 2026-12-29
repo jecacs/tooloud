@@ -4,8 +4,8 @@ use std::{collections::BTreeMap, path::Path};
 
 use librecompose_project_core::{
     CommandService, EventId, FrettedVibrato, MeasurePosition, NoteDescription, NoteId, OperationId,
-    Project, Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch, VoiceSlot,
-    WrittenValue,
+    Project, Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch,
+    TransitionKind, VoiceSlot, WrittenValue,
 };
 
 use crate::{
@@ -33,6 +33,8 @@ pub struct VersionDiff {
     pub notes: Vec<NoteChange>,
     /// Inserted, removed and changed written events, including rests and chords.
     pub events: Vec<EventChange>,
+    /// Written fretted transitions added, removed or changed, ordered by endpoint pair.
+    pub transitions: Vec<TransitionChange>,
     /// Whether the measure grid, performance form or tempo differs.
     pub timeline_changed: bool,
     /// Whether the complete score content differs.
@@ -65,6 +67,19 @@ pub struct EventChange {
     pub before: Option<WrittenEvent>,
     /// Changed written event.
     pub after: Option<WrittenEvent>,
+}
+
+/// A change to the written technique of an ordered pair of fretted notes.
+#[derive(Debug, Eq, PartialEq)]
+pub struct TransitionChange {
+    /// The stable source note.
+    pub from: NoteId,
+    /// The stable destination note.
+    pub to: NoteId,
+    /// The previous written technique, if the pair existed.
+    pub before: Option<TransitionKind>,
+    /// The resulting written technique, if the pair exists.
+    pub after: Option<TransitionKind>,
 }
 
 /// Stored musical facts about a rhythmic event.
@@ -961,12 +976,42 @@ impl SavedVersion {
         Ok(VersionDiff {
             notes,
             events,
+            transitions: transition_changes(before, after),
             timeline_changed: before.timeline() != after.timeline(),
             score_changed: before.score() != after.score(),
             media_changed: before.media() != after.media(),
             song_metadata_changed: before.song_metadata() != after.song_metadata(),
         })
     }
+}
+
+fn transition_changes(before: &Project, after: &Project) -> Vec<TransitionChange> {
+    let mut pairs = BTreeMap::new();
+    for (side, project) in [before, after].into_iter().enumerate() {
+        for transition in project
+            .score()
+            .into_iter()
+            .flat_map(|score| score.transitions())
+        {
+            let from = transition.from();
+            let to = transition.to();
+            let (_, kinds) = pairs
+                .entry((from.to_bytes(), to.to_bytes()))
+                .or_insert(((from, to), [None; 2]));
+            kinds[side] = Some(transition.kind());
+        }
+    }
+    pairs
+        .into_values()
+        .filter_map(|((from, to), [before, after])| {
+            (before != after).then_some(TransitionChange {
+                from,
+                to,
+                before,
+                after,
+            })
+        })
+        .collect()
 }
 
 fn written_events(

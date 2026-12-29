@@ -9,13 +9,14 @@ use crate::edit::{
 };
 use crate::identity::IdentitySequence;
 use crate::score::{TieEnd, TiePitch, TieShape, TieTone, supports_tremolo_bar_vibrato};
+use crate::transition::{TransitionTone, first_grace_after};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
-    FrettedArticulation, FrettedNote, FrettedVibrato, GraceEvent, GraceEventId, GraceKind,
-    InstrumentAssignment, LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent, NoteId,
-    NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId, StringNumber,
-    StructureError, Tie, ValueError, Voice, VoiceSlot, WrittenValue,
+    FrettedArticulation, FrettedNote, FrettedTransition, FrettedVibrato, GraceEvent, GraceEventId,
+    GraceKind, InstrumentAssignment, LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent,
+    NoteId, NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId,
+    StringNumber, StructureError, Tie, TransitionKind, ValueError, Voice, VoiceSlot, WrittenValue,
 };
 
 impl Draft<'_> {
@@ -492,7 +493,7 @@ impl Draft<'_> {
         let (at, _) = self.event(slot, time, id)?;
         let event = self.voice_events_mut(slot).remove(at);
         let notes: Vec<NoteId> = event.notes().iter().map(Note::id).collect();
-        self.remove_ties_for(&notes);
+        self.remove_links_for(&notes);
         if let Some(index) = &mut self.index {
             index.events.remove(&id);
             for note in &notes {
@@ -542,7 +543,7 @@ impl Draft<'_> {
                 if let Some(index) = &mut self.index {
                     index.notes.remove(&id);
                 }
-                self.remove_ties_for(&[id]);
+                self.remove_links_for(&[id]);
                 self.mark(slot, measure);
                 self.results.push(CommandResult::NoteDeleted {
                     note: id,
@@ -737,6 +738,76 @@ impl Draft<'_> {
         self.push_tie(tie);
         self.results.push(CommandResult::TieAdded { from, to });
         Ok(())
+    }
+
+    /// Sets the kind of one exact relation, or clears that pair.
+    pub(super) fn set_transition(
+        &mut self,
+        from: NoteRef,
+        to: NoteRef,
+        kind: Option<TransitionKind>,
+    ) -> Result<(), Rejection> {
+        let from = self.resolve_note_ref(from)?;
+        let to = self.resolve_note_ref(to)?;
+        let existing = self.transitions.get(from, to);
+        if let (Some(edge), None) = (existing, kind) {
+            // Clearing the exact edge also lets an ordered batch explicitly
+            // remove a relation that an earlier edit made ineligible.
+            self.transitions.remove(edge);
+        } else {
+            let from_tone = self
+                .transition_tone(from)
+                .ok_or(Rejection::TransitionTarget)?;
+            let to_tone = self
+                .transition_tone(to)
+                .ok_or(Rejection::TransitionTarget)?;
+            let ascending = from_tone
+                .direction_to(to_tone)
+                .ok_or(Rejection::TransitionTarget)?;
+            if !self.timeline.is_linear()
+                || !self.transitions.accepts(from, to)
+                || kind.is_some_and(|kind| !kind.permits(ascending))
+                || (kind.is_some()
+                    && existing.is_none()
+                    && self.transitions.len() >= Score::MAX_TRANSITIONS)
+            {
+                return Err(Rejection::TransitionTarget);
+            }
+            if let Some(kind) = kind {
+                self.transitions.set(FrettedTransition::new(from, to, kind));
+            }
+        }
+        // They are in the same cell. The finished diff widens to both
+        // endpoints if this edit actually changes the stored relation.
+        if let Some((voice, (_, time))) = self.transition_event(from) {
+            let measure = self.timeline.measures()[time.0].id();
+            self.mark(voice, measure);
+        }
+        self.results
+            .push(CommandResult::TransitionSet { from, to, kind });
+        Ok(())
+    }
+
+    fn transition_tone(&mut self, id: NoteId) -> Option<TransitionTone> {
+        if self.has_tie(id) {
+            return None;
+        }
+        let (slot, (event_id, time)) = self.transition_event(id)?;
+        let (_, event) = self.event(slot, time, event_id).ok()?;
+        let note = event.notes().iter().find(|note| note.id() == id)?;
+        let instrument = self.part_of_staff(slot.staff())?.instrument().fretted()?;
+        let grace = first_grace_after(self.grace_events_slice(slot), event, |id| {
+            self.measures.get(&id).map(|&(rank, _)| rank)
+        });
+        TransitionTone::new(slot, event, note, instrument, grace)
+    }
+
+    fn transition_event(&mut self, note: NoteId) -> Option<(VoiceSlot, (EventId, TimeKey))> {
+        let NoteHome::Ordinary(id) = *self.index().notes.get(&note)? else {
+            return None;
+        };
+        let &(slot, time) = self.index().events.get(&id)?;
+        Some((slot, (id, time)))
     }
 
     /// Removes an existing tie.
@@ -980,7 +1051,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
         | Command::SetVibrato { .. }
-        | Command::SetTremoloBarVibrato { .. } => command.clone(),
+        | Command::SetTremoloBarVibrato { .. }
+        | Command::SetTransition { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

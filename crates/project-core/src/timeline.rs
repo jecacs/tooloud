@@ -796,6 +796,12 @@ impl Timeline {
             .map(|(occurrence, _)| occurrence.measure)
     }
 
+    /// Returns whether the score has no repeat markers and plays every
+    /// written measure exactly once in order.
+    pub fn is_linear(&self) -> bool {
+        self.repeat_markers().is_empty() && self.form().eq(self.measures().iter().map(Measure::id))
+    }
+
     /// Returns where an occurrence starts, or `None` when the form does not
     /// play the measure that often.
     pub fn start_of(&self, occurrence: Occurrence) -> Option<PerformancePosition> {

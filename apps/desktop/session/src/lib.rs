@@ -27,6 +27,7 @@ mod retune;
 mod scores;
 mod structure;
 mod ties;
+mod transitions;
 
 use std::collections::HashMap;
 
@@ -58,6 +59,8 @@ use project::{
 pub use project::{ProjectCall, ProjectResult, ProjectStatus};
 pub use protocol::*;
 use refusal::{refusal, refuse, rejection};
+
+const MAX_TRANSFER_COMMANDS: usize = 256;
 
 /// Keeps the live score sessions and shared resources of one window.
 #[derive(Debug, Default)]
@@ -147,16 +150,16 @@ impl Host {
             .ok_or_else(documents::closed_session)?;
         let operation = operation(&call.intent.operation)?;
         let expected = revision(&call.intent.expected)?;
+        // A stored source can repair its missing lane for an exact retry or
+        // a conflict. Either result is decided before any new edit is planned.
         let source = session
             .accepted
             .get(&operation)
-            .filter(|accepted| accepted.intent == call.intent)
             .map(|accepted| accepted.source)
             .or_else(|| {
                 session
                     .copies
                     .get(&operation)
-                    .filter(|accepted| accepted.intent == call.intent)
                     .map(|accepted| accepted.source)
             });
         let mut wish = Wish::read_submit(session.snapshot(), &session.names, &call.page, source)?;
@@ -797,6 +800,16 @@ impl Session {
                         "Apply a tuning or capo change in a separate edit.",
                     )));
                 }
+                if edits.len() > 1
+                    && edits
+                        .iter()
+                        .any(|edit| matches!(edit, Edit::SetTransition(_)))
+                {
+                    return Err(Refused::Action(refuse(
+                        "mixedTransitionEdits",
+                        "Set or clear a written transition in a separate edit.",
+                    )));
+                }
                 if edits.len() > 1 && edits.iter().any(|edit| matches!(edit, Edit::SetTie(_))) {
                     return Err(Refused::Action(refuse(
                         "mixedTieEdits",
@@ -924,6 +937,9 @@ impl Session {
             },
             Edit::SetTie(TieEdit { from, to, enabled }) => wish
                 .tie_command(self.snapshot(), self.note(from)?, self.note(to)?, *enabled)
+                .map_err(Refused::Action)?,
+            Edit::SetTransition(TransitionEdit { from, to, kind }) => wish
+                .transition_command(self.snapshot(), self.note(from)?, self.note(to)?, *kind)
                 .map_err(Refused::Action)?,
             Edit::SetPalmMute(PalmMuteEdit { note, enabled }) => Command::SetPalmMute {
                 note: self.note(note)?,

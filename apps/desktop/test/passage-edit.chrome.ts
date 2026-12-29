@@ -142,6 +142,20 @@ function values(cells: readonly Event[]) {
   }));
 }
 
+function withDescendingCandidateOnFirstString(left: Event | undefined, right: Event | undefined) {
+  if (left?.kind !== "notes" || right?.kind !== "notes") throw new Error("Missing attacks on either side of the paste");
+  const from = left.notes.find(({ stop }) => stop?.string === 1);
+  const to = right.notes.find(({ stop }) => stop?.string === 1);
+  if (!from?.stop || !to?.stop) throw new Error("Missing fretted tones on the first string");
+  expect(from.stop.fret).toBeGreaterThan(to.stop.fret);
+  return {
+    ...left,
+    notes: left.notes.map((note) =>
+      note === from ? { ...note, transitionCandidate: { note: to.note, ascending: false } } : note,
+    ),
+  };
+}
+
 function signal() {
   let resolve!: () => void;
   const promise = new Promise<void>((ready) => {
@@ -389,7 +403,9 @@ test("copies the selected chord and two attacks from one of two guitars, then fi
     expect(identities(target)).toHaveLength(7);
     expect(new Set(identities(target)).size).toBe(7);
     expect(identities(target).filter((id) => identities(source).includes(id))).toEqual([]);
-    expect(events(pasted.page, 2, 2)[0]).toEqual(events(before, 2, 2)[0]);
+    expect(events(pasted.page, 2, 2)[0]).toEqual(
+      withDescendingCandidateOnFirstString(events(before, 2, 2)[0], target[0]),
+    );
     expect(events(pasted.page, 2, 3)).toEqual(events(before, 2, 3));
     expect(events(pasted.page, 2, 1)).toEqual(events(before, 2, 1));
     expect(pasted.page.score.parts[0]).toEqual(before.score.parts[0]);
@@ -623,10 +639,17 @@ test("Delete and Cut keep written rests and replace only selected attacks in a r
     oneRevision(withNeighbor, cleared);
     const original = events(withNeighbor, 1, 1);
     const [left, first, rest, last] = original;
-    if (!left || !first || !rest || !last) throw new Error("Missing original passage.");
+    if (left?.kind !== "notes" || first?.kind !== "notes" || !rest || !last)
+      throw new Error("Missing original passage.");
+    const [leftNote, ...siblings] = left.notes;
+    const [firstNote] = first.notes;
+    if (!leftNote || !firstNote) throw new Error("Missing the tones before the written rest.");
+    const { transitionCandidate, ...leftFacts } = leftNote;
+    expect(transitionCandidate).toEqual({ note: firstNote.note, ascending: false });
+    const leftBesideRest = { ...left, notes: [leftFacts, ...siblings] };
     const remaining = events(cleared.page, 1, 1);
     expect(remaining).toEqual([
-      left,
+      leftBesideRest,
       expect.objectContaining({ kind: "rest", onset: "1", value: first.value }),
       rest,
       expect.objectContaining({ kind: "rest", onset: "3", value: last.value }),
@@ -647,6 +670,7 @@ test("Delete and Cut keep written rests and replace only selected attacks in a r
     const clipboard = `${cut.intent.session}:${cut.intent.operation}`;
     expect(cut.beatClipboard).toEqual({ token: clipboard, count: 3 });
     expect(values(events(cut.page, 1, 1))).toEqual(values(remaining));
+    expect(events(cut.page, 1, 1)[0]).toEqual(leftBesideRest);
     expect(events(cut.page, 1, 1)[2]).toEqual(original[2]);
     expect(events(cut.page, 1, 2)).toEqual(events(withNeighbor, 1, 2));
 
@@ -664,8 +688,9 @@ test("Delete and Cut keep written rests and replace only selected attacks in a r
       () => window.press(command(window, "v")),
     );
     oneRevision(cut.page, pasted);
-    expect(values(events(pasted.page, 1, 2).slice(1))).toEqual(values(original.slice(1)));
-    expect(events(pasted.page, 1, 2)[0]).toEqual(events(cut.page, 1, 2)[0]);
+    const [neighbor, ...inserted] = events(pasted.page, 1, 2);
+    expect(values(inserted)).toEqual(values(original.slice(1)));
+    expect(neighbor).toEqual(withDescendingCandidateOnFirstString(events(cut.page, 1, 2)[0], inserted[0]));
     expect(window.complaints).toEqual([]);
   } finally {
     await window.page.close();

@@ -48,7 +48,7 @@ export type PracticeReceipt = PracticeScope & {
 export function practiceCountMeter(meter: PreviewBarContext["meter"] | undefined, width: BeatCount) {
   if (!meter) return undefined;
   if (meter.unit === 4 && meter.beats === width) return meter;
-  if (meter.unit === 8 && meter.beats === 6 && width === 2) return meter;
+  if (meter.unit === 8 && meter.beats === width * 3) return meter;
   return undefined;
 }
 

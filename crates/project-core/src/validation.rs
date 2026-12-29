@@ -50,6 +50,9 @@ pub(crate) fn validate(
         validator.ties(timeline, score.ties())?;
     }
     validator.media(timeline, media)?;
+    if let Some(score) = score {
+        crate::transition::validate(score, timeline)?;
+    }
     Ok(Findings {
         diagnostics: validator.diagnostics,
         largest_identity: validator.largest_identity,

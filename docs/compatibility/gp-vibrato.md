@@ -1,0 +1,31 @@
+# Open and edit written vibrato
+
+A qualifying GP7 or GPX score can carry [vibrato on a single note](note-vibrato.md) and [tremolo-bar vibrato on a whole attack](tremolo-bar-vibrato.md). Each can be Slight or Wide. MIDI preview retains the original pitches.
+
+## Try the generated exercises
+
+Open [GP7](../../tests/fixtures/import/vibrato/mixed-reused.gp), [uncompressed GPX](../../tests/fixtures/import/vibrato/mixed-reused-bcfs.gpx) or [compressed GPX](../../tests/fixtures/import/vibrato/mixed-reused-bcfz.gpx). Review the file, then choose **Open imported score**.
+
+1. Select the open high E on beat 1 through the staff or TAB. Its note vibrato is Slight. Tremolo-bar vibrato is Wide on the entire chord. The low E keeps Palm mute in GP7 or Dead in GPX.
+2. Set the high E to Wide. Select it on beat 3. That note still has Slight, even though the file reuses the same source definition.
+3. Clear the shared gesture on beat 1. Check that the mark on beat 3 remains Wide. On beat 4 the attack has Slight, string 2 fret 1 has Wide and the open first string has no note vibrato.
+4. Undo and redo the change. Save and reopen. Check the same places and the first note in bar 2, which has Slight but no shared gesture.
+
+The [fixture guide](../../tests/fixtures/import/vibrato/README.md) includes reversed chord and definition order. The same marks should stay on the same strings and attacks in both versions.
+
+## Scope of editable import
+
+This extension covers explicitly identified GP7 and GP6 GPX with one standard-tuned six-string acoustic guitar without a capo, one staff, voice 1 and complete linear 4/4 bars of quarter notes and quarter rests. Existing checks on tuning, sound, notation, rhythm and dynamics still apply. The verified examples use GPIF 7.2 and 6.1.4. They are generated exercises.
+
+A vibrato declaration on a note needs an unambiguous owner with no other technique on that tone. A shared mark needs a sounding attack. A chord can include a Dead sibling. Repeated declarations, missing or unknown widths, a shared mark on a rest or all-Dead chord, or disagreement about the written owner keep the file out of editing. Marked files with ties, multiple voices, repeats, other rhythms or unsupported carriers still require [review](gp-diagnostics.md#vibrato). Unmarked files keep their separate import profiles.
+
+## Verification
+
+The source walk checks declarations before the reader can normalize them. Each written occurrence is checked by location and timing. Each chord tone is identified by its string, fret and pitch. The worker reads the musical declarations. The session checks the upload’s content identity and container, then compares the worker’s evidence with the reconstructed score before installation. Only explicit approval opens an editable document.
+
+Run the [Host scenarios](../../apps/desktop/session/tests/import_vibrato.rs) and [mounted walkthrough](../../apps/desktop/test/import-vibrato.chrome.ts) from the repository root after installing the locked desktop dependencies.
+
+```sh
+cargo test --manifest-path apps/desktop/session/Cargo.toml --locked --offline --test import_vibrato
+npm run test:chrome -- apps/desktop/test/import-vibrato.chrome.ts
+```

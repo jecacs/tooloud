@@ -304,7 +304,7 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
-For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a loop of full 2/4, 3/4, 4/4 or 6/8 bars. The first bar sets the count. In 6/8, count two dotted quarters. In the other supported meters, count quarter notes. Only the first pass has a count-in. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
+For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a loop. The opening bar sets the count. Count quarter notes in 2/4, 3/4 and 4/4. Count two, three or four dotted quarters in 6/8, 9/8 or 12/8 respectively. Only the first pass has a count-in. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
 
 To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
 
@@ -327,6 +327,10 @@ At 120 quarter notes per minute, the low E now sounds for 0.25 seconds in MIDI p
 On Linux, import the [two-string exercise](../../tests/fixtures/import/articulation/mixed.gp) and accept the reviewed score. Click the **x** on string 6. The inspector identifies a **Dead note**. Its original fret is still there. Clear **Dead note** to show the open string and hear its pitch. The upper E keeps its **Heavy accent**.
 
 Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
+
+## Connect two notes on one string
+
+Enter two consecutive notes on different frets of the same string in one bar. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. The preview keeps both original attacks.
 
 ## Write vibrato on a note
 
@@ -385,7 +389,7 @@ A supported MusicXML or MXL guitar can use [several numbered voices](../../docs/
 
 A supported score can open with ordinary written notes and rests from whole notes through 128ths, including single dots, double dots and 3:2 triplets. Double-dotted 128ths open in ordinary time and as 3:2 triplets. The review also blocks other ratios, three or more dots and explicit MusicXML tuplet grouping. See [written rhythm coverage](../../docs/compatibility/s3-import.md#editable-written-rhythm-on-linux).
 
-A GP6 or GP7 score with vibrato cannot open for editing. The message names [note vibrato and tremolo-bar vibrato separately](../../docs/compatibility/gp-diagnostics.md#vibrato) and lists the strengths that the track declares for each. It does not count the marks or say that they sound together. The location shows the first of them.
+A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
 
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
 

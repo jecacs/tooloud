@@ -448,6 +448,7 @@ fn a_reader_that_changes_a_written_rest_is_refused_at_its_place() {
         notes: Vec::new(),
         ticks: Some([0, 720, 0, 720]),
         dynamic: Some(4),
+        vibrato: None,
     };
     let refused_at = |scores: &[projection::Score], code: &str, voice, element| {
         let refused = render(scores, &inspected).err().unwrap();

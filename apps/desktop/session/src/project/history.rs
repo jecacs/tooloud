@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::ProjectResult;
 use crate::{
-    Answer, CallError, Host, Pitch, Stop, Value, Vibrato, check_revision,
+    Answer, CallError, Host, Pitch, Stop, TransitionMark, Value, Vibrato, check_revision,
     documents::closed_session, revision,
 };
 
@@ -39,8 +39,10 @@ pub struct VersionComparison {
     before: String,
     after: String,
     unchanged: bool,
-    notes: Changes<NoteFacts>,
-    events: Changes<EventFacts>,
+    notes: Changes<Change<NoteFacts>>,
+    events: Changes<Change<EventFacts>>,
+    #[serde(skip_serializing_if = "Changes::is_empty")]
+    transitions: Changes<TransitionFacts>,
     score_changed: bool,
     timeline_changed: bool,
     media_changed: bool,
@@ -146,8 +148,20 @@ impl Host {
                 after: row.after.map(|event| EventFacts::new(&event, &after_bars)),
             },
         );
+        let transitions = Changes::from_rows(
+            diff.transitions
+                .into_iter()
+                .map(|row| (row.before.is_some(), row.after.is_some(), row)),
+            |row| TransitionFacts {
+                from: hex(row.from.to_bytes()),
+                to: hex(row.to.to_bytes()),
+                before: row.before.map(TransitionMark::from),
+                after: row.after.map(TransitionMark::from),
+            },
+        );
         let unchanged = notes.is_empty()
             && events.is_empty()
+            && transitions.is_empty()
             && !diff.score_changed
             && !diff.timeline_changed
             && !diff.media_changed
@@ -161,6 +175,7 @@ impl Host {
             unchanged,
             notes,
             events,
+            transitions,
             score_changed: diff.score_changed,
             timeline_changed: diff.timeline_changed,
             media_changed: diff.media_changed,
@@ -175,13 +190,13 @@ struct Changes<T> {
     removed: usize,
     changed: usize,
     omitted: usize,
-    sample: Vec<Change<T>>,
+    sample: Vec<T>,
 }
 
 impl<T> Changes<T> {
     fn from_rows<R>(
         rows: impl IntoIterator<Item = (bool, bool, R)>,
-        project: impl Fn(R) -> Change<T>,
+        project: impl Fn(R) -> T,
     ) -> Self {
         let mut result = Self {
             added: 0,
@@ -216,6 +231,14 @@ struct Change<T> {
     id: String,
     before: Option<T>,
     after: Option<T>,
+}
+
+#[derive(Debug, Serialize)]
+struct TransitionFacts {
+    from: String,
+    to: String,
+    before: Option<TransitionMark>,
+    after: Option<TransitionMark>,
 }
 
 struct BarNumbers(HashMap<MeasureId, usize>);

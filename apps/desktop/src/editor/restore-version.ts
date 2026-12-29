@@ -11,6 +11,7 @@ import {
 } from "../session/protocol.ts";
 import { DYNAMICS } from "./dynamics.ts";
 import type { RestoreSelection } from "./saved-versions.ts";
+import { validTransitionProjection } from "./transitions.ts";
 import { eligibleTremoloBarAttack } from "./tremolo-bar.ts";
 import { pitchMidi, validPitch } from "./tuning.ts";
 
@@ -293,7 +294,7 @@ function validProjection(page: Page): boolean {
       if (own.staff === staff) lane = own;
     }
   }
-  return lane !== undefined && stopsBelongToLane(page, lane);
+  return lane !== undefined && stopsBelongToLane(page, lane) && validTransitionProjection(page);
 }
 
 /** Verifies the exact receipt independently of the current projection returned with it. */

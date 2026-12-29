@@ -278,7 +278,9 @@ mod managed {
         }
         check_preview(&mut host, &entered, &[35, 30, 25]);
 
-        let original = notes(&entered, 0)[1];
+        let entered_notes = notes(&entered, 0);
+        let original = entered_notes[1];
+        let target = entered_notes[2];
         let moved = done(
             &mut host,
             edit(
@@ -291,7 +293,9 @@ mod managed {
         );
         let mut expected = original.clone();
         expected["stop"] = json!({"string":9,"fret":5});
+        expected["transitionCandidate"] = json!({"note":target["note"],"ascending":false});
         assert_eq!(notes(&moved, 0)[1], &expected);
+        assert_eq!(notes(&moved, 0)[2], target);
         assert_eq!(instrument(&moved), instrument(&blank));
         let undone = done(&mut host, submit(&moved, 3, json!({"do":"undo"})));
         assert_eq!(notes(&undone, 0)[1], original);
@@ -349,10 +353,16 @@ mod managed {
         let copy = notes(&pasted, 1);
         assert_eq!(original.len(), 3);
         assert_eq!(copy.len(), 3);
-        for (original, copied) in original.into_iter().zip(copy) {
+        assert_eq!(original[1], &expected);
+        assert_eq!(original[2], target);
+        for (index, (&original, &copied)) in original.iter().zip(&copy).enumerate() {
             assert_ne!(original["note"], copied["note"]);
-            assert_eq!(original["stop"], copied["stop"]);
-            assert_eq!(original["sounding"], copied["sounding"]);
+            let mut expected = original.clone();
+            expected["note"] = copied["note"].clone();
+            if index == 1 {
+                expected["transitionCandidate"] = json!({"note":copy[2]["note"],"ascending":false});
+            }
+            assert_eq!(copied, &expected);
         }
         let pitches = [35, 30, 25, 35, 30, 25];
         check_preview(&mut host, &pasted, &pitches);
@@ -377,10 +387,16 @@ mod managed {
         for bar in [0, 1] {
             let loaded = notes(page, bar);
             assert_eq!(loaded.len(), 3);
-            for (loaded, saved) in loaded.into_iter().zip(notes(&pasted, bar)) {
+            for (index, (&loaded_note, saved)) in loaded.iter().zip(notes(&pasted, bar)).enumerate()
+            {
+                assert_ne!(loaded_note["note"], saved["note"]);
                 let mut expected = saved.clone();
-                expected["note"] = loaded["note"].clone();
-                assert_eq!(loaded, &expected);
+                expected["note"] = loaded_note["note"].clone();
+                if index == 1 {
+                    expected["transitionCandidate"] =
+                        json!({"note":loaded[2]["note"],"ascending":false});
+                }
+                assert_eq!(loaded_note, &expected);
             }
         }
         check_preview(&mut fresh, page, &pitches);

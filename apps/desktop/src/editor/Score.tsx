@@ -72,6 +72,7 @@ import {
   techniqueEdit,
   techniqueTarget,
   tieGesture,
+  transitionSelection,
 } from "./editor.ts";
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
@@ -374,6 +375,7 @@ interface Props {
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
   readonly onDynamicReady: (state: EditorState, attack: boolean, bar: boolean) => void;
   readonly onTieReady: (state: EditorState | null) => void;
+  readonly onTransitionReady: (state: EditorState | null) => void;
   readonly onTechniqueReady: (state: EditorState | null) => void;
   readonly onPassageReady: (state: EditorState | null) => void;
   readonly onEditingBlocked: (blocked: boolean) => void;
@@ -429,6 +431,7 @@ export function Score({
   revealHiddenDraft,
   onDynamicReady,
   onTieReady,
+  onTransitionReady,
   onTechniqueReady,
   onPassageReady,
   onEditingBlocked,
@@ -731,32 +734,33 @@ export function Score({
   );
 
   const toneInk = useCallback(
-    (target: EditorState, selected: string) => {
+    (target: EditorState, selected: string, paired = false, drawingView = target.view) => {
       if (!current || !acknowledgesDrawing(target) || targetHidden()) return undefined;
       const { measure, cell, event } = currentStop(target);
       const { cells, notes } = current.layout.geometry;
+      const visibleNote = notes.find(
+        ({ note, view, event: home, box }) =>
+          note === selected && view === drawingView && (paired || home === event) && box.width > 0 && box.height > 0,
+      );
       if (
+        !visibleNote ||
         !cells.some(
           (box) =>
             box.staff === target.page.staff &&
             box.voice === target.page.voice &&
             box.measure === measure &&
-            box.index === cell &&
-            box.event === event,
+            (paired || box.index === cell) &&
+            box.event === visibleNote.event,
         )
-      ) {
+      )
         return undefined;
-      }
-      return notes.find(
-        ({ note, view, event: home, box }) =>
-          note === selected && view === target.view && home === event && box.width > 0 && box.height > 0,
-      )?.box;
+      return visibleNote.box;
     },
     [acknowledgesDrawing, current, targetHidden],
   );
 
   const writtenPositionVisible = useCallback(
-    (target: EditorState, note: DynamicGesture["note"], requireUncovered = false) => {
+    (target: EditorState, note: DynamicGesture["note"], requireUncovered = false, paired = false) => {
       const outer = sheet.current;
       const inner = host.current;
       if (!outer || !inner || !current || targetHidden() || !acknowledgesDrawing(target)) return false;
@@ -779,7 +783,7 @@ export function Score({
         return !statusBox || x < statusBox.left || x >= statusBox.right || y < statusBox.top || y >= statusBox.bottom;
       };
       if (note !== null) {
-        const ink = toneInk(target, note);
+        const ink = toneInk(target, note, paired);
         return ink !== undefined && visible(ink);
       }
       const { measure } = currentStop(target);
@@ -793,6 +797,17 @@ export function Score({
     [acknowledgesDrawing, current, targetHidden, toneInk],
   );
 
+  const transitionPlaced = useCallback(
+    (target: EditorState, from: string, to: string) =>
+      !navigationPending() &&
+      writtenPositionVisible(target, from, true) &&
+      writtenPositionVisible(target, to, true, true) &&
+      (["staff", "tab"] as const).every(
+        (view) => toneInk(target, from, false, view) && toneInk(target, to, true, view),
+      ),
+    [navigationPending, toneInk, writtenPositionVisible],
+  );
+
   const syncWrittenTools = useCallback(() => {
     const attack = dynamicGesture(state, "mf");
     onDynamicReady(
@@ -802,7 +817,9 @@ export function Score({
     );
     const tie = tieGesture(state) ?? incomingTieGesture(state);
     onTieReady(tie && writtenPositionVisible(state, tie.edit[tie.endpoint]) ? state : null);
-  }, [writtenPositionVisible, onDynamicReady, onTieReady, state]);
+    const transition = transitionSelection(state);
+    onTransitionReady(transition && transitionPlaced(state, transition.from, transition.to) ? state : null);
+  }, [writtenPositionVisible, onDynamicReady, onTieReady, onTransitionReady, state, transitionPlaced]);
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
@@ -823,6 +840,9 @@ export function Score({
         return (
           target === marked && !navigationPending() && writtenPositionVisible(target, gesture.edit[gesture.endpoint])
         );
+      }
+      if (gesture.do === "transition") {
+        return target === marked && transitionPlaced(target, gesture.edit.from, gesture.edit.to);
       }
       const problem = target.problem;
       if (
@@ -853,6 +873,7 @@ export function Score({
       stage,
       targetHidden,
       writtenPositionVisible,
+      transitionPlaced,
     ],
   );
   useLayoutEffect(() => {
