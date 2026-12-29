@@ -748,6 +748,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
         | Command::SetVibrato { .. }
+        | Command::SetBend { .. }
         | Command::SetTremoloBarVibrato { .. }
         | Command::SetTransition { .. }
         | Command::SetSongMetadata { .. }
@@ -769,6 +770,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::PalmMuteChanged { .. }
         | CommandResult::ArticulationChanged { .. }
         | CommandResult::VibratoChanged { .. }
+        | CommandResult::BendChanged { .. }
         | CommandResult::TremoloBarVibratoChanged { .. }
         | CommandResult::WrittenPitchChanged { .. }
         | CommandResult::DurationChanged { .. }

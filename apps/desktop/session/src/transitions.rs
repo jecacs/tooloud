@@ -127,7 +127,7 @@ pub(crate) fn command(
 pub(crate) fn target() -> Refusal {
     refuse(
         "transitionTarget",
-        "Choose consecutive fretted tones on the same string in the active voice, with a matching direction.",
+        "A transition needs consecutive fretted tones without bends on the same string in the active voice, with a matching direction. Clear any transition on a tone before bending it.",
     )
 }
 

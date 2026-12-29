@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::ProjectResult;
 use crate::{
-    Answer, CallError, Host, Pitch, Stop, TransitionMark, Value, Vibrato, check_revision,
+    Answer, Bend, CallError, Host, Pitch, Stop, TransitionMark, Value, Vibrato, check_revision,
     documents::closed_session, revision,
 };
 
@@ -296,6 +296,8 @@ struct NoteFacts {
     written_override: Option<Pitch>,
     stop: Option<Stop>,
     midi: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bend: Option<Bend>,
 }
 
 impl NoteFacts {
@@ -315,6 +317,7 @@ impl NoteFacts {
                 fret: fingering.fret().get(),
             }),
             midi: note.midi(),
+            bend: note.bend().map(Bend::from),
         }
     }
 }

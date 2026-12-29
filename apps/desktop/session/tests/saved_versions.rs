@@ -1459,3 +1459,206 @@ fn prior_two_staff_restore_undo_repairs_the_empty_staff_when_initiated_from_b2()
 fn prior_two_staff_restore_keeps_b_when_voice_one_survives() {
     prior_two_staff_restore(true, true);
 }
+
+#[test]
+fn bend_comparison_caps_the_sample_and_restore_keeps_exact_interior_points() {
+    // All four heights take two digits and both interior times take two digits.
+    let earlier = json!([[0, 10], [31, 12], [81, 11], [100, 10]]);
+    let later = json!([[0, 10], [97, 12], [99, 11], [100, 10]]);
+    let library = Library::new();
+    let mut host = library.host();
+    let blank = example(&mut host, 1);
+    let attacks = (0..40).map(|index| json!({
+        "do":"insertFret",
+        "at":{"staff":blank["staff"],"voice":1,
+              "measure":blank["score"]["measures"][index / 8]["measure"],
+              "onset":if index % 2 == 0 {format!("{}", index % 8 / 2)} else {format!("{}/2", index % 8)}},
+        "value":{"base":"eighth","dots":0},"stop":{"string":1,"fret":3}
+    })).collect::<Vec<_>>();
+    let plain = submit(&mut host, &blank, 100, json!({"do":"edit","edits":attacks}));
+    let plain_save = save(&mut host, &plain, 101);
+    let slot = plain_save["project"]["id"].as_str().unwrap();
+    let mark_all = |page: &Json, shape: &Json| {
+        let edits = page["score"]["parts"][0]["staves"][0]["bars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|bar| bar["voices"][0]["cells"].as_array().unwrap())
+            .filter(|cell| cell["kind"] == "notes")
+            .map(|cell| json!({"do":"setBend","note":cell["notes"][0]["note"],"bend":shape}))
+            .collect::<Vec<_>>();
+        assert_eq!(edits.len(), 40);
+        json!({"do":"edit","edits":edits})
+    };
+    let first = submit(&mut host, &plain, 102, mark_all(&plain, &earlier));
+    let before = save(&mut host, &first, 103)["version"].clone();
+    let second = submit(&mut host, &first, 104, mark_all(&first, &later));
+    let head = save(&mut host, &second, 105)["version"].clone();
+    let first_note = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0";
+    let mut unmarked = plain.pointer(first_note).unwrap().clone();
+    unmarked.as_object_mut().unwrap().remove("tieCandidate");
+    let marked = second.pointer(first_note).unwrap();
+    assert_eq!(marked.to_string().len() - unmarked.to_string().len(), 41);
+    ok(
+        &mut host,
+        project(
+            &second,
+            json!({
+                "action":"closeProject","operation":operation(106),"discard":false
+            }),
+        ),
+    );
+    drop(host);
+
+    let mut reopened = library.host();
+    let launcher = example(&mut reopened, 2);
+    let page = open_slot(&mut reopened, &launcher, slot)["page"].clone();
+    let first_bend = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0/bend";
+    assert_eq!(page.pointer(first_bend), Some(&later));
+    let request = compare(&page, &head, &before, &head).to_string();
+    let response = reopened.answer(&request);
+    assert!(response.len() <= 64 * 1024, "{}", response.len());
+    assert_eq!(reopened.answer(&request), response);
+    let result: Json = serde_json::from_str(&response).unwrap();
+    let notes = &result["ok"]["notes"];
+    assert_eq!(result["ok"]["unchanged"], false);
+    assert_eq!(notes["changed"], 40);
+    assert_eq!(notes["omitted"], 8);
+    let sample = notes["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 32);
+    for row in sample {
+        let mut a = row["before"].clone();
+        let mut b = row["after"].clone();
+        assert_eq!(
+            a.as_object_mut().unwrap().remove("bend"),
+            Some(earlier.clone())
+        );
+        assert_eq!(
+            b.as_object_mut().unwrap().remove("bend"),
+            Some(later.clone())
+        );
+        assert_eq!(row["before"].to_string().len() - a.to_string().len(), 41);
+        assert_eq!(row["after"].to_string().len() - b.to_string().len(), 41);
+        assert_eq!(a["midi"], 67);
+        assert_eq!(a, b);
+    }
+    let plain_comparison = ok(
+        &mut reopened,
+        compare(&page, &head, &plain_save["version"], &head),
+    );
+    assert!(
+        plain_comparison["notes"]["sample"][0]["before"]
+            .get("bend")
+            .is_none()
+    );
+    assert_eq!(read(&mut reopened, &page), page);
+    let restore = restore_request(&page, slot, 107, &before, &head);
+    let restored = ok(&mut reopened, restore.clone());
+    assert_eq!(restored["page"].pointer(first_bend), Some(&earlier));
+    assert_eq!(restored["reply"]["change"]["kind"], "edited");
+    let undone = submit(&mut reopened, &restored["page"], 108, json!({"do":"undo"}));
+    assert_eq!(undone.pointer(first_bend), Some(&later));
+    let replayed = ok(&mut reopened, restore);
+    assert_eq!(replayed["reply"], restored["reply"]);
+    assert_eq!(replayed["page"], undone);
+    let redone = submit(&mut reopened, &undone, 109, json!({"do":"redo"}));
+    assert_eq!(redone.pointer(first_bend), Some(&earlier));
+    assert_eq!(ok(&mut reopened, list(&redone))["head"], head);
+}
+
+#[test]
+fn a_reopened_bend_operation_conflict_refuses_without_changing_the_receipt_or_score() {
+    use librecompose_project_core::{
+        Fingering, Fret, FrettedBend, KeySignature, LocalOffset, MeasurePosition, NoteInput,
+        NoteValue, StringNumber, VoiceSlot, WrittenValue,
+    };
+    use librecompose_project_io::{Edit, Intent};
+
+    let library = Library::new();
+    let slot = library.slot("1");
+    let seed = synthetic_project(Media::default());
+    let measure = seed.timeline().measures()[0].id();
+    let mut previous = Writer::create(&slot, seed, &[]).unwrap();
+    let insert = previous.request(
+        OperationId::new(1).unwrap(),
+        Intent::Edit(vec![Edit::InsertNote {
+            voice: VoiceSlot::new(StaffId::new(2).unwrap(), VoiceNumber::new(1).unwrap()),
+            at: MeasurePosition::new(measure, LocalOffset::ZERO),
+            value: WrittenValue::new(NoteValue::Quarter, 0).unwrap(),
+            input: NoteInput::Fret {
+                fingering: Fingering::new(StringNumber::new(1).unwrap(), Fret::new(3)),
+                key: KeySignature::new(0).unwrap(),
+            },
+        }]),
+    );
+    previous.submit(&insert).unwrap();
+    let note = previous
+        .current()
+        .unwrap()
+        .describe_notes()
+        .next()
+        .unwrap()
+        .note;
+    let rise = [[0, 0], [50, 4], [100, 4]];
+    let old_bend = previous.request(
+        OperationId::new(2).unwrap(),
+        Intent::Edit(vec![Edit::SetBend {
+            note,
+            bend: Some(FrettedBend::new(&rise).unwrap()),
+        }]),
+    );
+    let original_receipt = previous.submit(&old_bend).unwrap();
+    let saved = direct_save(&mut previous, 3);
+    previous.close_clean().unwrap();
+    drop(previous);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 1);
+    let page = open_slot(&mut host, &launcher, "1")["page"].clone();
+    let path = "/score/parts/0/staves/0/bars/0/voices/0/cells/0/notes/0";
+    let original = page.pointer(path).unwrap();
+    assert_eq!(original["bend"], json!(rise));
+    assert_eq!(page["canUndo"], false);
+    assert_eq!(page["canRedo"], false);
+    let history = ok(&mut host, list(&page));
+    assert_eq!(history["versions"], json!([saved]));
+    let release = json!([[0, 4], [100, 0]]);
+    let bend = json!({"do":"setBend","note":original["note"],"bend":release});
+    let refret = json!({"do":"changeFret","note":original["note"],"stop":{"string":1,"fret":4}});
+    let collision = |edits| {
+        json!({
+            "call":"submit",
+            "intent":{"session":page["score"]["session"],"expected":page["score"]["revision"],
+                      "operation":operation(2),"action":{"do":"edit","edits":edits}},
+            "page":page_request()
+        })
+    };
+    let single = collision(vec![bend.clone()]);
+    let mut stale = single.clone();
+    stale["intent"]["expected"] = json!(old_bend.expected.get().to_string());
+    let current = ok(&mut host, stale);
+    assert_eq!(current["reply"]["result"], "stale");
+    assert_eq!(current["page"], page);
+
+    for request in [single, collision(vec![refret.clone(), bend.clone()])] {
+        let reply = ok(&mut host, request);
+        assert_eq!(reply["reply"]["result"], "refused");
+        assert_eq!(reply["reply"]["refusal"]["reason"], "operationConflict");
+        assert_eq!(reply["page"], page);
+    }
+    error(&mut host, collision(vec![refret]), "operationConflict");
+    assert_eq!(read(&mut host, &page), page);
+    assert_eq!(ok(&mut host, list(&page)), history);
+
+    let fresh = edit(&mut host, &page, 4, bend);
+    assert_eq!(fresh.pointer(path).unwrap()["bend"], release);
+    assert_eq!(fresh["canUndo"], true);
+    let undone = submit(&mut host, &fresh, 5, json!({"do":"undo"}));
+    assert_eq!(undone.pointer(path), Some(original));
+    assert_eq!(undone["canUndo"], false);
+    assert_eq!(undone["canRedo"], true);
+    assert_eq!(ok(&mut host, list(&undone))["head"], saved);
+    ok(&mut host, close_request(&undone, 6, false));
+    let writer = Writer::open(&slot).unwrap();
+    assert_eq!(writer.lookup(&old_bend).unwrap(), Some(original_receipt));
+}

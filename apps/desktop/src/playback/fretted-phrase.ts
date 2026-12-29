@@ -29,7 +29,9 @@ export function readTransition(hold: object, lastIndex: number): PreviewTransiti
 }
 
 function hasExclusiveExpression(hold: PreviewHold): boolean {
-  return hold.dead === true || hold.vibrato !== undefined || hold.tremoloBarVibrato !== undefined;
+  return (
+    hold.dead === true || hold.vibrato !== undefined || hold.tremoloBarVibrato !== undefined || hold.bend !== undefined
+  );
 }
 
 export function validateTransitions(holds: readonly PreviewHold[]): void {

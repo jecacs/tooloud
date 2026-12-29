@@ -13,9 +13,9 @@ use crate::transition::{TransitionTiming, TransitionTone};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
-    FrettedArticulation, FrettedNote, FrettedTransition, FrettedVibrato, GraceEvent, GraceEventId,
-    GraceKind, InstrumentAssignment, LocalOffset, MeasurePosition, MeasureRef, Note, NoteContent,
-    NoteId, NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId,
+    FrettedArticulation, FrettedBend, FrettedNote, FrettedTransition, FrettedVibrato, GraceEvent,
+    GraceEventId, GraceKind, InstrumentAssignment, LocalOffset, MeasurePosition, MeasureRef, Note,
+    NoteContent, NoteId, NoteInput, NoteRef, Part, PartId, Rejection, Score, SpelledPitch, StaffId,
     StringNumber, StructureError, Tie, TransitionKind, ValueError, Voice, VoiceSlot, WrittenValue,
 };
 
@@ -83,9 +83,17 @@ impl Draft<'_> {
                 let notes = contents.iter().map(|&content| {
                     let note = Note::new(issue(identities)?, content);
                     checked(part.id(), part.instrument(), note).map_err(|error| match error {
-                        // The note does not exist yet, so its provisional ID stays private.
+                        // Failed bend and tremolo-bar placements must not expose
+                        // the provisional note ID discarded by insert_event.
+                        EditError::InvalidBendTarget(_) => Rejection::PlacedBendTarget,
+                        EditError::BendPitchOutOfRange(_) => Rejection::PlacedBendPitchOutOfRange,
                         EditError::ConflictingFrettedMarks(_) if tremolo_bar_vibrato.is_some() => {
                             Rejection::TremoloBarVibratoTarget
+                        }
+                        EditError::ConflictingFrettedMarks(_)
+                            if matches!(content, NoteContent::Fretted(tone) if tone.bend().is_some()) =>
+                        {
+                            Rejection::PlacedBendConflictingMarks
                         }
                         other => Rejection::Note(other),
                     })
@@ -279,6 +287,20 @@ impl Draft<'_> {
         )
     }
 
+    /// Assigns a written bend to one stopped tone in an ordinary event.
+    pub(super) fn set_bend(
+        &mut self,
+        note: NoteId,
+        bend: Option<FrettedBend>,
+    ) -> Result<(), Rejection> {
+        self.change_fretted_mark(
+            note,
+            CommandResult::BendChanged { note },
+            Rejection::BendOnGrace(note),
+            |fretted| Ok(fretted.with_bend(bend)),
+        )
+    }
+
     /// Assigns a shared written gesture to one existing ordinary attack.
     pub(super) fn set_tremolo_bar_vibrato(
         &mut self,
@@ -393,15 +415,20 @@ impl Draft<'_> {
         .map_err(Rejection::Note)?;
         let changed = note != current;
         if changed {
-            let conflict = match note.tie_pitch() {
+            let tie_pitch = note.tie_pitch();
+            let conflict = match tie_pitch {
                 TiePitch::Dead => Some(StructureError::DeadTie(id)),
                 TiePitch::Vibrato => Some(StructureError::VibratoTie(id)),
+                TiePitch::Bend => Some(StructureError::BendTie(id)),
                 TiePitch::Pitched(_) | TiePitch::Percussion => None,
             };
             if let Some(error) = conflict
                 && self.has_tie(id)
             {
                 return Err(invalid_tie(error));
+            }
+            if matches!(tie_pitch, TiePitch::Bend) && self.transitions.contains_note(id) {
+                return Err(Rejection::TransitionTarget);
             }
         }
         let measure = match home {
@@ -1054,6 +1081,7 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
         | Command::SetVibrato { .. }
+        | Command::SetBend { .. }
         | Command::SetTremoloBarVibrato { .. }
         | Command::SetTransition { .. } => command.clone(),
         // These name what they act on by its identity alone.

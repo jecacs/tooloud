@@ -85,7 +85,8 @@ export function passageTarget(
         (note.letRing && command !== "setLetRing") ||
         (note.palmMute && command !== "setPalmMute") ||
         (note.articulation && command !== note.articulation) ||
-        note.vibrato
+        note.vibrato ||
+        note.bend
       ) {
         return "Clear conflicting marks before applying a different technique.";
       }

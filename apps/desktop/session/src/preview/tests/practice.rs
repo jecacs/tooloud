@@ -1553,3 +1553,44 @@ fn running_click_keeps_the_existing_loop_bar_limit() {
     let refused = scoped_click(&mut host, &page, 48_000, 1, Some(65), "both");
     assert_eq!(refused["error"]["reason"], "previewLoop", "{refused}");
 }
+
+#[test]
+fn a_bend_wholly_outside_a_loop_refuses_compatibility() {
+    use librecompose_project_core::{FrettedBend, NoteContent};
+
+    let timeline = short_timeline(&[4, 3], &[(3, 10), (13, 10), (1, 1), (1, 2), (4, 1)]);
+    let stopped = fretted(2, Step::G, 1, 3);
+    let NoteContent::Fretted(tone) = stopped.content() else {
+        unreachable!()
+    };
+    let bend = FrettedBend::new(&[[0, 4], [100, 0]]).unwrap();
+    let bent = Note::new(
+        stopped.id(),
+        NoteContent::Fretted(tone.with_bend(Some(bend))),
+    );
+    let score = |outside: Note| {
+        project(
+            timeline.clone(),
+            &[part(
+                1,
+                InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+                &[voice(
+                    1,
+                    [
+                        event(1, 1, 1, NoteValue::Quarter, &[fretted(1, Step::E, 1, 0)]),
+                        event(2, 2, 1, NoteValue::Quarter, &[outside]),
+                    ],
+                )],
+            )],
+            &[],
+        )
+    };
+    let (mut plain, page) = open(score(stopped), 2);
+    assert_eq!(
+        scoped(&mut plain, &page, 44_100, 100, 1, Some(1))["ok"]["practice"]["mode"],
+        "compatibility"
+    );
+    let (mut marked, page) = open(score(bent), 2);
+    let refusal = scoped(&mut marked, &page, 44_100, 100, 1, Some(1));
+    assert_eq!(refusal["error"]["reason"], "previewShortHold", "{refusal}");
+}

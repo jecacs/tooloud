@@ -1,4 +1,5 @@
-import { isTransitionKind, type NoteBase, type Pitch, type WrittenValue } from "@too-loud/notation-adapter";
+import { isBend, isTransitionKind, type NoteBase, type Pitch, type WrittenValue } from "@too-loud/notation-adapter";
+import { bendPeak } from "../editor/bend.ts";
 import { validPitch } from "../editor/tuning.ts";
 import { CallError } from "./port.ts";
 import {
@@ -108,8 +109,10 @@ function pitch(value: unknown): value is Pitch {
 }
 
 function noteFacts(value: unknown): value is SavedNoteFacts {
-  if (!record(value) || Object.keys(value).length !== 12 || !location(value)) return false;
-  const { stop, written, writtenOverride, midi } = value;
+  if (!record(value) || !location(value)) return false;
+  const hasBend = Object.hasOwn(value, "bend");
+  if (Object.keys(value).length !== (hasBend ? 13 : 12)) return false;
+  const { stop, written, writtenOverride, midi, bend } = value;
   return (
     entity(value.part) &&
     entity(value.event) &&
@@ -117,7 +120,14 @@ function noteFacts(value: unknown): value is SavedNoteFacts {
     (writtenOverride === null || (written !== null && pitch(writtenOverride))) &&
     (stop === null ||
       (record(stop) && Object.keys(stop).length === 2 && integer(stop.string, 1, 255) && integer(stop.fret, 0, 255))) &&
-    (written !== null ? integer(midi, 0, 127) : stop === null && (midi === null || integer(midi, 0, 127)))
+    (written !== null ? integer(midi, 0, 127) : stop === null && (midi === null || integer(midi, 0, 127))) &&
+    (!hasBend ||
+      (written !== null &&
+        record(stop) &&
+        integer(stop.fret, 1, 255) &&
+        typeof midi === "number" &&
+        isBend(bend) &&
+        midi + bendPeak(bend) / 2 <= 127))
   );
 }
 

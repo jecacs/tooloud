@@ -12,10 +12,10 @@ use std::fmt;
 
 use crate::{
     Alteration, Anchor, Clef, ClipId, Dynamic, EditError, EventId, Fingering, FrettedArticulation,
-    FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment, KeySignature,
-    LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId, Occurrence,
-    OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition, ProjectId,
-    ProposalId, RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata,
+    FrettedBend, FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment,
+    KeySignature, LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId,
+    Occurrence, OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition,
+    ProjectId, ProposalId, RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata,
     SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber, StructureError,
     TempoError, TempoMark, TimeSignature, TrackId, TransactionId, TransitionKind, ValueError,
     VoiceNumber, VoiceSlot, WrittenValue,
@@ -211,6 +211,15 @@ pub enum Command {
         note: NoteId,
         /// The written strength, or `None` to remove it.
         vibrato: Option<FrettedVibrato>,
+    },
+    /// Sets, replaces or clears a bend on one stopped fretted tone. Clear
+    /// competing marks or links first. Only accepted in a trusted, local
+    /// [`Action::Edit`].
+    SetBend {
+        /// The existing note to mark or clear.
+        note: NoteId,
+        /// The written curve, or `None` to remove it.
+        bend: Option<FrettedBend>,
     },
     /// Sets, replaces or clears written tremolo-bar vibrato on an ordinary
     /// fretted attack. Only accepted in a trusted, local [`Action::Edit`].
@@ -758,6 +767,11 @@ pub enum CommandResult {
         /// The note.
         note: NoteId,
     },
+    /// The note's bend was set, replaced or cleared.
+    BendChanged {
+        /// The note.
+        note: NoteId,
+    },
     /// The attack's written tremolo-bar vibrato was set, replaced or cleared.
     TremoloBarVibratoChanged {
         /// The event.
@@ -1094,6 +1108,12 @@ pub enum Rejection {
     Value(ValueError),
     /// The requested note cannot exist on the instrument.
     Note(EditError),
+    /// A newly placed bend needs a playable stopped pitch.
+    PlacedBendTarget,
+    /// A newly placed bend would raise the pitch above MIDI 127.
+    PlacedBendPitchOutOfRange,
+    /// A newly placed tone would carry both a bend and another mark.
+    PlacedBendConflictingMarks,
     /// Let ring can only be assigned to an ordinary note.
     LetRingOnGrace(NoteId),
     /// Palm mute can only be assigned to an ordinary note.
@@ -1102,6 +1122,8 @@ pub enum Rejection {
     ArticulationOnGrace(NoteId),
     /// Written vibrato applies only to ordinary fretted notes.
     VibratoOnGrace(NoteId),
+    /// A bend applies only to ordinary fretted notes.
+    BendOnGrace(NoteId),
     /// This edit cannot assign or retain a tremolo-bar gesture on the target.
     TremoloBarVibratoTarget,
     /// The note's string cannot play the written pitch. These stops can,
@@ -1324,6 +1346,18 @@ impl fmt::Display for Rejection {
             }
             Self::VibratoOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry vibrato")
+            }
+            Self::BendOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry a bend")
+            }
+            Self::PlacedBendTarget => {
+                formatter.write_str("a placed bend needs a playable stopped pitch")
+            }
+            Self::PlacedBendPitchOutOfRange => {
+                formatter.write_str("a placed bend would exceed MIDI 127")
+            }
+            Self::PlacedBendConflictingMarks => {
+                formatter.write_str("a placed tone with a bend cannot carry another mark")
             }
             Self::TremoloBarVibratoTarget => formatter
                 .write_str("tremolo-bar vibrato requires an ordinary sounding fretted attack"),

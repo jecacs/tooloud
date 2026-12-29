@@ -16,7 +16,7 @@ A tremolo-bar gesture belongs to the whole attack on one staff and voice. It can
 
 Select an individual fretted tone to target its attack. An open string qualifies. A chord may include Dead notes if at least one tone sounds. Before turning the last sounding tone into a Dead note or removing it while only Dead siblings would remain, clear the shared gesture. Deleting the sole remaining tone removes its event and the gesture together.
 
-No member of the marked attack can be tied, including a member whose tie branches. Remove existing ties before adding the shared gesture. Clear the gesture before tying a tone. A rest, empty time, grace note, pitched-only part, percussion part or range selection cannot receive this edit.
+No member of the marked attack can be tied, including a member whose tie branches. Remove existing ties and [bends](bend.md) before adding the shared gesture. Clear the gesture before tying a tone. A rest, empty time, grace note, pitched-only part, percussion part or range selection cannot receive this edit.
 
 Changing the duration, editing a stop or retuning a supported guitar keeps a valid gesture. Each written repeat uses the same authored attack. A copy receives a fresh event identity and preserves the captured width independently of later edits to the source. Beat and measure pastes preserve the gesture once per attack and retain the established overlap, tie and replacement checks.
 

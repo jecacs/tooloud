@@ -93,6 +93,8 @@ impl<'a> Ties<'a> {
             .flat_map(|voice| voice.events().windows(2))
             .filter_map(|pair| self.matches(&pair[0], &pair[1]))
             .flatten()
+            .filter(|(from, to)| !bent(from) && !bent(to))
+            .map(|(from, to)| (from.id(), to.id()))
             .collect();
         let mut endpoints = self.transition_endpoints().peekable();
         if !candidates.is_empty() && endpoints.peek().is_some() {
@@ -156,7 +158,7 @@ impl<'a> Ties<'a> {
             && self.can_add()
             && let Some(next) = events.get(index + 1)
             && let Some(mut links) = self.matches(&events[index], next)
-            && links.any(|link| link == (from, to))
+            && links.any(|(source, target)| (source.id(), target.id()) == (from, to))
             && !self.transition_endpoints().any(|id| id == from || id == to)
         {
             return Ok(Command::AddTie {
@@ -188,7 +190,7 @@ impl<'a> Ties<'a> {
         &'b self,
         first: &'b Event,
         second: &'b Event,
-    ) -> Option<impl Iterator<Item = (NoteId, NoteId)> + 'b> {
+    ) -> Option<impl Iterator<Item = (&'b Note, &'b Note)> + 'b> {
         if !self.contiguous(first, second) || first.is_rest() || second.is_rest() {
             return None;
         }
@@ -196,9 +198,9 @@ impl<'a> Ties<'a> {
         let mut strings = HashMap::new();
         for note in second.notes() {
             if let Some(midi) = pitched_midi(note) {
-                unique(&mut pitches, midi, note.id());
+                unique(&mut pitches, midi, note);
                 if let Some(stop) = note.fingering() {
-                    unique(&mut strings, (midi, stop.string()), note.id());
+                    unique(&mut strings, (midi, stop.string()), note);
                 }
             }
         }
@@ -216,7 +218,7 @@ impl<'a> Ties<'a> {
                 .flatten()?;
             // Choose the matching tone before checking occupancy. A populated
             // same-string destination must never redirect a tie to a unison.
-            (!self.incoming.contains_key(&to)).then_some((from, to))
+            (!self.incoming.contains_key(&to.id())).then_some((note, to))
         }))
     }
 
@@ -254,6 +256,10 @@ fn pitched_midi(note: &Note) -> Option<u8> {
         }
         _ => note.sounding().map(|pitch| pitch.midi()),
     }
+}
+
+fn bent(note: &Note) -> bool {
+    matches!(note.content(), NoteContent::Fretted(fretted) if fretted.bend().is_some())
 }
 
 fn unique<K: Eq + Hash, V>(map: &mut HashMap<K, Option<V>>, key: K, value: V) {

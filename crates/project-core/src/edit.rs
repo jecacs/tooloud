@@ -72,6 +72,10 @@ pub enum EditError {
     WrongInstrumentKind,
     /// The same fretted tone would carry more than one mark.
     ConflictingFrettedMarks(NoteId),
+    /// A bend requires a playable stopped pitch.
+    InvalidBendTarget(NoteId),
+    /// The bend would send the note's pitch above MIDI 127.
+    BendPitchOutOfRange(NoteId),
     /// The instrument does not have the requested string.
     StringNotOnInstrument {
         /// The requested string.
@@ -113,6 +117,12 @@ impl fmt::Display for EditError {
                 formatter,
                 "fretted note {note:?} can carry only one mark. Clear the existing mark first."
             ),
+            Self::InvalidBendTarget(note) => {
+                write!(formatter, "a bend on note {note:?} needs a playable stopped pitch")
+            }
+            Self::BendPitchOutOfRange(note) => {
+                write!(formatter, "a bend on note {note:?} would exceed MIDI 127")
+            }
             Self::StringNotOnInstrument {
                 string,
                 string_count,
@@ -161,13 +171,15 @@ impl Project {
     /// spelling and any written override. Otherwise `key` spells the new pitch
     /// and the override, which named the old pitch, is dropped. The project is
     /// not changed. The cost is one search for the note.
+    /// An existing bend stays attached and must fit the new stopped pitch.
     ///
     /// # Errors
     ///
     /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
     /// [`EditError::StringNotOnInstrument`], [`EditError::FretOutOfRange`],
     /// [`EditError::UnrepresentableSoundingPitch`] or
-    /// [`EditError::UnrepresentableWrittenPitch`].
+    /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
+    /// or [`EditError::BendPitchOutOfRange`].
     pub fn propose_fret_edit(
         &self,
         note: NoteId,
@@ -200,8 +212,9 @@ impl Project {
     /// # Errors
     ///
     /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
-    /// [`EditError::UnrepresentableSoundingPitch`] or
-    /// [`EditError::UnrepresentableWrittenPitch`].
+    /// [`EditError::UnrepresentableSoundingPitch`],
+    /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
+    /// or [`EditError::BendPitchOutOfRange`].
     pub fn propose_written_pitch(
         &self,
         note: NoteId,
@@ -232,8 +245,9 @@ impl Project {
     ///
     /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
     /// [`EditError::UnrepresentableSoundingPitch`],
-    /// [`EditError::StringNotOnInstrument`], [`EditError::StringCannotPlay`] or
-    /// [`EditError::UnrepresentableWrittenPitch`].
+    /// [`EditError::StringNotOnInstrument`], [`EditError::StringCannotPlay`],
+    /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
+    /// or [`EditError::BendPitchOutOfRange`].
     pub fn propose_written_pitch_on(
         &self,
         note: NoteId,
@@ -582,7 +596,8 @@ fn drop_invalid_override(instrument: &FrettedInstrument, note: Note) -> Note {
 }
 
 /// Checks that an instrument can show a note: its content kind matches, its
-/// string or percussion sound exists, and its written pitch is representable.
+/// string or percussion sound exists, its written pitch is representable and
+/// any bend fits the stopped pitch.
 /// Returns the note unchanged.
 pub(crate) fn checked(
     part: PartId,
@@ -718,6 +733,8 @@ fn edit_error(error: StructureError) -> EditError {
         },
         StructureError::NoteInstrumentMismatch { .. } => EditError::WrongInstrumentKind,
         StructureError::ConflictingFrettedMarks(note) => EditError::ConflictingFrettedMarks(note),
+        StructureError::InvalidBendTarget(note) => EditError::InvalidBendTarget(note),
+        StructureError::BendPitchOutOfRange(note) => EditError::BendPitchOutOfRange(note),
         StructureError::UnknownPercussionSound { sound, .. } => {
             EditError::UnknownPercussionSound(sound)
         }

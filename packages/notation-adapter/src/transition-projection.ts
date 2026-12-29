@@ -9,6 +9,7 @@ import {
   type TransitionKind,
   type TransitionLink,
 } from "./contract.ts";
+import { playableStop } from "./fretted-projection.ts";
 import {
   checkedWrittenEnd,
   compare,
@@ -62,24 +63,10 @@ function marked(note: NoteView): boolean {
   );
 }
 
-const steps = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 } as const;
-
 function tone(note: NoteView, cell: Attack, instrument: Fretted) {
-  const { stop, midi, written, sounding, percussion } = note;
+  const stop = playableStop(note, instrument);
   if (
     !stop ||
-    !written ||
-    !sounding ||
-    percussion !== null ||
-    midi === null ||
-    ![stop.string, stop.fret, midi, instrument.capo, instrument.highestFret].every(Number.isInteger) ||
-    stop.string < 1 ||
-    stop.fret < 0 ||
-    midi < 0 ||
-    midi > 127 ||
-    instrument.capo < 0 ||
-    stop.fret + instrument.capo > instrument.highestFret ||
-    !Array.isArray(instrument.strings) ||
     note.tieFrom ||
     note.tieTo ||
     note.tieEndpoint ||
@@ -87,21 +74,12 @@ function tone(note: NoteView, cell: Attack, instrument: Fretted) {
     note.letRing ||
     note.articulation ||
     note.vibrato ||
+    Object.hasOwn(note, "bend") ||
     cell.tremoloBarVibrato ||
     cell.notes.some((other) => other !== note && other.stop?.string === stop.string)
   )
     return;
-  const wire = instrument.strings[stop.string - 1];
-  if (
-    wire?.string !== stop.string ||
-    !Number.isInteger(wire.midi) ||
-    wire.midi < 0 ||
-    wire.midi > 127 ||
-    wire.midi + instrument.capo + stop.fret !== midi ||
-    (sounding.octave + 1) * 12 + steps[sounding.step] + sounding.alteration !== midi
-  )
-    return;
-  return { string: stop.string, midi };
+  return stop;
 }
 
 interface Place {

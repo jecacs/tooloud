@@ -8,10 +8,10 @@ use crate::identity::IdentitySequence;
 use crate::score::{GraceNoteInContext, NoteInContext, TieEnd, TieShape};
 use crate::validation::{note_facts, validate};
 use crate::{
-    Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, FrettedVibrato, GraceEventId,
-    GraceKind, KeySignature, LocalOffset, MeasureGap, MeasureId, MeasurePosition, Media, NoteId,
-    Occurrence, OrdinaryLength, PartId, PercussionSoundId, ProjectId, Rational, Score,
-    SpelledPitch, StaffId, StructureError, Timeline, ValueError, VoiceSlot, WrittenValue,
+    Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, FrettedBend, FrettedVibrato,
+    GraceEventId, GraceKind, KeySignature, LocalOffset, MeasureGap, MeasureId, MeasurePosition,
+    Media, NoteId, Occurrence, OrdinaryLength, PartId, PercussionSoundId, ProjectId, Rational,
+    Score, SpelledPitch, StaffId, StructureError, Timeline, ValueError, VoiceSlot, WrittenValue,
 };
 
 /// A playability or mapping finding about musical data that is valid and kept
@@ -1105,6 +1105,8 @@ pub enum DescribedContent {
         articulation: Option<FrettedArticulation>,
         /// The written vibrato of the tone, if any.
         vibrato: Option<FrettedVibrato>,
+        /// The written bend of this tone, when present.
+        bend: Option<FrettedBend>,
     },
     /// A note on a non-fretted pitched instrument (piano, clarinet, ...).
     Pitched {
@@ -1189,6 +1191,14 @@ impl NoteDescription {
     pub fn vibrato(&self) -> Option<FrettedVibrato> {
         match self.content {
             DescribedContent::Fretted { vibrato, .. } => vibrato,
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
+    /// Returns the written bend of this ordinary fretted note, if any.
+    pub fn bend(&self) -> Option<FrettedBend> {
+        match self.content {
+            DescribedContent::Fretted { bend, .. } => bend,
             DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
         }
     }

@@ -32,7 +32,7 @@ A link sounds only when both notes fall in the playback range. Start at the seco
 
 Select the source tone. The next event must start exactly as the first ends, on the same staff and in the same voice of a linear score. The notes can meet inside a bar or across a single bar line. The destination must use the same physical string. Both stops must be playable and agree with the sounding pitches. Another string in the destination chord cannot take its place. A gap, rest, intervening grace note or repeated pitch prevents the connection.
 
-Clear a tie, Let ring, Palm mute, articulation or note vibrato on either endpoint first. A shared [tremolo-bar gesture](tremolo-bar-vibrato.md) affects the entire attack and must be cleared on either event. An independent tone in a chord can keep its own mark.
+Clear a tie, Let ring, Palm mute, articulation, [bend](bend.md) or note vibrato on either endpoint first. A shared [tremolo-bar gesture](tremolo-bar-vibrato.md) affects the entire attack and must be cleared on either event. An independent tone in a chord can keep its own mark.
 
 ## Cross a bar line
 

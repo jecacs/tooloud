@@ -11,7 +11,7 @@ The wave above the music indicates vibrato at that position. For a chord, select
 
 ## Which tones qualify
 
-Select one fretted note with written duration. An open string qualifies. A rest, grace note, tied tone or passage selection cannot receive this edit. Remove a tie before adding vibrato, or clear vibrato before tying the note. Clear Let ring, Palm mute or an articulation before adding vibrato to the same tone. A different tone in the chord can keep its own technique.
+Select one fretted note with written duration. An open string qualifies. A rest, grace note, tied tone or passage selection cannot receive this edit. Remove a tie before adding vibrato, or clear vibrato before tying the note. Clear Let ring, Palm mute, a [bend](bend.md) or an articulation before adding vibrato to the same tone. A different tone in the chord can keep its own technique.
 
 Fret, pitch, written spelling and supported tuning edits retain the mark. Copying music preserves the width and gives the copied tone its own identity. The mark is part of the written score. Each repeat of an event shares the same authored note.
 
@@ -23,7 +23,7 @@ The command changes one existing note under the current revision. Repeating its 
 
 If you switch tabs before the editor sends a queued vibrato change, the change expires. Once the editor sends it, wait for the result before switching or closing that score. If the editor asks about a missing reply, Enter retries the same operation. Escape ends the prompt and checks the current score. A change already accepted by the project may still appear.
 
-This edit is local to the score editor. It grants no new automation rights. [Tremolo-bar vibrato](tremolo-bar-vibrato.md) belongs to the whole attack and can coexist with a note mark. A [qualifying GP7 or GPX file](gp-vibrato.md) retains the mark on each written occurrence. Clear a [slide, Hammer-on or Pull-off](fretted-transitions.md) before applying vibrato to one of its endpoints.
+This edit is local to the score editor. It grants no new automation rights. [Tremolo-bar vibrato](tremolo-bar-vibrato.md) belongs to the whole attack and can coexist with note vibrato. A [qualifying GP7 or GPX file](gp-vibrato.md) retains the mark on each written occurrence. Clear a [slide, Hammer-on or Pull-off](fretted-transitions.md) before applying vibrato to one of its endpoints.
 
 ## File compatibility
 

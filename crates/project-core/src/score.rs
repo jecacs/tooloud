@@ -21,9 +21,10 @@ use std::sync::Arc;
 
 use crate::media::bounded;
 use crate::{
-    EventId, Fingering, FrettedTransition, GraceEventId, InstrumentAssignment, KeySignature,
-    LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId, PercussionSoundId,
-    SpelledPitch, StaffId, StructureError, Transposition, ValueError, WrittenValue,
+    EventId, Fingering, FrettedBend, FrettedTransition, GraceEventId, InstrumentAssignment,
+    KeySignature, LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId,
+    PercussionSoundId, SpelledPitch, StaffId, StructureError, Transposition, ValueError,
+    WrittenValue,
 };
 
 /// A musical clef attached to a staff.
@@ -379,6 +380,8 @@ impl Tie {
             (_, TiePitch::Dead) => Err(StructureError::DeadTie(self.to)),
             (TiePitch::Vibrato, _) => Err(StructureError::VibratoTie(self.from)),
             (_, TiePitch::Vibrato) => Err(StructureError::VibratoTie(self.to)),
+            (TiePitch::Bend, _) => Err(StructureError::BendTie(self.from)),
+            (_, TiePitch::Bend) => Err(StructureError::BendTie(self.to)),
             (TiePitch::Percussion, _) | (_, TiePitch::Percussion) => {
                 Err(StructureError::PercussionTie {
                     from: self.from,
@@ -410,6 +413,7 @@ pub(crate) enum TiePitch {
     Percussion,
     Dead,
     Vibrato,
+    Bend,
 }
 
 /// Where one note of a tie sits: its measure, the length that measure holds,
@@ -1215,6 +1219,9 @@ pub(crate) fn supports_tremolo_bar_vibrato(notes: impl IntoIterator<Item = NoteC
         let NoteContent::Fretted(note) = content else {
             return false;
         };
+        if note.bend().is_some() {
+            return false;
+        }
         sounding |= note.articulation() != Some(FrettedArticulation::Dead);
     }
     sounding
@@ -1254,6 +1261,7 @@ pub struct FrettedNote {
     palm_mute: bool,
     articulation: Option<FrettedArticulation>,
     vibrato: Option<FrettedVibrato>,
+    bend: Option<FrettedBend>,
 }
 
 impl FrettedNote {
@@ -1267,6 +1275,7 @@ impl FrettedNote {
             palm_mute: false,
             articulation: None,
             vibrato: None,
+            bend: None,
         }
     }
 
@@ -1329,6 +1338,17 @@ impl FrettedNote {
     /// Returns the note's written vibrato, if any.
     pub const fn vibrato(self) -> Option<FrettedVibrato> {
         self.vibrato
+    }
+
+    /// Sets or clears a written bend. Project validation checks the stop and
+    /// requires an ordinary tone without competing marks or links.
+    pub const fn with_bend(self, bend: Option<FrettedBend>) -> Self {
+        Self { bend, ..self }
+    }
+
+    /// Returns the note's written bend, if any.
+    pub const fn bend(self) -> Option<FrettedBend> {
+        self.bend
     }
 
     /// Changes the stop while retaining the pitch and its written spelling.
@@ -1535,6 +1555,7 @@ impl Note {
             NoteContent::Fretted(note) => match note.articulation() {
                 Some(FrettedArticulation::Dead) => TiePitch::Dead,
                 _ if note.vibrato().is_some() => TiePitch::Vibrato,
+                _ if note.bend().is_some() => TiePitch::Bend,
                 _ => TiePitch::Pitched(note.sounding().midi()),
             },
             NoteContent::Pitched(note) => TiePitch::Pitched(note.sounding().midi()),

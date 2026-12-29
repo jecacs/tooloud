@@ -254,6 +254,7 @@ fn expected_g1() -> NoteDescription {
             palm_mute: false,
             articulation: None,
             vibrato: None,
+            bend: None,
         },
         diagnostics: Vec::new(),
     }
@@ -273,6 +274,7 @@ fn g1_at_fret_two() -> NoteDescription {
             palm_mute: false,
             articulation: None,
             vibrato: None,
+            bend: None,
         },
         ..expected_g1()
     }
@@ -566,6 +568,7 @@ fn g1_at(fret: u8, sounding: SpelledPitch, written: SpelledPitch, midi: u8) -> N
             palm_mute: false,
             articulation: None,
             vibrato: None,
+            bend: None,
         },
         ..expected_g1()
     }
@@ -594,6 +597,7 @@ fn b3_on_beat_two(event: EventId, note: NoteId) -> NoteDescription {
             palm_mute: false,
             articulation: None,
             vibrato: None,
+            bend: None,
         },
         ..expected_g1()
     }
@@ -2684,6 +2688,7 @@ mod history {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -2705,6 +2710,7 @@ mod history {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -2719,6 +2725,7 @@ mod history {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..c_sharp.clone()
         };
@@ -3102,6 +3109,7 @@ mod batches {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -3560,6 +3568,7 @@ mod events {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -3661,6 +3670,7 @@ mod events {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -3814,6 +3824,7 @@ mod events {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -4055,6 +4066,7 @@ mod shared_example {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..chord_e4.clone()
         };
@@ -4201,6 +4213,7 @@ mod written_pitch {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };
@@ -4314,6 +4327,7 @@ mod written_pitch {
                 palm_mute: false,
                 articulation: None,
                 vibrato: None,
+                bend: None,
             },
             ..expected_g1()
         };

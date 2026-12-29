@@ -455,6 +455,8 @@ impl Session {
                         action,
                     };
                     let retuning = retune::is_request(&intent.action);
+                    let sets_bend = matches!(&intent.action, Action::Edit { edits }
+                        if edits.iter().any(|edit| matches!(edit, Edit::SetBend(_))));
                     let result = if retuning {
                         retune::submit(&mut self.editor, request.clone())
                     } else {
@@ -554,6 +556,14 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_)) if sets_bend => {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "bendStorageLimit",
+                                "This edit exceeds a local project limit. Remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::Limit(_)) if retuning => {
                             self.editor.ensure_available()?;
                             return Ok((
@@ -598,6 +608,7 @@ impl Session {
                         }
                         Err(librecompose_project_io::Error::OperationConflict)
                             if retuning
+                                || sets_bend
                                 || structure::is_request(&intent.action)
                                 || matches!(
                                     intent.action,
@@ -964,6 +975,10 @@ impl Session {
             Edit::SetVibrato(VibratoEdit { note, vibrato }) => Command::SetVibrato {
                 note: self.note(note)?,
                 vibrato: vibrato.map(Into::into),
+            },
+            Edit::SetBend(BendEdit { note, bend }) => Command::SetBend {
+                note: self.note(note)?,
+                bend: bend.map(|bend| bend.0),
             },
             Edit::SetTremoloBarVibrato(TremoloBarVibratoEdit { event, vibrato }) => {
                 Command::SetTremoloBarVibrato {

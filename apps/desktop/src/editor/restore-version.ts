@@ -1,4 +1,13 @@
-import type { BarView, Cell, Instrument, NoteView, Pitch, StaffView, WrittenValue } from "@too-loud/notation-adapter";
+import {
+  type BarView,
+  type Cell,
+  type Instrument,
+  type NoteView,
+  type Pitch,
+  type StaffView,
+  validScoreBends,
+  type WrittenValue,
+} from "@too-loud/notation-adapter";
 import { integer } from "../playback/practice.ts";
 import { CallError } from "../session/port.ts";
 import {
@@ -294,7 +303,9 @@ function validProjection(page: Page): boolean {
       if (own.staff === staff) lane = own;
     }
   }
-  return lane !== undefined && stopsBelongToLane(page, lane) && validTransitionProjection(page);
+  return (
+    lane !== undefined && stopsBelongToLane(page, lane) && validTransitionProjection(page) && validScoreBends(score)
+  );
 }
 
 /** Verifies the exact receipt independently of the current projection returned with it. */

@@ -34,7 +34,7 @@ import {
 import { isMac } from "./editor/keys.ts";
 import type { PrintedSectionTarget } from "./editor/PrintedSections.tsx";
 import { samePassagePlacement } from "./editor/passage-target.ts";
-import { Score, type ScoreInputGate, type StructurePlacement } from "./editor/Score.tsx";
+import { type BendPlacement, Score, type ScoreInputGate, type StructurePlacement } from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
@@ -47,6 +47,7 @@ import {
   scoreDialogOpen,
   withPassageRecoveryFocus,
 } from "./workspace/BarMenus.tsx";
+import { BendDialog } from "./workspace/BendDialog.tsx";
 import { type DeskState, type DocumentDesk, NORMAL_SIZE } from "./workspace/DocumentDesk.ts";
 import { DocumentTabs } from "./workspace/DocumentTabs.tsx";
 import {
@@ -225,6 +226,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   );
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const transitionAvailable = useSyncExternalStore(editor.subscribeTransitionAvailability, editor.transitionAvailable);
+  const bendAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.bendAvailable);
   const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
   const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
   const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
@@ -252,6 +254,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
+  const [bendDraft, setBendDraft] = useState<{
+    basis: NonNullable<ReturnType<Editor["beginBend"]>>;
+    editor: Editor;
+    stillActive: () => boolean;
+    focus: Element | null;
+  } | null>(null);
+  const [bendReady, setBendReady] = useState<EditorState | null>(null);
+  const bendPlacement = useRef<BendPlacement | null>(null);
   const sectionOpener = useRef<PrintedSectionTarget | null>(null);
   const tuningOpener = useRef<{
     button: HTMLButtonElement;
@@ -542,6 +552,30 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       else focusScore();
     });
   }, [editor, restoreFromTextDraft]);
+
+  const canEditBend = !!state && bendReady === state && bendAvailable && !structureBlocked && !trackMenu;
+  const editBend = () => {
+    if (!canEditBend || state !== editor.state() || scoreDialogOpen(editor, state)) return;
+    const stillActive = activeInteraction();
+    const focus = document.activeElement;
+    const basis = editor.beginBend(state, (live) => stillActive() && bendPlacement.current?.(live, true) === true);
+    if (basis) setBendDraft({ basis, editor, stillActive, focus });
+  };
+  const restoreFromBend = useCallback(
+    (applied: boolean) => {
+      if (!bendDraft) return;
+      const { basis, editor, stillActive, focus } = bendDraft;
+      queueMicrotask(() => {
+        const live = editor.state();
+        if (!stillActive() || !live || live.page.score.session !== basis.session || scoreDialogOpen(editor, live))
+          return;
+        if (!applied && focus instanceof HTMLElement && focus.isConnected && !focus.matches(":disabled"))
+          focus.focus({ preventScroll: true });
+        else focusScore();
+      });
+    },
+    [bendDraft],
+  );
 
   const tuningPainted = () => {
     const live = editor.state();
@@ -891,7 +925,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
               size={size}
               onSelect={setSize}
               disabled={Boolean(
-                songDraft || sectionDraft || tuningDraft || importPanelOpen || chooserOpen(editor, state),
+                songDraft || sectionDraft || tuningDraft || bendDraft || importPanelOpen || chooserOpen(editor, state),
               )}
             />
             <Tool
@@ -951,7 +985,9 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           navigationPending() || mapPointer.current !== null || context !== null || trackMenu !== null
         }
         documents={documents}
-        draftingText={songDraft !== null || sectionDraft !== null || tuningDraft !== null || structureBusy}
+        draftingText={
+          songDraft !== null || sectionDraft !== null || tuningDraft !== null || bendDraft !== null || structureBusy
+        }
       />
       {state && palette && (
         <Palette
@@ -967,6 +1003,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           dynamicBarReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.bar && !importPanelOpen}
           editingBlocked={editingBlocked || closeBlocked}
           {...(!sectionBlocked && { onEditSection: editSection })}
+          {...(canEditBend && { onEditBend: editBend })}
           voiceReady={commandReady && voiceAvailable}
           addVoiceReady={commandReady && structureAvailable}
           canAddVoice={showTrackActions}
@@ -988,7 +1025,9 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             onMeasureContext={setContext}
             drawingGate={drawingGate}
             structurePlacement={structurePlacement}
+            bendPlacement={bendPlacement}
             onStructureReady={setStructureReady}
+            onBendReady={setBendReady}
             passageDrawing={passageDrawing}
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
@@ -1165,6 +1204,17 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           }
           onClose={() => setTuningDraft(null)}
           restoreFocus={restoreFromTuning}
+        />
+      )}
+      {bendDraft && (
+        <BendDialog
+          editor={bendDraft.editor}
+          basis={bendDraft.basis}
+          stillPlaced={(live) =>
+            bendDraft.stillActive() && bendDraft.editor === editor && bendPlacement.current?.(live, false) === true
+          }
+          onClose={() => setBendDraft(null)}
+          restoreFocus={restoreFromBend}
         />
       )}
       {trackMenu?.editor === editor && (

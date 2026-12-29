@@ -145,7 +145,8 @@ fn fretted_note_facts(
     let marks = u8::from(note.let_ring())
         + u8::from(note.palm_mute())
         + u8::from(note.articulation().is_some())
-        + u8::from(note.vibrato().is_some());
+        + u8::from(note.vibrato().is_some())
+        + u8::from(note.bend().is_some());
     if marks > 1 {
         return Err(StructureError::ConflictingFrettedMarks(id));
     }
@@ -158,6 +159,16 @@ fn fretted_note_facts(
             string_count: instrument.tuning().open_strings().len(),
         },
     )?;
+    let fits_fretboard = instrument.fits_fretboard(fingering.fret());
+    let matches_stop = stopped == u16::from(sounding.midi());
+    if let Some(bend) = note.bend() {
+        if fingering.fret().get() == 0 || !fits_fretboard || !matches_stop {
+            return Err(StructureError::InvalidBendTarget(id));
+        }
+        if !bend.fits_midi(sounding.midi()) {
+            return Err(StructureError::BendPitchOutOfRange(id));
+        }
+    }
     let written = derive_written_pitch(
         id,
         sounding,
@@ -165,15 +176,13 @@ fn fretted_note_facts(
         instrument.written_pitch(sounding),
         instrument.written_pitch_number(sounding),
     )?;
-    // Imported music may exceed the fretboard or name a stop that does not
-    // sound the stored pitch. Both stay representable: they are reported,
-    // never corrected or rejected.
+    // Imported music without bends may exceed the fretboard or name a stop
+    // that does not sound the stored pitch. Preserve it with diagnostics.
     let mut diagnostics = Vec::new();
-    if !instrument.fits_fretboard(fingering.fret()) {
+    if !fits_fretboard {
         diagnostics.push(Diagnostic::FretOutOfRange { note: id });
     }
-    // An ordinary note sounds the pitch its string and fret stop.
-    if stopped != u16::from(sounding.midi()) {
+    if !matches_stop {
         diagnostics.push(Diagnostic::FingeringConflict { note: id });
     }
     Ok(NoteFacts {
@@ -187,6 +196,7 @@ fn fretted_note_facts(
             palm_mute: note.palm_mute(),
             articulation: note.articulation(),
             vibrato: note.vibrato(),
+            bend: note.bend(),
         },
         diagnostics,
     })
@@ -808,6 +818,9 @@ impl<'a> Validator<'a> {
                 }
                 if fretted.vibrato().is_some() {
                     return Err(StructureError::VibratoOnGrace(note.id()));
+                }
+                if fretted.bend().is_some() {
+                    return Err(StructureError::BendOnGrace(note.id()));
                 }
             }
             let facts = note_facts(part, instrument, note)?;

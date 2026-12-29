@@ -328,6 +328,10 @@ On Linux, import the [two-string exercise](../../tests/fixtures/import/articulat
 
 Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
 
+## Bend one note
+
+Enter fret **3** on string 1. Select the note and choose **Bend**. Start with **Bend and release**. Drag the peak to arrive later, or set its time to 75%. Apply once and play the bar. [Try a pre-bend and a release](../../docs/compatibility/bend.md) on the same note, then compare two saved curves. Undo or clear a shape before trying a different technique on that string.
+
 ## Connect two notes on one string
 
 Enter consecutive notes at different frets on one string. They can meet at a bar line. Select the first and choose **Shift slide** or **Legato slide**. For an ascending pair try **Hammer-on**. For a descending pair try **Pull-off**. Choose the active control again to clear the link. [Try all four marks](../../docs/compatibility/fretted-transitions.md) in both views. Start **Play MIDI preview**. Both slides glide, and only Shift slide picks the destination again. Hammer-on and Pull-off step to the next pitch without picking it again.

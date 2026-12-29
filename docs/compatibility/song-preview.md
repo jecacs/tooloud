@@ -4,7 +4,8 @@ Play auditions the current committed score with a local Web Audio instrument. It
 the audio context's actual sample rate. Each picked attack starts a triangle voice
 with velocity and a short attack and release. A [connected phrase](fretted-transitions.md#hear-the-difference)
 can carry one voice through several pitches. A Shift slide starts a new attack
-as it reaches the next note.
+as it reaches the next note. A [bend](bend.md) moves one string through a
+series of pitches over that note’s duration.
 The instrument belongs to MIDI preview. Project sound, plug-ins, audio clips,
 recording and export are outside the preview scope.
 

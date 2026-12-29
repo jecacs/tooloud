@@ -1,4 +1,5 @@
 import { model, type Settings } from "@coderline/alphatab/core";
+import { validScoreBends } from "./bend-projection.ts";
 import type {
   BarView,
   Cell,
@@ -88,6 +89,7 @@ class SharedBar extends model.Bar {
 
 /** Builds the alphaTab score of a window. No file format is involved. */
 export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: VoiceInk): Drawing {
+  if (!validScoreBends(window)) throw new Error("The score has an invalid bend.");
   // alphaTab numbers its beats and writes the numbers into the drawing. They
   // start again here, so the same window always gives the same drawing.
   model.Score.resetIds();

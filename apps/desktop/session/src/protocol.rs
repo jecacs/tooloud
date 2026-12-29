@@ -7,13 +7,15 @@
 use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
-    Alteration, Dynamic, FrettedArticulation, FrettedVibrato, LocalOffset, NoteValue, Rational,
-    SongMetadata, SpelledPitch, Step, TransitionKind, TupletRatio, ValueError, WrittenValue,
+    Alteration, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato, LocalOffset, NoteValue,
+    Rational, SongMetadata, SpelledPitch, Step, TransitionKind, TupletRatio, ValueError,
+    WrittenValue,
 };
 use serde::de::{
-    DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer,
+    DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+    value::{MapAccessDeserializer, SeqAccessDeserializer},
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A name that one open session issued. See `Names`.
 pub type Name = String;
@@ -513,6 +515,7 @@ pub enum Edit {
     SetPalmMute(PalmMuteEdit),
     SetArticulation(ArticulationEdit),
     SetVibrato(VibratoEdit),
+    SetBend(BendEdit),
     SetTremoloBarVibrato(TremoloBarVibratoEdit),
     ChangeDuration {
         event: Name,
@@ -866,6 +869,90 @@ pub struct VibratoEdit {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct BendEdit {
+    pub note: Name,
+    /// The required string `off` clears the curve.
+    #[serde(deserialize_with = "bend_setting")]
+    pub(crate) bend: Option<Bend>,
+}
+
+/// A checked array of time percentage and quarter-tone height pairs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Bend(pub(crate) FrettedBend);
+
+impl From<FrettedBend> for Bend {
+    fn from(bend: FrettedBend) -> Self {
+        Self(bend)
+    }
+}
+
+impl Serialize for Bend {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.points().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bend {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct Curve;
+
+        impl<'de> Visitor<'de> for Curve {
+            type Value = Bend;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a bend curve of two to four [time, height] pairs")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut points: A) -> Result<Bend, A::Error> {
+                let mut curve = [[0; 2]; 4];
+                let mut len = 0;
+                for point in &mut curve {
+                    let Some(pair) = points.next_element()? else {
+                        break;
+                    };
+                    *point = pair;
+                    len += 1;
+                }
+                if len == curve.len() && points.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(len + 1, &self));
+                }
+                FrettedBend::new(&curve[..len])
+                    .map(Bend)
+                    .map_err(|_| A::Error::custom("invalid bend curve"))
+            }
+        }
+
+        input.deserialize_seq(Curve)
+    }
+}
+
+fn bend_setting<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Bend>, D::Error> {
+    struct Setting;
+
+    impl<'de> Visitor<'de> for Setting {
+        type Value = Option<Bend>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a bend curve or the string off")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, tag: &str) -> Result<Option<Bend>, E> {
+            if tag == "off" {
+                return Ok(None);
+            }
+            Err(E::invalid_value(serde::de::Unexpected::Str(tag), &self))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Option<Bend>, A::Error> {
+            Bend::deserialize(SeqAccessDeserializer::new(seq)).map(Some)
+        }
+    }
+
+    input.deserialize_any(Setting)
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TremoloBarVibratoEdit {
     pub event: Name,
     /// The required string `off` clears the mark.
@@ -1210,6 +1297,9 @@ pub struct NoteView {
     /// The written vibrato strength of this ordinary fretted note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vibrato: Option<Vibrato>,
+    /// The written bend curve of this ordinary fretted note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bend: Option<Bend>,
     /// The source of an unambiguous incoming tie.
     #[serde(rename = "tieFrom", skip_serializing_if = "Option::is_none")]
     pub tie_from: Option<Name>,

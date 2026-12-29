@@ -217,7 +217,8 @@ fn mark(
             && (note.let_ring()
                 || note.palm_mute()
                 || note.articulation().is_some()
-                || note.vibrato().is_some())
+                || note.vibrato().is_some()
+                || note.bend().is_some())
         {
             return Err(refuse(
                 "conflictingFrettedMarks",

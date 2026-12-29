@@ -308,6 +308,10 @@ impl TransitionLinks {
                 .is_none_or(|&existing| existing == from)
     }
 
+    pub(crate) fn contains_note(&self, note: NoteId) -> bool {
+        self.outgoing.contains_key(&note.value()) || self.incoming.contains_key(&note)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.outgoing.len()
     }
@@ -415,6 +419,7 @@ impl TransitionTone {
             || tone.let_ring()
             || tone.articulation().is_some()
             || tone.vibrato().is_some()
+            || tone.bend().is_some()
             || event.tremolo_bar_vibrato().is_some()
             || !instrument.fits_fretboard(fingering.fret())
             || instrument.stopped_pitch_number(fingering) != Some(u16::from(pitch))

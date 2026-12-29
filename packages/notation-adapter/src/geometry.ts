@@ -1,5 +1,5 @@
 import type { model, rendering, Settings } from "@coderline/alphatab/core";
-import type { Box, CellBox, Geometry, Layout, LinesBox, NoteBox, NoteView, View } from "./contract.ts";
+import type { Bend, Box, CellBox, Geometry, Layout, LinesBox, Name, NoteBox, NoteView, View } from "./contract.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
 import { restInkKey } from "./voice-ink.ts";
 
@@ -22,18 +22,32 @@ export interface ConnectionAnchor {
   readonly system: number;
 }
 
+export interface BendAttack {
+  readonly lines: LinesBox;
+  readonly system: number;
+  right: number;
+  readonly tones: {
+    readonly note: Name;
+    readonly string: number;
+    readonly voice: number;
+    readonly box: Box;
+    readonly bend: Bend;
+  }[];
+}
+
 /** Translates the places that alphaTab reports into places of our notes, cells and lines. */
 export function readGeometry(
   drawing: Drawing,
   lookup: rendering.BoundsLookup,
   settings: Settings,
   pieces: Layout["pieces"],
-): { geometry: Geometry; ties: readonly ConnectionAnchor[]; transitions: readonly ConnectionAnchor[] } {
+) {
   const notes: NoteBox[] = [];
   const cells: CellBox[] = [];
   const lines: LinesBox[] = [];
   const ties: ConnectionAnchor[] = [];
   const transitions: ConnectionAnchor[] = [];
+  const bends: BendAttack[] = [];
   const staves = new Set<model.Bar>();
   const { scale } = settings.display;
   let painted: ReadonlyMap<number, PaintedBeat> | null = null;
@@ -51,8 +65,25 @@ export function readGeometry(
       if (hasRest || bounds.bar.isMultiVoice) painted ??= readInk(pieces, settings);
       cells.push(...cellsOf(drawn, bounds, hasRest && painted ? restInkOf(drawn, painted) : undefined));
     }
+    const bendAttacks = new Map<number, BendAttack>();
+    const system = bounds.masterBarBounds.staffSystemBounds?.bars[0]?.index;
+    if (system !== undefined) {
+      for (const { beat, notes } of bounds.beats) {
+        if (notes?.some(({ note }) => drawing.notes.get(note)?.view.bend)) {
+          bendAttacks.set(beat.absoluteDisplayStart, { lines: line, system, right: -Infinity, tones: [] });
+        }
+      }
+    }
     for (const beat of bounds.beats) {
       const first = notes.length;
+      const attack = bendAttacks.get(beat.beat.absoluteDisplayStart);
+      const voice = drawn.bar.voices[beat.beat.voice.index]?.voice;
+      if (attack && beat.beat.dots > 0) {
+        painted ??= readInk(pieces, settings);
+        for (const dot of painted.get(beat.beat.id)?.dots ?? []) {
+          attack.right = Math.max(attack.right, dot.x + dot.width);
+        }
+      }
       let chord: ChordLimits | undefined;
       let shift = 0;
       if (view === "staff" && bounds.bar.isMultiVoice) {
@@ -73,12 +104,15 @@ export function readGeometry(
         };
         const tone = known.view;
         notes.push({ note: tone.note, event: known.event, view, box: placed });
+        if (attack) {
+          attack.right = Math.max(attack.right, placed.x + placed.width);
+          if (tone.bend && tone.stop && voice !== undefined) {
+            attack.tones.push({ note: tone.note, string: tone.stop.string, voice, box: placed, bend: tone.bend });
+          }
+        }
         const tie = tone.tieFrom || tone.tieTo;
         const transition = tone.transitionFrom || tone.transitionTo;
         if (!(tie || transition) || !tone.written || note.isPercussion || tone.articulation === "dead") continue;
-        const master = bounds.masterBarBounds;
-        const system = master.staffSystemBounds?.bars[0]?.index;
-        const voice = drawn.bar.voices[beat.beat.voice.index]?.voice;
         if (system === undefined || voice === undefined) continue;
         chord ??= { left: Infinity, right: -Infinity };
         const anchor: ConnectionAnchor = {
@@ -88,7 +122,7 @@ export function readGeometry(
           lines: line,
           beatLeft: beat.visualBounds.x,
           voice,
-          bar: master.index,
+          bar: bounds.masterBarBounds.index,
           system,
         };
         if (tie) ties.push(anchor);
@@ -115,8 +149,10 @@ export function readGeometry(
         }
       }
     }
+    bends.push(...bendAttacks.values());
   }
-  return { geometry: { notes, cells, lines }, ties, transitions };
+  const geometry: Geometry = { notes, cells, lines };
+  return { geometry, ties, transitions, bends };
 }
 
 export function centerOf({ y, height }: Box): number {

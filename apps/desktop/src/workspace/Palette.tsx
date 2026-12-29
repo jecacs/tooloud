@@ -76,7 +76,6 @@ const rhythmTools: readonly PlannedTool[] = [
 
 const playingTools: readonly PlannedTool[] = [
   ["Ghost note", "ghost"],
-  ["Bend", "bend"],
   ["Harmonic", "harmonic"],
   ["Downstroke", "downstroke"],
 ];
@@ -153,6 +152,7 @@ export function Palette({
   passageReady = !editingBlocked,
   onPassage,
   onEditSection,
+  onEditBend,
   voiceReady = false,
   addVoiceReady = false,
   canAddVoice = false,
@@ -171,6 +171,7 @@ export function Palette({
   readonly passageReady?: boolean;
   readonly onPassage?: (technique: TechniqueKind) => void;
   readonly onEditSection?: () => void;
+  readonly onEditBend?: () => void;
   readonly voiceReady?: boolean;
   readonly addVoiceReady?: boolean;
   readonly canAddVoice?: boolean;
@@ -222,21 +223,25 @@ export function Palette({
     : [];
   const passageMarks = passageTones.map(markedTechnique);
   const passageHasVibrato = passageTones.some(({ vibrato }) => vibrato !== undefined);
+  const passageHasBend = passageTones.some(({ bend }) => bend !== undefined);
   const existingMarks = new Set(passageMarks.filter((kind) => kind !== null));
   const mark = passage
     ? existingMarks.size === 1
       ? existingMarks.values().next().value
       : null
     : markedTechnique(note);
-  const conflictHelp = passageHasVibrato
-    ? "Select individual tones to change vibrato."
-    : existingMarks.size > 1
-      ? "Select beats with the same playing technique to clear their marks."
-      : mark
-        ? `Clear ${TECHNIQUES[mark]} to switch techniques.`
-        : !passage && note?.vibrato
-          ? `Clear ${VIBRATO[note.vibrato]} before applying another playing technique.`
-          : null;
+  const conflictHelp =
+    passageHasBend || (!passage && note?.bend)
+      ? "Open Bend on the selected tone to clear its curve before applying another playing technique."
+      : passageHasVibrato
+        ? "Select individual tones to change vibrato."
+        : existingMarks.size > 1
+          ? "Select beats with the same playing technique to clear their marks."
+          : mark
+            ? `Clear ${TECHNIQUES[mark]} to switch techniques.`
+            : !passage && note?.vibrato
+              ? `Clear ${VIBRATO[note.vibrato]} before applying another playing technique.`
+              : null;
   const instrument = state.page.score.parts.find(({ staves }) =>
     staves.some(({ staff }) => staff === state.page.staff),
   )?.instrument;
@@ -583,7 +588,7 @@ export function Palette({
                 : mark === kind;
               const conflicts = existingMarks.size > 1 || (existingMarks.size === 1 && !existingMarks.has(kind));
               const disabled = passage
-                ? passageHasVibrato || conflicts || !passageReady || !editor.canPassage(kind)
+                ? passageHasVibrato || passageHasBend || conflicts || !passageReady || !editor.canPassage(kind)
                 : beatBlocked || !techniqueReady || gesture === null;
               return (
                 <Tool
@@ -656,6 +661,15 @@ export function Palette({
                 </Tool>
               );
             })}
+            <Tool
+              label="Bend"
+              pressed={!state.range && note?.bend !== undefined}
+              disabled={!onEditBend}
+              disabledReason="Select a playable stopped tone in the linked score and TAB"
+              onUse={() => onEditBend?.()}
+            >
+              <PaletteGlyph name="bend" />
+            </Tool>
             {planned(playingTools, "This playing technique is unavailable")}
             {conflictHelp && <p id="technique-help">{conflictHelp}</p>}
           </fieldset>

@@ -384,6 +384,10 @@ impl Grant {
                 | Rejection::PalmMuteOnGrace(_)
                 | Rejection::ArticulationOnGrace(_)
                 | Rejection::VibratoOnGrace(_)
+                | Rejection::BendOnGrace(_)
+                | Rejection::PlacedBendTarget
+                | Rejection::PlacedBendPitchOutOfRange
+                | Rejection::PlacedBendConflictingMarks
                 | Rejection::NotPlacedNote { .. } => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {

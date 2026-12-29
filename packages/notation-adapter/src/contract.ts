@@ -38,6 +38,35 @@ export interface Stop {
 export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto";
 export type FrettedVibrato = "slight" | "wide";
 
+/** From 0% to 100% of the performed note, with one height step per 50 cents. */
+export type Bend = readonly (readonly [time: number, height: number])[];
+
+export function isBend(value: unknown): value is Bend {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 4) return false;
+  let previousTime = -1;
+  let raised = false;
+  for (const point of value) {
+    if (!Array.isArray(point) || point.length !== 2) return false;
+    const [time, height] = point;
+    if (
+      typeof time !== "number" ||
+      !Number.isInteger(time) ||
+      (previousTime === -1 && time !== 0) ||
+      time <= previousTime ||
+      time > 100 ||
+      typeof height !== "number" ||
+      !Number.isInteger(height) ||
+      height < 0 ||
+      height > 12
+    ) {
+      return false;
+    }
+    previousTime = time;
+    raised ||= height > 0;
+  }
+  return previousTime === 100 && raised;
+}
+
 export const TRANSITION_KINDS = ["shiftSlide", "legatoSlide", "hammerOn", "pullOff"] as const;
 export type TransitionKind = (typeof TRANSITION_KINDS)[number];
 
@@ -75,6 +104,8 @@ export interface NoteView {
   readonly articulation?: FrettedArticulation;
   /** Written vibrato of this fretted tone. An absent value means off. */
   readonly vibrato?: FrettedVibrato;
+  /** Authored pitch contour of this fretted tone. An absent value means off. */
+  readonly bend?: Bend;
   /** Existing tie endpoints, which may be outside the projected window. */
   readonly tieFrom?: Name;
   readonly tieTo?: Name;

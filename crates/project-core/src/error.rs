@@ -19,6 +19,8 @@ use crate::{
 /// A value that cannot represent valid project content.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ValueError {
+    /// A bend does not have a supported number, timing or height of points.
+    InvalidFrettedBend,
     /// A song credit is too long or contains surrounding whitespace or forbidden characters.
     InvalidSongMetadata,
     /// A rehearsal label is empty, too long or contains forbidden characters.
@@ -146,6 +148,7 @@ pub enum ValueError {
 impl fmt::Display for ValueError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidFrettedBend => formatter.write_str("invalid fretted bend curve"),
             Self::InvalidSectionLabel => formatter.write_str("invalid section label"),
             Self::InvalidSongMetadata => formatter.write_str(
                 "song credits must be single lines of at most 160 characters without surrounding whitespace or forbidden characters",
@@ -536,7 +539,13 @@ pub enum StructureError {
     ArticulationOnGrace(NoteId),
     /// A grace note carries written vibrato, which requires an ordinary event.
     VibratoOnGrace(NoteId),
-    /// A tremolo-bar gesture requires a fretted attack with a sounding tone.
+    /// A grace note carries a bend, which requires an ordinary event.
+    BendOnGrace(NoteId),
+    /// A note with a bend is open or has an invalid or mismatched stop.
+    InvalidBendTarget(NoteId),
+    /// The bend sends the note's pitch above MIDI 127.
+    BendPitchOutOfRange(NoteId),
+    /// A tremolo-bar gesture requires a sounding fretted attack without bends.
     InvalidTremoloBarVibrato(EventId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
@@ -643,6 +652,8 @@ pub enum StructureError {
     DeadTie(NoteId),
     /// An endpoint of a tie carries written vibrato.
     VibratoTie(NoteId),
+    /// An endpoint of a tie carries a written bend.
+    BendTie(NoteId),
     /// An endpoint of a tie belongs to an attack with tremolo-bar vibrato.
     TremoloBarVibratoTie(NoteId),
     /// A tie involves an unpitched percussion note.
@@ -928,6 +939,18 @@ impl fmt::Display for StructureError {
             Self::VibratoOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry vibrato")
             }
+            Self::BendOnGrace(note) => {
+                write!(formatter, "grace note {note:?} cannot carry a bend")
+            }
+            Self::InvalidBendTarget(note) => {
+                write!(
+                    formatter,
+                    "a bend on note {note:?} needs a playable stopped pitch"
+                )
+            }
+            Self::BendPitchOutOfRange(note) => {
+                write!(formatter, "a bend on note {note:?} would exceed MIDI 127")
+            }
             Self::InvalidTremoloBarVibrato(event) => {
                 write!(
                     formatter,
@@ -1011,6 +1034,9 @@ impl fmt::Display for StructureError {
             Self::DeadTie(note) => write!(formatter, "dead note {note:?} cannot be tied"),
             Self::VibratoTie(note) => {
                 write!(formatter, "note {note:?} with vibrato cannot be tied")
+            }
+            Self::BendTie(note) => {
+                write!(formatter, "note {note:?} with a bend cannot be tied")
             }
             Self::TremoloBarVibratoTie(note) => {
                 write!(

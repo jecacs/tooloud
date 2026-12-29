@@ -853,7 +853,7 @@ fn later_vibrato_completes_its_loss_between_other_techniques() {
             (
                 "gpBend",
                 [2, 1, 3],
-                "The source uses the bend technique, which the editor cannot represent."
+                "This GP bend is outside the editable import profile."
             ),
         ]
     );

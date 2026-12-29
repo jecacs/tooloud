@@ -26,6 +26,9 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
         ),
         CommandError::Rejected { reason, .. } => rejection(reason),
         CommandError::Invalid(StructureError::VibratoOnGrace(_)) => vibrato_on_grace(),
+        CommandError::Invalid(StructureError::BendOnGrace(_)) => bend_on_grace(),
+        CommandError::Invalid(StructureError::InvalidBendTarget(_)) => bend_target(),
+        CommandError::Invalid(StructureError::BendPitchOutOfRange(_)) => bend_pitch(),
         CommandError::Invalid(StructureError::InvalidTremoloBarVibrato(_)) => {
             tremolo_bar_vibrato_target()
         }
@@ -38,6 +41,7 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
             | StructureError::InvalidTieAdjacency { .. }
             | StructureError::DeadTie(_)
             | StructureError::VibratoTie(_)
+            | StructureError::BendTie(_)
             | StructureError::TremoloBarVibratoTie(_)),
         ) => invalid_tie(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
@@ -88,6 +92,10 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "Choose a fretted note with written duration for this articulation.",
         ),
         Rejection::VibratoOnGrace(_) => vibrato_on_grace(),
+        Rejection::BendOnGrace(_) => bend_on_grace(),
+        Rejection::PlacedBendTarget => bend_target(),
+        Rejection::PlacedBendPitchOutOfRange => bend_pitch(),
+        Rejection::PlacedBendConflictingMarks => conflicting_fretted_marks(),
         Rejection::TremoloBarVibratoTarget => tremolo_bar_vibrato_target(),
         Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::TransitionTarget => crate::transitions::target(),
@@ -135,10 +143,38 @@ fn vibrato_on_grace() -> Refusal {
     )
 }
 
+fn bend_on_grace() -> Refusal {
+    refuse(
+        "bendOnGrace",
+        "Choose a fretted note with written duration for a bend.",
+    )
+}
+
+fn bend_target() -> Refusal {
+    refuse(
+        "bendTarget",
+        "A bend needs a playable fretted note on a stopped string.",
+    )
+}
+
+fn bend_pitch() -> Refusal {
+    refuse(
+        "bendPitchOutOfRange",
+        "The bent pitch exceeds MIDI 127. Lower the bend or the written pitch.",
+    )
+}
+
+fn conflicting_fretted_marks() -> Refusal {
+    refuse(
+        "conflictingFrettedMarks",
+        "Clear the existing mark from this note before applying another.",
+    )
+}
+
 fn tremolo_bar_vibrato_target() -> Refusal {
     refuse(
         "tremoloBarVibratoTarget",
-        "Tremolo-bar vibrato needs a fretted attack with a sounding note. Clear the mark before deleting its last sounding note or making it Dead.",
+        "Tremolo-bar vibrato needs a sounding fretted attack without bends. Clear the mark before bending a note, deleting the last sounding note, or making it Dead.",
     )
 }
 
@@ -151,6 +187,10 @@ fn invalid_tie(error: &StructureError) -> Refusal {
         StructureError::VibratoTie(_) => refuse(
             "vibratoTie",
             "Clear vibrato before tying this note. Remove the tie before applying vibrato.",
+        ),
+        StructureError::BendTie(_) => refuse(
+            "bendTie",
+            "Clear the bend before tying this note. Remove the tie before applying a bend.",
         ),
         StructureError::TremoloBarVibratoTie(_) => refuse(
             "tremoloBarVibratoTie",
@@ -205,10 +245,9 @@ fn edit(error: &EditError) -> Refusal {
             "wrongInstrument",
             "This instrument has no strings and frets, or no pitches.",
         ),
-        EditError::ConflictingFrettedMarks(_) => refuse(
-            "conflictingFrettedMarks",
-            "Clear the existing mark from this note before applying another.",
-        ),
+        EditError::ConflictingFrettedMarks(_) => conflicting_fretted_marks(),
+        EditError::InvalidBendTarget(_) => bend_target(),
+        EditError::BendPitchOutOfRange(_) => bend_pitch(),
         EditError::UnrepresentableSoundingPitch | EditError::UnrepresentableWrittenPitch => refuse(
             "pitchOutOfRange",
             "This pitch lies outside of what a score can hold.",
@@ -249,5 +288,32 @@ mod tests {
         assert_eq!(tied.reason, "vibratoTie");
         assert!(tied.message.contains("Clear vibrato"));
         assert!(tied.message.contains("Remove the tie"));
+    }
+
+    #[test]
+    fn unnamed_placed_bend_failures_have_the_same_refusals_as_named_note_edits() {
+        let note = NoteId::new(1).unwrap();
+        for (placed, named, reason) in [
+            (
+                Rejection::PlacedBendTarget,
+                EditError::InvalidBendTarget(note),
+                "bendTarget",
+            ),
+            (
+                Rejection::PlacedBendPitchOutOfRange,
+                EditError::BendPitchOutOfRange(note),
+                "bendPitchOutOfRange",
+            ),
+            (
+                Rejection::PlacedBendConflictingMarks,
+                EditError::ConflictingFrettedMarks(note),
+                "conflictingFrettedMarks",
+            ),
+        ] {
+            let refusal = rejection(&placed);
+            assert_eq!(refusal.reason, reason);
+            assert_eq!(refusal, rejection(&Rejection::Note(named)));
+            assert!(refusal.choices.is_empty());
+        }
     }
 }

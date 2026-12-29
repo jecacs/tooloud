@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Editor, openingPage, validDocumentPage } from "../src/editor/editor.ts";
+import { Editor, openingPage, selectedNote, validDocumentPage } from "../src/editor/editor.ts";
 import { checkedRestoreReply, PendingRestore, restoreVersionCall } from "../src/editor/restore-version.ts";
 import { SavedVersions } from "../src/editor/saved-versions.ts";
 import { CallError } from "../src/session/port.ts";
@@ -14,6 +14,7 @@ import type {
   RestoreVersionResult,
   Submitted,
 } from "../src/session/protocol.ts";
+import { PROJECT_REPLY_MS } from "../src/session/protocol.ts";
 import { savedVersionReads } from "../src/session/saved-version-reads.ts";
 import { DocumentDesk } from "../src/workspace/DocumentDesk.ts";
 import { deferred, enterFret, operation, requestFor, startManagedRust, state } from "./guitar-test.ts";
@@ -1162,6 +1163,119 @@ it("keeps a playable TAB lane when a surviving restored note has no representabl
       notes: [{ note, stop: null }],
     });
   } finally {
+    port.end();
+    await port.exited;
+    await rm(library, { recursive: true, force: true });
+  }
+});
+
+it("keeps the active score and Restore intent when a malformed bend precedes a late checked receipt", async () => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-restore-bend-"));
+  const port = startManagedRust(library);
+  const receivedCheck = deferred<RestoreVersionResult>();
+  const releaseCheck = deferred<void>();
+  const sent: RestoreVersionCall[] = [];
+  let malformed: Page | undefined;
+  let checking: Promise<boolean> | undefined;
+  const bend = [
+    [0, 0],
+    [65, 4],
+    [100, 4],
+  ] as const;
+  try {
+    const desk = new DocumentDesk({
+      ...port,
+      project: async (call) => {
+        const result = await port.project(call);
+        if (call.action !== "restoreVersion" || result.kind !== "restored") return result;
+        sent.push(call);
+        if (sent.length > 1) {
+          receivedCheck.resolve(result);
+          await releaseCheck.promise;
+          return result;
+        }
+        const broken = structuredClone(result);
+        const first = broken.page.score.parts[0]?.staves[0]?.bars[0]?.voices[0]?.cells[0];
+        if (first?.kind !== "notes" || !first.notes[0]) throw new Error("Missing Restore tone.");
+        Object.assign(first.notes[0], {
+          bend: [
+            [0, 0],
+            [65, 4],
+            [64, 4],
+            [100, 4],
+          ],
+        });
+        malformed = broken.page;
+        return broken;
+      },
+    });
+    await desk.start();
+    const document = desk.state().active;
+    if (!document) throw new Error("Missing the active guitar.");
+    const { editor } = document;
+    const owns = () => desk.state().active === document;
+    await enterFret(editor, 3);
+    const written = selectedNote(state(editor));
+    expect(written).toMatchObject({ stop: { string: 1, fret: 3 }, midi: 67 });
+    for (const curve of [bend, "off"] as const) {
+      const draft = editor.beginBend(state(editor), () => true);
+      if (!draft) throw new Error("Missing Bend draft.");
+      expect(await editor.applyBend(draft, curve, () => true)).toEqual({ kind: "applied" });
+      expect(editor.finishBend(draft)).toBe(true);
+      if (curve === bend) expect(await editor.saveDocument()).toBe(true);
+    }
+
+    const before = state(editor);
+    expect(selectedNote(before)).toEqual(written);
+    const scope = editor.savedVersionScope();
+    if (!scope) throw new Error("Missing saved-version scope.");
+    const versions = editor.savedVersions(scope, owns);
+    await versions?.refresh();
+    const head = versions?.state().page?.head;
+    if (!head) throw new Error("Missing saved head.");
+    versions.select("before", head);
+    const selection = versions.restoreSelection();
+    if (!selection) throw new Error("Missing Restore selection.");
+
+    expect(await editor.restoreSavedVersion(scope, selection, owns)).toBe(true);
+    await editor.idle();
+    expect(validDocumentPage(malformed)).toBe(true);
+    expect(state(editor).page).toBe(before.page);
+    expect(state(editor).selected).toBe(before.selected);
+    expect(owns()).toBe(true);
+    expect(editor.project()).toMatchObject({ status: "retryRestore", restore: "retry", notice: null });
+    expect(editor.documentBlock("switch")).toMatchObject({ kind: "restore" });
+    expect(editor.documentBlock("close")).toMatchObject({ kind: "restore" });
+    expect(sent).toHaveLength(1);
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    checking = editor.checkRestoreResult();
+    const good = await receivedCheck.promise;
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+    await vi.advanceTimersByTimeAsync(PROJECT_REPLY_MS);
+    await checking;
+    expect(state(editor).page).toBe(before.page);
+    expect(editor.project()).toMatchObject({ status: "retryRestore", restore: "retry" });
+
+    releaseCheck.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await editor.idle();
+    expect(owns()).toBe(true);
+    expect(state(editor).page.score).toEqual(good.page.score);
+    expect(state(editor).page.score.revision).toBe(String(BigInt(before.page.score.revision) + 1n));
+    expect(state(editor).page.lastOperation).toBe(sent[0]?.operation);
+    expect(state(editor).selected).toBe(before.selected);
+    expect(selectedNote(state(editor))).toEqual({ ...written, bend });
+    expect(editor.project()).toMatchObject({ status: "ready", restore: null, notice: { text: "Save 1 restored." } });
+    vi.useRealTimers();
+
+    await editor.perform({ do: "undo" });
+    expect(selectedNote(state(editor))).toEqual(written);
+  } finally {
+    releaseCheck.resolve();
+    await checking;
+    vi.useRealTimers();
     port.end();
     await port.exited;
     await rm(library, { recursive: true, force: true });

@@ -1,0 +1,160 @@
+.bend-dialog {
+  width: min(568px, calc(100vw - 24px));
+  padding: 18px;
+}
+
+.bend-dialog form {
+  gap: 12px;
+}
+
+.bend-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.bend-heading h2 {
+  font-size: 19px;
+}
+
+.bend-heading p,
+.bend-help,
+.bend-point-head,
+.bend-empty {
+  color: var(--muted);
+}
+
+.bend-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.bend-dialog .bend-presets button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-ink);
+  color: var(--focus);
+}
+
+.bend-graph {
+  position: relative;
+  border-radius: 6px;
+  background: var(--panel-inset);
+  box-shadow: inset 0 0 0 1px var(--panel-rule);
+}
+
+.bend-graph svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  fill: var(--muted);
+  font-size: 13px;
+}
+
+.bend-graph svg line {
+  stroke: var(--panel-rule);
+}
+
+.bend-graph svg polyline {
+  fill: none;
+  stroke: var(--accent-hover);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+
+.bend-graph .bend-handle {
+  position: absolute;
+  z-index: 1;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  transform: translate(-50%, -50%);
+}
+
+.bend-graph .bend-handle:active {
+  cursor: grabbing;
+}
+
+.bend-graph .bend-handle::after {
+  display: block;
+  width: 11px;
+  height: 11px;
+  margin: auto;
+  border: 2px solid var(--panel-inset);
+  border-radius: 50%;
+  background: var(--focus);
+  content: "";
+}
+
+.bend-graph .bend-handle:hover {
+  z-index: 2;
+  background: rgb(119 166 255 / 24%);
+}
+
+.bend-graph .bend-handle:focus {
+  z-index: 3;
+}
+
+.bend-empty {
+  position: absolute;
+  inset: 36% 0 auto;
+  text-align: center;
+  pointer-events: none;
+}
+
+.bend-point-list {
+  display: grid;
+  gap: 5px;
+}
+
+.bend-point-row {
+  display: grid;
+  grid-template-columns: minmax(36px, 0.6fr) minmax(56px, 1fr) minmax(80px, 1.5fr) minmax(65px, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.bend-point-row > :first-child {
+  text-align: center;
+}
+
+.bend-point-row input[readonly] {
+  color: var(--muted);
+}
+
+.bend-remove {
+  justify-self: end;
+}
+
+.bend-dialog .bend-status:not(:empty) {
+  color: var(--focus);
+}
+
+.bend-actions {
+  align-items: center;
+}
+
+.bend-cancel {
+  margin-inline-start: auto;
+}
+
+.bend-dialog .bend-apply:enabled {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.bend-dialog .bend-apply:hover:enabled {
+  background: var(--accent-hover);
+}

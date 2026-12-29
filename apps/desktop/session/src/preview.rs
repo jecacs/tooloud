@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CallError;
 use crate::names::Table;
-use crate::protocol::Vibrato;
+use crate::protocol::{Bend, Vibrato};
 
 mod beats;
 mod context;
@@ -39,6 +39,7 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // both wrappers and all array fields. A hold with both optional `slight`
 // fields is the largest at 198 bytes including its separator. A hold with a
 // Legato slide and a five-digit target is 197 bytes with its separator.
+// An independent bend with four maximal points takes 191 bytes.
 // Transitions exclude vibrato and Dead. Four nine-digit frames, three inner
 // commas, brackets and an outer separator cost 42 bytes per performed bar.
 // Optional beat counts add a digit and a separator per performed bar, plus
@@ -148,12 +149,14 @@ struct Hold {
     #[serde(skip_serializing_if = "Option::is_none")]
     tremolo_bar_vibrato: Option<Vibrato>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    bend: Option<Bend>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     transition: Option<transitions::Transition>,
 }
 
 impl Hold {
     fn has_expression(&self) -> bool {
-        self.vibrato.is_some() || self.tremolo_bar_vibrato.is_some()
+        self.vibrato.is_some() || self.tremolo_bar_vibrato.is_some() || self.bend.is_some()
     }
 }
 
@@ -302,6 +305,7 @@ pub(crate) fn prepare(
                 dead: hold.dead,
                 vibrato: gesture.note,
                 tremolo_bar_vibrato: gesture.bar,
+                bend: gesture.bend,
                 transition: None,
             })
         })

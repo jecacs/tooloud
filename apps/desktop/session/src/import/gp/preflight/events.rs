@@ -415,6 +415,7 @@ fn technique(review: &mut Review, code: &'static str, name: &'static str, locati
                     match code {
                         "gpSlide" => "This GP slide is outside the editable profile for Shift and Legato slides.".into(),
                         "gpHammerOnPullOff" => "This GP hammer-on or pull-off is outside the editable profile for explicitly paired endpoints.".into(),
+                        "gpBend" => "This GP bend is outside the editable import profile.".into(),
                         _ => format!("The source uses the {name} technique, which the editor cannot represent."),
                     }
                 },

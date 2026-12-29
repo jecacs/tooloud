@@ -14,9 +14,9 @@ use librecompose_project_core::{
 
 use crate::names::{Names, TransitionDestination};
 use crate::protocol::{
-    Articulation, BarView, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark, Edge,
-    Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest, PartView,
-    Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
+    Articulation, BarView, Bend, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark,
+    Edge, Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest,
+    PartView, Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
 };
 
 use crate::ties::Ties;
@@ -559,6 +559,7 @@ fn note_views(
                 palm_mute: note.palm_mute(),
                 articulation: note.articulation().map(Articulation::from),
                 vibrato: note.vibrato().map(Vibrato::from),
+                bend: note.bend().map(Bend::from),
                 tie_from: tie_from.map(|id| names.notes.name(id)),
                 tie_to: tie_to.map(|id| names.notes.name(id)),
                 tie_endpoint: tie_from.is_none() && tie_to.is_none() && ties.is_endpoint(note.note),

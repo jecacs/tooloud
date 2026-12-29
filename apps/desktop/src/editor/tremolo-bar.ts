@@ -16,6 +16,7 @@ export function eligibleTremoloBarAttack(notes: readonly NoteView[], instrument:
         note.stop.string > 0 &&
         note.stop.string <= instrument.strings.length &&
         note.percussion === null &&
+        !note.bend &&
         !note.tieFrom &&
         !note.tieTo &&
         !note.tieEndpoint &&

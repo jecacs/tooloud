@@ -1,4 +1,5 @@
-import type { Layout, Name, ScoreWindow, View } from "./contract.ts";
+import { type ConnectionInk, includeCurve, inkOfPiece } from "./connection-ink.ts";
+import type { Box, Layout, Name, ScoreWindow, View } from "./contract.ts";
 import { type ConnectionAnchor, centerOf, unisonSideOf } from "./geometry.ts";
 import type { Drawing } from "./model.ts";
 import { mutedInk, type VoiceInk } from "./voice-ink.ts";
@@ -14,6 +15,7 @@ export function drawTies(
   systems: ReadonlyMap<number, number>,
   pieces: Pieces,
   ink?: VoiceInk,
+  occupied?: ConnectionInk,
 ): void {
   const visible = new Set<Name>();
   for (const { view } of drawing.notes.values()) visible.add(view.note);
@@ -37,7 +39,7 @@ export function drawTies(
     const toTip = tipOf(to ?? anchor, -1, direction);
     const start = from ? fromTip.x : incomingStart(anchor);
     const end = to ? toTip.x : outgoingEnd(anchor);
-    if (!piece || end <= start) return;
+    if (index === undefined || !piece || end <= start) return;
     const inset = Math.min(anchor.lines.gap * 0.1, (end - start) * 0.1);
     const path = arc(
       start + (from && !fromTip.centered ? inset : 0) - piece.box.x,
@@ -45,6 +47,7 @@ export function drawTies(
       end - (to && !toTip.centered ? inset : 0) - piece.box.x,
       toTip.y - piece.box.y,
       direction * anchor.lines.gap,
+      occupied && inkOfPiece(occupied, index),
     );
     const group = paths.get(index) ?? [];
     const fill = mutedInk(ink, anchor.lines.staff, anchor.voice)?.dim.rgba ?? "#000";
@@ -114,11 +117,33 @@ function incomingStart({ chord, lines, beatLeft }: ConnectionAnchor): number {
 }
 
 /** Two cubic curves meet at their tips. The outer one gives the tie its tapered ink. */
-function arc(x: number, y: number, endX: number, endY: number, gap: number): string {
+function arc(x: number, y: number, endX: number, endY: number, gap: number, occupied?: Box[]): string {
   const width = endX - x;
   const left = x + width * 0.3;
   const right = endX - width * 0.3;
   const bend = Math.sign(gap) * Math.min(Math.abs(gap) * 0.64, width * 0.45);
   const outer = bend + Math.sign(gap) * Math.min(Math.abs(gap) * 0.23, width * 0.17);
+  if (occupied) {
+    const start = { x, y };
+    const end = { x: endX, y: endY };
+    const inner = [
+      { x: left, y: y + bend },
+      { x: right, y: endY + bend },
+    ] as const;
+    const enclosing = [
+      { x: left, y: y + outer },
+      { x: right, y: endY + outer },
+    ] as const;
+    // The tapered fill lies between the two cubics. Reserve the envelope of each segment.
+    const inside: Box[] = [];
+    const outside: Box[] = [];
+    includeCurve(inside, [start, ...inner, end], 0);
+    includeCurve(outside, [start, ...enclosing, end], 0);
+    for (const [index, box] of inside.entries()) {
+      const edge = outside[index] ?? box;
+      const top = Math.min(box.y, edge.y);
+      occupied.push({ ...box, y: top, height: Math.max(box.y + box.height, edge.y + edge.height) - top });
+    }
+  }
   return `M${x} ${y} C${left} ${y + bend} ${right} ${endY + bend} ${endX} ${endY} C${right} ${endY + outer} ${left} ${y + outer} ${x} ${y} Z`;
 }

@@ -901,6 +901,12 @@ struct NoteRecord {
         deserialize_with = "VibratoRecord::present"
     )]
     vibrato: Option<VibratoRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "BendRecord::present"
+    )]
+    bend: Option<BendRecord>,
 }
 
 impl NoteRecord {
@@ -921,6 +927,10 @@ impl NoteRecord {
                 Some(NoteMark::Vibrato(kind)) => Some(VibratoRecord(kind)),
                 _ => None,
             },
+            bend: match mark {
+                Some(NoteMark::Bend(curve)) => Some(BendRecord(curve)),
+                _ => None,
+            },
         })
     }
 
@@ -931,6 +941,7 @@ impl NoteRecord {
             self.palm_mute,
             self.articulation,
             self.vibrato.map(|kind| kind.0),
+            self.bend.map(|curve| curve.0),
         )?;
         let content =
             NoteContentRecord(self.sounding, self.stop, self.written, mark).into_content()?;
@@ -998,12 +1009,36 @@ impl VibratoRecord {
     }
 }
 
+pub(crate) struct BendRecord(pub FrettedBend);
+
+impl Serialize for BendRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.points().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for BendRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let List(points) = List::<[u8; 2], 4>::deserialize(deserializer)?;
+        FrettedBend::new(&points)
+            .map(Self)
+            .map_err(de::Error::custom)
+    }
+}
+
+impl BendRecord {
+    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoteMark {
     LetRing,
     PalmMute,
     Articulation(ArticulationRecord),
     Vibrato(FrettedVibrato),
+    Bend(FrettedBend),
 }
 
 impl NoteMark {
@@ -1012,12 +1047,14 @@ impl NoteMark {
         palm_mute: bool,
         articulation: Option<ArticulationRecord>,
         vibrato: Option<FrettedVibrato>,
+        bend: Option<FrettedBend>,
     ) -> Result<Option<Self>, Error> {
-        Ok(match (let_ring, palm_mute, articulation, vibrato) {
-            (false, false, kind, None) => kind.map(Self::Articulation),
-            (false, false, None, Some(kind)) => Some(Self::Vibrato(kind)),
-            (true, false, None, None) => Some(Self::LetRing),
-            (false, true, None, None) => Some(Self::PalmMute),
+        Ok(match (let_ring, palm_mute, articulation, vibrato, bend) {
+            (false, false, kind, None, None) => kind.map(Self::Articulation),
+            (false, false, None, Some(kind), None) => Some(Self::Vibrato(kind)),
+            (false, false, None, None, Some(curve)) => Some(Self::Bend(curve)),
+            (true, false, None, None, None) => Some(Self::LetRing),
+            (false, true, None, None, None) => Some(Self::PalmMute),
             _ => return Err(Error::Invalid("conflicting note marks")),
         })
     }
@@ -1025,11 +1062,12 @@ impl NoteMark {
     fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
         struct MarkVisitor;
 
-        impl Visitor<'_> for MarkVisitor {
+        impl<'de> Visitor<'de> for MarkVisitor {
             type Value = Option<NoteMark>;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("true for Let ring or a known fretted mark string")
+                formatter
+                    .write_str("true for Let ring, a known fretted mark string or a bend curve")
             }
 
             fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
@@ -1051,6 +1089,12 @@ impl NoteMark {
                 };
                 Ok(Some(mark))
             }
+
+            fn visit_seq<S: SeqAccess<'de>>(self, sequence: S) -> Result<Self::Value, S::Error> {
+                let BendRecord(curve) =
+                    BendRecord::deserialize(de::value::SeqAccessDeserializer::new(sequence))?;
+                Ok(Some(NoteMark::Bend(curve)))
+            }
         }
 
         deserializer.deserialize_any(MarkVisitor)
@@ -1065,6 +1109,7 @@ impl Serialize for NoteMark {
             Self::Articulation(kind) => kind.serialize(serializer),
             Self::Vibrato(FrettedVibrato::Slight) => serializer.serialize_str("vibrato_slight"),
             Self::Vibrato(FrettedVibrato::Wide) => serializer.serialize_str("vibrato_wide"),
+            Self::Bend(curve) => BendRecord(*curve).serialize(serializer),
         }
     }
 }
@@ -1083,6 +1128,7 @@ impl TryFrom<NoteContent> for NoteContentRecord {
                     note.palm_mute(),
                     note.articulation().map(ArticulationRecord),
                     note.vibrato(),
+                    note.bend(),
                 )?,
             ),
             NoteContent::Pitched(note) => (note.sounding(), None, note.written_override(), None),
@@ -1105,6 +1151,7 @@ impl NoteContentRecord {
                     Some(NoteMark::PalmMute) => note.with_palm_mute(true),
                     Some(NoteMark::Articulation(kind)) => note.with_articulation(Some(kind.0)),
                     Some(NoteMark::Vibrato(kind)) => note.with_vibrato(Some(kind)),
+                    Some(NoteMark::Bend(curve)) => note.with_bend(Some(curve)),
                 };
                 NoteContent::Fretted(
                     written.map_or(note, |pitch| note.with_written_override(pitch)),
@@ -1124,6 +1171,9 @@ impl NoteContentRecord {
                     }
                     Some(NoteMark::Vibrato(_)) => {
                         return Err(Error::Invalid("vibrato without a fret stop"));
+                    }
+                    Some(NoteMark::Bend(_)) => {
+                        return Err(Error::Invalid("bend without a fret stop"));
                     }
                 }
                 let note = PitchedNote::new(sounding);
@@ -1816,6 +1866,90 @@ mod tests {
             load(&marked(r#""vibrato":"wid\u0065""#)),
             Err(Error::Invalid("noncanonical snapshot"))
         ));
+    }
+
+    #[test]
+    fn snapshot_keeps_a_canonical_bend_on_one_stopped_note() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let open = r#"{"id":"00800000000000000000000000000384","sounding":["e","natural",4],"stop":[1,0],"written":null}"#;
+        let stopped = r#"{"id":"00800000000000000000000000000384","sounding":["g","natural",4],"stop":[1,3],"written":null}"#;
+        let bend = r#"{"id":"00800000000000000000000000000384","sounding":["g","natural",4],"stop":[1,3],"written":null,"bend":[[0,0],[45,4],[100,4]]}"#;
+        assert!(wire.contains(open));
+        let load = |note: &str| {
+            let changed = wire.replacen(open, note, 1).into_bytes();
+            let checksum = digest(&changed);
+            Snapshot::load(changed, checksum)
+        };
+        assert_eq!(load(open).unwrap().payload, legacy.payload);
+        let marked = load(bend).expect("a canonical curve on the stopped G");
+        assert_eq!(
+            marked.payload.as_ref(),
+            wire.replacen(open, bend, 1).as_bytes()
+        );
+        let tone = marked.project.describe_note(fixture::g1()).unwrap();
+        assert_eq!(tone.midi(), Some(67));
+        assert_eq!(tone.bend().unwrap().points(), &[[0, 0], [45, 4], [100, 4]]);
+        let field = r#""bend":[[0,0],[45,4],[100,4]]"#;
+        for malformed in [
+            r#""bend":null"#,
+            r#""bend":"off""#,
+            r#""bend":[] "#,
+            r#""bend":[[0,0],[100,0]]"#,
+            r#""bend":[[0,0],[60,4],[60,2],[100,4]]"#,
+            r#""bend":[[0,0],[10,4],[25,2],[75,2],[100,4]]"#,
+            r#""bend":[[0,0,1],[100,4]]"#,
+            r#""bend":[[0,0],[100,13]]"#,
+            r#""bend":[[0,0],[100,4.0]]"#,
+            r#""bend":[[0,0],[100,-1]]"#,
+            r#""bend":[[0,0],[100,4]],"bend":[[0,4],[100,4]]"#,
+            r#""bend":[[0,0],[100,4]],"unknown":true"#,
+        ] {
+            assert!(
+                matches!(load(&bend.replace(field, malformed)), Err(Error::Json(_))),
+                "{malformed}"
+            );
+        }
+        for flag in [
+            r#""let_ring":true"#,
+            r#""palm_mute":true"#,
+            r#""articulation":"dead""#,
+            r#""vibrato":"slight""#,
+        ] {
+            assert!(matches!(
+                load(&bend.replace(field, &format!("{flag},{field}"))),
+                Err(Error::Invalid("conflicting note marks"))
+            ));
+        }
+        for missing_stop in [r#""stop":null,"#, ""] {
+            assert!(matches!(
+                load(&bend.replace(r#""stop":[1,3],"#, missing_stop)),
+                Err(Error::Invalid("bend without a fret stop"))
+            ));
+        }
+        let open_bend = open.replace(r#""written":null"#, &format!(r#""written":null,{field}"#));
+        assert!(matches!(load(&open_bend), Err(Error::Structure(_))));
+        assert!(matches!(
+            load(&bend.replace(field, r#""bend": [[0,0],[45,4],[100,4]]"#)),
+            Err(Error::Invalid("noncanonical snapshot"))
+        ));
+        let mut oversized = marked.payload.to_vec();
+        oversized.resize(MAX_SNAPSHOT + 1, b' ');
+        assert!(matches!(
+            Snapshot::load(oversized, [0; 32]),
+            Err(Error::Limit("snapshot bytes"))
+        ));
+
+        // The same stopped note is accepted when the bend field is absent.
+        assert_eq!(
+            load(stopped)
+                .unwrap()
+                .project
+                .describe_note(fixture::g1())
+                .unwrap()
+                .bend(),
+            None
+        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import type { FrettedVibrato } from "@too-loud/notation-adapter";
+import type { Bend, FrettedVibrato } from "@too-loud/notation-adapter";
 import type { PreviewTransition } from "./fretted-phrase.ts";
 import {
   type BeatCount,
@@ -27,6 +27,7 @@ export interface PreviewHold {
   readonly start: number;
   readonly end: number;
   readonly dead?: true;
+  readonly bend?: Bend;
   readonly vibrato?: FrettedVibrato;
   readonly tremoloBarVibrato?: FrettedVibrato;
   readonly transition?: PreviewTransition;

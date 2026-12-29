@@ -524,6 +524,7 @@
 //! [`BeatPosition::to_frame`] remains the first timing primitive: a
 //! nonnegative absolute position at one constant integer tempo, rounded once.
 
+mod bend;
 mod command;
 mod draft;
 mod edit;
@@ -550,6 +551,7 @@ mod validation;
 mod view;
 mod work;
 
+pub use bend::FrettedBend;
 pub use command::{
     Action, Command, CommandResult, CopyScope, EventRef, MeasureFormPlacement, MeasureRef,
     NoteInput, NoteRef, PlacementChange, Playability, RegionSpan, Rejection, Request,

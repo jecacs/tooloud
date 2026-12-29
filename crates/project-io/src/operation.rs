@@ -1,18 +1,24 @@
 //! Typed local requests and stable durable results.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+};
 
 use crate::{
     Error,
     codec::{
-        ArticulationRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level, List,
-        NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop,
-        TransitionKindRecord, VibratoRecord, digest, encode,
+        ArticulationRecord, BendRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level,
+        List, NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord,
+        Stop, TransitionKindRecord, VibratoRecord, digest, encode,
     },
     retune::part_notes,
 };
 use librecompose_project_core::*;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+};
 
 pub(crate) const MAX_OPERATION_BYTES: usize = 128 * 1024;
 const MAX_BATCH: usize = 256;
@@ -77,6 +83,11 @@ pub enum Edit {
     SetVibrato {
         note: NoteId,
         vibrato: Option<FrettedVibrato>,
+    },
+    /// Sets, replaces or clears the checked bend curve on a stopped fretted tone.
+    SetBend {
+        note: NoteId,
+        bend: Option<FrettedBend>,
     },
     /// Sets, replaces or clears written tremolo-bar vibrato on an ordinary fretted attack.
     SetTremoloBarVibrato {
@@ -203,6 +214,7 @@ impl From<Edit> for Command {
                 enabled,
             },
             Edit::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
+            Edit::SetBend { note, bend } => Self::SetBend { note, bend },
             Edit::SetTremoloBarVibrato { event, vibrato } => {
                 Self::SetTremoloBarVibrato { event, vibrato }
             }
@@ -352,6 +364,7 @@ impl TryFrom<&Command> for Edit {
                 enabled,
             },
             Command::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
+            Command::SetBend { note, bend } => Self::SetBend { note, bend },
             Command::SetTremoloBarVibrato { event, vibrato } => {
                 Self::SetTremoloBarVibrato { event, vibrato }
             }
@@ -1166,6 +1179,7 @@ enum EditRecord {
     SetPalmMute(Id, bool),
     SetArticulation(Id, ArticulationRecord, bool),
     SetVibrato(Id, VibratoEditRecord),
+    SetBend(Id, BendEditRecord),
     SetTremoloBarVibrato(Id, VibratoEditRecord),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
@@ -1227,6 +1241,47 @@ impl From<VibratoEditRecord> for Option<FrettedVibrato> {
             VibratoEditRecord::Wide => Some(FrettedVibrato::Wide),
             VibratoEditRecord::Off => None,
         }
+    }
+}
+
+struct BendEditRecord(Option<FrettedBend>);
+
+impl Serialize for BendEditRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Some(curve) => BendRecord(curve).serialize(serializer),
+            None => serializer.serialize_str("off"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BendEditRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BendEditVisitor;
+
+        impl<'de> Visitor<'de> for BendEditVisitor {
+            type Value = BendEditRecord;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a bend curve or \"off\"")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "off" {
+                    Ok(BendEditRecord(None))
+                } else {
+                    Err(E::invalid_value(de::Unexpected::Str(value), &self))
+                }
+            }
+
+            fn visit_seq<S: SeqAccess<'de>>(self, sequence: S) -> Result<Self::Value, S::Error> {
+                let BendRecord(curve) =
+                    BendRecord::deserialize(de::value::SeqAccessDeserializer::new(sequence))?;
+                Ok(BendEditRecord(Some(curve)))
+            }
+        }
+
+        deserializer.deserialize_any(BendEditVisitor)
     }
 }
 
@@ -1354,6 +1409,9 @@ impl EditRecord {
             ),
             Edit::SetVibrato { note, vibrato } => {
                 Self::SetVibrato(Hex(note.to_bytes()), vibrato.into())
+            }
+            Edit::SetBend { note, bend } => {
+                Self::SetBend(Hex(note.to_bytes()), BendEditRecord(bend))
             }
             Edit::SetTremoloBarVibrato { event, vibrato } => {
                 Self::SetTremoloBarVibrato(Hex(event.to_bytes()), vibrato.into())
@@ -1506,6 +1564,10 @@ impl EditRecord {
             Self::SetVibrato(note, vibrato) => Edit::SetVibrato {
                 note: NoteId::from_bytes(note.0)?,
                 vibrato: vibrato.into(),
+            },
+            Self::SetBend(note, bend) => Edit::SetBend {
+                note: NoteId::from_bytes(note.0)?,
+                bend: bend.0,
             },
             Self::SetTremoloBarVibrato(event, vibrato) => Edit::SetTremoloBarVibrato {
                 event: EventId::from_bytes(event.0)?,
@@ -3283,6 +3345,133 @@ mod tests {
             assert!(
                 Request::from_bytes(envelope(malformed).as_bytes()).is_err(),
                 "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn set_bend_requires_a_checked_curve_or_explicit_off() {
+        let wire = |edit: &str| {
+            format!(
+                concat!(
+                    r#"{{"project":"00000000000000000000000000000001","lineage":"02020202020202020202020202020202","#,
+                    r#""session":"00000000000000000000000000000003","operation":"00000000000000000000000000000004","#,
+                    r#""expected":0,"endpoint":{{"edit":[{}]}}}}"#,
+                ),
+                edit
+            )
+        };
+        let note = NoteId::new(9).unwrap();
+        let tag =
+            |value: &str| format!(r#"{{"set_bend":["00000000000000000000000000000009",{value}]}}"#);
+        for (value, bend) in [
+            (r#""off""#, None),
+            (
+                "[[0,4],[100,4]]",
+                Some(FrettedBend::new(&[[0, 4], [100, 4]]).unwrap()),
+            ),
+            (
+                "[[0,0],[24,3],[89,12],[100,0]]",
+                Some(FrettedBend::new(&[[0, 0], [24, 3], [89, 12], [100, 0]]).unwrap()),
+            ),
+        ] {
+            let original = wire(&tag(value));
+            let decoded = Request::from_bytes(original.as_bytes()).unwrap();
+            assert_eq!(decoded, request(vec![Edit::SetBend { note, bend }]));
+            assert_eq!(decoded.to_bytes().unwrap(), original.as_bytes());
+        }
+
+        for invalid in [
+            "null",
+            "true",
+            r#""bend""#,
+            r#""o\u0066f""#,
+            r#"{"points":[[0,0],[100,4]]}"#,
+            "[]",
+            "[[0,4]]",
+            "[[1,0],[100,4]]",
+            "[[0,4],[99,4]]",
+            "[[0,0],[100,0]]",
+            "[[0,4],[75,2],[50,3],[100,4]]",
+            "[[0,0],[100,256]]",
+            "[[0,0],[100,4.0]]",
+            "[[0,0],[25,3],[50,3],[75,4],[100,4]]",
+            "[[0,0],[100,4,0]]",
+        ] {
+            assert!(
+                Request::from_bytes(wire(&tag(invalid)).as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+        for invalid in [
+            r#"{"set_bended":["00000000000000000000000000000009","off"]}"#,
+            r#"{"set_bend":["00000000000000000000000000000009"]}"#,
+            r#"{"set_bend":["00000000000000000000000000000009","off","off"]}"#,
+            r#"{"set_bend":["00000000000000000000000000000000","off"]}"#,
+            r#"{"set_bend":["00000000000000000000000000000009","off"],"set_bend":["00000000000000000000000000000009","off"]}"#,
+            r#"{"set_bend":{"note":"00000000000000000000000000000009","bend":"off"}}"#,
+        ] {
+            assert!(
+                Request::from_bytes(wire(invalid).as_bytes()).is_err(),
+                "{invalid}"
+            );
+        }
+
+        let edit = Edit::SetBend {
+            note,
+            bend: Some(FrettedBend::new(&[[0, 4], [100, 0]]).unwrap()),
+        };
+        let batch = request(vec![edit.clone(); MAX_BATCH]);
+        let mut bytes = batch.to_bytes().unwrap();
+        assert_eq!(Request::from_bytes(&bytes).unwrap(), batch);
+        assert!(matches!(
+            request(vec![edit; MAX_BATCH + 1]).to_bytes(),
+            Err(Error::Limit("edit batch"))
+        ));
+        bytes.resize(MAX_OPERATION_BYTES + 1, b' ');
+        assert!(matches!(
+            Request::from_bytes(&bytes),
+            Err(Error::Limit("operation envelope bytes"))
+        ));
+    }
+
+    #[test]
+    fn a_placed_bend_occupies_the_existing_note_mark_slot() {
+        let legacy = request(vec![placed(MeasureRef::Existing(
+            MeasureId::new(5).unwrap(),
+        ))]);
+        let wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["f","sharp",4],[1,2],["g","flat",5]]"#;
+        assert!(wire.contains(plain));
+        assert_eq!(Request::from_bytes(wire.as_bytes()).unwrap(), legacy);
+
+        let marked = r#"[["f","sharp",4],[1,2],["g","flat",5],[[0,0],[50,4],[100,4]]]"#;
+        let encoded = wire.replacen(plain, marked, 1);
+        let decoded = Request::from_bytes(encoded.as_bytes()).unwrap();
+        assert_eq!(decoded.to_bytes().unwrap(), encoded.as_bytes());
+        let Intent::Edit(edits) = decoded.intent else {
+            panic!("edit batch")
+        };
+        let [Edit::PlaceEvent { notes, .. }] = edits.as_slice() else {
+            panic!("one placed event")
+        };
+        let [NoteContent::Fretted(note)] = notes.as_slice() else {
+            panic!("one fretted tone")
+        };
+        assert_eq!(note.bend().unwrap().points(), &[[0, 0], [50, 4], [100, 4]]);
+
+        for invalid in [
+            r#"[["f","sharp",4],[1,2],["g","flat",5],null]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"bend"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"off"]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],[[0,0],[100,13]]]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],[[0,0],[100,4]],true]"#,
+            r#"[["f","sharp",4],[1,2],["g","flat",5],"vibrato_slight",[[0,0],[100,4]]]"#,
+            r#"[["f","sharp",4],null,["g","flat",5],[[0,0],[100,4]]]"#,
+        ] {
+            assert!(
+                Request::from_bytes(wire.replacen(plain, invalid, 1).as_bytes()).is_err(),
+                "{invalid}"
             );
         }
     }

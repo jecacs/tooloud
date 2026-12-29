@@ -1,4 +1,4 @@
-//! Resolves authored widths onto the first segment of each performed attack.
+//! Resolves authored expressions onto the first segment of each performed attack.
 
 use std::collections::HashMap;
 
@@ -7,25 +7,26 @@ use librecompose_project_core::{
     FrettedArticulation, InstrumentAssignment, NoteContent, NoteId, PartId, Project,
 };
 
-use super::{CallError, MAX_PARTS, Vibrato, limit, timing};
+use super::{Bend, CallError, MAX_PARTS, Vibrato, limit, timing};
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Widths {
+pub(super) struct Expression {
     pub(super) note: Option<Vibrato>,
     pub(super) bar: Option<Vibrato>,
+    pub(super) bend: Option<Bend>,
 }
 
-impl Widths {
+impl Expression {
     pub(super) fn is_plain(self) -> bool {
-        self.note.is_none() && self.bar.is_none()
+        self.note.is_none() && self.bar.is_none() && self.bend.is_none()
     }
 }
 
-type WrittenWidths = HashMap<NoteId, Widths>;
+type WrittenExpressions = HashMap<NoteId, Expression>;
 
-pub(super) fn inputs(project: &Project) -> Result<(Vec<PartId>, WrittenWidths), CallError> {
+pub(super) fn inputs(project: &Project) -> Result<(Vec<PartId>, WrittenExpressions), CallError> {
     let mut parts = Vec::new();
-    let mut widths = HashMap::new();
+    let mut expressions = HashMap::new();
     let mut written = 0;
     for part in project.score().into_iter().flat_map(|score| score.parts()) {
         let events = part
@@ -64,27 +65,28 @@ pub(super) fn inputs(project: &Project) -> Result<(Vec<PartId>, WrittenWidths), 
                 if let NoteContent::Fretted(fretted) = tone.content()
                     && fretted.articulation() != Some(FrettedArticulation::Dead)
                 {
-                    let expression = Widths {
+                    let expression = Expression {
                         note: fretted.vibrato().map(Vibrato::from),
                         bar,
+                        bend: fretted.bend().map(Bend::from),
                     };
                     if !expression.is_plain() {
-                        widths.insert(tone.id(), expression);
+                        expressions.insert(tone.id(), expression);
                     }
                 }
             }
         }
     }
-    Ok((parts, widths))
+    Ok((parts, expressions))
 }
 
 /// In performed order, including distinct instances of a repeated note.
 /// The common plain path borrows the compiler's existing holds.
 pub(super) fn performed(
     notes: &[PerformedNote],
-    widths: &WrittenWidths,
-) -> Result<Option<Vec<Widths>>, CallError> {
-    if widths.is_empty() {
+    expressions: &WrittenExpressions,
+) -> Result<Option<Vec<Expression>>, CallError> {
+    if expressions.is_empty() {
         return Ok(None);
     }
     let mut expressed = false;
@@ -92,7 +94,7 @@ pub(super) fn performed(
         .iter()
         .map(|note| {
             let first = note.segments.first().ok_or_else(timing)?;
-            let gesture = widths.get(&first.id.note).copied().unwrap_or_default();
+            let gesture = expressions.get(&first.id.note).copied().unwrap_or_default();
             expressed |= !gesture.is_plain();
             Ok(gesture)
         })

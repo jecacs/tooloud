@@ -6,6 +6,7 @@ import type {
   SavedTransitionChanges,
   SavedVersionComparison,
 } from "../session/protocol.ts";
+import { bendText } from "./bend.ts";
 import { type RestoreSelection, type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
 import { TRANSITIONS } from "./transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
@@ -14,7 +15,7 @@ import "./saved-versions.css";
 
 type Facts = SavedNoteFacts | SavedEventFacts;
 
-function describe(facts: Facts | null, showTremoloBar: boolean): readonly string[] {
+function describe(facts: Facts | null, showTremoloBar: boolean, showBend: boolean): readonly string[] {
   if (!facts) return ["Absent"];
   const lines = [
     `Bar ${facts.bar}, voice ${facts.voice}`,
@@ -27,11 +28,12 @@ function describe(facts: Facts | null, showTremoloBar: boolean): readonly string
       lines.push(tremoloBarVibrato ? TREMOLO_BAR_VIBRATO[tremoloBarVibrato] : "No tremolo-bar vibrato");
     }
   } else {
-    const { stop, written, writtenOverride, midi } = facts;
+    const { stop, written, writtenOverride, midi, bend } = facts;
     if (stop) lines.push(`String ${stop.string}, fret ${stop.fret}`);
     if (written) lines.push(`Written ${pitchText(written)}`);
     if (writtenOverride) lines.push(`Written override ${pitchText(writtenOverride)}`);
     if (midi !== null) lines.push(`MIDI ${midi}`);
+    if (showBend) lines.push(bend ? `Bend ${bendText(bend)}` : "No bend");
   }
   return lines;
 }
@@ -65,8 +67,11 @@ function ChangeTable<T extends Facts>({ name, changes }: { readonly name: string
                 (before && "tremoloBarVibrato" in before && before.tremoloBarVibrato) ||
                   (after && "tremoloBarVibrato" in after && after.tremoloBarVibrato),
               );
-              const earlier = describe(before, showTremoloBar);
-              const later = describe(after, showTremoloBar);
+              const showBend = Boolean(
+                (before && "bend" in before && before.bend) || (after && "bend" in after && after.bend),
+              );
+              const earlier = describe(before, showTremoloBar, showBend);
+              const later = describe(after, showTremoloBar, showBend);
               const sameDetails =
                 earlier.length === later.length && earlier.every((fact, index) => fact === later[index]);
               return (

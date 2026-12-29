@@ -6,7 +6,7 @@ import {
   type ScheduledAttack,
   validateTransitions,
 } from "./fretted-phrase.ts";
-import { pitchMotionKey, preparePitchMotion } from "./pitch-motion.ts";
+import { automateBend, pitchMotionKey, preparePitchMotion, readBend } from "./pitch-motion.ts";
 import type {
   PerformedContext,
   PlaybackCursor,
@@ -492,6 +492,10 @@ export class PreviewTransport {
       ? PreviewClock.within(pass, hold.start, hold.startToken) -
         PreviewClock.within(pass, attackEdge.frame, attackEdge.token)
       : 0;
+    const bendEnd = hold.originalEnd;
+    const tail = bendEnd
+      ? PreviewClock.within(pass, bendEnd.frame, bendEnd.token) - PreviewClock.within(pass, hold.end, hold.endToken)
+      : 0;
     const motionKey = pitchMotionKey(hold);
     const modulation = this.pitchMotion?.get(motionKey);
     if (motionKey !== 0 && !modulation) throw new Error("Audio preview could not prepare pitch motion.");
@@ -506,6 +510,7 @@ export class PreviewTransport {
         if ("frequency" in source) {
           source.type = "triangle";
           source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
+          if (hold.bend) automateBend(source.detune, hold.bend, sampleRate, { startFrame, endFrame, age, tail });
           if (modulation) {
             const control = this.context.createBufferSource();
             voice.modulation = control;
@@ -714,9 +719,10 @@ export function transportFor(
             end: Math.min(hold.end, to) - from,
             startToken: 0,
             endToken: 0,
-            ...(hold.start < from && (hold.vibrato || hold.tremoloBarVibrato)
+            ...(hold.start < from && (hold.bend || hold.vibrato || hold.tremoloBarVibrato)
               ? { originalAttack: { frame: hold.start - from, token: 0 } }
               : {}),
+            ...(hold.end > to && hold.bend ? { originalEnd: { frame: hold.end - from, token: 0 } } : {}),
           },
         ],
   );
@@ -852,8 +858,10 @@ function invalidTimeline(): Error {
 }
 
 function pitchWidth(hold: Record<string, unknown>, key: "vibrato" | "tremoloBarVibrato"): PreviewHold["vibrato"] {
-  if (!Object.hasOwn(hold, key)) return undefined;
-  const width = hold[key];
+  if (!(key in hold)) return undefined;
+  const field = Object.getOwnPropertyDescriptor(hold, key);
+  if (!field || !Object.hasOwn(field, "value")) throw invalidTimeline();
+  const width = field.value;
   if (width !== "slight" && width !== "wide") throw invalidTimeline();
   return width;
 }
@@ -900,6 +908,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
     const { part, key, velocity, start, end, dead } = hold;
     const vibrato = pitchWidth(hold, "vibrato");
     const tremoloBarVibrato = pitchWidth(hold, "tremoloBarVibrato");
+    const bend = readBend(hold);
     const transition = readTransition(hold, offeredHolds.length - 1);
     parts.add(part);
     if (parts.size > MAX_SOUNDING_PARTS) throw new Error("MIDI preview has more than 32 sounding tracks.");
@@ -908,6 +917,11 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
       (Object.hasOwn(hold, "dead") && dead !== true) ||
       (dead === true && (vibrato !== undefined || tremoloBarVibrato !== undefined)) ||
       !integer(key, 0, 127) ||
+      (bend !== undefined &&
+        (dead === true ||
+          vibrato !== undefined ||
+          tremoloBarVibrato !== undefined ||
+          bend.some(([, height]) => 2 * key + height > 254))) ||
       !integer(velocity, 1, 127) ||
       !integer(start, priorStart, endFrame) ||
       !integer(end, start + 1, endFrame)
@@ -933,6 +947,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
             velocity,
             start,
             end,
+            ...(bend && { bend }),
             ...(vibrato ? { vibrato } : {}),
             ...(tremoloBarVibrato ? { tremoloBarVibrato } : {}),
             ...(transition && { transition }),

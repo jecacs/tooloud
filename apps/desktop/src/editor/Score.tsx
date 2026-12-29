@@ -54,6 +54,7 @@ import { BeatSelection } from "./BeatSelection.tsx";
 import { type BeatRange, writtenBeat } from "./beat-selection.ts";
 import type { DynamicGesture } from "./dynamics.ts";
 import {
+  bendTarget,
   type Click,
   currentBar,
   currentCell,
@@ -369,7 +370,9 @@ interface Props {
   readonly onMeasureContext: (context: MeasureContext) => void;
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly structurePlacement: RefObject<StructurePlacement | null>;
+  readonly bendPlacement: RefObject<BendPlacement | null>;
   readonly onStructureReady: (state: EditorState | null) => void;
+  readonly onBendReady: (state: EditorState | null) => void;
   readonly passageDrawing: RefObject<PassageDrawing | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
@@ -387,6 +390,8 @@ interface Props {
   readonly onEditSection: (printed: PrintedSectionTarget) => void;
   readonly tuneElectric?: ReactNode;
 }
+
+export type BendPlacement = (state: EditorState, requireUncovered: boolean) => boolean;
 
 interface ScrollPlace {
   readonly left: number;
@@ -425,7 +430,9 @@ export function Score({
   onMeasureContext,
   drawingGate,
   structurePlacement,
+  bendPlacement,
   onStructureReady,
+  onBendReady,
   passageDrawing,
   inputGate,
   revealHiddenDraft,
@@ -770,6 +777,7 @@ export function Score({
       note: DynamicGesture["note"],
       requireUncovered = false,
       position?: Pick<CaretStop, "measure" | "cell" | "event">,
+      drawingView = target.view,
     ) => {
       const outer = sheet.current;
       const inner = host.current;
@@ -793,7 +801,7 @@ export function Score({
         return !statusBox || x < statusBox.left || x >= statusBox.right || y < statusBox.top || y >= statusBox.bottom;
       };
       if (note !== null) {
-        const ink = toneInk(target, note, position);
+        const ink = toneInk(target, note, position, drawingView);
         return ink !== undefined && visible(ink);
       }
       const { measure } = currentStop(target);
@@ -818,6 +826,35 @@ export function Score({
     [navigationPending, toneInk, writtenPositionVisible],
   );
 
+  const bendPlaced = useCallback<BendPlacement>(
+    (target, requireUncovered) => {
+      const tone = bendTarget(target);
+      return (
+        target === editor.state() &&
+        tone !== null &&
+        !navigationPending() &&
+        heldPointer.current === null &&
+        passageDrag.current === null &&
+        document.visibilityState === "visible" &&
+        Boolean(sheet.current?.isConnected && !sheet.current.closest("[inert]")) &&
+        (["staff", "tab"] as const).every((view) =>
+          writtenPositionVisible(target, tone.note, requireUncovered, undefined, view),
+        )
+      );
+    },
+    [editor, navigationPending, writtenPositionVisible],
+  );
+  useLayoutEffect(() => {
+    bendPlacement.current = bendPlaced;
+    return () => {
+      bendPlacement.current = null;
+    };
+  }, [bendPlacement, bendPlaced]);
+
+  const syncBend = useCallback(() => {
+    onBendReady(bendPlaced(state, false) ? state : null);
+  }, [bendPlaced, onBendReady, state]);
+
   const syncWrittenTools = useCallback(() => {
     const attack = dynamicGesture(state, "mf");
     onDynamicReady(
@@ -829,7 +866,8 @@ export function Score({
     onTieReady(tie && writtenPositionVisible(state, tie.edit[tie.endpoint]) ? state : null);
     const transition = transitionSelection(state);
     onTransitionReady(transition && transitionPlaced(state, transition) ? state : null);
-  }, [writtenPositionVisible, onDynamicReady, onTieReady, onTransitionReady, state, transitionPlaced]);
+    syncBend();
+  }, [writtenPositionVisible, onDynamicReady, onTieReady, onTransitionReady, state, transitionPlaced, syncBend]);
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
@@ -942,6 +980,7 @@ export function Score({
       heldPointer.current = null;
       editor.setRestoreSheetPointer(false);
       syncStructure();
+      syncBend();
     };
     window.addEventListener("pointerup", released);
     window.addEventListener("pointercancel", released);
@@ -953,7 +992,7 @@ export function Score({
       window.removeEventListener("blur", clear);
       document.removeEventListener("visibilitychange", clear);
     };
-  }, [editor, syncStructure]);
+  }, [editor, syncStructure, syncBend]);
 
   const readyForPassage = useCallback(
     (target: EditorState) => {

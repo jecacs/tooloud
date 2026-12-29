@@ -259,6 +259,7 @@ impl<'a> Draft<'a> {
                 enabled,
             } => self.set_articulation(note, articulation, enabled),
             Command::SetVibrato { note, vibrato } => self.set_vibrato(note, vibrato),
+            Command::SetBend { note, bend } => self.set_bend(note, bend),
             Command::SetTremoloBarVibrato { event, vibrato } => {
                 self.set_tremolo_bar_vibrato(event, vibrato)
             }

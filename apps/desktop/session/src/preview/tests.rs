@@ -1444,6 +1444,7 @@ fn marked_hold_fits_its_compact_framed_allowance() {
         dead: false,
         vibrato: Some(Vibrato::Slight),
         tremolo_bar_vibrato: Some(Vibrato::Slight),
+        bend: None,
         transition: None,
     };
     let encoded = serde_json::to_string(&both).unwrap();
@@ -1455,6 +1456,18 @@ fn marked_hold_fits_its_compact_framed_allowance() {
             both.part,
         )
     );
+    let bend = Hold {
+        key: 121,
+        vibrato: None,
+        tremolo_bar_vibrato: None,
+        bend: Some(Bend::from(
+            librecompose_project_core::FrettedBend::new(&[[0, 12], [98, 12], [99, 12], [100, 12]])
+                .unwrap(),
+        )),
+        part: both.part.clone(),
+        ..both
+    };
+    assert_eq!(serde_json::to_string(&bend).unwrap().len() + 1, 191);
     let slide = Hold {
         vibrato: None,
         tremolo_bar_vibrato: None,
@@ -1514,6 +1527,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
                 dead: false,
                 vibrato: None,
                 tremolo_bar_vibrato: None,
+                bend: None,
                 transition: None,
             })
             .collect::<Vec<_>>()
@@ -1528,6 +1542,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         dead: false,
         vibrato: None,
         tremolo_bar_vibrato: None,
+        bend: None,
         transition: None,
     });
     peak(&adjacent).unwrap();
@@ -1809,6 +1824,72 @@ fn practice_step_wire_fixture() {
     if let Some(path) = std::env::var_os("TOO_LOUD_PRACTICE_CLICK_STEP_DTO") {
         std::fs::write(path, serde_json::to_vec(&click_fixtures).unwrap()).unwrap();
     }
+}
+
+#[test]
+fn repeated_bent_unisons_fit_the_envelope_at_the_hold_limit() {
+    use librecompose_project_core::{FrettedBend, NoteContent};
+
+    let curve = [[0, 12], [98, 12], [99, 10], [100, 10]];
+    let bend = FrettedBend::new(&curve).unwrap();
+    let notes = [3, 8, 12, 17, 22]
+        .into_iter()
+        .enumerate()
+        .map(|(index, fret)| {
+            let plain = fretted(index as u128 + 1, Step::G, index as u8 + 1, fret);
+            let NoteContent::Fretted(content) = plain.content() else {
+                unreachable!()
+            };
+            Note::new(
+                plain.id(),
+                NoteContent::Fretted(content.with_bend(Some(bend))),
+            )
+        })
+        .collect::<Vec<_>>();
+    let guitar = |count| {
+        part(
+            1,
+            InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+            &[voice(
+                1,
+                [event(1, 1, 0, NoteValue::Whole, &notes[..count])],
+            )],
+        )
+    };
+    let tempo = TempoMap::new([TempoChange::new(
+        q(0),
+        TempoMark::quarter(q(2_000).quarters()).unwrap(),
+    )])
+    .unwrap();
+    let repeated = timeline(1)
+        .with_form(std::iter::repeat_n(bar(1), MAX_BARS))
+        .unwrap()
+        .with_tempo(tempo);
+    let at_limit = project(repeated.clone(), &[guitar(4)], &[]);
+    let over_limit = project(repeated, &[guitar(5)], &[]);
+    let (mut host, page) = open(at_limit, 1);
+    let response = wire_preview(&mut host, &page, 48_000);
+    assert!(response.len() < 8 * 1024 * 1024);
+    eprintln!("{MAX_HOLDS} bent holds: {} reply bytes", response.len());
+    let decoded: Value = serde_json::from_str(&response).unwrap();
+    let holds = decoded["ok"]["holds"].as_array().unwrap();
+    assert_eq!(holds.len(), MAX_HOLDS);
+    let part = &page.score.parts[0].part;
+    for (pass, group) in holds.as_chunks::<4>().0.iter().enumerate() {
+        let start = pass * 5_760;
+        for hold in group {
+            assert_eq!(
+                hold,
+                &json!({"part":part,"key":67,"velocity":80,"start":start,"end":start + 5_760,"bend":curve})
+            );
+        }
+    }
+    assert!(
+        compile(&over_limit, 48_000)
+            .unwrap_err()
+            .message
+            .contains("16,384 note holds")
+    );
 }
 
 mod practice;

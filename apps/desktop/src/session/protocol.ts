@@ -14,6 +14,7 @@
  * example because its session is closed.
  */
 import type {
+  Bend,
   DynamicLevel,
   Exact,
   FrettedArticulation,
@@ -107,6 +108,7 @@ export type Edit =
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setVibrato"; readonly note: Name; readonly vibrato: FrettedVibrato | "off" }
+  | { readonly do: "setBend"; readonly note: Name; readonly bend: Bend | "off" }
   | { readonly do: "setTremoloBarVibrato"; readonly event: Name; readonly vibrato: FrettedVibrato | "off" }
   | {
       readonly do: "setArticulation";
@@ -339,6 +341,7 @@ export interface SavedNoteFacts extends SavedLocation {
   readonly writtenOverride: Pitch | null;
   readonly stop: Stop | null;
   readonly midi: number | null;
+  readonly bend?: Bend;
 }
 
 export interface SavedEventFacts extends SavedLocation {

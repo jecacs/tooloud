@@ -1,15 +1,11 @@
-import type { Layout, Name, ScoreWindow, TransitionKind, View } from "./contract.ts";
+import { type ConnectionInk, includeCurve, inkOfPiece, type Point } from "./connection-ink.ts";
+import type { Box, Layout, Name, ScoreWindow, TransitionKind, View } from "./contract.ts";
 import { type ConnectionAnchor, centerOf, unisonSideOf } from "./geometry.ts";
 import { validScoreTransitions } from "./transition-projection.ts";
 import { mutedInk, type VoiceInk } from "./voice-ink.ts";
 
 type Piece = Layout["pieces"][number];
 type Continuation = "incoming" | "outgoing";
-interface Point {
-  readonly x: number;
-  readonly y: number;
-}
-
 /** Use real note and fret boxes for every visible endpoint. */
 export function drawTransitions(
   anchors: readonly ConnectionAnchor[],
@@ -17,6 +13,7 @@ export function drawTransitions(
   systems: ReadonlyMap<number, number>,
   pieces: Piece[],
   ink?: VoiceInk,
+  occupied?: ConnectionInk,
 ): void {
   if (!validScoreTransitions(score)) return;
   const byView: Record<View, Map<Name, ConnectionAnchor>> = { staff: new Map(), tab: new Map() };
@@ -37,7 +34,8 @@ export function drawTransitions(
     const { view, staff, gap } = anchor.lines;
     const color = mutedInk(ink, staff, anchor.voice)?.dim.rgba ?? "#000";
     const group = marks.get(index) ?? [];
-    group.push(drawing(kind, view, start, end, gap, color, ascending, continuation));
+    const boxes = occupied && inkOfPiece(occupied, index);
+    group.push(drawing(kind, view, start, end, gap, color, ascending, continuation, boxes));
     marks.set(index, group);
   };
   const continueAt = (anchor: ConnectionAnchor, kind: TransitionKind, ascending: boolean, side: Continuation) => {
@@ -105,13 +103,16 @@ function tip(anchor: ConnectionAnchor, piece: Piece, inset: number, source: bool
   };
 }
 
-function arrow(start: Point, end: Point, size: number): string {
+function arrow(start: Point, end: Point, size: number): readonly [Point, Point] {
   const distance = Math.hypot(end.x - start.x, end.y - start.y);
   const dx = (end.x - start.x) / distance;
   const dy = (end.y - start.y) / distance;
   const baseX = end.x - dx * size;
   const baseY = end.y - dy * size;
-  return `M${baseX - dy * size * 0.48} ${baseY + dx * size * 0.48} L${end.x} ${end.y} L${baseX + dy * size * 0.48} ${baseY - dx * size * 0.48}`;
+  return [
+    { x: baseX - dy * size * 0.48, y: baseY + dx * size * 0.48 },
+    { x: baseX + dy * size * 0.48, y: baseY - dx * size * 0.48 },
+  ];
 }
 
 function drawing(
@@ -123,26 +124,42 @@ function drawing(
   color: string,
   ascending: boolean,
   continuation?: Continuation,
+  occupied?: Box[],
 ): string {
   const width = end.x - start.x;
   const middle = { x: start.x + width / 2, y: (start.y + end.y) / 2 };
   const bend = Math.min(gap * (view === "staff" ? 1.7 : 1.05), width * 0.4);
-  const upper = middle.y - bend;
+  const control = { x: middle.x, y: middle.y - bend };
   const slide = kind === "shiftSlide" || kind === "legatoSlide";
   const shaft = slide
     ? `M${start.x} ${start.y} L${end.x} ${end.y}`
-    : `M${start.x} ${start.y} Q${middle.x} ${upper} ${end.x} ${end.y}`;
-  const arrowhead =
-    continuation === "outgoing"
-      ? ""
-      : arrow(slide ? start : { x: middle.x, y: upper }, end, Math.min(gap * 0.43, width * 0.22));
-  const slur =
-    kind === "legatoSlide"
-      ? ` M${start.x} ${start.y - gap * 0.17} Q${middle.x} ${upper} ${end.x} ${end.y - gap * 0.17}`
-      : "";
+    : `M${start.x} ${start.y} Q${control.x} ${control.y} ${end.x} ${end.y}`;
+  const stroke = gap * 0.12;
+  if (occupied) includeCurve(occupied, slide ? [start, end] : [start, control, end], stroke / 2);
+  let arrowhead = "";
+  if (continuation !== "outgoing") {
+    const [left, right] = arrow(slide ? start : control, end, Math.min(gap * 0.43, width * 0.22));
+    arrowhead = `M${left.x} ${left.y} L${end.x} ${end.y} L${right.x} ${right.y}`;
+    if (occupied) {
+      includeCurve(occupied, [left, end], stroke / 2, 0);
+      includeCurve(occupied, [end, right], stroke / 2, 0);
+    }
+  }
+  let slur = "";
+  if (kind === "legatoSlide") {
+    const from = { x: start.x, y: start.y - gap * 0.17 };
+    const to = { x: end.x, y: end.y - gap * 0.17 };
+    slur = ` M${from.x} ${from.y} Q${control.x} ${control.y} ${to.x} ${to.y}`;
+    if (occupied) includeCurve(occupied, [from, control, to], stroke / 2);
+  }
+  const letterY = middle.y - bend / 2 - gap * 0.2;
+  const fontSize = gap * 0.91;
+  if (occupied && !slide) {
+    occupied.push({ x: middle.x - fontSize / 2, y: letterY - fontSize, width: fontSize, height: 1.25 * fontSize });
+  }
   const letter = slide
     ? ""
-    : `<text x="${middle.x}" y="${middle.y - bend / 2 - gap * 0.2}" fill="${color}" font-family="sans-serif" font-size="${gap * 0.91}" font-weight="600" text-anchor="middle">${kind === "hammerOn" ? "H" : "P"}</text>`;
+    : `<text x="${middle.x}" y="${letterY}" fill="${color}" font-family="sans-serif" font-size="${fontSize}" font-weight="600" text-anchor="middle">${kind === "hammerOn" ? "H" : "P"}</text>`;
   const side = continuation ? ` data-continuation="${continuation}"` : "";
-  return `<g data-transition="${kind}" data-view="${view}" data-direction="${ascending ? "up" : "down"}"${side} aria-hidden="true" pointer-events="none"><path d="${shaft} ${arrowhead}${slur}" fill="none" stroke="${color}" stroke-width="${gap * 0.12}" stroke-linecap="round" stroke-linejoin="round"/>${letter}</g>`;
+  return `<g data-transition="${kind}" data-view="${view}" data-direction="${ascending ? "up" : "down"}"${side} aria-hidden="true" pointer-events="none"><path d="${shaft} ${arrowhead}${slur}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round"/>${letter}</g>`;
 }

@@ -1,5 +1,6 @@
 import type {
   BarView,
+  Bend,
   Cell,
   DynamicLevel,
   DynamicMark,
@@ -18,7 +19,7 @@ import type {
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
-import { isTransitionKind } from "@too-loud/notation-adapter";
+import { isBend, isTransitionKind, validScoreBends } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
 import {
   DEFAULT_PREVIEW_SPEED,
@@ -73,6 +74,7 @@ import {
   selectedBeats,
   writtenBeat,
 } from "./beat-selection.ts";
+import { bendPeak, matchesBendProjection, ownBend, sameBend } from "./bend.ts";
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
 import {
@@ -245,6 +247,15 @@ export interface StructureDraft extends Authority {
   readonly action: StructureAction;
 }
 
+export interface BendDraft extends Authority {
+  readonly note: Name;
+  readonly part: Name;
+  readonly written: Pitch;
+  readonly stop: Stop;
+  readonly midi: number;
+  readonly bend: Bend | undefined;
+}
+
 export interface TuningDraft extends Authority {
   readonly mode: "capo" | "tuning";
   readonly capo: number;
@@ -256,8 +267,8 @@ export interface TuningDraft extends Authority {
 export type TuningEditResult =
   DraftEditStatus | (DraftRefusal & { readonly retuneChoices?: readonly RetuneDecision[] });
 
-type DialogDraft = SongInformationDraft | SectionDraft | TuningDraft | StructureDraft;
-type DialogEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" | "retuneElectric" | "setCapo" }>;
+type DialogDraft = SongInformationDraft | SectionDraft | TuningDraft | StructureDraft | BendDraft;
+type DialogEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" | "retuneElectric" | "setCapo" | "setBend" }>;
 type SetupEdit = Extract<DialogEdit, { do: "retuneElectric" | "setCapo" }>;
 type DialogAction = StructureAction | { do: "edit"; edits: readonly [DialogEdit] };
 export type SongInformationResult = TextEditResult;
@@ -270,11 +281,13 @@ interface DialogSubmission {
   answer: Submitted | CallError | null;
   pending: number;
   scopeRejected: boolean;
+  onlyBendProtocolRefusals: boolean;
 }
 
 interface DialogDraftState {
   basis: DialogDraft;
   readonly origin: EditorState | undefined;
+  readonly originCurrent: (() => boolean) | undefined;
   submission: DialogSubmission | null;
   busy: boolean;
   fingering: { readonly edit: SetupEdit; readonly decisions: readonly RetuneDecision[] } | null;
@@ -285,8 +298,10 @@ const SONG_INFORMATION_CONFLICT =
 const SECTION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then close and reopen the marker on the intended bar.";
 const DIALOG_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
+const BEND_PROTOCOL_REFUSAL: DraftRefusal = { kind: "refused", message: "The session could not read the bend." };
 
 const draftName = (basis: DialogDraft): string => {
+  if ("bend" in basis) return "the bend";
   if ("action" in basis) return "the track or voice change";
   if ("tuning" in basis) return basis.mode;
   return "at" in basis ? "the section marker" : "song information";
@@ -295,13 +310,15 @@ const draftName = (basis: DialogDraft): string => {
 const draftConflict = (basis: DialogDraft): TextEditResult => ({
   kind: "conflict",
   message:
-    "action" in basis
-      ? "The score or track changed. Reopen the command on the intended track."
-      : "tuning" in basis
-        ? `The score or track changed. Close and reopen Edit ${basis.mode} on the intended track.`
-        : "at" in basis
-          ? SECTION_CONFLICT
-          : SONG_INFORMATION_CONFLICT,
+    "bend" in basis
+      ? "The score or selected tone changed. Close and reopen Bend on the intended note."
+      : "action" in basis
+        ? "The score or track changed. Reopen the command on the intended track."
+        : "tuning" in basis
+          ? `The score or track changed. Close and reopen Edit ${basis.mode} on the intended track.`
+          : "at" in basis
+            ? SECTION_CONFLICT
+            : SONG_INFORMATION_CONFLICT,
 });
 
 interface AdmittedWindow {
@@ -807,6 +824,13 @@ export class Editor {
     !this.#state.range &&
     !!sectionHead(this.#state.page.score, currentStop(this.#state));
 
+  bendAvailable = (): boolean =>
+    !this.#dialogDraft &&
+    !this.#guitarInputBlock("the bend") &&
+    (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
+    this.#state !== null &&
+    bendTarget(this.#state) !== null;
+
   tuningAvailable = (): boolean =>
     !this.#dialogDraft && !this.#dialogEditBlock("tuning") && !!this.#state && !!electricTuningTarget(this.#state);
 
@@ -868,8 +892,8 @@ export class Editor {
     return { session: score.session, revision: score.revision, values: songMetadata ?? EMPTY_SONG_METADATA };
   }
 
-  #beginDialogDraft<T extends DialogDraft>(basis: T, origin?: EditorState): T {
-    this.#dialogDraft = { basis, origin, submission: null, busy: false, fingering: null };
+  #beginDialogDraft<T extends DialogDraft>(basis: T, origin?: EditorState, originCurrent?: () => boolean): T {
+    this.#dialogDraft = { basis, origin, originCurrent, submission: null, busy: false, fingering: null };
     this.#clearReadyProjectFeedback();
     this.#notifyInputAvailability();
     return basis;
@@ -906,6 +930,59 @@ export class Editor {
     if (!frozen) return null;
     const { session, revision } = source.page.score;
     return this.#beginDialogDraft(Object.freeze({ session, revision, action: frozen }), source);
+  }
+
+  beginBend(source: EditorState, stillPlaced: (state: EditorState) => boolean): BendDraft | null {
+    if (source !== this.#state || !this.bendAvailable() || !stillPlaced(source)) return null;
+    const target = bendTarget(source);
+    if (!target || source !== this.#state) return null;
+    const { session, revision } = source.page.score;
+    const { note, stop, written, midi, bend } = target;
+    const part = activePart(source.page);
+    if (!part) return null;
+    const owner = this.#inputOwner;
+    const activation = this.#documents?.activationOf(this);
+    return this.#beginDialogDraft(
+      Object.freeze({
+        session,
+        revision,
+        note,
+        part: part.part,
+        written: Object.freeze({ ...written }),
+        stop: Object.freeze({ ...stop }),
+        midi,
+        bend: bend && ownBend(bend),
+      }),
+      source,
+      () => owner === this.#inputOwner && activation === this.#documents?.activationOf(this),
+    );
+  }
+
+  applyBend(
+    basis: BendDraft,
+    bend: Bend | "off",
+    stillPlaced: (state: EditorState) => boolean,
+  ): Promise<TextEditResult> {
+    if (this.#dialogDraft?.basis === basis && this.#dialogDraft.submission)
+      return Promise.resolve({ kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN });
+    if (bend !== "off" && (!isBend(bend) || basis.midi + bendPeak(bend) / 2 > 127))
+      return Promise.resolve({ kind: "refused", message: "Choose a valid bend within this note’s pitch range." });
+    if (sameBend(basis.bend, bend === "off" ? undefined : bend))
+      return Promise.resolve({ kind: "refused", message: "The bend is unchanged." });
+    const edit = Object.freeze({
+      do: "setBend",
+      note: basis.note,
+      bend: bend === "off" ? bend : ownBend(bend),
+    } as const);
+    return this.#applyDialogDraft(basis, { do: "edit", edits: [edit] }, stillPlaced);
+  }
+
+  checkBend(basis: BendDraft): Promise<TextEditResult> {
+    return this.#applyDialogDraft(basis, null);
+  }
+
+  finishBend(basis: BendDraft): boolean {
+    return this.#finishDialogDraft(basis);
   }
 
   applyStructure(basis: StructureDraft, stillPlaced: (state: EditorState) => boolean): Promise<TextEditResult> {
@@ -1093,7 +1170,7 @@ export class Editor {
     if (draft?.basis !== basis || draft.busy)
       return { kind: "refused", message: `Wait for the current edit for ${subject} to finish.` };
     const conflict = draftConflict(basis);
-    const guitarCommand = "action" in basis || ("mode" in basis && basis.mode === "capo");
+    const guitarCommand = "bend" in basis || "action" in basis || ("mode" in basis && basis.mode === "capo");
     const block = (ownWork = false) =>
       guitarCommand ? this.#guitarInputBlock(subject, ownWork) : this.#dialogEditBlock(subject, ownWork);
     const ownsSession = (state: EditorState) => state.page.score.session === basis.session;
@@ -1127,6 +1204,13 @@ export class Editor {
           firstAttempt &&
           (!sameAuthority(before.page.score, basis) ||
             ("action" in basis && (before !== draft.origin || !stillPlaced?.(before))) ||
+            ("bend" in basis &&
+              (!draft.origin ||
+                before.page !== draft.origin.page ||
+                !sameDraftPlacement(draft.origin, before) ||
+                !matchesBendDraft(before, basis) ||
+                !draft.originCurrent?.() ||
+                !stillPlaced?.(before))) ||
             ("at" in basis && !matchesSectionDraft(before, basis)) ||
             ("tuning" in basis &&
               (!matchesTuningDraft(before, basis) || !draft.origin || !sameDraftPlacement(draft.origin, before))))
@@ -1150,10 +1234,11 @@ export class Editor {
               answer: null,
               pending: 0,
               scopeRejected: false,
+              onlyBendProtocolRefusals: "bend" in basis,
             } satisfies DialogSubmission));
         if (!submission) return;
         draft.submission = submission;
-        result = await this.#deliverDialogEdit(draft, submission, firstAttempt ? 2 : 1);
+        result = await this.#deliverDialogEdit(draft, submission, firstAttempt);
         if (result.kind !== "uncertain") draft.submission = null;
         const submitted = submission.intent.action;
         const edit = submitted.do === "edit" ? submitted.edits[0] : null;
@@ -1174,8 +1259,9 @@ export class Editor {
   async #deliverDialogEdit(
     draft: DialogDraftState,
     submission: DialogSubmission,
-    attempts: number,
+    firstDelivery: boolean,
   ): Promise<TuningEditResult> {
+    const attempts = firstDelivery ? 2 : 1;
     const { intent, request, origin } = submission;
     const { session, expected, operation } = intent;
     const subject = draftName(draft.basis);
@@ -1202,7 +1288,11 @@ export class Editor {
       if (lostOwner()) return conflict;
       const answer = submission.answer;
       if (answer instanceof CallError) return consumeAuthorityError();
-      if (!answer || (answer.reply.result !== "done" && submission.pending > 0)) return null;
+      if (!answer)
+        return !firstDelivery && submission.onlyBendProtocolRefusals && submission.pending === 0
+          ? BEND_PROTOCOL_REFUSAL
+          : null;
+      if (answer.reply.result !== "done" && submission.pending > 0) return null;
       const result = dialogEditAnswer(submission, answer, conflict);
       if (!result) return null;
       if (result.kind === "applied" && !install(answer.page)) return conflict;
@@ -1222,8 +1312,12 @@ export class Editor {
           submission.pending += 1;
           try {
             const answer = await this.#port.submit(intent, request);
+            submission.onlyBendProtocolRefusals = false;
             if (!lostOwner()) rememberDialogAnswer(submission, answer, conflict);
           } catch (error) {
+            // A deadline leaves this delivery pending. Classify only its eventual result.
+            if (!(error instanceof CallError) || error.reason !== "badCall")
+              submission.onlyBendProtocolRefusals = false;
             if (!lostOwner()) {
               if (isDialogEditAuthorityError(error)) rememberDialogAnswer(submission, error, conflict);
               // A transport callback can arrive after its delivery deadline.
@@ -1241,8 +1335,15 @@ export class Editor {
         const blocked = consumeAuthorityError(error);
         if (blocked) return blocked;
         if (error instanceof CallError) {
-          if (error.reason === "badCall" && !origin && !submission.answer && submission.pending === 0)
-            return { kind: "refused", message: `The session could not read the edit for ${subject}. Check the text.` };
+          if (error.reason === "badCall" && !submission.answer && submission.pending === 0) {
+            if (!origin)
+              return {
+                kind: "refused",
+                message: `The session could not read the edit for ${subject}. Check the text.`,
+              };
+            // After a deadline, Check can establish that every attempt was definitively refused.
+            if (submission.onlyBendProtocolRefusals && (!firstDelivery || attempt === 0)) return BEND_PROTOCOL_REFUSAL;
+          }
           break;
         }
       }
@@ -1428,7 +1529,8 @@ export class Editor {
       request,
       page,
       (received) =>
-        verifiedPage(received, request.session, request.revision) && (!this.#documents || validDocumentPage(received)),
+        verifiedPageEnvelope(received, request.session, request.revision) &&
+        (!this.#documents || validDocumentPage(received)),
       (outcome) => this.#restoreChanged(submission, outcome),
     );
     this.#restore = { submission, ownsTarget, number: selection.source.number };
@@ -2088,6 +2190,7 @@ export class Editor {
     if (
       page?.project &&
       (!this.#documents || validDocumentPage(page)) &&
+      validScoreBends(page.score) &&
       (!current.project || current.project.id === page.project.id) &&
       page.score.session === session &&
       page.score.revision === revision &&
@@ -2434,6 +2537,7 @@ export class Editor {
   }
 
   #showOpened(score: EditorState["score"], page: Page): void {
+    if (!validScoreBends(page.score)) throw new Error("The score returned invalid bends.");
     this.stopPlayback();
     const { speed, countIn, metronome } = this.#transport;
     if (speed !== DEFAULT_PREVIEW_SPEED || countIn || metronome) {
@@ -2491,7 +2595,8 @@ export class Editor {
     if (this.#restore || this.#project.status === "restoreUnavailable") return Promise.resolve();
     if (
       this.#voiceReading ||
-      (this.#dialogDraft && ("action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
+      (this.#dialogDraft &&
+        ("bend" in this.#dialogDraft.basis || "action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
     )
       return this.idle();
     const painted = gesture.do === "click" ? gesture.click.score : admittedWindow;
@@ -3591,7 +3696,8 @@ export class Editor {
   #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
     if (
       this.#voiceReading ||
-      (this.#dialogDraft && ("action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
+      (this.#dialogDraft &&
+        ("bend" in this.#dialogDraft.basis || "action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
     )
       return Promise.resolve(false);
     const page = this.#state?.page;
@@ -5065,7 +5171,7 @@ export class Editor {
   ): boolean {
     const before = this.#now();
     const { score } = before.page;
-    if (this.#documents && !validDocumentPage(page)) return false;
+    if ((this.#documents && !validDocumentPage(page)) || !validScoreBends(page.score)) return false;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
     // Only a checked beat extension supplies a beat range for its new projection.
     const retireBeats =
@@ -5774,6 +5880,16 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
     if (!staff || !navigationPlacement(page, page.score, staff, point, point.onset, request.step)) return false;
     if (action.do !== "edit") return matchesStructure(action, origin.page, page);
     const [edit] = action.edits;
+    if (edit.do === "setBend") {
+      const stop = page.stops[page.caret];
+      return (
+        !!stop &&
+        page.staff === origin.page.staff &&
+        page.voice === origin.page.voice &&
+        sameSectionStop(stop, point) &&
+        matchesBendProjection(origin.page.score, page.score, edit.note, edit.bend)
+      );
+    }
     return (edit.do === "retuneElectric" || edit.do === "setCapo") && matchesSetupProjection(edit, origin.page, page);
   }
   if (action.do !== "edit") return false;
@@ -5944,14 +6060,22 @@ export function openingPage(): PageRequest {
   return { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
 }
 
+/** Checks the document envelope. The receiving operation validates its score projection before using it. */
 export function validDocumentPage(page: Page | undefined): page is Page {
   const session = page?.score?.session;
   return (
-    !!session && page.tabbed === true && typeof page.scratchDirty === "boolean" && verifiedPage(page, session, "0")
+    !!session &&
+    page.tabbed === true &&
+    typeof page.scratchDirty === "boolean" &&
+    verifiedPageEnvelope(page, session, "0")
   );
 }
 
 function verifiedPage(page: Page | undefined, session: Name, revision: string): page is Page {
+  return verifiedPageEnvelope(page, session, revision) && validScoreBends(page.score);
+}
+
+function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: string): page is Page {
   const stop = page?.stops?.[page.caret];
   const clipboard = page?.clipboard;
   return (
@@ -6716,6 +6840,61 @@ export function techniqueTarget(state: EditorState): NoteView | null {
   return note?.stop && !note.transitionFrom && !note.transitionTo ? note : null;
 }
 
+/** Once linked ink is ready, only an ordinary, playable stopped tone can be edited. */
+export function bendTarget(state: EditorState) {
+  const note = techniqueTarget(state);
+  const cell = currentCell(state);
+  const position = currentStop(state);
+  const instrument = activePart(state.page)?.instrument;
+  if (
+    !note?.stop ||
+    !note.written ||
+    !note.sounding ||
+    !validPitch(note.sounding, "sounding") ||
+    note.midi === null ||
+    note.midi >= 127 ||
+    pitchMidi(note.sounding) !== note.midi ||
+    note.percussion !== null ||
+    note.letRing ||
+    note.palmMute ||
+    note.articulation ||
+    note.vibrato ||
+    note.tieFrom ||
+    note.tieTo ||
+    note.tieEndpoint ||
+    cell.kind !== "notes" ||
+    cell.event !== position.event ||
+    cell.onset !== position.onset ||
+    position.within !== 0 ||
+    cell.tremoloBarVibrato ||
+    instrument?.kind !== "fretted"
+  )
+    return null;
+  const { string, fret } = note.stop;
+  const open = instrument.strings.find((entry) => entry.string === string);
+  if (
+    !open ||
+    !Number.isInteger(fret) ||
+    fret < 1 ||
+    fret + instrument.capo > instrument.highestFret ||
+    open.midi + fret + instrument.capo !== note.midi
+  )
+    return null;
+  return { note: note.note, stop: note.stop, written: note.written, midi: note.midi, bend: note.bend };
+}
+
+function matchesBendDraft(state: EditorState, basis: BendDraft): boolean {
+  const target = bendTarget(state);
+  return (
+    target?.note === basis.note &&
+    target.midi === basis.midi &&
+    target.stop.string === basis.stop.string &&
+    target.stop.fret === basis.stop.fret &&
+    sameBend(target.bend, basis.bend) &&
+    activePart(state.page)?.part === basis.part
+  );
+}
+
 export function markedTechnique(note: NoteView | null): TechniqueKind | null {
   if (!note?.stop) return null;
   if (note.letRing) return "setLetRing";
@@ -6726,7 +6905,7 @@ export function markedTechnique(note: NoteView | null): TechniqueKind | null {
 /** A tone with an active mark must clear it explicitly before applying another. */
 export function techniqueEdit(state: EditorState, kind: TechniqueKind): TechniqueEdit | null {
   const note = techniqueTarget(state);
-  if (!note || note.vibrato) return null;
+  if (!note || note.vibrato || note.bend) return null;
   const mark = markedTechnique(note);
   if (mark !== null && mark !== kind) return null;
 
@@ -6740,6 +6919,7 @@ export function vibratoGesture(state: EditorState, strength: FrettedVibrato): Vi
   const note = techniqueTarget(state);
   if (
     !note ||
+    note.bend ||
     note.tieFrom ||
     note.tieTo ||
     note.tieEndpoint ||

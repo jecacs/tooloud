@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Shape one string’s pitch.** [Edit a bend, pre-bend or release](compatibility/bend.md) on a stopped note. Move the peak and listen to the result. Compare two Saves with the same fret and different curve timing.
+
 **29 December 2026 · Hear slides, Hammer-ons and Pull-offs.** [Play a three-note phrase](compatibility/fretted-transitions.md#hear-the-difference). Compare a picked slide with a continuous glide. Loop both sides of a bar line and then each bar alone.
 
 **29 December 2026 · Sounding vibrato in desktop preview.** [Hear two independent gestures](compatibility/vibrato-preview.md) on a chord. Unisons retain separate marked voices. The original timing and written frets stay intact.
@@ -471,6 +473,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | UI-03 · Desktop vibrato | [Separate pitch motion](compatibility/vibrato-preview.md) for notes and whole attacks on Linux | Hardware monitoring and Apple Silicon remain open |
 | 2026-12-29 | S3 · More GP score techniques | [Within-bar transitions](compatibility/gp-transitions.md) from GP7 and [more vibrato rhythms](compatibility/gp-vibrato.md) from GP7 and GPX on Linux | Wider source profiles and vendor exports need separate checks |
 | 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | See the desktop playback checks below |
+| 2026-12-29 | S2 · Edit a bend | [One curve from the linked views to desktop preview](compatibility/bend.md) with history and working recovery | External playback and physical listening need separate checks |
 | 2026-12-29 | UI-03 · Connected phrases | [Glides and pitch steps](compatibility/fretted-transitions.md#hear-the-difference) in local preview, including linked bars and practice loops | Apple Silicon and physical listening remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.

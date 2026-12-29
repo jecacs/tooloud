@@ -1,4 +1,6 @@
 import { LayoutMode, model, NotationElement, type platform, rendering, Settings } from "@coderline/alphatab/core";
+import { drawBends, reserveBendColumns } from "./bends.ts";
+import type { ConnectionInk } from "./connection-ink.ts";
 import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
@@ -46,6 +48,7 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
       fitSectionLabels(renderer.canvas, markerFont, resources.mainGlyphColor, drawing.sectionLabels, width, scale);
     }
     const overhang = fitSystems(renderer, drawing, settings);
+    reserveBendColumns(renderer, drawing);
     const pieces: Layout["pieces"][number][] = [];
     const systems = new Map<number, number>();
     let size = { width: 0, height: 0 };
@@ -62,9 +65,11 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
     // Not renderScore, which hides an exception in an event.
     renderer.renderTracks(drawing.score.tracks);
     if (!renderer.boundsLookup) throw new Error("alphaTab reported no geometry.");
-    const { geometry, ties, transitions } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
-    if (ties.length) drawTies(ties, score, drawing, systems, pieces, ink);
-    if (transitions.length) drawTransitions(transitions, score, systems, pieces, ink);
+    const { geometry, ties, transitions, bends } = readGeometry(drawing, renderer.boundsLookup, settings, pieces);
+    const connections: ConnectionInk | undefined = bends.length ? new Map() : undefined;
+    if (ties.length) drawTies(ties, score, drawing, systems, pieces, ink, connections);
+    if (transitions.length) drawTransitions(transitions, score, systems, pieces, ink, connections);
+    if (connections) drawBends(bends, systems, pieces, scale, connections, ink);
     return { width: Math.max(size.width, overhang()), height: size.height, pieces, geometry };
   } finally {
     renderer.destroy();

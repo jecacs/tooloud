@@ -1,5 +1,6 @@
 import type { Clef, Name, TransitionKind, WrittenValue } from "@too-loud/notation-adapter";
 import { type ReactNode, useId, useRef } from "react";
+import { bendPeak, bendText } from "../editor/bend.ts";
 import {
   currentBar,
   currentCell,
@@ -226,8 +227,9 @@ function Track({
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
-  const previewPitch =
-    mark === "dead"
+  const previewPitch = note?.bend
+    ? `Bend up to +${bendPeak(note.bend) / 2} semitones`
+    : mark === "dead"
       ? "Unpitched"
       : note?.vibrato && tremoloBarVibrato
         ? "Note and tremolo-bar vibrato"
@@ -281,6 +283,7 @@ function Track({
           {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {technique && <Fact label="Technique">{technique}</Fact>}
+          {note?.bend && <Fact label="Bend">{bendText(note.bend)}</Fact>}
           {note?.transitionFrom && <Fact label="From previous note">{TRANSITIONS[note.transitionFrom.kind]}</Fact>}
           {note?.transitionTo && <Fact label="To next note">{TRANSITIONS[note.transitionTo.kind]}</Fact>}
           {note?.transitionFrom && (
@@ -288,7 +291,7 @@ function Track({
           )}
           {note?.transitionTo && <Fact label="Preview to next">{TRANSITION_PREVIEW[note.transitionTo.kind]}</Fact>}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
-          {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
+          {(note?.bend || note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>
           <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
           <Fact label="Voice">{facts.voice}</Fact>

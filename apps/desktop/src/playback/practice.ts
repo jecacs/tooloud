@@ -122,6 +122,8 @@ export interface ScheduledHold extends PreviewHold {
   readonly endToken: number;
   /** Signed output frame relative to the selected bar, before the attack was clipped. */
   readonly originalAttack?: PhaseEdge;
+  /** Pass-local end before a bend was clipped at the right boundary. */
+  readonly originalEnd?: PhaseEdge;
 }
 
 function compare(left: PhaseEdge, right: PhaseEdge): number {
@@ -229,8 +231,8 @@ export function verifiedPractice(
         scope.throughBar === null ||
         scope.percent !== DEFAULT_PREVIEW_SPEED ||
         fullHolds.some(
-          ({ vibrato, tremoloBarVibrato, transition }) =>
-            vibrato !== undefined || tremoloBarVibrato !== undefined || transition !== undefined,
+          ({ bend, vibrato, tremoloBarVibrato, transition }) =>
+            bend !== undefined || vibrato !== undefined || tremoloBarVibrato !== undefined || transition !== undefined,
         )
       ) {
         throw invalidPractice();
@@ -384,9 +386,10 @@ export function checkedPhase(
       end: clippedEnd.frame - first.frame,
       startToken: clippedStart.token,
       endToken: clippedEnd.token,
-      ...(clippedStart !== start && (hold.vibrato || hold.tremoloBarVibrato)
+      ...(clippedStart !== start && (hold.bend || hold.vibrato || hold.tremoloBarVibrato)
         ? { originalAttack: { frame: start.frame - first.frame, token: start.token } }
         : {}),
+      ...(clippedEnd !== end && hold.bend ? { originalEnd: { frame: end.frame - first.frame, token: end.token } } : {}),
     });
   }
 
