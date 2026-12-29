@@ -6,7 +6,7 @@ import type { Page, SessionPort } from "../src/session/protocol.ts";
 import { DocumentDesk } from "../src/workspace/DocumentDesk.ts";
 
 function score(): Page {
-  const meter = { beats: 4, unit: 4 };
+  const meter = { beats: 2, unit: 4 };
   const measure = "bar";
   return {
     score: {
@@ -69,8 +69,8 @@ function portFor(page = score()) {
 const starting: PlaybackState = { phase: "starting", bar: null, progress: 0, message: null };
 const count: PlaybackState = {
   phase: "playing",
-  countBeat: 3,
-  countTotal: 3,
+  countBeat: 2,
+  countTotal: 2,
   bar: null,
   progress: 0,
   message: null,

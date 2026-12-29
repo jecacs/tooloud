@@ -1,6 +1,6 @@
 # Too Loud — development handoff
 
-Updated 28 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 29 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
 **Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
@@ -8,7 +8,11 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
-**28 December 2026 · Practise in 3/4.** Import a score in 3/4 and [loop its first bar at half speed](docs/compatibility/practice-click.md). Check the count of three, the accent on every downbeat and Stop during the count. A 2/2 bar still refuses the click, and the message names the two supported meters.
+**29 December 2026 · Two voices in GP7.** Open [the generated GP7 exercise](tests/fixtures/import/paired/gp7-with-rest.gp) on Linux. Select the D5 after the first rest in Voice 2, change fret 3 to 4, then save and reopen the project. [See which two-voice scores qualify](docs/compatibility/gp8-paired-voices.md).
+
+**29 December 2026 · Practise in 2/4.** Turn on [Count-in and Metronome](docs/compatibility/practice-click.md) and loop a full 2/4 bar. Count two beats once, then listen for the accent on the first beat of each pass.
+
+**28 December 2026 · Practise in 3/4.** Import a score in 3/4 and [loop its first bar at half speed](docs/compatibility/practice-click.md). Check the count of three, the accent on every downbeat and Stop during the count. A 2/2 bar still refuses the click, and the message names the supported meters.
 
 **28 December 2026 · Vibrato in the import review.** Read [which vibrato a GP6 or GP7 track declares](docs/compatibility/gp-diagnostics.md#vibrato). Notes and the tremolo bar have separate strengths. The review explains the refusal and changes nothing in the open score.
 

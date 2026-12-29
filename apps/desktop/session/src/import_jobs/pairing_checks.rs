@@ -676,6 +676,66 @@ fn editable(candidate: &Value, expected: &Source) -> bool {
     prepared.report.editable && prepared.project.is_some()
 }
 
+#[test]
+fn swapped_formats_and_versions_cannot_prepare_either_modern_pair() {
+    let gp8 = fixture::source();
+    let gp7 = gp8
+        .replace("<GPVersion>8.0.0</GPVersion>", "<GPVersion>7.2</GPVersion>")
+        .replace(
+            "<EncodingDescription>GP8</EncodingDescription>",
+            "<EncodingDescription>GP7</EncodingDescription>",
+        );
+    for (xml, format, version, other_format, other_version, same_major) in [
+        (gp7, "gp7", "7.2", "gp8", "8.0.0", "7.3"),
+        (gp8, "gp8", "8.0.0", "gp7", "7.2", "8.1.0"),
+    ] {
+        let (reply, expected) = received(&xml);
+        let qualification = &reply["gp_qualification"];
+        assert_eq!(reply["report"]["source"]["format"], format);
+        assert_eq!(reply["report"]["source"]["version"], version);
+        assert_eq!(qualification["format"], format);
+        assert_eq!(qualification["paired_voices"]["version"], version);
+        assert!(editable(&reply, &expected));
+
+        let mut changed = reply.clone();
+        changed["report"]["source"]["format"] = json!(other_format);
+        assert_eq!(refused_proof(&changed, &expected, "source format"), None);
+        changed["gp_qualification"]["format"] = json!(other_format);
+        assert_eq!(
+            refused_proof(&changed, &expected, "conflicting major"),
+            None
+        );
+        changed["report"]["source"]["version"] = json!(other_version);
+        assert_eq!(
+            refused_proof(&changed, &expected, "other format and version"),
+            None
+        );
+
+        let mut changed = reply.clone();
+        changed["gp_qualification"]["format"] = json!(other_format);
+        assert_eq!(
+            refused_proof(&changed, &expected, "qualification format"),
+            None
+        );
+
+        let mut changed = reply.clone();
+        changed["report"]["source"]["version"] = Value::Null;
+        assert_eq!(
+            refused_proof(&changed, &expected, "missing source version"),
+            None
+        );
+        changed["report"]["source"]["version"] = json!(same_major);
+        assert_eq!(
+            refused_proof(&changed, &expected, "changed source version"),
+            None
+        );
+
+        let mut changed = reply;
+        changed["gp_qualification"]["paired_voices"]["version"] = json!(other_version);
+        assert_eq!(refused_proof(&changed, &expected, "proof version"), None);
+    }
+}
+
 /// Takes the tone out of one event, in the score and in its proof.
 fn silence(candidate: &mut Value, bar: usize, voice: usize, event: usize) {
     let slot = voice.to_string();

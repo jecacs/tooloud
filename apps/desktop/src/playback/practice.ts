@@ -14,9 +14,10 @@ export interface PracticeScope {
   readonly click?: PreviewClick;
 }
 
-/** Quarter beats in one full 3/4 or 4/4 bar. */
-export type BeatCount = 3 | 4;
-type BeatRow = readonly [number, number, number] | readonly [number, number, number, number];
+/** Quarter beats in one full 2/4, 3/4 or 4/4 bar. */
+export type BeatCount = 2 | 3 | 4;
+type BeatRow =
+  readonly [number, number] | readonly [number, number, number] | readonly [number, number, number, number];
 type Tokens = readonly (readonly number[])[];
 type HoldTokens = readonly [start: number, end: number];
 
@@ -36,7 +37,7 @@ export type PracticeReceipt = PracticeScope & {
   readonly last: number;
   readonly peak: number;
   readonly beats?: readonly BeatRow[];
-  /** The width of each beat row. Rust sends it only when a row has three beats. */
+  /** The width of each beat row. Rust sends it if any row has fewer than four beats. */
   readonly beatCounts?: readonly BeatCount[];
 } & (
     | { readonly mode: "integral" | "compatibility"; readonly phase?: never }
@@ -155,13 +156,16 @@ function phasePayload(value: unknown, barCount: number, holdCount: number): Omit
 /** Absent counts mean four beats in every row. A list of the wrong length is refused unread. */
 function offeredCounts(received: Record<string, unknown>, rowCount: number): readonly BeatCount[] | undefined {
   if (!Object.hasOwn(received, "beatCounts")) return undefined;
-  if (!Array.isArray(received.beatCounts) || received.beatCounts.length !== rowCount) throw invalidPractice();
+  const offered = received.beatCounts;
+  if (!Array.isArray(offered) || offered.length !== rowCount) throw invalidPractice();
   const counts: BeatCount[] = [];
-  for (const count of received.beatCounts) {
-    if (count !== 3 && count !== 4) throw invalidPractice();
+  for (let index = 0; index < rowCount; index += 1) {
+    if (!Object.hasOwn(offered, index)) throw invalidPractice();
+    const count: unknown = offered[index];
+    if (count !== 2 && count !== 3 && count !== 4) throw invalidPractice();
     counts.push(count);
   }
-  if (!counts.includes(3)) throw invalidPractice();
+  if (counts.every((count) => count === 4)) throw invalidPractice();
   return counts;
 }
 

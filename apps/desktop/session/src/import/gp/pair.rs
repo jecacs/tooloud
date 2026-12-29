@@ -1,4 +1,4 @@
-//! A source-bound proof for two written voices on one standard GP8 guitar.
+//! A source-bound proof for two written voices on one standard GP7 or GP8 guitar.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use crate::{Pitch, Stop, Value, protocol::object};
 
 use super::super::{
-    Candidate, Issue, Location, Source, SourceFormat,
+    Candidate, Issue, Location, Source,
     build::{
         ClefData, DynamicData, EDITABLE_EVENTS_PER_BAR, Fraction, GpQualification, ScoreData,
         StaffData, editor_measure_length,
@@ -194,8 +194,7 @@ impl Proof {
         let Some((dynamic, count)) = qualification.dynamics else {
             return Err(None);
         };
-        if qualification.format != SourceFormat::Gp8
-            || source.format != SourceFormat::Gp8
+        if qualification.format != source.format
             || source.modern_gp_version() != Some(&self.version)
             || source.content_id != self.content_id
             || !matches!(self.program, 24..=25)

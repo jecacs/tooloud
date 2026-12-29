@@ -383,21 +383,43 @@ fn import_guitar(host: &mut Host, xml: &str) -> Json {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
+    imported_clicks(
+        3,
+        [
+            (44_100, 100, &[0, 22_050, 44_100], 66_150),
+            (44_100, 50, &[0, 44_100, 88_200], 132_300),
+            (48_000, 100, &[0, 24_000, 48_000], 72_000),
+            (48_000, 50, &[0, 48_000, 96_000], 144_000),
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_imported_two_four_bar_counts_two_beats_and_keeps_its_plain_reply() {
+    imported_clicks(
+        2,
+        [
+            (44_100, 100, &[0, 22_050], 44_100),
+            (44_100, 50, &[0, 44_100], 88_200),
+            (48_000, 100, &[0, 24_000], 48_000),
+            (48_000, 50, &[0, 48_000], 96_000),
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn imported_clicks(beats: usize, examples: [(u32, u8, &[u32], u32); 4]) {
     let rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
     let original = include_str!("../../../../tests/fixtures/import/guitar.musicxml");
     let xml = original
-        .replacen("<beats>4</beats>", "<beats>3</beats>", 1)
-        .replacen(rest, "", 1);
-    assert_eq!(xml.len(), original.len() - rest.len());
+        .replacen("<beats>4</beats>", &format!("<beats>{beats}</beats>"), 1)
+        .replacen(rest, "", 4 - beats);
+    assert_eq!(xml.len(), original.len() - (4 - beats) * rest.len());
     let mut host = Host::default();
     let page = import_guitar(&mut host, &xml);
 
-    for (rate, percent, row, end) in [
-        (44_100, 100, [0, 22_050, 44_100], 66_150),
-        (44_100, 50, [0, 44_100, 88_200], 132_300),
-        (48_000, 100, [0, 24_000, 48_000], 72_000),
-        (48_000, 50, [0, 48_000, 96_000], 144_000),
-    ] {
+    for (rate, percent, row, end) in examples {
         let mut scope = json!({"percent":percent,"startBar":1,"throughBar":1});
         let plain = ok(&mut host, &request(&page, rate, scope.clone()));
         assert_eq!(plain["bars"], json!([{"number":1,"start":0,"end":end}]));
@@ -414,9 +436,12 @@ fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
             assert_eq!(
                 clicked["practice"],
                 json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":1,
-                    "mode":"integral","click":click,"beats":[row],"beatCounts":[3]})
+                    "mode":"integral","click":click,"beats":[row],"beatCounts":[beats]})
             );
-            clicked["practice"] = plain["practice"].clone();
+            let receipt = clicked["practice"].as_object_mut().unwrap();
+            for field in ["click", "beats", "beatCounts"] {
+                receipt.remove(field);
+            }
             assert_eq!(clicked, plain, "{click} changes the score");
         }
     }
@@ -430,7 +455,7 @@ fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
     let counted = ok(&mut host, &valid);
     let mut echoed = valid.clone();
     echoed["beatCounts"] = counted["practice"]["beatCounts"].clone();
-    assert_eq!(echoed["beatCounts"], json!([3]));
+    assert_eq!(echoed["beatCounts"], json!([beats]));
     assert_eq!(answer(&mut host, &echoed)["error"]["reason"], "badCall");
     assert_eq!(ok(&mut host, &valid), counted);
 }

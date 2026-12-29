@@ -148,7 +148,7 @@ impl Practice {
         };
         let grid = beats::project(timeline, display, self.first..=last, clock)?;
         let counts: Vec<_> = grid.frames.iter().map(beats::Row::count).collect();
-        self.beat_counts = counts.contains(&3).then_some(counts);
+        self.beat_counts = counts.iter().any(|&count| count != 4).then_some(counts);
         self.beats = Some(grid.frames);
         if let Some(tokens) = grid.tokens {
             self.phase.as_mut().ok_or_else(timing)?.beats = Some(tokens);

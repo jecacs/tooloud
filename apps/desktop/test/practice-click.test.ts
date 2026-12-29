@@ -418,6 +418,68 @@ function fractionalThreeFour(call: PreviewCall): Preview {
 /** The nearest output frame after whole quarters at 137 QPM, each 2,880,000/137 frames long. */
 const nearest = (quarters: number) => Number((2n * BigInt(quarters) * 2_880_000n + 137n) / 274n);
 
+/** A full 2/4 bar at 137 QPM and 48 kHz, without display metadata. */
+function fractionalTwoFour({ practice, ...request }: PreviewCall): Preview {
+  if (!practice) throw new Error("Missing practice request.");
+  return {
+    ...request,
+    endFrame: 42_044,
+    bars: [{ number: 1, start: 0, end: 42_044 }],
+    holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: 21_022 }],
+    practice: {
+      ...practice,
+      first: 0,
+      last: 0,
+      peak: 1,
+      mode: "fractional",
+      beats: [[0, 21_022]],
+      beatCounts: [2],
+      phase: {
+        whole: 42_043,
+        increment: 109,
+        denominator: 137,
+        bars: [68, 40],
+        holds: [[68, 54]],
+        ...(practice.click === "countIn" ? {} : { beats: [[68, 54]] }),
+      },
+    },
+  };
+}
+
+test("a 2/4 loop keeps its count and recurring accents without display metadata through wrap 100", async () => {
+  expect([0, 1, 2, 200, 201, 202].map(nearest)).toEqual([0, 21_022, 42_044, 4_204_380, 4_225_401, 4_246_423]);
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(async (call) => fractionalTwoFour(call), changed);
+  try {
+    await player.play("two", "0", 1, true, 100, "both");
+    const output = context();
+    const count = [1_440, 22_462];
+    for (const [index, frame] of count.entries()) {
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ bar: null, countBeat: index + 1, countTotal: 2 });
+    }
+
+    const score = 43_484;
+    const beats: number[] = [];
+    for (let quarter = 0; quarter <= 202; quarter += 1) {
+      const frame = score + nearest(quarter);
+      await reach(output, frame);
+      const state = changed.mock.lastCall?.[0];
+      expect(state).toMatchObject({ phase: "playing", bar: 1 });
+      expect(state).not.toHaveProperty("countBeat");
+      expect(state).not.toHaveProperty("performed");
+      expect(state).not.toHaveProperty("cursor");
+      beats.push(frame);
+    }
+    expect(attacks(output)).toEqual(beats.filter((_, quarter) => quarter % 2 === 0));
+    expect(strikes(output)).toEqual(
+      [...count, ...beats].map((frame, quarter) => [frame, quarter % 2 === 0 ? "accent" : "beat"]),
+    );
+  } finally {
+    player.dispose();
+  }
+});
+
 test.each(["countIn", "metronome", "both"] as const)(
   "a 3/4 loop at 137 QPM keeps its exact period through wrap 100 in %s mode",
   async (click) => {
@@ -949,7 +1011,7 @@ const badCounts: readonly [description: string, fault: (receipt: object) => obje
   ["a hole before the last count", (receipt) => ({ ...receipt, beatCounts: Object.assign(new Array(2), { 1: 4 }) })],
   ["a hole after the first count", (receipt) => ({ ...receipt, beatCounts: Object.assign(new Array(2), { 0: 3 }) })],
   ["a count of zero", (receipt) => ({ ...receipt, beats: [threeBeats, []], beatCounts: [3, 0] })],
-  ["a count of two", (receipt) => ({ ...receipt, beats: [threeBeats, [180_000, 212_000]], beatCounts: [3, 2] })],
+  ["a count of one", (receipt) => ({ ...receipt, beats: [threeBeats, [180_000]], beatCounts: [3, 1] })],
   ["a count of five", (receipt) => ({ ...receipt, beats: [threeBeats, [...fourBeats, 292_000]], beatCounts: [3, 5] })],
   ["too few counts", (receipt) => ({ ...receipt, beatCounts: [3] })],
   ["too many counts", (receipt) => ({ ...receipt, beatCounts: [3, 4, 4] })],
@@ -996,6 +1058,30 @@ const badPhaseCounts: readonly [description: string, fault: (receipt: object, ph
 
 test.each(badPhaseCounts)("refuses %s before graph construction", (_description, fault) =>
   refusesCounts(fractionalThreeFour, fault, { click: "both" }),
+);
+
+const badTwoFour: readonly [description: string, fault: (receipt: object, phase: object | undefined) => object][] = [
+  ["a single column counted as two", (receipt) => ({ ...receipt, beats: [[0]] })],
+  ["three columns counted as two", (receipt) => ({ ...receipt, beats: [[0, 21_022, 30_000]] })],
+  ["a hole in a two-column frame row", (receipt) => ({ ...receipt, beats: [Object.assign(new Array(2), { 0: 0 })] })],
+  ["a late 2/4 downbeat", (receipt) => ({ ...receipt, beats: [[1, 21_022]] })],
+  ["a beat at the exclusive 2/4 end", (receipt) => ({ ...receipt, beats: [[0, 42_044]] })],
+  [
+    "a two-column row with legacy counts",
+    (receipt) => {
+      const legacy = { ...receipt };
+      Reflect.deleteProperty(legacy, "beatCounts");
+      return legacy;
+    },
+  ],
+  ["a three-column 2/4 phase row", (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[68, 54, 40]] } })],
+  ["a wrong 2/4 phase downbeat", (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[67, 54]] } })],
+  ["an out-of-range 2/4 phase token", (receipt, phase) => ({ ...receipt, phase: { ...phase, beats: [[68, 137]] } })],
+  ["a second beat that shrinks on a later pass", (receipt) => ({ ...receipt, beats: [[0, 42_042]] })],
+];
+
+test.each(badTwoFour)("refuses %s before graph construction", (_description, fault) =>
+  refusesCounts(fractionalTwoFour, fault, { click: "both" }),
 );
 
 test.each(
@@ -1414,7 +1500,7 @@ test.each(["timeout", "failure", "stop", "replace"] as const)(
       if (result === "stop") player.stop();
       if (result === "replace") await player.play("new", "7", 1, true);
       await playing;
-      if (result !== "failure") response.resolve(duo(request));
+      if (result !== "failure") response.resolve(fractionalTwoFour(request));
       await vi.advanceTimersByTimeAsync(100);
       expect(old.gains).toHaveLength(0);
       expect(old.sources).toHaveLength(0);

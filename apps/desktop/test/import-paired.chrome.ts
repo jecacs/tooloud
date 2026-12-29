@@ -152,7 +152,15 @@ async function assertRestInk(window: Window) {
 
 async function importEditAndReopen(
   name: string,
-  { attacks, coincident }: { readonly attacks: number; readonly coincident: number },
+  {
+    attacks,
+    coincident,
+    sourceLabel,
+  }: {
+    readonly attacks: number;
+    readonly coincident: number;
+    readonly sourceLabel?: string;
+  },
   inspect?: (window: Window, initial: Page) => Promise<void>,
 ) {
   const library = await mkdtemp(join(tmpdir(), "too-loud-import-paired-"));
@@ -169,13 +177,17 @@ async function importEditAndReopen(
       await chooser.setFiles({ name, mimeType: "application/zip", buffer: await readFile(fixture(name)) });
       const review = page.getByRole("region", { name: "Review score import" });
       await review.getByText(name, { exact: true }).waitFor();
+      const report = await review.innerText();
+      if (sourceLabel) expect(await review.getByText(sourceLabel, { exact: true }).isVisible(), report).toBe(true);
+      const open = review.getByRole("button", { name: "Open imported score", exact: true });
+      expect(await open.isVisible(), report).toBe(true);
       const [approval] = await Promise.all([
         page.waitForResponse(
           (response) =>
             new URL(response.url()).pathname === "/session/import" &&
             response.request().postDataJSON()?.call === "importAccept",
         ),
-        review.getByRole("button", { name: "Open imported score", exact: true }).click(),
+        open.click(),
       ]);
       const { page: initial } = await answer<ImportAccepted>(approval);
       if (!initial) throw new Error("Missing approved score.");
@@ -277,3 +289,10 @@ test("shows the written rest of a GP8 second voice and edits the attack after it
       if (evidence) await window.page.screenshot({ path: join(evidence, `gp8-written-rest-${viewport.width}.png`) });
     }
   }));
+
+test("opens both GP7 voices with written rests and edits the attack after the rest through linked staff and TAB", () =>
+  importEditAndReopen(
+    "gp7-with-rest.gp",
+    { attacks: 24, coincident: 6, sourceLabel: "Guitar Pro 7 7.2" },
+    assertWrittenRests,
+  ));

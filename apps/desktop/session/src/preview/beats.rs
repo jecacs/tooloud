@@ -8,10 +8,11 @@ use serde::Serialize;
 use super::timing::{Display, LoopClock, Timing, minimum_width};
 use super::{Bar, CallError, frame};
 
-/// The quarter starts of one full 3/4 or 4/4 bar.
+/// The quarter starts of one full 2/4, 3/4 or 4/4 bar.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum Row<T> {
+    Two([T; 2]),
     Three([T; 3]),
     Four([T; 4]),
 }
@@ -20,6 +21,7 @@ impl<T: Copy> Row<T> {
     /// Drops the exclusive end that follows the quarter starts.
     fn starts(edges: &[T]) -> Option<Self> {
         match *edges {
+            [a, b, _] => Some(Self::Two([a, b])),
             [a, b, c, _] => Some(Self::Three([a, b, c])),
             [a, b, c, d, _] => Some(Self::Four([a, b, c, d])),
             _ => None,
@@ -28,6 +30,7 @@ impl<T: Copy> Row<T> {
 
     pub(super) fn count(&self) -> u8 {
         match self {
+            Self::Two(_) => 2,
             Self::Three(_) => 3,
             Self::Four(_) => 4,
         }
@@ -67,7 +70,7 @@ pub(super) fn project(
             CallError::new(
                 "previewClickMeter",
                 format!(
-                    "Bar {} needs an explicit, full 3/4 or 4/4 measure for practice clicks. Choose another start or range.",
+                    "Bar {} needs an explicit, full 2/4, 3/4 or 4/4 measure for practice clicks. Choose another start or range.",
                     bar.number
                 ),
             )
@@ -91,11 +94,12 @@ pub(super) fn project(
     Ok(Grid { frames, tokens })
 }
 
-/// Admits a regular, full bar by its written meter. A 6/8 or 2/2 bar can last
-/// just as long and has other beats.
+/// Admits a regular, full bar by its written meter. A 1/2, 6/8 or 2/2 bar
+/// can have the same duration as a supported bar.
 fn quarter_beats(measure: &Measure) -> Option<usize> {
     let meter = measure.time_signature()?;
     let beats = match (meter.numerator(), meter.denominator()) {
+        (2, 4) => 2,
         (3, 4) => 3,
         (4, 4) => 4,
         _ => return None,

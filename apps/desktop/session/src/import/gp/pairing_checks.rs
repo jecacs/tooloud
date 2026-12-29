@@ -196,6 +196,70 @@ fn a_changed_generated_opening_tempo_cannot_prepare() {
 }
 
 #[test]
+fn a_pair_proof_requires_the_qualified_modern_format_and_exact_version() {
+    let gp8 = with_rest();
+    let gp7 = gp8
+        .replace("<GPVersion>8.0.0</GPVersion>", "<GPVersion>7.2</GPVersion>")
+        .replace(
+            "<EncodingDescription>GP8</EncodingDescription>",
+            "<EncodingDescription>GP7</EncodingDescription>",
+        );
+    for (xml, format, version, other_format, other_version, same_major) in [
+        (
+            gp7,
+            SourceFormat::Gp7,
+            "7.2",
+            SourceFormat::Gp8,
+            "8.0.0",
+            "7.3",
+        ),
+        (
+            gp8,
+            SourceFormat::Gp8,
+            "8.0.0",
+            SourceFormat::Gp7,
+            "7.2",
+            "8.1.0",
+        ),
+    ] {
+        let bytes = canonical_zip(xml.as_bytes()).unwrap();
+        let mut source = Source::new(SourceFormat::GpFamily, "with-rest.gp", &bytes);
+        let raw = checked_gpif(&mut source, xml.as_bytes()).unwrap();
+        let inspected = preflight::check(&raw, source.format).unwrap();
+        let (mut projection, qualification) =
+            finish_pair(&source, inspected, &mut Review::default(), &bytes).unwrap();
+        assert_eq!(source.format, format);
+        assert_eq!(source.version.as_deref(), Some(version));
+        let mut qualification = qualification.unwrap();
+        let proof = qualification.paired_voices.clone().unwrap();
+        let mut candidate = parse_musicxml(source, projection.xml.as_bytes());
+        assert_eq!(candidate.report.fatal, 0);
+        restore_source_locations(&mut candidate, &mut projection, true);
+        candidate
+            .report
+            .capabilities
+            .push(pair::CAPABILITY.to_owned());
+        let data = candidate.score.as_ref().unwrap();
+        assert_eq!(proof.check(data, &candidate, &qualification), Ok(()));
+
+        qualification.format = other_format;
+        assert_eq!(proof.check(data, &candidate, &qualification), Err(None));
+        candidate.report.source.format = other_format;
+        // The formats now match, but the declared major still belongs to the original format.
+        assert_eq!(proof.check(data, &candidate, &qualification), Err(None));
+        candidate.report.source.version = Some(other_version.into());
+        assert_eq!(proof.check(data, &candidate, &qualification), Err(None));
+
+        qualification.format = format;
+        candidate.report.source.format = format;
+        candidate.report.source.version = Some(same_major.into());
+        assert_eq!(proof.check(data, &candidate, &qualification), Err(None));
+        candidate.report.source.version = None;
+        assert_eq!(proof.check(data, &candidate, &qualification), Err(None));
+    }
+}
+
+#[test]
 fn paired_layout_checks_the_finalized_base_and_every_group() {
     let bytes = EXERCISE;
     let mut source = Source::new(SourceFormat::GpFamily, "two-voices.gp", bytes);

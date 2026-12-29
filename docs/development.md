@@ -4,7 +4,11 @@
 
 ## Current checkpoint
 
-**28 December 2026 · 3/4 practice on Linux.** Import a score in 3/4 and loop its first bar at **50%** with [Count-in and Metronome](compatibility/practice-click.md). Check [three count beats, one click at the first note and no extra count on the next pass](../apps/desktop/test/practice-tools.chrome.ts). A click that needs a bar in another meter is refused before anything sounds, and the message names the bar.
+**29 December 2026 · Two GP7 voices on Linux.** Import the [two-bar GP7 exercise](../tests/fixtures/import/paired/gp7-with-rest.gp), review the omissions and open it. [Edit the note after the rest](../apps/desktop/test/import-paired.chrome.ts) in Voice 2 through the linked staff and TAB, then try Undo, Redo, Save and reopen. The [paired profile](compatibility/gp8-paired-voices.md) requires an explicit version and two complete voices on one standard acoustic guitar.
+
+**29 December 2026 · 2/4 practice on Linux.** Loop a full 2/4 bar at half speed with both [practice switches](compatibility/practice-click.md) on. At 120 quarter notes per minute, the two count beats come one second apart. Music starts on the next beat. The metronome accents each new bar without repeating the count.
+
+**28 December 2026 · 3/4 practice on Linux.** Import a score in 3/4 and loop its first bar at **50%** with [Count-in and Metronome](compatibility/practice-click.md). Check [three count beats, one click at the first note and no extra count on the next pass](../apps/desktop/test/practice-tools.chrome.ts). A click that needs a bar in an unsupported meter is refused before anything sounds, and the message names the bar.
 
 **28 December 2026 · Vibrato in the import review on Linux.** Choose a GP6 or GP7 score that declares vibrato on a note and on the tremolo bar. The [review](compatibility/gp-diagnostics.md#vibrato) names both kinds for the whole track, lists the strengths of each and points to the first recognized mark. The [GP7](../apps/desktop/session/tests/import_diagnostics.rs) and [GP6](../apps/desktop/session/tests/import_legacy.rs) cases check the exact text. The score still cannot open for editing.
 
@@ -436,6 +440,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-28 | S3 · Written rests in paired GP8 voices on Linux | [Open explicit rests in either voice](compatibility/gp8-paired-voices.md) and edit the note after one | Silent bars, gaps, GP7 pairs, ensembles and Apple Silicon qualification remain open |
 | 2026-12-28 | S3 · Vibrato in the import review on Linux | [Read which vibrato a GP6 or GP7 track declares](compatibility/gp-diagnostics.md#vibrato) before deciding on the import | Vibrato has no editable form, and these scores still cannot open for editing. Apple Silicon qualification remains open |
 | 2026-12-28 | UI-03a · 3/4 practice clicks on Linux | [Practise full 3/4 and 4/4 bars](compatibility/practice-click.md) with a count of the first bar and an accent on each downbeat | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
+| 2026-12-29 | S3 · Paired GP7 voices on Linux | [Edit a second voice after a written rest](compatibility/gp8-paired-voices.md) and reopen the saved score | Generated exercises cover the stated profile. Vendor exports and Apple Silicon qualification remain open |
+| 2026-12-29 | UI-03a · 2/4 practice clicks on Linux | [Count two quarter beats](compatibility/practice-click.md) and practise mixed full 2/4, 3/4 and 4/4 bars | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

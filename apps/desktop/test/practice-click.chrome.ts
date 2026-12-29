@@ -21,6 +21,8 @@ test.each([
   { rate: 48_000, lead: 1_440, step: 768, beats: 4 },
   { rate: 44_100, lead: 1_323, step: 706, beats: 3 },
   { rate: 48_000, lead: 1_440, step: 768, beats: 3 },
+  { rate: 44_100, lead: 1_323, step: 706, beats: 2 },
+  { rate: 48_000, lead: 1_440, step: 768, beats: 2 },
 ])("renders centered $beats/4 clicks, accents and master mute at $rate Hz", async ({ rate, lead, step, beats }) => {
   const { page } = await desk.open();
   try {
@@ -76,9 +78,11 @@ test.each([
                     last: 0,
                     peak: 2,
                     mode: "integral",
-                    ...(beats === 3
-                      ? { beats: [[0, step, 2 * step]], beatCounts: [3] }
-                      : { beats: [[0, step, 2 * step, 3 * step]] }),
+                    ...(beats === 2
+                      ? { beats: [[0, step]], beatCounts: [2] }
+                      : beats === 3
+                        ? { beats: [[0, step, 2 * step]], beatCounts: [3] }
+                        : { beats: [[0, step, 2 * step, 3 * step]] }),
                   },
                 }
               : {}),
@@ -117,7 +121,7 @@ test.each([
           peak: left.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0),
           beforeLead: energy(left, 0, lead),
           accent: sectionEnergy(0),
-          regular: [1, 2, 3, 4].filter((i) => i !== beats).map(sectionEnergy),
+          regular: [1, 2, 3, 4].filter((i) => i !== beats && i < 2 * beats).map(sectionEnergy),
           countTail: energy(left, lead + width, lead + step),
           downbeat: sectionEnergy(beats),
           muted: energy(muted.getChannelData(0)) + energy(muted.getChannelData(1)),

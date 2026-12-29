@@ -304,7 +304,7 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
-For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a full 3/4 or 4/4 loop. Only the first pass has the preliminary beats, three in 3/4 and four in 4/4. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
+For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a loop of full 2/4, 3/4 or 4/4 bars. The first bar sets the count of two, three or four. Only the first pass has a count-in. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
 
 To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
 
@@ -389,11 +389,11 @@ A [standard six-string score with an Overdrive preset](../../docs/compatibility/
 
 On Linux, import the [one-bar GP7 exercise](../../tests/fixtures/import/dynamics/explicit-levels.gp). Choose **Open imported score**. Check **f** under the first chord and **mf** under the third beat. Find the **p** mark on the rest in **Written dynamics in bar 1**. Change the later fret and reopen a Save. The [GP7 profile](../../docs/compatibility/gp7-dynamics.md) preserves these marks at their original positions.
 
-### Edit two voices from Guitar Pro 8
+### Edit two voices from Guitar Pro 7 or 8
 
 Import [the generated two-bar example](../../tests/fixtures/import/paired/two-voices.gp). Check the omissions and choose **Open imported score**. Select **Voice 2**, then select the D5 after the first dotted eighth in the staff and on string 2 in TAB. Save, change fret 3 to 4, and try Undo and Redo. Save again. [Compare the two Saves](#compare-two-saves) and check that only the second-voice note changed. The [qualified profile](../../docs/compatibility/gp8-paired-voices.md#qualified-source) requires two complete voices on one standard acoustic guitar.
 
-Then import [the same exercise with written rests](../../tests/fixtures/import/paired/with-rest.gp). Voice 2 opens both bars with a dotted eighth rest, and the D5 after it accepts the same edit. Every rest needs its own written beat in the source, and at least one voice must sound in every bar.
+Then import the same exercise with written rests as [GP7](../../tests/fixtures/import/paired/gp7-with-rest.gp) or [GP8](../../tests/fixtures/import/paired/with-rest.gp). Check the version in the import review. Voice 2 opens both bars with a dotted eighth rest, and the D5 after it accepts the same edit. Every rest needs its own written beat in the source, and at least one voice must sound in every bar.
 
 ### Open an electric guitar
 

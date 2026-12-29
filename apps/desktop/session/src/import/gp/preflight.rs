@@ -503,7 +503,7 @@ fn read_tracks(
         &master_bars.children,
         count,
         explicit_modern_version,
-        format == SourceFormat::Gp8 && explicit_modern_version && !multipart,
+        explicit_modern_version && !multipart,
     )?;
     let paired = graph.measures[0][0].second_voice.is_some();
     if graph.has_orphans {
@@ -689,7 +689,11 @@ fn read_tracks(
                     }
                     return Err(problem(
                         "gpVoice",
-                        "This paired GP8 bar needs a sounding note in at least one voice.",
+                        if format == SourceFormat::Gp7 {
+                            "This paired GP7 bar needs a sounding note in at least one voice."
+                        } else {
+                            "This paired GP8 bar needs a sounding note in at least one voice."
+                        },
                     )
                     .at(location));
                 }

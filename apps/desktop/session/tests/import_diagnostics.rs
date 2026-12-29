@@ -451,20 +451,29 @@ fn independent_technique_keeps_priority_and_supported_marks_do_not_take_it() {
 #[test]
 fn absent_extra_and_reused_voices_have_distinct_fatal_messages() {
     let xml = single();
-    for (source, part, message) in [
+    for (source, part, voice, message) in [
         (
             xml.replace("<Voices>0 -1 -1 -1", "<Voices>-1 -1 -1 -1"),
             1,
+            0,
             "has no first voice",
         ),
         (
             xml.replace("<Voices>0 -1 -1 -1", "<Voices>0 0 -1 -1"),
             1,
+            2,
+            "A paired GP staff bar reuses a voice definition.",
+        ),
+        (
+            xml.replace("<Voices>0 -1 -1 -1", "<Voices>0 -1 0 -1"),
+            1,
+            0,
             "additional voice",
         ),
         (
             gpif(DUO).replace("<Voices>11 -1 -1 -1", "<Voices>10 -1 -1 -1"),
             2,
+            0,
             "reuses the first voice",
         ),
     ] {
@@ -482,6 +491,7 @@ fn absent_extra_and_reused_voices_have_distinct_fatal_messages() {
             Location {
                 part,
                 staff: 1,
+                voice,
                 measure: 1,
                 ..Location::default()
             },

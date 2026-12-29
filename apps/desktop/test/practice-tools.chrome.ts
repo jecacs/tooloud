@@ -721,7 +721,7 @@ test.each([
       await c.play.click();
       const alert = page.getByRole("region", { name: "Score document", exact: true }).getByRole("alert");
       const expected =
-        "Bar 1 needs an explicit, full 3/4 or 4/4 measure for practice clicks. Choose another start or range.";
+        "Bar 1 needs an explicit, full 2/4, 3/4 or 4/4 measure for practice clicks. Choose another start or range.";
       await expect.poll(() => alert.innerText()).toBe(expected);
       expect(await c.position.innerText()).toBe("Bar 1");
       expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
@@ -794,10 +794,12 @@ test.each([
   },
 );
 
-// At 50% a quarter lasts one second. The count takes one 3/4 bar after the usual audio lead.
-const threeFourFrames = [
-  { rate: 44_100, count: [1_323, 45_423, 89_523], bar: [133_623, 177_723, 221_823], repeat: 265_923 },
-  { rate: 48_000, count: [1_440, 49_440, 97_440], bar: [145_440, 193_440, 241_440], repeat: 289_440 },
+// At 50% a quarter lasts one second. The count takes one full bar after the usual audio lead.
+const countedFrames = [
+  { beats: 2, rate: 44_100, count: [1_323, 45_423], bar: [89_523, 133_623], repeat: 177_723 },
+  { beats: 2, rate: 48_000, count: [1_440, 49_440], bar: [97_440, 145_440], repeat: 193_440 },
+  { beats: 3, rate: 44_100, count: [1_323, 45_423, 89_523], bar: [133_623, 177_723, 221_823], repeat: 265_923 },
+  { beats: 3, rate: 48_000, count: [1_440, 49_440, 97_440], bar: [145_440, 193_440, 241_440], repeat: 289_440 },
 ] as const;
 
 test.each(
@@ -805,23 +807,24 @@ test.each(
     { width: 1280, height: 800, scale: 1 },
     { width: 720, height: 480, scale: 1 },
     { width: 720, height: 480, scale: 2 },
-  ].flatMap((viewport) => threeFourFrames.map((frames) => ({ ...viewport, ...frames }))),
+  ].flatMap((viewport) => countedFrames.map((frames) => ({ ...viewport, ...frames }))),
 )(
-  "an imported 3/4 bar counts three beats once, and Stop or another tab ends the count at $rate Hz and $width px ($scale×)",
-  async ({ rate, count, bar, repeat, ...viewport }) => {
+  "an imported $beats/4 bar counts once, and Stop or another tab ends the count at $rate Hz and $width px ($scale×)",
+  async ({ beats, rate, count, bar, repeat, ...viewport }) => {
     const window = await desk.open(viewport);
     const { page } = window;
     try {
-      // The fixture is a single original open E and three rests. Keep two rests at 3/4.
-      const short = (await guitarExercise())
-        .replace("<beats>4</beats>", "<beats>3</beats>")
-        .replace("<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>", "");
-      const { original, imported } = await importExercise(page, "three-quarter-exercise.musicxml", short);
+      // The fixture is a single original open E and three rests. Keep one rest at 2/4 or two at 3/4.
+      const rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+      let short = (await guitarExercise()).replace("<beats>4</beats>", `<beats>${beats}</beats>`);
+      for (let beat = beats; beat < 4; beat += 1) short = short.replace(rest, "");
+      const { original, imported } = await importExercise(page, `quarter-exercise-${beats}.musicxml`, short);
       await window.settle();
       const c = controls(page);
       const meter = c.display.locator(".preview-meter");
       const tempo = c.display.locator(".preview-tempo");
-      await expect.poll(() => meter.getAttribute("title")).toBe("Meter 3/4");
+      const signature = `${beats}/4`;
+      await expect.poll(() => meter.getAttribute("title")).toBe(`Meter ${signature}`);
       const clock = await silentClock(page, rate);
       const calls = requests(page);
       const caret = await window.text();
@@ -837,14 +840,14 @@ test.each(
 
       await c.play.click();
       await expect.poll(() => c.position.innerText()).toBe("Count-in…");
-      expect(await meter.getAttribute("title")).toBe("Count-in meter 3/4");
+      expect(await meter.getAttribute("title")).toBe(`Count-in meter ${signature}`);
       await clock.tick(count[0]);
       await clock.tick(count[1]);
-      await expect.poll(() => c.position.innerText()).toBe("Count 2 / 3");
+      await expect.poll(() => c.position.innerText()).toBe(`Count 2 / ${beats}`);
       await c.stop.click();
       await expect.poll(() => c.play.isVisible()).toBe(true);
       expect(await c.position.innerText()).toBe("Bar 1");
-      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
       expect(await c.display.getByRole("status").count()).toBe(0);
 
       const showTab = async (session: string) => {
@@ -857,19 +860,19 @@ test.each(
       await c.play.click();
       await expect.poll(() => c.position.innerText()).toBe("Count-in…");
       await clock.tick(count[0]);
-      await expect.poll(() => c.position.innerText()).toBe("Count 1 / 3");
+      await expect.poll(() => c.position.innerText()).toBe(`Count 1 / ${beats}`);
       await showTab(original);
       expect(await meter.getAttribute("title")).toBe("Meter 4/4");
       await showTab(imported.session);
-      expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+      expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
 
       await c.play.click();
       await expect.poll(() => c.position.innerText()).toBe("Count-in…");
-      expect(await meter.innerText()).toContain("3/4");
+      expect(await meter.innerText()).toContain(signature);
       for (const [index, frame] of count.entries()) {
         await clock.tick(frame);
-        await expect.poll(() => c.position.innerText()).toBe(`Count ${index + 1} / 3`);
-        expect(await meter.getAttribute("title")).toBe("Count-in meter 3/4");
+        await expect.poll(() => c.position.innerText()).toBe(`Count ${index + 1} / ${beats}`);
+        expect(await meter.getAttribute("title")).toBe(`Count-in meter ${signature}`);
         expect(await headerHeight()).toBe(stoppedHeight);
         expect(await c.display.getByRole("progressbar").count()).toBe(0);
         for (const part of [c.position, meter]) {
@@ -877,13 +880,13 @@ test.each(
         }
       }
       const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
-      const prefix = `practice-three-four-${rate}-${viewport.width}-${viewport.scale}x`;
+      const prefix = `practice-${beats === 2 ? "two" : "three"}-four-${rate}-${viewport.width}-${viewport.scale}x`;
       if (captures) await page.screenshot({ path: join(captures, `${prefix}-count.png`) });
       for (const frame of [...bar, repeat]) {
         await clock.tick(frame);
         await expect.poll(() => tempo.getAttribute("title")).toBe("♩ = 60");
         expect(await c.position.innerText()).toBe("Bar 1");
-        expect(await meter.getAttribute("title")).toBe("Meter 3/4");
+        expect(await meter.getAttribute("title")).toBe(`Meter ${signature}`);
         expect(await c.display.getByRole("status").count()).toBe(0);
       }
       const runs = await clock.runs();

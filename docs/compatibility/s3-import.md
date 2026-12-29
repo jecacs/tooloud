@@ -53,9 +53,9 @@ Each new dev or release preview process gets a Vite-generated UUID v4 namespace 
 
 The [single-guitar profile](gp7-dynamics.md) preserves explicit levels on attacks and written rests. The [guarded tests](../../apps/desktop/session/tests/import_dynamics.rs) check note identity, exact rhythmic positions and preview. The [mounted exercise](../../apps/desktop/test/import-dynamics.chrome.ts) checks the written signs, linked edit and saved result.
 
-## Two voices in Guitar Pro 8
+## Two voices in Guitar Pro 7 and 8
 
-A [separate GP8 profile](gp8-paired-voices.md) covers two complete voices on one acoustic guitar. It requires an explicit matching GP version, checked guitar setup, independent strings and sounding keys for simultaneous tones, and one opening quarter-note rate. Both written lanes retain their source numbers and their own dynamics. The [original exercise](../../tests/fixtures/import/paired/README.md) includes coincident and separate attacks. Empty secondary lanes, additional instruments and the more general XML voice shapes below are outside this GP8 profile.
+A [separate GP7 and GP8 profile](gp8-paired-voices.md) covers two complete voices on one acoustic guitar. It requires an explicit matching GP version, checked guitar setup, independent strings and sounding keys for simultaneous tones, and one opening quarter-note rate. Both written lanes retain their source numbers and their own dynamics. The [original exercise](../../tests/fixtures/import/paired/README.md) includes coincident and separate attacks. Empty secondary lanes, additional instruments and the more general XML voice shapes below are outside this two-voice profile.
 
 ## Numbered guitar voices in MusicXML and MXL
 

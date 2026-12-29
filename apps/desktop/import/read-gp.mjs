@@ -128,7 +128,7 @@ function readScore(bytes, format) {
 function project(score, mode, evidence) {
   const paired = evidence === "paired";
   const changingDynamics = evidence === "changingDynamics";
-  insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP8 track.");
+  insist(!paired || (mode === "gpif" && score.tracks.length === 1), "Paired GP requires one GP7 or GP8 track.");
   const maxTracks = mode === "gpif" ? MAX_TRACKS : 1;
   insist(
     score.tracks.length >= 1 && score.tracks.length <= maxTracks,
