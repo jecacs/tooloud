@@ -529,6 +529,7 @@ pub enum Edit {
     },
     SetSongMetadata(SongMetadataFields),
     SetSection(SectionEdit),
+    SetRepeatSection(SetRepeatSectionEdit),
     SetMeter(SetMeterEdit),
     SetWrittenKey(SetWrittenKeyEdit),
     SetClef(SetClefEdit),
@@ -690,6 +691,77 @@ fn bar_endpoint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BarEndpoin
 
 fn section_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     String::deserialize(deserializer).map_err(|_| serde::de::Error::custom("expected section text"))
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetRepeatSectionEdit {
+    pub staff: Name,
+    #[serde(deserialize_with = "bar_endpoint")]
+    pub at: BarEndpoint,
+    #[serde(default, deserialize_with = "present_repeat_start")]
+    pub replace: Option<i64>,
+    pub section: RepeatChoice,
+}
+
+fn present_repeat_start<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(input).map(Some)
+}
+
+/// One complete section in one-based written bar numbers.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RepeatSectionView {
+    Counted {
+        start: i64,
+        end: i64,
+        times: i64,
+    },
+    Alternate {
+        start: i64,
+        first: i64,
+        second: i64,
+        last: i64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RepeatChoice {
+    Set(RepeatSectionView),
+    Off,
+}
+
+impl<'de> Deserialize<'de> for RepeatChoice {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        struct ChoiceVisitor;
+
+        impl<'de> Visitor<'de> for ChoiceVisitor {
+            type Value = RepeatChoice;
+
+            fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str("a complete repeat section or \"off\"")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                RepeatSectionView::deserialize(MapAccessDeserializer::new(TaggedFields {
+                    map,
+                    tag_name: "kind",
+                    tag: false,
+                }))
+                .map(RepeatChoice::Set)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "off" {
+                    Ok(RepeatChoice::Off)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(value), &self))
+                }
+            }
+        }
+
+        input.deserialize_any(ChoiceVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -1073,7 +1145,11 @@ where
         }
 
         fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            T::deserialize(MapAccessDeserializer::new(TaggedFields { map, tag: false }))
+            T::deserialize(MapAccessDeserializer::new(TaggedFields {
+                map,
+                tag_name: "do",
+                tag: false,
+            }))
         }
     }
 
@@ -1084,6 +1160,7 @@ where
 // text while leaving field validation and duplicate detection to the enum.
 struct TaggedFields<M> {
     map: M,
+    tag_name: &'static str,
     tag: bool,
 }
 
@@ -1097,7 +1174,7 @@ impl<'de, M: MapAccess<'de>> MapAccess<'de> for TaggedFields<M> {
         let Some(key) = self.map.next_key::<String>()? else {
             return Ok(None);
         };
-        self.tag = key == "do";
+        self.tag = key == self.tag_name;
         seed.deserialize(key.into_deserializer()).map(Some)
     }
 
@@ -1199,6 +1276,24 @@ pub struct ScoreWindow {
     /// Existing links remain visible when the form or topology precludes editing.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tie_editing_unavailable: bool,
+    /// Full written extents of the accepted repeat groups intersecting this page.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub repeat_sections: Vec<RepeatSectionView>,
+    /// The project can edit whole repeat groups, independently of this page.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_editing: bool,
+    /// The project's form, when nonlinear or marked, including across page boundaries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nonlinear_form: Option<NonlinearForm>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NonlinearForm {
+    /// The complete repeat sections exactly describe the performed order.
+    Repeat,
+    /// The score has another performance order or unsupported signs.
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

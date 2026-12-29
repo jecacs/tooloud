@@ -1,6 +1,8 @@
 use std::{path::Path, process::Command};
 
-use librecompose_project_core::{FrettedArticulation, Revision, TimeSignature};
+use librecompose_project_core::{
+    FrettedArticulation, RepeatSection, RepeatSectionKind, Revision, TempoMap, TimeSignature,
+};
 use rusqlite::{Connection, OpenFlags};
 
 use super::*;
@@ -12,6 +14,26 @@ use crate::{
     directory::DATABASE,
     fixture::{self, Fixture, TempProject},
 };
+
+fn first_two_endings() -> RepeatSection {
+    RepeatSection {
+        start: fixture::bar(1),
+        kind: RepeatSectionKind::Alternate {
+            first: fixture::bar(2),
+            second: fixture::bar(3),
+            last: fixture::bar(3),
+        },
+    }
+}
+
+fn repeat_basis(project: &Project) -> Project {
+    Project::new(
+        project.id(),
+        project.timeline().clone().with_tempo(TempoMap::default()),
+        project.score().cloned(),
+    )
+    .unwrap()
+}
 
 #[test]
 #[ignore = "spawned by the controlled process tests"]
@@ -46,6 +68,13 @@ fn interrupted_writer_child() {
                 meter: TimeSignature::COMMON_TIME,
             }]),
         ),
+        "repeat" => writer.request(
+            fixture::op(100),
+            Intent::Edit(vec![crate::Edit::SetRepeatSection {
+                replace: None,
+                section: Some(first_two_endings()),
+            }]),
+        ),
         "save" => writer.save_request(fixture::op(100)).unwrap(),
         "discard" => writer.discard_request(fixture::op(100)).unwrap(),
         _ => panic!("unknown test endpoint"),
@@ -68,7 +97,7 @@ fn interrupted_writer_child() {
         "edit" | "articulation" => {
             writer.submit(&request).unwrap();
         }
-        "measure" => {
+        "measure" | "repeat" => {
             writer.submit_editor(request.to_core().unwrap()).unwrap();
         }
         "save" => {
@@ -87,21 +116,32 @@ fn interrupted_writer_child() {
 
 #[test]
 fn process_exit_around_edit_save_and_discard_commits() {
-    for endpoint in ["edit", "articulation", "measure", "save", "discard"] {
+    for endpoint in [
+        "edit",
+        "articulation",
+        "measure",
+        "repeat",
+        "save",
+        "discard",
+    ] {
         for phase in ["before", "after"] {
             let project = TempProject::new().unwrap();
             let fixture = Fixture::shared(120);
-            let mut writer = Writer::create(
-                project.path(),
-                fixture.project.clone(),
-                &fixture.originals(),
-            )
-            .unwrap();
+            let mut writer = if endpoint == "repeat" {
+                Writer::create(project.path(), repeat_basis(&fixture.project), &[]).unwrap()
+            } else {
+                Writer::create(
+                    project.path(),
+                    fixture.project.clone(),
+                    &fixture.originals(),
+                )
+                .unwrap()
+            };
             let scope = writer.scope();
             let version = fixture::save(&mut writer, 1);
             let saved = writer.version(version).unwrap();
             let unsaved = writer.request(fixture::op(2), fixture::fret(2));
-            let edit = matches!(endpoint, "edit" | "articulation" | "measure");
+            let edit = matches!(endpoint, "edit" | "articulation" | "measure" | "repeat");
             if !edit {
                 writer.submit(&unsaved).unwrap();
             }
@@ -215,6 +255,38 @@ fn process_exit_around_edit_save_and_discard_commits() {
                             saved.project.describe_note(fixture::g1())
                         );
                     }
+                    "repeat" => {
+                        assert_eq!(writer.submit(&request).unwrap(), receipt);
+                        assert!(matches!(receipt.effect, Effect::Edited(_, ids) if ids.is_empty()));
+                        assert!(
+                            writer
+                                .submit_editor(request.to_core().unwrap())
+                                .unwrap()
+                                .is_none()
+                        );
+                        assert_eq!(writer.current(), Some(&saved.project));
+                        let offer = writer.recovery_offer().unwrap();
+                        let work = writer.recovery_snapshot(&offer).unwrap();
+                        assert_eq!(work.revision(), Revision::new(1));
+                        assert_eq!(work.score(), saved.project.score());
+                        assert_eq!(
+                            work.identity_watermark(),
+                            saved.project.identity_watermark()
+                        );
+                        assert!(
+                            work.timeline()
+                                .form()
+                                .eq([1, 2, 1, 3, 4, 5, 6, 7, 8].map(fixture::bar))
+                        );
+                        assert_eq!(
+                            work.timeline().repeat_sections(),
+                            Some(vec![first_two_endings()])
+                        );
+                        let confirmed = work.clone();
+                        writer.accept_recovery(&offer).unwrap();
+                        assert_eq!(writer.current(), Some(&confirmed));
+                        assert_eq!(writer.history(), (0, 0));
+                    }
                     "save" => {
                         let SaveStart::AlreadySaved(old) = writer.begin_save(&request).unwrap()
                         else {
@@ -270,6 +342,10 @@ fn process_exit_around_edit_save_and_discard_commits() {
                     )),
                 }
                 assert_eq!(writer.recovery_offer().is_some(), !edit);
+                if endpoint == "repeat" {
+                    assert_eq!(writer.current(), Some(&saved.project));
+                    assert!(writer.current().unwrap().timeline().is_linear());
+                }
                 if endpoint == "measure" {
                     assert!(matches!(
                         writer.submit_editor(request.to_core().unwrap()),
@@ -283,6 +359,74 @@ fn process_exit_around_edit_save_and_discard_commits() {
             assert_eq!(writer.history(), (0, 0));
         }
     }
+}
+
+#[test]
+fn corrupt_pending_repeat_boundaries_refuse_open_without_reconciliation() {
+    let path = TempProject::new().unwrap();
+    let original = repeat_basis(&Fixture::shared(120).project);
+    let mut writer = Writer::create(path.path(), original.clone(), &[]).unwrap();
+    let saved = fixture::save(&mut writer, 1);
+    let section = first_two_endings();
+    let request = writer.request(
+        fixture::op(2),
+        Intent::Edit(vec![crate::Edit::SetRepeatSection {
+            replace: None,
+            section: Some(section),
+        }]),
+    );
+    let receipt = writer.submit(&request).unwrap();
+    let confirmed = writer.work.as_ref().unwrap().clone();
+    let generation = writer.generation();
+    drop(writer);
+
+    let database = Connection::open(path.path().join(DATABASE)).unwrap();
+    let set_work = |payload: &[u8]| {
+        database
+            .execute(
+                "UPDATE project SET work=?1, work_digest=?2",
+                rusqlite::params![payload, crate::codec::digest(payload)],
+            )
+            .unwrap();
+        reseal_head(&database);
+    };
+    let wire = std::str::from_utf8(&confirmed.payload).unwrap();
+    let last = fixture::hex(&fixture::bar(3).to_bytes());
+    let first = fixture::hex(&fixture::bar(2).to_bytes());
+    let damaged = wire.replace(
+        &format!(r#""last":"{last}""#),
+        &format!(r#""last":"{first}""#),
+    );
+    assert_ne!(damaged, wire);
+    set_work(damaged.as_bytes());
+    assert!(matches!(
+        Writer::open(path.path()),
+        Err(Error::Structure(
+            librecompose_project_core::StructureError::InvalidRepeatSection
+        ))
+    ));
+    let (observed, work, operations): (i64, Vec<u8>, i64) = database
+        .query_row(
+            "SELECT generation, work, (SELECT count(*) FROM operations) FROM project",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(observed.unsigned_abs(), generation);
+    assert_eq!(work, damaged.as_bytes());
+    assert_eq!(operations, 2);
+
+    set_work(&confirmed.payload);
+    drop(database);
+    let mut writer = Writer::open(path.path()).unwrap();
+    assert_eq!(writer.current(), Some(&original));
+    assert_eq!(writer.current_version(), Some(saved));
+    let offer = writer.recovery_offer().unwrap();
+    assert_eq!(
+        writer.recovery_snapshot(&offer).unwrap(),
+        &confirmed.project
+    );
+    assert_eq!(writer.submit(&request).unwrap(), receipt);
 }
 
 #[test]

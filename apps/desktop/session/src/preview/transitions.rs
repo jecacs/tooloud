@@ -3,7 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use librecompose_playback_plan::{Hold as PlannedHold, PerformedNote};
-use librecompose_project_core::{FrettedTransition, NoteId, Project, TransitionKind};
+use librecompose_project_core::{
+    FrettedTransition, MeasureId, NoteId, Project, Timeline, TransitionKind,
+};
 use serde::Serialize;
 
 use super::{CallError, Hold};
@@ -20,11 +22,16 @@ pub(super) struct Endpoints<'a> {
     ids: HashSet<NoteId>,
 }
 
+struct Visits<'a> {
+    measure: MeasureId,
+    holds: Vec<(usize, &'a PerformedNote)>,
+}
+
 impl<'a> Endpoints<'a> {
-    pub(super) fn new(project: &'a Project) -> Result<Self, CallError> {
+    pub(super) fn new(project: &'a Project, verified_repeats: bool) -> Result<Self, CallError> {
         let written: &[FrettedTransition] =
             project.score().map_or(&[], |score| score.transitions());
-        if !written.is_empty() && !project.timeline().is_linear() {
+        if !written.is_empty() && !verified_repeats && !project.timeline().is_linear() {
             return Err(inconsistent());
         }
         let ids = written
@@ -46,6 +53,7 @@ impl<'a> Endpoints<'a> {
 
     pub(super) fn apply(
         &self,
+        timeline: &Timeline,
         notes: &[PerformedNote],
         planned: &[PlannedHold],
         holds: &mut [Hold],
@@ -54,8 +62,8 @@ impl<'a> Endpoints<'a> {
             return Ok(());
         }
 
-        // Each endpoint has one occurrence in a linear score and must have
-        // its own hold. A tied continuation never supplies an attack identity.
+        // Each visit to a written endpoint needs its own hold. In performed
+        // order the visits to that measure are numbered 1, 2, and so on.
         let mut endpoints = HashMap::with_capacity(self.ids.len());
         for (index, hold) in planned.iter().enumerate() {
             let [contributor] = hold.contributors.as_slice() else {
@@ -63,50 +71,70 @@ impl<'a> Endpoints<'a> {
             };
             let note = notes.get(*contributor).ok_or_else(inconsistent)?;
             let first = note.segments.first().ok_or_else(inconsistent)?;
-            let id = first.id.note;
-            if self.ids.contains(&id)
-                && (note.segments.len() != 1 || endpoints.insert(id, (index, note)).is_some())
+            if !self.ids.contains(&first.id.note) {
+                continue;
+            }
+            let occurrence = first.id.occurrence;
+            let visits = endpoints.entry(first.id.note).or_insert_with(|| Visits {
+                measure: occurrence.measure(),
+                holds: Vec::new(),
+            });
+            if note.segments.len() != 1
+                || visits.measure != occurrence.measure()
+                || occurrence.pass() as usize != visits.holds.len() + 1
             {
                 return Err(inconsistent());
             }
+            visits.holds.push((index, note));
         }
 
         let mut incoming = HashSet::with_capacity(self.written.len());
         for edge in self.written {
-            let &(from, source) = endpoints.get(&edge.from()).ok_or_else(inconsistent)?;
-            let &(to, target) = endpoints.get(&edge.to()).ok_or_else(inconsistent)?;
-            // VoiceSlot identifies both the staff and the voice. Check the
-            // exact performed join before comparing its rounded output frames.
-            if from >= to
-                || !incoming.insert(to)
-                || source.part != target.part
-                || source.voice != target.voice
-                || source.end != target.start
+            let source = endpoints.get(&edge.from()).ok_or_else(inconsistent)?;
+            let target = endpoints.get(&edge.to()).ok_or_else(inconsistent)?;
+            let passes = source.holds.len();
+            if passes != target.holds.len()
+                || passes != timeline.occurrences_of(source.measure).len()
+                || passes != timeline.occurrences_of(target.measure).len()
             {
                 return Err(inconsistent());
             }
-            let [start, end] = holds
-                .get_disjoint_mut([from, to])
-                .map_err(|_| inconsistent())?;
-            let direction = match edge.kind() {
-                TransitionKind::ShiftSlide | TransitionKind::LegatoSlide => start.key != end.key,
-                TransitionKind::HammerOn => start.key < end.key,
-                TransitionKind::PullOff => start.key > end.key,
-            };
-            if !direction
-                || start.end != end.start
-                || start.transition.is_some()
-                || start.dead
-                || end.dead
-                || start.has_expression()
-                || end.has_expression()
-            {
-                return Err(inconsistent());
+            for (&(from, source), &(to, target)) in source.holds.iter().zip(&target.holds) {
+                // VoiceSlot identifies both the staff and the voice. Check the
+                // exact performed join before comparing its rounded frames.
+                if from >= to
+                    || !incoming.insert(to)
+                    || source.part != target.part
+                    || source.voice != target.voice
+                    || source.end != target.start
+                {
+                    return Err(inconsistent());
+                }
+                let [start, end] = holds
+                    .get_disjoint_mut([from, to])
+                    .map_err(|_| inconsistent())?;
+                let direction = match edge.kind() {
+                    TransitionKind::ShiftSlide | TransitionKind::LegatoSlide => {
+                        start.key != end.key
+                    }
+                    TransitionKind::HammerOn => start.key < end.key,
+                    TransitionKind::PullOff => start.key > end.key,
+                };
+                if !direction
+                    || start.end != end.start
+                    || start.transition.is_some()
+                    || start.dead
+                    || end.dead
+                    || start.has_expression()
+                    || end.has_expression()
+                {
+                    return Err(inconsistent());
+                }
+                start.transition = Some(Transition {
+                    kind: edge.kind().into(),
+                    to,
+                });
             }
-            start.transition = Some(Transition {
-                kind: edge.kind().into(),
-                to,
-            });
         }
         Ok(())
     }

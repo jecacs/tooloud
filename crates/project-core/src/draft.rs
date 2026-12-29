@@ -335,6 +335,9 @@ impl<'a> Draft<'a> {
             Command::SetWrittenTempo { position, mark } => self.set_written_tempo(position, mark),
             Command::RemoveWrittenTempo { position } => self.remove_written_tempo(position),
             Command::SetRepeatMarkers { ref marker } => self.set_repeat_markers(marker),
+            Command::SetRepeatSection { replace, section } => {
+                self.set_repeat_section(replace, section)
+            }
             Command::AddPart {
                 ref instrument,
                 staves,

@@ -365,7 +365,15 @@ test("the palette clears the lower stroke of the mixed chord and keeps its linke
     await window.press("Shift+Tab", "Shift+Tab");
     expect(await button("Voice 2").evaluate((element) => element.matches(":focus-visible"))).toBe(true);
     await button("TAB input").focus();
-    for (const name of ["Clef", "Key signature", "Time signature", "Whole"]) {
+    for (const name of [
+      "Clef",
+      "Key signature",
+      "Time signature",
+      "Repeat start",
+      "Repeat end",
+      "Alternate ending",
+      "Whole",
+    ]) {
       await window.press("Tab");
       expect(await button(name).evaluate((element) => element.matches(":focus-visible")), name).toBe(true);
     }

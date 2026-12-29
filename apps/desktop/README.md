@@ -370,6 +370,10 @@ In **Guitar duo, 20 bars**, choose the second guitar. Add a tone to beat 2 on an
 
 If a beat action's result is unknown, wait for the score to offer Enter to check the same action. A menu action returns focus to its sheet for recovery when focus stayed with that interaction. When earlier requests fill all four places, wait for a reply or for an attempt to settle before retrying. An unanswered write can keep Close and dependent actions blocked until the session confirms the result or the score session is lost. Check the pending beat action before starting an import or opening a newly reviewed score from that tab.
 
+## Play a repeat
+
+In **Measures**, choose **Repeat start**, **Repeat end** or **Alternate ending**. Set the complete range and the total number of plays or [try two endings](../../docs/compatibility/repeat-sections.md). Apply once. With Loop off, play from the first bar of the repeat. To remove the group, put the caret inside it, reopen the dialog and choose **Clear repeat**.
+
 ## Change a time signature, key or clef
 
 Choose a single position, then open a control under **Measures**. The meter changes one bar across all tracks. The key or clef affects the active staff until the next written change of the same kind. [Try 3/4 and 6/8](../../docs/compatibility/bar-context.md) on the same music and count the metronome pulses.

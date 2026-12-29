@@ -1,12 +1,14 @@
 import type { ScoreWindow } from "@too-loud/notation-adapter";
 import type { BarPoint, Page, PageRequest, SessionPort } from "../session/protocol.ts";
 import type { EditorState } from "./editor.ts";
+import { repeatWindowsAgree, validRepeatTransitions, validRepeatWindow } from "./repeats.ts";
 
 export const FOLLOW_WAIT_MS = 5000;
 
 interface Demand {
   readonly id: number;
   readonly source: ScoreWindow;
+  readonly previous: ScoreWindow | null;
   readonly request: PageRequest;
   readonly known: readonly BarPoint[];
 }
@@ -36,7 +38,7 @@ export function followFirst(score: ScoreWindow, bar: number, size: number): numb
 }
 
 /** A read can see a newer revision. It has no authority to adopt it or any editing metadata. */
-function projection({ score, staff, voice }: Page, { source, request, known }: Demand): ScoreWindow | null {
+function projection({ score, staff, voice }: Page, { source, previous, request, known }: Demand): ScoreWindow | null {
   const part = source.parts.find(({ staves }) => staves.some((candidate) => candidate.staff === staff));
   if (
     score.session !== source.session ||
@@ -65,6 +67,12 @@ function projection({ score, staff, voice }: Page, { source, request, known }: D
     }
     names.add(head.measure);
   }
+  if (
+    !validRepeatWindow(score) ||
+    !repeatWindowsAgree(source, score) ||
+    (previous && !repeatWindowsAgree(previous, score))
+  )
+    return null;
   const matches = score.parts.filter(({ part: name }) => name === part.part);
   const own = matches[0];
   if (
@@ -86,7 +94,7 @@ function projection({ score, staff, voice }: Page, { source, request, known }: D
     return null;
   }
   const staffOwners = score.parts.filter(({ staves }) => staves.some((candidate) => candidate.staff === staff));
-  return staffOwners.length === 1 ? { ...score, parts: [own] } : null;
+  return staffOwners.length === 1 && validRepeatTransitions(score) ? { ...score, parts: [own] } : null;
 }
 
 /** One read at a time. While it runs, retain only the latest demand. */
@@ -99,7 +107,7 @@ export class PlaybackFollow {
   readonly #listeners = new Set<() => void>();
 
   constructor(
-    private readonly port: SessionPort,
+    private readonly port: Pick<SessionPort, "read">,
     private readonly size: number,
   ) {}
 
@@ -110,7 +118,12 @@ export class PlaybackFollow {
     return () => this.#listeners.delete(listener);
   };
 
-  update(owner: number | null, editor: EditorState | null, bar: number | null, loop: readonly BarPoint[]): void {
+  update(
+    owner: number | null,
+    editor: Pick<EditorState, "page" | "step"> | null,
+    bar: number | null,
+    loop: readonly BarPoint[],
+  ): void {
     if (owner === null || !editor) {
       this.#retire();
       this.#show(null);
@@ -139,10 +152,12 @@ export class PlaybackFollow {
     ) {
       return;
     }
+    const previous = this.#state === current ? (current.page?.score ?? old?.previous) : null;
     this.#retire();
     const demand: Demand = {
       id: ++this.#next,
       source: score,
+      previous: previous?.session === score.session && previous.revision === score.revision ? previous : null,
       known: [...score.measures, ...loop],
       request: { first, count: this.size, staff, voice, step, caret: { number: bar, onset: "first" } },
     };

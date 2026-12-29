@@ -10,6 +10,7 @@ import {
   type TransitionLink,
 } from "./contract.ts";
 import { playableStop } from "./fretted-projection.ts";
+import { validRepeatProjection } from "./repeat-projection.ts";
 import {
   checkedWrittenEnd,
   compare,
@@ -87,6 +88,7 @@ interface Place {
   /** Present on the source side when crossing the barline. */
   readonly boundary?: Fraction | undefined;
   readonly crosses?: true;
+  readonly repeatSeam?: boolean;
 }
 
 function direction(
@@ -156,6 +158,25 @@ export function validScoreTransitions(score: ScoreWindow): boolean {
     }
   }
 
+  // The host can issue repeat-safe transitions even when tie editing stays disabled.
+  const permitsTransitions =
+    score.nonlinearForm === "repeat"
+      ? score.tieEditingUnavailable === true && validRepeatProjection(score)
+      : score.nonlinearForm === undefined && !score.tieEditingUnavailable;
+  const repeatSeams = new Set<number>();
+  if (permitsTransitions && score.nonlinearForm === "repeat") {
+    // Store the destination of each unsafe written crossing proved by this window.
+    for (const section of score.repeatSections ?? []) {
+      repeatSeams.add(section.start);
+      if (section.kind === "alternate") {
+        repeatSeams.add(section.first);
+        repeatSeams.add(section.second);
+      } else if (section.end < measureCount) {
+        repeatSeams.add(section.end + 1);
+      }
+    }
+  }
+
   const visible = new Set<Name>();
   const hidden = new Set<Name>();
   const claim = (name: Name) => {
@@ -169,6 +190,8 @@ export function validScoreTransitions(score: ScoreWindow): boolean {
       if (bars.length !== measures.length) return false;
       for (const [bar, home] of bars.entries()) {
         if (home.measure !== measures[bar]?.measure) return false;
+        const incomingRepeatSeam = repeatSeams.has(first + bar);
+        const outgoingRepeatSeam = repeatSeams.has(first + bar + 1);
         const voices = new Set<number>();
         for (const { voice, cells } of home.voices) {
           if (voices.has(voice)) return false;
@@ -179,8 +202,7 @@ export function validScoreTransitions(score: ScoreWindow): boolean {
               if (typeof note?.note !== "string" || !note.note || visible.has(note.note)) return false;
               visible.add(note.note);
               if (!marked(note)) continue;
-              if (score.tieEditingUnavailable || instrument.kind !== "fretted" || !tone(note, cell, instrument))
-                return false;
+              if (!permitsTransitions || instrument.kind !== "fretted" || !tone(note, cell, instrument)) return false;
 
               const atStart = index === 0;
               const atEnd = index === cells.length - 1;
@@ -191,6 +213,7 @@ export function validScoreTransitions(score: ScoreWindow): boolean {
                     cell: bars[bar - 1]?.voices.find((lane) => lane.voice === voice)?.cells.at(-1),
                     boundary: lengths.get(bar - 1),
                     crosses: true,
+                    repeatSeam: incomingRepeatSeam,
                   }
                 : { cell: cells[index - 1] };
               const next: Place = atEnd
@@ -198,6 +221,7 @@ export function validScoreTransitions(score: ScoreWindow): boolean {
                     cell: bars[bar + 1]?.voices.find((lane) => lane.voice === voice)?.cells[0],
                     boundary: length,
                     crosses: true,
+                    repeatSeam: outgoingRepeatSeam,
                   }
                 : { cell: cells[index + 1] };
               const context = {
@@ -230,7 +254,7 @@ function validEdge(
 ): boolean {
   const { transitionFrom: incoming, transitionTo: outgoing, transitionCandidate: candidate } = note;
   if (Object.hasOwn(note, "transitionFrom")) {
-    if (!validLink(incoming)) return false;
+    if (previous.repeatSeam || !validLink(incoming)) return false;
     if (incoming.ascending !== undefined) {
       if (
         !clippedIncoming ||
@@ -259,7 +283,7 @@ function validEdge(
   if (Object.hasOwn(note, "transitionCandidate") && !validCandidate(candidate)) return false;
   if (!outgoing && !candidate) return true;
   const partner = outgoing?.note ?? candidate?.note;
-  if (!partner) return false;
+  if (next.repeatSeam || !partner) return false;
   if (outgoing && candidate && outgoing.note !== candidate.note) return false;
   const clip = outgoing ? outgoing.ascending !== undefined : candidate?.clipped === true;
   if (candidate && (candidate.clipped === true) !== clip) return false;

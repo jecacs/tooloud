@@ -67,7 +67,7 @@ pub struct PreviewCall {
     pub session: String,
     pub revision: String,
     pub rate: u32,
-    /// Optional captured practice scope. Omit for an ordinary linear preview.
+    /// Optional captured practice scope. Omit for ordinary playback through the performed form.
     pub practice: Option<PracticeRequest>,
 }
 
@@ -229,8 +229,16 @@ pub(crate) fn prepare(
                 _ => timing(),
             }
         })?;
+    // The shared plan uses the explicit performed order. Only the desktop
+    // preview can accept these signs after checking they describe that order.
+    let verified_repeats = !timeline.repeat_markers().is_empty()
+        && timeline
+            .repeat_sections()
+            .is_some_and(|sections| !sections.is_empty())
+        && crate::repeats::eligible(project);
     for diagnostic in plan.diagnostics() {
         let refusal = match diagnostic {
+            Diagnostic::RepeatMarksIgnored(_) if verified_repeats => continue,
             Diagnostic::RepeatMarksIgnored(_) => (
                 "previewRepeats",
                 "MIDI preview cannot play written repeat marks.",
@@ -247,7 +255,7 @@ pub(crate) fn prepare(
         return Err(CallError::new(refusal.0, refusal.1));
     }
     let performed_expressions = expressions::performed(plan.notes(), &written_expressions)?;
-    let transitions = transitions::Endpoints::new(project)?;
+    let transitions = transitions::Endpoints::new(project, verified_repeats)?;
     let planned = if performed_expressions.is_none() && transitions.is_empty() {
         Cow::Borrowed(plan.holds())
     } else {
@@ -310,7 +318,7 @@ pub(crate) fn prepare(
             })
         })
         .collect::<Result<Vec<_>, CallError>>()?;
-    transitions.apply(plan.notes(), &planned, &mut holds)?;
+    transitions.apply(timeline, plan.notes(), &planned, &mut holds)?;
 
     let numbers = timeline
         .measures()

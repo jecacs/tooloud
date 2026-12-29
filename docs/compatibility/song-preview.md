@@ -61,9 +61,10 @@ needs to measure whether these abrupt cuts produce a click.
   and 32 performed pitched parts. The shared planner also limits its input size.
   The output queue holds up to 256 active and scheduled voices. If a passage
   cannot be queued in time, playback stops with an error.
-- Explicit performance form and tempo play. Authored repeat marks and written
-  tempo markings that the planner would ignore, and grace notes that it cannot
-  realize, cause a visible refusal.
+- Explicit performance order and tempo drive preview. Supported
+  [repeat sections](repeat-sections.md) play when the written signs agree
+  with that order. Unsupported repeat marks, written tempo instructions
+  the planner would ignore and grace notes it cannot play cause a visible refusal.
 - Empty or wholly silent scores, performed unpitched percussion, audio clips and
   timing that cannot be represented at the output rate cause a visible refusal.
 

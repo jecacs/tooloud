@@ -22,6 +22,7 @@ import type {
   FrettedVibrato,
   Name,
   Pitch,
+  RepeatSection,
   ScoreWindow,
   Stop,
   TransitionKind,
@@ -80,9 +81,18 @@ export type BarContextEdit = { readonly staff: Name; readonly at: BarPoint } & (
   | { readonly do: "removeClef" }
 );
 
+export interface RepeatSectionEdit {
+  readonly do: "setRepeatSection";
+  readonly staff: Name;
+  readonly at: BarPoint;
+  readonly replace?: number;
+  readonly section: RepeatSection | "off";
+}
+
 /** One project edit. Edits from inspector and section dialogs are submitted on their own. */
 export type Edit =
   | BarContextEdit
+  | RepeatSectionEdit
   | ({ readonly do: "setSongMetadata" } & SongMetadata)
   /** An empty label explicitly removes the mark from this written bar. */
   | { readonly do: "setSection"; readonly at: BarPoint; readonly label: string }

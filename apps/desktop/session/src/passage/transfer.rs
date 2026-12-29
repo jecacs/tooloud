@@ -217,17 +217,7 @@ impl Capture {
         check_tie_boundary(occupied.iter().copied(), ties)?;
         transitions::check_boundary(occupied.iter().copied(), targets.score.transitions())?;
         self.check_ties(timeline, &layout)?;
-        if !self.transitions.is_empty()
-            && (!timeline.is_linear()
-                || self.transitions.iter().any(|&(from, to, _)| {
-                    targets.after(layout[from.event].end) != layout[to.event].start
-                }))
-        {
-            return Err(refuse(
-                "beatTransitionFit",
-                "Keep each copied transition on consecutive beats of a score without repeats.",
-            ));
-        }
+        self.check_transitions(targets, timeline, &layout)?;
         if !occupied.is_empty() && !replace {
             return Err(refuse(
                 "beatReplacementRequired",
@@ -395,6 +385,38 @@ impl Capture {
         }
         Ok(())
     }
+
+    fn check_transitions(
+        &self,
+        targets: &Targets<'_>,
+        timeline: &Timeline,
+        layout: &[Placement],
+    ) -> Result<(), Refusal> {
+        if self.transitions.is_empty() {
+            return Ok(());
+        }
+        let visits = timeline.transition_visits().ok_or_else(transition_fit)?;
+        for &(from, to, _) in &self.transitions {
+            let source = &layout[from.event];
+            let target = layout[to.event].start;
+            if targets.after(source.end) != target
+                || !visits.permits(
+                    targets.grid[source.start.bar].id(),
+                    targets.grid[target.bar].id(),
+                )
+            {
+                return Err(transition_fit());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn transition_fit() -> Refusal {
+    refuse(
+        "beatTransitionFit",
+        "Keep each copied transition on consecutive beats that play together on every visit.",
+    )
 }
 
 fn covered<'a>(

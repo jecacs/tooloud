@@ -21,6 +21,7 @@ import {
 } from "../session/protocol.ts";
 import { validBarContextFields } from "./bar-context.ts";
 import { DYNAMICS } from "./dynamics.ts";
+import { validRepeatWindow } from "./repeats.ts";
 import type { RestoreSelection } from "./saved-versions.ts";
 import { validTransitionProjection } from "./transitions.ts";
 import { eligibleTremoloBarAttack } from "./tremolo-bar.ts";
@@ -292,6 +293,8 @@ function validProjection(page: Page): boolean {
     }
     names.add(measure);
   }
+
+  if (!validRepeatWindow(score)) return false;
 
   let lane: StaffView | undefined;
   const grid = score.parts[0]?.staves[0]?.bars ?? [];

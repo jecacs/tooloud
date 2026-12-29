@@ -388,6 +388,7 @@ pub(crate) fn page(
     let measures = project.timeline().measures();
     let window = &measures[first..first + count];
     let order = bar_context::measure_order(measures);
+    let repeats = crate::repeats::project(project, &order, first..first + count);
     let context_eligible = measures::structural_score(project).is_ok();
     let meter_mode = context_eligible.then(|| bar_context::meter_mode(project.timeline()));
     let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
@@ -504,6 +505,9 @@ pub(crate) fn page(
                 .collect(),
             parts,
             tie_editing_unavailable: !ties.editable(),
+            repeat_sections: repeats.sections,
+            repeat_editing: repeats.editing,
+            nonlinear_form: repeats.nonlinear_form,
         },
         staff: names.staves.name(active.staff()),
         voice: active.voice().get(),

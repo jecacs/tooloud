@@ -177,6 +177,7 @@ export function BarMenus({
     Boolean(
       !blocked &&
         state &&
+        (title !== "Bar" || !state.page.score.nonlinearForm) &&
         (state.range?.kind === "beats" ? title === "Edit" && passageReady : !beatBlocked && !editingBlocked),
     );
   const canUse =
@@ -307,7 +308,7 @@ export function BarMenus({
       }
     } else {
       const gate = context?.drawingGate ?? drawingGate.current;
-      if (editor.beatCommandsBlocked() || !gate?.(live)) return;
+      if (live.page.score.nonlinearForm || editor.beatCommandsBlocked() || !gate?.(live)) return;
       editor.setFollowing(false);
       void editor.bars(item.id);
     }
@@ -315,7 +316,14 @@ export function BarMenus({
 
   function applyInsert(choice: InsertChoice, placement: InsertPlacement, options: BarInsertion) {
     setInsert(null);
-    if (choice.editor !== editor || !choice.stillActive() || blocked || editor.beatCommandsBlocked()) return;
+    if (
+      choice.editor !== editor ||
+      !choice.stillActive() ||
+      blocked ||
+      editor.state()?.page.score.nonlinearForm ||
+      editor.beatCommandsBlocked()
+    )
+      return;
     if (choice.placed(editor.state())) focusScore();
     void editor.bars(placement, { options, placed: choice.placed });
   }
@@ -414,9 +422,10 @@ export function BarMenus({
               menu.kind === "Edit" && state && !wholeBars && id !== "chooseInsert"
                 ? editPassageCommand(state, id, beatClipboardPreferred)
                 : null;
+            const formBlocked = !passage && Boolean(state?.page.score.nonlinearForm);
             const unavailable = passage
               ? !passageReady || !canPassage[passage]
-              : beatBlocked || ((id === "paste" || id === "pasteInsert") && !barPasteReady);
+              : formBlocked || beatBlocked || ((id === "paste" || id === "pasteInsert") && !barPasteReady);
             const action =
               !passage && id !== "chooseInsert" && state && state.page.score.parts.length > 1
                 ? `${label} on all tracks`
@@ -429,6 +438,9 @@ export function BarMenus({
                 role="menuitem"
                 aria-label={action}
                 aria-describedby={hint ? `score-key-${key}` : undefined}
+                aria-description={
+                  formBlocked ? "Whole-bar commands require a score in written playback order" : undefined
+                }
                 aria-disabled={unavailable || undefined}
                 tabIndex={active === index ? 0 : -1}
                 onClick={() => {

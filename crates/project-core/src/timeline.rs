@@ -15,14 +15,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::{
     LocalOffset, MeasureId, MeasureKind, MeasurePosition, OrdinaryLength, PerformancePosition,
-    Rational, StructureError, TempoChange, TempoError, TempoMap, TempoMark, TimeSignature,
-    ValueError,
+    StructureError, TempoChange, TempoError, TempoMap, TempoMark, TimeSignature, ValueError,
 };
 use crate::{media::bounded, project::valid_single_line};
+
+mod repeats;
+use repeats::CanonicalRepeats;
+pub use repeats::{RepeatSection, RepeatSectionKind, TransitionVisits};
 
 /// One measure of the grid, identified independently of its index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -369,6 +372,8 @@ type MeasurePasses = HashMap<MeasureId, Vec<(Occurrence, PerformancePosition, us
 struct Form {
     order: Arc<[(Occurrence, PerformancePosition)]>,
     passes: Arc<MeasurePasses>,
+    ranks: Arc<HashMap<MeasureId, usize>>,
+    repeats: Arc<OnceLock<Option<CanonicalRepeats>>>,
 }
 
 impl PartialEq for Form {
@@ -502,16 +507,12 @@ impl Timeline {
     ) -> Result<Self, StructureError> {
         let raw =
             bounded(markers, Self::MAX_OCCURRENCES).ok_or(StructureError::TooManyRepeatMarkers)?;
-        let indices: HashMap<MeasureId, usize> = self
-            .measures
-            .iter()
-            .enumerate()
-            .map(|(idx, m)| (m.id, idx))
-            .collect();
         let mut seen = HashSet::with_capacity(raw.len());
         let mut kept: Vec<(usize, RepeatMarker)> = Vec::with_capacity(raw.len());
         for marker in raw.iter() {
-            let &index = indices
+            let &index = self
+                .form
+                .ranks
                 .get(&marker.measure)
                 .ok_or(StructureError::UnknownRepeatMeasure(marker.measure))?;
             if !seen.insert(marker.measure) {
@@ -523,8 +524,11 @@ impl Timeline {
         }
         kept.sort_by_key(|(index, _)| *index);
         let repeat_markers: Arc<[RepeatMarker]> = kept.into_iter().map(|(_, m)| m).collect();
+        let mut form = self.form;
+        form.repeats = Arc::default();
         Ok(Self {
             repeat_markers,
+            form,
             ..self
         })
     }
@@ -655,7 +659,7 @@ impl Timeline {
     ///
     /// Returns [`TempoError::TooManyChanges`] if the expanded list would exceed
     /// [`TempoMap::MAX_CHANGES`], or [`TempoError::ArithmeticOverflow`] if a
-    /// mark's performance position cannot be represented as a [`Rational`].
+    /// mark's performance position cannot be represented as a [`Rational`](crate::Rational).
     pub fn written_tempo_occurrences(
         &self,
     ) -> Result<Vec<(Occurrence, PerformancePosition, TempoMark)>, TempoError> {
@@ -846,17 +850,19 @@ fn expand(
     measures: &[Measure],
     order: &[MeasureId],
 ) -> Result<(Form, PerformancePosition), StructureError> {
-    let lengths: HashMap<MeasureId, Rational> = measures
+    let ranks: HashMap<MeasureId, usize> = measures
         .iter()
-        .map(|measure| (measure.id, measure.actual_length.value()))
+        .enumerate()
+        .map(|(rank, measure)| (measure.id, rank))
         .collect();
     let mut passes: MeasurePasses = HashMap::new();
     let mut start = PerformancePosition::ORIGIN;
     let mut form = Vec::with_capacity(order.len());
     for (form_index, &measure) in order.iter().enumerate() {
-        let length = *lengths
+        let &rank = ranks
             .get(&measure)
             .ok_or(StructureError::UnknownFormMeasure(measure))?;
+        let length = measures[rank].actual_length.value();
         let earlier = passes.entry(measure).or_default();
         // A form holds at most MAX_OCCURRENCES entries, so the pass fits.
         let pass = u32::try_from(earlier.len() + 1)
@@ -873,6 +879,8 @@ fn expand(
     let form = Form {
         order: form.into(),
         passes: Arc::new(passes),
+        ranks: Arc::new(ranks),
+        repeats: Arc::default(),
     };
     Ok((form, start))
 }

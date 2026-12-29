@@ -602,8 +602,8 @@ pub use tempo::{
     RecurringFrames, RecurringPoint, SampleRate, TempoChange, TempoError, TempoMap, TempoMark,
 };
 pub use timeline::{
-    BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker, SectionLabel,
-    Timeline, WrittenTempo,
+    BarlineEnd, BarlineStart, Ending, Measure, Occurrence, RepeatCount, RepeatMarker,
+    RepeatSection, RepeatSectionKind, SectionLabel, Timeline, TransitionVisits, WrittenTempo,
 };
 pub use transition::{FrettedTransition, FrettedTransitionIndex, TransitionKind};
 pub use view::{GridView, PartView, StaffView, View, VoiceView};

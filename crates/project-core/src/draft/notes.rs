@@ -782,6 +782,10 @@ impl Draft<'_> {
             // remove a relation that an earlier edit made ineligible.
             self.transitions.remove(edge);
         } else {
+            let visits = self
+                .timeline
+                .transition_visits()
+                .ok_or(Rejection::TransitionTarget)?;
             let from_tone = self
                 .transition_tone(from)
                 .ok_or(Rejection::TransitionTarget)?;
@@ -789,10 +793,9 @@ impl Draft<'_> {
                 .transition_tone(to)
                 .ok_or(Rejection::TransitionTarget)?;
             let ascending = from_tone
-                .direction_to(to_tone)
+                .direction_to(to_tone, &visits)
                 .ok_or(Rejection::TransitionTarget)?;
-            if !self.timeline.is_linear()
-                || !self.transitions.accepts(from, to)
+            if !self.transitions.accepts(from, to)
                 || kind.is_some_and(|kind| !kind.permits(ascending))
                 || (kind.is_some()
                     && existing.is_none()
@@ -1076,6 +1079,7 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         // Work stages reject these local edits before binding their commands.
         Command::SetSongMetadata { .. }
         | Command::SetSection { .. }
+        | Command::SetRepeatSection { .. }
         | Command::PlaceEvent { .. }
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }

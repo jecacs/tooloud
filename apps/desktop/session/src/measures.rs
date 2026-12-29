@@ -533,6 +533,20 @@ impl<'a> Selection<'a> {
 pub(crate) fn structural_score(
     project: &Project,
 ) -> Result<&librecompose_project_core::Score, Refusal> {
+    structural_profile(project, true)
+}
+
+/// Retains the instrument and score restrictions without requiring linear form.
+pub(crate) fn repeat_score(
+    project: &Project,
+) -> Result<&librecompose_project_core::Score, Refusal> {
+    structural_profile(project, false)
+}
+
+fn structural_profile(
+    project: &Project,
+    require_linear: bool,
+) -> Result<&librecompose_project_core::Score, Refusal> {
     let score = project.score().ok_or_else(|| {
         refuse(
             "unsupportedBarScore",
@@ -555,7 +569,7 @@ pub(crate) fn structural_score(
             "Bar editing supports up to eight guitars with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
         ));
     }
-    if !ties::linear(project.timeline()) {
+    if require_linear && !ties::linear(project.timeline()) {
         return Err(refuse(
             "barRepeatsUnsupported",
             "Bar editing requires a score in written performance order without repeats.",

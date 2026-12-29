@@ -9,9 +9,10 @@ use crate::score::{GraceNoteInContext, NoteInContext, TieEnd, TieShape};
 use crate::validation::{note_facts, validate};
 use crate::{
     Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, FrettedBend, FrettedVibrato,
-    GraceEventId, GraceKind, KeySignature, LocalOffset, MeasureGap, MeasureId, MeasurePosition,
-    Media, NoteId, Occurrence, OrdinaryLength, PartId, PercussionSoundId, ProjectId, Rational,
-    Score, SpelledPitch, StaffId, StructureError, Timeline, ValueError, VoiceSlot, WrittenValue,
+    GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset, MeasureGap,
+    MeasureId, MeasurePosition, Media, NoteId, Occurrence, OrdinaryLength, PartId,
+    PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId, StructureError, Timeline,
+    ValueError, VoiceSlot, WrittenValue,
 };
 
 /// A playability or mapping finding about musical data that is valid and kept
@@ -321,6 +322,42 @@ impl Project {
     /// Returns the measure grid.
     pub fn timeline(&self) -> &Timeline {
         &self.timeline
+    }
+
+    /// Returns whether the project meets the shared musical profile for
+    /// stored and desktop-edited repeat sections. Requires a regular metered
+    /// grid and a constant performed quarter-note rate, with any later
+    /// equal-rate tempo points still inside the form. Excludes media, written
+    /// tempos, grace events and percussion. The caller checks canonical form,
+    /// the performed length cap and its own instrument capabilities.
+    pub fn has_repeat_editing_profile(&self) -> bool {
+        let timeline = &self.timeline;
+        let quarter_rate = timeline
+            .tempo()
+            .mark_at(crate::PerformancePosition::ORIGIN)
+            .quarters_per_minute();
+        self.media.sources().is_empty()
+            && self.media.tracks().is_empty()
+            && timeline.written_tempos().is_empty()
+            && timeline.measures().iter().all(|measure| {
+                !measure.is_pickup()
+                    && measure
+                        .time_signature()
+                        .is_some_and(|meter| meter.nominal_length() == measure.actual_length())
+            })
+            && timeline.tempo().changes().iter().all(|change| {
+                change.at() < timeline.end() && change.mark().quarters_per_minute() == quarter_rate
+            })
+            && self.score().is_none_or(|score| {
+                score.parts().iter().all(|part| {
+                    !matches!(part.instrument(), InstrumentAssignment::Percussion(_))
+                        && part
+                            .staves()
+                            .iter()
+                            .flat_map(|staff| staff.voices())
+                            .all(|voice| voice.grace_events().is_empty())
+                })
+            })
     }
 
     /// Returns the score, if the project has one.

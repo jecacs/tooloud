@@ -9,8 +9,9 @@ use crate::{
     Error,
     codec::{
         ArticulationRecord, BendRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level,
-        List, NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord,
-        Stop, TransitionKindRecord, VibratoRecord, digest, encode,
+        List, NoteContentRecord, Pitch, Position, RepeatSectionRecord, Rhythm, SectionLabelRecord,
+        SongMetadataRecord, Stop, TransitionKindRecord, VibratoRecord, digest, encode,
+        read_present,
     },
     retune::part_notes,
 };
@@ -131,6 +132,13 @@ pub enum Edit {
     SetMeter {
         measure: MeasureId,
         meter: TimeSignature,
+    },
+    /// Creates, replaces or clears one complete repeat section in a local edit.
+    SetRepeatSection {
+        /// Original start of the group to replace or clear.
+        replace: Option<MeasureId>,
+        /// New whole section, or `None` to clear the named group.
+        section: Option<RepeatSection>,
     },
     /// Deletes an existing measure.
     DeleteMeasure { measure: MeasureId },
@@ -281,6 +289,9 @@ impl From<Edit> for Command {
                 time_signature: Some(meter),
                 kind: MeasureKind::Regular,
             },
+            Edit::SetRepeatSection { replace, section } => {
+                Self::SetRepeatSection { replace, section }
+            }
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
             Edit::AddPart { instrument } => Self::AddPart {
                 instrument: InstrumentAssignment::Fretted(instrument),
@@ -440,6 +451,9 @@ impl TryFrom<&Command> for Edit {
                 kind: MeasureKind::Regular,
             } if length == meter.nominal_length() && supported_meter_change(meter) => {
                 Self::SetMeter { measure, meter }
+            }
+            Command::SetRepeatSection { replace, section } => {
+                Self::SetRepeatSection { replace, section }
             }
             Command::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
             Command::AddPart {
@@ -705,6 +719,11 @@ impl Request {
                         if score.parts().len() == 1 && score.part(*part).is_some() =>
                     {
                         Err(Error::Invalid("cannot delete the last part"))
+                    }
+                    ([Edit::SetRepeatSection { .. }], _)
+                        if !project.has_repeat_editing_profile() =>
+                    {
+                        Err(Error::Unsupported("repeat project profile"))
                     }
                     _ => Ok(()),
                 };
@@ -1223,6 +1242,20 @@ enum EditRecord {
     DeleteEvent(Id),
     InsertMeasure(Option<Id>, (u8, u8)),
     SetMeter(Id, (u8, u8)),
+    SetRepeatSection {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_present"
+        )]
+        replace: Option<Id>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_present"
+        )]
+        section: Option<RepeatSectionRecord>,
+    },
     DeleteMeasure(Id),
     AddPart(GuitarRecord),
     DeletePart(Id),
@@ -1491,6 +1524,10 @@ impl EditRecord {
                 Hex(measure.to_bytes()),
                 (meter.numerator(), meter.denominator()),
             ),
+            Edit::SetRepeatSection { replace, section } => Self::SetRepeatSection {
+                replace: replace.map(|id| Hex(id.to_bytes())),
+                section: section.map(RepeatSectionRecord::from),
+            },
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure(Hex(measure.to_bytes())),
             Edit::AddPart { instrument } => {
                 Self::AddPart(GuitarRecord::from_instrument(&instrument)?)
@@ -1657,6 +1694,10 @@ impl EditRecord {
                 measure: MeasureId::from_bytes(measure.0)?,
                 meter: TimeSignature::new(top, bottom)?,
             },
+            Self::SetRepeatSection { replace, section } => Edit::SetRepeatSection {
+                replace: replace.map(|id| MeasureId::from_bytes(id.0)).transpose()?,
+                section: section.map(RepeatSectionRecord::into_section).transpose()?,
+            },
             Self::DeleteMeasure(measure) => Edit::DeleteMeasure {
                 measure: MeasureId::from_bytes(measure.0)?,
             },
@@ -1791,6 +1832,15 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
             }
             Edit::SetMeter { meter, .. } if !supported_meter_change(*meter) => {
                 return Err(Error::Invalid("meter change signature"));
+            }
+            Edit::SetRepeatSection { replace, section } => {
+                if edits.len() != 1 {
+                    return Err(Error::Invalid("repeat section edit must stand alone"));
+                }
+                if replace.is_none() && section.is_none() {
+                    return Err(Error::Invalid("empty repeat section edit"));
+                }
+                0
             }
             Edit::InsertNote { .. } => 2,
             Edit::InsertRest { .. } | Edit::AddChordTone { .. } | Edit::InsertMeasure { .. } => 1,
@@ -2284,6 +2334,94 @@ mod tests {
             expected: Revision::INITIAL,
             intent: Intent::Edit(edits),
         }
+    }
+
+    #[test]
+    fn repeat_edit_records_only_named_boundaries_and_stands_alone() {
+        let start = fixture::bar(1);
+        let end = fixture::bar(16);
+        let counted = RepeatSection {
+            start,
+            kind: RepeatSectionKind::Counted {
+                end,
+                times: RepeatCount::new(255).unwrap(),
+            },
+        };
+        let create = Edit::SetRepeatSection {
+            replace: None,
+            section: Some(counted),
+        };
+        let replace = Edit::SetRepeatSection {
+            replace: Some(start),
+            section: Some(RepeatSection {
+                start,
+                kind: RepeatSectionKind::Alternate {
+                    first: fixture::bar(2),
+                    second: fixture::bar(3),
+                    last: fixture::bar(4),
+                },
+            }),
+        };
+        let clear = Edit::SetRepeatSection {
+            replace: Some(start),
+            section: None,
+        };
+        for edit in [&create, &replace, &clear] {
+            assert_eq!(Edit::try_from(&Command::from(edit.clone())).unwrap(), *edit);
+            let request = request(vec![edit.clone()]);
+            let bytes = request.to_bytes().unwrap();
+            assert!(bytes.len() < 512);
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+        }
+
+        let wire = String::from_utf8(request(vec![create.clone()]).to_bytes().unwrap()).unwrap();
+        let (prefix, edits) = wire.split_once(r#""edit":"#).unwrap();
+        let start = fixture::hex(&start.to_bytes());
+        let end = fixture::hex(&end.to_bytes());
+        assert_eq!(
+            edits,
+            format!(
+                r#"[{{"set_repeat_section":{{"section":{{"kind":"counted","start":"{start}","end":"{end}","times":255}}}}}}]}}}}"#
+            )
+        );
+        let load =
+            |edits: &str| Request::from_bytes(format!(r#"{prefix}"edit":{edits}}}}}"#).as_bytes());
+        let edit = edits
+            .strip_suffix("]}}")
+            .unwrap()
+            .strip_prefix('[')
+            .unwrap();
+        for bad in [
+            edit.replace(r#""section":"#, r#""replace":null,"section":"#),
+            edit.replace(r#""section":"#, r#""extra":true,"section":"#),
+            edit.replace(r#""section":"#, r#""section":null,"section":"#),
+            r#"{"set_repeat_section":{"section":null}}"#.into(),
+            r#"{"set_repeat_section":[null,null]}"#.into(),
+        ] {
+            assert!(
+                matches!(load(&format!("[{bad}]")), Err(Error::Json(_))),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            load(&format!("[{edit},{edit}]")),
+            Err(Error::Invalid("repeat section edit must stand alone"))
+        ));
+        assert!(matches!(
+            request(vec![create, clear]).to_bytes(),
+            Err(Error::Invalid("repeat section edit must stand alone"))
+        ));
+        assert!(matches!(
+            load(r#"[{"set_repeat_section":{}}]"#),
+            Err(Error::Invalid("empty repeat section edit"))
+        ));
+        assert!(matches!(
+            load(&format!(
+                "[{}]",
+                edit.replace(r#""times":255"#, r#""times":1"#)
+            )),
+            Err(Error::Value(ValueError::InvalidRepeatCount(1)))
+        ));
     }
 
     #[test]

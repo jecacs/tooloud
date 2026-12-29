@@ -1,70 +1,13 @@
-import type { model, rendering } from "@coderline/alphatab/core";
 import type { ConnectionInk } from "./connection-ink.ts";
 import type { Box, Layout } from "./contract.ts";
 import { type BendAttack, centerOf } from "./geometry.ts";
-import type { Drawing } from "./model.ts";
+import { BEND_COLUMN } from "./spacing.ts";
 import { mutedInk, type VoiceInk } from "./voice-ink.ts";
 
 type Piece = Layout["pieces"][number];
-const COLUMN = 52;
 const CURVE_WIDTH = 16;
 const HEIGHT_STEP = 0.9;
 const STRING_NUMBERS = "⓪①②③④⑤⑥⑦⑧⑨";
-
-/** The pinned alphaTab page layout measures shared staff/TAB beat springs before wrapping. */
-interface PageLayout {
-  createEmptyStaffSystem(index: number): {
-    measureBars(
-      tracks: readonly model.Track[],
-      barIndex: number,
-      multiRestBars: readonly number[] | null,
-    ): {
-      readonly layoutingInfo: {
-        readonly springs: ReadonlyMap<number, { postSpringWidth: number }>;
-        finish(): void;
-      };
-    };
-  };
-}
-
-/** Reserve horizontal space for the contours after the attack without replacing any painted notes. */
-export function reserveBendColumns(renderer: rendering.ScoreRenderer, { notes }: Drawing): void {
-  const byBar = new Map<number, Map<number, number>>();
-  const byStaff = new Map<string, number>();
-  for (const [tone, { view }] of notes) {
-    if (!view.bend) continue;
-    const { beat } = tone;
-    const bar = beat.voice.bar;
-    const index = bar.index;
-    const onset = beat.absoluteDisplayStart;
-    const key = `${bar.id}:${onset}`;
-    const count = (byStaff.get(key) ?? 0) + 1;
-    byStaff.set(key, count);
-    const onsets = byBar.get(index) ?? new Map<number, number>();
-    onsets.set(onset, Math.max(count, onsets.get(onset) ?? 0));
-    byBar.set(index, onsets);
-  }
-  if (!byBar.size) return;
-  const { layout } = renderer as unknown as { readonly layout: PageLayout };
-  const create = layout.createEmptyStaffSystem;
-  layout.createEmptyStaffSystem = (index) => {
-    const system = create.call(layout, index);
-    const measure = system.measureBars;
-    system.measureBars = (...args) => {
-      const measured = measure.apply(system, args);
-      const onsets = byBar.get(args[1]);
-      if (!onsets) return measured;
-      const info = measured.layoutingInfo;
-      for (const [onset, count] of onsets) {
-        const spring = info.springs.get(onset);
-        if (spring) spring.postSpringWidth += count * COLUMN;
-      }
-      info.finish();
-      return measured;
-    };
-    return system;
-  };
-}
 
 /** Draw the original authored coordinates in the same system as each note's painted ink. */
 export function drawBends(
@@ -86,9 +29,9 @@ export function drawBends(
     // Staff and TAB can report different paint orders for the same attack.
     const ordered = tones.toSorted((a, b) => a.voice - b.voice || a.string - b.string);
     for (const [column, tone] of ordered.entries()) {
-      const x = right + (2 + column * COLUMN) * scale - piece.box.x;
+      const x = right + (2 + column * BEND_COLUMN) * scale - piece.box.x;
       const peak = Math.max(...tone.bend.map(([, height]) => height));
-      const end = Math.min(x + COLUMN * scale, lines.right - piece.box.x);
+      const end = Math.min(x + BEND_COLUMN * scale, lines.right - piece.box.x);
       const labelX = x + (CURVE_WIDTH + 2.5) * scale;
       const stringLabelWidth = Math.min(30 * scale, end - labelX);
       const preferredBase = centerOf(tone.box) + 4 * scale - piece.box.y;

@@ -987,7 +987,7 @@ export function Score({
   );
   const syncStructure = useCallback(() => {
     onStructureReady(structureIsDrawn(state) ? state : null);
-    onBarContextReady(!barContextOpen && barContextPlaced(state, true) ? state : null);
+    onBarContextReady(barContextPlaced(state, !barContextOpen) ? state : null);
   }, [barContextOpen, barContextPlaced, onBarContextReady, onStructureReady, structureIsDrawn, state]);
 
   useLayoutEffect(() => {

@@ -1,10 +1,12 @@
 import { LayoutMode, model, NotationElement, type platform, rendering, Settings } from "@coderline/alphatab/core";
-import { drawBends, reserveBendColumns } from "./bends.ts";
+import { drawBends } from "./bends.ts";
 import type { ConnectionInk } from "./connection-ink.ts";
 import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
 import { buildDrawing, type Drawing } from "./model.ts";
+import { type EndingRenderer, fitEndings } from "./repeat-ink.ts";
+import { reserveSignSpacing } from "./spacing.ts";
 import { drawTies } from "./ties.ts";
 import { drawTransitions } from "./transitions.ts";
 import { type VoiceInk, voiceInkOf } from "./voice-ink.ts";
@@ -48,7 +50,7 @@ function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
       fitSectionLabels(renderer.canvas, markerFont, resources.mainGlyphColor, drawing.sectionLabels, width, scale);
     }
     const overhang = fitSystems(renderer, drawing, settings);
-    reserveBendColumns(renderer, drawing);
+    reserveSignSpacing(renderer, drawing);
     const pieces: Layout["pieces"][number][] = [];
     const systems = new Map<number, number>();
     let size = { width: 0, height: 0 };
@@ -177,8 +179,7 @@ interface StaffLine {
 }
 
 /** Collision bounds after a bar has been fitted to its final width. */
-interface EngravedBar {
-  readonly bar: model.Bar;
+interface EngravedBar extends EndingRenderer {
   width: number;
   readonly height: number;
   /** Only the standard notation renderer uses score positions. */
@@ -230,6 +231,7 @@ function fitSystems(renderer: rendering.ScoreRenderer, drawing: Drawing, setting
     }
     fit.call(layout, system, fitted);
     reserveLedgers(system, drawing, resources.engravingSettings.oneStaffSpace);
+    if (drawing.endings.size) fitEndings(system.allStaves, drawing.endings, resources);
   };
   return () => edge;
 }

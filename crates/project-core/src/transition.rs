@@ -8,7 +8,7 @@ use crate::identity::IdentityValue;
 
 use crate::{
     Event, Fingering, FrettedInstrument, GraceEvent, LocalOffset, MeasureId, Note, NoteContent,
-    NoteId, Occurrence, OrdinaryLength, Score, StructureError, Timeline, VoiceSlot,
+    NoteId, OrdinaryLength, Score, StructureError, Timeline, TransitionVisits, VoiceSlot,
 };
 
 /// The written technique connecting two ordinary fretted tones.
@@ -70,6 +70,7 @@ pub struct FrettedTransitionIndex {
     tones: HashMap<NoteId, TransitionTone>,
     links: TransitionLinks,
     transition_count: usize,
+    visits: Option<TransitionVisits>,
 }
 
 impl FrettedTransitionIndex {
@@ -90,8 +91,11 @@ impl FrettedTransitionIndex {
     /// of a displayed window.
     pub fn for_window(score: &Score, timeline: &Timeline, measures: &[MeasureId]) -> Self {
         let mut tones = HashMap::new();
-        if !measures.is_empty() && timeline.is_linear() {
-            let rank = |id| linear_rank(timeline, id);
+        let visits = timeline.transition_visits();
+        if !measures.is_empty()
+            && let Some(visits) = &visits
+        {
+            let rank = |id| visits.rank(id);
             let mut measures: Vec<_> = measures.iter().copied().filter_map(rank).collect();
             measures.sort_unstable();
             measures.dedup();
@@ -116,7 +120,7 @@ impl FrettedTransitionIndex {
                                     event,
                                     instrument,
                                     voice.grace_events(),
-                                    timeline,
+                                    (timeline, visits),
                                     None,
                                 );
                             }
@@ -125,7 +129,7 @@ impl FrettedTransitionIndex {
                 }
             }
         }
-        Self::for_tones(score, tones)
+        Self::for_tones(score, tones, visits)
     }
 
     /// Lists eligible source and destination pairs with their ascending flag
@@ -153,7 +157,9 @@ impl FrettedTransitionIndex {
         if !self.links.accepts(from, to) {
             return None;
         }
-        self.tones.get(&from)?.direction_to(*self.tones.get(&to)?)
+        self.tones
+            .get(&from)?
+            .direction_to(*self.tones.get(&to)?, self.visits.as_ref()?)
     }
 
     fn build(
@@ -163,7 +169,8 @@ impl FrettedTransitionIndex {
         only_notes: Option<&HashSet<NoteId>>,
     ) -> Self {
         let mut tones = HashMap::new();
-        if timeline.is_linear() {
+        let visits = timeline.transition_visits();
+        if let Some(visits) = &visits {
             for part in score.parts() {
                 let Some(instrument) = part.instrument().fretted() else {
                     continue;
@@ -181,7 +188,7 @@ impl FrettedTransitionIndex {
                                 event,
                                 instrument,
                                 voice.grace_events(),
-                                timeline,
+                                (timeline, visits),
                                 only_notes,
                             );
                         }
@@ -189,10 +196,14 @@ impl FrettedTransitionIndex {
                 }
             }
         }
-        Self::for_tones(score, tones)
+        Self::for_tones(score, tones, visits)
     }
 
-    fn for_tones(score: &Score, mut tones: HashMap<NoteId, TransitionTone>) -> Self {
+    fn for_tones(
+        score: &Score,
+        mut tones: HashMap<NoteId, TransitionTone>,
+        visits: Option<TransitionVisits>,
+    ) -> Self {
         let mut links = TransitionLinks::default();
         if !tones.is_empty() {
             for tie in score.ties() {
@@ -209,13 +220,9 @@ impl FrettedTransitionIndex {
             tones,
             links,
             transition_count: score.transitions().len(),
+            visits,
         }
     }
-}
-
-// In a linear form the first occurrence index is also the written grid rank.
-fn linear_rank(timeline: &Timeline, measure: MeasureId) -> Option<usize> {
-    timeline.form_index_of(Occurrence::new(measure, 1).ok()?)
 }
 
 fn index_event(
@@ -224,7 +231,7 @@ fn index_event(
     event: &Event,
     instrument: &FrettedInstrument,
     graces: &[GraceEvent],
-    timeline: &Timeline,
+    (timeline, visits): (&Timeline, &TransitionVisits),
     only_notes: Option<&HashSet<NoteId>>,
 ) {
     let mut notes = event
@@ -233,11 +240,10 @@ fn index_event(
         .filter(|note| only_notes.is_none_or(|wanted| wanted.contains(&note.id())))
         .peekable();
     if notes.peek().is_some()
-        && let Some(rank) = linear_rank(timeline, event.position().measure())
+        && let Some(rank) = visits.rank(event.position().measure())
     {
         let length = timeline.measures()[rank].actual_length();
-        let timing =
-            TransitionTiming::new(event, rank, length, graces, |id| linear_rank(timeline, id));
+        let timing = TransitionTiming::new(event, rank, length, graces, |id| visits.rank(id));
         for note in notes {
             if let Some(tone) = TransitionTone::new(slot, event, note, instrument, timing) {
                 tones.insert(note.id(), tone);
@@ -442,11 +448,12 @@ impl TransitionTone {
         })
     }
 
-    pub(crate) fn direction_to(self, other: Self) -> Option<bool> {
+    pub(crate) fn direction_to(self, other: Self, visits: &TransitionVisits) -> Option<bool> {
         if self.slot != other.slot
             || self.destination != other.onset
             || self.fingering.string() != other.fingering.string()
             || self.blocked
+            || !visits.permits_ranks(self.onset.0, other.onset.0)
         {
             return None;
         }

@@ -14,6 +14,8 @@ import type {
   StaffView,
   WrittenValue,
 } from "./contract.ts";
+import { type EndingBar, writeRepeatSigns } from "./repeat-ink.ts";
+import { validRepeatProjection } from "./repeat-projection.ts";
 import { FretRows } from "./rows.ts";
 import { mutedInk, restInkKey, type VoiceInk } from "./voice-ink.ts";
 
@@ -43,6 +45,7 @@ export interface Drawing {
   readonly rows: FretRows;
   /** Literal one-line labels keyed by the generated marker IDs of this window. */
   readonly sectionLabels: ReadonlyMap<string, string>;
+  readonly endings: ReadonlyMap<model.MasterBar, EndingBar>;
 }
 
 /**
@@ -90,6 +93,7 @@ class SharedBar extends model.Bar {
 /** Builds the alphaTab score of a window. No file format is involved. */
 export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: VoiceInk): Drawing {
   if (!validScoreBends(window)) throw new Error("The score has an invalid bend.");
+  if (!validRepeatProjection(window)) throw new Error("The score has an invalid repeat projection.");
   // alphaTab numbers its beats and writes the numbers into the drawing. They
   // start again here, so the same window always gives the same drawing.
   model.Score.resetIds();
@@ -100,11 +104,11 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
   const score = new model.Score();
   quiet(score.stylesheet);
 
-  for (const head of window.measures) {
+  const masterBars = window.measures.map((head, index) => {
     const masterBar = new model.MasterBar();
     masterBar.customBarNumber = head.number;
     if (head.section) {
-      const markerId = `tl-section-${score.masterBars.length}`;
+      const markerId = `tl-section-${index}`;
       sectionLabels.set(markerId, head.section);
       masterBar.section = new model.Section();
       masterBar.section.text = markerId;
@@ -112,8 +116,10 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
     const { beats, unit } = head.meter ?? NO_METER;
     masterBar.timeSignatureNumerator = beats;
     masterBar.timeSignatureDenominator = unit;
-    score.addMasterBar(masterBar);
-  }
+    return masterBar;
+  });
+  const endings = writeRepeatSigns(window, masterBars);
+  for (const masterBar of masterBars) score.addMasterBar(masterBar);
   // alphaTab shows its attribution in every score of more than ten bars. A
   // window hides the length of the score, so more bars after it restore that. They are never drawn.
   const barCount = window.measures.length;
@@ -198,7 +204,7 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
   }
   keepLetRingOnNotes(bars.keys());
   keepNotesOnTheBeat(bars.values());
-  return { score, barCount, bars, notes, rows, sectionLabels };
+  return { score, barCount, bars, notes, rows, sectionLabels, endings };
 }
 
 function preserveSharedInk(drawn: DrawnBar, isMultiVoice: boolean, active: number, main: model.Color): void {
@@ -396,9 +402,9 @@ function dressBar(bar: model.Bar, view: BarView, window: ScoreWindow, index: num
     bar.scoreDisplay = { timeSignature: { isVisible: false } };
     bar.tabDisplay = { timeSignature: { isVisible: false } };
   }
-  // Only the last bar of the score ends with a final bar line.
-  const isLast = head?.number === window.measureCount;
-  bar.barLineRight = isLast ? model.BarLineStyle.LightHeavy : model.BarLineStyle.Regular;
+  // A page edge gets a regular barline unless it is an actual repeat or score end.
+  const closes = bar.masterBar.isRepeatEnd || head?.number === window.measureCount;
+  bar.barLineRight = closes ? model.BarLineStyle.LightHeavy : model.BarLineStyle.Regular;
 }
 
 type Tuplet = NonNullable<WrittenValue["tuplet"]>;

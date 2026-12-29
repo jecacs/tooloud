@@ -15,10 +15,10 @@ use crate::{
     FrettedBend, FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment,
     KeySignature, LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId,
     Occurrence, OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition,
-    ProjectId, ProposalId, RepeatMarker, ReviewId, Revision, SectionLabel, SessionId, SongMetadata,
-    SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId, StringNumber, StructureError,
-    TempoError, TempoMark, TimeSignature, TrackId, TransactionId, TransitionKind, ValueError,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    ProjectId, ProposalId, RepeatMarker, RepeatSection, ReviewId, Revision, SectionLabel,
+    SessionId, SongMetadata, SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId,
+    StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId, TransactionId,
+    TransitionKind, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -464,6 +464,14 @@ pub enum Command {
         /// The repeat marker to apply to its measure.
         marker: RepeatMarker,
     },
+    /// Changes a complete repeat section and its performed order together.
+    /// Available to trusted local edits only.
+    SetRepeatSection {
+        /// Start of the old section, absent when creating a section.
+        replace: Option<MeasureId>,
+        /// Complete new section, absent when clearing the named section.
+        section: Option<RepeatSection>,
+    },
     /// Adds a new part with freshly minted part and staff identities.
     /// Creates a score when called on an audio-only project.
     AddPart {
@@ -806,6 +814,8 @@ pub enum CommandResult {
     },
     /// The measures play in another order.
     FormChanged,
+    /// Checked a repeat section edit, including an exact replacement no-op.
+    RepeatSectionChanged,
     /// A clip was placed on a track.
     ClipAdded {
         /// The track.

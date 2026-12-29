@@ -3,8 +3,8 @@
 use super::{Draft, issue};
 use crate::{
     Anchor, Clip, ClipId, CommandResult, Dependency, MeasureId, Occurrence, OccurrenceLink,
-    PerformancePosition, Rejection, SourceFrame, SourceId, SourceRange, StructureError,
-    TempoChange, TempoMap, TempoMark, Track, TrackId,
+    PerformancePosition, Rejection, RepeatSection, RepeatSectionKind, SourceFrame, SourceId,
+    SourceRange, StructureError, TempoChange, TempoMap, TempoMark, Track, TrackId,
 };
 
 impl Draft<'_> {
@@ -59,6 +59,36 @@ impl Draft<'_> {
         self.check_clip_links(&timeline)?;
         self.timeline = timeline;
         self.results.push(CommandResult::FormChanged);
+        Ok(())
+    }
+
+    /// Updates both written signs and performed order in the same draft.
+    pub(super) fn set_repeat_section(
+        &mut self,
+        replace: Option<MeasureId>,
+        section: Option<RepeatSection>,
+    ) -> Result<(), Rejection> {
+        if let Some(replace) = replace {
+            self.require_measure(replace)?;
+        }
+        if let Some(section) = section {
+            self.require_measure(section.start)?;
+            self.require_measure(section.end())?;
+            if let RepeatSectionKind::Alternate { first, second, .. } = section.kind {
+                self.require_measure(first)?;
+                self.require_measure(second)?;
+            }
+        }
+        self.read(Dependency::Document);
+        self.read(Dependency::Grid);
+        self.read(Dependency::Form);
+        let timeline = self
+            .timeline
+            .with_repeat_section(replace, section)
+            .map_err(Rejection::Form)?;
+        self.check_clip_links(&timeline)?;
+        self.timeline = timeline;
+        self.results.push(CommandResult::RepeatSectionChanged);
         Ok(())
     }
 

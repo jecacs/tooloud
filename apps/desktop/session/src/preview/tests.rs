@@ -1088,6 +1088,64 @@ fn refuses_ignored_authored_marks_and_grace_notes() {
 }
 
 #[test]
+fn the_repeat_diagnostic_exception_requires_exact_order_and_the_desktop_profile() {
+    use librecompose_project_core::{RepeatCount, RepeatSection, RepeatSectionKind};
+
+    let written = timeline(1);
+    let marked = written
+        .with_repeat_sections(&[RepeatSection {
+            start: bar(1),
+            kind: RepeatSectionKind::Counted {
+                end: bar(1),
+                times: RepeatCount::new(2).unwrap(),
+            },
+        }])
+        .unwrap();
+    let guitar = part(
+        1,
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        &[voice(
+            1,
+            [event(
+                1,
+                1,
+                0,
+                NoteValue::Quarter,
+                &[fretted(1, Step::E, 1, 0)],
+            )],
+        )],
+    );
+    let audition = |timeline| {
+        compile(
+            &project(timeline, std::slice::from_ref(&guitar), &[]),
+            48_000,
+        )
+    };
+
+    let tempo_at = |later| {
+        TempoMap::new([
+            TempoChange::new(q(0), TempoMark::DEFAULT),
+            TempoChange::new(q(4), TempoMark::quarter(q(later).quarters()).unwrap()),
+        ])
+        .unwrap()
+    };
+    let equal_rate = audition(marked.clone().with_tempo(tempo_at(120))).unwrap();
+    assert_eq!(
+        intervals(&equal_rate),
+        [(64, 0, 24_000), (64, 96_000, 120_000)]
+    );
+    assert_eq!(equal_rate.end_frame, 192_000);
+    let legacy = audition(written.with_form([bar(1), bar(1)]).unwrap()).unwrap();
+    assert_eq!(intervals(&legacy), intervals(&equal_rate));
+
+    let mismatch = marked.clone().with_form([bar(1)]).unwrap();
+    assert_eq!(mismatch.repeat_markers(), marked.repeat_markers());
+    for unsupported in [mismatch, marked.with_tempo(tempo_at(90))] {
+        assert_eq!(audition(unsupported).unwrap_err().reason, "previewRepeats");
+    }
+}
+
+#[test]
 fn refuses_percussion_and_audio_clips_without_a_partial_preview() {
     let drum = PercussionSoundId::new(1).unwrap();
     let kit = PercussionKit::new([PercussionSound::new(drum, "Kick", Some(36)).unwrap()]).unwrap();

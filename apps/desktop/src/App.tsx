@@ -24,6 +24,8 @@ import {
   guitarStructureSupported,
   isFretted,
   isTechnique,
+  type RepeatDraft,
+  type RepeatTool,
   type SectionDraft,
   type SongInformationDraft,
   type StructureDraft,
@@ -75,6 +77,7 @@ import { activeTrack, activeTrackName } from "./workspace/overview.ts";
 import { Palette } from "./workspace/Palette.tsx";
 import { GlobalView, Inspector } from "./workspace/Panels.tsx";
 import { type PassageDrawing, passagePlacement } from "./workspace/passage-controls.ts";
+import { RepeatDialog } from "./workspace/RepeatDialog.tsx";
 import { SectionDialog } from "./workspace/SectionDialog.tsx";
 import { SongInformation, SongInformationDialog } from "./workspace/SongInformation.tsx";
 import { SCORES } from "./workspace/score-examples.ts";
@@ -237,6 +240,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const transitionAvailable = useSyncExternalStore(editor.subscribeTransitionAvailability, editor.transitionAvailable);
   const bendAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.bendAvailable);
   const barContextAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.barContextAvailable);
+  const repeatAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.repeatAvailable);
   const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
   const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
   const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
@@ -268,6 +272,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     basis: BarContextDraft;
     editor: Editor;
     track: string;
+    stillActive: () => boolean;
+    focus: Element | null;
+  } | null>(null);
+  const [repeatDraft, setRepeatDraft] = useState<{
+    basis: RepeatDraft;
+    editor: Editor;
     stillActive: () => boolean;
     focus: Element | null;
   } | null>(null);
@@ -602,14 +612,17 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     [bendDraft],
   );
 
-  const canEditBarContext =
+  const barEditOpen = barContextDraft !== null || repeatDraft !== null;
+  const canOpenBarEdit =
     !!state &&
     state === barContextReady &&
+    !barEditOpen &&
     !structureBlocked &&
     !trackMenu &&
     !sectionBlocked &&
-    !mapPointerHeld &&
-    barContextAvailable;
+    !mapPointerHeld;
+  const canEditBarContext = canOpenBarEdit && barContextAvailable;
+  const canEditRepeat = canOpenBarEdit && repeatAvailable;
   const editBarContext = (kind: BarContextKind) => {
     if (
       !canEditBarContext ||
@@ -631,10 +644,28 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     const track = activeTrackName(state) + (kind !== "meter" && part.staves.length > 1 ? ` · Staff ${staff}` : "");
     setBarContextDraft({ basis, editor, track, stillActive, focus });
   };
-  const restoreFromBarContext = useCallback(
+  const editRepeat = (tool: RepeatTool) => {
+    if (
+      !canEditRepeat ||
+      state !== editor.state() ||
+      scoreDialogOpen(editor, state) ||
+      document.querySelector('[role="menu"]')
+    )
+      return;
+    const stillActive = activeInteraction();
+    const focus = document.activeElement;
+    const basis = editor.beginRepeat(
+      state,
+      tool,
+      (live) => stillActive() && barContextPlacement.current?.(live, true) === true,
+    );
+    if (basis) setRepeatDraft({ basis, editor, stillActive, focus });
+  };
+  const barEditDraft = barContextDraft ?? repeatDraft;
+  const restoreFromBarEdit = useCallback(
     (applied: boolean, dialog: HTMLDialogElement) => {
-      if (!barContextDraft) return;
-      const { basis, editor, stillActive, focus } = barContextDraft;
+      if (!barEditDraft) return;
+      const { basis, editor, stillActive, focus } = barEditDraft;
       const focusVersion = activation.current.focus;
       queueMicrotask(() => {
         const live = editor.state();
@@ -660,7 +691,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         else focusScore();
       });
     },
-    [barContextDraft],
+    [barEditDraft],
   );
 
   const tuningPainted = () => {
@@ -1076,7 +1107,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           sectionDraft !== null ||
           tuningDraft !== null ||
           bendDraft !== null ||
-          barContextDraft !== null ||
+          barEditOpen ||
           structureBusy
         }
       />
@@ -1096,6 +1127,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           {...(!sectionBlocked && { onEditSection: editSection })}
           {...(canEditBend && { onEditBend: editBend })}
           {...(canEditBarContext && { onEditBarContext: editBarContext })}
+          {...(canEditRepeat && { onEditRepeat: editRepeat })}
           voiceReady={commandReady && voiceAvailable}
           addVoiceReady={commandReady && structureAvailable}
           canAddVoice={showTrackActions}
@@ -1119,7 +1151,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             structurePlacement={structurePlacement}
             bendPlacement={bendPlacement}
             barContextPlacement={barContextPlacement}
-            barContextOpen={barContextDraft !== null}
+            barContextOpen={barEditOpen}
             onStructureReady={setStructureReady}
             onBendReady={setBendReady}
             onBarContextReady={setBarContextReady}
@@ -1325,7 +1357,34 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             barContextPlacement.current?.(live, false) === true
           }
           onClose={() => setBarContextDraft(null)}
-          restoreFocus={restoreFromBarContext}
+          restoreFocus={restoreFromBarEdit}
+        />
+      )}
+      {repeatDraft && (
+        <RepeatDialog
+          editor={repeatDraft.editor}
+          basis={repeatDraft.basis}
+          placed={Boolean(
+            state &&
+              state === barContextReady &&
+              repeatDraft.stillActive() &&
+              repeatDraft.editor === editor &&
+              !structureBlocked &&
+              state.page.score.session === repeatDraft.basis.session &&
+              state.page.score.revision === repeatDraft.basis.revision &&
+              state.page.staff === repeatDraft.basis.staff &&
+              state.page.voice === repeatDraft.basis.voice &&
+              currentStop(state).measure === repeatDraft.basis.measure,
+          )}
+          stillPlaced={(live) =>
+            repeatDraft.stillActive() &&
+            repeatDraft.editor === editor &&
+            !structureBlocked &&
+            !chooserOpen(editor, live) &&
+            barContextPlacement.current?.(live, false) === true
+          }
+          onClose={() => setRepeatDraft(null)}
+          restoreFocus={restoreFromBarEdit}
         />
       )}
       {trackMenu?.editor === editor && (

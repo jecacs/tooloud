@@ -291,3 +291,29 @@ fn a_reviewed_split_lands_beside_a_clip_added_to_the_other_track() {
         &with_lead(manual(), vec![opening(), answer()])
     );
 }
+
+#[test]
+fn whole_repeat_section_cannot_move_a_linked_clip() {
+    let source = session(vec![opening(), answer()]);
+    let repeat = |start, end| Command::SetRepeatSection {
+        replace: None,
+        section: Some(RepeatSection {
+            start: bar(start),
+            kind: RepeatSectionKind::Counted {
+                end: bar(end),
+                times: RepeatCount::TWICE,
+            },
+        }),
+    };
+    super::vibrato::reject_edit(
+        &mut open(&source),
+        vec![repeat(1, 2)],
+        0,
+        Rejection::LinkedOccurrence {
+            clip: clip_id(3),
+            occurrence: Occurrence::new(bar(3), 1).unwrap(),
+        },
+    );
+    let after = commit(&source, vec![repeat(3, 4)]).after;
+    assert_eq!(after.media(), source.media());
+}

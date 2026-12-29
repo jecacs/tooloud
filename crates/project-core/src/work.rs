@@ -728,6 +728,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | Command::SetWrittenTempo { .. }
         | Command::RemoveWrittenTempo { .. }
         | Command::SetRepeatMarkers { .. }
+        | Command::SetRepeatSection { .. }
         | Command::InsertMeasure { .. }
         | Command::DeleteMeasure { .. }
         | Command::SetMeasureLength { .. }
@@ -797,6 +798,7 @@ fn own_places(command: &Command, result: &CommandResult) -> Vec<Place> {
         | CommandResult::WrittenTempoSet { .. }
         | CommandResult::WrittenTempoRemoved { .. }
         | CommandResult::RepeatMarkersSet { .. }
+        | CommandResult::RepeatSectionChanged
         | CommandResult::PartAdded { .. }
         | CommandResult::PartDeleted { .. }
         | CommandResult::PartMoved { .. }

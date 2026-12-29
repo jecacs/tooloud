@@ -16,6 +16,7 @@ import {
   isTriplet,
   markedTechnique,
   pitchAtCaret,
+  type RepeatTool,
   SHEET_WRITES,
   selectedNote,
   TECHNIQUES,
@@ -63,11 +64,13 @@ const measureTools: readonly PlannedTool[] = [
   ["Swing feel", "swing"],
   ["Bar line", "barline"],
   ["Double bar line", "doubleBarline"],
+];
+
+const repeatTools = [
   ["Repeat start", "repeatStart"],
   ["Repeat end", "repeatEnd"],
   ["Alternate ending", "ending"],
-  ["Coda", "coda"],
-];
+] as const satisfies readonly (readonly [string, RepeatTool])[];
 
 const barContextKinds = ["clef", "key", "meter"] as const;
 
@@ -156,6 +159,7 @@ export function Palette({
   onEditSection,
   onEditBend,
   onEditBarContext,
+  onEditRepeat,
   voiceReady = false,
   addVoiceReady = false,
   canAddVoice = false,
@@ -176,6 +180,7 @@ export function Palette({
   readonly onEditSection?: () => void;
   readonly onEditBend?: () => void;
   readonly onEditBarContext?: (kind: BarContextKind) => void;
+  readonly onEditRepeat?: (tool: RepeatTool) => void;
   readonly voiceReady?: boolean;
   readonly addVoiceReady?: boolean;
   readonly canAddVoice?: boolean;
@@ -251,6 +256,16 @@ export function Palette({
   )?.instrument;
   const strings = instrument?.kind === "fretted" ? instrument.strings.length : 0;
   const pending = state.typed !== "";
+  const repeatBlocked =
+    state.page.score.nonlinearForm === "other"
+      ? "This score uses a performance order the repeat editor cannot change"
+      : !state.page.score.repeatEditing
+        ? "Repeat editing needs full measured bars at a steady tempo in a supported pitched or guitar score without audio tracks, percussion or grace notes"
+        : state.range
+          ? "Place the caret in one bar to edit a repeat section"
+          : pending
+            ? "Finish or cancel the pending fret"
+            : "Finish the current action and place the caret in a visible bar";
   const string = pending ? state.string : note?.stop?.string;
   const canWrite = state.view === "staff" && pitchAtCaret(state, note) !== undefined;
   const bar = currentBar(state);
@@ -483,6 +498,18 @@ export function Palette({
             );
           })}
           {planned(measureTools, "Measure notation edits are unavailable")}
+          {repeatTools.map(([label, tool]) => (
+            <Tool
+              key={tool}
+              label={label}
+              disabled={!onEditRepeat}
+              disabledReason={repeatBlocked}
+              onUse={() => onEditRepeat?.(tool)}
+            >
+              <PaletteGlyph name={tool} />
+            </Tool>
+          ))}
+          {unavailable("Coda", "Measure notation edits are unavailable", <PaletteGlyph name="coda" />)}
           {unavailable("Ottava alta", "Octave signs are unavailable", <span className="palette-type">8va</span>)}
           {unavailable("Ottava bassa", "Octave signs are unavailable", <span className="palette-type">8vb</span>)}
         </fieldset>

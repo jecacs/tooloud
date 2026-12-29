@@ -1680,3 +1680,269 @@ fn transition_footprint_leaves_refrets_with_an_unmodified_shared_partner_indepen
         Some(70)
     );
 }
+
+#[test]
+fn marked_counted_form_preserves_a_transition_on_every_visit() {
+    let source = from_events(vec![
+        stopped(
+            1,
+            at(1, 3, 1),
+            NoteValue::Quarter,
+            &[(1, pitch(Step::E, 4), 1, 0)],
+        ),
+        stopped(
+            2,
+            at(2, 0, 1),
+            NoteValue::Quarter,
+            &[(2, pitch(Step::G, 4), 1, 3)],
+        ),
+    ]);
+    let linked = with_transition(&source, HammerOn);
+    let timeline = linked
+        .timeline()
+        .clone()
+        .with_form([bar(1), bar(2), bar(1), bar(2), bar(3)])
+        .unwrap()
+        .with_repeat_markers([
+            RepeatMarker::new(bar(1), BarlineStart::RepeatStart, BarlineEnd::Normal, None),
+            RepeatMarker::new(
+                bar(2),
+                BarlineStart::Normal,
+                BarlineEnd::RepeatEnd {
+                    times: RepeatCount::TWICE,
+                },
+                None,
+            ),
+        ])
+        .unwrap();
+    let rebuilt = Project::new(linked.id(), timeline, linked.score().cloned()).unwrap();
+    assert_eq!(transitions(&rebuilt), transitions(&linked));
+}
+
+#[test]
+fn safe_crossed_links_can_be_authored_before_or_after_repeating_inserted_bars() {
+    let source = from_events(vec![]);
+    let inserted = commit(
+        &source,
+        vec![insert_bar(Some(bar(2)), MeasureFormPlacement::InForm)],
+    )
+    .after;
+    let between = inserted.timeline().measures()[1].id();
+    assert!(between.to_bytes() > bar(2).to_bytes());
+    let source = project(
+        inserted.timeline().clone(),
+        vec![guitar(
+            vec![
+                stopped(
+                    1,
+                    at(1, 3, 1),
+                    NoteValue::Quarter,
+                    &[(1, pitch(Step::E, 4), 1, 0)],
+                ),
+                stopped(
+                    2,
+                    MeasurePosition::new(between, LocalOffset::ZERO),
+                    NoteValue::Quarter,
+                    &[(2, pitch(Step::G, 4), 1, 3)],
+                ),
+                stopped(
+                    3,
+                    MeasurePosition::new(between, local(3, 1)),
+                    NoteValue::Quarter,
+                    &[(3, pitch(Step::G, 4), 1, 3)],
+                ),
+                stopped(
+                    4,
+                    at(2, 0, 1),
+                    NoteValue::Quarter,
+                    &[(4, pitch(Step::E, 4), 1, 0)],
+                ),
+            ],
+            vec![],
+        )],
+        vec![],
+    );
+    let repeat = Command::SetRepeatSection {
+        replace: None,
+        section: Some(RepeatSection {
+            start: bar(1),
+            kind: RepeatSectionKind::Counted {
+                end: bar(2),
+                times: RepeatCount::TWICE,
+            },
+        }),
+    };
+    let links = edit(vec![
+        connection(1, 2, Some(HammerOn)),
+        connection(3, 4, Some(PullOff)),
+    ]);
+    let mut before = open(&source);
+    let mut after = open(&source);
+    accept(&mut before, 1, links.clone());
+    accept(&mut before, 2, edit(vec![repeat.clone()]));
+    accept(&mut after, 1, edit(vec![repeat]));
+    let marked = after.snapshot().clone();
+    let index = |measures: &[MeasureId]| {
+        FrettedTransitionIndex::for_window(marked.score().unwrap(), marked.timeline(), measures)
+    };
+    assert_eq!(
+        index(&[between, bar(1)]).direction(note_id(1), note_id(2)),
+        Some(true)
+    );
+    assert_eq!(
+        index(&[bar(2), between]).direction(note_id(3), note_id(4)),
+        Some(false)
+    );
+    assert_eq!(index(&[between]).direction(note_id(1), note_id(2)), None);
+    assert_eq!(index(&[between]).direction(note_id(3), note_id(4)), None);
+    accept(&mut after, 2, links);
+    assert_eq!(before.snapshot(), after.snapshot());
+    assert_eq!(transitions(after.snapshot()).len(), 2);
+    accept(&mut after, 3, Action::Undo);
+    assert_eq!(after.snapshot(), &marked);
+}
+
+#[test]
+fn first_ending_and_first_entry_seams_refuse_transitions_without_a_partial_change() {
+    let source = from_events(vec![
+        stopped(
+            1,
+            at(1, 3, 1),
+            NoteValue::Quarter,
+            &[(1, pitch(Step::E, 4), 1, 0)],
+        ),
+        stopped(
+            2,
+            at(2, 0, 1),
+            NoteValue::Quarter,
+            &[(2, pitch(Step::G, 4), 1, 3)],
+        ),
+    ]);
+    let linked = with_transition(&source, HammerOn);
+    let sections = [
+        RepeatSection {
+            start: bar(1),
+            kind: RepeatSectionKind::Alternate {
+                first: bar(2),
+                second: bar(3),
+                last: bar(3),
+            },
+        },
+        RepeatSection {
+            start: bar(2),
+            kind: RepeatSectionKind::Counted {
+                end: bar(3),
+                times: RepeatCount::TWICE,
+            },
+        },
+    ];
+    for section in sections {
+        let repeat = Command::SetRepeatSection {
+            replace: None,
+            section: Some(section),
+        };
+        assert_invalid_edit(&linked, vec![repeat.clone()]);
+        let marked = commit(&source, vec![repeat]).after;
+        let index = FrettedTransitionIndex::for_voice(
+            marked.score().unwrap(),
+            marked.timeline(),
+            slot(NECK, 1),
+        );
+        assert_eq!(index.direction(note_id(1), note_id(2)), None);
+        reject_edit(
+            &mut open(&marked),
+            vec![connection(1, 2, Some(HammerOn))],
+            0,
+            Rejection::TransitionTarget,
+        );
+    }
+}
+
+#[test]
+fn ties_traverse_available_joins_and_prevent_conversion_when_every_join_is_lost() {
+    let tones = [
+        stopped(
+            11,
+            at(1, 3, 1),
+            NoteValue::Quarter,
+            &[(11, pitch(Step::E, 4), 1, 0)],
+        ),
+        stopped(
+            21,
+            at(2, 0, 1),
+            NoteValue::Quarter,
+            &[(21, pitch(Step::E, 4), 1, 0)],
+        ),
+        stopped(
+            22,
+            at(2, 3, 1),
+            NoteValue::Quarter,
+            &[(22, pitch(Step::E, 4), 1, 0)],
+        ),
+        stopped(
+            31,
+            at(3, 0, 1),
+            NoteValue::Quarter,
+            &[(31, pitch(Step::E, 4), 1, 0)],
+        ),
+    ];
+    let source = project(
+        Timeline::new(plain_bars(3)).unwrap(),
+        vec![guitar(tones.to_vec(), vec![])],
+        vec![Tie::new(note_id(11), note_id(21))],
+    );
+    let counted = Command::SetRepeatSection {
+        replace: None,
+        section: Some(RepeatSection {
+            start: bar(2),
+            kind: RepeatSectionKind::Counted {
+                end: bar(3),
+                times: RepeatCount::TWICE,
+            },
+        }),
+    };
+    let marked = commit(&source, vec![counted]).after;
+    assert_eq!(marked.score(), source.score());
+    let playback = marked.playback(SampleRate::new(48_000).unwrap()).unwrap();
+    let tied_target_attacks: Vec<_> = playback
+        .events()
+        .iter()
+        .filter_map(|item| match item {
+            PlaybackEvent::Attack {
+                note,
+                occurrence,
+                frame,
+                ..
+            } if *note == note_id(21) => Some((occurrence.pass(), frame.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tied_target_attacks, [(2, 288_000)]);
+
+    let source = project(
+        Timeline::new(plain_bars(3)).unwrap(),
+        vec![guitar(tones.to_vec(), vec![])],
+        vec![Tie::new(note_id(22), note_id(31))],
+    );
+    let alternate = Command::SetRepeatSection {
+        replace: None,
+        section: Some(RepeatSection {
+            start: bar(1),
+            kind: RepeatSectionKind::Alternate {
+                first: bar(2),
+                second: bar(3),
+                last: bar(3),
+            },
+        }),
+    };
+    let mut service = open(&source);
+    assert_eq!(
+        submit(&mut service, 1, edit(vec![alternate])),
+        Err(CommandError::Invalid(StructureError::InvalidTieAdjacency {
+            from: note_id(22),
+            to: note_id(31)
+        }))
+    );
+    assert_eq!(service.snapshot(), &source);
+    assert_eq!(service.undo_stack().len(), 0);
+}

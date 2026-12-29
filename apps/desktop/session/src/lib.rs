@@ -24,6 +24,7 @@ mod project;
 pub mod proposal;
 mod protocol;
 mod refusal;
+mod repeats;
 mod retune;
 mod scores;
 mod structure;
@@ -459,6 +460,7 @@ impl Session {
                     let sets_bend = matches!(&intent.action, Action::Edit { edits }
                         if edits.iter().any(|edit| matches!(edit, Edit::SetBend(_))));
                     let sets_bar_context = bar_context::is_request(&intent.action);
+                    let sets_repeat = repeats::is_request(&intent.action);
                     let result = if retuning {
                         retune::submit(&mut self.editor, request.clone())
                     } else {
@@ -482,6 +484,9 @@ impl Session {
                                 },
                                 _ if sets_bar_context => Reply::Refused {
                                     refusal: bar_context::core_refusal(&error),
+                                },
+                                _ if sets_repeat => Reply::Refused {
+                                    refusal: repeats::core_refusal(&error),
                                 },
                                 _ => {
                                     let choices =
@@ -577,6 +582,18 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit("record bytes"))
+                            if sets_repeat =>
+                        {
+                            // The writer validates the snapshot before publishing it.
+                            self.editor.ensure_available()?;
+                            return Ok((
+                                Reply::Refused {
+                                    refusal: repeats::storage_limit(),
+                                },
+                                None,
+                            ));
+                        }
                         Err(librecompose_project_io::Error::Limit(_)) if retuning => {
                             self.editor.ensure_available()?;
                             return Ok((
@@ -623,6 +640,7 @@ impl Session {
                             if retuning
                                 || sets_bend
                                 || sets_bar_context
+                                || sets_repeat
                                 || structure::is_request(&intent.action)
                                 || matches!(
                                     intent.action,
@@ -869,6 +887,12 @@ impl Session {
                         "Apply a time signature, written key or clef in a separate edit.",
                     )));
                 }
+                if edits.len() > 1 && repeats::is_request(&intent.action) {
+                    return Err(Refused::Action(refuse(
+                        "mixedRepeatEdits",
+                        "Apply a complete repeat section in a separate edit.",
+                    )));
+                }
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
                     commands.push(self.command(edit, &commands, wish)?);
@@ -1045,6 +1069,10 @@ impl Session {
                     })?)
                 };
                 Command::SetSection { measure: grid[index].id(), label }
+            }
+            Edit::SetRepeatSection(edit) => {
+                repeats::command(self.snapshot(), &self.names, wish, edit)
+                    .map_err(Refused::Action)?
             }
             Edit::SetDynamic(SetDynamicEdit { staff, measure, onset, level }) => {
                 self.dynamic_command(staff, measure, *onset, Some(*level))?

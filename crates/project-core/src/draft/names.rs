@@ -43,6 +43,7 @@ impl Draft<'_> {
             // These operations require a trusted local edit.
             Command::SetSongMetadata { .. }
             | Command::SetSection { .. }
+            | Command::SetRepeatSection { .. }
             | Command::PlaceEvent { .. }
             | Command::SetLetRing { .. }
             | Command::SetPalmMute { .. }

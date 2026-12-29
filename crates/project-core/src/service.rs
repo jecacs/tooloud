@@ -976,6 +976,7 @@ impl CommandService {
                             | Command::SetTransition { .. }
                             | Command::SetSongMetadata { .. }
                             | Command::SetSection { .. }
+                            | Command::SetRepeatSection { .. }
                     )
                 }) {
                     return Err(CommandError::Denied);

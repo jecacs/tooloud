@@ -75,7 +75,7 @@
 }
 
 .song-information-dialog input,
-:is(.insert-bars-dialog, .bar-context-dialog) select {
+:is(.insert-bars-dialog, .bar-context-dialog, .repeat-dialog) select {
   box-sizing: border-box;
   width: 100%;
   min-height: 27px;
@@ -157,6 +157,13 @@
   min-height: 32px;
 }
 
-.bar-context-dialog .bar-context-apply:not(:disabled) {
+:is(.bar-context-apply, .repeat-apply):not(:disabled) {
   border-color: var(--focus);
+}
+
+.repeat-summary {
+  padding: 8px 10px;
+  border: 1px solid var(--panel-line);
+  border-radius: 4px;
+  background: var(--panel-inset);
 }

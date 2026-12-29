@@ -219,6 +219,23 @@ export interface MeasureHead {
   readonly section?: string;
 }
 
+/** A complete repeat group, in one-based written bar numbers. */
+export type RepeatSection =
+  | {
+      readonly kind: "counted";
+      readonly start: number;
+      readonly end: number;
+      /** Total plays, including the first pass. */
+      readonly times: number;
+    }
+  | {
+      readonly kind: "alternate";
+      readonly start: number;
+      readonly first: number;
+      readonly second: number;
+      readonly last: number;
+    };
+
 /** A run of measures at one revision. */
 export interface ScoreWindow {
   readonly session: Name;
@@ -229,6 +246,12 @@ export interface ScoreWindow {
   readonly parts: readonly PartView[];
   /** Existing ties can be shown when playback order prevents local tie edits. */
   readonly tieEditingUnavailable?: boolean;
+  /** Complete, disjoint groups intersecting this window, with their original extents. */
+  readonly repeatSections?: readonly RepeatSection[];
+  /** The project supports the local whole-section edit. */
+  readonly repeatEditing?: true;
+  /** Canonical repeats or another nonlinear form, even when this window shows no repeat signs. */
+  readonly nonlinearForm?: "repeat" | "other";
 }
 
 // What a renderer gives back. Lengths are CSS pixels inside the drawing.

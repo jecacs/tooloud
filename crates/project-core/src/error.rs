@@ -697,6 +697,16 @@ pub enum StructureError {
     UnknownRepeatMeasure(MeasureId),
     /// Two repeat markers refer to the same measure.
     DuplicateRepeatMarker(MeasureId),
+    /// The signs and performed order do not describe an editable repeat form.
+    NoncanonicalRepeatForm,
+    /// The edit has no target or its written boundaries are out of order.
+    InvalidRepeatSection,
+    /// The written extents of two complete sections intersect.
+    RepeatSectionOverlap,
+    /// No repeat section starts at the measure named for replacement.
+    UnknownRepeatSection(MeasureId),
+    /// Shortening the form would move a valid linear tempo point beyond it.
+    RepeatTempoOutsideForm,
     /// Two written tempo marks share the same measure position.
     DuplicateWrittenTempo(MeasurePosition),
 }
@@ -1070,6 +1080,20 @@ impl fmt::Display for StructureError {
                 formatter,
                 "measure {measure:?} has more than one repeat marker"
             ),
+            Self::NoncanonicalRepeatForm => {
+                formatter.write_str("repeat signs and form do not describe an editable repeat form")
+            }
+            Self::InvalidRepeatSection => formatter
+                .write_str("repeat section lacks a target or its boundaries are out of order"),
+            Self::RepeatSectionOverlap => {
+                formatter.write_str("repeat sections overlap in written order")
+            }
+            Self::UnknownRepeatSection(measure) => {
+                write!(formatter, "no repeat section starts at {measure:?}")
+            }
+            Self::RepeatTempoOutsideForm => {
+                formatter.write_str("a tempo point lies outside the shortened repeat form")
+            }
             Self::DuplicateWrittenTempo(position) => write!(
                 formatter,
                 "more than one written tempo mark sits at {position:?}"

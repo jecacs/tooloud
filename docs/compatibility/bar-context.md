@@ -30,6 +30,8 @@ An explicit sign stops an earlier change even if the two signs have the same val
 
 ## History and compatibility
 
+These controls require a linear score. Set the meters, keys and clefs before writing [repeat sections](repeat-sections.md), or clear the repeats to edit the bar again.
+
 Each change is a single Undo step. A refused edit leaves the music, selection and clipboards intact. If the result is unknown, check the same operation before attempting another change. Explicit Saves keep the grid and written context. [Comparing two Saves](saved-version-review.md) can show a timeline or score change with no changed note rows.
 
 These actions are local to the active editor because the target depends on its named staff, bar and live selection. They grant no additional automation rights. The Rust session validates the target and submits a typed project command. The timeline owns one shared meter per measure. The staff owns its written keys and clefs. Existing snapshots already store those values. New operation records can prevent earlier versions from opening working state or history. Keep a compatible reader for projects edited with these controls.

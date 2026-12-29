@@ -11,6 +11,9 @@ use sha2::{Digest as _, Sha256};
 
 use crate::Error;
 
+#[cfg(test)]
+mod repeat_tests;
+
 pub(crate) const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
 const FORMAT: u32 = 1;
 
@@ -188,6 +191,15 @@ impl Snapshot {
 
 type Id = Hex<16>;
 
+/// Decodes a present field without accepting null as absence.
+pub(crate) fn read_present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+type RepeatSectionsRecord = List<RepeatSectionRecord, { Timeline::MAX_STORED_REPEAT_OCCURRENCES }>;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -207,16 +219,38 @@ struct Document {
         deserialize_with = "SongMetadataRecord::present"
     )]
     song_metadata: Option<SongMetadataRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    repeat_sections: Option<RepeatSectionsRecord>,
 }
 
 impl Document {
     fn from_project(project: &Project) -> Result<Self, Error> {
         let timeline = project.timeline();
-        if !timeline.repeat_markers().is_empty() || !timeline.written_tempos().is_empty() {
-            return Err(Error::Unsupported(
-                "authored repeat markers or written tempos",
-            ));
+        let unsupported = || Error::Unsupported("authored repeat markers or written tempos");
+        if !timeline.written_tempos().is_empty() {
+            return Err(unsupported());
         }
+        let repeat_sections = if timeline.repeat_markers().is_empty() {
+            None
+        } else {
+            if timeline.form().len() > Timeline::MAX_STORED_REPEAT_OCCURRENCES {
+                return Err(Error::Limit("repeat form"));
+            }
+            let sections = timeline.repeat_sections().ok_or_else(unsupported)?;
+            if !project.has_repeat_editing_profile() {
+                return Err(Error::Unsupported("marked repeat project profile"));
+            }
+            Some(List(
+                sections
+                    .into_iter()
+                    .map(RepeatSectionRecord::from)
+                    .collect(),
+            ))
+        };
         Ok(Self {
             version: FORMAT,
             id: Hex(project.id().to_bytes()),
@@ -255,12 +289,19 @@ impl Document {
             tracks: List::map_from(project.media().tracks(), TrackRecord::from_track)?,
             song_metadata: (!project.song_metadata().is_empty())
                 .then(|| SongMetadataRecord::from(project.song_metadata())),
+            repeat_sections,
         })
     }
 
     fn into_project(self) -> Result<Project, Error> {
         if self.version != FORMAT {
             return Err(Error::Format);
+        }
+        if self.repeat_sections.is_some()
+            && (self.measures.0.len() > Timeline::MAX_STORED_REPEAT_OCCURRENCES
+                || self.form.0.len() > Timeline::MAX_STORED_REPEAT_OCCURRENCES)
+        {
+            return Err(Error::Limit("repeat form"));
         }
         let mut sections = Vec::new();
         let measures = self.measures.unpack(|mut record| {
@@ -273,10 +314,32 @@ impl Document {
         })?;
         let timeline = Timeline::new(measures)?
             .with_section_labels(sections)?
-            .with_form(self.form.unpack(|id| Ok(MeasureId::from_bytes(id.0)?))?)?
             .with_tempo(TempoMap::new(
                 self.tempos.unpack(TempoRecord::into_change)?,
             )?);
+        let timeline = match self.repeat_sections {
+            Some(sections) => {
+                if sections.is_empty() {
+                    return Err(Error::Invalid("empty repeat sections"));
+                }
+                let sections = sections.unpack(RepeatSectionRecord::into_section)?;
+                let marked = timeline
+                    .with_repeat_sections_limit(&sections, Timeline::MAX_STORED_REPEAT_OCCURRENCES)
+                    .map_err(|error| match error {
+                        StructureError::FormTooLong => Error::Limit("repeat form"),
+                        _ => Error::from(error),
+                    })?;
+                if !marked
+                    .form()
+                    .map(|id| id.to_bytes())
+                    .eq(self.form.0.into_iter().map(|id| id.0))
+                {
+                    return Err(Error::Invalid("repeat sections disagree with form"));
+                }
+                marked
+            }
+            None => timeline.with_form(self.form.unpack(|id| Ok(MeasureId::from_bytes(id.0)?))?)?,
+        };
         let score = self.score.map(ScoreRecord::into_score).transpose()?;
         let media = Media::new(
             self.sources.unpack(|s| {
@@ -300,6 +363,77 @@ impl Document {
             Revision::new(u64::from_be_bytes(self.revision.0)),
             self.watermark.0,
         )?)
+    }
+}
+
+/// Compact whole-section boundaries shared by snapshots and operations.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum RepeatSectionRecord {
+    Counted {
+        start: Id,
+        end: Id,
+        times: u8,
+    },
+    Alternate {
+        start: Id,
+        first: Id,
+        second: Id,
+        last: Id,
+    },
+}
+
+impl From<RepeatSection> for RepeatSectionRecord {
+    fn from(section: RepeatSection) -> Self {
+        let start = Hex(section.start.to_bytes());
+        match section.kind {
+            RepeatSectionKind::Counted { end, times } => Self::Counted {
+                start,
+                end: Hex(end.to_bytes()),
+                times: times.get(),
+            },
+            RepeatSectionKind::Alternate {
+                first,
+                second,
+                last,
+            } => Self::Alternate {
+                start,
+                first: Hex(first.to_bytes()),
+                second: Hex(second.to_bytes()),
+                last: Hex(last.to_bytes()),
+            },
+        }
+    }
+}
+
+impl RepeatSectionRecord {
+    pub(crate) fn into_section(self) -> Result<RepeatSection, Error> {
+        let (start, kind) = match self {
+            Self::Counted { start, end, times } => (
+                start,
+                RepeatSectionKind::Counted {
+                    end: MeasureId::from_bytes(end.0)?,
+                    times: RepeatCount::new(times)?,
+                },
+            ),
+            Self::Alternate {
+                start,
+                first,
+                second,
+                last,
+            } => (
+                start,
+                RepeatSectionKind::Alternate {
+                    first: MeasureId::from_bytes(first.0)?,
+                    second: MeasureId::from_bytes(second.0)?,
+                    last: MeasureId::from_bytes(last.0)?,
+                },
+            ),
+        };
+        Ok(RepeatSection {
+            start: MeasureId::from_bytes(start.0)?,
+            kind,
+        })
     }
 }
 
