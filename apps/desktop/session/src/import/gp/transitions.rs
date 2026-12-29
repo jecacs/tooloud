@@ -1,9 +1,9 @@
-//! Same-bar GP7 transitions agreed by GPIF, the reader and the prepared score.
+//! Adjacent GP7 transitions agreed by GPIF, the reader and the prepared score.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
-    FrettedTransition, KeySignature, NoteId, Rational, Score, TransitionKind,
+    FrettedTransition, KeySignature, NoteContent, NoteId, Rational, Score, TransitionKind,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -24,10 +24,11 @@ use super::{
     problem, projection,
     ties::Address,
     transition_source::disclosures_match,
-    vibrato::Container,
+    vibrato::{self, Container, Declaration as Vibrato},
 };
 
 pub(in crate::import) const CAPABILITY: &str = "gpWrittenTransitions";
+pub(in crate::import) const NOTICE: &str = "gpTransitionPreview";
 const QUARTER: Value = Value {
     base: Base::Quarter,
     dots: 0,
@@ -209,6 +210,18 @@ pub(super) fn location(bar: usize, beat: usize) -> Location {
     }
 }
 
+/// Find the next one-based position in a complete quarter-note 4/4 grid.
+pub(super) fn next_quarter(measure: usize, beat: usize, bars: usize) -> Option<(usize, usize)> {
+    if measure == 0 || measure > bars {
+        return None;
+    }
+    match beat {
+        1..=3 => Some((measure, beat + 1)),
+        4 if measure < bars => Some((measure + 1, 1)),
+        _ => None,
+    }
+}
+
 pub(in crate::import) fn proof_issue(at: Option<Location>) -> Issue {
     let mut issue = problem(
         "gpTransitionProof",
@@ -224,6 +237,27 @@ impl Proof {
         guitar: &Gpif,
         scores: &[projection::Score],
         links: Vec<Link>,
+    ) -> Result<Self, Issue> {
+        Self::read_occurrences(source, guitar, scores, links, false)
+    }
+
+    pub(super) fn combined_from_reader(
+        source: &Source,
+        guitar: &Gpif,
+        scores: &[projection::Score],
+        links: Vec<Link>,
+    ) -> Result<(Self, vibrato::Proof), Issue> {
+        let transitions = Self::read_occurrences(source, guitar, scores, links, true)?;
+        let vibrato = vibrato::Proof::from_combined_reader(source, guitar, scores)?;
+        Ok((transitions, vibrato))
+    }
+
+    fn read_occurrences(
+        source: &Source,
+        guitar: &Gpif,
+        scores: &[projection::Score],
+        links: Vec<Link>,
+        combined: bool,
     ) -> Result<Self, Issue> {
         let [score] = scores else {
             return Err(proof_issue(None));
@@ -242,9 +276,20 @@ impl Proof {
         let mut relations = HashMap::<_, ReaderRelation>::new();
         for &link in &links {
             let origin = relations.entry(link.from).or_default();
+            if origin.next.is_some() {
+                return Err(proof_issue(Some(link.from.location())));
+            }
             origin.kind = Some(link.kind.reader());
             origin.next = Some(link.to);
-            relations.entry(link.to).or_default().previous = Some(link.from);
+            if relations
+                .entry(link.to)
+                .or_default()
+                .previous
+                .replace(link.from)
+                .is_some()
+            {
+                return Err(proof_issue(Some(link.to.location())));
+            }
         }
         let mut bars = Vec::with_capacity(score.bars.len());
         let mut count = 0;
@@ -276,7 +321,7 @@ impl Proof {
                 count += 1 + read.notes.len();
                 if count > MAX_PROJECTION
                     || read.empty
-                    || read.vibrato.is_some()
+                    || !combined && read.vibrato.is_some()
                     || read.ticks != Some([onset, 960, onset, 960])
                     || read.rhythm() != raw.rhythm
                     || read.notes.len() != raw.notes.len()
@@ -302,9 +347,16 @@ impl Proof {
                     let relation = relations
                         .remove(&Address::new(at, note.string))
                         .unwrap_or_default();
+                    let width_conflict = if combined {
+                        relation != ReaderRelation::default()
+                            && (!matches!(raw.vibrato, Vibrato::Absent) || note.vibrato != Some(0))
+                    } else {
+                        note.vibrato.is_some()
+                    };
                     if note.tie.is_some()
-                        || note.vibrato.is_some()
+                        || width_conflict
                         || !note.matches_mark(None)
+                        || note.bend.is_some()
                         || note.transition != Some(relation)
                     {
                         return Err(disagree());
@@ -359,6 +411,21 @@ impl Proof {
         &self.links
     }
 
+    pub(super) fn program(&self) -> u8 {
+        self.program
+    }
+
+    pub(super) fn restore_combined(
+        &self,
+        vibrato: &vibrato::Proof,
+        data: &mut ScoreData,
+    ) -> Result<(), Issue> {
+        vibrato.restore(data)?;
+        self.check_occurrences(data, true)?;
+        data.gp_transitions.clone_from(&self.links);
+        Ok(())
+    }
+
     #[cfg(target_os = "linux")]
     pub(in crate::import) fn matches_container(&self, bytes: &[u8]) -> bool {
         self.container == Container::Zip && Container::identify(bytes) == Some(self.container)
@@ -388,13 +455,18 @@ impl Proof {
             || qualification.electric_setup.is_some()
             || qualification.ties.is_some()
             || qualification.marks.is_some()
-            || qualification.written_vibrato.is_some()
             || qualification.changing_dynamics.is_some()
+            || qualification.written_bends.is_some()
             || qualification.final_trailing_gap
-            || self.links.is_empty()
-            || self.links.len() > Score::MAX_TRANSITIONS
             || self.links != data.gp_transitions
         {
+            return Err(proof_issue(None));
+        }
+        self.check_occurrences(data, qualification.written_vibrato.is_some())
+    }
+
+    fn check_occurrences(&self, data: &ScoreData, combined: bool) -> Result<(), Issue> {
+        if self.links.is_empty() || self.links.len() > Score::MAX_TRANSITIONS {
             return Err(proof_issue(None));
         }
         let [part] = data.parts.as_slice() else {
@@ -416,6 +488,14 @@ impl Proof {
             return Err(proof_issue(None));
         }
         let (bars_of_events, _) = events.as_chunks::<4>();
+        let endpoints: HashSet<_> = if combined {
+            self.links
+                .iter()
+                .flat_map(|link| [link.from, link.to])
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut dynamics = staff.dynamics.iter();
         let mut count = 0;
         for (index, ((bar, proof), events)) in data
@@ -487,6 +567,8 @@ impl Proof {
                         || note.sound.is_some()
                         || note.mark.is_some()
                         || !note.vibrato.is_clear()
+                            && (!combined || endpoints.contains(&Address::new(at, stop.string)))
+                        || note.bend.is_some()
                         || stop.fret > IMPORTED_GUITAR_FRET_LIMIT
                         || u16::from(midi) != u16::from(open) + u16::from(stop.fret) + 12
                         || !expected
@@ -507,6 +589,8 @@ impl Proof {
         {
             return Err(proof_issue(None));
         }
+        // Every checked destination has exactly one possible preceding
+        // position on its string. Unique origins also make the targets unique.
         for link in &self.links {
             self.check_link(*link)?;
         }
@@ -517,24 +601,48 @@ impl Proof {
         let at = link.from.location();
         let mismatch = || proof_issue(Some(at));
         let [bar, beat] = [usize::from(at.measure), at.element as usize];
-        let source = self
-            .bars
-            .get(bar.checked_sub(1).ok_or_else(mismatch)?)
-            .ok_or_else(mismatch)?;
+        let (next_bar, next_beat) =
+            next_quarter(bar, beat, self.bars.len()).ok_or_else(mismatch)?;
         let string = link.from.string();
-        let tone = |beat: usize| {
-            source
-                .beats
-                .get(beat.checked_sub(1)?)
-                .and_then(|event| event.tones.iter().find(|tone| tone.stop.string == string))
+        let tone = |bar: usize, beat: usize| {
+            self.bars[bar - 1].beats[beat - 1]
+                .tones
+                .iter()
+                .find(|tone| tone.stop.string == string)
         };
         if link.from != Address::new(location(bar - 1, beat), string)
-            || link.to != Address::new(location(bar - 1, beat + 1), string)
-            || !tone(beat)
-                .zip(tone(beat + 1))
+            || link.to != Address::new(location(next_bar - 1, next_beat), string)
+            || !tone(bar, beat)
+                .zip(tone(next_bar, next_beat))
                 .is_some_and(|(from, to)| link.kind.permits(from.stop.fret, to.stop.fret))
         {
             return Err(mismatch());
+        }
+        Ok(())
+    }
+
+    pub(in crate::import) fn check_combined_endpoints(
+        score: &Score,
+        locations: &HashMap<NoteId, Location>,
+    ) -> Result<(), Issue> {
+        let marked: HashSet<_> = score
+            .parts()
+            .iter()
+            .flat_map(|part| part.staves())
+            .flat_map(|staff| staff.voices())
+            .flat_map(|voice| voice.events())
+            .flat_map(|event| event.notes())
+            .filter(|note| matches!(note.content(), NoteContent::Fretted(fretted) if fretted.vibrato().is_some()))
+            .map(|note| note.id())
+            .collect();
+        for id in score
+            .transitions()
+            .iter()
+            .flat_map(|edge| [edge.from(), edge.to()])
+        {
+            if marked.contains(&id) {
+                return Err(proof_issue(locations.get(&id).copied()));
+            }
         }
         Ok(())
     }
@@ -559,5 +667,116 @@ impl Proof {
                 ))
             })
             .collect()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::import::gp::{
+        Archive, SCORE_PATH, alpha_tab, canonical_zip, checked_gpif, preflight, vibrato_checks,
+    };
+
+    const CROSS_BAR: &[u8] =
+        include_bytes!("../../../../../../tests/fixtures/import/transitions/cross-bar.gp");
+    const COMBINED: &[u8] =
+        include_bytes!("../../../../../../tests/fixtures/import/transitions/sibling-vibrato.gp");
+
+    fn read(bytes: &[u8], evidence: &'static str) -> (Source, Gpif, Vec<projection::Score>) {
+        let mut source = Source::new(SourceFormat::GpFamily, "evidence.gp", bytes);
+        let archive = Archive::read_gp(bytes).unwrap();
+        let gpif = archive.get(SCORE_PATH).unwrap();
+        let tree = checked_gpif(&mut source, gpif).unwrap();
+        let guitar = preflight::check(&tree, source.format).unwrap().remove(0);
+        let canonical = canonical_zip(gpif).unwrap();
+        let scores = alpha_tab("gpif", &canonical, Some(evidence)).unwrap();
+        (source, guitar, scores)
+    }
+
+    fn crossing_link() -> Vec<Link> {
+        vec![Link {
+            from: Address::new(location(0, 4), 1),
+            to: Address::new(location(1, 1), 1),
+            kind: Kind::ShiftSlide,
+        }]
+    }
+
+    #[test]
+    fn quarter_successor_does_not_wrap_or_accept_nonexistent_positions() {
+        assert_eq!(next_quarter(1, 3, 2), Some((1, 4)));
+        assert_eq!(next_quarter(1, 4, 2), Some((2, 1)));
+        assert_eq!(next_quarter(2, 4, 2), None);
+        assert_eq!(next_quarter(3, 1, 2), None);
+        assert_eq!(next_quarter(0, 1, 2), None);
+        assert_eq!(next_quarter(1, 0, 2), None);
+        assert_eq!(next_quarter(1, 5, 2), None);
+        assert_eq!(next_quarter(usize::MAX, 4, usize::MAX), None);
+    }
+
+    #[test]
+    fn combined_reader_proofs_agree_even_at_an_unmarked_rest() {
+        let (source, guitar, mut scores) = read(COMBINED, "transitionsVibrato");
+        let prove = |scores: &[projection::Score]| {
+            Proof::combined_from_reader(&source, &guitar, scores, crossing_link())
+        };
+        assert!(prove(&scores).is_ok());
+        assert!(guitar.bars[1].beats[1].dynamic.is_none());
+        let rest = &mut scores[0].bars[1].beats[1];
+        assert!(rest.notes.is_empty());
+        let level = rest.dynamic.unwrap();
+        let evidence = rest.vibrato.as_mut().unwrap();
+        assert_eq!(evidence.level, level);
+        assert_eq!(evidence.ticks, [960, 960, 960, 960]);
+        evidence.level = if level == 0 { 1 } else { level - 1 };
+        let error = prove(&scores).unwrap_err();
+        assert_eq!(error.code, "gpVibratoReader");
+        assert_eq!(error.location, Some(location(1, 2)));
+
+        scores[0].bars[1].beats[1].vibrato.as_mut().unwrap().level = level;
+        let implicit_target = &mut scores[0].bars[1].beats[0].notes[0];
+        assert_eq!(implicit_target.vibrato, Some(0));
+        implicit_target.vibrato = None;
+        let error = prove(&scores).unwrap_err();
+        assert_eq!(error.code, "gpTransitionReader");
+        assert_eq!(error.location, Some(location(1, 1)));
+    }
+
+    #[test]
+    fn standalone_reader_proofs_reject_the_other_modes_fields() {
+        let (source, guitar, mut scores) = read(CROSS_BAR, "transitions");
+        let prove = |scores: &[projection::Score]| {
+            Proof::from_reader(&source, &guitar, scores, crossing_link())
+        };
+        assert!(prove(&scores).is_ok());
+        scores[0].bars[1].beats[0].notes[0].vibrato = Some(0);
+        let error = prove(&scores).unwrap_err();
+        assert_eq!(error.code, "gpTransitionReader");
+        assert_eq!(error.location, Some(location(1, 1)));
+
+        let (source, guitar, mut scores) =
+            read(&vibrato_checks::fixture(""), "vibratoChangingDynamics");
+        let prove = |scores: &[projection::Score]| {
+            vibrato::Proof::from_reader(Container::Zip, &source, &guitar, scores)
+        };
+        assert!(prove(&scores).is_ok());
+        let notes = &mut scores[0].bars[0].beats[0].notes;
+        let unmarked = notes
+            .iter_mut()
+            .find(|note| note.vibrato == Some(0))
+            .unwrap();
+        unmarked.vibrato = None;
+        let error = prove(&scores).unwrap_err();
+        assert_eq!(error.code, "gpVibratoReader");
+        assert_eq!(error.location, Some(location(0, 1)));
+        let unmarked = scores[0].bars[0].beats[0]
+            .notes
+            .iter_mut()
+            .find(|note| note.vibrato.is_none())
+            .unwrap();
+        unmarked.vibrato = Some(0);
+        unmarked.transition = Some(ReaderRelation::default());
+        let error = prove(&scores).unwrap_err();
+        assert_eq!(error.code, "gpVibratoReader");
+        assert_eq!(error.location, Some(location(0, 1)));
     }
 }

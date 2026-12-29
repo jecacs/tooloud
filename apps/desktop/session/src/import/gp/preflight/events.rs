@@ -60,11 +60,12 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             .count()
     }
 
-    pub fn transition_definitions(&self) -> usize {
+    pub fn transition_slots(&self) -> usize {
         self.notes
             .values()
-            .filter(|note| note.value.transition.is_exact())
-            .count()
+            .filter_map(|note| note.value.transition)
+            .map(transition_source::Declaration::slots)
+            .sum()
     }
 
     pub fn bend_declarations(&self) -> usize {

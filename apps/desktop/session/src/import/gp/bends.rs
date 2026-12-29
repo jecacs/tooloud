@@ -90,7 +90,7 @@ pub(super) fn eligible(
                 };
                 if note.tie.is_present()
                     || note.mark.is_some()
-                    || !matches!(note.transition, transition_source::Declaration::Absent)
+                    || !note.transition.is_some_and(|roles| roles.slots() == 0)
                     || !matches!(note.vibrato, Vibrato::Absent)
                     || note.written.is_none()
                     || note.concert.is_none()

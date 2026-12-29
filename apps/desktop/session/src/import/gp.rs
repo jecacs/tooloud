@@ -113,29 +113,41 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                     .capabilities
                     .push(GP_TIE_OCCURRENCES.into());
             }
-            if let Some(proof) = qualification
-                .as_ref()
-                .and_then(|proof| proof.written_vibrato.as_ref())
-                && let Some(score) = &mut candidate.score
-            {
-                match proof.restore(score) {
-                    Ok(()) => candidate
+            let combined = qualification.as_ref().and_then(|proof| {
+                proof
+                    .written_transitions
+                    .as_ref()
+                    .zip(proof.written_vibrato.as_ref())
+            });
+            if let Some((transitions, vibrato)) = combined {
+                if !restore_combined_techniques(&mut candidate, &mut review, transitions, vibrato) {
+                    qualification = None;
+                }
+            } else {
+                if let Some(proof) = qualification
+                    .as_ref()
+                    .and_then(|proof| proof.written_vibrato.as_ref())
+                    && let Some(score) = &mut candidate.score
+                {
+                    match proof.restore(score) {
+                        Ok(()) => candidate
+                            .report
+                            .capabilities
+                            .push(vibrato::CAPABILITY.into()),
+                        Err(issue) => candidate.issue(issue),
+                    }
+                }
+                if let Some(proof) = qualification
+                    .as_ref()
+                    .and_then(|proof| proof.written_transitions.as_ref())
+                    && let Some(score) = &mut candidate.score
+                {
+                    score.gp_transitions = proof.links().to_vec();
+                    candidate
                         .report
                         .capabilities
-                        .push(vibrato::CAPABILITY.into()),
-                    Err(issue) => candidate.issue(issue),
+                        .push(transitions::CAPABILITY.into());
                 }
-            }
-            if let Some(proof) = qualification
-                .as_ref()
-                .and_then(|proof| proof.written_transitions.as_ref())
-                && let Some(score) = &mut candidate.score
-            {
-                score.gp_transitions = proof.links().to_vec();
-                candidate
-                    .report
-                    .capabilities
-                    .push(transitions::CAPABILITY.into());
             }
             if let Some(qualification) = &mut qualification
                 && let Some(proof) = &qualification.written_bends
@@ -173,6 +185,32 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
         candidate.warning(warning.code, warning.message, warning.location);
     }
     candidate
+}
+
+fn restore_combined_techniques(
+    candidate: &mut Candidate,
+    review: &mut Review,
+    transitions: &transitions::Proof,
+    vibrato: &vibrato::Proof,
+) -> bool {
+    // Keep ownership local until both techniques are restored. An error can
+    // leave the provisional score partially marked, so discard that score.
+    let Some(mut score) = candidate.score.take().filter(|_| candidate.report.editable) else {
+        return false;
+    };
+    if let Err(issue) = transitions.restore_combined(vibrato, &mut score) {
+        candidate.issue(issue);
+        return false;
+    }
+    candidate.score = Some(score);
+    candidate.report.capabilities.extend([
+        vibrato::CAPABILITY.to_owned(),
+        transitions::CAPABILITY.to_owned(),
+    ]);
+    review
+        .losses
+        .retain(|issue| !transition_source::is_technique(issue.code) && issue.code != "gpVibrato");
+    true
 }
 
 fn restore_source_locations(
@@ -526,16 +564,22 @@ fn finish_gpif(
         && qualification.is_some()
         && qualification_review.losses.is_empty()
         && bends::eligible(container, source, &inspected, review);
-    let transition_links =
+    let transitions =
         if ties.is_none() && qualification.is_some() && qualification_review.losses.is_empty() {
             transition_source::links(container, source, &inspected, review)
         } else {
             None
         };
+    let written_transitions = transitions.is_some();
+    let combined_vibrato = transitions
+        .as_ref()
+        .is_some_and(|proof| proof.combined_vibrato);
     let evidence = if written_bends {
         Some("bends")
+    } else if combined_vibrato {
+        Some("transitionsVibrato")
     } else {
-        match (written_vibrato, changing, transition_links.is_some()) {
+        match (written_vibrato, changing, written_transitions) {
             (true, true, _) => Some("vibratoChangingDynamics"),
             (true, false, _) => Some("vibrato"),
             (false, true, _) => Some("changingDynamics"),
@@ -546,7 +590,7 @@ fn finish_gpif(
     let scores = alpha_tab(mode, canonical, evidence)?;
     review.losses.append(&mut qualification_review.losses);
     qualification = qualification.filter(|_| {
-        review.losses.is_empty() || written_vibrato || written_bends || transition_links.is_some()
+        review.losses.is_empty() || written_vibrato || written_bends || written_transitions
     });
     let mut marks = projection::MarkProjection::Compare;
     let explicit_modern = source.modern_gp_version().is_some();
@@ -668,8 +712,9 @@ fn finish_gpif(
         projection::Options {
             marks,
             spell_standard_tuning: (changing || written_bends) && qualification.is_some(),
-            written_vibrato,
+            written_vibrato: written_vibrato || combined_vibrato,
             written_bends,
+            written_transitions,
         },
         ties.as_ref(),
     )?;
@@ -683,16 +728,27 @@ fn finish_gpif(
                 &scores,
             )?);
         }
-        if let Some(links) = transition_links {
-            proof.written_transitions = Some(transitions::Proof::from_reader(
-                source,
-                &inspected[0],
-                &scores,
-                links,
-            )?);
-            review
-                .losses
-                .retain(|issue| !transition_source::is_technique(issue.code));
+        if let Some(transitions) = transitions {
+            if transitions.combined_vibrato {
+                let (transition_proof, vibrato_proof) = transitions::Proof::combined_from_reader(
+                    source,
+                    &inspected[0],
+                    &scores,
+                    transitions.links,
+                )?;
+                proof.written_transitions = Some(transition_proof);
+                proof.written_vibrato = Some(vibrato_proof);
+            } else {
+                proof.written_transitions = Some(transitions::Proof::from_reader(
+                    source,
+                    &inspected[0],
+                    &scores,
+                    transitions.links,
+                )?);
+                review
+                    .losses
+                    .retain(|issue| !transition_source::is_technique(issue.code));
+            }
         }
         if written_bends {
             proof.written_bends = Some(bends::Proof::from_reader(source, &inspected[0], &scores)?);

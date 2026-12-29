@@ -17,6 +17,10 @@ The [fixture guide](../../tests/fixtures/import/vibrato/README.md) includes reve
 
 Open the generated [GP7](../../tests/fixtures/import/vibrato/compound-reversed.gp), [BCFS](../../tests/fixtures/import/vibrato/compound-reversed-bcfs.gpx) or [BCFZ](../../tests/fixtures/import/vibrato/compound-reversed-bcfz.gpx) version in 12/8. The first bar contains four dotted quarters. Check the written rest at the second pulse. Turn on Count-in and Metronome to [practise with four pulses](practice-click.md#count-into-98-or-128). Editing the first occurrence keeps the original second occurrence intact.
 
+## Combine a slide with note vibrato
+
+In a [GP7 unison](gp-transitions.md#separate-two-strings-at-the-same-pitch), one string can slide while another string at the same pitch carries its own vibrato. Choose the string in TAB before changing the width. The combined import requires the narrower [transition profile](gp-transitions.md#which-files-qualify). It excludes tremolo-bar gestures and vibrato on an endpoint.
+
 ## Scope of editable import
 
 This extension covers explicitly identified GP7 and GP6 GPX with one standard-tuned six-string acoustic guitar without a capo, one staff, voice 1 and complete linear bars in 2/2, 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8. Notes and written rests may use different durations. Ordinary and dotted values must fit the editor and occupy an exact number of reader ticks at 960 ticks per quarter note. Each bar must add up to its written meter. For example, four dotted quarters fill 12/8. The meter for 2/2 stays distinct from 4/4 even though both require four quarter notes of time. Existing checks on tuning, sound, notation, rhythm and dynamics still apply. The verified examples use GPIF 7.2 and 6.1.4. They are generated exercises.

@@ -22,6 +22,7 @@ fn reordered_reader_chord_binds_each_note_to_its_physical_string() {
         spell_standard_tuning: true,
         written_bends: true,
         written_vibrato: false,
+        written_transitions: false,
     };
     let render =
         |scores: &[projection::Score]| projection::score_xml(scores, Some(&guitars), options, None);

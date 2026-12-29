@@ -247,7 +247,39 @@ fn each_direction_and_reused_definition_resolves_the_physical_tones_once() {
 }
 
 #[test]
+fn the_original_cross_bar_shift_links_the_written_quarters() {
+    let result = prepare(worker(fixture!("cross-bar")));
+    assert!(result.report.editable, "{:?}", result.report);
+    let project = result.project.unwrap();
+    let score = project.score().unwrap();
+    let events = score.parts()[0].staves()[0].voices()[0].events();
+    assert_eq!(events.len(), 8);
+    let [link] = score.transitions() else {
+        panic!("expected one written shift slide across the bar line");
+    };
+    let from = &events[3];
+    let to = &events[4];
+    assert_ne!(from.position().measure(), to.position().measure());
+    assert_eq!(
+        from.position().offset().value(),
+        Rational::new(3, 1).unwrap()
+    );
+    assert_eq!(to.position().offset().value(), Rational::new(0, 1).unwrap());
+    assert_eq!(link.kind(), TransitionKind::ShiftSlide);
+    assert_eq!(link.from(), from.notes()[0].id());
+    assert_eq!(link.to(), to.notes()[0].id());
+}
+
+#[test]
 fn undeclared_or_out_of_scope_endpoints_remain_review_only() {
+    let cross_bar = gpif(fixture!("cross-bar"));
+    let cross_bar_gap = cross_bar.replace("<Beats>4 5 6 7</Beats>", "<Beats>5 4 6 7</Beats>");
+    let shift = gpif(fixture!("shift-up"));
+    let beyond_the_end = shift.replace("<Beats>0 1 2 3</Beats>", "<Beats>1 2 3 0</Beats>");
+    assert_ne!(cross_bar_gap, cross_bar);
+    assert_ne!(beyond_the_end, shift);
+    let cross_bar_gap = archive(&cross_bar_gap);
+    let beyond_the_end = archive(&beyond_the_end);
     for (bytes, code, measure, beat) in [
         (
             fixture!("missing-hopo-destination").as_slice(),
@@ -257,7 +289,8 @@ fn undeclared_or_out_of_scope_endpoints_remain_review_only() {
         ),
         (fixture!("mixed-slide-flags"), "gpSlide", 1, 1),
         (fixture!("skipped-rest"), "gpSlide", 1, 1),
-        (fixture!("cross-bar"), "gpSlide", 1, 4),
+        (cross_bar_gap.as_slice(), "gpSlide", 1, 4),
+        (beyond_the_end.as_slice(), "gpSlide", 1, 4),
     ] {
         let result = prepare(worker(bytes));
         assert!(!result.report.editable, "{:?}", result.report);

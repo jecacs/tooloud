@@ -19,11 +19,12 @@ use super::super::{
 use super::{
     MAX_PROJECTION, Review,
     pair::ticks,
-    preflight::{Gpif, STANDARD_TUNING, complete_bar},
+    preflight::{Gpif, STANDARD_TUNING, complete_bar, declarations_named},
     problem, projection,
 };
 
 pub(in crate::import) const CAPABILITY: &str = "gpWrittenVibrato";
+pub(in crate::import) const NOTICE: &str = "gpVibratoPreview";
 
 fn meter_length(meter: [u8; 2]) -> Option<Rational> {
     let [beats, unit] = meter;
@@ -116,19 +117,8 @@ impl Declaration {
     }
 }
 
-// Compare physical declarations once, before the reader can normalize
-// duplicate, misplaced, or malformed declarations to an ordinary value.
 pub(super) fn declarations(node: &Node) -> usize {
-    fn named(name: &str) -> bool {
-        matches!(name, "Vibrato" | "VibratoWTremBar")
-    }
-    usize::from(named(node.name.rsplit(':').next().unwrap_or_default()))
-        + usize::from(node.attribute("name").is_some_and(named))
-        + ["Vibrato", "VibratoWTremBar"]
-            .into_iter()
-            .filter(|name| node.attribute(name).is_some() || node.has_qualified_attribute(name))
-            .count()
-        + node.children.iter().map(declarations).sum::<usize>()
+    declarations_named(node, &["Vibrato", "VibratoWTremBar"])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -326,6 +316,24 @@ impl Proof {
         guitar: &Gpif,
         scores: &[projection::Score],
     ) -> Result<Self, Issue> {
+        Self::read_occurrences(container, source, guitar, scores, false)
+    }
+
+    pub(super) fn from_combined_reader(
+        source: &Source,
+        guitar: &Gpif,
+        scores: &[projection::Score],
+    ) -> Result<Self, Issue> {
+        Self::read_occurrences(Container::Zip, source, guitar, scores, true)
+    }
+
+    fn read_occurrences(
+        container: Container,
+        source: &Source,
+        guitar: &Gpif,
+        scores: &[projection::Score],
+        combined: bool,
+    ) -> Result<Self, Issue> {
         let [score] = scores else {
             return Err(proof_issue(None));
         };
@@ -340,6 +348,7 @@ impl Proof {
         }
         let mut bars = Vec::with_capacity(guitar.bars.len());
         let mut occurrences = 0;
+        let mut marked_note = false;
         for (index, (written, modeled)) in guitar.bars.iter().zip(&score.bars).enumerate() {
             let bar_issue = || proof_issue(Some(location(index, 0)));
             let nominal_length = meter_length(written.meter).ok_or_else(bar_issue)?;
@@ -373,12 +382,19 @@ impl Proof {
                 let end = onset.checked_add(length).ok_or_else(disagree)?;
                 let vibrato = raw.vibrato.width().unwrap_or_default();
                 let evidence = read.vibrato.as_ref().ok_or_else(disagree)?;
+                let timing_agrees = if combined {
+                    matches!(raw.vibrato, Declaration::Absent)
+                        && read.ticks == Some(evidence.ticks)
+                        && read.dynamic == Some(evidence.level)
+                } else {
+                    read.ticks.is_none()
+                };
                 occurrences += 1 + read.notes.len();
                 if occurrences > MAX_PROJECTION
                     || !raw.simple_rhythm
                     || end > nominal_length
                     || read.empty
-                    || read.ticks.is_some()
+                    || !timing_agrees
                     || raw.rhythm != read.rhythm()
                     || raw.notes.len() != read.notes.len()
                     || evidence.ticks != expected_ticks
@@ -412,6 +428,8 @@ impl Proof {
                     if note.tie.is_some()
                         || !note.matches_mark(raw.mark)
                         || note.vibrato.and_then(Width::from_reader) != Some(width)
+                        || combined != note.transition.is_some()
+                        || combined && matches!(raw.vibrato, Declaration::Invalid)
                     {
                         return Err(disagree());
                     }
@@ -428,6 +446,7 @@ impl Proof {
                         companion: raw.mark,
                         vibrato: width,
                     });
+                    marked_note |= !width.is_clear();
                 }
                 let Value { base, dots, .. } = value.into();
                 beats.push(Occurrence {
@@ -447,6 +466,9 @@ impl Proof {
                 key: written.key,
                 beats,
             });
+        }
+        if combined && !marked_note {
+            return Err(proof_issue(None));
         }
         Ok(Self {
             container,
@@ -489,7 +511,10 @@ impl Proof {
             || qualification.blank_suffix.is_some()
             || qualification.electric_setup.is_some()
             || qualification.ties.is_some()
-            || qualification.written_transitions.is_some()
+            || qualification
+                .written_transitions
+                .as_ref()
+                .is_some_and(|transitions| self.program != transitions.program())
             || qualification.final_trailing_gap
         {
             return Err(proof_issue(None));

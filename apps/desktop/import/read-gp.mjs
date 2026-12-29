@@ -129,9 +129,10 @@ function readScore(bytes, format) {
 
 function project(score, mode, evidence) {
   const paired = evidence === "paired";
-  const writtenVibrato = evidence === "vibrato" || evidence === "vibratoChangingDynamics";
+  const transitionsVibrato = evidence === "transitionsVibrato";
+  const writtenVibrato = evidence === "vibrato" || evidence === "vibratoChangingDynamics" || transitionsVibrato;
   const changingDynamics = evidence === "changingDynamics" || evidence === "vibratoChangingDynamics";
-  const transitions = evidence === "transitions";
+  const transitions = evidence === "transitions" || transitionsVibrato;
   const bends = evidence === "bends";
   insist(!writtenVibrato || (mode !== "gp5" && score.tracks.length === 1), "Written GP vibrato requires one track.");
   const vibratoOwners = writtenVibrato ? { beats: new Set(), notes: new Set() } : null;
@@ -191,7 +192,7 @@ function project(score, mode, evidence) {
     "The paired GP reader needs two occupied original voices on at least one guitar.",
   );
   if (paired && tracks.length > 1) checkPairedMasterGrid(score.masterBars);
-  if (transitionOwners) projectTransitions(transitionOwners);
+  if (transitionOwners) projectTransitions(transitionOwners, transitionsVibrato);
   for (const { note, projection, location } of tied) {
     if (mode !== "gpif") throw new TieLinkError(location);
     const previous = note.tieOrigin == null ? null : identities.get(note.tieOrigin);
@@ -312,6 +313,7 @@ function projectTrack(
 ) {
   const { masterBars } = score;
   const paired = pairOwners !== null;
+  const transitionsVibrato = transitionOwners !== null && vibratoOwners !== null;
   const part = { part: index + 1, staff: 0, voice: 0, measure: 0, element: 0 };
   insist(
     track.index === index && (!(paired || vibratoOwners || transitionOwners || bendOwners) || track.score === score),
@@ -379,7 +381,7 @@ function projectTrack(
         insist(
           voice.bar === bar &&
             !voice.isEmpty &&
-            (!bendOwners || bar.voices.length === 1) &&
+            (!(bendOwners || transitionsVibrato) || bar.voices.length === 1) &&
             voice.beats.length === 4 &&
             !master.isAnacrusis &&
             !master.isRepeatStart &&
@@ -470,26 +472,42 @@ function projectTrack(
               location,
             );
           }
+          const ticks =
+            paired || transitionOwners || vibratoOwners || bendOwners
+              ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
+              : undefined;
+          const level = beat.dynamics;
+          if (transitionsVibrato) {
+            const start = index * 960;
+            insist(
+              beat.duration === 4 &&
+                beat.dots === 0 &&
+                ticks[0] === start &&
+                ticks[1] === 960 &&
+                ticks[2] === start &&
+                ticks[3] === 960 &&
+                Number.isInteger(level) &&
+                level >= 0 &&
+                level <= 7 &&
+                new Set(beat.notes.map((note) => note.string)).size === beat.notes.length,
+              "The GP reader changed the timing, level or string ownership of a transition and vibrato beat.",
+              location,
+            );
+          }
           return {
             empty: beat.isEmpty,
-            vibrato: vibratoOwners
-              ? {
-                  width: beat.vibrato,
-                  level: beat.dynamics,
-                  ticks: [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration],
-                }
-              : undefined,
-            ticks:
-              paired || transitionOwners || bendOwners
-                ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
-                : undefined,
-            dynamic: paired || ownedDynamic || transitionOwners || bendOwners ? beat.dynamics : undefined,
+            vibrato: vibratoOwners ? { width: beat.vibrato, level, ticks } : undefined,
+            ticks: paired || transitionOwners || bendOwners ? ticks : undefined,
+            dynamic: paired || ownedDynamic || transitionOwners || bendOwners ? level : undefined,
             base: beat.duration,
             dots: beat.dots,
             tuplet: beat.hasTuplet ? [beat.tupletNumerator, beat.tupletDenominator] : null,
             notes: beat.notes.map((note, noteIndex) => {
               insist(
-                note.isStringed && note.string >= 1 && note.string <= strings,
+                note.isStringed &&
+                  note.string >= 1 &&
+                  note.string <= strings &&
+                  (!transitionsVibrato || Number.isInteger(note.string)),
                 "A GP note has no valid guitar string.",
                 location,
               );
@@ -497,7 +515,7 @@ function projectTrack(
                 insist(
                   note.beat === beat &&
                     note.index === noteIndex &&
-                    note.dynamics === beat.dynamics &&
+                    note.dynamics === level &&
                     !note.isHarmonic &&
                     !note.hasBend &&
                     !note.isHammerPullOrigin &&
@@ -515,14 +533,13 @@ function projectTrack(
                 insist(
                   note.beat === beat &&
                     note.index === noteIndex &&
-                    note.dynamics === beat.dynamics &&
+                    note.dynamics === level &&
                     !isTied(note) &&
                     !note.isHarmonic &&
                     !note.hasBend &&
-                    !note.isHammerPullOrigin &&
-                    !note.isHammerPullDestination &&
                     !note.slideInType &&
-                    !note.slideOutType &&
+                    (transitionsVibrato ||
+                      (!note.isHammerPullOrigin && !note.isHammerPullDestination && !note.slideOutType)) &&
                     !note.isLeftHandTapped &&
                     checkVibratoOwner(note, vibratoOwners.notes),
                   "The GP reader changed the owner of a written guitar tone.",
@@ -546,7 +563,7 @@ function projectTrack(
                 insist(
                   note.beat === beat &&
                     note.index === noteIndex &&
-                    note.dynamics === beat.dynamics &&
+                    note.dynamics === level &&
                     !isTied(note) &&
                     !note.isHarmonic &&
                     !note.isLetRing &&
@@ -576,12 +593,12 @@ function projectTrack(
                 insist(
                   note.beat === beat &&
                     note.index === noteIndex &&
-                    note.dynamics === beat.dynamics &&
+                    note.dynamics === level &&
                     !isTied(note) &&
                     !note.isHarmonic &&
                     !note.hasBend &&
                     !note.slideInType &&
-                    !note.vibrato &&
+                    (transitionsVibrato || !note.vibrato) &&
                     !note.isLeftHandTapped &&
                     !transitionOwners.has(note),
                   "The GP reader changed the owner or technique of a written transition tone.",
@@ -664,7 +681,9 @@ function bendEvidence(note, location) {
   return { kind, points: bendPoints.map(({ offset, value }) => [offset, value]) };
 }
 
-function projectTransitions(owners) {
+function projectTransitions(owners, transitionsVibrato) {
+  let hasTransition = false;
+  let hasVibrato = false;
   for (const [note, { projection, location }] of owners) {
     const slide = note.slideOutType;
     const { slideOrigin, slideTarget, hammerPullOrigin, hammerPullDestination } = note;
@@ -678,20 +697,39 @@ function projectTransitions(owners) {
       "The GP reader changed a slide or hammer-on/pull-off declaration.",
       location,
     );
-    const endpoint = (other, reverse) => {
+    const endpoint = (other, reverse, beatDirection) => {
       if (other == null) return null;
       const owner = owners.get(other);
       insist(owner && other[reverse] === note, "The GP reader returned a nonreciprocal transition link.", location);
+      if (transitionsVibrato) {
+        insist(
+          projection.vibrato === 0 &&
+            owner.projection.vibrato === 0 &&
+            note.beat[beatDirection] === other.beat &&
+            note.string === other.string &&
+            note.fret !== other.fret,
+          "A GP transition must connect consecutive stops on one string with clear endpoint widths.",
+          location,
+        );
+      }
       return owner.address;
     };
     projection.transition = {
       kind: slide === 1 ? "shiftSlide" : slide === 2 ? "legatoSlide" : hammerPullDestination ? "hopo" : null,
       previous: slideOrigin
-        ? endpoint(slideOrigin, "slideTarget")
-        : endpoint(hammerPullOrigin, "hammerPullDestination"),
-      next: slideTarget ? endpoint(slideTarget, "slideOrigin") : endpoint(hammerPullDestination, "hammerPullOrigin"),
+        ? endpoint(slideOrigin, "slideTarget", "previousBeat")
+        : endpoint(hammerPullOrigin, "hammerPullDestination", "previousBeat"),
+      next: slideTarget
+        ? endpoint(slideTarget, "slideOrigin", "nextBeat")
+        : endpoint(hammerPullDestination, "hammerPullOrigin", "nextBeat"),
     };
+    hasTransition ||= projection.transition.next !== null;
+    hasVibrato ||= projection.vibrato > 0;
   }
+  insist(
+    !transitionsVibrato || (hasTransition && hasVibrato),
+    "The GP reader must return both a transition and independent note vibrato.",
+  );
 }
 
 function checkVibratoOwner(owner, seen) {

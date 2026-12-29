@@ -105,6 +105,25 @@ def fixtures():
     yield "mixed-slide-flags", score([up], markers=[("0", "Slide", "Flags", "3")])
     yield "skipped-rest", score([[("0",), (), ("1",), ()]], markers=[("0", "Slide", "Flags", "1")])
     yield "cross-bar", score([[(), (), (), ("0",)], [("1",), (), (), ()]], markers=[("0", "Slide", "Flags", "1")])
+    yield "mixed-chain", score(
+        [[(), (), ("3",), ("0",)], [("1",), ("2",), ("6",), ()]],
+        {"2": (5, 5, 69, "A", 5), "3": (5, 7, 71, "B", 5), "6": (5, 7, 71, "B", 5)},
+        [
+            ("3", "HopoOrigin", "Enable", None),
+            ("0", "HopoDestination", "Enable", None),
+            ("0", "Slide", "Flags", "1"),
+            ("1", "Slide", "Flags", "2"),
+            ("2", "HopoOrigin", "Enable", None),
+            ("6", "HopoDestination", "Enable", None),
+        ],
+    )
+    sibling_vibrato = score(
+        [[(), (), (), ("4", "0")], [("1",), (), (), ()]],
+        {"4": (4, 5, 64, "E", 5)},
+        [("0", "Slide", "Flags", "1")],
+    )
+    ET.SubElement(sibling_vibrato.find("./Notes/Note[@id='4']"), "Vibrato").text = "Wide"
+    yield "sibling-vibrato", sibling_vibrato
 
 
 def main():

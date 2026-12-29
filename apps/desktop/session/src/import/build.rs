@@ -75,6 +75,19 @@ pub(in crate::import) struct ScoreData {
     pub gp_transitions: Vec<transitions::Link>,
 }
 
+impl ScoreData {
+    pub(super) fn has_written_vibrato(&self) -> bool {
+        self.parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| staff.voices.values().flatten())
+            .any(|event| {
+                !event.tremolo_bar_vibrato.is_clear()
+                    || event.notes.iter().any(|note| !note.vibrato.is_clear())
+            })
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::import) struct Bar {
@@ -1542,6 +1555,8 @@ pub(in crate::import) fn project(
         .count();
     if transition_claims != usize::from(transition_proof.is_some())
         || data.gp_transitions.is_empty() == transition_proof.is_some()
+        || candidate.report.has_worker_preview(transitions::NOTICE)
+        || transition_proof.is_some() && candidate.report.has_worker_preview(vibrato::NOTICE)
     {
         return Err(transitions::proof_issue(None));
     }
@@ -1561,21 +1576,14 @@ pub(in crate::import) fn project(
         .iter()
         .filter(|name| *name == vibrato::CAPABILITY)
         .count();
-    if vibrato_claims != usize::from(vibrato_proof.is_some()) {
+    if vibrato_claims != usize::from(vibrato_proof.is_some())
+        || candidate.report.has_worker_preview(vibrato::NOTICE)
+    {
         return Err(vibrato::proof_issue(None));
     }
     if let Some((proof, qualification)) = vibrato_proof.zip(qualification.as_ref()) {
         proof.check(&mut data, &candidate.report, qualification)?;
-    } else if data
-        .parts
-        .iter()
-        .flat_map(|part| &part.staves)
-        .flat_map(|staff| staff.voices.values().flatten())
-        .any(|event| {
-            !event.tremolo_bar_vibrato.is_clear()
-                || event.notes.iter().any(|note| !note.vibrato.is_clear())
-        })
-    {
+    } else if data.has_written_vibrato() {
         return Err(vibrato::proof_issue(None));
     }
     let changing_proof = qualification
@@ -1835,12 +1843,15 @@ pub(in crate::import) fn project(
     } else {
         score
     };
-    let mut project = core(Project::new(project_id, timeline, Some(score)))?;
     let locations: HashMap<_, _> = alloc
         .associations
         .iter()
         .map(|association| (association.note, association.location))
         .collect();
+    if transition_proof.is_some() && vibrato_proof.is_some() {
+        transitions::Proof::check_combined_endpoints(&score, &locations)?;
+    }
+    let mut project = core(Project::new(project_id, timeline, Some(score)))?;
     let measure_numbers: HashMap<_, _> = project
         .timeline()
         .measures()
@@ -1975,14 +1986,14 @@ pub(in crate::import) fn project(
     }
     if transition_proof.is_some() && candidate.report.editable {
         candidate.warning(
-            "gpTransitionPreview",
+            transitions::NOTICE,
             "Slides glide into the next note. Only Shift slide picks it again. Hammer-ons and Pull-offs change pitch without another pick.",
             None,
         );
     }
     if vibrato_proof.is_some() && candidate.report.editable {
         candidate.warning(
-            "gpVibratoPreview",
+            vibrato::NOTICE,
             "Written vibrato is preserved on its notes and attacks. It modulates preview pitch on sounding tones.",
             None,
         );

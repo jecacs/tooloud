@@ -4,7 +4,10 @@ use librecompose_project_core::FrettedBend;
 
 use crate::import::{Location, xml::Node};
 
-use super::super::{Pitch, preflight::Bar};
+use super::super::{
+    Pitch,
+    preflight::{Bar, declarations_named},
+};
 use super::{shape, supported_fret};
 
 const NAMES: [&str; 8] = [
@@ -217,21 +220,4 @@ pub(in crate::import::gp) fn competing_declarations(root: &Node) -> bool {
             "VibratoWTremBar",
         ],
     ) != 0
-}
-
-fn declarations_named(node: &Node, names: &[&str]) -> usize {
-    usize::from(names.contains(&node.name.rsplit(':').next().unwrap_or_default()))
-        + node
-            .attributes_with_local_name("name")
-            .filter(|value| names.contains(&value.trim()))
-            .count()
-        + names
-            .iter()
-            .map(|name| node.attributes_with_local_name(name).count())
-            .sum::<usize>()
-        + node
-            .children
-            .iter()
-            .map(|child| declarations_named(child, names))
-            .sum::<usize>()
 }

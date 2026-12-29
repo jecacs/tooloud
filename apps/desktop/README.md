@@ -411,7 +411,7 @@ A supported score can open with ordinary written notes and rests from whole note
 
 Open the [GP7 bend exercise](../../docs/compatibility/gp-bends.md) to retime a bend on just one of two strings sounding the same G.
 
-Try the [GP7 transition exercises](../../docs/compatibility/gp-transitions.md) to open and edit written slides, Hammer-ons and Pull-offs. A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
+Try the [GP7 transition exercises](../../docs/compatibility/gp-transitions.md) to open and edit written slides, Hammer-ons and Pull-offs. Follow a slide to the first beat of the next bar or [edit vibrato on the other string](../../docs/compatibility/gp-transitions.md#separate-two-strings-at-the-same-pitch). A qualifying GP7 or GPX score can retain [note and tremolo-bar vibrato](../../docs/compatibility/gp-vibrato.md) on their original notes and attacks. On files outside that profile the [review](../../docs/compatibility/gp-diagnostics.md#vibrato) can list both gestures, their strengths and the first recognized location.
 
 Supported [imported guitar ties](../../docs/compatibility/tie-import.md) in MusicXML, MXL and explicit GP7 or GP8 open on their original strings. Select the corresponding staff head or TAB fret. Tied tones share a sustained attack, and the other chord members keep their own attacks. Use the existing Tie control, Undo and Save.
 

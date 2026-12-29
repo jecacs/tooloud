@@ -126,6 +126,11 @@ pub struct Report {
 }
 
 impl Report {
+    fn has_worker_preview(&self, notice: &str) -> bool {
+        self.capabilities.iter().any(|name| name == notice)
+            || self.diagnostics.iter().any(|item| item.code == notice)
+    }
+
     fn consistent(&self) -> bool {
         let detailed_fatal = self
             .diagnostics
@@ -329,7 +334,63 @@ impl Candidate {
             }
     }
 
+    fn has_combined_gp_techniques(&self) -> bool {
+        use gp::{transitions, vibrato};
+        let qualification = self.gp_qualification.as_ref();
+        let claimed = |capability| {
+            self.report
+                .capabilities
+                .iter()
+                .any(|name| name == capability)
+        };
+        let transition = claimed(transitions::CAPABILITY)
+            || qualification.is_some_and(|proof| proof.written_transitions.is_some())
+            || self
+                .score
+                .as_ref()
+                .is_some_and(|score| !score.gp_transitions.is_empty())
+            || self.report.has_worker_preview(transitions::NOTICE);
+        transition
+            && (claimed(vibrato::CAPABILITY)
+                || qualification.is_some_and(|proof| proof.written_vibrato.is_some())
+                || self
+                    .score
+                    .as_ref()
+                    .is_some_and(build::ScoreData::has_written_vibrato)
+                || self.report.has_worker_preview(vibrato::NOTICE))
+    }
+
+    fn refuse_worker_preview(self, default: Issue) -> Self {
+        let prior = self.report.diagnostics.into_iter().find(|item| {
+            item.severity == Severity::Fatal
+                && !matches!(
+                    item.code.as_str(),
+                    gp::transitions::NOTICE | gp::vibrato::NOTICE
+                )
+        });
+        let mut refusal = Self::new(self.report.source);
+        if let Some(item) = prior {
+            refusal.fatal(&item.code, item.message, item.location);
+        } else {
+            refusal.issue(default);
+        }
+        refusal
+    }
+
     pub fn prepare(mut self) -> Prepared {
+        use gp::{bends, transitions, vibrato};
+        let combined = self.has_combined_gp_techniques();
+        let worker_preview = if self.report.has_worker_preview(transitions::NOTICE) {
+            Some(transitions::proof_issue(None))
+        } else if self.report.has_worker_preview(vibrato::NOTICE) {
+            Some(if combined {
+                transitions::proof_issue(None)
+            } else {
+                vibrato::proof_issue(None)
+            })
+        } else {
+            None
+        };
         if self.schema != SCHEMA || !self.report.consistent() {
             self = Self::failure(
                 self.report.source,
@@ -355,10 +416,21 @@ impl Candidate {
             }
         }
         self.report.editable &= self.report.fatal == 0 && project.is_some();
+        if let Some(issue) = worker_preview {
+            self = self.refuse_worker_preview(issue);
+            project = None;
+            associations.clear();
+        }
         if !self.report.editable {
-            self.report
-                .capabilities
-                .retain(|name| name != gp::bends::CAPABILITY);
+            self.report.capabilities.retain(|name| {
+                name != bends::CAPABILITY
+                    && !(combined
+                        && matches!(name.as_str(), transitions::CAPABILITY | vibrato::CAPABILITY))
+            });
+            if combined {
+                project = None;
+                associations.clear();
+            }
         }
         Prepared {
             project,
@@ -431,4 +503,35 @@ pub fn parse_musicxml(source: Source, bytes: &[u8]) -> Candidate {
         Err(issue) => candidate.issue(issue),
     }
     candidate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_premature_preview_cannot_leave_an_inconsistent_bounded_report() {
+        let source = Source::new(SourceFormat::Gp7, "preview.gp", &[]);
+        let mut candidate = Candidate::new(source);
+        candidate.report.capabilities.extend([
+            gp::transitions::CAPABILITY.into(),
+            gp::vibrato::CAPABILITY.into(),
+        ]);
+        for _ in 1..DETAIL_LIMIT {
+            candidate.warning("gpKeyDisplay", "Test disclosure.", None);
+        }
+        candidate.warning(gp::transitions::NOTICE, "Premature preview.", None);
+        candidate.warning("gpSoundLabel", "Omitted disclosure.", None);
+        assert_eq!(candidate.report.omitted, 1);
+        assert!(candidate.report.consistent());
+
+        let prepared = candidate.prepare();
+        assert!(prepared.report.consistent());
+        assert!(!prepared.report.editable);
+        assert!(prepared.report.capabilities.is_empty());
+        assert_eq!(prepared.report.diagnostics.len(), 1);
+        assert_eq!(prepared.report.diagnostics[0].code, "missingScore");
+        assert!(prepared.project.is_none());
+        assert!(prepared.associations.is_empty());
+    }
 }

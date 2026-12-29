@@ -287,7 +287,8 @@ pub(super) struct Note {
     pub mark: Option<GpMark>,
     pub tie: ties::Role,
     pub vibrato: vibrato::Declaration,
-    pub transition: transition_source::Declaration,
+    // A checked unmarked note has zero slots. None denotes malformed declarations.
+    pub transition: Option<transition_source::Declaration>,
     pub bend: bends::source::Declaration,
 }
 
@@ -579,6 +580,23 @@ fn read_tracks(
             track.guitar
         })
         .collect())
+}
+
+pub(in crate::import::gp) fn declarations_named(node: &Node, names: &[&str]) -> usize {
+    usize::from(names.contains(&node.name.rsplit(':').next().unwrap_or_default()))
+        + node
+            .attributes_with_local_name("name")
+            .filter(|value| names.contains(&value.trim()))
+            .count()
+        + names
+            .iter()
+            .map(|name| node.attributes_with_local_name(name).count())
+            .sum::<usize>()
+        + node
+            .children
+            .iter()
+            .map(|child| declarations_named(child, names))
+            .sum::<usize>()
 }
 
 fn read_score<'a>(
@@ -901,36 +919,40 @@ fn read_score<'a>(
             Location::default(),
         ));
     }
-    if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7)
-        && let [track] = tracks
-    {
-        let declarations = event_reader.note_vibrato_definitions()
-            + track
-                .checked_beats
-                .values()
-                .filter(|beat| beat.vibrato.width().is_some())
-                .count();
-        track.guitar.exact_vibrato_declarations =
-            declarations != 0 && declarations == vibrato::declarations(root);
-    }
     let transition_declarations = transition_source::declarations(root);
-    if transition_declarations != 0 {
-        let exact = transition_declarations == event_reader.transition_definitions();
-        if let [track] = tracks {
-            track.guitar.exact_transition_declarations = exact;
+    let transitions_match = transition_declarations == event_reader.transition_slots();
+    if let [track] = tracks {
+        track.guitar.exact_transition_declarations =
+            transition_declarations != 0 && transitions_match;
+        if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7) {
+            let vibrato_slots = event_reader.note_vibrato_definitions()
+                + track
+                    .checked_beats
+                    .values()
+                    .filter(|beat| beat.vibrato.width().is_some())
+                    .count();
+            let vibrato_matches = vibrato_slots == vibrato::declarations(root);
+            track.guitar.exact_vibrato_declarations = vibrato_slots != 0 && vibrato_matches;
+            if format == SourceFormat::Gp7 {
+                // A missing feature still needs matching zero counts before
+                // the other feature can be restored.
+                track.guitar.exact_transition_declarations &= vibrato_matches;
+                track.guitar.exact_vibrato_declarations &= transitions_match;
+            }
         }
-        if !exact
-            && losses.is_empty()
-            && review.losses.is_empty()
-            && tracks
-                .iter()
-                .all(|track| track.losses.is_empty() && track.guitar.review.losses.is_empty())
-        {
-            review.losses.push(problem(
-                "gpTransitionDeclaration",
-                "A GP transition declaration is misplaced or has no written occurrence.",
-            ));
-        }
+    }
+    if transition_declarations != 0
+        && !transitions_match
+        && losses.is_empty()
+        && review.losses.is_empty()
+        && tracks
+            .iter()
+            .all(|track| track.losses.is_empty() && track.guitar.review.losses.is_empty())
+    {
+        review.losses.push(problem(
+            "gpTransitionDeclaration",
+            "A GP transition declaration is misplaced or has no written occurrence.",
+        ));
     }
     let bend_declarations = bends::source::declarations(root);
     if bend_declarations != 0 {

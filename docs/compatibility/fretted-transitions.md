@@ -50,7 +50,7 @@ The editor shows the visible side of a link at the edge of a loaded page. Select
 
 The score owns each directed connection. The local editor sends a single `setTransition` edit with the current page’s `from` and `to` note names and a required `kind` of `shiftSlide`, `legatoSlide`, `hammerOn`, `pullOff` or `off`. A tone can have one incoming and one outgoing link. Changing the kind replaces the existing link in one edit. An exact operation retry returns the original receipt with the current page. Editing a different pair requires a new operation. Session names change on fresh open.
 
-The local editor requires a current linked selection. A queued edit expires when the originating tab loses ownership. After dispatch, switching or closing waits for the operation or its recovery to finish. The action grants no new automation rights. [GP7 import](gp-transitions.md) accepts a more limited set of within-bar transitions.
+The local editor requires a current linked selection. A queued edit expires when the originating tab loses ownership. After dispatch, switching or closing waits for the operation or its recovery to finish. The action grants no new automation rights. [GP7 import](gp-transitions.md) accepts adjacent quarter notes in full 4/4 bars. Two notes can meet on the bar line, and the destination can start a new link.
 
 Unmarked projects keep their existing storage format. No database migration is needed. Earlier readers may refuse Saves or recovery records containing transitions. Clearing them in a later Save leaves earlier marked versions in history. A reader that only accepts links within one bar can reject a project with a cross-bar link. Keep a compatible reader for those versions.
 

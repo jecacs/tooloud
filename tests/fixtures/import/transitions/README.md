@@ -15,7 +15,11 @@ The first and sixth strings use GPIF indices 5 and 0. Open on string 1 is writte
 | `missing-hopo-destination.gp` | The Hammer-on source has its origin declaration only. Review only. |
 | `mixed-slide-flags.gp` | The Shift source uses flags `3` for both Shift and Legato. Review only. |
 | `skipped-rest.gp` | The Shift origin on beat 1 precedes a written rest and the fret-3 note starts on beat 3. Review only. |
-| `cross-bar.gp` | The Shift origin is on beat 4 of bar 1 and the fret-3 note is on beat 1 of bar 2. Review only. |
+| [`cross-bar.gp`](cross-bar.gp) | Opens with a Shift slide from the open first string on beat 4 of bar 1 to fret 3 on beat 1 of bar 2. The two quarter notes meet exactly at the bar line. |
+| [`mixed-chain.gp`](mixed-chain.gp) | From beat 3 of bar 1, the first-string frets are 7, 0, 3, 5 and 7. Opens with a Pull-off, a Shift slide across the bar line, a Legato slide and a Hammer-on in that order. The open note receives the Pull-off and starts the Shift slide. |
+| [`sibling-vibrato.gp`](sibling-vibrato.gp) | On beat 4 of bar 1, the open first string and string 2 at fret 5 are a sounding unison at MIDI 64. String 2 is listed first and has Wide note vibrato. Only string 1 slides to fret 3 on beat 1 of bar 2 and is picked again there. |
+
+A transition can reach across the bar line when it joins two adjacent quarter notes on the same string at different frets. A written rest, a jump past the next beat, or a missing or conflicting declaration keeps the score in review. Note vibrato can coexist with a transition when it belongs to a different tone, even at the same sounding pitch. Vibrato on either endpoint or a shared tremolo-bar gesture in a score with transitions keeps the score in review.
 
 Regenerate and compare the fixture archives from the application root with Python's standard library.
 

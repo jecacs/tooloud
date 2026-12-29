@@ -123,6 +123,7 @@ pub(super) struct Options {
     pub marks: MarkProjection,
     pub spell_standard_tuning: bool,
     pub written_vibrato: bool,
+    pub written_transitions: bool,
     pub written_bends: bool,
 }
 
@@ -132,6 +133,7 @@ impl From<MarkProjection> for Options {
             marks,
             spell_standard_tuning: false,
             written_vibrato: false,
+            written_transitions: false,
             written_bends: false,
         }
     }
@@ -385,6 +387,7 @@ fn measure(
         marks,
         spell_standard_tuning,
         written_vibrato,
+        written_transitions,
         written_bends,
     } = options;
     let paired = source.as_ref().is_some_and(|source| source.paired);
@@ -670,7 +673,11 @@ fn measure(
                     || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
             let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
-            let by_string = marked_chord || tied_chord || written_vibrato || written_bends;
+            let by_string = marked_chord
+                || tied_chord
+                || written_vibrato
+                || written_transitions
+                || written_bends;
             let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
             if by_string && let Some(raw) = raw {
                 for tone in &raw.notes {
@@ -1084,6 +1091,69 @@ mod tests {
             dynamic: None,
             vibrato: None,
             notes,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn checked_transition_chords_follow_physical_strings_after_reader_reordering() {
+        use crate::import::{Source, parse_musicxml};
+
+        use super::super::{SCORE_PATH, alpha_tab, canonical_zip, restore_source_locations};
+
+        const SIBLING: &[u8] =
+            include_bytes!("../../../../../../tests/fixtures/import/transitions/sibling-shift.gp");
+        const UNISON: &[u8] = include_bytes!(
+            "../../../../../../tests/fixtures/import/transitions/sibling-vibrato.gp"
+        );
+        for (bytes, mode, beat, stops) in [
+            (SIBLING, "transitions", 0, [(1, 0, 76), (6, 0, 52)]),
+            (UNISON, "transitionsVibrato", 3, [(1, 0, 76), (2, 5, 76)]),
+        ] {
+            let zip = Archive::read_gp(bytes).unwrap();
+            let gpif = zip.get(SCORE_PATH).unwrap();
+            let tree = xml::read_tree(gpif).unwrap();
+            let raw = preflight::check(&tree, SourceFormat::Gp7).unwrap();
+            let mut reader = alpha_tab("gpif", &canonical_zip(gpif).unwrap(), Some(mode)).unwrap();
+            let chord = &mut reader[0].bars[0].beats[beat].notes;
+            assert_ne!(chord[0].string, 1);
+            chord.reverse();
+            assert_eq!(chord[0].string, 1);
+
+            let location = Location {
+                part: 1,
+                staff: 1,
+                voice: 1,
+                measure: 1,
+                element: beat as u32 + 1,
+            };
+            let options = Options {
+                written_transitions: true,
+                written_vibrato: mode == "transitionsVibrato",
+                ..MarkProjection::Compare.into()
+            };
+            if !options.written_vibrato {
+                let issue = score_xml(&reader, Some(&raw), MarkProjection::Compare, None)
+                    .err()
+                    .unwrap();
+                assert_eq!(issue.code, "gpFingeringConflict");
+                assert_eq!(issue.location, Some(location));
+            }
+            let mut rendered = score_xml(&reader, Some(&raw), options, None).ok().unwrap();
+            let source = Source::new(SourceFormat::Gp7, "chord.gp", bytes);
+            let mut candidate = parse_musicxml(source, rendered.xml.as_bytes());
+            restore_source_locations(&mut candidate, &mut rendered, false);
+            let score = candidate.score.unwrap();
+            let chord = &score.parts[0].staves[0].voices[&1][beat].notes;
+            assert_eq!(chord.len(), stops.len());
+            for (string, fret, midi) in stops {
+                let note = chord
+                    .iter()
+                    .find(|tone| tone.stop == Some(Stop { string, fret }))
+                    .unwrap();
+                assert_eq!(note.location, location);
+                assert_eq!(note.written.unwrap().spelled().unwrap().midi(), midi);
+            }
         }
     }
 

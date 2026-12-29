@@ -1379,3 +1379,70 @@ fn later_vibrato_completes_its_loss_between_other_techniques() {
         ]
     );
 }
+
+#[test]
+fn transition_declaration_slots_count_reused_definitions_once() {
+    let destination = r#"<Property name="HopoDestination"><Enable/></Property>"#;
+    let slide = r#"<Property name="Slide"><Flags>1</Flags></Property>"#;
+    let source = exercise("<GPVersion>7</GPVersion>", "9", "", "0")
+        .replace("<Beats>0 2 2 2</Beats>", "<Beats>0 1 1 2</Beats>")
+        .replace(
+            "<Note id=\"1\"><Properties>",
+            &format!("<Note id=\"1\"><Properties>{destination}{slide}"),
+        );
+    let exact =
+        |source: &str| inspect(source, SourceFormat::Gp7).unwrap()[0].exact_transition_declarations;
+    assert!(exact(&source));
+    for extra in [
+        destination,
+        slide,
+        r#"<Property name="HopoOrigin"><Enable/></Property>"#,
+        r#"<Property name="HopoDestination" unexpected="1"><Enable/></Property>"#,
+    ] {
+        assert!(!exact(&source.replace(slide, &format!("{slide}{extra}"))));
+    }
+    assert!(!exact(&source.replace(
+        "<Note id=\"1\">",
+        &format!("<Note id=\"7\"><Properties>{slide}</Properties></Note><Note id=\"1\">"),
+    )));
+}
+
+#[test]
+fn combined_transition_requires_a_reached_note_vibrato_declaration() {
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/import/transitions/sibling-shift.gp"
+    ));
+    let archive = crate::import::archive::Archive::read_gp(bytes).unwrap();
+    let plain = std::str::from_utf8(archive.get("Content/score.gpif").unwrap()).unwrap();
+    let qualify = |gpif: &str| {
+        let mut source = Source::new(SourceFormat::Gp7, "exercise.gp", gpif.as_bytes());
+        let raw = crate::import::gp::checked_gpif(&mut source, gpif.as_bytes()).unwrap();
+        let tracks = check(&raw, source.format).unwrap();
+        let track = &tracks[0];
+        (
+            track.exact_vibrato_declarations,
+            transition_source::links(vibrato::Container::Zip, &source, &tracks, &track.review),
+        )
+    };
+
+    let (has_width, pure) = qualify(plain);
+    assert!(!has_width);
+    let pure = pure.unwrap();
+    assert!(!pure.combined_vibrato);
+
+    let marked = plain.replace(
+        "<Note id=\"0\"><Properties>",
+        "<Note id=\"0\"><Vibrato>Wide</Vibrato><Properties>",
+    );
+    let (has_width, combined) = qualify(&marked);
+    assert!(has_width);
+    let combined = combined.unwrap();
+    assert!(combined.combined_vibrato);
+    assert_eq!(combined.links, pure.links);
+
+    let detached = marked.replace("<Notes>2 0</Notes>", "<Notes>2</Notes>");
+    let (has_width, refused) = qualify(&detached);
+    assert!(!has_width);
+    assert!(refused.is_none());
+}

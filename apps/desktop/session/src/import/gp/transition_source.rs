@@ -3,9 +3,9 @@
 use super::super::{Source, SourceFormat, xml::Node};
 use super::{
     Review,
-    preflight::{Bar, Gpif, Note, STANDARD_TUNING},
+    preflight::{Bar, Gpif, Note, STANDARD_TUNING, declarations_named},
     ties::Address,
-    transitions::{Kind, Link, location},
+    transitions::{Kind, Link, location, next_quarter},
     vibrato::{Container, Declaration as Vibrato},
 };
 use crate::import::build::IMPORTED_GUITAR_FRET_LIMIT;
@@ -14,53 +14,70 @@ use librecompose_project_core::Score;
 const NAMES: [&str; 3] = ["Slide", "HopoOrigin", "HopoDestination"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Declaration {
-    Absent,
+enum Outgoing {
     Shift,
     Legato,
-    HopoOrigin,
-    HopoDestination,
-    Invalid,
+    Hopo,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Declaration {
+    outgoing: Option<Outgoing>,
+    hopo_destination: bool,
 }
 
 impl Declaration {
-    pub(super) fn read(note: &Node, properties: &Node) -> Self {
-        let mut fields = properties.children.iter().filter(|field| {
-            field
-                .attribute("name")
-                .is_some_and(|name| NAMES.contains(&name))
-        });
-        let Some(field) = fields.next() else {
-            return Self::Absent;
-        };
-        let [child] = field.children.as_slice() else {
-            return Self::Invalid;
-        };
-        if fields.next().is_some()
-            || !plain(note)
-            || !note.has_only_attribute("id")
-            || !plain(properties)
-            || properties.has_attributes()
-            || !plain(field)
-            || field.name != "Property"
-            || !field.has_only_attribute("name")
-            || child.has_attributes()
-            || !child.children.is_empty()
-            || child.has_marked_text()
+    pub(super) fn read(note: &Node, properties: &Node) -> Option<Self> {
+        let mut fields = properties
+            .children
+            .iter()
+            .filter(|field| {
+                field
+                    .attribute("name")
+                    .is_some_and(|name| NAMES.contains(&name))
+            })
+            .peekable();
+        if fields.peek().is_some()
+            && (!plain(note)
+                || !note.has_only_attribute("id")
+                || !plain(properties)
+                || properties.has_attributes())
         {
-            return Self::Invalid;
+            return None;
         }
-        match (field.attribute("name"), child.name.as_str(), child.text()) {
-            (Some("Slide"), "Flags", "1") => Self::Shift,
-            (Some("Slide"), "Flags", "2") => Self::Legato,
-            (Some("HopoOrigin"), "Enable", "") => Self::HopoOrigin,
-            (Some("HopoDestination"), "Enable", "") => Self::HopoDestination,
-            _ => Self::Invalid,
+        let mut declaration = Self::default();
+        for field in fields {
+            let [child] = field.children.as_slice() else {
+                return None;
+            };
+            if !plain(field)
+                || field.name != "Property"
+                || !field.has_only_attribute("name")
+                || child.has_attributes()
+                || !child.children.is_empty()
+                || child.has_marked_text()
+            {
+                return None;
+            }
+            let outgoing = match (field.attribute("name"), child.name.as_str(), child.text()) {
+                (Some("Slide"), "Flags", "1") => Outgoing::Shift,
+                (Some("Slide"), "Flags", "2") => Outgoing::Legato,
+                (Some("HopoOrigin"), "Enable", "") => Outgoing::Hopo,
+                (Some("HopoDestination"), "Enable", "") if !declaration.hopo_destination => {
+                    declaration.hopo_destination = true;
+                    continue;
+                }
+                _ => return None,
+            };
+            if declaration.outgoing.replace(outgoing).is_some() {
+                return None;
+            }
         }
+        Some(declaration)
     }
 
-    pub(super) fn is_exact(self) -> bool {
-        !matches!(self, Self::Absent | Self::Invalid)
+    pub(super) fn slots(self) -> usize {
+        usize::from(self.outgoing.is_some()) + usize::from(self.hopo_destination)
     }
 }
 
@@ -69,16 +86,7 @@ fn plain(node: &Node) -> bool {
 }
 
 pub(super) fn declarations(node: &Node) -> usize {
-    usize::from(NAMES.contains(&node.name.rsplit(':').next().unwrap_or_default()))
-        + usize::from(
-            node.attribute("name")
-                .is_some_and(|name| NAMES.contains(&name)),
-        )
-        + NAMES
-            .iter()
-            .filter(|name| node.attribute(name).is_some() || node.has_qualified_attribute(name))
-            .count()
-        + node.children.iter().map(declarations).sum::<usize>()
+    declarations_named(node, &NAMES)
 }
 
 pub(super) fn is_technique(code: &str) -> bool {
@@ -134,22 +142,31 @@ pub(super) fn ordinary_quarter_bar(bar: &Bar) -> bool {
         && bar.beats.len() == 4
 }
 
+pub(super) struct Qualification {
+    pub links: Vec<Link>,
+    pub combined_vibrato: bool,
+}
+
 pub(super) fn links(
     container: Container,
     source: &Source,
     tracks: &[Gpif],
     review: &Review,
-) -> Option<Vec<Link>> {
+) -> Option<Qualification> {
     let [track] = tracks else {
         return None;
     };
     if !ordinary_track(container, source, track, review)
         || !track.exact_transition_declarations
-        || !review.losses.iter().all(|issue| is_technique(issue.code))
+        || !review.losses.iter().all(|issue| {
+            is_technique(issue.code)
+                || track.exact_vibrato_declarations && issue.code == "gpVibrato"
+        })
     {
         return None;
     }
     let mut links = Vec::new();
+    let mut combined_vibrato = false;
     for (bar_index, bar) in track.bars.iter().enumerate() {
         if !ordinary_quarter_bar(bar) {
             return None;
@@ -166,7 +183,7 @@ pub(super) fn links(
                 let string = note.physical_string(seen.len())?;
                 if note.tie.is_present()
                     || note.mark.is_some()
-                    || !matches!(note.vibrato, Vibrato::Absent)
+                    || matches!(note.vibrato, Vibrato::Invalid)
                     || note.written.is_none()
                     || note.concert.is_none()
                     || note.fret > IMPORTED_GUITAR_FRET_LIMIT
@@ -174,43 +191,59 @@ pub(super) fn links(
                 {
                     return None;
                 }
-                let kind = match note.transition {
-                    Declaration::Absent => continue,
-                    Declaration::Invalid => return None,
-                    Declaration::HopoDestination => {
-                        let previous =
-                            on_string(&bar.beats.get(index.checked_sub(1)?)?.notes, string)?;
-                        if previous.transition != Declaration::HopoOrigin {
-                            return None;
-                        }
-                        continue;
+                combined_vibrato |= note.vibrato.width().is_some();
+                let declaration = note.transition?;
+                if declaration.hopo_destination {
+                    let previous = if index == 0 {
+                        track.bars.get(bar_index.checked_sub(1)?)?.beats.get(3)?
+                    } else {
+                        bar.beats.get(index - 1)?
+                    };
+                    if on_string(&previous.notes, string)?.transition?.outgoing
+                        != Some(Outgoing::Hopo)
+                    {
+                        return None;
                     }
-                    Declaration::Shift => Kind::ShiftSlide,
-                    Declaration::Legato => Kind::LegatoSlide,
-                    Declaration::HopoOrigin => {
-                        let next = on_string(&bar.beats.get(index + 1)?.notes, string)?;
-                        if next.transition != Declaration::HopoDestination {
-                            return None;
-                        }
-                        if note.fret < next.fret {
-                            Kind::HammerOn
-                        } else {
-                            Kind::PullOff
-                        }
-                    }
+                }
+                let Some(outgoing) = declaration.outgoing else {
+                    continue;
                 };
-                let next = on_string(&bar.beats.get(index + 1)?.notes, string)?;
-                if !kind.permits(note.fret, next.fret) || links.len() == Score::MAX_TRANSITIONS {
+                let (next_measure, next_beat) =
+                    next_quarter(bar_index + 1, index + 1, track.bars.len())?;
+                let next_notes = &track
+                    .bars
+                    .get(next_measure - 1)?
+                    .beats
+                    .get(next_beat - 1)?
+                    .notes;
+                let next = on_string(next_notes, string)?;
+                let kind = match (outgoing, next.transition?.hopo_destination) {
+                    (Outgoing::Shift, false) => Kind::ShiftSlide,
+                    (Outgoing::Legato, false) => Kind::LegatoSlide,
+                    (Outgoing::Hopo, true) if note.fret < next.fret => Kind::HammerOn,
+                    (Outgoing::Hopo, true) => Kind::PullOff,
+                    _ => return None,
+                };
+                if !kind.permits(note.fret, next.fret)
+                    || !matches!(note.vibrato, Vibrato::Absent)
+                    || !matches!(next.vibrato, Vibrato::Absent)
+                    || links.len() == Score::MAX_TRANSITIONS
+                {
                     return None;
                 }
                 links.push(Link {
                     from: Address::new(location(bar_index, index + 1), string),
-                    to: Address::new(location(bar_index, index + 2), string),
+                    to: Address::new(location(next_measure - 1, next_beat), string),
                     kind,
                 });
             }
         }
     }
     links.sort_unstable_by_key(|link| link.from);
-    (!links.is_empty()).then_some(links)
+    (!links.is_empty() && combined_vibrato == track.exact_vibrato_declarations).then_some(
+        Qualification {
+            links,
+            combined_vibrato,
+        },
+    )
 }
