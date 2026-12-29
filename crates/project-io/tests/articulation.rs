@@ -34,6 +34,7 @@ fn place(quarter_offset: i64, notes: Vec<NoteContent>) -> Edit {
         offset: at(3, quarter_offset).offset(),
         value: quarter(),
         notes,
+        tremolo_bar_vibrato: None,
     }
 }
 

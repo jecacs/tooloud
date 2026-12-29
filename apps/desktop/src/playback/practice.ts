@@ -1,4 +1,4 @@
-import type { PreviewBar, PreviewHold } from "./player.ts";
+import type { PreviewBar, PreviewBarContext, PreviewHold } from "./player.ts";
 
 export const PREVIEW_SPEEDS = [25, 50, 60, 70, 80, 90, 100] as const;
 export type PreviewSpeed = (typeof PREVIEW_SPEEDS)[number];
@@ -14,7 +14,7 @@ export interface PracticeScope {
   readonly click?: PreviewClick;
 }
 
-/** Quarter beats in one full 2/4, 3/4 or 4/4 bar. */
+/** Practice pulses in one supported full bar. */
 export type BeatCount = 2 | 3 | 4;
 type BeatRow =
   readonly [number, number] | readonly [number, number, number] | readonly [number, number, number, number];
@@ -43,6 +43,14 @@ export type PracticeReceipt = PracticeScope & {
     | { readonly mode: "integral" | "compatibility"; readonly phase?: never }
     | { readonly mode: "fractional"; readonly phase: PhasePayload }
   );
+
+/** Checks whether a validated written meter can describe this count row. */
+export function practiceCountMeter(meter: PreviewBarContext["meter"] | undefined, width: BeatCount) {
+  if (!meter) return undefined;
+  if (meter.unit === 4 && meter.beats === width) return meter;
+  if (meter.unit === 8 && meter.beats === 6 && width === 2) return meter;
+  return undefined;
+}
 
 export function isPreviewSpeed(value: number): value is PreviewSpeed {
   return PREVIEW_SPEEDS.some((speed) => speed === value);

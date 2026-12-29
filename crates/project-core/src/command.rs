@@ -152,6 +152,8 @@ pub enum Command {
         value: WrittenValue,
         /// The exact ordered chord contents. An empty list places a rest.
         notes: Vec<NoteContent>,
+        /// The written gesture shared by a captured fretted attack.
+        tremolo_bar_vibrato: Option<FrettedVibrato>,
     },
     /// Adds a note to an event, so that the event becomes or extends a chord.
     /// The new note shares the event's onset and length.
@@ -207,6 +209,14 @@ pub enum Command {
     SetVibrato {
         /// The existing note to mark or clear.
         note: NoteId,
+        /// The written strength, or `None` to remove it.
+        vibrato: Option<FrettedVibrato>,
+    },
+    /// Sets, replaces or clears written tremolo-bar vibrato on an ordinary
+    /// fretted attack. Only accepted in a trusted, local [`Action::Edit`].
+    SetTremoloBarVibrato {
+        /// The existing event to mark or clear.
+        event: EventId,
         /// The written strength, or `None` to remove it.
         vibrato: Option<FrettedVibrato>,
     },
@@ -738,6 +748,11 @@ pub enum CommandResult {
         /// The note.
         note: NoteId,
     },
+    /// The attack's written tremolo-bar vibrato was set, replaced or cleared.
+    TremoloBarVibratoChanged {
+        /// The event.
+        event: EventId,
+    },
     /// A note was given a written pitch.
     WrittenPitchChanged {
         /// The note.
@@ -1068,6 +1083,8 @@ pub enum Rejection {
     ArticulationOnGrace(NoteId),
     /// Written vibrato applies only to ordinary fretted notes.
     VibratoOnGrace(NoteId),
+    /// This edit cannot assign or retain a tremolo-bar gesture on the target.
+    TremoloBarVibratoTarget,
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1287,6 +1304,8 @@ impl fmt::Display for Rejection {
             Self::VibratoOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry vibrato")
             }
+            Self::TremoloBarVibratoTarget => formatter
+                .write_str("tremolo-bar vibrato requires an ordinary sounding fretted attack"),
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")
             }

@@ -971,6 +971,7 @@ impl CommandService {
                             | Command::SetPalmMute { .. }
                             | Command::SetArticulation { .. }
                             | Command::SetVibrato { .. }
+                            | Command::SetTremoloBarVibrato { .. }
                             | Command::SetSongMetadata { .. }
                             | Command::SetSection { .. }
                     )

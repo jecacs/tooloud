@@ -760,6 +760,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Tenuto",
       "Slight vibrato",
       "Wide vibrato",
+      "Slight tremolo-bar vibrato",
+      "Wide tremolo-bar vibrato",
       "Section marker",
       "Next beat",
       "Next measure",
@@ -822,6 +824,8 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     "Tenuto",
     "Slight vibrato",
     "Wide vibrato",
+    "Slight tremolo-bar vibrato",
+    "Wide tremolo-bar vibrato",
   ]) {
     expect(await button(label).isDisabled()).toBe(true);
   }

@@ -491,6 +491,7 @@ pub enum Edit {
     SetPalmMute(PalmMuteEdit),
     SetArticulation(ArticulationEdit),
     SetVibrato(VibratoEdit),
+    SetTremoloBarVibrato(TremoloBarVibratoEdit),
     ChangeDuration {
         event: Name,
         value: Value,
@@ -793,7 +794,16 @@ pub struct VibratoEdit {
     pub vibrato: Option<Vibrato>,
 }
 
-/// A written vibrato strength on an ordinary fretted tone.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TremoloBarVibratoEdit {
+    pub event: Name,
+    /// The required string `off` clears the mark.
+    #[serde(deserialize_with = "vibrato_setting")]
+    pub vibrato: Option<Vibrato>,
+}
+
+/// A written vibrato strength on a fretted tone or attack.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Vibrato {
@@ -1094,6 +1104,9 @@ pub enum Cell {
         onset: String,
         value: Value,
         notes: Vec<NoteView>,
+        /// The written vibrato strength shared by this fretted attack.
+        #[serde(rename = "tremoloBarVibrato", skip_serializing_if = "Option::is_none")]
+        tremolo_bar_vibrato: Option<Vibrato>,
     },
     Rest {
         event: Name,

@@ -4,6 +4,10 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Tremolo-bar vibrato on Linux.** [Mark an entire attack](compatibility/tremolo-bar-vibrato.md) and set a different width on an individual tone. The shared mark survives beat and measure copies and appears in saved event details. Preview pitch stays unchanged. Existing source restrictions on imported vibrato still apply.
+
+**29 December 2026 · Compound practice on Linux.** [Count and loop full 6/8 bars](compatibility/practice-click.md) with two dotted-quarter pulses. At 120 quarter notes per minute and half speed the two pulses come 1.5 seconds apart.
+
 **29 December 2026 · Written note vibrato on Linux.** Choose [Slight or Wide on a single fretted tone](compatibility/note-vibrato.md). Check an independent chord sibling, change the width in one edit, then clear, Undo, Save and reopen. The linked staff and TAB show the same selection. Preview plays the original pitch. Scores with imported vibrato still require review.
 
 **29 December 2026 · Two GP7 voices on Linux.** Import the [two-bar GP7 exercise](../tests/fixtures/import/paired/gp7-with-rest.gp), review the omissions and open it. [Edit the note after the rest](../apps/desktop/test/import-paired.chrome.ts) in Voice 2 through the linked staff and TAB, then try Undo, Redo, Save and reopen. The [paired profile](compatibility/gp8-paired-voices.md) requires an explicit version and two complete voices on one standard acoustic guitar.
@@ -445,6 +449,8 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | S3 · Paired GP7 voices on Linux | [Edit a second voice after a written rest](compatibility/gp8-paired-voices.md) and reopen the saved score | Generated exercises cover the stated profile. Vendor exports and Apple Silicon qualification remain open |
 | 2026-12-29 | UI-03a · 2/4 practice clicks on Linux | [Count two quarter beats](compatibility/practice-click.md) and practise mixed full 2/4, 3/4 and 4/4 bars | Other meters, pickups, recording, physical audio and Apple Silicon qualification remain open |
 | 2026-12-29 | S2 · Written note vibrato on Linux | [Set, change and clear one note’s vibrato](compatibility/note-vibrato.md) and reopen the saved mark | Pitch modulation, tremolo-bar marks, editing imported vibrato and Apple Silicon qualification remain open |
+| 2026-12-29 | S2 · Written tremolo-bar vibrato on Linux | [Edit a shared gesture](compatibility/tremolo-bar-vibrato.md) and compare saved strengths | Imported gestures, pitch modulation and Apple Silicon qualification remain open |
+| 2026-12-29 | UI-03a · 6/8 practice clicks on Linux | [Practise in 6/8](compatibility/practice-click.md) alongside 2/4, 3/4 and 4/4 | Other meters, pickups, recording and physical audio remain open |
 
 For a session that ends mid-package, use this short record in the current checkpoint. Replace it when work resumes and retain the evidence links in the history above.
 

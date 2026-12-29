@@ -26,6 +26,7 @@ import {
   type PracticeScope,
   type PreviewLoop,
   type PreviewSpeed,
+  practiceCountMeter,
   type ScheduledHold,
   verifiedPractice,
 } from "./practice.ts";
@@ -71,6 +72,7 @@ interface CountPosition {
   readonly progress: 0;
   readonly countBeat: NonNullable<PlaybackState["countBeat"]>;
   readonly countTotal: NonNullable<PlaybackState["countTotal"]>;
+  readonly countMeter?: NonNullable<PlaybackState["countMeter"]>;
   readonly time?: never;
   readonly cursor?: never;
   readonly performed?: never;
@@ -91,6 +93,7 @@ interface Timeline {
   readonly scoped: boolean;
   readonly clock: PreviewClock;
   readonly clicks?: PracticeClicks;
+  readonly countMeter?: NonNullable<PlaybackState["countMeter"]>;
   readonly tokens?: {
     readonly bars: readonly number[];
     readonly context: readonly (readonly number[])[] | undefined;
@@ -281,7 +284,14 @@ export class PreviewTransport {
     if (clicks?.count.length && nowFrame < this.origin) {
       const beat = clicks.count.findLastIndex(({ start }) => nowFrame >= this.lead + start) + 1;
       if (!this.connected) this.attach(checkOutput);
-      return { bar: null, progress: 0, countBeat: COUNT_BEATS[beat] ?? 0, countTotal: clicks.countTotal };
+      const { countMeter } = this.timeline;
+      return {
+        bar: null,
+        progress: 0,
+        countBeat: COUNT_BEATS[beat] ?? 0,
+        countTotal: clicks.countTotal,
+        ...(countMeter ? { countMeter } : {}),
+      };
     }
     const position = this.position(clock.atElapsed(elapsed), elapsed, nowFrame >= this.origin);
     if (!this.connected) this.attach(checkOutput);
@@ -656,6 +666,10 @@ export function transportFor(
       : undefined;
   let cursor = validCursor(preview.cursor, bars);
   let contexts = validContexts(preview.context, bars);
+  // Count uses the first-pass row even when recurring display tokens are unavailable.
+  const countMeter = clicks?.count.length
+    ? practiceCountMeter(contexts?.[firstBar]?.meter, clicks.countTotal)
+    : undefined;
   let tokens: Timeline["tokens"];
   if (phase && projection) {
     tokens = {
@@ -696,6 +710,7 @@ export function transportFor(
     scoped: received !== undefined,
     clock: new PreviewClock(length, projection),
     ...(clicks ? { clicks } : {}),
+    ...(countMeter ? { countMeter } : {}),
     cursor,
     contexts,
     ...(tokens ? { tokens } : {}),

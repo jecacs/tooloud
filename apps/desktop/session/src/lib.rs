@@ -942,6 +942,12 @@ impl Session {
                 note: self.note(note)?,
                 vibrato: vibrato.map(Into::into),
             },
+            Edit::SetTremoloBarVibrato(TremoloBarVibratoEdit { event, vibrato }) => {
+                Command::SetTremoloBarVibrato {
+                    event: self.event(event)?,
+                    vibrato: vibrato.map(Into::into),
+                }
+            }
             Edit::ChangeDuration { event, value } => Command::ChangeDuration {
                 event: EventRef::Existing(self.event(event)?),
                 value: written_value(*value)?,

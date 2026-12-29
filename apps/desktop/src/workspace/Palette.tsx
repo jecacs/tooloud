@@ -20,11 +20,13 @@ import {
   type TechniqueKind,
   techniqueEdit,
   tieGesture,
+  tremoloBarVibratoGesture,
   VIBRATO,
   vibratoGesture,
   voiceNumbers,
 } from "../editor/editor.ts";
 import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
+import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
@@ -34,6 +36,7 @@ import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
 const vibratoGlyphs = { slight: "slightVibrato", wide: "wideVibrato" } as const;
+const tremoloBarGlyphs = { slight: "slightTremoloBarVibrato", wide: "wideTremoloBarVibrato" } as const;
 const vibratoStrengths = Object.keys(VIBRATO) as FrettedVibrato[];
 const techniqueGlyphs = {
   dead: "dead",
@@ -609,6 +612,22 @@ export function Palette({
                   }}
                 >
                   <PaletteGlyph name={vibratoGlyphs[strength]} />
+                </Tool>
+              );
+            })}
+            {vibratoStrengths.map((strength) => {
+              const gesture = tremoloBarVibratoGesture(state, strength);
+              return (
+                <Tool
+                  key={strength}
+                  label={TREMOLO_BAR_VIBRATO[strength]}
+                  pressed={!state.range && !!note && cell.kind === "notes" && cell.tremoloBarVibrato === strength}
+                  disabled={beatBlocked || !techniqueReady || gesture === null}
+                  onUse={() => {
+                    if (gesture) perform(gesture)();
+                  }}
+                >
+                  <PaletteGlyph name={tremoloBarGlyphs[strength]} />
                 </Tool>
               );
             })}

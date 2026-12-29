@@ -784,6 +784,12 @@ struct EventRecord {
     at: Position,
     rhythm: Rhythm,
     notes: List<NoteRecord, { Event::MAX_NOTES }>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "VibratoRecord::present"
+    )]
+    tremolo_bar_vibrato: Option<VibratoRecord>,
 }
 
 impl EventRecord {
@@ -793,6 +799,7 @@ impl EventRecord {
             at: event.position().into(),
             rhythm: event.written_value().into(),
             notes: List::map_from(event.notes(), NoteRecord::from_note)?,
+            tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(VibratoRecord),
         })
     }
 
@@ -800,15 +807,12 @@ impl EventRecord {
         let id = EventId::from_bytes(self.id.0)?;
         let at = self.at.into_position()?;
         let rhythm = self.rhythm.into_written()?;
-        if self.notes.0.is_empty() {
-            return Ok(Event::rest(id, at, rhythm)?);
-        }
-        Ok(Event::chord(
-            id,
-            at,
-            rhythm,
-            self.notes.unpack(NoteRecord::into_note)?,
-        )?)
+        let event = if self.notes.0.is_empty() {
+            Event::rest(id, at, rhythm)?
+        } else {
+            Event::chord(id, at, rhythm, self.notes.unpack(NoteRecord::into_note)?)?
+        };
+        Ok(event.with_tremolo_bar_vibrato(self.tremolo_bar_vibrato.map(|width| width.0)))
     }
 }
 
@@ -923,7 +927,7 @@ impl ArticulationRecord {
 
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
-struct VibratoRecord(#[serde(with = "VibratoKind")] FrettedVibrato);
+pub(crate) struct VibratoRecord(#[serde(with = "VibratoKind")] pub FrettedVibrato);
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "FrettedVibrato", rename_all = "snake_case")]
@@ -933,7 +937,9 @@ enum VibratoKind {
 }
 
 impl VibratoRecord {
-    fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Self>, D::Error> {
+    pub(crate) fn present<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
         Self::deserialize(deserializer).map(Some)
     }
 }
@@ -1250,6 +1256,7 @@ mod tests {
                 offset: fixture::at(3, quarter).offset(),
                 value: fixture::quarter(),
                 notes: vec![content],
+                tremolo_bar_vibrato: None,
             })
             .collect();
         let request = |project: &Project, operation, commands| Request {
@@ -1632,6 +1639,83 @@ mod tests {
         assert!(matches!(
             load(&marked(r#""vibrato":"wid\u0065""#)),
             Err(Error::Invalid("noncanonical snapshot"))
+        ));
+    }
+
+    #[test]
+    fn snapshot_tremolo_bar_vibrato_is_strict_and_separate_from_note_vibrato() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#""stop":[1,0],"written":null}]}"#;
+        assert!(wire.contains(plain));
+        let load =
+            |content: &str| Snapshot::load(content.as_bytes().to_vec(), digest(content.as_bytes()));
+        for (strength, expected) in [
+            ("slight", FrettedVibrato::Slight),
+            ("wide", FrettedVibrato::Wide),
+        ] {
+            let marked = format!(
+                r#""stop":[1,0],"written":null,"vibrato":"slight"}}],"tremolo_bar_vibrato":"{strength}"}}"#
+            );
+            let content = wire.replacen(plain, &marked, 1);
+            let restored = load(&content).unwrap();
+            assert_eq!(restored.payload.as_ref(), content.as_bytes());
+            let event =
+                &restored.project.score().unwrap().parts()[0].staves()[0].voices()[0].events()[0];
+            assert_eq!(event.id(), fixture::g1_event());
+            assert_eq!(event.tremolo_bar_vibrato(), Some(expected));
+            assert_eq!(
+                restored
+                    .project
+                    .describe_note(fixture::g1())
+                    .unwrap()
+                    .vibrato(),
+                Some(FrettedVibrato::Slight)
+            );
+        }
+        for fields in [
+            r#""tremolo_bar_vibrato":null"#,
+            r#""tremolo_bar_vibrato":false"#,
+            r#""tremolo_bar_vibrato":0"#,
+            r#""tremolo_bar_vibrato":["slight"]"#,
+            r#""tremolo_bar_vibrato":{"slight":true}"#,
+            r#""tremolo_bar_vibrato":"off""#,
+            r#""tremolo_bar_vibrato":"unknown""#,
+            r#""tremolo_bar_vibrato":"slight","tremolo_bar_vibrato":"wide""#,
+        ] {
+            let changed = format!("{},{fields}}}", &plain[..plain.len() - 1]);
+            assert!(
+                matches!(
+                    load(&wire.replacen(plain, &changed, 1)),
+                    Err(Error::Json(_))
+                ),
+                "{fields}"
+            );
+        }
+        let escaped = r#""stop":[1,0],"written":null}],"tremolo_bar_vibrato":"wid\u0065"}"#;
+        assert!(matches!(
+            load(&wire.replacen(plain, escaped, 1)),
+            Err(Error::Invalid("noncanonical snapshot"))
+        ));
+        let rest = wire.replacen(
+            r#""notes":[]}"#,
+            r#""notes":[],"tremolo_bar_vibrato":"wide"}"#,
+            1,
+        );
+        assert_ne!(rest, wire);
+        assert!(matches!(
+            load(&rest),
+            Err(Error::Structure(StructureError::InvalidTremoloBarVibrato(
+                _
+            )))
+        ));
+        let dead =
+            r#""stop":[1,0],"written":null,"articulation":"dead"}],"tremolo_bar_vibrato":"wide"}"#;
+        assert!(matches!(
+            load(&wire.replacen(plain, dead, 1)),
+            Err(Error::Structure(StructureError::InvalidTremoloBarVibrato(
+                _
+            )))
         ));
     }
 }

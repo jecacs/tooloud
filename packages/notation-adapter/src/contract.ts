@@ -75,6 +75,8 @@ export type Cell =
       readonly onset: Exact;
       readonly value: WrittenValue;
       readonly notes: readonly NoteView[];
+      /** Written tremolo-bar vibrato of the whole attack. An absent value means off. */
+      readonly tremoloBarVibrato?: FrettedVibrato;
     }
   | { readonly kind: "rest"; readonly event: Name; readonly onset: Exact; readonly value: WrittenValue }
   /** Empty time. It keeps room on the page and stands for nothing in the project. */

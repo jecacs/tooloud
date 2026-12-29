@@ -79,6 +79,7 @@ fn place(
         offset,
         value: quarter(),
         notes,
+        tremolo_bar_vibrato: None,
     }
 }
 
@@ -958,6 +959,7 @@ fn budget_refusal_precedes_publication_and_the_maximum_batch_recovers() {
                 .unwrap(),
             value: WrittenValue::new(NoteValue::Sixteenth, 0).unwrap(),
             notes: if event < 60 { chord.clone() } else { vec![] },
+            tremolo_bar_vibrato: None,
         })
         .collect();
     let mut over = maximum.clone();

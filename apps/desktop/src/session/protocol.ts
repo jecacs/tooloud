@@ -105,6 +105,7 @@ export type Edit =
   | { readonly do: "setLetRing"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setPalmMute"; readonly note: Name; readonly enabled: boolean }
   | { readonly do: "setVibrato"; readonly note: Name; readonly vibrato: FrettedVibrato | "off" }
+  | { readonly do: "setTremoloBarVibrato"; readonly event: Name; readonly vibrato: FrettedVibrato | "off" }
   | {
       readonly do: "setArticulation";
       readonly note: Name;
@@ -334,6 +335,7 @@ export interface SavedNoteFacts extends SavedLocation {
 
 export interface SavedEventFacts extends SavedLocation {
   readonly noteCount: number;
+  readonly tremoloBarVibrato?: FrettedVibrato;
 }
 
 export interface SavedChange<T> {

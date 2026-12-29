@@ -109,6 +109,7 @@ fn place(
         offset,
         value,
         notes,
+        tremolo_bar_vibrato: None,
     }
 }
 
@@ -873,6 +874,7 @@ fn invalid_overlap_voice_offsets_and_note_counts_make_no_edit() {
                 offset: LocalOffset::ZERO,
                 value: quarter(),
                 notes: vec![],
+                tremolo_bar_vibrato: None,
             },
             Rejection::UnknownVoice(missing),
         ),

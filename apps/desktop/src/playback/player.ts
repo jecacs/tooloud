@@ -83,6 +83,7 @@ export interface PlaybackState {
   readonly compatibility?: true;
   readonly countBeat?: 0 | 1 | 2 | 3 | 4;
   readonly countTotal?: BeatCount;
+  readonly countMeter?: NonNullable<PreviewMeter>;
 }
 
 type Timer = ReturnType<typeof setTimeout>;

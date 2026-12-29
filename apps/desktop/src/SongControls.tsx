@@ -46,7 +46,7 @@ export function Transport({
 }) {
   const playback = useSyncExternalStore(editor.subscribePlayback, editor.playback);
   const { phase, cursor, progress, loop, loopTarget, speed, compatibility, countIn, metronome } = playback;
-  const { countBeat, countTotal } = playback;
+  const { countBeat, countTotal, countMeter } = playback;
   const counting = countBeat !== undefined;
   const follow = useSyncExternalStore(editor.subscribeFollow, () => editor.follow());
   const following = follow?.enabled ?? false;
@@ -84,17 +84,14 @@ export function Transport({
       ? followScore.measures.find(({ number }) => number === bar)
       : undefined;
   const displayedBar = active ? bar : position;
-  const meter = performed
-    ? performed.meter
-    : (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
-  const meterKnown = counting || meter !== undefined;
-  const meterLabel = counting
-    ? `${countTotal}/4`
-    : meter === undefined
-      ? "Meter unavailable"
-      : meter === null
-        ? "Unmetered"
-        : `${meter.beats}/${meter.unit}`;
+  const meter = counting
+    ? countMeter
+    : performed
+      ? performed.meter
+      : (score?.measures.find(({ number }) => number === displayedBar) ?? followedBar)?.meter;
+  const meterKnown = meter !== undefined;
+  const meterLabel =
+    meter === undefined ? "Meter unavailable" : meter === null ? "Unmetered" : `${meter.beats}/${meter.unit}`;
   const meterName = counting ? "Count-in meter" : "Meter";
   const tempo = performed?.quarterTempo ?? state?.page.constantQuarterTempo;
   const tempoLabel =

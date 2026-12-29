@@ -108,7 +108,7 @@ fn vibrato_replaces_and_clears_one_tone_without_changing_the_played_music() {
     assert_eq!(service.snapshot(), &muted);
 }
 
-fn guitar(events: Vec<Event>, graces: Vec<GraceEvent>) -> Part {
+pub(super) fn guitar(events: Vec<Event>, graces: Vec<GraceEvent>) -> Part {
     Part::new(
         part_id(GUITAR),
         InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
@@ -129,7 +129,7 @@ fn plain() -> FrettedNote {
     FrettedNote::new(pitch(Step::E, 4), fingering(1, 0))
 }
 
-fn assemble(events: Vec<Event>, ties: Vec<Tie>) -> Result<Project, StructureError> {
+pub(super) fn assemble(events: Vec<Event>, ties: Vec<Tie>) -> Result<Project, StructureError> {
     let score = Score::new([guitar(events, vec![])])
         .unwrap()
         .with_ties(ties)
@@ -142,7 +142,7 @@ fn assemble(events: Vec<Event>, ties: Vec<Tie>) -> Result<Project, StructureErro
 }
 
 #[track_caller]
-fn reject_edit(
+pub(super) fn reject_edit(
     service: &mut CommandService,
     commands: Vec<Command>,
     command: usize,
@@ -239,6 +239,7 @@ fn vibrato_validates_assembled_and_placed_content() {
         offset: local(0, 1),
         value: written(NoteValue::Quarter),
         notes: vec![NoteContent::Fretted(note)],
+        tremolo_bar_vibrato: None,
     };
     let start = passage();
     let mut service = open(&start);
@@ -345,7 +346,7 @@ fn vibrato_refuses_nonordinary_and_other_instrument_targets_atomically() {
     }
 }
 
-fn tie_events(marked: Option<u128>) -> Vec<Event> {
+pub(super) fn tie_events(marked: Option<u128>) -> Vec<Event> {
     (1..=2)
         .map(|event| {
             let at = at(1, event as i64 - 1, 1);
@@ -496,6 +497,7 @@ fn vibrato_survives_fretted_edits_copying_and_sibling_deletion() {
                 offset: local(2, 1),
                 value: written(NoteValue::Eighth),
                 notes: source_notes.clone(),
+                tremolo_bar_vibrato: None,
             },
         ],
     )

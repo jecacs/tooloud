@@ -23,7 +23,7 @@ The command changes one existing note under the current revision. Repeating its 
 
 If you switch tabs before the editor sends a queued vibrato change, the change expires. Once the editor sends it, wait for the result before switching or closing that score. If the editor asks about a missing reply, Enter retries the same operation. Escape ends the prompt and checks the current score. A change already accepted by the project may still appear.
 
-This edit is local to the score editor. It grants no new automation rights. Tremolo-bar vibrato belongs to a different musical gesture. A GP6 or GP7 file declaring vibrato remains subject to [import review](gp-diagnostics.md#vibrato). The editor cannot recover all authored occurrences from a track summary.
+This edit is local to the score editor. It grants no new automation rights. [Tremolo-bar vibrato](tremolo-bar-vibrato.md) belongs to the whole attack and can coexist with a note mark. A GP6 or GP7 file declaring vibrato remains subject to [import review](gp-diagnostics.md#vibrato). The editor cannot recover all authored occurrences from a track summary.
 
 ## File compatibility
 

@@ -596,6 +596,7 @@ fn cells<'a>(
                         .iter()
                         .filter_map(|note| notes.get(&note.id()).cloned())
                         .collect(),
+                    tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(Vibrato::from),
                 }
             };
             TimedCell {

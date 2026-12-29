@@ -184,6 +184,27 @@ describe("saved version replies", () => {
     }
   });
 
+  it("accepts absent and marked event details and rejects an invalid or stray optional field", () => {
+    const plain = { ...eventFacts, noteCount: 2 };
+    const marked = { ...plain, tremoloBarVibrato: "wide" };
+    const withEvent = (after: object) => ({
+      ...diff,
+      notes: empty,
+      events: { ...empty, changed: 1, sample: [{ id: entity(10), before: plain, after }] },
+    });
+    expect(checkedSavedVersionReply(compare, withEvent(marked))).toMatchObject({
+      events: { sample: [{ before: plain, after: marked }] },
+    });
+    for (const invalid of [
+      { ...plain, gesture: "wide" },
+      { ...marked, gesture: "wide" },
+      { ...marked, noteCount: 0 },
+      ...[null, undefined, "off", "Wide", false, 1].map((tremoloBarVibrato) => ({ ...plain, tremoloBarVibrato })),
+    ]) {
+      expect(checkedSavedVersionReply(compare, withEvent(invalid))).toBeNull();
+    }
+  });
+
   it("requires a real first, continuation and terminal page with an unchanged head at the same revision", () => {
     expect(checkedSavedVersionReply(request, page(0))).toEqual(page(0));
     expect(checkedSavedVersionReply(request, page(1))).toEqual(page(1));

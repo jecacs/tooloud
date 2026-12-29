@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, path::Path};
 
 use librecompose_project_core::{
-    CommandService, EventId, MeasurePosition, NoteDescription, NoteId, OperationId, Project,
-    Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch, VoiceSlot,
+    CommandService, EventId, FrettedVibrato, MeasurePosition, NoteDescription, NoteId, OperationId,
+    Project, Receipt as CoreReceipt, Request as CoreRequest, SessionId, SpelledPitch, VoiceSlot,
     WrittenValue,
 };
 
@@ -31,7 +31,7 @@ pub struct SavedVersion {
 pub struct VersionDiff {
     /// Stable source notes added, removed or changed, including pitch spelling and stop.
     pub notes: Vec<NoteChange>,
-    /// Inserted, removed and structurally changed events, including rests and chords.
+    /// Inserted, removed and changed written events, including rests and chords.
     pub events: Vec<EventChange>,
     /// Whether the measure grid, performance form or tempo differs.
     pub timeline_changed: bool,
@@ -78,6 +78,8 @@ pub struct WrittenEvent {
     pub value: WrittenValue,
     /// Notes in chord order. Empty denotes a rest.
     pub notes: Vec<NoteId>,
+    /// Written tremolo-bar gesture shared by this fretted event, if present.
+    pub tremolo_bar_vibrato: Option<FrettedVibrato>,
 }
 
 /// Exact recovery candidate observed under this writer generation.
@@ -994,6 +996,7 @@ fn written_events(
                             at: event.position(),
                             value: event.written_value(),
                             notes,
+                            tremolo_bar_vibrato: event.tremolo_bar_vibrato(),
                         },
                     );
                 }

@@ -243,6 +243,7 @@ fn copying_carries_let_ring_under_fresh_identities_and_delete_undo_restores_it()
                 offset: local(2, 1),
                 value: written(NoteValue::Quarter),
                 notes: contents.clone(),
+                tremolo_bar_vibrato: None,
             },
         ],
     )
@@ -497,6 +498,7 @@ fn marking_preserves_an_override_and_a_pitch_preserving_retune_can_drop_it() {
             offset: local(0, 1),
             value: written(NoteValue::Quarter),
             notes: vec![NoteContent::Fretted(fretted)],
+            tremolo_bar_vibrato: None,
         }]),
     );
     let Outcome::Edited { results, .. } = receipt.outcome else {

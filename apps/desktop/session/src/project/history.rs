@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use super::ProjectResult;
 use crate::{
-    Answer, CallError, Host, Pitch, Stop, Value, check_revision, documents::closed_session,
-    revision,
+    Answer, CallError, Host, Pitch, Stop, Value, Vibrato, check_revision,
+    documents::closed_session, revision,
 };
 
 const PAGE_SIZE: u16 = 20;
@@ -302,6 +302,8 @@ struct EventFacts {
     #[serde(flatten)]
     location: Location,
     note_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tremolo_bar_vibrato: Option<Vibrato>,
 }
 
 impl EventFacts {
@@ -309,6 +311,7 @@ impl EventFacts {
         Self {
             location: Location::new(event.voice, event.at, event.value, bars),
             note_count: event.notes.len(),
+            tremolo_bar_vibrato: event.tremolo_bar_vibrato.map(Vibrato::from),
         }
     }
 }

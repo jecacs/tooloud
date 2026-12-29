@@ -121,7 +121,11 @@ function noteFacts(value: unknown): value is SavedNoteFacts {
 }
 
 function eventFacts(value: unknown): value is SavedEventFacts {
-  return record(value) && Object.keys(value).length === 7 && location(value) && integer(value.noteCount, 0, 128);
+  if (!record(value) || !location(value) || !integer(value.noteCount, 0, 128)) return false;
+  const count = Object.keys(value).length;
+  if (!Object.hasOwn(value, "tremoloBarVibrato")) return count === 7;
+  const { tremoloBarVibrato } = value;
+  return count === 8 && value.noteCount > 0 && (tremoloBarVibrato === "slight" || tremoloBarVibrato === "wide");
 }
 
 function changes<T>(value: unknown, facts: (fact: unknown) => fact is T): value is SavedChanges<T> {

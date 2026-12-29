@@ -304,7 +304,7 @@ Try changing the fret, duplicating the bar and clearing the mark in the copy. Th
 
 ## Practise a passage
 
-For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a loop of full 2/4, 3/4 or 4/4 bars. The first bar sets the count of two, three or four. Only the first pass has a count-in. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
+For a one-bar lead-in, turn on **Count-in** in the preview display. For a steady beat during playback, turn on **Metronome**. In smaller windows both choices are under **Practice tools**. Try the [two switches together](../../docs/compatibility/practice-click.md) over a loop of full 2/4, 3/4, 4/4 or 6/8 bars. The first bar sets the count. In 6/8, count two dotted quarters. In the other supported meters, count quarter notes. Only the first pass has a count-in. Count-in needs one of these meters in the first bar that plays, and Metronome needs one in every bar that plays. Stop before changing either choice.
 
 To slow a score, stop playback and choose **Preview speed** beside Loop. Try **50%** in bar 1 of **Guitar duo, 20 bars**. Both parts keep their pitch. The second attack on Guitar 2 comes one second after the first. At **100%** it comes after half a second. Each open tab keeps its own choice. Reopening starts at 100%. See [practice speed and timing limits](../../docs/compatibility/practice-speed.md).
 
@@ -331,6 +331,10 @@ Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mar
 ## Write vibrato on a note
 
 Select a fretted note in the staff or TAB. Choose **Slight vibrato** or **Wide vibrato** in **Playing techniques**. Choose the active width again to clear it. The Track inspector identifies the selected tone’s technique. [Try the second voice](../../docs/compatibility/note-vibrato.md#try-it-on-the-second-voice) and check that another attack at the same fret stays unchanged. Preview keeps the original pitch.
+
+## Write vibrato on the entire attack
+
+Choose one tone of a fretted chord. In **Playing techniques**, set **Slight tremolo-bar vibrato** or **Wide tremolo-bar vibrato**. Select a different string in the chord to see the same shared gesture. [Compare two saved widths](../../docs/compatibility/tremolo-bar-vibrato.md#try-it-on-a-chord) and check that only the event changed. Preview keeps the original pitch.
 
 ## Select written beats
 

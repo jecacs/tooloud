@@ -11,6 +11,7 @@ import {
 } from "../session/protocol.ts";
 import { DYNAMICS } from "./dynamics.ts";
 import type { RestoreSelection } from "./saved-versions.ts";
+import { eligibleTremoloBarAttack } from "./tremolo-bar.ts";
 import { pitchMidi, validPitch } from "./tuning.ts";
 
 const MAX_RESTORE_BARS = 16;
@@ -149,14 +150,18 @@ function projectedNote(note: NoteView, instrument: Instrument): boolean {
 
 function projectedCell(cell: Cell, instrument: Instrument): boolean {
   if (!cell || !onset(cell.onset) || !projectedValue(cell.value)) return false;
-  if (cell.kind === "space") return true;
+  const marked = Object.hasOwn(cell, "tremoloBarVibrato");
+  if (cell.kind === "space") return !marked;
   if (!named(cell.event)) return false;
   return (
-    cell.kind === "rest" ||
+    (cell.kind === "rest" && !marked) ||
     (cell.kind === "notes" &&
       Array.isArray(cell.notes) &&
       integer(cell.notes.length, 1, 128) &&
-      projectedArray(cell.notes, (note) => projectedNote(note, instrument)))
+      projectedArray(cell.notes, (note) => projectedNote(note, instrument)) &&
+      (!marked ||
+        ((cell.tremoloBarVibrato === "slight" || cell.tremoloBarVibrato === "wide") &&
+          eligibleTremoloBarAttack(cell.notes, instrument))))
   );
 }
 

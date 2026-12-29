@@ -26,11 +26,15 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
         ),
         CommandError::Rejected { reason, .. } => rejection(reason),
         CommandError::Invalid(StructureError::VibratoOnGrace(_)) => vibrato_on_grace(),
+        CommandError::Invalid(StructureError::InvalidTremoloBarVibrato(_)) => {
+            tremolo_bar_vibrato_target()
+        }
         CommandError::Invalid(
             error @ (StructureError::TiePitchMismatch { .. }
             | StructureError::InvalidTieAdjacency { .. }
             | StructureError::DeadTie(_)
-            | StructureError::VibratoTie(_)),
+            | StructureError::VibratoTie(_)
+            | StructureError::TremoloBarVibratoTie(_)),
         ) => invalid_tie(error),
         _ => refuse("notAccepted", "The score did not accept this change."),
     }
@@ -80,6 +84,7 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
             "Choose a fretted note with written duration for this articulation.",
         ),
         Rejection::VibratoOnGrace(_) => vibrato_on_grace(),
+        Rejection::TremoloBarVibratoTarget => tremolo_bar_vibrato_target(),
         Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::UnknownNote(_) => refuse("unknownNote", "This note is no longer in the score."),
         Rejection::UnknownEvent(_) => refuse(
@@ -125,6 +130,13 @@ fn vibrato_on_grace() -> Refusal {
     )
 }
 
+fn tremolo_bar_vibrato_target() -> Refusal {
+    refuse(
+        "tremoloBarVibratoTarget",
+        "Tremolo-bar vibrato needs a fretted attack with a sounding note. Clear the mark before deleting its last sounding note or making it Dead.",
+    )
+}
+
 fn invalid_tie(error: &StructureError) -> Refusal {
     match error {
         StructureError::DeadTie(_) => refuse(
@@ -134,6 +146,10 @@ fn invalid_tie(error: &StructureError) -> Refusal {
         StructureError::VibratoTie(_) => refuse(
             "vibratoTie",
             "Clear vibrato before tying this note. Remove the tie before applying vibrato.",
+        ),
+        StructureError::TremoloBarVibratoTie(_) => refuse(
+            "tremoloBarVibratoTie",
+            "Clear tremolo-bar vibrato before tying a note in this attack. Remove its ties before applying tremolo-bar vibrato.",
         ),
         StructureError::TiePitchMismatch { .. } => refuse(
             "tiePitchMismatch",

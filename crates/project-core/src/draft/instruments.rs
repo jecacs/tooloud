@@ -206,7 +206,8 @@ impl Draft<'_> {
                         event.written_value(),
                         new_notes,
                     )
-                    .map_err(Rejection::Value)?;
+                    .map_err(Rejection::Value)?
+                    .with_tremolo_bar_vibrato(event.tremolo_bar_vibrato());
                     new_events.push(replaced);
                 } else {
                     new_events.push(event.clone());

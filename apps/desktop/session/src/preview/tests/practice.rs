@@ -509,17 +509,18 @@ fn scoped_click(
 fn click_meter_refusal(bar: usize) -> Value {
     json!({"error":{
         "reason":"previewClickMeter",
-        "message":format!("Bar {bar} needs an explicit, full 2/4, 3/4 or 4/4 measure for practice clicks. Choose another start or range.")
+        "message":format!("Bar {bar} needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.")
     }})
 }
 
 #[test]
-fn click_needs_an_explicit_full_two_three_or_four_quarter_bar() {
+fn click_needs_an_explicit_full_bar_in_a_supported_meter() {
     use librecompose_project_core::MeasureKind;
 
     let meter = TimeSignature::COMMON_TIME;
     let two_four = TimeSignature::new(2, 4).unwrap();
     let three_four = TimeSignature::new(3, 4).unwrap();
+    let six_eight = TimeSignature::new(6, 8).unwrap();
     let length = |n| OrdinaryLength::new(q(n).quarters()).unwrap();
     let notes = voice(
         1,
@@ -537,15 +538,16 @@ fn click_needs_an_explicit_full_two_three_or_four_quarter_bar() {
         Measure::pickup(bar(1), length(3), meter).unwrap(),
         Measure::pickup(bar(1), length(2), three_four).unwrap(),
         Measure::pickup(bar(1), length(1), two_four).unwrap(),
+        Measure::pickup(bar(1), length(2), six_eight).unwrap(),
         Measure::with_meter(bar(1), length(3), meter, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(2), three_four, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(4), three_four, MeasureKind::Regular).unwrap(),
         Measure::with_meter(bar(1), length(1), two_four, MeasureKind::Regular).unwrap(),
+        Measure::with_meter(bar(1), length(2), six_eight, MeasureKind::Regular).unwrap(),
         // As long as a full 4/4 bar.
         metered(2, 2),
         metered(8, 8),
         // As long as a full 3/4 bar.
-        metered(6, 8),
         metered(12, 16),
         // As long as a full 2/4 bar.
         metered(1, 2),
@@ -554,6 +556,7 @@ fn click_needs_an_explicit_full_two_three_or_four_quarter_bar() {
         metered(3, 2),
         metered(3, 8),
         metered(5, 4),
+        metered(9, 8),
     ] {
         let timeline = Timeline::new([measure]).unwrap();
         let (mut host, page) = open(short_score(timeline, std::slice::from_ref(&notes), &[]), 1);
@@ -571,9 +574,9 @@ fn click_needs_an_explicit_full_two_three_or_four_quarter_bar() {
 fn count_only_admits_a_later_unsupported_meter_and_an_unsupported_prefix() {
     let common_time = TimeSignature::COMMON_TIME;
     let timeline = Timeline::new([
-        Measure::with_time_signature(bar(1), TimeSignature::new(2, 4).unwrap()),
-        // As long as a 3/4 bar.
-        Measure::with_time_signature(bar(2), TimeSignature::new(6, 8).unwrap()),
+        Measure::with_time_signature(bar(1), TimeSignature::new(6, 8).unwrap()),
+        // Same duration as a full 6/8 bar.
+        Measure::with_time_signature(bar(2), TimeSignature::new(12, 16).unwrap()),
         Measure::with_time_signature(bar(3), common_time),
     ])
     .unwrap();
@@ -586,8 +589,8 @@ fn count_only_admits_a_later_unsupported_meter_and_an_unsupported_prefix() {
     );
     let (mut host, page) = open(short_score(timeline, &[notes], &[]), 3);
     for (rate, first, third) in [
-        (44_100, [0, 22_050], [110_250, 132_300, 154_350, 176_400]),
-        (48_000, [0, 24_000], [120_000, 144_000, 168_000, 192_000]),
+        (44_100, [0, 33_075], [132_300, 154_350, 176_400, 198_450]),
+        (48_000, [0, 36_000], [144_000, 168_000, 192_000, 216_000]),
     ] {
         for through in [None, Some(2)] {
             let count = scoped_click(&mut host, &page, rate, 1, through, "countIn");
@@ -684,6 +687,73 @@ fn mixed_full_meters_click_in_performed_order_from_every_start() {
                 None => scoped(&mut host, &page, rate, 100, 3, Some(3)),
             };
             assert_eq!(silent["error"]["reason"], "previewSilentLoop", "{silent}");
+        }
+    }
+}
+
+#[test]
+fn a_silent_six_eight_bar_can_start_a_mixed_playable_range() {
+    let timeline = Timeline::new([
+        Measure::with_time_signature(bar(1), TimeSignature::new(3, 4).unwrap()),
+        Measure::with_time_signature(bar(2), TimeSignature::new(6, 8).unwrap()),
+        Measure::with_time_signature(bar(3), TimeSignature::new(2, 4).unwrap()),
+        Measure::with_time_signature(bar(4), TimeSignature::COMMON_TIME),
+    ])
+    .unwrap();
+    let notes = voice(
+        1,
+        [
+            event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)]),
+            event(2, 3, 0, NoteValue::Quarter, &[pitched(2, Step::G)]),
+        ],
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 4);
+    // At 120 QPM and 48 kHz, the silent 6/8 starts three quarters into the score.
+    let reply = scoped_click(&mut host, &page, 48_000, 2, Some(4), "both");
+    let plan = &reply["ok"];
+    assert_eq!(plan["practice"]["first"], 1, "{reply}");
+    assert_eq!(plan["practice"]["beatCounts"], json!([2, 2, 4]));
+    assert_eq!(
+        plan["practice"]["beats"],
+        json!([
+            [72_000, 108_000],
+            [144_000, 168_000],
+            [192_000, 216_000, 240_000, 264_000]
+        ])
+    );
+    assert_eq!(plan["context"][1]["meter"], json!({"beats":6,"unit":8}));
+    let count = scoped_click(&mut host, &page, 48_000, 2, None, "countIn");
+    assert_eq!(count["ok"]["practice"]["beats"], json!([[72_000, 108_000]]));
+    assert_eq!(count["ok"]["practice"]["beatCounts"], json!([2]));
+    let silent = scoped_click(&mut host, &page, 48_000, 2, Some(2), "both");
+    assert_eq!(silent["error"]["reason"], "previewSilentLoop");
+}
+
+#[test]
+fn six_eight_projects_the_second_pulse_through_an_earlier_tempo_cut() {
+    let tempo = [(0, 120), (1, 60)].map(|(at, tempo)| {
+        TempoChange::new(q(at), TempoMark::quarter(q(tempo).quarters()).unwrap())
+    });
+    let meter = TimeSignature::new(6, 8).unwrap();
+    let timeline = Timeline::new([Measure::with_time_signature(bar(1), meter)])
+        .unwrap()
+        .with_tempo(TempoMap::new(tempo).unwrap());
+    let notes = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let (mut host, page) = open(short_score(timeline, &[notes], &[]), 1);
+    for (rate, second, end) in [(44_100, 44_100, 110_250), (48_000, 48_000, 120_000)] {
+        for through in [None, Some(1)] {
+            for click in ["countIn", "metronome", "both"] {
+                let reply = scoped_click(&mut host, &page, rate, 1, through, click);
+                assert_eq!(
+                    reply["ok"]["practice"]["beats"],
+                    json!([[0, second]]),
+                    "{reply}"
+                );
+                assert_eq!(reply["ok"]["endFrame"], end);
+            }
         }
     }
 }
@@ -1016,6 +1086,38 @@ fn three_four_clicks_check_the_width_before_the_bar_end_on_every_pass() {
         assert_eq!(practice["beats"], json!([[0, 3, 6]]), "{admitted}");
         assert_eq!(practice["beatCounts"], json!([3]));
         assert_eq!(admitted["ok"]["bars"][0]["end"], 8);
+    }
+    for click in ["metronome", "both"] {
+        let refused = scoped_click(&mut host, &page, 44_100, 1, Some(1), click);
+        assert_eq!(
+            refused["error"]["reason"], "previewClickTiming",
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn six_eight_rejects_a_pulse_that_shrinks_below_two_frames_on_a_later_pass() {
+    let attack = voice(
+        1,
+        [event(1, 1, 0, NoteValue::Quarter, &[pitched(1, Step::E)])],
+    );
+    let meter = TimeSignature::new(6, 8).unwrap();
+    let tempos = short_timeline(&[3], &[(2, 1), (12, 5), (1, 2)]);
+    let timeline = Timeline::new([Measure::with_time_signature(bar(1), meter)])
+        .unwrap()
+        .with_tempo(tempos.tempo().clone());
+    let (mut host, page) = open(short_score(timeline, &[attack], &[]), 1);
+    // Exact edges [0, 3.2, 4.9] round to [0, 3, 5], but the final pulse falls
+    // below two frames on a later pass of the 4.9-frame loop.
+    for (through, click) in [(None, "both"), (Some(1), "countIn")] {
+        let admitted = scoped_click(&mut host, &page, 44_100, 1, through, click);
+        assert_eq!(
+            admitted["ok"]["practice"]["beats"],
+            json!([[0, 3]]),
+            "{admitted}"
+        );
+        assert_eq!(admitted["ok"]["bars"][0]["end"], 5);
     }
     for click in ["metronome", "both"] {
         let refused = scoped_click(&mut host, &page, 44_100, 1, Some(1), click);

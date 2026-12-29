@@ -97,6 +97,7 @@ import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOvervie
 import { sectionLabelError } from "./section-label.ts";
 import { type SectionDirection, writtenBarWindows } from "./section-navigation.ts";
 import { type TrackPreview, TrackPreviews } from "./track-mix.ts";
+import { eligibleTremoloBarAttack, TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import {
   ELECTRIC_HIGHEST_FRET,
   editableElectricTuning,
@@ -166,6 +167,17 @@ interface VibratoGesture {
   readonly vibrato: FrettedVibrato | "off";
 }
 
+interface TremoloBarVibratoGesture {
+  readonly do: "tremoloBarVibrato";
+  readonly event: Name;
+  /** Selected tone whose linked ink admits the gesture. */
+  readonly note: Name;
+  readonly strength: FrettedVibrato;
+  readonly vibrato: FrettedVibrato | "off";
+}
+
+type VibratoChoice = VibratoGesture | TremoloBarVibratoGesture;
+
 export interface TieGesture {
   readonly do: "tie";
   readonly endpoint: "from" | "to";
@@ -194,8 +206,12 @@ function isTechniqueEdit(edit: Gesture | Edit): edit is TechniqueEdit {
   return edit.do === "setLetRing" || edit.do === "setPalmMute" || edit.do === "setArticulation";
 }
 
-export function isTechnique(gesture: Gesture): gesture is TechniqueEdit | VibratoGesture {
-  return gesture.do === "vibrato" || isTechniqueEdit(gesture);
+function isVibratoChoice(gesture: Gesture): gesture is VibratoChoice {
+  return gesture.do === "vibrato" || gesture.do === "tremoloBarVibrato";
+}
+
+export function isTechnique(gesture: Gesture): gesture is TechniqueEdit | VibratoChoice {
+  return isVibratoChoice(gesture) || isTechniqueEdit(gesture);
 }
 
 function techniqueKind(edit: TechniqueEdit): TechniqueKind {
@@ -393,6 +409,7 @@ export type Gesture =
   | { readonly do: "digit"; readonly digit: number }
   | TechniqueEdit
   | VibratoGesture
+  | TremoloBarVibratoGesture
   | DynamicGesture
   | TieGesture
   | { readonly do: "bars"; readonly command: BarCommand }
@@ -419,6 +436,7 @@ export const SHEET_WRITES: ReadonlySet<Gesture["do"]> = new Set([
   "setPalmMute",
   "setArticulation",
   "vibrato",
+  "tremoloBarVibrato",
   "dynamic",
   "tie",
   "eraseDigit",
@@ -2438,7 +2456,7 @@ export class Editor {
   }
 
   /** Checks the note and queue before the palette gives focus back to the score. */
-  canSetTechnique(gesture: TechniqueEdit | VibratoGesture): boolean {
+  canSetTechnique(gesture: TechniqueEdit | VibratoChoice): boolean {
     return !!this.#state && this.techniqueAvailable() && matchesTechnique(this.#state, gesture);
   }
 
@@ -2479,8 +2497,9 @@ export class Editor {
       this.cancelBeatExtension();
     }
     const techniqueSource = isTechnique(gesture) ? this.#state : null;
-    const vibratoActivation = gesture.do === "vibrato" ? this.#documents?.activationOf(this) : undefined;
-    if (gesture.do === "vibrato" && this.#documents && vibratoActivation === undefined) return Promise.resolve();
+    const vibrato = isVibratoChoice(gesture);
+    const vibratoActivation = vibrato ? this.#documents?.activationOf(this) : undefined;
+    if (vibrato && this.#documents && vibratoActivation === undefined) return Promise.resolve();
     const dynamicSource = gesture.do === "dynamic" ? this.#state : null;
     if (
       gesture.do === "dynamic" &&
@@ -2601,7 +2620,7 @@ export class Editor {
               techniqueSource.page.staff !== target.page.staff ||
               techniqueSource.page.voice !== target.page.voice ||
               techniqueSource.view !== target.view ||
-              (gesture.do === "vibrato" && this.#documents?.activationOf(this) !== vibratoActivation) ||
+              (vibrato && this.#documents?.activationOf(this) !== vibratoActivation) ||
               this.#barBlock(false) ||
               !matchesTechnique(target, gesture) ||
               !stillPlaced?.(target)
@@ -2899,11 +2918,16 @@ export class Editor {
         });
         return;
       case "vibrato":
+      case "tremoloBarVibrato":
         this.#vibratoSubmitting = true;
         try {
           await this.#submit({
             do: "edit",
-            edits: [{ do: "setVibrato", note: gesture.note, vibrato: gesture.vibrato }],
+            edits: [
+              gesture.do === "vibrato"
+                ? { do: "setVibrato", note: gesture.note, vibrato: gesture.vibrato }
+                : { do: "setTremoloBarVibrato", event: gesture.event, vibrato: gesture.vibrato },
+            ],
           });
         } finally {
           this.#vibratoSubmitting = false;
@@ -4471,14 +4495,23 @@ export class Editor {
   async #submit(action: Action): Promise<Reply | null> {
     const before = this.#now();
     const technique = action.do === "edit" ? action.edits.find(isTechniqueEdit) : undefined;
-    const vibrato = action.do === "edit" ? action.edits.find((edit) => edit.do === "setVibrato") : undefined;
-    const strength = vibrato?.vibrato === "off" ? selectedNote(before)?.vibrato : vibrato?.vibrato;
+    const vibrato =
+      action.do === "edit"
+        ? action.edits.find((edit) => edit.do === "setVibrato" || edit.do === "setTremoloBarVibrato")
+        : undefined;
+    const barVibrato = vibrato?.do === "setTremoloBarVibrato";
+    let strength: FrettedVibrato | undefined;
+    if (vibrato?.vibrato === "off") {
+      const cell = barVibrato ? currentCell(before) : null;
+      strength = cell?.kind === "notes" ? cell.tremoloBarVibrato : selectedNote(before)?.vibrato;
+    } else {
+      strength = vibrato?.vibrato;
+    }
     const dynamic =
       action.do === "edit" && action.edits.some((edit) => edit.do === "setDynamic" || edit.do === "removeDynamic");
     const tie = action.do === "edit" ? action.edits.find((edit) => edit.do === "setTie") : undefined;
-    const anchoredNote = tie
-      ? before.selected
-      : (vibrato?.note ?? technique?.note ?? (dynamic ? before.selected : null));
+    const techniqueNote = vibrato?.do === "setVibrato" ? vibrato.note : technique?.note;
+    const anchoredNote = tie || barVibrato ? before.selected : (techniqueNote ?? (dynamic ? before.selected : null));
     const { session, revision } = before.page.score;
     const intent: Intent = { session, expected: revision, operation: newOperation(), action };
     // A musical history step follows its changed region in Rust. Song information has no region.
@@ -4542,7 +4575,7 @@ export class Editor {
       if (page.lastOperation === intent.operation) this.#waitingUndo = null;
       else if (reply.change.kind !== "unchanged") this.#protectWaitingUndo();
       if (lostTone) return reply;
-      const created = !dynamic && !tie && reply.change.kind === "edited" ? reply.change : null;
+      const created = !dynamic && !tie && !barVibrato && reply.change.kind === "edited" ? reply.change : null;
       const restored =
         history &&
         !sameRevisionHistory &&
@@ -4577,7 +4610,11 @@ export class Editor {
       this.#update({ problem: { kind: "refused", message } });
     } else if (technique || vibrato) {
       this.#protectWaitingUndo();
-      const label = technique ? TECHNIQUES[techniqueKind(technique)] : strength ? VIBRATO[strength] : "Vibrato";
+      const label = technique
+        ? TECHNIQUES[techniqueKind(technique)]
+        : strength
+          ? (barVibrato ? TREMOLO_BAR_VIBRATO : VIBRATO)[strength]
+          : "Vibrato";
       const message = `The score changed. Select the tone on the current score and try ${label} again.`;
       this.#update({ problem: { kind: "refused", message } });
     } else {
@@ -6288,10 +6325,37 @@ export function vibratoGesture(state: EditorState, strength: FrettedVibrato): Vi
   return { do: "vibrato", note: note.note, strength, vibrato: note.vibrato === strength ? "off" : strength };
 }
 
-function matchesTechnique(state: EditorState, edit: TechniqueEdit | VibratoGesture): boolean {
+export function tremoloBarVibratoGesture(
+  state: EditorState,
+  strength: FrettedVibrato,
+): TremoloBarVibratoGesture | null {
+  const note = techniqueTarget(state);
+  if (!note || !Object.hasOwn(TREMOLO_BAR_VIBRATO, strength)) return null;
+  const cell = currentCell(state);
+  if (
+    cell.kind !== "notes" ||
+    cell.event !== currentStop(state).event ||
+    !eligibleTremoloBarAttack(cell.notes, activePart(state.page)?.instrument)
+  ) {
+    return null;
+  }
+  return {
+    do: "tremoloBarVibrato",
+    event: cell.event,
+    note: note.note,
+    strength,
+    vibrato: cell.tremoloBarVibrato === strength ? "off" : strength,
+  };
+}
+
+function matchesTechnique(state: EditorState, edit: TechniqueEdit | VibratoChoice): boolean {
   if (edit.do === "vibrato") {
     const selected = vibratoGesture(state, edit.strength);
     return selected !== null && selected.note === edit.note && selected.vibrato === edit.vibrato;
+  }
+  if (edit.do === "tremoloBarVibrato") {
+    const selected = tremoloBarVibratoGesture(state, edit.strength);
+    return selected?.event === edit.event && selected.note === edit.note && selected.vibrato === edit.vibrato;
   }
   const selected = techniqueEdit(state, techniqueKind(edit));
   return selected?.do === edit.do && selected.note === edit.note && selected.enabled === edit.enabled;

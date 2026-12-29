@@ -13,6 +13,7 @@ import {
   TECHNIQUES,
   VIBRATO,
 } from "../editor/editor.ts";
+import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
@@ -92,6 +93,7 @@ export function inspectorFacts(state: EditorState) {
     rhythm: rhythm(currentValue(state)),
     content: note ? "Selected note" : CELL_CONTENT[cell.kind],
     note,
+    tremoloBarVibrato: note && cell.kind === "notes" ? cell.tremoloBarVibrato : undefined,
     caretPitch: pitch && pitchText(pitch),
     bar: number,
     beat,
@@ -212,7 +214,7 @@ function Track({
   readonly tuneElectric?: ReactNode;
   readonly trackActions?: ReactNode;
 }) {
-  const { note, tuning } = facts;
+  const { note, tuning, tremoloBarVibrato } = facts;
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
@@ -263,7 +265,8 @@ function Track({
           {sounding && <Fact label="Sounding">{sounding}</Fact>}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {technique && <Fact label="Technique">{technique}</Fact>}
-          {note?.vibrato && <Fact label="Preview pitch">Unchanged</Fact>}
+          {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
+          {(note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">Unchanged</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>
           <Fact label="Staff">{`${facts.staffNumber} of ${facts.staffCount}`}</Fact>
           <Fact label="Voice">{facts.voice}</Fact>

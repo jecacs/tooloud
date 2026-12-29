@@ -1440,6 +1440,7 @@ fn chord_and_new_identity_limits_are_checked_before_capture() {
                 offset,
                 value: WrittenValue::new(NoteValue::Eighth, 0).unwrap(),
                 notes,
+                tremolo_bar_vibrato: None,
             }
         })
         .collect();

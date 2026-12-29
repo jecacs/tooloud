@@ -379,6 +379,7 @@ impl Grant {
                 | Rejection::Overlap { .. }
                 | Rejection::Value { .. }
                 | Rejection::Note { .. }
+                | Rejection::TremoloBarVibratoTarget
                 | Rejection::ChooseString { .. }
                 | Rejection::NoPlayableString
                 | Rejection::IdentitiesExhausted

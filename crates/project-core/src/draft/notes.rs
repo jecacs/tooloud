@@ -8,7 +8,7 @@ use crate::edit::{
     written_note,
 };
 use crate::identity::IdentitySequence;
-use crate::score::{TieEnd, TiePitch, TieShape};
+use crate::score::{TieEnd, TiePitch, TieShape, TieTone, supports_tremolo_bar_vibrato};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
     Alteration, Command, CommandResult, Dependency, EditError, Event, EventId, EventRef,
@@ -59,25 +59,41 @@ impl Draft<'_> {
         offset: LocalOffset,
         value: WrittenValue,
         contents: &[NoteContent],
+        tremolo_bar_vibrato: Option<FrettedVibrato>,
     ) -> Result<(), Rejection> {
         if contents.len() > Event::MAX_NOTES {
             return Err(Rejection::Value(ValueError::TooManyNotes));
         }
         self.insert_event(slot, measure, offset, |draft, identities, id, position| {
+            if tremolo_bar_vibrato.is_some()
+                && !supports_tremolo_bar_vibrato(contents.iter().copied())
+            {
+                return Err(Rejection::TremoloBarVibratoTarget);
+            }
             let event = if contents.is_empty() {
                 Event::rest(id, position, value)
             } else {
                 let part = draft
                     .part_of_staff(slot.staff())
                     .ok_or(Rejection::UnknownVoice(slot))?;
+                if tremolo_bar_vibrato.is_some() && part.instrument().fretted().is_none() {
+                    return Err(Rejection::TremoloBarVibratoTarget);
+                }
                 let notes = contents.iter().map(|&content| {
                     let note = Note::new(issue(identities)?, content);
-                    checked(part.id(), part.instrument(), note).map_err(Rejection::Note)
+                    checked(part.id(), part.instrument(), note).map_err(|error| match error {
+                        // The note does not exist yet, so its provisional ID stays private.
+                        EditError::ConflictingFrettedMarks(_) if tremolo_bar_vibrato.is_some() => {
+                            Rejection::TremoloBarVibratoTarget
+                        }
+                        other => Rejection::Note(other),
+                    })
                 });
                 let notes = notes.collect::<Result<Vec<_>, _>>()?;
                 Event::chord(id, position, value, notes)
             }
-            .map_err(Rejection::Value)?;
+            .map_err(Rejection::Value)?
+            .with_tremolo_bar_vibrato(tremolo_bar_vibrato);
             let notes = event.notes().iter().map(Note::id).collect();
             Ok((event, CommandResult::EventPlaced { event: id, notes }))
         })
@@ -262,6 +278,41 @@ impl Draft<'_> {
         )
     }
 
+    /// Assigns a shared written gesture to one existing ordinary attack.
+    pub(super) fn set_tremolo_bar_vibrato(
+        &mut self,
+        event: EventId,
+        vibrato: Option<FrettedVibrato>,
+    ) -> Result<(), Rejection> {
+        let (slot, time, id) = self.locate_event(EventRef::Existing(event))?;
+        let (at, current) = self.event(slot, time, id)?;
+        let eligible = match vibrato {
+            Some(_) => current.supports_tremolo_bar_vibrato(),
+            None => current.is_fretted_chord(),
+        };
+        if !eligible {
+            return Err(Rejection::TremoloBarVibratoTarget);
+        }
+
+        if current.tremolo_bar_vibrato() != vibrato {
+            let updated = current.clone().with_tremolo_bar_vibrato(vibrato);
+            if vibrato.is_some()
+                && let Some(tied) = updated
+                    .notes()
+                    .iter()
+                    .map(Note::id)
+                    .find(|&note| self.has_tie(note))
+            {
+                return Err(invalid_tie(StructureError::TremoloBarVibratoTie(tied)));
+            }
+            self.mark(slot, updated.position().measure());
+            self.voice_events_mut(slot)[at] = updated;
+        }
+        self.results
+            .push(CommandResult::TremoloBarVibratoChanged { event: id });
+        Ok(())
+    }
+
     fn change_fretted_mark(
         &mut self,
         note: NoteId,
@@ -361,6 +412,7 @@ impl Draft<'_> {
                     .ok_or(Rejection::UnknownNote(id))?;
                 let (at, event) = self.event(slot, time, event_id)?;
                 let event = event.with_replaced_note(note);
+                check_tremolo_bar_vibrato(&event)?;
                 let measure = event.position().measure();
                 self.voice_events_mut(slot)[at] = event;
                 measure
@@ -477,6 +529,7 @@ impl Draft<'_> {
                 let event_deleted = updated.is_none();
                 match updated {
                     Some(kept) => {
+                        check_tremolo_bar_vibrato(&kept)?;
                         self.voice_events_mut(slot)[at] = kept;
                     }
                     None => {
@@ -619,10 +672,10 @@ impl Draft<'_> {
         if from == to {
             return Err(invalid_tie(StructureError::SelfTie(from)));
         }
-        let (from_slot, from_end, from_pitch) = self
+        let (from_slot, from_end, from_tone) = self
             .ordinary_note_info(from)
             .ok_or(invalid_tie(StructureError::UnknownTieNote(from)))?;
-        let (to_slot, to_end, to_pitch) = self
+        let (to_slot, to_end, to_tone) = self
             .ordinary_note_info(to)
             .ok_or(invalid_tie(StructureError::UnknownTieNote(to)))?;
         let (from_m, to_m) = (from_end.measure, to_end.measure);
@@ -630,8 +683,7 @@ impl Draft<'_> {
             return Err(invalid_tie(StructureError::CrossVoiceTie { from, to }));
         }
         let tie = Tie::new(from, to);
-        tie.check_pitches(from_pitch, to_pitch)
-            .map_err(invalid_tie)?;
+        tie.check_tones(from_tone, to_tone).map_err(invalid_tie)?;
         if self.ties.contains(&tie) {
             return Err(invalid_tie(StructureError::DuplicateTie { from, to }));
         }
@@ -782,9 +834,9 @@ impl Draft<'_> {
     }
 
     /// Returns the voice of an ordinary note, where it sits for the tie
-    /// rule, and its sounding category, or `None` for a grace note or an
+    /// rule, and its tie compatibility, or `None` for a grace note or an
     /// unknown one.
-    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, TiePitch)> {
+    fn ordinary_note_info(&mut self, note_id: NoteId) -> Option<(VoiceSlot, TieEnd, TieTone)> {
         let home = *self.index().notes.get(&note_id)?;
         let NoteHome::Ordinary(event_id) = home else {
             return None;
@@ -802,7 +854,7 @@ impl Draft<'_> {
                 onset: event.position().offset(),
                 end: event.end(),
             },
-            note.tie_pitch(),
+            event.tie_tone(note),
         ))
     }
 
@@ -840,6 +892,15 @@ impl Draft<'_> {
                     .insert(note.id(), NoteHome::Ordinary(event.id()));
             }
         }
+    }
+}
+
+/// A note edit must leave a sounding tone on an attack carrying the gesture.
+fn check_tremolo_bar_vibrato(event: &Event) -> Result<(), Rejection> {
+    if event.has_valid_tremolo_bar_vibrato() {
+        Ok(())
+    } else {
+        Err(Rejection::TremoloBarVibratoTarget)
     }
 }
 
@@ -918,7 +979,8 @@ pub(crate) fn bound(command: &Command, results: &[CommandResult]) -> Command {
         | Command::SetLetRing { .. }
         | Command::SetPalmMute { .. }
         | Command::SetArticulation { .. }
-        | Command::SetVibrato { .. } => command.clone(),
+        | Command::SetVibrato { .. }
+        | Command::SetTremoloBarVibrato { .. } => command.clone(),
         // These name what they act on by its identity alone.
         Command::InsertNote { .. }
         | Command::InsertRest { .. }

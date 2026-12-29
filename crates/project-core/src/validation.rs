@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::exact::Fraction;
 use crate::identity::IdentityValue;
-use crate::score::{TieEnd, TiePitch, TieShape};
+use crate::score::{TieEnd, TieShape, TieTone};
 use crate::{
     DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, FrettedNote, GraceEvent,
     GraceEventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note,
@@ -269,7 +269,7 @@ struct TieNoteInfo {
     measure_length: OrdinaryLength,
     onset: LocalOffset,
     end: LocalOffset,
-    pitch: TiePitch,
+    tone: TieTone,
 }
 
 impl TieNoteInfo {
@@ -723,6 +723,11 @@ impl<'a> Validator<'a> {
                 measure_length: measure.actual_length(),
             });
         }
+        if !event.has_valid_tremolo_bar_vibrato()
+            || (event.tremolo_bar_vibrato().is_some() && instrument.fretted().is_none())
+        {
+            return Err(StructureError::InvalidTremoloBarVibrato(event.id()));
+        }
         for note in event.notes() {
             if !self.notes.insert(note.id()) {
                 return Err(StructureError::DuplicateNote(note.id()));
@@ -737,7 +742,7 @@ impl<'a> Validator<'a> {
                     measure_length: measure.actual_length(),
                     onset: event.position().offset(),
                     end: event.end(),
-                    pitch: note.tie_pitch(),
+                    tone: event.tie_tone(note),
                 });
             }
             if let Some(fingering) = note.fingering() {
@@ -877,7 +882,7 @@ impl<'a> Validator<'a> {
             if from_info.voice != to_info.voice {
                 return Err(StructureError::CrossVoiceTie { from, to });
             }
-            tie.check_pitches(from_info.pitch, to_info.pitch)?;
+            tie.check_tones(from_info.tone, to_info.tone)?;
             if !seen_exact.insert((from, to)) {
                 return Err(StructureError::DuplicateTie { from, to });
             }

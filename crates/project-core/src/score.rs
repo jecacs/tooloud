@@ -373,8 +373,8 @@ impl Tie {
     }
 
     /// Checks the sounding compatibility of two endpoints before either is tied.
-    pub(crate) fn check_pitches(self, from: TiePitch, to: TiePitch) -> Result<(), StructureError> {
-        match (from, to) {
+    pub(crate) fn check_tones(self, from: TieTone, to: TieTone) -> Result<(), StructureError> {
+        match (from.pitch, to.pitch) {
             (TiePitch::Dead, _) => Err(StructureError::DeadTie(self.from)),
             (_, TiePitch::Dead) => Err(StructureError::DeadTie(self.to)),
             (TiePitch::Vibrato, _) => Err(StructureError::VibratoTie(self.from)),
@@ -385,6 +385,8 @@ impl Tie {
                     to: self.to,
                 })
             }
+            _ if from.tremolo_bar_vibrato => Err(StructureError::TremoloBarVibratoTie(self.from)),
+            _ if to.tremolo_bar_vibrato => Err(StructureError::TremoloBarVibratoTie(self.to)),
             (TiePitch::Pitched(from), TiePitch::Pitched(to)) if from == to => Ok(()),
             (TiePitch::Pitched(_), TiePitch::Pitched(_)) => Err(StructureError::TiePitchMismatch {
                 from: self.from,
@@ -392,6 +394,13 @@ impl Tie {
             }),
         }
     }
+}
+
+/// A note and its attack's shared gesture for tie validation.
+#[derive(Clone, Copy)]
+pub(crate) struct TieTone {
+    pitch: TiePitch,
+    tremolo_bar_vibrato: bool,
 }
 
 /// How a note can participate in a tie.
@@ -956,6 +965,7 @@ pub struct Event {
     written_value: WrittenValue,
     end: LocalOffset,
     notes: Arc<[Note]>,
+    tremolo_bar_vibrato: Option<FrettedVibrato>,
 }
 
 impl Event {
@@ -1039,6 +1049,7 @@ impl Event {
             written_value,
             end: LocalOffset::new(end)?,
             notes,
+            tremolo_bar_vibrato: None,
         })
     }
 
@@ -1077,8 +1088,43 @@ impl Event {
         self.notes.is_empty()
     }
 
+    /// Returns the written tremolo-bar gesture shared by this attack.
+    pub fn tremolo_bar_vibrato(&self) -> Option<FrettedVibrato> {
+        self.tremolo_bar_vibrato
+    }
+
+    /// Assigns a written tremolo-bar gesture for score assembly or removes it.
+    /// The project checks its eligibility against the notes and ties.
+    pub fn with_tremolo_bar_vibrato(mut self, vibrato: Option<FrettedVibrato>) -> Self {
+        self.tremolo_bar_vibrato = vibrato;
+        self
+    }
+
+    pub(crate) fn is_fretted_chord(&self) -> bool {
+        !self.is_rest()
+            && self
+                .notes
+                .iter()
+                .all(|note| matches!(note.content(), NoteContent::Fretted(_)))
+    }
+
+    pub(crate) fn supports_tremolo_bar_vibrato(&self) -> bool {
+        supports_tremolo_bar_vibrato(self.notes.iter().map(Note::content))
+    }
+
+    pub(crate) fn has_valid_tremolo_bar_vibrato(&self) -> bool {
+        self.tremolo_bar_vibrato.is_none() || self.supports_tremolo_bar_vibrato()
+    }
+
+    pub(crate) fn tie_tone(&self, note: &Note) -> TieTone {
+        TieTone {
+            pitch: note.tie_pitch(),
+            tremolo_bar_vibrato: self.tremolo_bar_vibrato.is_some(),
+        }
+    }
+
     /// Returns the same event with another written value, keeping its
-    /// identity, onset and notes.
+    /// identity, onset, notes and tremolo-bar gesture.
     pub(crate) fn with_written_value(
         &self,
         written_value: WrittenValue,
@@ -1089,6 +1135,7 @@ impl Event {
             written_value,
             Arc::clone(&self.notes),
         )
+        .map(|event| event.with_tremolo_bar_vibrato(self.tremolo_bar_vibrato))
     }
 
     /// Returns the same event with one more note after its present notes, or
@@ -1133,6 +1180,17 @@ impl Event {
     }
 }
 
+pub(crate) fn supports_tremolo_bar_vibrato(notes: impl IntoIterator<Item = NoteContent>) -> bool {
+    let mut sounding = false;
+    for content in notes {
+        let NoteContent::Fretted(note) = content else {
+            return false;
+        };
+        sounding |= note.articulation() != Some(FrettedArticulation::Dead);
+    }
+    sounding
+}
+
 /// An articulation on one ordinary fretted tone.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrettedArticulation {
@@ -1148,7 +1206,7 @@ pub enum FrettedArticulation {
     Tenuto,
 }
 
-/// Written vibrato on one ordinary fretted tone.
+/// Strength of written vibrato on a fretted tone or a whole fretted attack.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum FrettedVibrato {
     /// A slight vibrato mark.

@@ -194,6 +194,7 @@ test.each(rates.flatMap((rate) => speeds.flatMap((speed) => clicks.map((click) =
           progress: 0,
           countBeat: 0,
           countTotal: 4,
+          countMeter: { beats: 4, unit: 4 },
           message: null,
         });
         for (let beat = 0; beat < 4; beat += 1) {
@@ -205,6 +206,7 @@ test.each(rates.flatMap((rate) => speeds.flatMap((speed) => clicks.map((click) =
             progress: 0,
             countBeat: beat + 1,
             countTotal: 4,
+            countMeter: { beats: 4, unit: 4 },
             message: null,
           });
         }
@@ -337,7 +339,14 @@ test.each(threeFourFrames.flatMap((frames) => clicks.map((click) => ({ ...frames
       await player.play("three", "7", 1, true, speed, click);
       const output = context();
       if (counts) {
-        const count = { phase: "playing", bar: null, progress: 0, countTotal: 3, message: null };
+        const count = {
+          phase: "playing",
+          bar: null,
+          progress: 0,
+          countTotal: 3,
+          countMeter: { beats: 3, unit: 4 },
+          message: null,
+        };
         expect(changed.mock.lastCall?.[0]).toEqual({ ...count, countBeat: 0 });
         for (const [index, frame] of first.entries()) {
           await reach(output, frame);
@@ -475,6 +484,156 @@ test("a 2/4 loop keeps its count and recurring accents without display metadata 
     expect(strikes(output)).toEqual(
       [...count, ...beats].map((frame, quarter) => [frame, quarter % 2 === 0 ? "accent" : "beat"]),
     );
+  } finally {
+    player.dispose();
+  }
+});
+
+test("a fractional 6/8 loop keeps its written count meter and exact pulses through pass 100", async () => {
+  SilentContext.rate = 44_101;
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(async ({ practice, ...call }) => {
+    if (!practice) throw new Error("Missing practice request.");
+    return {
+      ...call,
+      endFrame: 94_502,
+      bars: [{ number: 1, start: 0, end: 94_502 }],
+      holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: 31_501 }],
+      context: [{ meter: { beats: 6, unit: 8 }, cuts: [[0, "120"]] }],
+      practice: {
+        ...practice,
+        first: 0,
+        last: 0,
+        peak: 1,
+        mode: "fractional",
+        beats: [[0, 47_251]],
+        beatCounts: [2],
+        phase: {
+          whole: 94_502,
+          increment: 1,
+          denominator: 7,
+          bars: [3, 4],
+          holds: [[3, 1]],
+          beats: [[3, 4]],
+          context: [[7]], // Invalid recurring display token. The base context is valid.
+        },
+      },
+    };
+  }, changed);
+  try {
+    await player.play("six", "0", 1, true, 70, "both");
+    const output = context();
+    const count = [1_324, 48_575];
+    for (const [index, frame] of count.entries()) {
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({
+        countBeat: index + 1,
+        countTotal: 2,
+        countMeter: { beats: 6, unit: 8 },
+      });
+    }
+    const pulses = [];
+    for (let pulse = 0; pulse < 202; pulse += 1) {
+      // Direct half-up rounding of pulse positions at a performed 84 QPM.
+      const frame = 95_826 + Math.floor((pulse * 661_515 + 7) / 14);
+      await reach(output, frame);
+      pulses.push(frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ phase: "playing", bar: 1 });
+      expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countMeter");
+      expect(changed.mock.lastCall?.[0]).not.toHaveProperty("performed");
+    }
+    expect(pulses.slice(200)).toEqual([9_546_040, 9_593_291]);
+    expect(attacks(output)).toEqual(pulses.filter((_, index) => index % 2 === 0));
+    expect(strikes(output)).toEqual(
+      [...count, ...pulses].map((frame, index) => [frame, index % 2 === 0 ? "accent" : "beat"]),
+    );
+  } finally {
+    player.dispose();
+  }
+});
+
+test.each([
+  { name: "no context", context: undefined },
+  {
+    name: "an unmetered bar",
+    context: [
+      {
+        meter: null,
+        cuts: [
+          [0, "120"],
+          [24_000, "60"],
+        ],
+      },
+    ],
+  },
+  {
+    name: "an invalid meter",
+    context: [
+      {
+        meter: { beats: "6", unit: 8 },
+        cuts: [
+          [0, "120"],
+          [24_000, "60"],
+        ],
+      },
+    ],
+  },
+  {
+    name: "an unsupported meter",
+    context: [
+      {
+        meter: { beats: 12, unit: 16 },
+        cuts: [
+          [0, "120"],
+          [24_000, "60"],
+        ],
+      },
+    ],
+  },
+  {
+    name: "a mismatched count width",
+    context: [
+      {
+        meter: { beats: 3, unit: 4 },
+        cuts: [
+          [0, "120"],
+          [24_000, "60"],
+        ],
+      },
+    ],
+  },
+])("a two-pulse count stays playable with $name", async ({ context: display }) => {
+  const changed = vi.fn<(state: PlaybackState) => void>();
+  const player = new Player(async (call) => {
+    const bars = [{ number: 1, start: 0, end: 120_000 }];
+    const { practice, ...request } = integralPreview(call, bars, 1);
+    if (!practice) throw new Error("Missing practice request.");
+    return {
+      ...request,
+      bars,
+      endFrame: 120_000,
+      holds: [{ part: "guitar", key: 64, velocity: 80, start: 0, end: 24_000 }],
+      ...(display === undefined ? {} : { context: display as unknown as NonNullable<Preview["context"]> }),
+      practice: { ...practice, beats: [[0, 48_000]], beatCounts: [2] },
+    };
+  }, changed);
+  try {
+    await player.play("six", "0", 1, false, 100, "both");
+    const output = context();
+    const count = [1_440, 49_440];
+    for (const [index, frame] of count.entries()) {
+      await reach(output, frame);
+      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: index + 1, countTotal: 2 });
+      expect(changed.mock.lastCall?.[0]).not.toHaveProperty("countMeter");
+    }
+    for (const frame of [121_440, 145_440, 169_440]) await reach(output, frame);
+    expect(strikes(output)).toEqual([
+      [1_440, "accent"],
+      [49_440, "beat"],
+      [121_440, "accent"],
+      [169_440, "beat"],
+    ]);
+    expect(attacks(output)).toEqual([121_440]);
   } finally {
     player.dispose();
   }
@@ -643,7 +802,11 @@ test.each([
     try {
       await player.play("mixed", "0", start, loop, 100, "both");
       const output = context();
-      expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: 0, countTotal: count.length });
+      expect(changed.mock.lastCall?.[0]).toMatchObject({
+        countBeat: 0,
+        countTotal: count.length,
+        countMeter: { beats: count.length, unit: 4 },
+      });
       for (const [index, frame] of count.entries()) {
         await reach(output, frame);
         expect(changed.mock.lastCall?.[0]).toMatchObject({ countBeat: index + 1, countTotal: count.length });

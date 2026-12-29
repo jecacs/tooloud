@@ -1,4 +1,4 @@
-//! Required quarter beats on the exact performance clock.
+//! Required practice pulses on the exact performance clock.
 
 use std::ops::RangeInclusive;
 
@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::timing::{Display, LoopClock, Timing, minimum_width};
 use super::{Bar, CallError, frame};
 
-/// The quarter starts of one full 2/4, 3/4 or 4/4 bar.
+/// The pulse starts of one supported full bar.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum Row<T> {
@@ -18,7 +18,7 @@ pub(super) enum Row<T> {
 }
 
 impl<T: Copy> Row<T> {
-    /// Drops the exclusive end that follows the quarter starts.
+    /// Drops the exclusive end that follows the pulse starts.
     fn starts(edges: &[T]) -> Option<Self> {
         match *edges {
             [a, b, _] => Some(Self::Two([a, b])),
@@ -51,9 +51,6 @@ pub(super) fn project(
     let count = range.clone().count();
     let mut frames = Vec::with_capacity(count);
     let mut tokens = clock.map(|_| Vec::with_capacity(count));
-    let quarter_offsets = [0, 1, 2, 3].map(|beat| {
-        LocalOffset::new(Rational::new(beat, 1).expect("valid whole quarter")).expect("nonnegative")
-    });
 
     for (index, (occurrence, start)) in range
         .clone()
@@ -66,17 +63,22 @@ pub(super) fn project(
         if measure.id() != occurrence.measure() || start != display.positions[index] {
             return Err(click_timing(bar.number));
         }
-        let beats = quarter_beats(measure).ok_or_else(|| {
+        let offsets = pulse_offsets(measure).ok_or_else(|| {
             CallError::new(
                 "previewClickMeter",
                 format!(
-                    "Bar {} needs an explicit, full 2/4, 3/4 or 4/4 measure for practice clicks. Choose another start or range.",
+                    "Bar {} needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.",
                     bar.number
                 ),
             )
         })?;
+        let beats = offsets.len();
         let mut positions = [start; 5];
-        for (position, offset) in positions[..beats].iter_mut().zip(quarter_offsets) {
+        for (position, &(numerator, denominator)) in positions[..beats].iter_mut().zip(offsets) {
+            let offset = LocalOffset::new(
+                Rational::new(numerator, denominator).expect("valid fraction of a quarter"),
+            )
+            .expect("nonnegative pulse start");
             *position = timeline
                 .position(occurrence, offset)
                 .ok_or_else(|| click_timing(bar.number))?;
@@ -94,18 +96,21 @@ pub(super) fn project(
     Ok(Grid { frames, tokens })
 }
 
-/// Admits a regular, full bar by its written meter. A 1/2, 6/8 or 2/2 bar
-/// can have the same duration as a supported bar.
-fn quarter_beats(measure: &Measure) -> Option<usize> {
+/// Selects exact local quarter offsets by the written meter of a full bar.
+fn pulse_offsets(measure: &Measure) -> Option<&'static [(i64, u64)]> {
+    const QUARTERS: [(i64, u64); 4] = [(0, 1), (1, 1), (2, 1), (3, 1)];
+    const DOTTED_QUARTERS: [(i64, u64); 2] = [(0, 1), (3, 2)];
     let meter = measure.time_signature()?;
-    let beats = match (meter.numerator(), meter.denominator()) {
-        (2, 4) => 2,
-        (3, 4) => 3,
-        (4, 4) => 4,
-        _ => return None,
-    };
-    let full = !measure.is_pickup() && measure.actual_length() == meter.nominal_length();
-    full.then_some(beats)
+    if measure.is_pickup() || measure.actual_length() != meter.nominal_length() {
+        return None;
+    }
+    match (meter.numerator(), meter.denominator()) {
+        (2, 4) => Some(&QUARTERS[..2]),
+        (3, 4) => Some(&QUARTERS[..3]),
+        (4, 4) => Some(&QUARTERS),
+        (6, 8) => Some(&DOTTED_QUARTERS),
+        _ => None,
+    }
 }
 
 fn row(

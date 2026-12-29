@@ -478,6 +478,8 @@ function buildBeat(
   }
   if (cell.kind === "space") beat.isEmpty = true;
   if (cell.kind === "notes") {
+    if (cell.tremoloBarVibrato === "slight") beat.vibrato = model.VibratoType.Slight;
+    if (cell.tremoloBarVibrato === "wide") beat.vibrato = model.VibratoType.Wide;
     for (const view of cell.notes) {
       const note = buildNote(view, instrument);
       beat.addNote(note);

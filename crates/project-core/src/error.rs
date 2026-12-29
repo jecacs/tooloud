@@ -532,6 +532,8 @@ pub enum StructureError {
     ArticulationOnGrace(NoteId),
     /// A grace note carries written vibrato, which requires an ordinary event.
     VibratoOnGrace(NoteId),
+    /// A tremolo-bar gesture requires a fretted attack with a sounding tone.
+    InvalidTremoloBarVibrato(EventId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
@@ -637,6 +639,8 @@ pub enum StructureError {
     DeadTie(NoteId),
     /// An endpoint of a tie carries written vibrato.
     VibratoTie(NoteId),
+    /// An endpoint of a tie belongs to an attack with tremolo-bar vibrato.
+    TremoloBarVibratoTie(NoteId),
     /// A tie involves an unpitched percussion note.
     PercussionTie {
         /// The source note.
@@ -914,6 +918,12 @@ impl fmt::Display for StructureError {
             Self::VibratoOnGrace(note) => {
                 write!(formatter, "grace note {note:?} cannot carry vibrato")
             }
+            Self::InvalidTremoloBarVibrato(event) => {
+                write!(
+                    formatter,
+                    "event {event:?} cannot carry tremolo-bar vibrato"
+                )
+            }
             Self::ConflictingFrettedMarks(note) => {
                 write!(formatter, "fretted note {note:?} can carry only one mark")
             }
@@ -991,6 +1001,12 @@ impl fmt::Display for StructureError {
             Self::DeadTie(note) => write!(formatter, "dead note {note:?} cannot be tied"),
             Self::VibratoTie(note) => {
                 write!(formatter, "note {note:?} with vibrato cannot be tied")
+            }
+            Self::TremoloBarVibratoTie(note) => {
+                write!(
+                    formatter,
+                    "note {note:?} belongs to an attack with tremolo-bar vibrato and cannot be tied"
+                )
             }
             Self::PercussionTie { from, to } => write!(
                 formatter,

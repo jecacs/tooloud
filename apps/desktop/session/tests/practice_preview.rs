@@ -384,7 +384,7 @@ fn import_guitar(host: &mut Host, xml: &str) -> Json {
 #[test]
 fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
     imported_clicks(
-        3,
+        (3, 4),
         [
             (44_100, 100, &[0, 22_050, 44_100], 66_150),
             (44_100, 50, &[0, 44_100, 88_200], 132_300),
@@ -398,7 +398,7 @@ fn an_imported_three_four_bar_counts_three_beats_and_keeps_its_plain_reply() {
 #[test]
 fn an_imported_two_four_bar_counts_two_beats_and_keeps_its_plain_reply() {
     imported_clicks(
-        2,
+        (2, 4),
         [
             (44_100, 100, &[0, 22_050], 44_100),
             (44_100, 50, &[0, 44_100], 88_200),
@@ -409,40 +409,73 @@ fn an_imported_two_four_bar_counts_two_beats_and_keeps_its_plain_reply() {
 }
 
 #[cfg(target_os = "linux")]
-fn imported_clicks(beats: usize, examples: [(u32, u8, &[u32], u32); 4]) {
+#[test]
+fn an_imported_six_eight_bar_counts_two_dotted_quarters_and_keeps_its_plain_reply() {
+    imported_clicks(
+        (6, 8),
+        [
+            (44_100, 100, &[0, 33_075], 66_150),
+            (44_100, 50, &[0, 66_150], 132_300),
+            (48_000, 100, &[0, 36_000], 72_000),
+            (48_000, 50, &[0, 72_000], 144_000),
+        ],
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn metered_exercise((beats, unit): (usize, usize)) -> String {
     let rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
     let original = include_str!("../../../../tests/fixtures/import/guitar.musicxml");
+    let removed = 4 - beats * 4 / unit;
     let xml = original
         .replacen("<beats>4</beats>", &format!("<beats>{beats}</beats>"), 1)
-        .replacen(rest, "", 4 - beats);
-    assert_eq!(xml.len(), original.len() - (4 - beats) * rest.len());
+        .replacen(
+            "<beat-type>4</beat-type>",
+            &format!("<beat-type>{unit}</beat-type>"),
+            1,
+        )
+        .replacen(rest, "", removed);
+    assert_eq!(xml.len(), original.len() - removed * rest.len());
+    xml
+}
+
+#[cfg(target_os = "linux")]
+fn imported_clicks(meter: (usize, usize), examples: [(u32, u8, &[u32], u32); 4]) {
+    let xml = metered_exercise(meter);
     let mut host = Host::default();
     let page = import_guitar(&mut host, &xml);
 
     for (rate, percent, row, end) in examples {
-        let mut scope = json!({"percent":percent,"startBar":1,"throughBar":1});
-        let plain = ok(&mut host, &request(&page, rate, scope.clone()));
-        assert_eq!(plain["bars"], json!([{"number":1,"start":0,"end":end}]));
-        assert_eq!(plain["holds"].as_array().unwrap().len(), 1);
-        assert_eq!(plain["holds"][0]["start"], 0);
-        assert_eq!(
-            plain["practice"],
-            json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":1,
-                "mode":"integral"})
-        );
-        for click in ["both", "countIn", "metronome"] {
-            scope["click"] = json!(click);
-            let mut clicked = ok(&mut host, &request(&page, rate, scope.clone()));
+        for through in [Json::Null, json!(1)] {
+            let scope = json!({"percent":percent,"startBar":1,"throughBar":through});
+            let plain = ok(&mut host, &request(&page, rate, scope.clone()));
+            assert_eq!(plain["bars"], json!([{"number":1,"start":0,"end":end}]));
+            assert_eq!(plain["holds"].as_array().unwrap().len(), 1);
+            assert_eq!(plain["holds"][0]["start"], 0);
             assert_eq!(
-                clicked["practice"],
-                json!({"percent":percent,"startBar":1,"throughBar":1,"first":0,"last":0,"peak":1,
-                    "mode":"integral","click":click,"beats":[row],"beatCounts":[beats]})
+                plain["context"][0]["meter"],
+                json!({"beats":meter.0,"unit":meter.1})
             );
-            let receipt = clicked["practice"].as_object_mut().unwrap();
-            for field in ["click", "beats", "beatCounts"] {
-                receipt.remove(field);
+            assert_eq!(
+                plain["practice"],
+                json!({"percent":percent,"startBar":1,"throughBar":through,"first":0,"last":0,"peak":1,
+                    "mode":"integral"})
+            );
+            for click in ["both", "countIn", "metronome"] {
+                let mut scope = scope.clone();
+                scope["click"] = json!(click);
+                let mut clicked = ok(&mut host, &request(&page, rate, scope));
+                assert_eq!(
+                    clicked["practice"],
+                    json!({"percent":percent,"startBar":1,"throughBar":through,"first":0,"last":0,"peak":1,
+                        "mode":"integral","click":click,"beats":[row],"beatCounts":[row.len()]})
+                );
+                let receipt = clicked["practice"].as_object_mut().unwrap();
+                for field in ["click", "beats", "beatCounts"] {
+                    receipt.remove(field);
+                }
+                assert_eq!(clicked, plain, "{click} changes the score");
             }
-            assert_eq!(clicked, plain, "{click} changes the score");
         }
     }
 
@@ -455,9 +488,43 @@ fn imported_clicks(beats: usize, examples: [(u32, u8, &[u32], u32); 4]) {
     let counted = ok(&mut host, &valid);
     let mut echoed = valid.clone();
     echoed["beatCounts"] = counted["practice"]["beatCounts"].clone();
-    assert_eq!(echoed["beatCounts"], json!([beats]));
+    assert_eq!(echoed["beatCounts"], json!([examples[0].2.len()]));
     assert_eq!(answer(&mut host, &echoed)["error"]["reason"], "badCall");
     assert_eq!(ok(&mut host, &valid), counted);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fractional_six_eight_projects_each_pulse_through_pass_one_hundred() {
+    let mut host = Host::default();
+    let page = import_guitar(&mut host, &metered_exercise((6, 8)));
+    let mut scope = json!({"percent":70,"startBar":1,"throughBar":1});
+    for click in ["countIn", "metronome", "both"] {
+        scope["click"] = json!(click);
+        let reply = ok(&mut host, &request(&page, 44_101, scope.clone()));
+        let practice = &reply["practice"];
+        assert_eq!(practice["mode"], "fractional");
+        assert_eq!(reply["bars"][0]["end"], 94_502);
+        assert_eq!(practice["beats"], json!([[0, 47_251]]));
+        assert_eq!(practice["beatCounts"], json!([2]));
+        let phase = &practice["phase"];
+        assert_eq!(phase["whole"], 94_502);
+        assert_eq!(phase["increment"], 1);
+        assert_eq!(phase["denominator"], 7);
+        assert_eq!(phase["bars"], json!([3, 4]));
+        if click == "countIn" {
+            assert!(phase.get("beats").is_none());
+            continue;
+        }
+        for pass in 0..=100 {
+            for (pulse, first) in [0, 47_251].into_iter().enumerate() {
+                let token = phase["beats"][0][pulse].as_u64().unwrap();
+                // A dotted quarter at performed 84 QPM lasts 661,515/14 frames.
+                let expected = ((2 * pass + pulse as u64) * 661_515 + 7) / 14;
+                assert_eq!(first + pass * 94_502 + (token + pass) / 7, expected);
+            }
+        }
+    }
 }
 
 #[test]

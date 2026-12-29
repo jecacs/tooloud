@@ -1,12 +1,13 @@
 import { useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import type { SavedChanges, SavedEventFacts, SavedNoteFacts, SavedVersionComparison } from "../session/protocol.ts";
 import { type RestoreSelection, type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
+import { TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import { pitchText, valueText } from "./words.ts";
 import "./saved-versions.css";
 
 type Facts = SavedNoteFacts | SavedEventFacts;
 
-function describe(facts: Facts | null): readonly string[] {
+function describe(facts: Facts | null, showTremoloBar: boolean): readonly string[] {
   if (!facts) return ["Absent"];
   const lines = [
     `Bar ${facts.bar}, voice ${facts.voice}`,
@@ -14,6 +15,10 @@ function describe(facts: Facts | null): readonly string[] {
   ];
   if ("noteCount" in facts) {
     lines.push(facts.noteCount === 0 ? "Rest" : `${facts.noteCount} ${facts.noteCount === 1 ? "note" : "notes"}`);
+    if (showTremoloBar && facts.noteCount > 0) {
+      const { tremoloBarVibrato } = facts;
+      lines.push(tremoloBarVibrato ? TREMOLO_BAR_VIBRATO[tremoloBarVibrato] : "No tremolo-bar vibrato");
+    }
   } else {
     const { stop, written, writtenOverride, midi } = facts;
     if (stop) lines.push(`String ${stop.string}, fret ${stop.fret}`);
@@ -49,8 +54,12 @@ function ChangeTable<T extends Facts>({ name, changes }: { readonly name: string
           </thead>
           <tbody>
             {changes.sample.map(({ id, before, after }) => {
-              const earlier = describe(before);
-              const later = describe(after);
+              const showTremoloBar = Boolean(
+                (before && "tremoloBarVibrato" in before && before.tremoloBarVibrato) ||
+                  (after && "tremoloBarVibrato" in after && after.tremoloBarVibrato),
+              );
+              const earlier = describe(before, showTremoloBar);
+              const later = describe(after, showTremoloBar);
               const sameDetails =
                 earlier.length === later.length && earlier.every((fact, index) => fact === later[index]);
               return (

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Locator, Page } from "playwright-core";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import type { PreviewCall } from "../src/playback/player.ts";
+import type { Preview, PreviewCall } from "../src/playback/player.ts";
 import type { ImportAccepted } from "../src/session/protocol.ts";
 import { Desk } from "./chrome.ts";
 
@@ -721,7 +721,7 @@ test.each([
       await c.play.click();
       const alert = page.getByRole("region", { name: "Score document", exact: true }).getByRole("alert");
       const expected =
-        "Bar 1 needs an explicit, full 2/4, 3/4 or 4/4 measure for practice clicks. Choose another start or range.";
+        "Bar 1 needs an explicit, full 2/4, 3/4, 4/4 or 6/8 measure for practice clicks. Choose another start or range.";
       await expect.poll(() => alert.innerText()).toBe(expected);
       expect(await c.position.innerText()).toBe("Bar 1");
       expect(await clock.runs()).toEqual([{ starts: [], closed: true }]);
@@ -794,12 +794,38 @@ test.each([
   },
 );
 
+/** Retimes the original exercise's bar by keeping only the rests that fit. */
+async function exerciseIn(beats: number, unit: 4 | 8) {
+  const rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+  let xml = (await guitarExercise())
+    .replace("<beats>4</beats>", `<beats>${beats}</beats>`)
+    .replace("<beat-type>4</beat-type>", `<beat-type>${unit}</beat-type>`);
+  for (let quarter = (beats * 4) / unit; quarter < 4; quarter += 1) xml = xml.replace(rest, "");
+  return xml;
+}
+
 // At 50% a quarter lasts one second. The count takes one full bar after the usual audio lead.
 const countedFrames = [
-  { beats: 2, rate: 44_100, count: [1_323, 45_423], bar: [89_523, 133_623], repeat: 177_723 },
-  { beats: 2, rate: 48_000, count: [1_440, 49_440], bar: [97_440, 145_440], repeat: 193_440 },
-  { beats: 3, rate: 44_100, count: [1_323, 45_423, 89_523], bar: [133_623, 177_723, 221_823], repeat: 265_923 },
-  { beats: 3, rate: 48_000, count: [1_440, 49_440, 97_440], bar: [145_440, 193_440, 241_440], repeat: 289_440 },
+  { written: 2, unit: 4, rate: 44_100, count: [1_323, 45_423], bar: [89_523, 133_623], repeat: 177_723 },
+  { written: 2, unit: 4, rate: 48_000, count: [1_440, 49_440], bar: [97_440, 145_440], repeat: 193_440 },
+  {
+    written: 3,
+    unit: 4,
+    rate: 44_100,
+    count: [1_323, 45_423, 89_523],
+    bar: [133_623, 177_723, 221_823],
+    repeat: 265_923,
+  },
+  {
+    written: 3,
+    unit: 4,
+    rate: 48_000,
+    count: [1_440, 49_440, 97_440],
+    bar: [145_440, 193_440, 241_440],
+    repeat: 289_440,
+  },
+  { written: 6, unit: 8, rate: 44_100, count: [1_323, 67_473], bar: [133_623, 199_773], repeat: 265_923 },
+  { written: 6, unit: 8, rate: 48_000, count: [1_440, 73_440], bar: [145_440, 217_440], repeat: 289_440 },
 ] as const;
 
 test.each(
@@ -809,22 +835,21 @@ test.each(
     { width: 720, height: 480, scale: 2 },
   ].flatMap((viewport) => countedFrames.map((frames) => ({ ...viewport, ...frames }))),
 )(
-  "an imported $beats/4 bar counts once, and Stop or another tab ends the count at $rate Hz and $width px ($scale×)",
-  async ({ beats, rate, count, bar, repeat, ...viewport }) => {
+  "an imported $written/$unit bar counts once, and Stop or another tab ends the count at $rate Hz and $width px ($scale×)",
+  async ({ written, unit, rate, count, bar, repeat, ...viewport }) => {
     const window = await desk.open(viewport);
     const { page } = window;
     try {
-      // The fixture is a single original open E and three rests. Keep one rest at 2/4 or two at 3/4.
-      const rest = "<note><rest/><duration>1</duration><voice>1</voice><type>quarter</type></note>";
-      let short = (await guitarExercise()).replace("<beats>4</beats>", `<beats>${beats}</beats>`);
-      for (let beat = beats; beat < 4; beat += 1) short = short.replace(rest, "");
-      const { original, imported } = await importExercise(page, `quarter-exercise-${beats}.musicxml`, short);
+      const beats = count.length;
+      const xml = await exerciseIn(written, unit);
+      const { original, imported } = await importExercise(page, `meter-exercise-${written}-${unit}.musicxml`, xml);
       await window.settle();
       const c = controls(page);
       const meter = c.display.locator(".preview-meter");
       const tempo = c.display.locator(".preview-tempo");
-      const signature = `${beats}/4`;
+      const signature = `${written}/${unit}`;
       await expect.poll(() => meter.getAttribute("title")).toBe(`Meter ${signature}`);
+      expect(await tempo.getAttribute("title")).toBe("♩ = 120");
       const clock = await silentClock(page, rate);
       const calls = requests(page);
       const caret = await window.text();
@@ -841,6 +866,7 @@ test.each(
       await c.play.click();
       await expect.poll(() => c.position.innerText()).toBe("Count-in…");
       expect(await meter.getAttribute("title")).toBe(`Count-in meter ${signature}`);
+      expect(await tempo.getAttribute("title")).toBe("Authored ♩ = 120");
       await clock.tick(count[0]);
       await clock.tick(count[1]);
       await expect.poll(() => c.position.innerText()).toBe(`Count 2 / ${beats}`);
@@ -880,7 +906,8 @@ test.each(
         }
       }
       const captures = process.env.TOO_LOUD_PRACTICE_CAPTURES;
-      const prefix = `practice-${beats === 2 ? "two" : "three"}-four-${rate}-${viewport.width}-${viewport.scale}x`;
+      const name = unit === 8 ? "six-eight" : beats === 2 ? "two-four" : "three-four";
+      const prefix = `practice-${name}-${rate}-${viewport.width}-${viewport.scale}x`;
       if (captures) await page.screenshot({ path: join(captures, `${prefix}-count.png`) });
       for (const frame of [...bar, repeat]) {
         await clock.tick(frame);
@@ -923,6 +950,50 @@ test.each(
     }
   },
 );
+
+test("a valid two-pulse count displays an unavailable meter when the preview context is absent", async () => {
+  const window = await desk.open({ width: 1280, height: 800 });
+  const { page } = window;
+  try {
+    await importExercise(page, "compound-exercise.musicxml", await exerciseIn(6, 8));
+    await window.settle();
+    await page.route("**/session", async (route) => {
+      if (route.request().postDataJSON().call !== "preview") return route.continue();
+      const response = await route.fetch();
+      const { ok } = (await response.json()) as { ok: Preview };
+      const { context: _context, ...withoutContext } = ok;
+      await route.fulfill({ response, json: { ok: withoutContext } });
+    });
+    const c = controls(page);
+    const meter = c.display.locator(".preview-meter");
+    const clock = await silentClock(page, 48_000);
+    await c.count.click();
+    await c.metronome.click();
+    await c.speed.selectOption("50");
+    await c.play.click();
+    await expect.poll(() => c.position.innerText()).toBe("Count-in…");
+    for (const [index, frame] of [1_440, 73_440].entries()) {
+      await clock.tick(frame);
+      await expect.poll(() => c.position.innerText()).toBe(`Count ${index + 1} / 2`);
+      expect(await meter.getAttribute("title")).toBe("Meter unavailable");
+      expect(await meter.innerText()).toContain("—");
+    }
+    await clock.tick(145_440);
+    await expect.poll(() => c.position.innerText()).toBe("Bar 1");
+    expect(await c.display.getByRole("status").count()).toBe(0);
+    expect((await clock.runs())[0]?.starts.map(({ kind, frame }) => [kind, frame])).toEqual([
+      ["click", 1_440],
+      ["click", 73_440],
+      ["click", 145_440],
+      ["guitar", 145_440],
+    ]);
+    await c.stop.click();
+    expect(await meter.getAttribute("title")).toBe("Meter 6/8");
+    expect(window.complaints).toEqual([]);
+  } finally {
+    await page.close();
+  }
+});
 
 test.each([1, 2])("keyboard focus follows the practice controls across the breakpoint at %sx", async (scale) => {
   const window = await desk.open({ width: 881, height: 715, scale });

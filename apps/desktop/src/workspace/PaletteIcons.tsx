@@ -33,6 +33,8 @@ const strokes = {
   bend: "M6 18c6 0 11-2 11-12m-3 3 3-3 3 3",
   slightVibrato: "M3 12q3-4 6 0t6 0 6 0",
   wideVibrato: "M3 12q3-11 6 0t6 0 6 0",
+  slightTremoloBarVibrato: "M3 10q3-4 6 0t6 0 6 0M5 18h14",
+  wideTremoloBarVibrato: "M3 9q3-11 6 0t6 0 6 0M5 18h14",
   legato: "M4 15c4-8 12-8 16 0",
   harmonic: "m12 5 8 7-8 7-8-7z",
   downstroke: "M6 17V7h12v10m-12-7h12",

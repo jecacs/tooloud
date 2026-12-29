@@ -232,6 +232,52 @@ it("preserves restored vibrato on an existing stop beyond the playable fretboard
   expect(checked(result)).toBe(result);
 });
 
+it.each(["slight", "wide"])("accepts %s tremolo-bar vibrato alongside a tone mark and diagnostics", (width) => {
+  const { result, part, pitch, cell, note } = frettedProjection();
+  Object.assign(part.instrument, {
+    strings: [
+      { string: 1, open: pitch, midi: 64 },
+      { string: 2, open: pitch, midi: 64 },
+    ],
+  });
+  Object.assign(note, {
+    stop: { string: 1, fret: 25 },
+    vibrato: "wide",
+    diagnostics: ["This fret lies past the end of the neck."],
+  });
+  const sibling = { ...note, note: "s1n2", stop: { string: 2, fret: 0 }, vibrato: undefined, articulation: "dead" };
+  Object.assign(cell, { tremoloBarVibrato: width, notes: [note, sibling] });
+  expect(checked(result)).toBe(result);
+  for (const membership of [{ tieEndpoint: true }, { tieFrom: "s1n3" }, { tieTo: "s1n3" }]) {
+    Object.assign(cell, { notes: [note, { ...sibling, ...membership }] });
+    expect(checked(result)).toBeNull();
+  }
+});
+
+it.each([null, "off", "Wide", false, 1])("rejects malformed restored attack strength (%s)", (width) => {
+  const { result, cell } = frettedProjection();
+  Object.assign(cell, { tremoloBarVibrato: width });
+  expect(checked(result)).toBeNull();
+});
+
+it("rejects marked rests, spaces, non-guitar attacks, missing stops and wholly Dead attacks", () => {
+  const pitched = visibleProjection();
+  Object.assign(pitched.cell, { tremoloBarVibrato: "slight" });
+  expect(checked(pitched.result)).toBeNull();
+
+  const { result, cell, cell2, note } = frettedProjection();
+  Object.assign(cell2, { tremoloBarVibrato: "wide" });
+  expect(checked(result)).toBeNull();
+  Object.assign(cell2, { kind: "space" });
+  expect(checked(result)).toBeNull();
+  Reflect.deleteProperty(cell2, "tremoloBarVibrato");
+  Object.assign(cell, { tremoloBarVibrato: "wide" });
+  Object.assign(note, { stop: null });
+  expect(checked(result)).toBeNull();
+  Object.assign(note, { stop: { string: 1, fret: 0 }, articulation: "dead" });
+  expect(checked(result)).toBeNull();
+});
+
 afterEach(() => {
   vi.useRealTimers();
 });

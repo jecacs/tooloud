@@ -231,7 +231,8 @@ impl<'a> Draft<'a> {
                 offset,
                 value,
                 ref notes,
-            } => self.place_event(voice, measure, offset, value, notes),
+                tremolo_bar_vibrato,
+            } => self.place_event(voice, measure, offset, value, notes, tremolo_bar_vibrato),
             Command::AddChordTone { event, input } => self.add_tone(event, input),
             Command::ChangeFret {
                 note,
@@ -252,6 +253,9 @@ impl<'a> Draft<'a> {
                 enabled,
             } => self.set_articulation(note, articulation, enabled),
             Command::SetVibrato { note, vibrato } => self.set_vibrato(note, vibrato),
+            Command::SetTremoloBarVibrato { event, vibrato } => {
+                self.set_tremolo_bar_vibrato(event, vibrato)
+            }
             Command::ChangeWrittenPitch {
                 note,
                 written,

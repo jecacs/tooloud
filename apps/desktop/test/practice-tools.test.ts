@@ -71,6 +71,7 @@ const count: PlaybackState = {
   phase: "playing",
   countBeat: 2,
   countTotal: 2,
+  countMeter: { beats: 2, unit: 4 },
   bar: null,
   progress: 0,
   message: null,
@@ -127,6 +128,7 @@ test("a stopped change belongs to the current Editor, preserves the score, and l
   editor.stopPlayback();
   expect(editor.playback()).not.toHaveProperty("countBeat");
   expect(editor.playback()).not.toHaveProperty("countTotal");
+  expect(editor.playback()).not.toHaveProperty("countMeter");
   expect(editor.playback()).toMatchObject({ phase: "idle", countIn: true, metronome: true });
   expect(port.read).not.toHaveBeenCalled();
   expect(port.submit).not.toHaveBeenCalled();
@@ -149,6 +151,7 @@ test("replacing a score at the same session and revision retires the old count",
   expect(editor.playback()).toMatchObject({ phase: "idle", countIn: false, metronome: false });
   expect(editor.playback()).not.toHaveProperty("countBeat");
   expect(editor.playback()).not.toHaveProperty("countTotal");
+  expect(editor.playback()).not.toHaveProperty("countMeter");
   expect(port.submit).not.toHaveBeenCalled();
   expect(port.project).not.toHaveBeenCalled();
 });

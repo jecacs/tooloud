@@ -47,7 +47,8 @@ impl Draft<'_> {
             | Command::SetLetRing { .. }
             | Command::SetPalmMute { .. }
             | Command::SetArticulation { .. }
-            | Command::SetVibrato { .. } => false,
+            | Command::SetVibrato { .. }
+            | Command::SetTremoloBarVibrato { .. } => false,
             Command::InsertNote {
                 voice, position, ..
             }

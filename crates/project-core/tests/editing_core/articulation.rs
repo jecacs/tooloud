@@ -334,6 +334,7 @@ fn articulation_validates_assembled_and_placed_notes() {
             offset: local(0, 1),
             value: written(NoteValue::Quarter),
             notes: vec![NoteContent::Fretted(note)],
+            tremolo_bar_vibrato: None,
         };
         for conflicting in [marked.with_let_ring(true), marked.with_palm_mute(true)] {
             let event = Event::new(

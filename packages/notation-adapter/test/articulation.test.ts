@@ -289,3 +289,34 @@ test("vibrato builds note effects for both strengths and leaves the adjacent cho
     expect(tabLabels(layout, tone.note)).toEqual([label]);
   }
 });
+
+test.each([
+  ["slight", model.VibratoType.Slight, 0xeaba],
+  ["wide", model.VibratoType.Wide, 0xeabb],
+] as const)("%s tremolo-bar vibrato builds one beat effect independently of each tone", async (width, type, glyph) => {
+  const upper = { ...open, vibrato: "wide" as const };
+  const lower = { ...note("lower", "C5", { string: 2, fret: 1 }), vibrato: "slight" as const };
+  const sibling = note("sibling", "G4", { string: 3, fret: 0 });
+  const later = { ...open, note: "later" };
+  const chord = { ...notes("chord", "0", quarter, upper, lower, sibling), tremoloBarVibrato: width };
+  const score = guitar([chord, notes("next", "1", quarter, later), space("2", value("half"))]);
+  const { notes: notation } = buildDrawing(score, new Settings());
+  expect([...notation].map(([tone, { view }]) => [view.note, tone.vibrato, tone.beat.vibrato])).toEqual([
+    [upper.note, model.VibratoType.Wide, type],
+    [lower.note, model.VibratoType.Slight, type],
+    [sibling.note, model.VibratoType.None, type],
+    [later.note, model.VibratoType.None, model.VibratoType.None],
+  ]);
+  const layout = await render(score);
+  const signs = signsOf(layout);
+  const tab = linesOf(layout, "m1", "tab");
+  const staff = linesOf(layout, "m1", "staff");
+  for (const code of [glyph, 0xeab2, 0xeab3]) {
+    const ink = signs.filter((sign) => sign.code === code);
+    expect(ink).toHaveLength(2);
+    expect(ink.some(({ y }) => y < staff.top)).toBe(true);
+    expect(ink.some(({ y }) => y > staff.top && y < tab.top)).toBe(true);
+  }
+  for (const tone of [upper, lower, sibling]) expectLinked(layout, tone.note, "chord");
+  expectLinked(layout, later.note, "next");
+});

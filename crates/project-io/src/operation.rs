@@ -7,7 +7,7 @@ use crate::{
     codec::{
         ArticulationRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level, List,
         NoteContentRecord, Pitch, Position, Rhythm, SectionLabelRecord, SongMetadataRecord, Stop,
-        digest, encode,
+        VibratoRecord, digest, encode,
     },
     retune::part_notes,
 };
@@ -78,6 +78,11 @@ pub enum Edit {
         note: NoteId,
         vibrato: Option<FrettedVibrato>,
     },
+    /// Sets, replaces or clears written tremolo-bar vibrato on an ordinary fretted attack.
+    SetTremoloBarVibrato {
+        event: EventId,
+        vibrato: Option<FrettedVibrato>,
+    },
     /// Inserts one pitched or fretted note.
     InsertNote {
         voice: VoiceSlot,
@@ -130,6 +135,7 @@ pub enum Edit {
         offset: LocalOffset,
         value: WrittenValue,
         notes: Vec<NoteContent>,
+        tremolo_bar_vibrato: Option<FrettedVibrato>,
     },
     /// Connects compatible ordinary notes, including tones created earlier in this batch.
     AddTie { from: NoteRef, to: NoteRef },
@@ -188,6 +194,9 @@ impl From<Edit> for Command {
                 enabled,
             },
             Edit::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
+            Edit::SetTremoloBarVibrato { event, vibrato } => {
+                Self::SetTremoloBarVibrato { event, vibrato }
+            }
             Edit::InsertNote {
                 voice,
                 at,
@@ -247,12 +256,14 @@ impl From<Edit> for Command {
                 offset,
                 value,
                 notes,
+                tremolo_bar_vibrato,
             } => Self::PlaceEvent {
                 voice,
                 measure,
                 offset,
                 value,
                 notes,
+                tremolo_bar_vibrato,
             },
             Edit::AddTie { from, to } => Self::AddTie { from, to },
             Edit::RemoveTie { from, to } => Self::RemoveTie { from, to },
@@ -331,6 +342,9 @@ impl TryFrom<&Command> for Edit {
                 enabled,
             },
             Command::SetVibrato { note, vibrato } => Self::SetVibrato { note, vibrato },
+            Command::SetTremoloBarVibrato { event, vibrato } => {
+                Self::SetTremoloBarVibrato { event, vibrato }
+            }
             Command::InsertNote {
                 voice,
                 position: at,
@@ -392,6 +406,7 @@ impl TryFrom<&Command> for Edit {
                 offset,
                 value,
                 ref notes,
+                tremolo_bar_vibrato,
             } => {
                 if notes.len() > MAX_PLACED_TONES {
                     return Err(Error::Limit("placed chord tones"));
@@ -402,6 +417,7 @@ impl TryFrom<&Command> for Edit {
                     offset,
                     value,
                     notes: notes.clone(),
+                    tremolo_bar_vibrato,
                 }
             }
             Command::AddTie { from, to } => Self::AddTie { from, to },
@@ -1139,6 +1155,7 @@ enum EditRecord {
     SetPalmMute(Id, bool),
     SetArticulation(Id, ArticulationRecord, bool),
     SetVibrato(Id, VibratoEditRecord),
+    SetTremoloBarVibrato(Id, VibratoEditRecord),
     InsertNote(Slot, Position, Rhythm, Input),
     InsertRest(Slot, Position, Rhythm),
     AddChordTone(Id, Input),
@@ -1158,6 +1175,12 @@ enum EditRecord {
         Fraction,
         Rhythm,
         List<NoteContentRecord, MAX_PLACED_TONES>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "VibratoRecord::present"
+        )]
+        Option<VibratoRecord>,
     ),
     AddTie(NoteReference, NoteReference),
     RemoveTie(Id, Id),
@@ -1320,6 +1343,9 @@ impl EditRecord {
             Edit::SetVibrato { note, vibrato } => {
                 Self::SetVibrato(Hex(note.to_bytes()), vibrato.into())
             }
+            Edit::SetTremoloBarVibrato { event, vibrato } => {
+                Self::SetTremoloBarVibrato(Hex(event.to_bytes()), vibrato.into())
+            }
             Edit::InsertRest { voice, at, value } => {
                 Self::InsertRest(slot(voice), at.into(), value.into())
             }
@@ -1374,6 +1400,7 @@ impl EditRecord {
                 offset,
                 value,
                 notes,
+                tremolo_bar_vibrato,
             } => Self::PlaceEvent(
                 slot(voice),
                 measure.into(),
@@ -1385,6 +1412,7 @@ impl EditRecord {
                         .map(NoteContentRecord::try_from)
                         .collect::<Result<_, _>>()?,
                 ),
+                tremolo_bar_vibrato.map(VibratoRecord),
             ),
             Edit::AddTie { from, to } => Self::AddTie(from.into(), to.into()),
             Edit::RemoveTie { from, to } => {
@@ -1464,6 +1492,10 @@ impl EditRecord {
                 note: NoteId::from_bytes(note.0)?,
                 vibrato: vibrato.into(),
             },
+            Self::SetTremoloBarVibrato(event, vibrato) => Edit::SetTremoloBarVibrato {
+                event: EventId::from_bytes(event.0)?,
+                vibrato: vibrato.into(),
+            },
             Self::InsertNote(voice, at, value, input) => Edit::InsertNote {
                 voice: slot(voice)?,
                 at: at.into_position()?,
@@ -1521,17 +1553,39 @@ impl EditRecord {
                     voice: slot.voice(),
                 }
             }
-            Self::PlaceEvent(voice, measure, offset, value, notes) => Edit::PlaceEvent {
-                voice: slot(voice)?,
-                measure: measure.into_reference()?,
-                offset: LocalOffset::new(offset.into_rational()?)?,
-                value: value.into_written()?,
-                notes: notes
+            Self::PlaceEvent(voice, measure, offset, value, notes, vibrato) => {
+                let voice = slot(voice)?;
+                let measure = measure.into_reference()?;
+                let offset = LocalOffset::new(offset.into_rational()?)?;
+                let value = value.into_written()?;
+                let notes: Vec<_> = notes
                     .0
                     .into_iter()
                     .map(NoteContentRecord::into_content)
-                    .collect::<Result<_, _>>()?,
-            },
+                    .collect::<Result<_, _>>()?;
+                // A retained marked placement must describe an eligible attack.
+                // Live submission lets the core return the typed refusal.
+                if vibrato.is_some() {
+                    let mut sounding = false;
+                    for content in &notes {
+                        let NoteContent::Fretted(note) = content else {
+                            return Err(Error::Invalid("placed tremolo-bar vibrato"));
+                        };
+                        sounding |= note.articulation() != Some(FrettedArticulation::Dead);
+                    }
+                    if !sounding {
+                        return Err(Error::Invalid("placed tremolo-bar vibrato"));
+                    }
+                }
+                Edit::PlaceEvent {
+                    voice,
+                    measure,
+                    offset,
+                    value,
+                    notes,
+                    tremolo_bar_vibrato: vibrato.map(|width| width.0),
+                }
+            }
             Self::AddTie(from, to) => Edit::AddTie {
                 from: from.into_reference()?,
                 to: to.into_reference()?,
@@ -2590,6 +2644,7 @@ mod tests {
             offset: LocalOffset::new(Rational::new(1, 2).unwrap()).unwrap(),
             value: WrittenValue::with_tuplet(NoteValue::Eighth, 1, TupletRatio::TRIPLET).unwrap(),
             notes: vec![tone],
+            tremolo_bar_vibrato: None,
         }
     }
 
@@ -2890,6 +2945,7 @@ mod tests {
             offset,
             value,
             mut notes,
+            ..
         } = placed(MeasureRef::Existing(MeasureId::new(5).unwrap()))
         else {
             unreachable!()
@@ -2902,6 +2958,7 @@ mod tests {
             offset,
             value,
             notes: notes.clone(),
+            tremolo_bar_vibrato: None,
         }]);
         let legacy_wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
         assert!(legacy_wire.contains(unmarked));
@@ -2917,6 +2974,7 @@ mod tests {
             offset,
             value,
             notes,
+            tremolo_bar_vibrato: None,
         }]);
         let bytes = request.to_bytes().unwrap();
         let wire = String::from_utf8(bytes).unwrap();
@@ -3147,6 +3205,96 @@ mod tests {
                 Request::from_bytes(envelope(malformed).as_bytes()).is_err(),
                 "{malformed}"
             );
+        }
+    }
+
+    #[test]
+    fn placed_tremolo_bar_vibrato_is_a_strict_optional_sixth_item() {
+        let legacy = request(vec![placed(MeasureRef::Existing(
+            MeasureId::new(5).unwrap(),
+        ))]);
+        let wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["00000000000000000000000000000006",1],{"existing":"00000000000000000000000000000005"},[1,2],["eighth",1,[3,2]],[[["f","sharp",4],[1,2],["g","flat",5]]]]"#;
+        assert!(wire.contains(plain));
+        assert_eq!(Request::from_bytes(wire.as_bytes()).unwrap(), legacy);
+        for (width, expected) in [
+            ("slight", FrettedVibrato::Slight),
+            ("wide", FrettedVibrato::Wide),
+        ] {
+            let intent = |vibrato: &str| format!(r#"{},"{vibrato}"]"#, &plain[..plain.len() - 1]);
+            let with_vibrato = intent(width);
+            let marked = wire.replacen(plain, &with_vibrato, 1);
+            let decoded = Request::from_bytes(marked.as_bytes()).unwrap();
+            assert_eq!(decoded.to_bytes().unwrap(), marked.as_bytes());
+            let Intent::Edit(edits) = decoded.intent else {
+                panic!("a placed event edit");
+            };
+            let [
+                Edit::PlaceEvent {
+                    tremolo_bar_vibrato,
+                    ..
+                },
+            ] = edits.as_slice()
+            else {
+                panic!("one placed event");
+            };
+            assert_eq!(*tremolo_bar_vibrato, Some(expected));
+        }
+        for malformed in [
+            "null",
+            "false",
+            "0",
+            "[]",
+            r#""off""#,
+            r#""vibrato_wide""#,
+            r#""wid\u0065""#,
+            r#""slight","wide""#,
+        ] {
+            let bad = format!("{},{malformed}]", &plain[..plain.len() - 1]);
+            assert!(
+                Request::from_bytes(wire.replacen(plain, &bad, 1).as_bytes()).is_err(),
+                "{bad}"
+            );
+        }
+        let notes = r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#;
+        for invalid in [
+            "[]",
+            r#"[[["f","sharp",4],null,null]]"#,
+            r#"[[["f","sharp",4],[1,2],["g","flat",5],"dead"]]"#,
+        ] {
+            let marked =
+                format!(r#"{},"wide"]"#, &plain[..plain.len() - 1]).replacen(notes, invalid, 1);
+            let bad = wire.replacen(plain, &marked, 1);
+            assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn set_tremolo_bar_vibrato_requires_an_event_and_explicit_width_or_off() {
+        let event = EventId::new(9).unwrap();
+        for (width, vibrato) in [
+            ("slight", Some(FrettedVibrato::Slight)),
+            ("wide", Some(FrettedVibrato::Wide)),
+            ("off", None),
+        ] {
+            let operation = request(vec![Edit::SetTremoloBarVibrato { event, vibrato }]);
+            let bytes = operation.to_bytes().unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            let args = format!(r#"["00000000000000000000000000000009","{width}"]"#);
+            assert!(wire.contains(&format!(r#"{{"set_tremolo_bar_vibrato":{args}}}"#)));
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), operation);
+            for malformed in [
+                r#"["00000000000000000000000000000009"]"#,
+                r#"["00000000000000000000000000000009",null]"#,
+                r#"["00000000000000000000000000000009",false]"#,
+                r#"["00000000000000000000000000000009","unknown"]"#,
+                r#"["00000000000000000000000000000009","wide","off"]"#,
+                r#"["00000000000000000000000000000000","slight"]"#,
+                r#"{"event":"00000000000000000000000000000009","vibrato":"off"}"#,
+            ] {
+                let bad = wire.replacen(&args, malformed, 1);
+                assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+            }
         }
     }
 
