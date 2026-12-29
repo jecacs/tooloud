@@ -1,6 +1,7 @@
 import {
   type BarView,
   type Cell,
+  hasValidStandardBassClaim,
   type Instrument,
   type MeasureHead,
   type NoteView,
@@ -98,6 +99,7 @@ function projectedPitch(pitch: Pitch | null): boolean {
 }
 
 function projectedInstrument(instrument: Instrument): boolean {
+  if (!hasValidStandardBassClaim(instrument)) return false;
   if (instrument?.kind === "pitched" || instrument?.kind === "percussion") return true;
   return (
     instrument?.kind === "fretted" &&

@@ -45,6 +45,7 @@ pub(crate) type Built<T> = Result<T, Broken>;
 pub(crate) fn project(choice: ScoreChoice) -> Result<Project, CallError> {
     match choice {
         ScoreChoice::Guitar => guitar(8, 1, false),
+        ScoreChoice::Bass4 => bass(),
         ScoreChoice::ElectricGuitar6 => electric_guitar(6),
         ScoreChoice::ElectricGuitar7 => electric_guitar(7),
         ScoreChoice::ElectricGuitar8 => electric_guitar(8),
@@ -68,9 +69,25 @@ fn electric_guitar(strings: usize) -> Built<Project> {
     blank(8, instrument, &[(Clef::TrebleOctaveDown, Some(key))])
 }
 
-pub(crate) fn guitar_instrument(preset: GuitarPreset) -> Built<InstrumentAssignment> {
+fn bass() -> Built<Project> {
+    blank(
+        8,
+        fretted_instrument(GuitarPreset::Bass4)?,
+        &[(Clef::BassOctaveDown, Some(no_sharps_or_flats()))],
+    )
+}
+
+/// The exact setup, whether opened as an example, added or loaded from storage.
+pub(crate) fn is_standard_bass(instrument: &InstrumentAssignment) -> bool {
+    instrument
+        .fretted()
+        .is_some_and(FrettedInstrument::is_standard_bass)
+}
+
+pub(crate) fn fretted_instrument(preset: GuitarPreset) -> Built<InstrumentAssignment> {
     let strings = match preset {
         GuitarPreset::Guitar => return Ok(InstrumentAssignment::standard_guitar(Capo::NONE)?),
+        GuitarPreset::Bass4 => return Ok(InstrumentAssignment::standard_bass(Capo::NONE)?),
         GuitarPreset::ElectricGuitar6 => 6,
         GuitarPreset::ElectricGuitar7 => 7,
         GuitarPreset::ElectricGuitar8 => 8,

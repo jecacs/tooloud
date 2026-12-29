@@ -30,6 +30,13 @@
   border-radius: 0 var(--control-radius) var(--control-radius) 0;
 }
 
+.inspector .track-tuning .track-tuning-play:only-child {
+  justify-self: start;
+  gap: 5px;
+  border-inline-start: 1px solid var(--panel-line);
+  border-radius: var(--control-radius);
+}
+
 .inspector :is(.track-tuning button, .edit-capo):where(:hover:not([aria-disabled="true"])) {
   background: var(--panel-hover);
 }

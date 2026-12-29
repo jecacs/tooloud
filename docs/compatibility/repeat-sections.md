@@ -37,7 +37,7 @@ An existing [tie](tie-editing.md) can sustain a note when the two bars actually 
 
 ## Editing and saved projects
 
-Use full metered bars at a constant tempo, with one pitched or fretted part or compatible guitar tracks. Pickups, irregular measures, written tempo directions, tempo changes, grace notes, percussion and audio tracks require a different workflow. Use the linear score for whole-bar operations, track and voice structure, new ties and [time signature, key and clef changes](bar-context.md). Clear the repeats first when you need these tools.
+Use full metered bars at a constant tempo, with one pitched or fretted part or compatible guitar and [bass](standard-bass.md) tracks. Pickups, irregular measures, written tempo directions, tempo changes, grace notes, percussion and audio tracks require a different workflow. Use the linear score for whole-bar operations, track and voice structure, new ties and [time signature, key and clef changes](bar-context.md). Clear the repeats first when you need these tools.
 
 Save and reopen to keep the signs and the order. [Compare two Saves](saved-version-review.md) made immediately before and after the edit. The timeline changes while the notes and events stay the same. Keep a compatible reader for marked projects and recovery data. Older versions can refuse a saved repeat or an outstanding edit.
 

@@ -1130,7 +1130,8 @@ fn guitar_setup_profile(instrument: &FrettedInstrument) -> bool {
 }
 
 fn validate_new_guitar(instrument: &FrettedInstrument) -> Result<(), Error> {
-    if !(legacy_retune_target(instrument)
+    if !(instrument.is_standard_bass()
+        || legacy_retune_target(instrument)
         || (!instrument.is_electric_guitar()
             && guitar_setup_profile(instrument)
             && instrument.capo() == Capo::NONE
@@ -2422,6 +2423,40 @@ mod tests {
             )),
             Err(Error::Value(ValueError::InvalidRepeatCount(1)))
         ));
+    }
+
+    #[test]
+    fn bass_add_receipt_requires_one_new_part_and_its_consecutive_staff() {
+        let add = request(vec![Edit::AddPart {
+            instrument: FrettedInstrument::standard_bass(Capo::NONE).unwrap(),
+        }]);
+        let bytes = add.to_bytes().unwrap();
+        let transaction = Transaction {
+            session: add.session,
+            id: TransactionId::new(1).unwrap(),
+        };
+        let part = Assigned::Part(PartId::new(9).unwrap());
+        let staff = Assigned::Staff(StaffId::new(10).unwrap());
+        let receipt = |effect| Receipt::at(&add, 2, Revision::new(1), effect);
+        let correct = receipt(Effect::Edited(transaction, vec![part, staff]));
+        assert_eq!(
+            Recorded::new(bytes.clone(), &correct)
+                .unwrap()
+                .validate()
+                .unwrap(),
+            (add.clone(), correct)
+        );
+        for assigned in [
+            vec![staff, part],
+            vec![part],
+            vec![part, Assigned::Staff(StaffId::new(11).unwrap())],
+        ] {
+            let incorrect = receipt(Effect::Edited(transaction, assigned));
+            assert!(matches!(
+                Recorded::new(bytes.clone(), &incorrect).unwrap().validate(),
+                Err(Error::Invalid("edit receipt assignments"))
+            ));
+        }
     }
 
     #[test]

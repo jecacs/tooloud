@@ -10,7 +10,7 @@ Note entry resumes when the requested track and bar window are drawn. A redraw o
 
 ## Manage the active track
 
-[Add, reorder or remove a guitar](../../apps/desktop/README.md#manage-guitar-tracks) in the Track inspector. The map follows the new order. Listening settings follow a surviving part across a move. Deleting its row removes its preview controls, including any active solo. Undo restores the music with fresh default controls for that part. [The window checks](../../apps/desktop/test/track-window.chrome.ts) exercise track actions on the same score.
+[Add, reorder or remove a guitar](../../apps/desktop/README.md#manage-guitar-tracks) or [a standard bass](standard-bass.md) in the Track inspector. The map follows the new order. Listening settings follow a surviving part across a move. Deleting its row removes its preview controls, including any active solo. Undo restores the music with fresh default controls for that part. [The window checks](../../apps/desktop/test/track-window.chrome.ts) exercise track actions on the same score.
 
 ## Work with the whole score
 

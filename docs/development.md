@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Put a bass beside a guitar.** [Add a four-string bass](compatibility/standard-bass.md). Compare an open E with fret 12 of the same string, mute the guitar and reopen both parts together.
+
 **29 December 2026 · Edit a second voice on another guitar.** [Open two guitar tracks](compatibility/gp-ensemble.md) and change only the sixteenth after the opening rest on the second guitar. Check the same written position in bar 2.
 
 **29 December 2026 · Play two endings.** [Write a repeat](compatibility/repeat-sections.md) and follow bars 1, 2, 1, 3 and 4. Change one fret and hear it on both passes.
@@ -481,6 +483,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | UI-03 · Desktop vibrato | [Separate pitch motion](compatibility/vibrato-preview.md) for notes and whole attacks on Linux | Hardware monitoring and Apple Silicon remain open |
 | 2026-12-29 | S3 · More GP score techniques | [Within-bar transitions](compatibility/gp-transitions.md) from GP7 and [more vibrato rhythms](compatibility/gp-vibrato.md) from GP7 and GPX on Linux | Wider source profiles and vendor exports need separate checks |
 | 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | See the desktop playback checks below |
+| 2026-12-29 | S2 · Standard bass | [Write a bass part](compatibility/standard-bass.md) and check the octave and four TAB lines across Save and reopen | Four standard strings, 20 frets and no capo. File import, other tunings and hardware playback remain separate. |
 | 2026-12-29 | S3 · Multiple guitars with paired voices | [Select Voice 2 on another guitar](compatibility/gp-ensemble.md) after reviewing a GP7 or GP8 score | Complete acoustic lanes, explicit uniform dynamics per part and an opening tempo. Further source profiles and vendor exports need separate checks. |
 | 2026-12-29 | S4 · Performing repeats | [Edit a whole repeat or give it two endings](compatibility/repeat-sections.md) | Separate groups, constant tempo and regular bars. Import and native activation retain their existing limits. |
 | 2026-12-29 | S4 · Bar context | [Resize a complete measure or change a written key or clef](compatibility/bar-context.md) | Pickups, irregular bars and general tempo remapping stay outside this control |

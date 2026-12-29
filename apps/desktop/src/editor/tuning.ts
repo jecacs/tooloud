@@ -9,6 +9,7 @@ export type FrettedInstrument = Extract<Instrument, { kind: "fretted" }>;
 export function guitarSetup(instrument: Instrument | undefined): FrettedInstrument | null {
   if (
     instrument?.kind !== "fretted" ||
+    "standardBass" in instrument ||
     (instrument.highestFret !== 22 && instrument.highestFret !== ELECTRIC_HIGHEST_FRET) ||
     !Number.isInteger(instrument.capo) ||
     instrument.capo < 0 ||
@@ -39,6 +40,7 @@ export function frettedNeckChanged(before: Instrument | undefined, after: Instru
     return before?.kind === "fretted" || after?.kind === "fretted";
   return (
     before.electricGuitar !== after.electricGuitar ||
+    before.standardBass !== after.standardBass ||
     before.capo !== after.capo ||
     before.highestFret !== after.highestFret ||
     before.strings.length !== after.strings.length ||

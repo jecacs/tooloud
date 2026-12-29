@@ -1,5 +1,12 @@
 import { model } from "@coderline/alphatab/core";
-import type { Exact, Instrument, Name, ScoreWindow, VoiceFocus } from "./contract.ts";
+import {
+  type Exact,
+  type Instrument,
+  isStandardBass,
+  type Name,
+  type ScoreWindow,
+  type VoiceFocus,
+} from "./contract.ts";
 
 export interface VoiceInk {
   readonly focus: VoiceFocus;
@@ -40,8 +47,12 @@ export function voiceInkOf(score: ScoreWindow, focus: VoiceFocus | undefined): V
   const staff = part?.staves[0];
   const instrument = part?.instrument;
   if (!part || !staff || part.staves.length !== 1 || instrument?.kind !== "fretted") return;
-  if (!hasSupportedTuning(instrument)) return;
-  if (instrument.highestFret !== 22 && instrument.highestFret !== 24) return;
+  if (
+    !isStandardBass(instrument) &&
+    (!hasSupportedTuning(instrument) || (instrument.highestFret !== 22 && instrument.highestFret !== 24))
+  ) {
+    return;
+  }
 
   const slots = staff.bars[0]?.voices.map(({ voice }) => voice) ?? [];
   if (

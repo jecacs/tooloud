@@ -1,5 +1,7 @@
 import type { BarView, Cell, Clef, Instrument, MeasureHead, Name, NoteView, Pitch } from "@too-loud/notation-adapter";
+import { isStandardBass } from "@too-loud/notation-adapter";
 import type { BarContextEdit, CaretStop, Edit, Page } from "../session/protocol.ts";
+import { pitchMidi } from "./tuning.ts";
 import { BASES, compare, type Fraction, fraction, writtenEnd } from "./written-time.ts";
 
 export type BarContextKind = "meter" | "key" | "clef";
@@ -309,15 +311,22 @@ function ladderAgrees(before: BarView, after: BarView, instrument: Instrument): 
     return false;
   }
   const bottom = clefBottom[clef];
+  const bass = isStandardBass(instrument) ? instrument : null;
   return after.ladder.every(({ place, pitch }, index) => {
-    const physicalEndpoint =
-      instrument.kind === "fretted" &&
-      (instrument.capo > 0 || instrument.electricGuitar === true) &&
-      (index === 0 || index === after.ladder.length - 1);
+    const alteration = inKey(pitch.step, after.writtenKey);
+    const endpoint = index === 0 || index === after.ladder.length - 1;
+    let agreesWithKey = pitch.alteration === alteration;
+    if (endpoint && bass) {
+      // The exact bass tag attests an octave between written and sounding pitches.
+      const low = bass.strings.at(-1)?.midi ?? 0;
+      const high = (bass.strings[0]?.midi ?? 0) + bass.highestFret;
+      const inKeySound = pitchMidi({ ...pitch, alteration }) - 12;
+      agreesWithKey =
+        inKeySound >= low && inKeySound <= high ? agreesWithKey : pitchMidi(pitch) - 12 === (index === 0 ? low : high);
+    } else if (endpoint && instrument.kind === "fretted" && (instrument.capo > 0 || instrument.electricGuitar))
+      agreesWithKey = true;
     return (
-      place === height(pitch) - bottom &&
-      (index === 0 || place - 1 === after.ladder[index - 1]?.place) &&
-      (physicalEndpoint || pitch.alteration === inKey(pitch.step, after.writtenKey))
+      place === height(pitch) - bottom && (index === 0 || place - 1 === after.ladder[index - 1]?.place) && agreesWithKey
     );
   });
 }

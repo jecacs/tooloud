@@ -9,7 +9,7 @@ use librecompose_project_core::{
 
 use crate::{
     BarInsertMeter, ClefName, Edit, MeterEdit, Refusal, measures, names::Names, page::Wish,
-    refusal, refuse,
+    refusal, refuse, scores,
 };
 
 pub(crate) fn meter_mode(timeline: &Timeline) -> MeterEdit {
@@ -68,6 +68,9 @@ impl<'a> StaffContext<'a> {
         eligible: bool,
     ) -> Self {
         let default_clef = match instrument {
+            InstrumentAssignment::Fretted(_) if scores::is_standard_bass(instrument) => {
+                Clef::BassOctaveDown
+            }
             InstrumentAssignment::Fretted(_) => Clef::TrebleOctaveDown,
             InstrumentAssignment::Pitched(_) => Clef::Treble,
             InstrumentAssignment::Percussion(_) => Clef::Percussion,

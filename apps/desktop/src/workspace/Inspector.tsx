@@ -1,4 +1,4 @@
-import type { Name, TransitionKind, WrittenValue } from "@too-loud/notation-adapter";
+import { isStandardBass, type Name, type TransitionKind, type WrittenValue } from "@too-loud/notation-adapter";
 import { type ReactNode, useId, useRef } from "react";
 import { bendPeak, bendText } from "../editor/bend.ts";
 import {
@@ -68,7 +68,7 @@ export function inspectorFacts(state: EditorState) {
   const tuning =
     instrument.kind === "fretted" && isFretted(state)
       ? {
-          capo: instrument.capo,
+          capo: isStandardBass(instrument) ? null : instrument.capo,
           highestFret: instrument.highestFret,
           highlightLabel: view === "tab" ? "caret string" : "selected note’s string",
           strings: instrument.strings.map(({ string, open }) => ({
@@ -119,14 +119,14 @@ export function Inspector({
   state,
   activateTrack,
   songInformation,
-  tuneElectric,
+  setupControls,
   trackActions,
   selection,
 }: {
   readonly state: EditorState;
   readonly activateTrack?: ActivateTrack;
   readonly songInformation?: ReactNode;
-  readonly tuneElectric?: ReactNode;
+  readonly setupControls?: ReactNode;
   readonly trackActions?: ReactNode;
   readonly selection?: { readonly page: InspectorPage; readonly select: (page: InspectorPage) => void };
 }) {
@@ -191,7 +191,7 @@ export function Inspector({
             (name === "Track" ? (
               <>
                 {activateTrack && <TrackButtons state={state} activateTrack={activateTrack} />}
-                <Track facts={facts} tuneElectric={tuneElectric} trackActions={trackActions} />
+                <Track facts={facts} setupControls={setupControls} trackActions={trackActions} />
               </>
             ) : (
               <>
@@ -207,11 +207,11 @@ export function Inspector({
 
 function Track({
   facts,
-  tuneElectric,
+  setupControls,
   trackActions,
 }: {
   readonly facts: InspectorFacts;
-  readonly tuneElectric?: ReactNode;
+  readonly setupControls?: ReactNode;
   readonly trackActions?: ReactNode;
 }) {
   const { note, tuning, tremoloBarVibrato } = facts;
@@ -239,7 +239,7 @@ function Track({
       </div>
       {tuning && (
         <Section label="Tuning">
-          {tuneElectric}
+          {setupControls}
           <ul className="inspector-tuning" aria-label="Open string pitches">
             {tuning.strings.map(({ string, pitch, selected, markers }) => (
               <li key={string} className="inspector-string" data-selected={selected || undefined}>
@@ -261,7 +261,7 @@ function Track({
             ))}
           </ul>
           <dl className="inspector-facts">
-            <Fact label="Capo">{tuning.capo === 0 ? "None" : tuning.capo}</Fact>
+            {tuning.capo !== null && <Fact label="Capo">{tuning.capo === 0 ? "None" : tuning.capo}</Fact>}
             <Fact label="Highest fret">{tuning.highestFret}</Fact>
           </dl>
         </Section>

@@ -1,7 +1,7 @@
 import { LayoutMode, model, NotationElement, type platform, rendering, Settings } from "@coderline/alphatab/core";
 import { drawBends } from "./bends.ts";
 import type { ConnectionInk } from "./connection-ink.ts";
-import type { Layout, LayoutRequest, Renderer } from "./contract.ts";
+import { hasValidStandardBassClaim, type Layout, type LayoutRequest, type Renderer } from "./contract.ts";
 import { MUSIC_FONT } from "./fonts.ts";
 import { readGeometry } from "./geometry.ts";
 import { buildDrawing, type Drawing } from "./model.ts";
@@ -28,6 +28,9 @@ export function createAlphaTabRenderer(): Renderer {
 }
 
 function layOut({ score, width, scale, voiceFocus }: LayoutRequest): Layout {
+  if (score.parts.some(({ instrument }) => !hasValidStandardBassClaim(instrument))) {
+    throw new Error("The score has an invalid standard bass projection.");
+  }
   const settings = createSettings(scale);
   if (score.parts.some(({ instrument }) => instrument.kind === "fretted")) {
     // The usual E3 allowance leaves room above the hit area of string 1.

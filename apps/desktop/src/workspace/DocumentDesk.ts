@@ -1,4 +1,10 @@
-import { type DocumentLifecycle, Editor, openingPage, withinProjectWait } from "../editor/editor.ts";
+import {
+  confirmsBassOpening,
+  type DocumentLifecycle,
+  Editor,
+  openingPage,
+  withinProjectWait,
+} from "../editor/editor.ts";
 import { CallError } from "../session/port.ts";
 import type { Page, ScoreChoice, SessionPort } from "../session/protocol.ts";
 import { SCORES } from "./score-examples.ts";
@@ -160,6 +166,8 @@ export class DocumentDesk {
     this.#publish();
     try {
       await intent.editor.open(intent.score);
+      if (intent.score === "bass4" && !confirmsBassOpening(intent.editor.state()?.page))
+        throw new Error("The new score reply did not confirm a blank bass.");
       // A score dialog can open while the new score is loading. Keep its editor underneath it.
       const blocked = this.#changeBlock(false);
       this.#attach(

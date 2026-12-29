@@ -14,6 +14,7 @@ const presets = [
   "electricGuitar7",
   "electricGuitar8",
   "electricGuitar9",
+  "bass4",
 ] as const satisfies readonly GuitarPreset[];
 
 const presetNames = new Map(SCORES.map(({ choice, title }) => [choice, title]));
@@ -225,7 +226,7 @@ export function TrackActionsDialog({
             disabled={count >= 8}
             onClick={() => begin({ do: "addGuitar", part: part.part, preset })}
           >
-            Add guitar
+            {preset === "bass4" ? "Add bass" : "Add guitar"}
           </button>
           <div className="track-action-row">
             <button

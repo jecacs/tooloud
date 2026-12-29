@@ -226,6 +226,10 @@ The caret waits on string 1 of the TAB, so start typing.
 
 On a Mac use `⌥` for `Alt`, `⌘` for `Ctrl` and `⇧⌘Z` for Redo.
 
+## Start a four-string bass score
+
+Choose **Bass, 4 strings** in **Open a score**. [Try the four open notes](../../docs/compatibility/standard-bass.md) and compare the written octave with the sounding one. The lowest TAB string plays E1.
+
 ## Start an electric guitar score
 
 Choose **Electric guitar, 9 strings** under **Open a score**. Each electric guitar preset opens eight blank bars in 4/4 with one sharp, **24 frets** and no capo. The ordinary six-string guitar remains the 22-fret starting score. On an electric guitar enter **2** then **4** on string 1 to play E6 at fret 24. The staff shows E7.
@@ -273,15 +277,15 @@ Read [tuning and compatibility](../../docs/compatibility/electric-tuning.md) for
 
 ## Manage guitar tracks
 
-Select **+** beside the **Global view** heading or open **Track actions** in the **Track** inspector. Choose **Guitar preset**, then **Add guitar**. A blank track opens in the same score, with the same bars, sections and tempo. Use the standard six-string guitar or an electric guitar with six to nine strings. You can have up to eight guitar tracks.
+Select **+** beside the **Global view** heading or open **Track actions** in the **Track** inspector. Choose **Guitar preset**, then **Add guitar**. A blank track opens in the same score, with the same bars, sections and tempo. Use the standard six-string guitar or an electric guitar with six to nine strings. For a bass, select **Bass, 4 strings** and choose **Add bass**. You can have up to eight guitar and bass tracks in total.
 
 To change a guitar from the map, select its track name first. On the active row, open the actions button beside the name or right-click the name. The dialog identifies the target. You can also focus the row action and press **Enter**. Finish any bar drag before opening track actions.
 
-- **Move up** and **Move down** move the selected guitar by one row. Follow its music and listening settings in **Global view**.
+- **Move up** and **Move down** move the selected track by one row. Follow its music and listening settings in **Global view**.
 - **Delete track** asks you to confirm the named track. **Cancel** or **Escape** keeps the music. **Delete** removes that track's music across the entire song, including bars outside the window. Other tracks keep their bars. The last track cannot be removed.
 - **Undo** restores the deleted music. Its listening controls start at their defaults. Mute, solo, volume and pan are preview settings.
 
-Use these controls on a score of supported guitars in written order with no audio tracks or media. Finish the current selection or edit and stop playback first. If an answer is lost, use **Check edit result** to resolve that same action. [Track and voice behavior](../../docs/compatibility/track-editor.md#changing-the-guitar-ensemble) covers save, recovery and older builds.
+Use these controls on a score of supported guitars and basses in written order with no audio tracks or media. Finish the current selection or edit and stop playback first. If an answer is lost, use **Check edit result** to resolve that same action. [Track and voice behavior](../../docs/compatibility/track-editor.md#changing-the-guitar-ensemble) covers save, recovery and older builds.
 
 ## Edit two guitars
 

@@ -6,6 +6,7 @@ export const SCORES = [
   { choice: "electricGuitar7", title: "Electric guitar, 7 strings", tab: "Electric 7" },
   { choice: "electricGuitar8", title: "Electric guitar, 8 strings", tab: "Electric 8" },
   { choice: "electricGuitar9", title: "Electric guitar, 9 strings", tab: "Electric 9" },
+  { choice: "bass4", title: "Bass, 4 strings", tab: "Bass" },
   { choice: "longGuitar", title: "Guitar riff, 256 bars", tab: "Guitar riff" },
   { choice: "guitarDuo", title: "Guitar duo, 20 bars", tab: "Guitar duo" },
   { choice: "piano", title: "Piano", tab: "Piano" },

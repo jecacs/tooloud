@@ -78,7 +78,7 @@ import {
 import { FollowDrawing } from "./FollowDrawing.tsx";
 import type { FollowPage } from "./follow.ts";
 import { clipScroll, revealOffset, sheetClient } from "./follow-scroll.ts";
-import { guitarPartSetup, staffVoices, voiceForStaff } from "./guitar-structure.ts";
+import { frettedPartSetup, staffVoices, voiceForStaff } from "./guitar-structure.ts";
 import { gestureFor, techniqueShortcut } from "./keys.ts";
 import { type FollowInk, Playhead } from "./Playhead.tsx";
 import {
@@ -373,7 +373,7 @@ interface Props {
   readonly bendPlacement: RefObject<BendPlacement | null>;
   readonly barContextPlacement: RefObject<BarContextPlacement | null>;
   readonly barContextOpen: boolean;
-  readonly onStructureReady: (state: EditorState | null) => void;
+  readonly onStructureReady: (drawn: EditorState | null, windowVisible: boolean) => void;
   readonly onBendReady: (state: EditorState | null) => void;
   readonly onBarContextReady: (state: EditorState | null) => void;
   readonly passageDrawing: RefObject<PassageDrawing | null>;
@@ -540,7 +540,7 @@ export function Score({
   const drawing = drawingOf(score, part.part);
   const { staff, voice } = state.page;
   const slots = staffVoices(part.staves.find((candidate) => candidate.staff === staff));
-  const focusVoice = guitarPartSetup(part) && slots.length > 1 && slots.includes(voice) ? voice : undefined;
+  const focusVoice = frettedPartSetup(part) && slots.length > 1 && slots.includes(voice) ? voice : undefined;
   const focusStaff = focusVoice === undefined ? undefined : staff;
   // biome-ignore lint/correctness/useExhaustiveDependencies: layout follows the drawing, its accepted voice and a retry
   const request = useMemo<LayoutRequest>(
@@ -670,7 +670,7 @@ export function Score({
   const paintedFocus = painted?.request.voiceFocus;
   const showInk = shown && paintedFocus?.staff === focusStaff && paintedFocus?.voice === focusVoice;
   const marks = shown && marksOf(shown.layout.geometry, marked, room);
-  const markedVoice = guitarPartSetup(activeTrack(marked).part) ? marked.page.voice : undefined;
+  const markedVoice = frettedPartSetup(activeTrack(marked).part) ? marked.page.voice : undefined;
   const typed = current ? state.typed : "";
   const music = current && marks;
   const question = state.problem !== null && state.problem.kind !== "refused";
@@ -958,7 +958,6 @@ export function Score({
         target === state &&
         target === editor.state() &&
         Boolean(outer?.isConnected && !outer.closest("[inert]") && outer.getClientRects().length) &&
-        document.visibilityState === "visible" &&
         heldPointer.current === null &&
         passageDrag.current === null &&
         acknowledgesDrawing(target) &&
@@ -966,6 +965,10 @@ export function Score({
       );
     },
     [state, editor, acknowledgesDrawing, caretVisible],
+  );
+  const structureIsVisible = useCallback<StructurePlacement>(
+    (target) => document.visibilityState === "visible" && structureIsDrawn(target),
+    [structureIsDrawn],
   );
   const barContextPlaced = useCallback<BarContextPlacement>(
     (target, requireUncovered) => {
@@ -979,14 +982,14 @@ export function Score({
         !!outer &&
         !!drawing &&
         !!mark &&
-        structureIsDrawn(target) &&
+        structureIsVisible(target) &&
         (!requireUncovered || passageInSight(outer, drawing, mark, sheetClient(outer)))
       );
     },
-    [failure, navigationPending, structureIsDrawn],
+    [failure, navigationPending, structureIsVisible],
   );
   const syncStructure = useCallback(() => {
-    onStructureReady(structureIsDrawn(state) ? state : null);
+    onStructureReady(structureIsDrawn(state) ? state : null, document.visibilityState === "visible");
     onBarContextReady(barContextPlaced(state, !barContextOpen) ? state : null);
   }, [barContextOpen, barContextPlaced, onBarContextReady, onStructureReady, structureIsDrawn, state]);
 
@@ -998,11 +1001,11 @@ export function Score({
   }, [barContextPlacement, barContextPlaced]);
 
   useLayoutEffect(() => {
-    structurePlacement.current = (target) => !navigationPending() && structureIsDrawn(target);
+    structurePlacement.current = (target) => !navigationPending() && structureIsVisible(target);
     return () => {
       structurePlacement.current = null;
     };
-  }, [navigationPending, structureIsDrawn, structurePlacement]);
+  }, [navigationPending, structureIsVisible, structurePlacement]);
 
   useLayoutEffect(() => {
     const released = (event: globalThis.PointerEvent) => {

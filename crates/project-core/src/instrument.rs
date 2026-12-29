@@ -318,6 +318,15 @@ impl FrettedInstrument {
         Self::bass(Tuning::standard_bass(), STANDARD_BASS_HIGHEST_FRET, capo)
     }
 
+    /// Reports whether this is the exact uncapped standard four-string bass.
+    pub fn is_standard_bass(&self) -> bool {
+        !self.electric_guitar
+            && self.capo == Capo::NONE
+            && self.highest_fret == STANDARD_BASS_HIGHEST_FRET
+            && self.transposition == Transposition::OCTAVE_DOWN
+            && self.tuning.open_strings() == STANDARD_BASS
+    }
+
     /// Returns the open-string tuning.
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
@@ -735,5 +744,70 @@ const fn natural(step: Step, octave: i8) -> SpelledPitch {
     match SpelledPitch::new(step, Alteration::Natural, octave) {
         Ok(pitch) => pitch,
         Err(_) => panic!("constant pitch lies outside MIDI 0 to 127"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_bass_requires_the_exact_physical_setup() {
+        let literal = [
+            natural(Step::G, 2),
+            natural(Step::D, 2),
+            natural(Step::A, 1),
+            natural(Step::E, 1),
+        ];
+        let bass = FrettedInstrument::new(
+            Tuning::new(literal).unwrap(),
+            Fret::new(20),
+            Capo::NONE,
+            Transposition::new(-7, -12),
+        )
+        .unwrap();
+        assert!(bass.is_standard_bass());
+        assert_eq!(bass, FrettedInstrument::standard_bass(Capo::NONE).unwrap());
+
+        let mut respelled = literal;
+        respelled[0] = SpelledPitch::new(Step::F, Alteration::DoubleSharp, 2).unwrap();
+        assert_eq!(respelled[0].midi(), literal[0].midi());
+        let mut reordered = literal;
+        reordered.swap(0, 1);
+        for tuning in [
+            Tuning::new(respelled).unwrap(),
+            Tuning::new(reordered).unwrap(),
+            Tuning::new(literal[..3].iter().copied()).unwrap(),
+        ] {
+            let other = FrettedInstrument {
+                tuning,
+                ..bass.clone()
+            };
+            assert!(!other.is_standard_bass());
+        }
+        for other in [
+            FrettedInstrument {
+                electric_guitar: true,
+                ..bass.clone()
+            },
+            FrettedInstrument {
+                capo: Capo::at_fret(1),
+                ..bass.clone()
+            },
+            FrettedInstrument {
+                highest_fret: Fret::new(21),
+                ..bass.clone()
+            },
+            FrettedInstrument {
+                transposition: Transposition::new(-6, -12),
+                ..bass.clone()
+            },
+            FrettedInstrument {
+                transposition: Transposition::new(-7, -11),
+                ..bass
+            },
+        ] {
+            assert!(!other.is_standard_bass());
+        }
     }
 }

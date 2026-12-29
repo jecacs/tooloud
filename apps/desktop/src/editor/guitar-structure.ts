@@ -1,9 +1,25 @@
-import type { BarView, Instrument, Name, PartView, ScoreWindow, StaffView } from "@too-loud/notation-adapter";
-import type { Page, StructureAction } from "../session/protocol.ts";
+import {
+  type BarView,
+  hasValidStandardBassClaim,
+  type Instrument,
+  isStandardBass,
+  type Name,
+  type PartView,
+  type ScoreWindow,
+  type StaffView,
+} from "@too-loud/notation-adapter";
+import type { GuitarPreset, Page, StructureAction } from "../session/protocol.ts";
 import { currentTuningPreset, guitarSetup } from "./tuning.ts";
 
-const MAX_GUITAR_PARTS = 8;
-const PRESET_STRINGS = { guitar: 6, electricGuitar6: 6, electricGuitar7: 7, electricGuitar8: 8, electricGuitar9: 9 };
+const MAX_FRETTED_PARTS = 8;
+const PRESET_STRINGS = {
+  guitar: 6,
+  bass4: 4,
+  electricGuitar6: 6,
+  electricGuitar7: 7,
+  electricGuitar8: 8,
+  electricGuitar9: 9,
+} satisfies Record<GuitarPreset, number>;
 
 export function staffVoices(staff: StaffView | undefined): readonly number[] {
   const slots = staff?.bars[0]?.voices;
@@ -20,10 +36,24 @@ export function voiceForStaff(score: ScoreWindow, staff: Name, requested: number
   return voices.includes(requested) ? requested : voices.includes(1) ? 1 : (voices[0] ?? 1);
 }
 
-export function guitarPartSetup(part: PartView | undefined) {
+function numberedStaff(part: PartView | undefined) {
   const staff = part?.staves.length === 1 ? part.staves[0] : undefined;
   const voices = staffVoices(staff);
-  return voices.includes(1) && voices.every((voice) => voice <= 4) ? guitarSetup(part?.instrument) : null;
+  return voices.includes(1) && voices.every((voice) => voice <= 4) ? staff : undefined;
+}
+
+export function guitarPartSetup(part: PartView | undefined) {
+  return numberedStaff(part) ? guitarSetup(part?.instrument) : null;
+}
+
+export function frettedPartSetup(part: PartView | undefined) {
+  const instrument = part?.instrument;
+  if (!numberedStaff(part)) return null;
+  return isStandardBass(instrument) ? instrument : guitarSetup(instrument);
+}
+
+export function validBassClaims(score: ScoreWindow): boolean {
+  return score.parts.every((part) => part?.instrument && hasValidStandardBassClaim(part.instrument));
 }
 
 interface StaffTopology {
@@ -39,7 +69,7 @@ interface PartTopology {
 
 /** Checks ordered owners and consistent numbered slots throughout the projected window. */
 export function partTopology(score: ScoreWindow): readonly PartTopology[] | null {
-  if (!score.measures.length || !score.parts.length) return null;
+  if (!score.measures.length || !score.parts.length || !validBassClaims(score)) return null;
   const parts: PartTopology[] = [];
   const names = new Set<Name>();
   const claim = (name: unknown): name is Name => {
@@ -90,8 +120,8 @@ export function partTopology(score: ScoreWindow): readonly PartTopology[] | null
   return parts;
 }
 
-export function supportedGuitarScore(score: ScoreWindow): boolean {
-  return score.parts.length <= MAX_GUITAR_PARTS && partTopology(score) !== null && score.parts.every(guitarPartSetup);
+export function supportedFrettedScore(score: ScoreWindow): boolean {
+  return score.parts.length <= MAX_FRETTED_PARTS && partTopology(score) !== null && score.parts.every(frettedPartSetup);
 }
 
 /** Snapshot plain wire values instead of holding a window-owned request object. */
@@ -113,7 +143,7 @@ export function structureAction(page: Page, action: StructureAction): StructureA
   if (action.part !== part.part) return null;
   switch (action.do) {
     case "addGuitar":
-      return parts.length < MAX_GUITAR_PARTS && Object.hasOwn(PRESET_STRINGS, action.preset)
+      return parts.length < MAX_FRETTED_PARTS && Object.hasOwn(PRESET_STRINGS, action.preset)
         ? Object.freeze({ do: "addGuitar", part: action.part, preset: action.preset })
         : null;
     case "movePart":
@@ -150,11 +180,17 @@ export function structureLanding(action: StructureAction, before: Page, current:
   return staff ? { staff, voice } : null;
 }
 
-export function matchesStructure(action: StructureAction, before: Page, after: Page): boolean {
+export function matchesStructure(action: StructureAction, before: Page, after: Page, checkLanding = true): boolean {
   const original = partTopology(before.score);
   const changed = partTopology(after.score);
   const landing = structureLanding(action, before, after);
-  if (!original || !changed || !landing || landing.staff !== after.staff || landing.voice !== after.voice) return false;
+  if (
+    !original ||
+    !changed ||
+    !landing ||
+    (checkLanding && (landing.staff !== after.staff || landing.voice !== after.voice))
+  )
+    return false;
   const expected = [...original];
   const at = expected.findIndex(({ staves }) => staves[0]?.staff === before.staff);
   const owner = expected[at];
@@ -166,18 +202,10 @@ export function matchesStructure(action: StructureAction, before: Page, after: P
       const added = after.score.parts.at(-1);
       const addedStaff = added?.staves[0];
       const topology = changed.at(-1);
-      const setup = guitarPartSetup(added);
-      const electric = action.preset !== "guitar";
       if (
         !topology ||
         !addedStaff ||
-        !setup ||
-        (setup.electricGuitar === true) !== electric ||
-        setup.capo !== 0 ||
-        setup.highestFret !== (electric ? 24 : 22) ||
-        setup.strings.length !== PRESET_STRINGS[action.preset] ||
-        currentTuningPreset(setup.strings.map(({ open }) => open)) !== "standard" ||
-        staffVoices(addedStaff).length !== 1 ||
+        !matchesAddedPreset(added, action.preset) ||
         original.some(
           ({ part, staves }) => part === topology.part || staves.some(({ staff }) => staff === addedStaff.staff),
         ) ||
@@ -231,7 +259,7 @@ export function restoredEmptyVoice(before: Page, after: Page): { staff: Name; vo
     const staff = view?.staves[0];
     const old = part.staves[0];
     const next = received.staves[0];
-    if (slot || !staff || !old || !next || !guitarPartSetup(view) || next.voices.length !== old.voices.length + 1)
+    if (slot || !staff || !old || !next || !frettedPartSetup(view) || next.voices.length !== old.voices.length + 1)
       return null;
     const added = next.voices.find((voice) => !old.voices.includes(voice));
     if (
@@ -247,6 +275,64 @@ export function restoredEmptyVoice(before: Page, after: Page): { staff: Name; vo
     slot = { staff: staff.staff, voice: added };
   }
   return slot;
+}
+
+/** Both local bass entry points start with one empty voice and neutral bass context. */
+export function initialBassStaff(part: PartView | undefined): StaffView | undefined {
+  if (!isStandardBass(part?.instrument)) return;
+  const staff = numberedStaff(part);
+  if (
+    staff?.bars.every((bar) => {
+      const lane = bar.voices[0];
+      return (
+        bar.clef === "bassOctaveDown" &&
+        bar.writtenKey === 0 &&
+        bar.voices.length === 1 &&
+        lane?.voice === 1 &&
+        lane.hasGap === true &&
+        lane.cellCount === lane.cells.length &&
+        lane.cells.length > 0 &&
+        lane.cells.every((cell) => cell?.kind === "space") &&
+        !bar.dynamics?.length &&
+        completeNeutralBassLadder(bar.ladder)
+      );
+    })
+  )
+    return staff;
+}
+
+function completeNeutralBassLadder(ladder: BarView["ladder"]): boolean {
+  // The initial octave-down bass clef spans written E2 through D5.
+  return (
+    ladder.length === 21 &&
+    ladder.every(({ place, pitch }, index) => {
+      const step = index + 2;
+      return (
+        place === index - 2 &&
+        pitch.step === "CDEFGAB"[step % 7] &&
+        pitch.octave === 2 + Math.floor(step / 7) &&
+        pitch.alteration === 0
+      );
+    })
+  );
+}
+
+function matchesAddedPreset(part: PartView | undefined, preset: GuitarPreset): boolean {
+  if (preset === "bass4") {
+    const staff = initialBassStaff(part);
+    return !!staff && staff.bars.every((bar) => !bar.explicitClef && !bar.explicitKey);
+  }
+  const setup = guitarPartSetup(part);
+  const electric = preset !== "guitar";
+  return (
+    !!setup &&
+    staffVoices(part?.staves[0]).length === 1 &&
+    (setup.electricGuitar === true) === electric &&
+    setup.capo === 0 &&
+    setup.highestFret === (electric ? 24 : 22) &&
+    setup.strings.length === PRESET_STRINGS[preset] &&
+    currentTuningPreset(setup.strings.map(({ open }) => open)) === "standard"
+  );
 }
 
 function blankVoice(staff: StaffView, voice: number): boolean {

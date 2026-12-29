@@ -1,4 +1,4 @@
-//! Plans one checked change to a local guitar ensemble.
+//! Plans one checked change to a local fretted ensemble.
 
 use librecompose_project_core::{
     Action as CoreAction, Command, Part, Playability, Project, StaffId, VoiceNumber, VoiceSlot,
@@ -6,7 +6,7 @@ use librecompose_project_core::{
 
 use crate::{
     Action, Names, PartDirection, Refusal,
-    measures::{MAX_GUITAR_PARTS, supports_guitar_part},
+    measures::{MAX_FRETTED_PARTS, supports_fretted_part},
     refuse, scores, ties,
 };
 
@@ -28,30 +28,30 @@ pub(crate) fn plan(
 ) -> Result<CoreAction, Refusal> {
     let parts = project.score().map_or(&[][..], |score| score.parts());
     if parts.is_empty()
-        || parts.len() > MAX_GUITAR_PARTS
-        || !parts.iter().all(supports_guitar_part)
+        || parts.len() > MAX_FRETTED_PARTS
+        || !parts.iter().all(supports_fretted_part)
         || !project.media().sources().is_empty()
         || !project.media().tracks().is_empty()
         || !ties::linear(project.timeline())
     {
         return Err(refuse(
             "unsupportedGuitarStructure",
-            "Track and voice editing requires a score in written performance order with up to eight supported guitars and no audio tracks.",
+            "Track and voice editing requires a score in written performance order with up to eight supported guitar or bass tracks and no audio tracks.",
         ));
     }
     let command = match action {
         Action::AddGuitar { part, preset } => {
             target(parts, names, staff, part)?;
-            if parts.len() == MAX_GUITAR_PARTS {
+            if parts.len() == MAX_FRETTED_PARTS {
                 return Err(refuse(
                     "guitarPartLimit",
-                    "This score already has eight guitar tracks.",
+                    "This score already has eight tracks.",
                 ));
             }
-            let instrument = scores::guitar_instrument(*preset).map_err(|_| {
+            let instrument = scores::fretted_instrument(*preset).map_err(|_| {
                 refuse(
                     "unsupportedGuitarStructure",
-                    "This guitar preset is unavailable.",
+                    "This instrument preset is unavailable.",
                 )
             })?;
             Command::AddPart {
@@ -88,7 +88,7 @@ pub(crate) fn plan(
             if parts.len() == 1 {
                 return Err(refuse(
                     "lastGuitarPart",
-                    "Keep at least one guitar track in the score.",
+                    "Keep at least one track in the score.",
                 ));
             }
             Command::DeletePart {
@@ -134,6 +134,6 @@ fn target(parts: &[Part], names: &Names, staff: StaffId, name: &str) -> Result<u
 fn invalid_target() -> Refusal {
     refuse(
         "invalidStructureTarget",
-        "Select the active guitar track and staff before editing its structure.",
+        "Select the active track and staff before editing its structure.",
     )
 }

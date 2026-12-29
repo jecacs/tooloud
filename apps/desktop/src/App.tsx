@@ -1,4 +1,4 @@
-import { createAlphaTabRenderer, type Renderer } from "@too-loud/notation-adapter";
+import { createAlphaTabRenderer, isStandardBass, type Renderer } from "@too-loud/notation-adapter";
 import {
   type MutableRefObject,
   type RefObject,
@@ -244,7 +244,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
   const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
   const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
-  const [structureReady, setStructureReady] = useState<EditorState | null>(null);
+  const [structure, setStructure] = useState<{ drawn: EditorState; windowVisible: boolean } | null>(null);
+  const onStructureReady = useCallback((drawn: EditorState | null, windowVisible: boolean) => {
+    setStructure((current) => {
+      if (!drawn) return null;
+      if (current?.drawn === drawn && current.windowVisible === windowVisible) return current;
+      return { drawn, windowVisible };
+    });
+  }, []);
   const structurePlacement = useRef<StructurePlacement | null>(null);
   const [trackMenu, setTrackMenu] = useState<TrackMenu | null>(null);
   const pendingTrackFocus = useRef<{
@@ -373,7 +380,8 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const structureBusy = structureFeedback?.phase === "pending" || structureFeedback?.phase === "uncertain";
   const openingScore = Boolean(documents?.view.opening || documents?.view.checkingOpen);
   const structureBlocked = closeBlocked || openingScore || importPanelOpen || structureBusy || context !== null;
-  const commandReady = Boolean(state && state === structureReady && !structureBlocked && !trackMenu);
+  const commandPlaced = Boolean(state && state === structure?.drawn && !structureBlocked && !trackMenu);
+  const commandReady = commandPlaced && structure?.windowVisible === true;
   const showTrackActions = state !== null && guitarStructureSupported(state);
   const trackActionsDisabled = !commandReady || !structureAvailable || mapPointerHeld;
 
@@ -705,6 +713,9 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     );
   };
   const tuningTarget = state && electricTuningTarget(state);
+  const trackInstrument = state && activeTrack(state).part.instrument;
+  const bass = trackInstrument?.kind === "fretted" && isStandardBass(trackInstrument) ? trackInstrument : null;
+  const inspectorTuning = tuningTarget?.instrument ?? bass;
   const showCapo = state && capoTarget(state);
   const capoBlocked = sectionBlocked || !capoAvailable || !commandReady;
   const editSetup = (button: HTMLButtonElement, mode: TuningDraft["mode"]) => {
@@ -1152,7 +1163,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             bendPlacement={bendPlacement}
             barContextPlacement={barContextPlacement}
             barContextOpen={barEditOpen}
-            onStructureReady={setStructureReady}
+            onStructureReady={onStructureReady}
             onBendReady={setBendReady}
             onBarContextReady={setBarContextReady}
             passageDrawing={passageDrawing}
@@ -1245,15 +1256,22 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
               />
             )
           }
-          tuneElectric={
+          setupControls={
             <>
-              {tuningTarget && (
+              {inspectorTuning && (
                 <TrackTuning
+                  key={`${state.page.score.session}:${state.page.staff}`}
                   editor={editor}
-                  disabled={sectionBlocked}
-                  strings={tuningTarget.instrument.strings}
-                  onEdit={editTuning}
-                  stillPainted={() => state === editor.state() && tuningPainted()}
+                  disabled={sectionBlocked || (bass !== null && !commandPlaced)}
+                  startDisabled={bass !== null && !commandReady}
+                  strings={inspectorTuning.strings}
+                  {...(tuningTarget && { onEdit: editTuning })}
+                  availableNow={bass ? editor.bassAuditionAvailable : editor.tuningAvailable}
+                  stillPainted={(button) =>
+                    state === editor.state() &&
+                    tuningPainted() &&
+                    (!bass || (!!guardCommand(button) && !!structurePlacement.current?.(state)))
+                  }
                 />
               )}
               {showCapo && (

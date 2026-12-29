@@ -10,16 +10,16 @@ use librecompose_project_core::{
     VoiceNumber, VoiceSlot, WrittenValue,
 };
 
-use crate::ties;
 use crate::{
     BarAction, BarCommand, BarEndpoint, BarInsert, ClipboardStatus,
     MAX_TRANSFER_COMMANDS as MAX_COMMANDS, Names, Refusal, refuse,
 };
+use crate::{scores, ties};
 
 const MAX_BARS: usize = 64;
 const MAX_NEW_IDS: usize = 1_024;
 const MAX_CHORD_TONES: usize = 16;
-pub(crate) const MAX_GUITAR_PARTS: usize = 8;
+pub(crate) const MAX_FRETTED_PARTS: usize = 8;
 
 /// One session's private buffer. It holds values, never original event or note IDs.
 #[derive(Debug)]
@@ -563,10 +563,10 @@ fn structural_profile(
             "Bar editing requires a fretted or pitched score without audio tracks.",
         ));
     }
-    if parts.len() != 1 && !matched_guitars(parts) {
+    if parts.len() != 1 && !matched_fretted_parts(parts) {
         return Err(refuse(
             "unsupportedBarScore",
-            "Bar editing supports up to eight guitars with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
+            "Bar editing supports up to eight guitar or bass tracks with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
         ));
     }
     if require_linear && !ties::linear(project.timeline()) {
@@ -589,13 +589,13 @@ fn structural_profile(
     Ok(score)
 }
 
-fn matched_guitars(parts: &[Part]) -> bool {
-    (2..=MAX_GUITAR_PARTS).contains(&parts.len()) && parts.iter().all(supports_bar_guitar_part)
+fn matched_fretted_parts(parts: &[Part]) -> bool {
+    (2..=MAX_FRETTED_PARTS).contains(&parts.len()) && parts.iter().all(supports_bar_fretted_part)
 }
 
-fn supports_bar_guitar_part(part: &Part) -> bool {
-    supports_guitar_part(part)
-        || guitar_staff(part).is_some_and(|(guitar, staff)| {
+fn supports_bar_fretted_part(part: &Part) -> bool {
+    supports_fretted_part(part)
+        || fretted_staff(part).is_some_and(|(guitar, staff)| {
             // Earlier whole-bar editing allowed other neck lengths in standard setup.
             !matches!(guitar.highest_fret().get(), 22 | 24)
                 && guitar.tuning() == &Tuning::standard_guitar()
@@ -604,24 +604,37 @@ fn supports_bar_guitar_part(part: &Part) -> bool {
         })
 }
 
-/// The desktop profile shared by whole-bar and guitar structure edits.
+/// The desktop profile shared by whole-bar and track structure edits.
+pub(crate) fn supports_fretted_part(part: &Part) -> bool {
+    editable_fretted_setup(part).is_some_and(|guitar| {
+        scores::is_standard_bass(part.instrument()) || supported_guitar_setup(guitar)
+    })
+}
+
+/// The setup-change profile stays limited to guitars.
 pub(crate) fn supports_guitar_part(part: &Part) -> bool {
-    let Some((guitar, staff)) = guitar_staff(part) else {
-        return false;
-    };
+    editable_fretted_setup(part).is_some_and(supported_guitar_setup)
+}
+
+fn supported_guitar_setup(guitar: &FrettedInstrument) -> bool {
     let tuning = guitar.tuning();
     let supported_tuning = if guitar.is_electric_guitar() {
         (6..=9).contains(&tuning.open_strings().len())
     } else {
         tuning == &Tuning::standard_guitar()
     };
-    matches!(guitar.highest_fret().get(), 22 | 24)
-        && supported_tuning
-        && staff.voices().iter().any(|voice| voice.number().get() == 1)
-        && staff.voices().iter().all(|voice| voice.number().get() <= 4)
+    matches!(guitar.highest_fret().get(), 22 | 24) && supported_tuning
 }
 
-fn guitar_staff(part: &Part) -> Option<(&FrettedInstrument, &Staff)> {
+fn editable_fretted_setup(part: &Part) -> Option<&FrettedInstrument> {
+    let (fretted, staff) = fretted_staff(part)?;
+    let voices = staff.voices();
+    (voices.iter().any(|voice| voice.number().get() == 1)
+        && voices.iter().all(|voice| voice.number().get() <= 4))
+    .then_some(fretted)
+}
+
+fn fretted_staff(part: &Part) -> Option<(&FrettedInstrument, &Staff)> {
     let (Some(guitar), [staff]) = (part.instrument().fretted(), part.staves()) else {
         return None;
     };

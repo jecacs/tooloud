@@ -34,6 +34,7 @@ import type { Overview, OverviewCall } from "./overview.ts";
 /** The scores that the session can open. All of them are original examples. */
 export type ScoreChoice =
   | "guitar"
+  | "bass4"
   | "electricGuitar6"
   | "electricGuitar7"
   | "electricGuitar8"
@@ -201,7 +202,8 @@ export interface BeatClipboard {
   readonly count: number;
 }
 
-export type GuitarPreset = "guitar" | "electricGuitar6" | "electricGuitar7" | "electricGuitar8" | "electricGuitar9";
+export type GuitarPreset =
+  "guitar" | "bass4" | "electricGuitar6" | "electricGuitar7" | "electricGuitar8" | "electricGuitar9";
 
 export type StructureAction =
   | { readonly do: "addGuitar"; readonly part: Name; readonly preset: GuitarPreset }

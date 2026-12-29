@@ -25,6 +25,7 @@ pub type Name = String;
 #[serde(rename_all = "camelCase")]
 pub enum ScoreChoice {
     Guitar,
+    Bass4,
     ElectricGuitar6,
     ElectricGuitar7,
     ElectricGuitar8,
@@ -386,6 +387,7 @@ pub enum Action {
 #[serde(rename_all = "camelCase")]
 pub enum GuitarPreset {
     Guitar,
+    Bass4,
     ElectricGuitar6,
     ElectricGuitar7,
     ElectricGuitar8,
@@ -1334,6 +1336,8 @@ pub enum Instrument {
         highest_fret: u8,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         electric_guitar: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        standard_bass: bool,
     },
     Pitched,
     Percussion,

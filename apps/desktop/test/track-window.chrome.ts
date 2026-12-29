@@ -311,7 +311,7 @@ test("track actions add blank presets, move a populated sparse voice and confirm
       await initial
         .getByRole("option")
         .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)),
-    ).toEqual(["guitar", "electricGuitar6", "electricGuitar7", "electricGuitar8", "electricGuitar9"]);
+    ).toEqual(["guitar", "electricGuitar6", "electricGuitar7", "electricGuitar8", "electricGuitar9", "bass4"]);
     expect(await initial.getByRole("button", { name: "Move up" }).isDisabled()).toBe(true);
     await initial.getByRole("button", { name: "Close", exact: true }).click();
     const standard = await add(window, "guitar");

@@ -21,7 +21,7 @@ import type {
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
-import { isBend, isTransitionKind, validScoreBends } from "@too-loud/notation-adapter";
+import { isBend, isStandardBass, isTransitionKind, validScoreBends } from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
 import {
   DEFAULT_PREVIEW_SPEED,
@@ -98,7 +98,9 @@ import { bendPeak, matchesBendProjection, ownBend, sameBend } from "./bend.ts";
 import { type DynamicGesture, dynamicsInBar } from "./dynamics.ts";
 import { PlaybackFollow } from "./follow.ts";
 import {
+  frettedPartSetup,
   guitarPartSetup,
+  initialBassStaff,
   matchesStructure,
   partTopology,
   restoredEmptyVoice,
@@ -106,7 +108,8 @@ import {
   staffVoices,
   structureAction,
   structureLanding,
-  supportedGuitarScore,
+  supportedFrettedScore,
+  validBassClaims,
   voiceForStaff,
 } from "./guitar-structure.ts";
 import { type ClipboardTransfer, passageClipboard } from "./passage-clipboard.ts";
@@ -330,6 +333,8 @@ interface DialogSubmission {
   readonly sectionOrigin?: SectionOrigin;
   answer: Submitted | CallError | null;
   checkedBarReceipt: Extract<Reply, { result: "done" }> | null;
+  observedBassAddition?: Page;
+  latestBassReadRevision?: string;
   pending: number;
   scopeRejected: boolean;
   onlyProtocolRefusals: boolean;
@@ -348,6 +353,7 @@ const SONG_INFORMATION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then reload the current song information.";
 const SECTION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then close and reopen the marker on the intended bar.";
+const STRUCTURE_CONFLICT = "The score or track changed. Reopen the command on the intended track.";
 const DIALOG_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
 const dialogProtocolRefusal = (subject: string): DraftRefusal => ({
   kind: "refused",
@@ -377,7 +383,7 @@ const draftConflict = (basis: DialogDraft): TextEditResult => ({
       : "bend" in basis
         ? "The score or selected tone changed. Close and reopen Bend on the intended note."
         : "action" in basis
-          ? "The score or track changed. Reopen the command on the intended track."
+          ? STRUCTURE_CONFLICT
           : "tuning" in basis
             ? `The score or track changed. Close and reopen Edit ${basis.mode} on the intended track.`
             : "at" in basis
@@ -915,12 +921,21 @@ export class Editor {
   tuningAvailable = (): boolean =>
     !this.#dialogDraft && !this.#dialogEditBlock("tuning") && !!this.#state && !!electricTuningTarget(this.#state);
 
+  bassAuditionAvailable = (): boolean =>
+    !this.#dialogDraft &&
+    !this.#dialogEditBlock("tuning") &&
+    (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
+    !!this.#state &&
+    isStandardBass(activePart(this.#state.page)?.instrument) &&
+    voiceNumbers(this.#state).includes(this.#state.page.voice);
+
   capoAvailable = (): boolean =>
     !this.#dialogDraft && !this.#guitarInputBlock("capo") && !!this.#state && capoTarget(this.#state) !== null;
 
   structureAvailable = (): boolean =>
     !this.#dialogDraft &&
     !this.#guitarInputBlock("the track or voice change") &&
+    (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
     !!this.#state &&
     guitarStructureSupported(this.#state);
 
@@ -928,7 +943,7 @@ export class Editor {
     !this.#dialogDraft &&
     !this.#guitarInputBlock("the active voice") &&
     !!this.#state &&
-    guitarSetup(activePart(this.#state.page)?.instrument) !== null &&
+    frettedPartSetup(activePart(this.#state.page)) !== null &&
     voiceNumbers(this.#state).includes(this.#state.page.voice);
 
   tuningDraftAvailable(basis: TuningDraft): boolean {
@@ -1017,7 +1032,13 @@ export class Editor {
     const frozen = structureAction(source.page, action);
     if (!frozen) return null;
     const { session, revision } = source.page.score;
-    return this.#beginDialogDraft(Object.freeze({ session, revision, action: frozen }), source);
+    const owner = this.#inputOwner;
+    const activation = this.#documents?.activationOf(this);
+    return this.#beginDialogDraft(
+      Object.freeze({ session, revision, action: frozen }),
+      source,
+      () => owner === this.#inputOwner && activation === this.#documents?.activationOf(this),
+    );
   }
 
   beginBend(source: EditorState, stillPlaced: (state: EditorState) => boolean): BendDraft | null {
@@ -1404,7 +1425,12 @@ export class Editor {
         if (
           firstAttempt &&
           (!sameAuthority(before.page.score, basis) ||
-            ("action" in basis && (before !== draft.origin || !stillPlaced?.(before))) ||
+            ("action" in basis &&
+              (before !== draft.origin ||
+                !draft.originCurrent?.() ||
+                !stillPlaced?.(before) ||
+                before !== this.#state ||
+                !draft.originCurrent())) ||
             ("bend" in basis &&
               (!draft.origin ||
                 before.page !== draft.origin.page ||
@@ -1479,6 +1505,7 @@ export class Editor {
     const { session, expected, operation } = intent;
     const repeat = "tool" in draft.basis;
     const checkedBar = "kind" in draft.basis || repeat;
+    const bassAdd = intent.action.do === "addGuitar" && intent.action.preset === "bass4";
     const verifyLadders = "kind" in draft.basis && draft.basis.kind !== "meter" && !!origin && isFretted(origin);
     const subject = draftName(draft.basis);
     const conflict = draftConflict(draft.basis);
@@ -1512,6 +1539,7 @@ export class Editor {
         return null;
       const result = dialogEditAnswer(submission, answer, conflict);
       if (!result) return null;
+      if (bassAdd && (result.kind === "applied" || result.kind === "conflict")) return null;
       if (result.kind === "applied") {
         // A corroborating read can see an intervening operation or Save. Inverse edits
         // can also return to the opening or saved content and clear Close protection.
@@ -1546,7 +1574,11 @@ export class Editor {
 
     for (
       let attempt = 0;
-      attempt < attempts && submission.pending < 2 && !submission.answer && !submission.scopeRejected;
+      attempt < attempts &&
+      submission.pending < 2 &&
+      !submission.answer &&
+      !submission.scopeRejected &&
+      !submission.observedBassAddition;
       attempt += 1
     ) {
       try {
@@ -1603,7 +1635,12 @@ export class Editor {
           if (isMissingLane(error) && wanted.staff === request.staff && wanted.voice === request.voice)
             missingOriginalLane = true;
         },
-        checkedBar ? (page) => validProjectedPage(page) && verifiedBarBeats(page) : undefined,
+        checkedBar || bassAdd
+          ? (page) =>
+              validProjectedPage(page) &&
+              verifiedBarBeats(page) &&
+              (!bassAdd || !page.project || typeof page.project.dirty === "boolean")
+          : undefined,
       );
       // A checked fallback can prove a historical receipt only after the
       // authority has rejected the original named lane.
@@ -1611,6 +1648,9 @@ export class Editor {
         repairedPage = page;
       return page;
     };
+    if (bassAdd && origin && (submission.answer || !submission.scopeRejected)) {
+      return this.#confirmBassAddition(submission, origin, current, () => readScope(origin), install, consumeAnswer);
+    }
     let scopedPage: Page | null = null;
     try {
       const read = (at: PageRequest) => withinProjectWait(() => this.#port.read(session, at), "No score page came.");
@@ -1671,6 +1711,7 @@ export class Editor {
         // A page cannot prove that a later Save cleared the dirty flag.
         const checked = preserveBarContextDirty(page, needsMatchingReads || acknowledged?.project?.dirty === true);
         if (
+          !bassAdd &&
           checked.lastOperation === operation &&
           (!repeat || !acknowledged || repeatWindowsAgree(acknowledged.score, checked.score)) &&
           matchesDialogEdit(submission, checked, acknowledged !== null || needsMatchingReads)
@@ -1733,6 +1774,126 @@ export class Editor {
       }
     }
     return consumeAnswer() ?? { kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN };
+  }
+
+  /** A verified Add reply identifies the new staff. A live read decides whether it is still current. */
+  async #confirmBassAddition(
+    submission: DialogSubmission,
+    origin: EditorState,
+    current: () => boolean,
+    readOrigin: () => Promise<Page | null>,
+    install: (page: Page) => boolean,
+    consumeAnswer: () => TuningEditResult | null,
+  ): Promise<TuningEditResult> {
+    const uncertain = { kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN } as const;
+    const { intent, request } = submission;
+    const action = intent.action;
+    if (action.do !== "addGuitar") return uncertain;
+
+    const revision = String(BigInt(intent.expected) + 1n);
+    const canUseRevision = (value: string) => {
+      const latest = submission.answer;
+      return (
+        !(latest instanceof CallError) &&
+        revisionAtLeast(value, submission.latestBassReadRevision ?? intent.expected) &&
+        (!latest || revisionAtLeast(value, latest.page.score.revision))
+      );
+    };
+    const recordRead = (page: Page) => {
+      const value = page.score.revision;
+      if (!current() || !canUseRevision(value)) return false;
+      if (
+        value !== intent.expected &&
+        (typeof page.lastOperation !== "string" ||
+          !/^(?!0{32})[0-9a-f]{32}$/u.test(page.lastOperation) ||
+          (page.lastOperation === intent.operation && value !== revision))
+      )
+        return false;
+      // The next Check cannot go back before a checked current page.
+      submission.latestBassReadRevision = value;
+      return true;
+    };
+    const observeOrigin = (page: Page) => {
+      if (
+        page.staff === request.staff &&
+        page.voice === request.voice &&
+        matchesDialogEdit(submission, page, false, "original")
+      ) {
+        // A current origin read can correct the landing without replacing the receipt or resubmitting.
+        submission.observedBassAddition = preserveBarContextDirty(
+          page,
+          submission.observedBassAddition?.project?.dirty === true,
+        );
+      }
+    };
+
+    let active = submission.answer;
+    if (active instanceof CallError || (active?.reply.result === "stale" && submission.pending > 0))
+      return consumeAnswer() ?? uncertain;
+    let originalRead: Page | null = null;
+    if (!active && !submission.observedBassAddition) {
+      originalRead = await readOrigin();
+      const settled = consumeAnswer();
+      if (settled) return settled;
+      if (originalRead && recordRead(originalRead)) observeOrigin(originalRead);
+      active = submission.answer;
+    }
+
+    const result = () => consumeAnswer() ?? uncertain;
+    if (active instanceof CallError || active?.reply.result === "refused") return result();
+    const acknowledged = active?.reply.result === "done" ? active.page : null;
+    const observed = submission.observedBassAddition;
+    if (!active && !observed) return result();
+    const proof = observed ?? acknowledged;
+    const landing =
+      proof &&
+      proof.score.revision === revision &&
+      canUseRevision(revision) &&
+      structureLanding(action, origin.page, proof);
+    if (proof && landing) {
+      const wanted = { ...request, ...landing };
+      try {
+        const page = await withinProjectWait(() => this.#port.read(intent.session, wanted), "No bass page came.");
+        const settled = consumeAnswer();
+        if (settled) return settled;
+        if (
+          verifiedRecoveryPage(page, origin.page, wanted, currentStop(origin), validProjectedPage) &&
+          (!page.project || typeof page.project.dirty === "boolean") &&
+          recordRead(page)
+        ) {
+          if (
+            page.score.revision === revision &&
+            JSON.stringify(page.score) === JSON.stringify(proof.score) &&
+            matchesDialogEdit(submission, page) &&
+            install(
+              preserveBarContextDirty(
+                page,
+                !acknowledged || acknowledged.project?.dirty === true || proof.project?.dirty === true,
+              ),
+            )
+          )
+            return { kind: "applied" };
+        }
+      } catch (error) {
+        if (current() && isDialogEditAuthorityError(error)) {
+          const blocked = this.#dialogEditAuthorityError(error);
+          if (blocked) return blocked;
+        }
+      }
+    }
+
+    const page = !landing && originalRead ? originalRead : await readOrigin();
+    const settled = consumeAnswer();
+    if (settled) return settled;
+    if (!page || !recordRead(page)) return uncertain;
+    observeOrigin(page);
+    if (
+      page.score.revision !== (proof ? revision : intent.expected) &&
+      page.lastOperation !== intent.operation &&
+      install(page)
+    )
+      return { kind: "conflict", message: STRUCTURE_CONFLICT };
+    return uncertain;
   }
 
   #dialogEditAuthorityError(error: unknown): TextEditResult | null {
@@ -2854,6 +3015,9 @@ export class Editor {
   }
 
   #showOpened(score: EditorState["score"], page: Page): void {
+    if (score === "bass4" && !confirmsBassOpening(page))
+      throw new Error("The score did not return the new blank bass.");
+    if (!validPageBassClaims(page)) throw new Error("The score returned an invalid bass projection.");
     if (!validScoreBends(page.score)) throw new Error("The score returned invalid bends.");
     if (!validRepeatWindow(page.score) || !validRepeatTransitions(page.score))
       throw new Error("The score returned an invalid repeat projection.");
@@ -4983,8 +5147,8 @@ export class Editor {
       return;
     }
     const place = state.place + by;
-    const electric = isElectricPage(state.page);
-    const met = notes.find((note) => placeOf(ladder, note, electric) === place);
+    const inferPlace = usesEnharmonicStaffPlaces(state.page);
+    const met = notes.find((note) => placeOf(ladder, note, inferPlace) === place);
     if (!met && !ladder.some((step) => step.place === place)) return;
     // The caret picks up the note it meets. Until then the selected one stays,
     // because the new place may become its pitch.
@@ -5506,7 +5670,8 @@ export class Editor {
   ): boolean {
     const before = this.#now();
     const { score } = before.page;
-    if ((this.#documents && !validDocumentPage(page)) || !validScoreBends(page.score)) return false;
+    if ((this.#documents && !validDocumentPage(page)) || !validPageBassClaims(page) || !validScoreBends(page.score))
+      return false;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
     if (
       !validRepeatWindow(page.score) ||
@@ -5579,17 +5744,17 @@ const partForStaff = (score: ScoreWindow, name: Name) =>
 
 const activePart = (page: Page) => partForStaff(page.score, page.staff);
 
-function isElectricPage(page: Page): boolean {
+function usesEnharmonicStaffPlaces(page: Page): boolean {
   const instrument = activePart(page)?.instrument;
-  return instrument?.kind === "fretted" && instrument.electricGuitar === true;
+  return isStandardBass(instrument) || (instrument?.kind === "fretted" && instrument.electricGuitar === true);
 }
 
-/** A full capo can raise the lowest playable staff position above the default caret. */
+/** Keep the empty caret inside the actual playable staff positions. */
 function usesFrettedStaffBounds(page: Page): boolean {
   const instrument = activePart(page)?.instrument;
   return (
-    instrument?.kind === "fretted" &&
-    (instrument.electricGuitar === true || (instrument.capo > 0 && guitarSetup(instrument) !== null))
+    usesEnharmonicStaffPlaces(page) ||
+    (instrument?.kind === "fretted" && instrument.capo > 0 && !!guitarSetup(instrument))
   );
 }
 
@@ -5621,7 +5786,7 @@ export function voiceNumbers(state: EditorState): readonly number[] {
 export function guitarStructureSupported(state: EditorState): boolean {
   return (
     !state.page.score.nonlinearForm &&
-    supportedGuitarScore(state.page.score) &&
+    supportedFrettedScore(state.page.score) &&
     voiceNumbers(state).includes(state.page.voice)
   );
 }
@@ -6187,6 +6352,7 @@ function verifiedDialogProjection({ origin, intent, request }: DialogSubmission,
     return false;
   const edit = intent.action.do === "edit" ? intent.action.edits[0] : undefined;
   if (isCheckedBarEdit(edit)) return validProjectedPage(page);
+  if (intent.action.do === "addGuitar" && intent.action.preset === "bass4" && !validProjectedPage(page)) return false;
   if (!partTopology(page.score)) return false;
   const staff = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
   const stop = page.stops[page.caret];
@@ -6257,7 +6423,12 @@ function preserveBarContextDirty(page: Page, keepDirty: boolean): Page {
   return keepDirty && page.project?.dirty === false ? { ...page, project: { ...page.project, dirty: true } } : page;
 }
 
-function matchesDialogEdit(submission: DialogSubmission, page: Page, checkedClipboard = false): boolean {
+function matchesDialogEdit(
+  submission: DialogSubmission,
+  page: Page,
+  checkedClipboard = false,
+  landing: "result" | "original" = "result",
+): boolean {
   const { intent, request, sectionOrigin, origin } = submission;
   const action = intent.action;
   if (origin) {
@@ -6291,7 +6462,12 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page, checkedClip
     }
     if (!matchesDialogMeasureGrid(origin.page, page)) return false;
     if (!staff || !navigationPlacement(page, page.score, staff, point, point.onset, request.step)) return false;
-    if (action.do !== "edit") return matchesStructure(action, origin.page, page);
+    if (action.do !== "edit") {
+      return (
+        matchesStructure(action, origin.page, page, landing === "result") &&
+        (action.do !== "addGuitar" || action.preset !== "bass4" || unchangedPartsWithCompleteBass(origin.page, page))
+      );
+    }
     if (isRepeatEdit(edit)) {
       const stop = page.stops[page.caret];
       return (
@@ -6373,6 +6549,23 @@ function isCheckedBarEdit(edit: Edit | undefined): edit is BarContextEdit | Repe
   return isBarContextEdit(edit) || isRepeatEdit(edit);
 }
 
+function unchangedPartsWithCompleteBass(before: Page, after: Page): boolean {
+  const staff = after.score.parts.at(-1)?.staves[0];
+  if (!staff) return false;
+  return (
+    before.score.parts.every(({ staves }, index) => {
+      const current = after.score.parts[index]?.staves;
+      return JSON.stringify(staves) === JSON.stringify(current);
+    }) &&
+    staff.bars.every((bar, index) => {
+      const last = bar.voices[0]?.cells.at(-1);
+      if (!last) return false;
+      const originalEnd = projectedBarEnd(before.score, index);
+      return !originalEnd || compare(writtenEnd(fraction(last.onset), last.value), originalEnd) === 0n;
+    })
+  );
+}
+
 function verifiedCheckedBarReceipt(intent: Intent, reply: Reply): reply is Extract<Reply, { result: "done" }> {
   return (
     reply?.result === "done" &&
@@ -6399,6 +6592,7 @@ function dialogEditAnswer(
   const assessedEdit = edit ?? undefined;
   const repeat = isRepeatEdit(assessedEdit);
   const checkedBar = isCheckedBarEdit(assessedEdit);
+  const bassAdd = intent.action.do === "addGuitar" && intent.action.preset === "bass4";
   if (repeat && beatClipboard != null) return null;
   const verifiedPlacement = () =>
     !!origin &&
@@ -6406,6 +6600,8 @@ function dialogEditAnswer(
     (!repeat || verifiedRequestedWindow(page, submission.request)) &&
     verifiedBarBeats(page);
   const ownSection = submission.sectionOrigin && page.lastOperation === intent.operation;
+  const keepsOriginalBassAddLane = () =>
+    !bassAdd || !origin || !hasWrittenLane(page, origin.page) || verifiedPlacement();
   if (ownSection && reply.result !== "done") return null;
 
   if (
@@ -6417,6 +6613,7 @@ function dialogEditAnswer(
     const expected = unchanged ? intent.expected : String(BigInt(intent.expected) + 1n);
     if (reply.revision !== expected || (!unchanged && reply.change?.kind !== "edited")) return null;
     if (checkedBar && !verifiedCheckedBarReceipt(intent, reply)) return null;
+    if (bassAdd && !verifiedCheckedBarReceipt(intent, reply)) return null;
     if (
       origin &&
       !checkedBar &&
@@ -6431,6 +6628,7 @@ function dialogEditAnswer(
       return null;
     if (reply.revision !== page.score.revision) {
       if (ownSection || (origin && page.lastOperation === intent.operation)) return null;
+      if (!keepsOriginalBassAddLane()) return null;
       if (
         checkedBar &&
         (!verifiedPlacement() ||
@@ -6448,7 +6646,9 @@ function dialogEditAnswer(
     return { kind: "applied" };
   }
   if (reply.result === "stale" && reply.current === page.score.revision && reply.current !== intent.expected)
-    return (origin && page.lastOperation === intent.operation) || (checkedBar && !verifiedPlacement())
+    return (origin && page.lastOperation === intent.operation) ||
+      (checkedBar && !verifiedPlacement()) ||
+      !keepsOriginalBassAddLane()
       ? null
       : conflict;
   if (
@@ -6547,6 +6747,53 @@ export function openingPage(): PageRequest {
   return { first: 1, count: WINDOW, step: QUARTER, staff: null, voice: 1, caret: null };
 }
 
+/** Only the initial example request must identify the complete, untouched bass score. */
+export function confirmsBassOpening(page: Page | undefined): boolean {
+  const session = page?.score?.session;
+  if (!session || !verifiedPageEnvelope(page, session, "0") || !validProjectedPage(page)) return false;
+  const { score } = page;
+  const staff = initialBassStaff(score.parts[0]);
+  return (
+    !!staff &&
+    score.parts.length === 1 &&
+    score.revision === "0" &&
+    score.measureCount === 8 &&
+    score.measures.length === 8 &&
+    score.measures.every(
+      ({ number, meter, section, actualLength }, index) =>
+        number === index + 1 &&
+        meter?.beats === 4 &&
+        meter.unit === 4 &&
+        section === undefined &&
+        actualLength === undefined,
+    ) &&
+    !score.nonlinearForm &&
+    !page.project &&
+    !page.clipboard &&
+    !page.scratchDirty &&
+    page.lastOperation === null &&
+    !page.canUndo &&
+    !page.canRedo &&
+    page.constantQuarterTempo === "120" &&
+    (!page.songMetadata || Object.values(page.songMetadata).every((value) => value === "")) &&
+    page.staff === staff.staff &&
+    page.voice === 1 &&
+    page.caret === 0 &&
+    staff.bars.every((bar) => {
+      const cells = bar.voices[0]?.cells;
+      return (
+        cells?.length === 4 && cells.every(({ onset, value }, index) => onset === String(index) && isQuarter(value))
+      );
+    }) &&
+    navigationStops(page, score, staff, QUARTER, null) &&
+    verifiedBarBeats(page)
+  );
+}
+
+function isQuarter({ base, dots, tuplet }: WrittenValue): boolean {
+  return base === "quarter" && dots === 0 && tuplet === null;
+}
+
 /** Checks the document envelope. The receiving operation validates its score projection before using it. */
 export function validDocumentPage(page: Page | undefined): page is Page {
   const session = page?.score?.session;
@@ -6559,7 +6806,20 @@ export function validDocumentPage(page: Page | undefined): page is Page {
 }
 
 function verifiedPage(page: Page | undefined, session: Name, revision: string): page is Page {
-  return verifiedPageEnvelope(page, session, revision) && validScoreBends(page.score) && validRepeatWindow(page.score);
+  return (
+    verifiedPageEnvelope(page, session, revision) &&
+    validPageBassClaims(page) &&
+    validScoreBends(page.score) &&
+    validRepeatWindow(page.score)
+  );
+}
+
+function validPageBassClaims(page: Page): boolean {
+  const { score } = page;
+  return (
+    validBassClaims(score) &&
+    (!score.parts.some(({ instrument }) => isStandardBass(instrument)) || validProjectedPage(page))
+  );
 }
 
 function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: string): page is Page {
@@ -6932,8 +7192,8 @@ function retainsClickAnchor(click: Click, painted: Page | undefined, page: Page)
   const oldPlace = nearestPlace(before.ladder, place);
   const newPlace = nearestPlace(after.ladder, place);
   if (oldPlace !== newPlace) return false;
-  const original = toneAtCaret(before.cell, before.ladder, view, oldPlace, isElectricPage(painted));
-  const target = toneAtCaret(after.cell, after.ladder, view, newPlace, isElectricPage(page));
+  const original = toneAtCaret(before.cell, before.ladder, view, oldPlace, usesEnharmonicStaffPlaces(painted));
+  const target = toneAtCaret(after.cell, after.ladder, view, newPlace, usesEnharmonicStaffPlaces(page));
   if (original?.note !== target?.note || (original && !sameFrettedTone(before.cell, after.cell, original.note))) {
     return false;
   }
@@ -6970,7 +7230,7 @@ function toneAtCaret(
   ladder: BarView["ladder"],
   view: View,
   at: number,
-  electric = false,
+  inferPlace = false,
   wanted?: Name | null,
 ): NoteView | undefined {
   if (cell.kind !== "notes") return undefined;
@@ -6978,7 +7238,7 @@ function toneAtCaret(
   const named = notes.find((note) => note.note === wanted);
   if (named) return named;
   if (view === "tab") return notes.find((note) => note.stop?.string === at);
-  const distance = (note: NoteView) => Math.abs((placeOf(ladder, note, electric) ?? at) - at);
+  const distance = (note: NoteView) => Math.abs((placeOf(ladder, note, inferPlace) ?? at) - at);
   return [...notes].sort((a, b) => distance(a) - distance(b))[0];
 }
 
@@ -6986,14 +7246,14 @@ function caretNotePlacement(state: EditorState, wanted?: Name | null) {
   const cell = currentCell(state);
   const ladder = state.view === "staff" ? currentBar(state).ladder : [];
   const at = state.view === "tab" ? state.string : state.place;
-  const electric = state.view === "staff" && isElectricPage(state.page);
-  const note = toneAtCaret(cell, ladder, state.view, at, electric, wanted);
+  const inferPlace = state.view === "staff" && usesEnharmonicStaffPlaces(state.page);
+  const note = toneAtCaret(cell, ladder, state.view, at, inferPlace, wanted);
   const selection = { selected: note?.note ?? null, string: note?.stop?.string ?? state.string };
   if (state.view === "tab") return selection;
   return {
     ...selection,
     place: note
-      ? (placeOf(ladder, note, electric) ?? state.place)
+      ? (placeOf(ladder, note, inferPlace) ?? state.place)
       : usesFrettedStaffBounds(state.page)
         ? nearestPlace(ladder, state.place)
         : state.place,
@@ -7471,7 +7731,8 @@ function matchesTechnique(state: EditorState, edit: TechniqueEdit | VibratoChoic
 /** The staff position uses a note's written spelling when the cursor is on that selected note. */
 export function pitchAtCaret(state: EditorState, note = selectedNote(state)): Pitch | undefined {
   const { ladder } = currentBar(state);
-  if (note?.written && placeOf(ladder, note, isElectricPage(state.page)) === state.place) return note.written;
+  if (note?.written && placeOf(ladder, note, usesEnharmonicStaffPlaces(state.page)) === state.place)
+    return note.written;
   return ladder.find(({ place }) => place === state.place)?.pitch;
 }
 
@@ -7482,12 +7743,12 @@ export function currentValue(state: EditorState): WrittenValue {
 }
 
 /** Where a note stands on the staff. An accidental does not move it. */
-function placeOf(ladder: BarView["ladder"], { written }: NoteView, electric = false): number | undefined {
+function placeOf(ladder: BarView["ladder"], { written }: NoteView, inferPlace = false): number | undefined {
   if (!written) return;
   const listed = ladder.find(({ pitch }) => pitch.step === written.step && pitch.octave === written.octave)?.place;
-  if (listed !== undefined || !electric) return listed;
+  if (listed !== undefined || !inferPlace) return listed;
 
-  // Enharmonic spellings can put an existing note outside the empty electric ladder.
+  // An existing note can use an enharmonic position outside the empty ladder.
   const anchor = ladder[0];
   if (!anchor) return;
   const height = ({ step, octave }: Pitch) => octave * 7 + "CDEFGAB".indexOf(step);

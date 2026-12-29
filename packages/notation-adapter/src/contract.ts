@@ -195,6 +195,8 @@ export type Instrument =
       readonly kind: "fretted";
       /** Present for an instrument explicitly declared as an electric guitar. */
       readonly electricGuitar?: boolean;
+      /** Present only for the exact standard four-string bass assignment. */
+      readonly standardBass?: true;
       /** String 1 first. The pitches sound without the capo. */
       readonly strings: readonly { readonly string: number; readonly open: Pitch; readonly midi: number }[];
       readonly capo: number;
@@ -202,6 +204,49 @@ export type Instrument =
     }
   | { readonly kind: "pitched" }
   | { readonly kind: "percussion" };
+
+const BASS_OPEN_STRINGS = [
+  { step: "G", octave: 2, midi: 43 },
+  { step: "D", octave: 2, midi: 38 },
+  { step: "A", octave: 1, midi: 33 },
+  { step: "E", octave: 1, midi: 28 },
+] as const;
+
+/** The tag attests to the host's transposition and the projected setup must agree. */
+export function isStandardBass(
+  instrument: Instrument | undefined,
+): instrument is Extract<Instrument, { kind: "fretted" }> & { readonly standardBass: true } {
+  if (
+    instrument?.kind !== "fretted" ||
+    instrument.standardBass !== true ||
+    "electricGuitar" in instrument ||
+    instrument.capo !== 0 ||
+    instrument.highestFret !== 20 ||
+    !Array.isArray(instrument.strings) ||
+    instrument.strings.length !== BASS_OPEN_STRINGS.length
+  ) {
+    return false;
+  }
+  return BASS_OPEN_STRINGS.every(({ step, octave, midi }, index) => {
+    const string = instrument.strings[index];
+    return (
+      string?.string === index + 1 &&
+      string.midi === midi &&
+      string.open?.step === step &&
+      string.open.octave === octave &&
+      string.open.alteration === 0
+    );
+  });
+}
+
+/** An instrument without a bass claim is valid here but grants no bass authority. */
+export function hasValidStandardBassClaim(instrument: Instrument): boolean {
+  return (
+    typeof instrument === "object" &&
+    instrument !== null &&
+    (!("standardBass" in instrument) || isStandardBass(instrument))
+  );
+}
 
 export interface PartView {
   readonly part: Name;

@@ -14,6 +14,7 @@ import type {
   StaffView,
   WrittenValue,
 } from "./contract.ts";
+import { isStandardBass } from "./contract.ts";
 import { type EndingBar, writeRepeatSigns } from "./repeat-ink.ts";
 import { validRepeatProjection } from "./repeat-projection.ts";
 import { FretRows } from "./rows.ts";
@@ -272,7 +273,13 @@ function writtenHeight({ step, octave }: Pitch): number {
 
 function ledgerRoom({ clef, ladder, voices, writtenKey }: BarView, instrument: Instrument): LedgerRoom | null {
   const bottom = BOTTOM_LINE[clef];
-  if (instrument.kind !== "fretted" || !instrument.electricGuitar || bottom === undefined) return null;
+  if (
+    bottom === undefined ||
+    instrument.kind !== "fretted" ||
+    (!instrument.electricGuitar && !isStandardBass(instrument))
+  ) {
+    return null;
+  }
   let low = 0;
   let high = TOP_PLACE;
   const include = (place: number) => {
@@ -282,7 +289,7 @@ function ledgerRoom({ clef, ladder, voices, writtenKey }: BarView, instrument: I
   if (ladder.length) {
     for (const { place } of ladder) include(place);
   } else {
-    // Tuning still gives bounds without a ladder. The electric profile sounds an octave down.
+    // Both supported profiles sound an octave down. Tuning gives bounds without a ladder.
     // Keep the open spelling and estimate the positions of other chromatic pitches from the key.
     const { capo, highestFret } = instrument;
     for (const { open, midi } of instrument.strings) {

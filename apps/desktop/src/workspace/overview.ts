@@ -1,4 +1,10 @@
-import type { Instrument, Name, PartView, ScoreWindow } from "@too-loud/notation-adapter";
+import {
+  type Instrument,
+  isStandardBass,
+  type Name,
+  type PartView,
+  type ScoreWindow,
+} from "@too-loud/notation-adapter";
 import type { EditorState } from "../editor/editor.ts";
 import type { PlaybackState } from "../playback/player.ts";
 import type { OverviewBar as ActivityCounts } from "../session/overview.ts";
@@ -46,7 +52,7 @@ export function barOverview({ parts, measures }: ScoreWindow): readonly Overview
   });
 }
 
-/** The projection identifies electric guitars. The older examples use their existing labels. */
+/** The projection identifies bass and electric guitars. Other examples keep their existing labels. */
 function instrumentName(instrument: Instrument, score: EditorState["score"], label: "compact" | "full"): string {
   switch (instrument.kind) {
     case "fretted":
@@ -54,7 +60,9 @@ function instrumentName(instrument: Instrument, score: EditorState["score"], lab
         const count = instrument.strings.length;
         return label === "compact" ? `Electric ${count}` : `Electric guitar, ${count} strings`;
       }
-      return score === "guitar" || score === "longGuitar" || score === "guitarDuo" ? "Guitar" : "Fretted instrument";
+      return score === "guitar" || score === "longGuitar" || score === "guitarDuo" || score === "bass4"
+        ? "Guitar"
+        : "Fretted instrument";
     case "pitched":
       if (score === "piano") return "Piano";
       if (score === "clarinet") return "Clarinet in B♭";
@@ -79,6 +87,7 @@ export function trackName(
   label: "compact" | "full" = "compact",
 ): string {
   const multiple = state.page.score.parts.length > 1;
+  if (isStandardBass(instrument)) return multiple ? `Bass ${index + 1}` : "Bass";
   const name =
     multiple && instrument.kind === "fretted" && !instrument.electricGuitar
       ? "Guitar"

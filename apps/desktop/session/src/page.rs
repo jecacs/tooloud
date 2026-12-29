@@ -21,7 +21,7 @@ use crate::protocol::{
 };
 
 use crate::ties::Ties;
-use crate::{measures, transitions};
+use crate::{measures, scores, transitions};
 
 /// A cell with its place in time.
 struct TimedCell {
@@ -907,6 +907,7 @@ fn ladder(
     let Some(key) = key.or_else(|| KeySignature::new(0).ok()) else {
         return Vec::new();
     };
+    let standard_bass = scores::is_standard_bass(instrument);
     let mut endpoints = [None, None];
     let (low, high) = match instrument.fretted() {
         None => (bottom - 10, bottom + 18),
@@ -927,7 +928,8 @@ fn ladder(
             let highest = open
                 .max()
                 .and_then(|open| written(open.checked_add(fretted.highest_fret().get())?));
-            if fretted.capo().fret() != 0
+            if standard_bass
+                || fretted.capo().fret() != 0
                 || (fretted.is_electric_guitar()
                     && fretted.transposition() == Transposition::OCTAVE_DOWN)
             {
@@ -946,7 +948,7 @@ fn ladder(
             let in_key = SpelledPitch::new(step, key.alteration_of(step), octave).ok();
             // A signature accidental can step above the top fret or hide
             // a lower open pitch at the same place. Keep that stop reachable.
-            // Retain a lower valid signature spelling, as on a blank C♯1 string.
+            // Preserve the existing uncapped electric spelling rule.
             let endpoint = endpoints
                 .into_iter()
                 .flatten()
@@ -956,7 +958,7 @@ fn ladder(
                     .filter(|pitch| {
                         instrument.fretted().is_some_and(|fretted| {
                             let sounding = fretted.transposition().sounding_from_written(*pitch);
-                            if fretted.capo().fret() == 0 {
+                            if fretted.capo().fret() == 0 && !standard_bass {
                                 pitch.midi() <= endpoint.midi() && sounding.is_some()
                             } else {
                                 sounding.is_some_and(|sounding| {
@@ -993,6 +995,7 @@ fn instrument(assignment: &InstrumentAssignment) -> Instrument {
             capo: fretted.capo().fret(),
             highest_fret: fretted.highest_fret().get(),
             electric_guitar: fretted.is_electric_guitar(),
+            standard_bass: scores::is_standard_bass(assignment),
         },
         InstrumentAssignment::Pitched(_) => Instrument::Pitched,
         InstrumentAssignment::Percussion(_) => Instrument::Percussion,
@@ -1005,7 +1008,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{Host, ScoreChoice, scores};
+    use crate::{Host, ScoreChoice};
 
     #[test]
     fn lane_repair_measures_distance_in_written_rows_and_breaks_ties_earlier() {

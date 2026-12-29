@@ -17,14 +17,14 @@ import { pitchText } from "../editor/words.ts";
 import { auditionTuning } from "../playback/tuning-audition.ts";
 import type { RetuneDecision, RetunePolicy } from "../session/protocol.ts";
 import { Icon } from "./Icons.tsx";
+import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 import "./song-information.css";
 import "./tuning-dialog.css";
 
-interface TuningOpener {
+interface TuningPreview {
   readonly editor: Editor;
   readonly disabled: boolean;
   readonly strings: readonly { readonly open: Pitch }[];
-  readonly onEdit: (button: HTMLButtonElement) => void;
 }
 
 function pitchSummary(strings: readonly { readonly open: Pitch }[]): string {
@@ -56,7 +56,12 @@ function useTuningPreview(editor: Editor, allowed: boolean) {
   return { play, reset, message };
 }
 
-export function ScoreTuningButton({ editor, disabled, strings, onEdit }: TuningOpener) {
+export function ScoreTuningButton({
+  editor,
+  disabled,
+  strings,
+  onEdit,
+}: TuningPreview & { readonly onEdit: (button: HTMLButtonElement) => void }) {
   const available = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.tuningAvailable);
   const blocked = disabled || !available;
   return (
@@ -77,42 +82,54 @@ export function ScoreTuningButton({ editor, disabled, strings, onEdit }: TuningO
 export function TrackTuning({
   editor,
   disabled,
+  startDisabled = false,
   strings,
   onEdit,
+  availableNow,
   stillPainted,
-}: TuningOpener & { readonly stillPainted: () => boolean }) {
-  const available = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.tuningAvailable);
+}: TuningPreview & {
+  readonly onEdit?: (button: HTMLButtonElement) => void;
+  readonly startDisabled?: boolean;
+  readonly availableNow: () => boolean;
+  readonly stillPainted: (button: HTMLButtonElement) => boolean;
+}) {
+  const available = useSyncExternalStore(editor.subscribeTextEditAvailability, availableNow);
   const blocked = disabled || !available;
+  const cannotStart = blocked || startDisabled;
   const { play, reset, message } = useTuningPreview(editor, !blocked);
 
   return (
     <div className="track-tuning">
       <div className="track-tuning-controls">
-        <button
-          type="button"
-          className="edit-tuning"
-          aria-label="Edit tuning"
-          aria-disabled={blocked}
-          onClick={(event) => {
-            if (blocked || !stillPainted()) return;
-            reset();
-            onEdit(event.currentTarget);
-          }}
-        >
-          <span aria-hidden="true">⚙︎</span>
-          <span>{pitchSummary(strings)}</span>
-        </button>
+        {onEdit && (
+          <button
+            type="button"
+            className="edit-tuning"
+            aria-label="Edit tuning"
+            aria-disabled={blocked}
+            onClick={(event) => {
+              if (blocked || !stillPainted(event.currentTarget)) return;
+              reset();
+              onEdit(event.currentTarget);
+            }}
+          >
+            <span aria-hidden="true">⚙︎</span>
+            <span>{pitchSummary(strings)}</span>
+          </button>
+        )}
         <button
           type="button"
           className="track-tuning-play"
           aria-label="Play tuning"
-          aria-disabled={blocked}
-          onClick={() => {
-            if (!blocked && editor.tuningAvailable() && stillPainted())
+          aria-disabled={cannotStart}
+          onKeyDown={onEdit ? undefined : ignoreRepeatedActivation}
+          onClick={(event) => {
+            if (!cannotStart && availableNow() && stillPainted(event.currentTarget))
               play([...strings].reverse().map(({ open }) => open));
           }}
         >
           <Icon name="play" />
+          {!onEdit && "Play tuning"}
         </button>
       </div>
       {message && <p role="alert">{message}</p>}
