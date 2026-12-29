@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**29 December 2026 · Edit a time signature, key or clef.** [Change an existing bar](compatibility/bar-context.md). Loop it in 3/4 and then 6/8. The next downbeat stays in place and the pulse changes.
+
 **29 December 2026 · Open a GP7 bend on Linux.** [Retime the marked G in a two-string chord](compatibility/gp-bends.md). Check the original fret and the unaffected unison after saving and reopening.
 
 **29 December 2026 · Shape one string’s pitch.** [Edit a bend, pre-bend or release](compatibility/bend.md) on a stopped note. Move the peak and listen to the result. Compare two Saves with the same fret and different curve timing.
@@ -475,6 +477,7 @@ On a pause, keep partial work intact. Record the last confirmed state and first 
 | 2026-12-29 | UI-03 · Desktop vibrato | [Separate pitch motion](compatibility/vibrato-preview.md) for notes and whole attacks on Linux | Hardware monitoring and Apple Silicon remain open |
 | 2026-12-29 | S3 · More GP score techniques | [Within-bar transitions](compatibility/gp-transitions.md) from GP7 and [more vibrato rhythms](compatibility/gp-vibrato.md) from GP7 and GPX on Linux | Wider source profiles and vendor exports need separate checks |
 | 2026-12-29 | S4 · Bar boundaries | [Cross-bar links](compatibility/fretted-transitions.md) and [metered insertion](compatibility/measure-session.md#insert-several-blank-bars) in the shared grid on Linux | See the desktop playback checks below |
+| 2026-12-29 | S4 · Bar context | [Resize a complete measure or change a written key or clef](compatibility/bar-context.md) | Pickups, irregular bars and general tempo remapping stay outside this control |
 | 2026-12-29 | S3 · GP7 bends | [Preserve one stopped tone’s curve](compatibility/gp-bends.md) on import and retime it in the editor | Additional source profiles and vendor exports need separate checks |
 | 2026-12-29 | S2 · Edit a bend | [One curve from the linked views to desktop preview](compatibility/bend.md) with history and working recovery | External playback and physical listening need separate checks |
 | 2026-12-29 | UI-03 · Connected phrases | [Glides and pitch steps](compatibility/fretted-transitions.md#hear-the-difference) in local preview, including linked bars and practice loops | Apple Silicon and physical listening remain open |

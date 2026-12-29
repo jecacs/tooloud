@@ -7,20 +7,21 @@ use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
     Clef, Command, Diagnostic, Event, InstrumentAssignment, KeySignature, LocalOffset, Measure,
-    MeasureId, MeasurePosition, NoteId, NoteValue, Part, Project, Rational, RegionSpan, Score,
-    SpelledPitch, Staff, StaffId, Step, TempoMap, TransitionKind, Transposition, TupletRatio,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    MeasureId, NoteId, NoteValue, Part, Project, Rational, RegionSpan, Score, SpelledPitch, Staff,
+    StaffId, Step, TempoMap, TransitionKind, Transposition, TupletRatio, VoiceNumber, VoiceSlot,
+    WrittenValue,
 };
 
+use crate::bar_context::{self, AtBar, StaffContext};
 use crate::names::{Names, TransitionDestination};
 use crate::protocol::{
-    Articulation, BarView, Bend, CallError, CaretRequest, CaretStop, Cell, ClefName, DynamicMark,
-    Edge, Instrument, LadderStep, MeasureHead, Meter, NoteView, OpenString, Page, PageRequest,
+    Articulation, BarView, Bend, CallError, CaretRequest, CaretStop, Cell, DynamicMark, Edge,
+    Instrument, LadderStep, MeasureHead, Meter, MeterEdit, NoteView, OpenString, Page, PageRequest,
     PartView, Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
 };
 
 use crate::ties::Ties;
-use crate::transitions;
+use crate::{measures, transitions};
 
 /// A cell with its place in time.
 struct TimedCell {
@@ -220,6 +221,18 @@ impl Wish {
         self.source
     }
 
+    /// Editing requires the named source and a named caret inside the
+    /// requested window before it follows, repairs or clamps that caret.
+    pub(crate) fn authors_bar(&self, measures: &[Measure], index: usize) -> bool {
+        let (first, count) =
+            Window::bounds(measures.len(), self.requested_first, self.requested_count);
+        !self.source.implicit_staff
+            && self.source.slot == self.active
+            && matches!(self.requested_caret, RequestedCaret::At { measure, .. }
+                if measure == measures[index].id())
+            && (first..first + count).contains(&index)
+    }
+
     pub(crate) fn activate(&mut self, voice: VoiceSlot) {
         self.active = voice;
     }
@@ -301,14 +314,18 @@ struct Window {
 }
 
 impl Window {
+    fn bounds(measures: usize, first: usize, count: usize) -> (usize, usize) {
+        let count = count.clamp(1, measures);
+        (first.saturating_sub(1).min(measures - count), count)
+    }
+
     fn resolve(
         measures: &[Measure],
         first: usize,
         count: usize,
         caret: &mut RequestedCaret,
     ) -> Self {
-        let count = count.clamp(1, measures.len());
-        let first = first.saturating_sub(1).min(measures.len() - count);
+        let (first, count) = Self::bounds(measures.len(), first, count);
         let (bar, wanted) = match caret {
             RequestedCaret::WindowStart => (first, Wanted::Edge(Edge::First)),
             RequestedCaret::InBar { number, edge } => {
@@ -370,6 +387,9 @@ pub(crate) fn page(
     } = *wish;
     let measures = project.timeline().measures();
     let window = &measures[first..first + count];
+    let order = bar_context::measure_order(measures);
+    let context_eligible = measures::structural_score(project).is_ok();
+    let meter_mode = context_eligible.then(|| bar_context::meter_mode(project.timeline()));
     let window_ids: HashSet<MeasureId> = window.iter().map(Measure::id).collect();
     let ties = Ties::new(project, first, count);
     let mut notes = note_views(project, names, &window_ids, &ties);
@@ -379,6 +399,7 @@ pub(crate) fn page(
     for part in project.score().map_or(&[][..], |score| score.parts()) {
         let mut staves = Vec::new();
         for source in part.staves() {
+            let context = StaffContext::new(&order, part.instrument(), source, context_eligible);
             let mut dynamics = HashMap::<MeasureId, Vec<DynamicMark>>::new();
             for mark in source.dynamics() {
                 let position = mark.position();
@@ -428,11 +449,11 @@ pub(crate) fn page(
                     });
                 }
                 bars.push(bar_view(
-                    project,
                     names,
-                    part,
-                    source.id(),
+                    part.instrument(),
                     measure,
+                    context.at(measure.id(), first + offset),
+                    meter_mode.filter(|_| measures::complete_meter(measure).is_some()),
                     voices,
                     dynamics.remove(&measure.id()).unwrap_or_default(),
                 ));
@@ -817,35 +838,26 @@ fn share(onset: Rational, timed: &TimedCell) -> f64 {
 }
 
 fn bar_view(
-    project: &Project,
     names: &mut Names,
-    part: &Part,
-    staff: StaffId,
+    instrument: &InstrumentAssignment,
     measure: &Measure,
+    context: AtBar,
+    meter_edit: Option<MeterEdit>,
     voices: Vec<VoiceView>,
     dynamics: Vec<DynamicMark>,
 ) -> BarView {
-    let start = MeasurePosition::new(measure.id(), LocalOffset::ZERO);
-    let instrument = part.instrument();
-    let clef = project.clef_at(staff, start).unwrap_or(match instrument {
-        InstrumentAssignment::Fretted(_) => Clef::TrebleOctaveDown,
-        InstrumentAssignment::Percussion(_) => Clef::Percussion,
-        InstrumentAssignment::Pitched(_) => Clef::Treble,
-    });
-    let key = project.written_key_at(staff, measure.id());
     BarView {
         measure: names.measures.name(measure.id()),
-        clef: match clef {
-            Clef::Treble => ClefName::Treble,
-            Clef::Bass => ClefName::Bass,
-            Clef::Alto => ClefName::Alto,
-            Clef::Tenor => ClefName::Tenor,
-            Clef::TrebleOctaveDown => ClefName::TrebleOctaveDown,
-            Clef::BassOctaveDown => ClefName::BassOctaveDown,
-            Clef::Percussion => ClefName::Percussion,
-        },
-        written_key: key.map_or(0, KeySignature::fifths),
-        ladder: ladder(instrument, clef, key),
+        clef: context.clef.into(),
+        written_key: context.key.map_or(0, KeySignature::fifths),
+        meter_edit,
+        key_edit: context.key_edit,
+        clef_edit: context.clef_edit,
+        explicit_key: context.explicit_key,
+        explicit_clef: context.explicit_clef,
+        inherited_key: context.inherited_key,
+        inherited_clef: context.inherited_clef.map(Into::into),
+        ladder: ladder(instrument, context.clef, context.key),
         voices,
         dynamics,
     }
@@ -1091,7 +1103,9 @@ mod tests {
 
     #[test]
     fn read_reports_projected_cells_and_gaps_for_a_filled_pickup_and_partial_bar() {
-        use librecompose_project_core::{EventId, Score, Staff, TimeSignature, Timeline, Voice};
+        use librecompose_project_core::{
+            EventId, MeasurePosition, Score, Staff, TimeSignature, Timeline, Voice,
+        };
 
         let blank = scores::project(ScoreChoice::Guitar).unwrap();
         let source = &blank.score().unwrap().parts()[0];

@@ -370,6 +370,10 @@ In **Guitar duo, 20 bars**, choose the second guitar. Add a tone to beat 2 on an
 
 If a beat action's result is unknown, wait for the score to offer Enter to check the same action. A menu action returns focus to its sheet for recovery when focus stayed with that interaction. When earlier requests fill all four places, wait for a reply or for an attempt to settle before retrying. An unanswered write can keep Close and dependent actions blocked until the session confirms the result or the score session is lost. Check the pending beat action before starting an import or opening a newly reviewed score from that tab.
 
+## Change a time signature, key or clef
+
+Choose a single position, then open a control under **Measures**. The meter changes one bar across all tracks. The key or clef affects the active staff until the next written change of the same kind. [Try 3/4 and 6/8](../../docs/compatibility/bar-context.md) on the same music and count the metronome pulses.
+
 ## Insert blank bars in a chosen meter
 
 Choose a bar or range and open **Bar** → **Insert bars…**. Choose Before or After, the number of bars from 1 to 64 and a time signature. Apply once to insert the entire group on every track. One Undo removes it. [Try two new 9/8 bars](../../docs/compatibility/measure-session.md#insert-several-blank-bars) between existing attacks.

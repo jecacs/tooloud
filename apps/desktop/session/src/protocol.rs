@@ -529,6 +529,11 @@ pub enum Edit {
     },
     SetSongMetadata(SongMetadataFields),
     SetSection(SectionEdit),
+    SetMeter(SetMeterEdit),
+    SetWrittenKey(SetWrittenKeyEdit),
+    SetClef(SetClefEdit),
+    RemoveWrittenKey(RemoveBarMarkEdit),
+    RemoveClef(RemoveBarMarkEdit),
     SetDynamic(SetDynamicEdit),
     RemoveDynamic(RemoveDynamicEdit),
     RetuneElectric(RetuneElectricEdit),
@@ -536,6 +541,17 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub(crate) fn is_bar_context(&self) -> bool {
+        matches!(
+            self,
+            Self::SetMeter(_)
+                | Self::SetWrittenKey(_)
+                | Self::SetClef(_)
+                | Self::RemoveWrittenKey(_)
+                | Self::RemoveClef(_)
+        )
+    }
+
     pub(crate) fn is_dynamic(&self) -> bool {
         matches!(self, Self::SetDynamic(_) | Self::RemoveDynamic(_))
     }
@@ -653,7 +669,7 @@ pub(crate) fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SectionEdit {
-    #[serde(deserialize_with = "section_endpoint")]
+    #[serde(deserialize_with = "bar_endpoint")]
     pub at: BarEndpoint,
     #[serde(deserialize_with = "section_text")]
     pub label: String,
@@ -667,13 +683,50 @@ impl fmt::Debug for SectionEdit {
     }
 }
 
-fn section_endpoint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BarEndpoint, D::Error> {
+fn bar_endpoint<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BarEndpoint, D::Error> {
     object(deserializer)
         .map_err(|_| serde::de::Error::custom("expected a bar endpoint with measure and number"))
 }
 
 fn section_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     String::deserialize(deserializer).map_err(|_| serde::de::Error::custom("expected section text"))
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetMeterEdit {
+    pub staff: Name,
+    #[serde(deserialize_with = "bar_endpoint")]
+    pub at: BarEndpoint,
+    #[serde(deserialize_with = "object")]
+    pub meter: BarInsertMeter,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetWrittenKeyEdit {
+    pub staff: Name,
+    #[serde(deserialize_with = "bar_endpoint")]
+    pub at: BarEndpoint,
+    pub fifths: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SetClefEdit {
+    pub staff: Name,
+    #[serde(deserialize_with = "bar_endpoint")]
+    pub at: BarEndpoint,
+    #[serde(deserialize_with = "name_of")]
+    pub clef: ClefName,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveBarMarkEdit {
+    pub staff: Name,
+    #[serde(deserialize_with = "bar_endpoint")]
+    pub at: BarEndpoint,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -1204,7 +1257,7 @@ pub struct StaffView {
     pub bars: Vec<BarView>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClefName {
     Treble,
@@ -1216,12 +1269,33 @@ pub enum ClefName {
     Percussion,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeterEdit {
+    Full,
+    EqualLength,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarView {
     pub measure: Name,
     pub clef: ClefName,
     pub written_key: i8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meter_edit: Option<MeterEdit>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub key_edit: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clef_edit: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_key: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_clef: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited_key: Option<i8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherited_clef: Option<ClefName>,
     pub ladder: Vec<LadderStep>,
     pub voices: Vec<VoiceView>,
     /// Explicit marks in written order, including positions without an attack.

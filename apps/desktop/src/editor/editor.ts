@@ -35,6 +35,7 @@ import { CallError } from "../session/port.ts";
 import {
   type Action,
   type BarCommand,
+  type BarContextEdit,
   type BarInsertion,
   type BarPoint,
   type BeatClipboard,
@@ -65,6 +66,22 @@ import {
 } from "../session/protocol.ts";
 import { savedVersionReads } from "../session/saved-version-reads.ts";
 
+import {
+  agreesWithBarBeat,
+  type BarContextChoice,
+  type BarContextDraft,
+  type BarContextKind,
+  barContextDirty,
+  barContextEdit,
+  barContextEligible,
+  barContextLaddersAgree,
+  barContextName,
+  isBarContextEdit,
+  matchesBarContextCaret,
+  matchesBarContextProjection,
+  meterEnd,
+  validBarContextFields,
+} from "./bar-context.ts";
 import {
   BEAT_COMMANDS_UNAVAILABLE,
   type BeatRange,
@@ -97,7 +114,13 @@ import {
   passageTarget,
   samePassagePlacement,
 } from "./passage-target.ts";
-import { PendingRestore, type RestoreAttemptState, restoreVersionCall } from "./restore-version.ts";
+import {
+  PendingRestore,
+  type RestoreAttemptState,
+  restoreVersionCall,
+  validProjectedPage,
+  validProjectedTransaction,
+} from "./restore-version.ts";
 import { type RestoreSelection, SavedVersions } from "./saved-versions.ts";
 import { overviewAgreesWithPage, requestOverview, ScoreOverview, verifiedOverview } from "./score-overview.ts";
 import { sectionLabelError } from "./section-label.ts";
@@ -118,6 +141,14 @@ import {
 
 import { BASES, compare, EXACT_ONSET, type Fraction, fraction, writtenEnd, writtenLength } from "./written-time.ts";
 
+export {
+  BAR_CONTEXT_METERS,
+  type BarContextChoice,
+  type BarContextDraft,
+  type BarContextKind,
+  barContextEligible,
+  barContextMeterChoices,
+} from "./bar-context.ts";
 export type { PassageCommand } from "./passage-target.ts";
 export { BASES } from "./written-time.ts";
 
@@ -267,8 +298,9 @@ export interface TuningDraft extends Authority {
 export type TuningEditResult =
   DraftEditStatus | (DraftRefusal & { readonly retuneChoices?: readonly RetuneDecision[] });
 
-type DialogDraft = SongInformationDraft | SectionDraft | TuningDraft | StructureDraft | BendDraft;
-type DialogEdit = Extract<Edit, { do: "setSongMetadata" | "setSection" | "retuneElectric" | "setCapo" | "setBend" }>;
+type DialogDraft = SongInformationDraft | SectionDraft | TuningDraft | StructureDraft | BendDraft | BarContextDraft;
+type DialogEdit =
+  Extract<Edit, { do: "setSongMetadata" | "setSection" | "retuneElectric" | "setCapo" | "setBend" }> | BarContextEdit;
 type SetupEdit = Extract<DialogEdit, { do: "retuneElectric" | "setCapo" }>;
 type DialogAction = StructureAction | { do: "edit"; edits: readonly [DialogEdit] };
 export type SongInformationResult = TextEditResult;
@@ -279,9 +311,10 @@ interface DialogSubmission {
   readonly request: PageRequest;
   readonly sectionOrigin?: SectionOrigin;
   answer: Submitted | CallError | null;
+  barContextReceipt: Extract<Reply, { result: "done" }> | null;
   pending: number;
   scopeRejected: boolean;
-  onlyBendProtocolRefusals: boolean;
+  onlyProtocolRefusals: boolean;
 }
 
 interface DialogDraftState {
@@ -298,27 +331,39 @@ const SONG_INFORMATION_CONFLICT =
 const SECTION_CONFLICT =
   "The score changed. Copy any draft text you want to keep, then close and reopen the marker on the intended bar.";
 const DIALOG_EDIT_UNCERTAIN = "The edit result is unknown. Check the same edit before continuing.";
-const BEND_PROTOCOL_REFUSAL: DraftRefusal = { kind: "refused", message: "The session could not read the bend." };
+const dialogProtocolRefusal = (subject: string): DraftRefusal => ({
+  kind: "refused",
+  message:
+    subject === "the bend"
+      ? "The session could not read the bend."
+      : `The session could not read the edit for ${subject}.`,
+});
 
 const draftName = (basis: DialogDraft): string => {
   if ("bend" in basis) return "the bend";
+  if ("kind" in basis) return barContextName(basis.kind);
   if ("action" in basis) return "the track or voice change";
   if ("tuning" in basis) return basis.mode;
   return "at" in basis ? "the section marker" : "song information";
 };
 
+const locksDialogPlacement = (basis: DialogDraft): boolean =>
+  "kind" in basis || "bend" in basis || "action" in basis || "mode" in basis;
+
 const draftConflict = (basis: DialogDraft): TextEditResult => ({
   kind: "conflict",
   message:
-    "bend" in basis
-      ? "The score or selected tone changed. Close and reopen Bend on the intended note."
-      : "action" in basis
-        ? "The score or track changed. Reopen the command on the intended track."
-        : "tuning" in basis
-          ? `The score or track changed. Close and reopen Edit ${basis.mode} on the intended track.`
-          : "at" in basis
-            ? SECTION_CONFLICT
-            : SONG_INFORMATION_CONFLICT,
+    "kind" in basis
+      ? "The score or placement changed. Close and reopen the editor on the intended bar and staff."
+      : "bend" in basis
+        ? "The score or selected tone changed. Close and reopen Bend on the intended note."
+        : "action" in basis
+          ? "The score or track changed. Reopen the command on the intended track."
+          : "tuning" in basis
+            ? `The score or track changed. Close and reopen Edit ${basis.mode} on the intended track.`
+            : "at" in basis
+              ? SECTION_CONFLICT
+              : SONG_INFORMATION_CONFLICT,
 });
 
 interface AdmittedWindow {
@@ -650,6 +695,8 @@ export class Editor {
   /** A neck change invalidates earlier ink even when Undo restores the original pitches. */
   #neckRevision: string | null = null;
   #state: EditorState | null = null;
+  /** Gestures can change internal state before their asynchronous placement is published. */
+  #publishedState: EditorState | null = null;
   #presentation = Symbol();
   #inputOwner = Symbol();
   #vibratoSubmitting = false;
@@ -709,7 +756,7 @@ export class Editor {
     return () => this.#listeners.delete(listener);
   };
 
-  state = (): EditorState | null => this.#state;
+  state = (): EditorState | null => this.#publishedState;
 
   #subscribeInputAvailability = (listener: () => void): (() => void) => {
     const unsubscribe = this.subscribe(listener);
@@ -830,6 +877,13 @@ export class Editor {
     (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
     this.#state !== null &&
     bendTarget(this.#state) !== null;
+
+  barContextAvailable = (): boolean =>
+    !this.#dialogDraft &&
+    !this.#guitarInputBlock("the bar context") &&
+    (!this.#documents || this.#documents.activationOf(this) !== undefined) &&
+    this.#state !== null &&
+    barContextTarget(this.#state) !== null;
 
   tuningAvailable = (): boolean =>
     !this.#dialogDraft && !this.#dialogEditBlock("tuning") && !!this.#state && !!electricTuningTarget(this.#state);
@@ -956,6 +1010,57 @@ export class Editor {
       source,
       () => owner === this.#inputOwner && activation === this.#documents?.activationOf(this),
     );
+  }
+
+  beginBarContext(
+    source: EditorState,
+    kind: BarContextKind,
+    stillPlaced: (state: EditorState) => boolean,
+  ): BarContextDraft | null {
+    if (source !== this.#state || !this.barContextAvailable()) return null;
+    const owner = this.#inputOwner;
+    const activation = this.#documents?.activationOf(this);
+    const originCurrent = () => owner === this.#inputOwner && activation === this.#documents?.activationOf(this);
+    const target = barContextTarget(source, kind);
+    if (!target || !stillPlaced(source) || source !== this.#state || !originCurrent() || !this.barContextAvailable())
+      return null;
+    const { session, revision } = source.page.score;
+    const { bar, head } = target;
+    return this.#beginDialogDraft(
+      Object.freeze({
+        session,
+        revision,
+        kind,
+        staff: source.page.staff,
+        number: head.number,
+        bar: Object.freeze({ ...bar }),
+        measure: Object.freeze({ ...head, meter: head.meter && Object.freeze({ ...head.meter }) }),
+      }),
+      source,
+      originCurrent,
+    );
+  }
+
+  applyBarContext(
+    basis: BarContextDraft,
+    choice: BarContextChoice,
+    stillPlaced: (state: EditorState) => boolean,
+  ): Promise<TextEditResult> {
+    const draft = this.#dialogDraft;
+    if (draft?.basis !== basis || draft.busy)
+      return Promise.resolve({ kind: "refused", message: "Open the current bar or wait for Apply to finish." });
+    if (draft.submission) return Promise.resolve({ kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN });
+    const edit = barContextEdit(basis, choice);
+    if (typeof edit === "string") return Promise.resolve({ kind: "refused", message: edit });
+    return this.#applyDialogDraft(basis, { do: "edit", edits: [edit] }, stillPlaced);
+  }
+
+  checkBarContext(basis: BarContextDraft): Promise<TextEditResult> {
+    return this.#applyDialogDraft(basis, null);
+  }
+
+  finishBarContext(basis: BarContextDraft): boolean {
+    return this.#finishDialogDraft(basis);
   }
 
   applyBend(
@@ -1170,7 +1275,8 @@ export class Editor {
     if (draft?.basis !== basis || draft.busy)
       return { kind: "refused", message: `Wait for the current edit for ${subject} to finish.` };
     const conflict = draftConflict(basis);
-    const guitarCommand = "bend" in basis || "action" in basis || ("mode" in basis && basis.mode === "capo");
+    const guitarCommand =
+      "kind" in basis || "bend" in basis || "action" in basis || ("mode" in basis && basis.mode === "capo");
     const block = (ownWork = false) =>
       guitarCommand ? this.#guitarInputBlock(subject, ownWork) : this.#dialogEditBlock(subject, ownWork);
     const ownsSession = (state: EditorState) => state.page.score.session === basis.session;
@@ -1211,6 +1317,16 @@ export class Editor {
                 !matchesBendDraft(before, basis) ||
                 !draft.originCurrent?.() ||
                 !stillPlaced?.(before))) ||
+            ("kind" in basis &&
+              (!draft.origin ||
+                before.page !== draft.origin.page ||
+                before.step !== draft.origin.step ||
+                !sameDraftPlacement(draft.origin, before) ||
+                !barContextTarget(before, basis.kind) ||
+                !draft.originCurrent?.() ||
+                !stillPlaced?.(before) ||
+                before !== this.#state ||
+                !draft.originCurrent())) ||
             ("at" in basis && !matchesSectionDraft(before, basis)) ||
             ("tuning" in basis &&
               (!matchesTuningDraft(before, basis) || !draft.origin || !sameDraftPlacement(draft.origin, before))))
@@ -1232,9 +1348,10 @@ export class Editor {
               origin: draft.origin,
               ...("at" in basis ? { sectionOrigin: basis.origin } : {}),
               answer: null,
+              barContextReceipt: null,
               pending: 0,
               scopeRejected: false,
-              onlyBendProtocolRefusals: "bend" in basis,
+              onlyProtocolRefusals: "kind" in basis || "bend" in basis,
             } satisfies DialogSubmission));
         if (!submission) return;
         draft.submission = submission;
@@ -1264,6 +1381,8 @@ export class Editor {
     const attempts = firstDelivery ? 2 : 1;
     const { intent, request, origin } = submission;
     const { session, expected, operation } = intent;
+    const barContext = "kind" in draft.basis;
+    const verifyLadders = "kind" in draft.basis && draft.basis.kind !== "meter" && !!origin && isFretted(origin);
     const subject = draftName(draft.basis);
     const conflict = draftConflict(draft.basis);
     const lostOwner = () =>
@@ -1289,15 +1408,40 @@ export class Editor {
       const answer = submission.answer;
       if (answer instanceof CallError) return consumeAuthorityError();
       if (!answer)
-        return !firstDelivery && submission.onlyBendProtocolRefusals && submission.pending === 0
-          ? BEND_PROTOCOL_REFUSAL
+        return !firstDelivery && submission.onlyProtocolRefusals && submission.pending === 0
+          ? dialogProtocolRefusal(subject)
           : null;
       if (answer.reply.result !== "done" && submission.pending > 0) return null;
       const result = dialogEditAnswer(submission, answer, conflict);
       if (!result) return null;
-      if (result.kind === "applied" && !install(answer.page)) return conflict;
+      if (result.kind === "applied") {
+        // A genuine inverse edit can return to the opening or saved content.
+        // Confirm that clearing Close protection is current project state.
+        if (verifyLadders || (barContext && barContextDirty(answer.page) === false)) return null;
+        if (!install(answer.page)) return conflict;
+      }
       if (result.kind === "conflict") install(answer.page);
       return result;
+    };
+    let repairedPage: Page | null = null;
+    const consumeSupersededBarContext = (page: Page | null) => {
+      const accepted = submission.answer;
+      if (!barContext || !page || accepted instanceof CallError) return null;
+      const repaired = page === repairedPage && origin && !hasWrittenLane(page, origin.page);
+      const reply = repaired ? submission.barContextReceipt : accepted?.reply;
+      if (
+        reply?.result !== "done" ||
+        page.score?.revision === reply.revision ||
+        !revisionAtLeast(page.score?.revision, accepted?.page.score.revision ?? reply.revision)
+      )
+        return null;
+      // The exact receipt identifies the edit, while a separately checked
+      // current page owns the surviving lane and any later transactions.
+      const scope = repaired
+        ? { ...submission, request: { ...request, staff: page.staff, voice: page.voice } }
+        : submission;
+      const result = dialogEditAnswer(scope, { reply, page }, conflict);
+      return result?.kind === "conflict" && install(page) ? result : null;
     };
     const prior = consumeAnswer();
     if (prior) return prior;
@@ -1312,12 +1456,11 @@ export class Editor {
           submission.pending += 1;
           try {
             const answer = await this.#port.submit(intent, request);
-            submission.onlyBendProtocolRefusals = false;
+            submission.onlyProtocolRefusals = false;
             if (!lostOwner()) rememberDialogAnswer(submission, answer, conflict);
           } catch (error) {
             // A deadline leaves this delivery pending. Classify only its eventual result.
-            if (!(error instanceof CallError) || error.reason !== "badCall")
-              submission.onlyBendProtocolRefusals = false;
+            if (!(error instanceof CallError) || error.reason !== "badCall") submission.onlyProtocolRefusals = false;
             if (!lostOwner()) {
               if (isDialogEditAuthorityError(error)) rememberDialogAnswer(submission, error, conflict);
               // A transport callback can arrive after its delivery deadline.
@@ -1342,7 +1485,8 @@ export class Editor {
                 message: `The session could not read the edit for ${subject}. Check the text.`,
               };
             // After a deadline, Check can establish that every attempt was definitively refused.
-            if (submission.onlyBendProtocolRefusals && (!firstDelivery || attempt === 0)) return BEND_PROTOCOL_REFUSAL;
+            if (submission.onlyProtocolRefusals && (!firstDelivery || attempt === 0))
+              return dialogProtocolRefusal(subject);
           }
           break;
         }
@@ -1351,13 +1495,32 @@ export class Editor {
 
     const current = () => !lostOwner() && this.#opening === 0 && !this.#barOwnerRetired;
     const scoped = !!origin && submission.scopeRejected;
-    const readScope = (source: EditorState) =>
-      this.#readRecoveryPlacement(source, request, current, (error) => {
-        if (isDialogEditAuthorityError(error)) rememberDialogAnswer(submission, error, conflict);
-      });
+    const readScope = async (source: EditorState, missingOriginalLane = false) => {
+      const page = await this.#readRecoveryPlacement(
+        source,
+        request,
+        current,
+        (error, wanted) => {
+          if (isDialogEditAuthorityError(error)) rememberDialogAnswer(submission, error, conflict);
+          if (isMissingLane(error) && wanted.staff === request.staff && wanted.voice === request.voice)
+            missingOriginalLane = true;
+        },
+        barContext ? (page) => validProjectedPage(page) && verifiedBarBeats(page) : undefined,
+      );
+      // A checked fallback can prove a historical receipt only after the
+      // authority has rejected the original named lane.
+      if (barContext && missingOriginalLane && page && (page.staff !== request.staff || page.voice !== request.voice))
+        repairedPage = page;
+      return page;
+    };
     let scopedPage: Page | null = null;
     try {
       const read = (at: PageRequest) => withinProjectWait(() => this.#port.read(session, at), "No score page came.");
+      const readBarPlacement = (at: PageRequest) =>
+        read(at).catch((error: unknown) => {
+          if (barContext && origin && at === request && isMissingLane(error)) return readScope(origin, true);
+          throw error;
+        });
       const point = origin ? currentStop(origin) : currentStop(this.#now());
       const action = intent.action;
       let wanted = request;
@@ -1370,13 +1533,13 @@ export class Editor {
         scopedPage = await readScope(origin);
         page = scopedPage;
       } else {
-        page = await read(wanted).catch((error: unknown) => {
+        page = await readBarPlacement(wanted).catch((error: unknown) => {
           if (!isMissingLane(error)) throw error;
           const caret = { number: point.number, onset: "first" } as const;
           return read(origin ? { ...request, staff: null, voice: 1, caret } : { ...request, caret });
         });
       }
-      const result = consumeAnswer();
+      const result = consumeSupersededBarContext(page) ?? consumeAnswer();
       if (result) return result;
       if (page && verifiedPage(page, session, expected) && page.score.revision !== expected) {
         if (
@@ -1393,8 +1556,53 @@ export class Editor {
             if (received) return received;
           }
         }
-        if (page.lastOperation === operation && matchesDialogEdit(submission, page) && install(page))
-          return { kind: "applied" };
+        const answer = submission.answer;
+        const acknowledged =
+          barContext &&
+          answer &&
+          !(answer instanceof CallError) &&
+          answer.reply.result === "done" &&
+          answer.reply.revision === page.score.revision &&
+          answer.page.score.revision === page.score.revision
+            ? answer.page
+            : null;
+        const needsMatchingReads =
+          !acknowledged &&
+          submission.barContextReceipt?.revision === page.score.revision &&
+          !matchesDialogEdit(submission, page);
+        // A page cannot prove that a later Save cleared the dirty flag.
+        const checked = preserveBarContextDirty(page, needsMatchingReads || acknowledged?.project?.dirty === true);
+        if (
+          checked.lastOperation === operation &&
+          matchesDialogEdit(submission, checked, acknowledged !== null || needsMatchingReads)
+        ) {
+          if (verifyLadders || needsMatchingReads) {
+            // A receipt without an admissible page only identifies the edit.
+            // Corroborate its projection and concurrent clipboard in two local reads.
+            const proof =
+              needsMatchingReads || !answer || answer instanceof CallError
+                ? await readBarPlacement(wanted)
+                : answer.page;
+            const settled = consumeSupersededBarContext(proof);
+            if (settled) return settled;
+            const proofPage = proof && preserveBarContextDirty(proof, needsMatchingReads);
+            if (
+              !proofPage ||
+              proofPage.lastOperation !== operation ||
+              !matchesDialogEdit(submission, proofPage, needsMatchingReads) ||
+              !barContextLaddersAgree(checked, proofPage) ||
+              (needsMatchingReads &&
+                (JSON.stringify(checked.clipboard) !== JSON.stringify(proofPage.clipboard) ||
+                  barContextDirty(checked) !== barContextDirty(proofPage)))
+            ) {
+              if (submission.answer === answer) submission.answer = null;
+              return { kind: "uncertain", message: DIALOG_EDIT_UNCERTAIN };
+            }
+            const result = consumeAnswer();
+            if (result) return result;
+          }
+          if (install(checked)) return { kind: "applied" };
+        }
         if (!origin && (!submission.sectionOrigin || page.lastOperation !== operation)) {
           install(page);
           return conflict;
@@ -1408,11 +1616,12 @@ export class Editor {
     if (origin && submission.scopeRejected) {
       // A late typed rejection may have arrived while the usual projection read was in flight.
       const page = scoped ? scopedPage : await readScope(origin);
-      const result = consumeAnswer();
+      const result = consumeSupersededBarContext(page) ?? consumeAnswer();
       if (result) return result;
       if (
         page &&
         current() &&
+        (!barContext || (page.staff === request.staff && page.voice === request.voice)) &&
         !submission.answer &&
         submission.pending === 0 &&
         page.score.revision !== expected &&
@@ -2593,12 +2802,7 @@ export class Editor {
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
     if (this.#restore || this.#project.status === "restoreUnavailable") return Promise.resolve();
-    if (
-      this.#voiceReading ||
-      (this.#dialogDraft &&
-        ("bend" in this.#dialogDraft.basis || "action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
-    )
-      return this.idle();
+    if (this.#voiceReading || (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis))) return this.idle();
     const painted = gesture.do === "click" ? gesture.click.score : admittedWindow;
     if (painted && this.#paintedOwners.has(painted) && this.#paintedOwners.get(painted) !== this.#inputOwner)
       return this.idle();
@@ -2933,6 +3137,7 @@ export class Editor {
       this.#presentation = Symbol();
     }
     this.#state = state;
+    this.#publishedState = state;
     if (newSession || previous?.parts !== next.parts) this.#trackPreviews.sync(next.parts, newSession);
     if (previous !== next) this.#overview.refresh();
     if (!state.typed) this.#previewDraft = false;
@@ -3694,11 +3899,7 @@ export class Editor {
   }
 
   #enqueueNavigation(source: ScoreWindow, staff?: Name, bar?: BarPoint): Promise<boolean> {
-    if (
-      this.#voiceReading ||
-      (this.#dialogDraft &&
-        ("bend" in this.#dialogDraft.basis || "action" in this.#dialogDraft.basis || "mode" in this.#dialogDraft.basis))
-    )
+    if (this.#voiceReading || (this.#dialogDraft && locksDialogPlacement(this.#dialogDraft.basis)))
       return Promise.resolve(false);
     const page = this.#state?.page;
     if (!page) return Promise.resolve(false);
@@ -4818,7 +5019,7 @@ export class Editor {
                 current &&
                 revisionAtLeast(current.score.revision, result.page.score.revision) &&
                 !hasTransitionLane(current, before.page) &&
-                verifiedTransitionWindow(current, request) &&
+                verifiedRequestedWindow(current, request) &&
                 validTransitionProjection(current)
               )
                 return { ...result, page: current };
@@ -5065,7 +5266,8 @@ export class Editor {
     before: EditorState,
     request: PageRequest,
     current: () => boolean,
-    readError?: (error: unknown) => void,
+    readError?: (error: unknown, wanted: PageRequest) => void,
+    checkProjection?: (page: Page) => boolean,
   ): Promise<Page | null> {
     const source = before.page;
     const { session } = source.score;
@@ -5075,12 +5277,11 @@ export class Editor {
       if (!current()) return null;
       try {
         const page = await withinProjectWait(() => this.#port.read(session, wanted), "No score page came.");
-        return current() && verifiedRecoveryPage(page, source, wanted, position) ? page : null;
+        return current() && verifiedRecoveryPage(page, source, wanted, position, checkProjection) ? page : null;
       } catch (error) {
         if (!current()) return null;
-        if (isMissingLane(error)) return error.reason;
-        readError?.(error);
-        return null;
+        readError?.(error, wanted);
+        return isMissingLane(error) ? error.reason : null;
       }
     };
     const readAt = async (wanted: PageRequest) => {
@@ -5180,9 +5381,14 @@ export class Editor {
         : undefined;
     if (page.staff === before.page.staff) {
       const shown = { ...before, page, caret };
+      const previous = currentBar(before);
+      const point = page.stops[caret];
+      const next = point && barIn(page.score, page.staff, point.measure);
+      const changedContext =
+        before.view === "staff" && next && (previous.clef !== next.clef || previous.writtenKey !== next.writtenKey);
       const place =
-        changedActiveFrettedNeck(before.page, page) && !selectedNote(shown)
-          ? nearestPlace(currentBar(shown).ladder, before.place)
+        next && (changedContext || changedActiveFrettedNeck(before.page, page)) && !selectedNote(shown)
+          ? nearestPlace(next.ladder, before.place)
           : before.place;
       this.#update({ ...retireBeats, page, caret, place, ...selection });
     } else {
@@ -5333,6 +5539,7 @@ function navigationStops(
   staff: StaffView,
   step: WrittenValue,
   keep: Exact | null,
+  editedEnd?: { readonly measure: Name; readonly length: Fraction },
 ): boolean {
   const [gridNumerator, gridDenominator] = writtenLength(step);
   const ceilGridIndex = ([at, unit]: Fraction) =>
@@ -5349,9 +5556,11 @@ function navigationStops(
       const next = cells[cellIndex + 1];
       const exactEnd = next
         ? fraction(next.onset)
-        : mayBeSpacePlaceholder(cell)
-          ? projectedBarEnd(score, barIndex)
-          : writtenEnd(start, cell.value);
+        : editedEnd?.measure === head.measure
+          ? editedEnd.length
+          : mayBeSpacePlaceholder(cell)
+            ? projectedBarEnd(score, barIndex)
+            : writtenEnd(start, cell.value);
       // Rust can draw a shorter terminal fragment with an undotted 128th. The
       // displayed length bounds it when the voices give no exact endpoint.
       const end = exactEnd ?? writtenEnd(start, cell.value);
@@ -5621,6 +5830,19 @@ function sameSectionStop(stop: CaretStop, origin: CaretStop): boolean {
   );
 }
 
+function barContextTarget(state: EditorState, kind?: BarContextKind) {
+  const { page } = state;
+  const point = currentStop(state);
+  const head = sectionHead(page.score, point);
+  const part = activePart(page);
+  const bar = part?.staves
+    .find(({ staff }) => staff === page.staff)
+    ?.bars.find(({ measure }) => measure === point.measure);
+  return part && head && bar && validBarContextFields(bar, head, part.instrument) && barContextEligible(bar, head, kind)
+    ? { bar, head }
+    : null;
+}
+
 function matchesSectionDraft(state: EditorState, basis: SectionDraft): boolean {
   const head = sectionHead(state.page.score, basis.at);
   const { origin } = basis;
@@ -5805,10 +6027,12 @@ function verifiedDialogProjection({ origin, intent, request }: DialogSubmission,
   if (
     page.tabbed !== source.tabbed ||
     page.project?.id !== source.project?.id ||
-    (page.tabbed && !validDocumentPage(page)) ||
-    !partTopology(page.score)
+    (page.tabbed && !validDocumentPage(page))
   )
     return false;
+  const edit = intent.action.do === "edit" ? intent.action.edits[0] : undefined;
+  if (isBarContextEdit(edit)) return validProjectedPage(page);
+  if (!partTopology(page.score)) return false;
   const staff = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
   const stop = page.stops[page.caret];
   return (
@@ -5862,7 +6086,23 @@ function matchesDialogMeasureGrid(before: Page, after: Page): boolean {
   });
 }
 
-function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
+function verifiedBarBeats(page: Page): boolean {
+  const { measures } = page.score;
+  const first = measures[0]?.number;
+  return (
+    first !== undefined &&
+    page.stops.every((stop) => {
+      const head = measures[stop.number - first];
+      return !!head && agreesWithBarBeat(stop, head.meter);
+    })
+  );
+}
+
+function preserveBarContextDirty(page: Page, keepDirty: boolean): Page {
+  return keepDirty && page.project?.dirty === false ? { ...page, project: { ...page.project, dirty: true } } : page;
+}
+
+function matchesDialogEdit(submission: DialogSubmission, page: Page, checkedClipboard = false): boolean {
   const { intent, request, sectionOrigin, origin } = submission;
   const action = intent.action;
   if (origin) {
@@ -5871,16 +6111,33 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
       page.lastOperation !== intent.operation ||
       page.score.revision !== String(BigInt(intent.expected) + 1n) ||
       !page.canUndo ||
-      page.canRedo ||
-      !matchesDialogMeasureGrid(origin.page, page)
+      page.canRedo
     )
       return false;
     const staff = activePart(page)?.staves.find(({ staff }) => staff === page.staff);
     const point = currentStop(origin);
+    const edit = action.do === "edit" ? action.edits[0] : undefined;
+    if (isBarContextEdit(edit)) {
+      const length = meterEnd(edit);
+      return (
+        !!staff &&
+        matchesBarContextProjection(origin.page, page, edit, checkedClipboard) &&
+        matchesBarContextCaret(page, point, edit) &&
+        navigationStops(
+          page,
+          page.score,
+          staff,
+          request.step,
+          point.onset,
+          length && { measure: edit.at.measure, length },
+        ) &&
+        verifiedBarBeats(page)
+      );
+    }
+    if (!matchesDialogMeasureGrid(origin.page, page)) return false;
     if (!staff || !navigationPlacement(page, page.score, staff, point, point.onset, request.step)) return false;
     if (action.do !== "edit") return matchesStructure(action, origin.page, page);
-    const [edit] = action.edits;
-    if (edit.do === "setBend") {
+    if (edit?.do === "setBend") {
       const stop = page.stops[page.caret];
       return (
         !!stop &&
@@ -5890,7 +6147,7 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
         matchesBendProjection(origin.page.score, page.score, edit.note, edit.bend)
       );
     }
-    return (edit.do === "retuneElectric" || edit.do === "setCapo") && matchesSetupProjection(edit, origin.page, page);
+    return (edit?.do === "retuneElectric" || edit?.do === "setCapo") && matchesSetupProjection(edit, origin.page, page);
   }
   if (action.do !== "edit") return false;
   const [edit] = action.edits;
@@ -5947,6 +6204,20 @@ function matchesDialogEdit(submission: DialogSubmission, page: Page): boolean {
   return false;
 }
 
+function verifiedBarContextReceipt(intent: Intent, reply: Reply): reply is Extract<Reply, { result: "done" }> {
+  return (
+    reply?.result === "done" &&
+    reply.operation === intent.operation &&
+    reply.revision === String(BigInt(intent.expected) + 1n) &&
+    reply.change?.kind === "edited" &&
+    validProjectedTransaction(intent.session, reply.change.transaction) &&
+    Array.isArray(reply.change.notes) &&
+    reply.change.notes.length === 0 &&
+    Array.isArray(reply.change.events) &&
+    reply.change.events.length === 0
+  );
+}
+
 /** Validates the receipt independently of whether it arrived within the reply deadline. */
 function dialogEditAnswer(
   submission: DialogSubmission,
@@ -5955,6 +6226,12 @@ function dialogEditAnswer(
 ): TuningEditResult | null {
   const { intent, origin } = submission;
   if (!reply || !verifiedDialogProjection(submission, page)) return null;
+  const edit = intent.action.do === "edit" ? intent.action.edits[0] : null;
+  const barContext = isBarContextEdit(edit ?? undefined);
+  const verifiedPlacement = () =>
+    !!origin &&
+    verifiedRecoveryPage(page, origin.page, submission.request, currentStop(origin), validProjectedPage) &&
+    verifiedBarBeats(page);
   const ownSection = submission.sectionOrigin && page.lastOperation === intent.operation;
   if (ownSection && reply.result !== "done") return null;
 
@@ -5966,8 +6243,10 @@ function dialogEditAnswer(
     const unchanged = reply.change?.kind === "unchanged";
     const expected = unchanged ? intent.expected : String(BigInt(intent.expected) + 1n);
     if (reply.revision !== expected || (!unchanged && reply.change?.kind !== "edited")) return null;
+    if (barContext && !verifiedBarContextReceipt(intent, reply)) return null;
     if (
       origin &&
+      !barContext &&
       (reply.change.kind !== "edited" ||
         typeof reply.change.transaction !== "string" ||
         !reply.change.transaction ||
@@ -5977,14 +6256,28 @@ function dialogEditAnswer(
         reply.change.events.length)
     )
       return null;
-    if (reply.revision !== page.score.revision)
-      return ownSection || (origin && page.lastOperation === intent.operation) ? null : conflict;
+    if (reply.revision !== page.score.revision) {
+      if (ownSection || (origin && page.lastOperation === intent.operation)) return null;
+      if (
+        barContext &&
+        (!verifiedPlacement() ||
+          !verifiedRequestedWindow(page, submission.request) ||
+          BigInt(page.score.revision) > 18446744073709551615n ||
+          typeof page.lastOperation !== "string" ||
+          !/^(?!0{32})[0-9a-f]{32}$/u.test(page.lastOperation) ||
+          (page.project && typeof page.project.dirty !== "boolean"))
+      )
+        return null;
+      return conflict;
+    }
     if (!matchesDialogEdit(submission, page)) return null;
     if (!unchanged && page.lastOperation !== intent.operation) return null;
     return { kind: "applied" };
   }
   if (reply.result === "stale" && reply.current === page.score.revision && reply.current !== intent.expected)
-    return origin && page.lastOperation === intent.operation ? null : conflict;
+    return (origin && page.lastOperation === intent.operation) || (barContext && !verifiedPlacement())
+      ? null
+      : conflict;
   if (
     reply.result === "refused" &&
     typeof reply.refusal?.message === "string" &&
@@ -6001,7 +6294,18 @@ function dialogEditAnswer(
     )
       return null;
     const { refusal } = reply;
-    const edit = intent.action.do === "edit" ? intent.action.edits[0] : null;
+    if (
+      barContext &&
+      (!origin ||
+        !verifiedPlacement() ||
+        page.stops[page.caret]?.event !== currentStop(origin).event ||
+        JSON.stringify(page.clipboard) !== JSON.stringify(origin.page.clipboard) ||
+        JSON.stringify(page.project) !== JSON.stringify(origin.page.project) ||
+        JSON.stringify(page.songMetadata) !== JSON.stringify(origin.page.songMetadata) ||
+        (!origin.page.project && page.scratchDirty !== origin.page.scratchDirty) ||
+        page.constantQuarterTempo !== origin.page.constantQuarterTempo)
+    )
+      return null;
     if (origin && (edit?.do === "retuneElectric" || edit?.do === "setCapo") && refusal.reason === "retuneChoices") {
       const decisions =
         Array.isArray(refusal.choices) &&
@@ -6042,6 +6346,13 @@ function rememberDialogAnswer(
   }
   if (previous instanceof CallError) return;
   try {
+    const { intent } = submission;
+    if (
+      intent.action.do === "edit" &&
+      isBarContextEdit(intent.action.edits[0]) &&
+      verifiedBarContextReceipt(intent, answer.reply)
+    )
+      submission.barContextReceipt = answer.reply;
     if (!dialogEditAnswer(submission, answer, conflict)) return;
     const rank = { refused: 0, stale: 1, done: 2 };
     if (
@@ -6096,8 +6407,9 @@ function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: s
     Array.isArray(page.score.parts) &&
     page.score.parts.length > 0 &&
     listedBar(page.score, stop) &&
-    (!clipboard ||
-      (/^[0-9a-f]{32}$/.test(clipboard.token) &&
+    (clipboard == null ||
+      (typeof clipboard.token === "string" &&
+        /^[0-9a-f]{32}$/.test(clipboard.token) &&
         !/^0+$/.test(clipboard.token) &&
         Number.isSafeInteger(clipboard.count) &&
         clipboard.count >= 1 &&
@@ -6106,11 +6418,17 @@ function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: s
 }
 
 /** A recovery read may move only to the requested lane and Rust's resolved written position. */
-function verifiedRecoveryPage(page: Page, before: Page, request: PageRequest, origin: CaretStop): boolean {
+function verifiedRecoveryPage(
+  page: Page,
+  before: Page,
+  request: PageRequest,
+  origin: CaretStop,
+  checkProjection: (page: Page) => boolean = (page) => !!partTopology(page.score),
+): boolean {
   const { session, revision } = before.score;
   if (
     !verifiedPage(page, session, revision) ||
-    !partTopology(page.score) ||
+    !checkProjection(page) ||
     page.tabbed !== before.tabbed ||
     (before.tabbed && !validDocumentPage(page)) ||
     page.project?.id !== before.project?.id ||
@@ -6645,7 +6963,7 @@ function verifiedTransitionReply(
     return false;
   const { score } = page;
   const caret = page.stops[page.caret];
-  if (!caret || !verifiedTransitionWindow(page, request)) return false;
+  if (!caret || !verifiedRequestedWindow(page, request)) return false;
   const current = score.revision;
   const initial = intent.expected;
   const sameWindow = () =>
@@ -6722,7 +7040,7 @@ function verifiedTransitionReceipt(intent: Intent, reply: Reply): reply is Extra
   );
 }
 
-function verifiedTransitionWindow(page: Page, request: PageRequest): boolean {
+function verifiedRequestedWindow(page: Page, request: PageRequest): boolean {
   const { score } = page;
   const caret = page.stops[page.caret];
   if (!caret || !Number.isSafeInteger(score.measureCount) || score.measureCount < 1) return false;
@@ -6733,6 +7051,11 @@ function verifiedTransitionWindow(page: Page, request: PageRequest): boolean {
     caret.number - count + 1,
   );
   return score.measures.length === count && score.measures.every((bar, index) => bar.number === first + index);
+}
+
+function hasWrittenLane(page: Page, original: Page): boolean {
+  const staff = partForStaff(page.score, original.staff)?.staves.find(({ staff }) => staff === original.staff);
+  return staff?.bars.some(({ voices }) => voices.some(({ voice }) => voice === original.voice)) ?? false;
 }
 
 function hasTransitionLane(page: Page, original: Page): boolean {
@@ -6759,7 +7082,7 @@ function recoverableTransitionReply(
     page.score.revision !== reply.revision &&
     page.lastOperation !== intent.operation &&
     !hasTransitionLane(page, before.page) &&
-    verifiedTransitionWindow(page, request) &&
+    verifiedRequestedWindow(page, request) &&
     validTransitionProjection(page)
   );
 }

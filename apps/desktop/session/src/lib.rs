@@ -8,6 +8,7 @@
 //! The crate knows no window system, so the same code serves the native
 //! window, the browser preview and the tests.
 
+mod bar_context;
 mod documents;
 pub mod import;
 mod import_jobs;
@@ -457,6 +458,7 @@ impl Session {
                     let retuning = retune::is_request(&intent.action);
                     let sets_bend = matches!(&intent.action, Action::Edit { edits }
                         if edits.iter().any(|edit| matches!(edit, Edit::SetBend(_))));
+                    let sets_bar_context = bar_context::is_request(&intent.action);
                     let result = if retuning {
                         retune::submit(&mut self.editor, request.clone())
                     } else {
@@ -477,6 +479,9 @@ impl Session {
                                 },
                                 _ if retuning => Reply::Refused {
                                     refusal: retune::refusal(&error),
+                                },
+                                _ if sets_bar_context => Reply::Refused {
+                                    refusal: bar_context::core_refusal(&error),
                                 },
                                 _ => {
                                     let choices =
@@ -564,6 +569,14 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_)) if sets_bar_context => {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "barContextStorageLimit",
+                                "This edit exceeds a local project limit. Remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::Limit(_)) if retuning => {
                             self.editor.ensure_available()?;
                             return Ok((
@@ -609,6 +622,7 @@ impl Session {
                         Err(librecompose_project_io::Error::OperationConflict)
                             if retuning
                                 || sets_bend
+                                || sets_bar_context
                                 || structure::is_request(&intent.action)
                                 || matches!(
                                     intent.action,
@@ -849,6 +863,12 @@ impl Session {
                         "Apply a section label in a separate edit.",
                     )));
                 }
+                if edits.len() > 1 && edits.iter().any(Edit::is_bar_context) {
+                    return Err(Refused::Action(refuse(
+                        "mixedBarContextEdits",
+                        "Apply a time signature, written key or clef in a separate edit.",
+                    )));
+                }
                 let mut commands = Vec::with_capacity(edits.len());
                 for edit in edits {
                     commands.push(self.command(edit, &commands, wish)?);
@@ -1032,6 +1052,13 @@ impl Session {
             Edit::RemoveDynamic(RemoveDynamicEdit { staff, measure, onset }) => {
                 self.dynamic_command(staff, measure, *onset, None)?
             }
+            Edit::SetMeter(_)
+            | Edit::SetWrittenKey(_)
+            | Edit::SetClef(_)
+            | Edit::RemoveWrittenKey(_)
+            | Edit::RemoveClef(_) => bar_context::command(
+                self.snapshot(), &self.names, wish, edit,
+            ).map_err(Refused::Action)?,
         })
     }
 

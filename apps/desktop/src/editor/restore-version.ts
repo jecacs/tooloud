@@ -2,6 +2,7 @@ import {
   type BarView,
   type Cell,
   type Instrument,
+  type MeasureHead,
   type NoteView,
   type Pitch,
   type StaffView,
@@ -18,6 +19,7 @@ import {
   type RestoreVersionCall,
   type RestoreVersionResult,
 } from "../session/protocol.ts";
+import { validBarContextFields } from "./bar-context.ts";
 import { DYNAMICS } from "./dynamics.ts";
 import type { RestoreSelection } from "./saved-versions.ts";
 import { validTransitionProjection } from "./transitions.ts";
@@ -175,9 +177,10 @@ function projectedCell(cell: Cell, instrument: Instrument): boolean {
   );
 }
 
-function projectedBar(bar: BarView, measure: string, instrument: Instrument): boolean {
+function projectedBar(bar: BarView, head: MeasureHead, instrument: Instrument): boolean {
   if (
-    bar?.measure !== measure ||
+    bar?.measure !== head.measure ||
+    !validBarContextFields(bar, head, instrument) ||
     !clefs.has(bar.clef) ||
     !integer(bar.writtenKey, -7, 7) ||
     !projectedArray(bar.ladder, ({ place, pitch }) => Number.isSafeInteger(place) && projectedPitch(pitch)) ||
@@ -207,6 +210,22 @@ function projectedBar(bar: BarView, measure: string, instrument: Instrument): bo
         onset(at) && (voice === null || integer(voice, 1, 255)) && DYNAMICS.some(([mark]) => mark === level),
     )
   );
+}
+
+/** On a clipped page the first predecessor may be outside the window. */
+function projectedBarContext(staff: StaffView, grid: readonly BarView[]): boolean {
+  const keys = staff.bars.some(({ keyEdit }) => keyEdit);
+  const clefs = staff.bars.some(({ clefEdit }) => clefEdit);
+  return staff.bars.every((bar, index) => {
+    if (bar.meterEdit !== grid[index]?.meterEdit) return false;
+    const previous = staff.bars[index - 1];
+    if (!previous) return true;
+    return (
+      (!keys ||
+        (bar.explicitKey ? bar.inheritedKey === previous.writtenKey : bar.writtenKey === previous.writtenKey)) &&
+      (!clefs || (bar.explicitClef ? bar.inheritedClef === previous.clef : bar.clef === previous.clef))
+    );
+  });
 }
 
 function stopsBelongToLane(page: Page, lane: StaffView): boolean {
@@ -275,6 +294,7 @@ function validProjection(page: Page): boolean {
   }
 
   let lane: StaffView | undefined;
+  const grid = score.parts[0]?.staves[0]?.bars ?? [];
   for (const { part, instrument, staves } of score.parts) {
     if (
       !named(part) ||
@@ -294,8 +314,9 @@ function validProjection(page: Page): boolean {
         own.bars.length !== score.measures.length ||
         !projectedArray(own.bars, (bar, index) => {
           const head = score.measures[index];
-          return head !== undefined && projectedBar(bar, head.measure, instrument);
-        })
+          return head !== undefined && projectedBar(bar, head, instrument);
+        }) ||
+        !projectedBarContext(own, grid)
       ) {
         return false;
       }
@@ -306,6 +327,20 @@ function validProjection(page: Page): boolean {
   return (
     lane !== undefined && stopsBelongToLane(page, lane) && validTransitionProjection(page) && validScoreBends(score)
   );
+}
+
+export function validProjectedTransaction(session: string, value: unknown): boolean {
+  const prefix = `${session}t`;
+  return typeof value === "string" && value.startsWith(prefix) && (revision(value.slice(prefix.length)) ?? 0n) > 0n;
+}
+
+/** Rejects malformed nested projections before either a local edit or Restore installs them. */
+export function validProjectedPage(page: Page): boolean {
+  try {
+    return validProjection(page);
+  } catch {
+    return false;
+  }
 }
 
 /** Verifies the exact receipt independently of the current projection returned with it. */
@@ -334,12 +369,9 @@ export function checkedRestoreReply(
     const { change } = reply;
     let lastOperation = opening.lastOperation;
     if (change.kind === "edited") {
-      const transactionPrefix = `${request.session}t`;
       if (
         accepted !== expected + 1n ||
-        typeof change.transaction !== "string" ||
-        !change.transaction.startsWith(transactionPrefix) ||
-        !(revision(change.transaction.slice(transactionPrefix.length)) ?? 0n) ||
+        !validProjectedTransaction(request.session, change.transaction) ||
         !Array.isArray(change.notes) ||
         change.notes.length !== 0 ||
         !Array.isArray(change.events) ||
@@ -359,7 +391,7 @@ export function checkedRestoreReply(
         ? typeof page.lastOperation === "string" && operationId.test(page.lastOperation)
         : page.lastOperation === lastOperation) &&
       validPage(page) &&
-      validProjection(page)
+      validProjectedPage(page)
       ? received
       : null;
   } catch {

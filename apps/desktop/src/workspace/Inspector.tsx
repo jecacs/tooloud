@@ -1,4 +1,4 @@
-import type { Clef, Name, TransitionKind, WrittenValue } from "@too-loud/notation-adapter";
+import type { Name, TransitionKind, WrittenValue } from "@too-loud/notation-adapter";
 import { type ReactNode, useId, useRef } from "react";
 import { bendPeak, bendText } from "../editor/bend.ts";
 import {
@@ -17,20 +17,11 @@ import {
 import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
+import { CLEF_LABELS } from "./bar-context-values.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
 import { activeTrack, trackName } from "./overview.ts";
 import { type ActivateTrack, TrackButtons } from "./TrackButtons.tsx";
-
-const CLEFS: Readonly<Record<Clef, string>> = {
-  treble: "Treble",
-  bass: "Bass",
-  alto: "Alto",
-  tenor: "Tenor",
-  trebleOctaveDown: "Treble, octave down",
-  bassOctaveDown: "Bass, octave down",
-  percussion: "Percussion",
-};
 
 const TRANSITION_PREVIEW: Readonly<Record<TransitionKind, string>> = {
   shiftSlide: "Glide and pick again",
@@ -98,7 +89,7 @@ export function inspectorFacts(state: EditorState) {
     staffCount: part.staves.length,
     voice: page.voice,
     tuning,
-    notation: view === "tab" ? "TAB" : CLEFS[currentBar(state).clef],
+    notation: view === "tab" ? "TAB" : CLEF_LABELS[currentBar(state).clef],
     rhythm: rhythm(currentValue(state)),
     content: note ? "Selected note" : CELL_CONTENT[cell.kind],
     note,

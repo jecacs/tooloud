@@ -371,8 +371,11 @@ interface Props {
   readonly drawingGate: RefObject<BarDrawingGate | null>;
   readonly structurePlacement: RefObject<StructurePlacement | null>;
   readonly bendPlacement: RefObject<BendPlacement | null>;
+  readonly barContextPlacement: RefObject<BarContextPlacement | null>;
+  readonly barContextOpen: boolean;
   readonly onStructureReady: (state: EditorState | null) => void;
   readonly onBendReady: (state: EditorState | null) => void;
+  readonly onBarContextReady: (state: EditorState | null) => void;
   readonly passageDrawing: RefObject<PassageDrawing | null>;
   readonly inputGate: RefObject<ScoreInputGate | null>;
   readonly revealHiddenDraft: RefObject<(() => boolean) | null>;
@@ -392,6 +395,7 @@ interface Props {
 }
 
 export type BendPlacement = (state: EditorState, requireUncovered: boolean) => boolean;
+export type BarContextPlacement = (state: EditorState, requireUncovered: boolean) => boolean;
 
 interface ScrollPlace {
   readonly left: number;
@@ -431,8 +435,11 @@ export function Score({
   drawingGate,
   structurePlacement,
   bendPlacement,
+  barContextPlacement,
+  barContextOpen,
   onStructureReady,
   onBendReady,
+  onBarContextReady,
   passageDrawing,
   inputGate,
   revealHiddenDraft,
@@ -960,9 +967,35 @@ export function Score({
     },
     [state, editor, acknowledgesDrawing, caretVisible],
   );
+  const barContextPlaced = useCallback<BarContextPlacement>(
+    (target, requireUncovered) => {
+      const outer = sheet.current;
+      const drawing = host.current?.firstElementChild;
+      const mark = caret.current;
+      // The caret is on the drawn bar, staff, voice and input view. The chooser covers it only after opening.
+      return (
+        !failure &&
+        !navigationPending() &&
+        !!outer &&
+        !!drawing &&
+        !!mark &&
+        structureIsDrawn(target) &&
+        (!requireUncovered || passageInSight(outer, drawing, mark, sheetClient(outer)))
+      );
+    },
+    [failure, navigationPending, structureIsDrawn],
+  );
   const syncStructure = useCallback(() => {
     onStructureReady(structureIsDrawn(state) ? state : null);
-  }, [onStructureReady, structureIsDrawn, state]);
+    onBarContextReady(!barContextOpen && barContextPlaced(state, true) ? state : null);
+  }, [barContextOpen, barContextPlaced, onBarContextReady, onStructureReady, structureIsDrawn, state]);
+
+  useLayoutEffect(() => {
+    barContextPlacement.current = barContextPlaced;
+    return () => {
+      barContextPlacement.current = null;
+    };
+  }, [barContextPlacement, barContextPlaced]);
 
   useLayoutEffect(() => {
     structurePlacement.current = (target) => !navigationPending() && structureIsDrawn(target);

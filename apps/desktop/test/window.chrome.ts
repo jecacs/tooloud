@@ -228,6 +228,9 @@ test.concurrent.each([
   await sheet.evaluate((sheet) => sheet.scrollTo(0, sheet.scrollHeight));
   await window.settle();
   expect(await window.caretInSight()).toBe(false);
+  const originalCaret = await window.text();
+  const originalMessage = await window.message();
+  const originalScroll = await sheet.evaluate(({ scrollTop }) => scrollTop);
   const moves = await sheet.evaluateHandle((sheet) => {
     const moves: number[] = [];
     sheet.addEventListener("scroll", () => moves.push(sheet.scrollTop));
@@ -235,9 +238,47 @@ test.concurrent.each([
   });
   // Rust lists the places of the other hand first. Until then the caret is where it was.
   const clef = (await window.bassClefs()).at(-1);
-  await window.click(clef && { x: clef.x + 260, y: clef.y });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  type Target = { requested: string; returned: string; bar: number | undefined };
+  let arrived: (target: Target | null) => void = () => {};
+  const ready = new Promise<Target | null>((resolve) => {
+    arrived = resolve;
+  });
+  await window.page.route("**/session", async (route) => {
+    const request = route.request().postDataJSON();
+    if (request?.call !== "read") return route.continue();
+    const response = await route.fetch();
+    const { ok: page } = (await response.json()) as { ok?: Page };
+    arrived(page ? { requested: request.page.staff, returned: page.staff, bar: page.stops[page.caret]?.number } : null);
+    await held;
+    await route.fulfill({ response });
+  });
+  const click = window.click(clef && { x: clef.x + 260, y: clef.y });
+  const deadline = setTimeout(() => arrived(null), 5000);
+  try {
+    const target = await ready;
+    if (!target) throw new Error("Missing the other staff's score page.");
+    expect(target).toMatchObject({ returned: target.requested, bar: 4 });
+    await window.page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    expect(await window.text()).toBe(originalCaret);
+    expect(await window.boxes("message")).toHaveLength(1);
+    expect(await window.message()).toBe(originalMessage);
+    expect(await sheet.evaluate(({ scrollTop }) => scrollTop)).toBe(originalScroll);
+    expect(await moves.jsonValue()).toEqual([]);
+  } finally {
+    clearTimeout(deadline);
+    release();
+    await click;
+    await window.page.unrouteAll({ behavior: "wait" });
+  }
   expect(await window.boxes("message")).toEqual([]);
   expect(await window.caretInSight()).toBe(true);
+  expect(await window.text()).toMatch(/^Bar 4,/u);
   expect(await moves.jsonValue()).toEqual([]);
 });
 
@@ -662,6 +703,11 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   const tuning = panel.locator("summary").filter({ hasText: /^Tuning$/ });
   const caret = panel.locator("summary").filter({ hasText: /^Caret$/ });
   const sheet = page.getByRole("application", { name: "Score", exact: true });
+  const linkedCaret = await window.text();
+  let submissions = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/session" && request.postDataJSON()?.call === "submit") submissions++;
+  });
 
   expect(await button("Redo").isDisabled()).toBe(true);
   for (const name of ["First bar", "Previous bar"]) {
@@ -723,6 +769,9 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Voice 4",
       "Staff input",
       "TAB input",
+      "Clef",
+      "Key signature",
+      "Time signature",
       "Whole",
       "Half",
       "Quarter",
@@ -776,6 +825,9 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
     ).toBe(true);
   }
   expect(await window.hasFocus()).toBe(true);
+  expect(await window.text()).toBe(linkedCaret);
+  expect(await window.boxes("selection")).toHaveLength(2);
+  expect(submissions).toBe(0);
 
   // The tabs have one tab stop. Arrows select a page, Tab enters its content, and Shift+Tab returns.
   await window.press("Tab", "ArrowRight");

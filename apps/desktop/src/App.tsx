@@ -12,6 +12,8 @@ import {
 } from "react";
 import { selectedBeats } from "./editor/beat-selection.ts";
 import {
+  type BarContextDraft,
+  type BarContextKind,
   capoTarget,
   currentBar,
   currentStop,
@@ -34,11 +36,18 @@ import {
 import { isMac } from "./editor/keys.ts";
 import type { PrintedSectionTarget } from "./editor/PrintedSections.tsx";
 import { samePassagePlacement } from "./editor/passage-target.ts";
-import { type BendPlacement, Score, type ScoreInputGate, type StructurePlacement } from "./editor/Score.tsx";
+import {
+  type BarContextPlacement,
+  type BendPlacement,
+  Score,
+  type ScoreInputGate,
+  type StructurePlacement,
+} from "./editor/Score.tsx";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
 import type { ScoreChoice, StructureAction } from "./session/protocol.ts";
+import { BarContextDialog } from "./workspace/BarContextDialog.tsx";
 import {
   type BarDrawingGate,
   BarMenus,
@@ -227,6 +236,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const transitionAvailable = useSyncExternalStore(editor.subscribeTransitionAvailability, editor.transitionAvailable);
   const bendAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.bendAvailable);
+  const barContextAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.barContextAvailable);
   const capoAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.capoAvailable);
   const voiceAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.voiceAvailable);
   const structureAvailable = useSyncExternalStore(editor.subscribeTextEditAvailability, editor.structureAvailable);
@@ -254,6 +264,15 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const [songDraft, setSongDraft] = useState<SongInformationDraft | null>(null);
   const [sectionDraft, setSectionDraft] = useState<SectionDraft | null>(null);
   const [tuningDraft, setTuningDraft] = useState<TuningDraft | null>(null);
+  const [barContextDraft, setBarContextDraft] = useState<{
+    basis: BarContextDraft;
+    editor: Editor;
+    track: string;
+    stillActive: () => boolean;
+    focus: Element | null;
+  } | null>(null);
+  const barContextPlacement = useRef<BarContextPlacement | null>(null);
+  const [barContextReady, setBarContextReady] = useState<EditorState | null>(null);
   const [bendDraft, setBendDraft] = useState<{
     basis: NonNullable<ReturnType<Editor["beginBend"]>>;
     editor: Editor;
@@ -328,10 +347,16 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const duringNavigation = async <T,>(run: () => Promise<T>): Promise<T> => {
     const clock = activation.current;
     clock.pending += 1;
+    if (clock.pending === 1) setBarContextReady(null);
     try {
       return await run();
     } finally {
       clock.pending -= 1;
+      if (clock === activation.current && clock.pending === 0) {
+        // Navigation within an installed drawing can settle without another layout or scroll event.
+        const live = editor.state();
+        setBarContextReady(live && barContextPlacement.current?.(live, true) ? live : null);
+      }
     }
   };
 
@@ -575,6 +600,67 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       });
     },
     [bendDraft],
+  );
+
+  const canEditBarContext =
+    !!state &&
+    state === barContextReady &&
+    !structureBlocked &&
+    !trackMenu &&
+    !sectionBlocked &&
+    !mapPointerHeld &&
+    barContextAvailable;
+  const editBarContext = (kind: BarContextKind) => {
+    if (
+      !canEditBarContext ||
+      state !== editor.state() ||
+      scoreDialogOpen(editor, state) ||
+      document.querySelector('[role="menu"]')
+    )
+      return;
+    const stillActive = activeInteraction();
+    const focus = document.activeElement;
+    const basis = editor.beginBarContext(
+      state,
+      kind,
+      (live) => stillActive() && barContextPlacement.current?.(live, true) === true,
+    );
+    if (!basis) return;
+    const { part } = activeTrack(state);
+    const staff = part.staves.findIndex(({ staff }) => staff === state.page.staff) + 1;
+    const track = activeTrackName(state) + (kind !== "meter" && part.staves.length > 1 ? ` · Staff ${staff}` : "");
+    setBarContextDraft({ basis, editor, track, stillActive, focus });
+  };
+  const restoreFromBarContext = useCallback(
+    (applied: boolean, dialog: HTMLDialogElement) => {
+      if (!barContextDraft) return;
+      const { basis, editor, stillActive, focus } = barContextDraft;
+      const focusVersion = activation.current.focus;
+      queueMicrotask(() => {
+        const live = editor.state();
+        const focused = document.activeElement;
+        if (
+          !stillActive() ||
+          !live ||
+          !document.hasFocus() ||
+          focusVersion !== activation.current.focus ||
+          live.page.score.session !== basis.session ||
+          scoreDialogOpen(editor, live) ||
+          (focused !== focus && focused !== document.body && !dialog.contains(focused))
+        )
+          return;
+        if (
+          !applied &&
+          focus instanceof HTMLElement &&
+          focus.isConnected &&
+          !focus.matches(":disabled") &&
+          !focus.closest("[inert]")
+        )
+          focus.focus({ preventScroll: true });
+        else focusScore();
+      });
+    },
+    [barContextDraft],
   );
 
   const tuningPainted = () => {
@@ -986,7 +1072,12 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
         }
         documents={documents}
         draftingText={
-          songDraft !== null || sectionDraft !== null || tuningDraft !== null || bendDraft !== null || structureBusy
+          songDraft !== null ||
+          sectionDraft !== null ||
+          tuningDraft !== null ||
+          bendDraft !== null ||
+          barContextDraft !== null ||
+          structureBusy
         }
       />
       {state && palette && (
@@ -1004,6 +1095,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           editingBlocked={editingBlocked || closeBlocked}
           {...(!sectionBlocked && { onEditSection: editSection })}
           {...(canEditBend && { onEditBend: editBend })}
+          {...(canEditBarContext && { onEditBarContext: editBarContext })}
           voiceReady={commandReady && voiceAvailable}
           addVoiceReady={commandReady && structureAvailable}
           canAddVoice={showTrackActions}
@@ -1026,8 +1118,11 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             drawingGate={drawingGate}
             structurePlacement={structurePlacement}
             bendPlacement={bendPlacement}
+            barContextPlacement={barContextPlacement}
+            barContextOpen={barContextDraft !== null}
             onStructureReady={setStructureReady}
             onBendReady={setBendReady}
+            onBarContextReady={setBarContextReady}
             passageDrawing={passageDrawing}
             inputGate={inputGate}
             revealHiddenDraft={revealHiddenDraft}
@@ -1215,6 +1310,22 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           }
           onClose={() => setBendDraft(null)}
           restoreFocus={restoreFromBend}
+        />
+      )}
+      {barContextDraft && (
+        <BarContextDialog
+          editor={barContextDraft.editor}
+          basis={barContextDraft.basis}
+          track={barContextDraft.track}
+          stillPlaced={(live) =>
+            barContextDraft.stillActive() &&
+            barContextDraft.editor === editor &&
+            !structureBlocked &&
+            !chooserOpen(editor, live) &&
+            barContextPlacement.current?.(live, false) === true
+          }
+          onClose={() => setBarContextDraft(null)}
+          restoreFocus={restoreFromBarContext}
         />
       )}
       {trackMenu?.editor === editor && (

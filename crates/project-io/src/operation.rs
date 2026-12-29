@@ -126,6 +126,12 @@ pub enum Edit {
         before: Option<MeasureId>,
         meter: TimeSignature,
     },
+    /// Sets an existing regular measure to the nominal length of 2/4, 3/4,
+    /// 4/4, 6/8, 9/8 or 12/8.
+    SetMeter {
+        measure: MeasureId,
+        meter: TimeSignature,
+    },
     /// Deletes an existing measure.
     DeleteMeasure { measure: MeasureId },
     /// Appends a supported guitar with one staff and initial voice 1.
@@ -167,12 +173,19 @@ pub enum Edit {
         position: MeasurePosition,
         clef: Clef,
     },
+    /// Removes the exact clef change at a staff position.
+    RemoveClef {
+        staff: StaffId,
+        position: MeasurePosition,
+    },
     /// Sets a staff's written key signature in an existing measure.
     SetWrittenKey {
         staff: StaffId,
         measure: MeasureId,
         key: KeySignature,
     },
+    /// Removes the exact written key change at a staff and measure.
+    RemoveWrittenKey { staff: StaffId, measure: MeasureId },
     /// Sets a staff-wide or voice-scoped dynamic in an existing measure.
     SetDynamic {
         staff: StaffId,
@@ -262,6 +275,12 @@ impl From<Edit> for Command {
                 kind: MeasureKind::Regular,
                 form: MeasureFormPlacement::InForm,
             },
+            Edit::SetMeter { measure, meter } => Self::SetMeasureLength {
+                measure,
+                length: meter.nominal_length(),
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+            },
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
             Edit::AddPart { instrument } => Self::AddPart {
                 instrument: InstrumentAssignment::Fretted(instrument),
@@ -298,6 +317,7 @@ impl From<Edit> for Command {
                 position,
                 clef,
             },
+            Edit::RemoveClef { staff, position } => Self::RemoveClef { staff, position },
             Edit::SetWrittenKey {
                 staff,
                 measure,
@@ -307,6 +327,7 @@ impl From<Edit> for Command {
                 measure,
                 key,
             },
+            Edit::RemoveWrittenKey { staff, measure } => Self::RemoveWrittenKey { staff, measure },
             Edit::SetDynamic {
                 staff,
                 position,
@@ -412,6 +433,14 @@ impl TryFrom<&Command> for Edit {
                 kind: MeasureKind::Regular,
                 form: MeasureFormPlacement::InForm,
             } if length == meter.nominal_length() => Self::InsertMeasure { before, meter },
+            Command::SetMeasureLength {
+                measure,
+                length,
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+            } if length == meter.nominal_length() && supported_meter_change(meter) => {
+                Self::SetMeter { measure, meter }
+            }
             Command::DeleteMeasure { measure } => Self::DeleteMeasure { measure },
             Command::AddPart {
                 instrument: InstrumentAssignment::Fretted(ref instrument),
@@ -455,6 +484,7 @@ impl TryFrom<&Command> for Edit {
                 position,
                 clef,
             },
+            Command::RemoveClef { staff, position } => Self::RemoveClef { staff, position },
             Command::SetWrittenKey {
                 staff,
                 measure,
@@ -464,6 +494,9 @@ impl TryFrom<&Command> for Edit {
                 measure,
                 key,
             },
+            Command::RemoveWrittenKey { staff, measure } => {
+                Self::RemoveWrittenKey { staff, measure }
+            }
             Command::SetDynamic {
                 staff,
                 position,
@@ -1189,6 +1222,7 @@ enum EditRecord {
     DeleteNote(Id),
     DeleteEvent(Id),
     InsertMeasure(Option<Id>, (u8, u8)),
+    SetMeter(Id, (u8, u8)),
     DeleteMeasure(Id),
     AddPart(GuitarRecord),
     DeletePart(Id),
@@ -1211,7 +1245,9 @@ enum EditRecord {
     RemoveTie(Id, Id),
     SetTransition(NoteReference, NoteReference, TransitionKindRecord),
     SetClef(Id, Position, ClefRecord),
+    RemoveClef(Id, Position),
     SetWrittenKey(Id, Id, i8),
+    RemoveWrittenKey(Id, Id),
     SetDynamic(Id, Position, Option<u8>, Level),
     RemoveDynamic(Id, Position, Option<u8>),
 }
@@ -1451,6 +1487,10 @@ impl EditRecord {
                 before.map(|id| Hex(id.to_bytes())),
                 (meter.numerator(), meter.denominator()),
             ),
+            Edit::SetMeter { measure, meter } => Self::SetMeter(
+                Hex(measure.to_bytes()),
+                (meter.numerator(), meter.denominator()),
+            ),
             Edit::DeleteMeasure { measure } => Self::DeleteMeasure(Hex(measure.to_bytes())),
             Edit::AddPart { instrument } => {
                 Self::AddPart(GuitarRecord::from_instrument(&instrument)?)
@@ -1496,11 +1536,17 @@ impl EditRecord {
                 position,
                 clef,
             } => Self::SetClef(Hex(staff.to_bytes()), position.into(), clef.into()),
+            Edit::RemoveClef { staff, position } => {
+                Self::RemoveClef(Hex(staff.to_bytes()), position.into())
+            }
             Edit::SetWrittenKey {
                 staff,
                 measure,
                 key,
             } => Self::SetWrittenKey(Hex(staff.to_bytes()), Hex(measure.to_bytes()), key.fifths()),
+            Edit::RemoveWrittenKey { staff, measure } => {
+                Self::RemoveWrittenKey(Hex(staff.to_bytes()), Hex(measure.to_bytes()))
+            }
             Edit::SetDynamic {
                 staff,
                 position,
@@ -1607,6 +1653,10 @@ impl EditRecord {
                 before: before.map(|id| MeasureId::from_bytes(id.0)).transpose()?,
                 meter: TimeSignature::new(top, bottom)?,
             },
+            Self::SetMeter(measure, (top, bottom)) => Edit::SetMeter {
+                measure: MeasureId::from_bytes(measure.0)?,
+                meter: TimeSignature::new(top, bottom)?,
+            },
             Self::DeleteMeasure(measure) => Edit::DeleteMeasure {
                 measure: MeasureId::from_bytes(measure.0)?,
             },
@@ -1681,10 +1731,18 @@ impl EditRecord {
                 position: position.into_position()?,
                 clef: clef.into(),
             },
+            Self::RemoveClef(staff, position) => Edit::RemoveClef {
+                staff: StaffId::from_bytes(staff.0)?,
+                position: position.into_position()?,
+            },
             Self::SetWrittenKey(staff, measure, key) => Edit::SetWrittenKey {
                 staff: StaffId::from_bytes(staff.0)?,
                 measure: MeasureId::from_bytes(measure.0)?,
                 key: KeySignature::new(key)?,
+            },
+            Self::RemoveWrittenKey(staff, measure) => Edit::RemoveWrittenKey {
+                staff: StaffId::from_bytes(staff.0)?,
+                measure: MeasureId::from_bytes(measure.0)?,
             },
             Self::SetDynamic(staff, position, voice, dynamic) => Edit::SetDynamic {
                 staff: StaffId::from_bytes(staff.0)?,
@@ -1699,6 +1757,13 @@ impl EditRecord {
             },
         })
     }
+}
+
+fn supported_meter_change(meter: TimeSignature) -> bool {
+    matches!(
+        (meter.numerator(), meter.denominator()),
+        (2..=4, 4) | (6 | 9 | 12, 8)
+    )
 }
 
 fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
@@ -1723,6 +1788,9 @@ fn validate_edits(edits: &[Edit]) -> Result<(), Error> {
             Edit::DeletePart { .. } | Edit::MovePart { .. } => {
                 validate_single_structure_edit(edits)?;
                 0
+            }
+            Edit::SetMeter { meter, .. } if !supported_meter_change(*meter) => {
+                return Err(Error::Invalid("meter change signature"));
             }
             Edit::InsertNote { .. } => 2,
             Edit::InsertRest { .. } | Edit::AddChordTone { .. } | Edit::InsertMeasure { .. } => 1,
@@ -3008,6 +3076,135 @@ mod tests {
             let bad = wire.replacen(original, malformed, 1);
             assert_ne!(bad, wire);
             assert!(Request::from_bytes(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn meter_changes_keep_the_complete_checked_signature_in_the_envelope() {
+        let measure = MeasureId::new(8).unwrap();
+        for (beats, unit) in [(2, 4), (3, 4), (4, 4), (6, 8), (9, 8), (12, 8)] {
+            let meter = TimeSignature::new(beats, unit).unwrap();
+            let edit = Edit::SetMeter { measure, meter };
+            let command = Command::SetMeasureLength {
+                measure,
+                length: meter.nominal_length(),
+                time_signature: Some(meter),
+                kind: MeasureKind::Regular,
+            };
+            assert_eq!(Edit::try_from(&command).unwrap(), edit);
+            assert_eq!(Command::from(edit.clone()), command);
+            let request = request(vec![edit]);
+            let bytes = request.to_bytes().unwrap();
+            assert_eq!(Request::from_bytes(&bytes).unwrap(), request);
+            assert!(String::from_utf8(bytes).unwrap().contains(&format!(
+                r#""set_meter":["00000000000000000000000000000008",[{beats},{unit}]]"#
+            )));
+        }
+
+        let request = request(vec![Edit::SetMeter {
+            measure,
+            meter: TimeSignature::new(3, 4).unwrap(),
+        }]);
+        let wire = String::from_utf8(request.to_bytes().unwrap()).unwrap();
+        for (exact, malformed) in [
+            ("[3,4]", "[0,4]"),
+            ("[3,4]", "[3,0]"),
+            ("[3,4]", "[3,3]"),
+            ("[3,4]", "[4,8]"),
+            ("[3,4]", "[256,4]"),
+            ("[3,4]", "[3,-4]"),
+            ("[3,4]", "[3,4.0]"),
+            ("[3,4]", "[3]"),
+            ("[3,4]", "[3,4,0]"),
+            ("[3,4]", "null"),
+            ("[3,4]]", "[3,4],[3,1]]"),
+            (
+                "00000000000000000000000000000008",
+                "00000000000000000000000000000000",
+            ),
+            (r#""set_meter""#, r#""setMeter""#),
+        ] {
+            let bytes = wire.replacen(exact, malformed, 1);
+            assert_ne!(bytes, wire);
+            assert!(Request::from_bytes(bytes.as_bytes()).is_err(), "{bytes}");
+        }
+        let mut invalid = request;
+        invalid.intent = Intent::Edit(vec![Edit::SetMeter {
+            measure,
+            meter: TimeSignature::new(4, 8).unwrap(),
+        }]);
+        assert!(matches!(
+            invalid.to_bytes(),
+            Err(Error::Invalid("meter change signature"))
+        ));
+    }
+
+    #[test]
+    fn staff_mark_removal_records_are_exact_and_keep_legacy_encodings() {
+        let envelope = String::from_utf8(request(vec![]).to_bytes().unwrap()).unwrap();
+        let with_edits = |edits| envelope.replace(r#""edit":[]"#, &format!(r#""edit":[{edits}]"#));
+        let legacy = with_edits(concat!(
+            r#"{"set_clef":["00000000000000000000000000000006",["00000000000000000000000000000008",[0,1]],"bass_octave_down"]},"#,
+            r#"{"set_written_key":["00000000000000000000000000000006","00000000000000000000000000000008",-2]},"#,
+            r#"{"insert_measure":[null,[7,8]]}"#,
+        ));
+        let staff = StaffId::new(6).unwrap();
+        let measure = MeasureId::new(8).unwrap();
+        let position = MeasurePosition::new(measure, LocalOffset::new(Rational::ZERO).unwrap());
+        let prior = Request::from_bytes(legacy.as_bytes()).unwrap();
+        assert_eq!(
+            prior.intent,
+            Intent::Edit(vec![
+                Edit::SetClef {
+                    staff,
+                    position,
+                    clef: Clef::BassOctaveDown
+                },
+                Edit::SetWrittenKey {
+                    staff,
+                    measure,
+                    key: KeySignature::new(-2).unwrap()
+                },
+                Edit::InsertMeasure {
+                    before: None,
+                    meter: TimeSignature::new(7, 8).unwrap()
+                },
+            ])
+        );
+        assert_eq!(prior.to_bytes().unwrap(), legacy.as_bytes());
+
+        let wire = with_edits(concat!(
+            r#"{"remove_clef":["00000000000000000000000000000006",["00000000000000000000000000000008",[0,1]]]},"#,
+            r#"{"remove_written_key":["00000000000000000000000000000006","00000000000000000000000000000008"]}"#,
+        ));
+        let removals = Request::from_bytes(wire.as_bytes()).unwrap();
+        assert_eq!(
+            removals.intent,
+            Intent::Edit(vec![
+                Edit::RemoveClef { staff, position },
+                Edit::RemoveWrittenKey { staff, measure },
+            ])
+        );
+        assert_eq!(removals.to_bytes().unwrap(), wire.as_bytes());
+        for (exact, malformed) in [
+            ("[0,1]", "[-1,1]"),
+            ("[0,1]", "[0,0]"),
+            ("[0,1]", "[0,2]"),
+            ("[0,1]", "null"),
+            ("[0,1]]]", "[0,1]],null]"),
+            (
+                r#""00000000000000000000000000000008"]}"#,
+                r#""00000000000000000000000000000008",0]}"#,
+            ),
+            (
+                "00000000000000000000000000000006",
+                "00000000000000000000000000000000",
+            ),
+            (r#""remove_written_key""#, r#""removeWrittenKey""#),
+        ] {
+            let bytes = wire.replacen(exact, malformed, 1);
+            assert_ne!(bytes, wire);
+            assert!(Request::from_bytes(bytes.as_bytes()).is_err(), "{bytes}");
         }
     }
 

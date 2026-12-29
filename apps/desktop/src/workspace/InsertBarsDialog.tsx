@@ -1,20 +1,12 @@
 import type { ScoreWindow } from "@too-loud/notation-adapter";
 import { useId, useLayoutEffect, useRef, useState } from "react";
+import { BAR_CONTEXT_METERS } from "../editor/editor.ts";
 import { isSaveShortcut } from "../editor/keys.ts";
 import type { BarInsertion, BarPoint } from "../session/protocol.ts";
+import { meterName } from "./bar-context-values.ts";
 import "./song-information.css";
 
 export type InsertPlacement = "insertBefore" | "insertAfter";
-
-const METERS = [
-  { beats: 2, unit: 4 },
-  { beats: 3, unit: 4 },
-  { beats: 4, unit: 4 },
-  { beats: 6, unit: 8 },
-  { beats: 9, unit: 8 },
-  { beats: 12, unit: 8 },
-] as const;
-const meterName = ({ beats, unit }: BarInsertion["meter"]) => `${beats}/${unit}`;
 
 export function InsertBarsDialog({
   from,
@@ -43,7 +35,8 @@ export function InsertBarsDialog({
   const edge = placement === "insertBefore" ? from : to;
   const neighbor = score.measures.find(({ measure, number }) => measure === edge.measure && number === edge.number);
   const inherited = neighbor?.meter ? meterName(neighbor.meter) : null;
-  const meter = METERS.find((option) => meterName(option) === (chosen ?? inherited)) ?? METERS[2];
+  const meter =
+    BAR_CONTEXT_METERS.find((option) => meterName(option) === (chosen ?? inherited)) ?? BAR_CONTEXT_METERS[2];
   const scope = from.number === to.number ? `Bar ${from.number}` : `Bars ${from.number}–${to.number}`;
 
   useLayoutEffect(() => {
@@ -133,7 +126,7 @@ export function InsertBarsDialog({
         <label>
           Time signature
           <select value={meterName(meter)} onChange={(event) => setChosen(event.currentTarget.value)}>
-            {METERS.map((option) => (
+            {BAR_CONTEXT_METERS.map((option) => (
               <option key={meterName(option)}>{meterName(option)}</option>
             ))}
           </select>

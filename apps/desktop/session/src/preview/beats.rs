@@ -5,6 +5,8 @@ use std::ops::RangeInclusive;
 use librecompose_project_core::{LocalOffset, Measure, PerformancePosition, Rational, Timeline};
 use serde::Serialize;
 
+use crate::measures::{complete_meter, supported_meter};
+
 use super::timing::{Display, LoopClock, Timing, minimum_width};
 use super::{Bar, CallError, frame};
 
@@ -100,18 +102,14 @@ pub(super) fn project(
 fn pulse_offsets(measure: &Measure) -> Option<&'static [(i64, u64)]> {
     const QUARTERS: [(i64, u64); 4] = [(0, 1), (1, 1), (2, 1), (3, 1)];
     const DOTTED_QUARTERS: [(i64, u64); 4] = [(0, 1), (3, 2), (3, 1), (9, 2)];
-    let meter = measure.time_signature()?;
-    if measure.is_pickup() || measure.actual_length() != meter.nominal_length() {
-        return None;
-    }
-    match (meter.numerator(), meter.denominator()) {
-        (2, 4) => Some(&QUARTERS[..2]),
-        (3, 4) => Some(&QUARTERS[..3]),
-        (4, 4) => Some(&QUARTERS),
-        (6, 8) => Some(&DOTTED_QUARTERS[..2]),
-        (9, 8) => Some(&DOTTED_QUARTERS[..3]),
-        (12, 8) => Some(&DOTTED_QUARTERS),
-        _ => None,
+    let meter = complete_meter(measure)?;
+    let beats = meter.numerator();
+    let unit = meter.denominator();
+    supported_meter(beats.into(), unit.into())?;
+    if unit == 4 {
+        Some(&QUARTERS[..usize::from(beats)])
+    } else {
+        Some(&DOTTED_QUARTERS[..usize::from(beats / 3)])
     }
 }
 

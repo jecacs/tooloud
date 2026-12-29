@@ -2,6 +2,8 @@
 
 Copy, Cut, Clear, Paste, Paste before, Duplicate, Insert Before, Insert After and Delete use the existing desktop score submit call. A range names both ends with their absolute one-based written positions. The session checks both issued names against the exact revision and current grid. The ends may come from separate windows of the same session. Each musical action reaches the existing command service as one edit batch with playability diagnostics. Undo and Redo use the same history as individual note edits.
 
+For an existing bar, use [Time signature, Key signature or Clef](bar-context.md).
+
 ## Insert several blank bars
 
 Select the bar that should precede the new music. Choose **Bar** → **Insert bars…**, set placement to After, enter 2 and choose 9/8. Apply once. Both new measures are empty on every track. The original next bar keeps its music and shifts by two positions. At 120 quarter notes per minute, this moves the next attack by 4.5 seconds. Undo and Redo move the whole group.

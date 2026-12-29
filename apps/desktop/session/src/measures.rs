@@ -300,52 +300,14 @@ impl<'a> Selection<'a> {
         for bar in bars {
             meter(bar)?;
         }
-        let Some(score) = project.score() else {
-            return Err(refuse(
-                "unsupportedBarScore",
-                "Open a fretted or pitched score to edit whole bars.",
-            ));
-        };
-        let parts = score.parts();
-        if matches!(parts, [part] if matches!(part.instrument(), InstrumentAssignment::Percussion(_)))
-            || !project.media().sources().is_empty()
-            || !project.media().tracks().is_empty()
-        {
-            return Err(refuse(
-                "unsupportedBarScore",
-                "Whole-bar editing requires a fretted or pitched score without audio tracks.",
-            ));
-        }
-        if parts.len() != 1 && !matched_guitars(parts) {
-            return Err(refuse(
-                "unsupportedBarScore",
-                "Whole-bar editing supports up to eight guitars with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
-            ));
-        }
-        if !ties::linear(timeline) {
-            return Err(refuse(
-                "barRepeatsUnsupported",
-                "Whole-bar editing requires a score in written performance order without repeats.",
-            ));
-        }
-        let selection = Self {
+        let score = structural_score(project)?;
+        Ok(Self {
             first,
             bars,
-            parts,
+            parts: score.parts(),
             ties: score.ties(),
             transitions: score.transitions(),
-        };
-        if selection
-            .staves()
-            .flat_map(|staff| staff.voices())
-            .any(|voice| !voice.grace_events().is_empty())
-        {
-            return Err(refuse(
-                "barGraceUnsupported",
-                "Whole-bar editing cannot preserve grace notes in this score.",
-            ));
-        }
-        Ok(selection)
+        })
     }
 
     fn staves(&self) -> impl Iterator<Item = &Staff> {
@@ -567,6 +529,52 @@ impl<'a> Selection<'a> {
     }
 }
 
+/// Structural profile for whole-bar and existing-bar context edits.
+pub(crate) fn structural_score(
+    project: &Project,
+) -> Result<&librecompose_project_core::Score, Refusal> {
+    let score = project.score().ok_or_else(|| {
+        refuse(
+            "unsupportedBarScore",
+            "Open a fretted or pitched score to edit bars.",
+        )
+    })?;
+    let parts = score.parts();
+    if matches!(parts, [part] if matches!(part.instrument(), InstrumentAssignment::Percussion(_)))
+        || !project.media().sources().is_empty()
+        || !project.media().tracks().is_empty()
+    {
+        return Err(refuse(
+            "unsupportedBarScore",
+            "Bar editing requires a fretted or pitched score without audio tracks.",
+        ));
+    }
+    if parts.len() != 1 && !matched_guitars(parts) {
+        return Err(refuse(
+            "unsupportedBarScore",
+            "Bar editing supports up to eight guitars with eligible setups, one staff each, and numbered voices 1 through 4 including voice 1.",
+        ));
+    }
+    if !ties::linear(project.timeline()) {
+        return Err(refuse(
+            "barRepeatsUnsupported",
+            "Bar editing requires a score in written performance order without repeats.",
+        ));
+    }
+    if parts
+        .iter()
+        .flat_map(Part::staves)
+        .flat_map(Staff::voices)
+        .any(|voice| !voice.grace_events().is_empty())
+    {
+        return Err(refuse(
+            "barGraceUnsupported",
+            "Bar editing cannot preserve grace notes in this score.",
+        ));
+    }
+    Ok(score)
+}
+
 fn matched_guitars(parts: &[Part]) -> bool {
     (2..=MAX_GUITAR_PARTS).contains(&parts.len()) && parts.iter().all(supports_bar_guitar_part)
 }
@@ -740,14 +748,24 @@ fn invalid_selection() -> Refusal {
 }
 
 fn meter(bar: &Measure) -> Result<TimeSignature, Refusal> {
+    complete_meter(bar).ok_or_else(|| {
+        refuse(
+            "unsupportedBarMeter",
+            "Select complete metered bars without a pickup.",
+        )
+    })
+}
+
+pub(crate) fn complete_meter(bar: &Measure) -> Option<TimeSignature> {
     bar.time_signature()
         .filter(|meter| !bar.is_pickup() && meter.nominal_length() == bar.actual_length())
-        .ok_or_else(|| {
-            refuse(
-                "unsupportedBarMeter",
-                "Select complete metered bars without a pickup.",
-            )
-        })
+}
+
+pub(crate) fn supported_meter(beats: i64, unit: i64) -> Option<TimeSignature> {
+    match (beats, unit) {
+        (2..=4, 4) | (6 | 9 | 12, 8) => TimeSignature::new(beats as u8, unit as u8).ok(),
+        _ => None,
+    }
 }
 
 fn insert(before: Option<MeasureId>, meter: TimeSignature) -> Command {
@@ -770,12 +788,7 @@ fn insertion_options(option: BarInsert) -> Result<(usize, TimeSignature), Refusa
                 "Insert between 1 and 64 bars at once.",
             )
         })?;
-    let (beats, unit) = (option.meter.beats, option.meter.unit);
-    let meter = match (beats, unit) {
-        (2..=4, 4) | (6 | 9 | 12, 8) => TimeSignature::new(beats as u8, unit as u8).ok(),
-        _ => None,
-    }
-    .ok_or_else(|| {
+    let meter = supported_meter(option.meter.beats, option.meter.unit).ok_or_else(|| {
         refuse(
             "unsupportedBarInsertMeter",
             "Choose a time signature of 2/4, 3/4, 4/4, 6/8, 9/8 or 12/8.",

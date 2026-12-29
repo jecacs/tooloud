@@ -157,6 +157,16 @@ export interface BarView {
   readonly clef: Clef;
   /** The written key: sharps above zero, flats below. */
   readonly writtenKey: number;
+  /** Local authoring capability for a complete regular measure on the shared grid. */
+  readonly meterEdit?: "full" | "equalLength";
+  readonly keyEdit?: true;
+  readonly clefEdit?: true;
+  /** A written change at this bar's downbeat, even when it equals the previous value. */
+  readonly explicitKey?: true;
+  readonly explicitClef?: true;
+  /** The previous effective context, only for a removable explicit change beyond bar 1. */
+  readonly inheritedKey?: number;
+  readonly inheritedClef?: Clef;
   /**
    * The written pitch of each place on the staff under this key, from low to
    * high. Place 0 is the bottom line, 1 the space above it.

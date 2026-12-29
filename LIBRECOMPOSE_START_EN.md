@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**29 December 2026 · Edit a time signature, key or clef.** [Change an existing bar](docs/compatibility/bar-context.md). Loop it in 3/4 and then 6/8. The next downbeat stays in place and the pulse changes.
+
 **29 December 2026 · Open a GP7 bend on Linux.** [Retime the marked G in a two-string chord](docs/compatibility/gp-bends.md). Check the original fret and the unaffected unison after saving and reopening.
 
 **29 December 2026 · Shape one string’s pitch.** [Edit a bend, pre-bend or release](docs/compatibility/bend.md) on a stopped note. Move the peak and listen to the result. Compare two Saves with the same fret and different curve timing.

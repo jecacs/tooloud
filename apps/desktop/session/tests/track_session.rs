@@ -891,8 +891,14 @@ fn insert_and_delete_move_the_shared_grid_and_inherit_every_staff_context() {
         measure(&scored, 2)["measure"]
     );
     for (track, level) in [(0, "p"), (1, "ff")] {
-        assert!(bar(&scored, track, 2).get("dynamics").is_none());
-        let mut successor = bar(&scored, track, 2).clone();
+        let prior = bar(&scored, track, 2);
+        assert!(prior.get("dynamics").is_none());
+        assert!(prior.get("explicitClef").is_none());
+        assert!(prior.get("explicitKey").is_none());
+        let mut successor = prior.clone();
+        // Deleting the opening marks writes their context on the new downbeat.
+        successor["explicitClef"] = json!(true);
+        successor["explicitKey"] = json!(true);
         successor["dynamics"] = json!([{"onset":"0","voice":null,"level":level}]);
         assert_eq!(bar(&deleted, track, 1), &successor);
     }

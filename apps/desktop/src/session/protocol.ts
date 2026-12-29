@@ -15,6 +15,7 @@
  */
 import type {
   Bend,
+  Clef,
   DynamicLevel,
   Exact,
   FrettedArticulation,
@@ -71,8 +72,17 @@ export interface RetuneDecision extends RetuneChoice {
   readonly stops: readonly Stop[];
 }
 
+export type BarContextEdit = { readonly staff: Name; readonly at: BarPoint } & (
+  | { readonly do: "setMeter"; readonly meter: BarInsertion["meter"] }
+  | { readonly do: "setWrittenKey"; readonly fifths: number }
+  | { readonly do: "setClef"; readonly clef: Clef }
+  | { readonly do: "removeWrittenKey" }
+  | { readonly do: "removeClef" }
+);
+
 /** One project edit. Edits from inspector and section dialogs are submitted on their own. */
 export type Edit =
+  | BarContextEdit
   | ({ readonly do: "setSongMetadata" } & SongMetadata)
   /** An empty label explicitly removes the mark from this written bar. */
   | { readonly do: "setSection"; readonly at: BarPoint; readonly label: string }

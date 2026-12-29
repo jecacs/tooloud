@@ -3,6 +3,8 @@ import { type ReactNode, useSyncExternalStore } from "react";
 import { selectedBeats } from "../editor/beat-selection.ts";
 import {
   BASES,
+  type BarContextKind,
+  barContextEligible,
   currentBar,
   currentCell,
   currentStop,
@@ -30,6 +32,7 @@ import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
 import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
+import { BAR_CONTEXT_LABELS } from "./bar-context-values.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
 import { Icon, type IconName, NoteIcon } from "./Icons.tsx";
@@ -57,9 +60,6 @@ const techniqueGlyphs = {
 type PlannedTool = readonly [label: string, glyph: PaletteGlyphName];
 
 const measureTools: readonly PlannedTool[] = [
-  ["Clef", "clef"],
-  ["Key signature", "key"],
-  ["Time signature", "meter"],
   ["Swing feel", "swing"],
   ["Bar line", "barline"],
   ["Double bar line", "doubleBarline"],
@@ -68,6 +68,8 @@ const measureTools: readonly PlannedTool[] = [
   ["Alternate ending", "ending"],
   ["Coda", "coda"],
 ];
+
+const barContextKinds = ["clef", "key", "meter"] as const;
 
 const rhythmTools: readonly PlannedTool[] = [
   ["Natural", "natural"],
@@ -153,6 +155,7 @@ export function Palette({
   onPassage,
   onEditSection,
   onEditBend,
+  onEditBarContext,
   voiceReady = false,
   addVoiceReady = false,
   canAddVoice = false,
@@ -172,6 +175,7 @@ export function Palette({
   readonly onPassage?: (technique: TechniqueKind) => void;
   readonly onEditSection?: () => void;
   readonly onEditBend?: () => void;
+  readonly onEditBarContext?: (kind: BarContextKind) => void;
   readonly voiceReady?: boolean;
   readonly addVoiceReady?: boolean;
   readonly canAddVoice?: boolean;
@@ -249,8 +253,10 @@ export function Palette({
   const pending = state.typed !== "";
   const string = pending ? state.string : note?.stop?.string;
   const canWrite = state.view === "staff" && pitchAtCaret(state, note) !== undefined;
-  const { ladder } = currentBar(state);
+  const bar = currentBar(state);
+  const { ladder } = bar;
   const { number } = currentStop(state);
+  const head = state.page.score.measures.find(({ measure }) => measure === bar.measure);
   const tab = state.view === "tab";
   const choosing = state.problem?.kind === "choose";
   const question = state.problem !== null && state.problem.kind !== "refused";
@@ -458,6 +464,24 @@ export function Palette({
       <div className="palette-section">
         <h2>Measures</h2>
         <fieldset className="palette-grid" aria-label="Measure notation">
+          {barContextKinds.map((kind) => {
+            const eligible = head && barContextEligible(bar, head, kind);
+            return (
+              <Tool
+                key={kind}
+                label={BAR_CONTEXT_LABELS[kind]}
+                disabled={!onEditBarContext || !eligible}
+                disabledReason={
+                  eligible
+                    ? "Finish the current action and place the caret in a visible bar"
+                    : "This change is unavailable in the current bar"
+                }
+                onUse={() => onEditBarContext?.(kind)}
+              >
+                <PaletteGlyph name={kind} />
+              </Tool>
+            );
+          })}
           {planned(measureTools, "Measure notation edits are unavailable")}
           {unavailable("Ottava alta", "Octave signs are unavailable", <span className="palette-type">8va</span>)}
           {unavailable("Ottava bassa", "Octave signs are unavailable", <span className="palette-type">8vb</span>)}
