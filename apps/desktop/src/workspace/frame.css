@@ -649,6 +649,12 @@ header.bar {
   border-inline-end: 1px solid var(--panel-line);
 }
 
+/* Native overlay thumbs can paint above the panels that cover their scrollports. */
+:root[data-native-overlay-scrollbars] .window:has(> .document-strip > .import-control > .import-review) > main > .sheet,
+:root[data-native-overlay-scrollbars] .window:has(> .document-strip > .projects > .project-panel) > .editing-palette {
+  scrollbar-width: none;
+}
+
 .palette-content {
   container: palette / inline-size;
   --control-background: transparent;

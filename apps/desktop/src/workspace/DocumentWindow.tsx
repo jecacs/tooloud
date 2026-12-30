@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { App } from "../App.tsx";
 import { BarDurationCheck } from "../editor/BarDurationCheck.tsx";
@@ -5,6 +6,7 @@ import { isMac } from "../editor/keys.ts";
 import { ProjectDialog } from "../SongControls.tsx";
 import type { SessionPort } from "../session/protocol.ts";
 import type { DocumentDesk } from "./DocumentDesk.ts";
+import { observeOverlayScrollbars } from "./overlay-scrollbars.ts";
 
 export function DocumentWindow({ desk, port }: { readonly desk: DocumentDesk; readonly port: SessionPort }) {
   const view = useSyncExternalStore(desk.subscribe, desk.state);
@@ -14,6 +16,10 @@ export function DocumentWindow({ desk, port }: { readonly desk: DocumentDesk; re
   const closeOrigin = useRef<{ readonly element: HTMLElement | null; readonly activation: number } | null>(null);
 
   const lastFocus = useRef<{ element: HTMLElement | null; version: number }>({ element: null, version: 0 });
+
+  useLayoutEffect(() => {
+    if (isTauri() && /^Linux\b/.test(navigator.platform)) return observeOverlayScrollbars(document.documentElement);
+  }, []);
 
   useLayoutEffect(() => {
     const remember = (event: FocusEvent) => {

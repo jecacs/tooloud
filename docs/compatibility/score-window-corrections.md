@@ -6,12 +6,21 @@ The sheet scrolls the drawing. The surrounding score region anchors the notice f
 
 Explicit insets pin the clipped box within the score region, and its text remains available to assistive technology. The deferred-command notice stays in view while the sheet is scrolled. Horizontal scroll margins use the paper's side padding so a line that fits the paper can return to its left edge. An attached warning has enough width to reach its beat near the far edge of a bar. A wider warning can keep its own content width up to the existing limit.
 
+## Scroll the score while a panel is open
+
+In the Linux desktop window, scroll a long score and open the [import review](../../apps/desktop/README.md#review-an-imported-score). Scroll through the report. The sheet's scrollbar should stay behind the report. Decline the import and scroll the score again to see the thumb return.
+
+For the other side of the window, scroll the editing palette, open **Project library** and [compare two Saves](../../apps/desktop/README.md#compare-two-saves). Close Saved versions once with Escape. The project list remains readable. Close the library to see the palette's scrollbar again when you scroll.
+
+On Linux, WebKit can paint a floating thumb above another panel even when the panel receives the pointer. The [window](../../apps/desktop/src/workspace/DocumentWindow.tsx) checks the space used by scrollbars in a separate scrollbox. If they use no layout space, the [frame](../../apps/desktop/src/workspace/frame.css) hides the underlying sheet bar during import review and the palette bar while the library is open. The panels keep their own scrolling. You can scroll the visible part of the underlying area with the wheel. Close the panel to drag the underlying thumb. Scrollbars that reserve space keep their usual layout.
+
 ## Reproduce the checks
 
 Use the [desktop setup](../../apps/desktop/README.md#set-up-once) and run from the repository root.
 
 ```sh
 npm run typecheck
+npm run test:chrome -- apps/desktop/test/overlay-scrollbars.chrome.ts
 npm test -- apps/desktop/test/measure-overlay.test.ts apps/desktop/test/measure-editor.test.ts apps/desktop/test/frame.test.ts apps/desktop/test/preview.test.ts
 npm run test:chrome -- apps/desktop/test/workspace.chrome.ts apps/desktop/test/layout.chrome.ts apps/desktop/test/preview.chrome.ts apps/desktop/test/dense.chrome.ts apps/desktop/test/ledger.chrome.ts
 ```

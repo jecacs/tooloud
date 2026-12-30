@@ -63,6 +63,8 @@ From the score, press **F2** for the palette or **F8** for Global view. Press **
 
 For a populated example, choose **Guitar riff, 256 bars**. Try changing the active bar, toggling a pane and zooming. Confirm that the caret still addresses the same beat after each view change. The [workspace checks](../../docs/compatibility/score-workspace.md) cover the component and geometry contracts.
 
+On Linux desktops with floating scrollbars, reviewing an import temporarily hides the sheet's scrollbars. Opening the project library does the same for the palette. Scroll over the exposed area with the wheel, or close the panel to drag the scrollbar again. See the [panel scrolling checks](../../docs/compatibility/score-window-corrections.md#scroll-the-score-while-a-panel-is-open).
+
 ## Inspect the score and track
 
 **Track** opens selected so you can check tuning and fingering immediately. Select **Song** to see project status, track count, length, meter and position. With either tab focused, use Left or Right to switch, Home for Song and End for Track. Tab enters the selected page. These are inspection actions and leave Undo and the musical cursor alone.
