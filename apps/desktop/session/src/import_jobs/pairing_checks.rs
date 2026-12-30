@@ -1582,6 +1582,10 @@ fn dense_sizes(count: usize) -> impl Iterator<Item = usize> {
 }
 
 fn dense_response(template: &Value, plan: &[Vec<[usize; 2]>]) -> Value {
+    dense_response_with_chords(template, plan, false)
+}
+
+fn dense_response_with_chords(template: &Value, plan: &[Vec<[usize; 2]>], chords: bool) -> Value {
     let mut wire = template.clone();
     let bar_count = plan[0].len();
     wire["score"]["bars"] = (1..=bar_count)
@@ -1627,10 +1631,20 @@ fn dense_response(template: &Value, plan: &[Vec<[usize; 2]>]) -> Value {
                 for (event, width) in dense_sizes(count).enumerate() {
                     let value =
                         json!({"base":bases[width.ilog2() as usize],"dots":0,"tuplet":null});
-                    let notes = if voice == 0 && event == 0 {
-                        beats.push(json!({"value":value,"stop":stop,"written":written}));
-                        json!([{"written":written,"stop":stop,"sound":null,"tie_start":false,"tie_stop":false,
-                            "location":{"part":part_index+1,"staff":1,"voice":voice+1,"measure":bar+1,"element":event+1}}])
+                    let notes = if voice == 0 && (event == 0 || chords) {
+                        let location = json!({"part":part_index+1,"staff":1,"voice":voice+1,"measure":bar+1,"element":event+1});
+                        let mut notes = Vec::new();
+                        notes.push(json!({"written":written,"stop":stop,"sound":null,"tie_start":false,"tie_stop":false,
+                            "location":location}));
+                        if chords && event == 0 {
+                            assert_eq!(width, 32);
+                            let (low, candidate) = dense_chord_member(&location);
+                            beats.push(json!({"value":value,"members":[{"stop":stop,"written":written},low]}));
+                            notes.push(candidate);
+                        } else {
+                            beats.push(json!({"value":value,"stop":stop,"written":written}));
+                        }
+                        Value::Array(notes)
                     } else {
                         beats.push(json!({"value":value,"rest":true}));
                         json!([])
@@ -1845,4 +1859,284 @@ fn mixed_proof_locates_key_mismatches_on_the_affected_staff_and_measure() {
             "{label}"
         );
     }
+}
+
+const CHORDS: &[u8] = include_bytes!("../../../../../tests/fixtures/import/ensemble/chords.gp");
+
+fn chord_response() -> (Value, Source) {
+    let upload = SourceUpload {
+        name: "chords.gp".into(),
+        bytes: CHORDS.to_vec(),
+    };
+    let expected = Source::new(SourceFormat::MusicXml, &upload.name, CHORDS);
+    let response = linux::parse(
+        &worker_path(),
+        &upload,
+        &std::sync::atomic::AtomicBool::new(false),
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let result = decode_upload(&response, &expected, Some(CHORDS)).unwrap();
+    assert!(result.report.editable);
+    assert_eq!(result.associations.len(), 46);
+    (serde_json::from_slice(&response).unwrap(), expected)
+}
+
+const CHORD_PROOF_PATH: &str =
+    "/gp_qualification/paired_voices/additional_parts/0/bars/0/lanes/1/2";
+const CHORD_EVENT_PATH: &str = "/score/parts/1/staves/0/voices/2/2";
+
+#[test]
+fn the_new_chord_wire_is_strict_at_each_object_boundary() {
+    let (original, expected) = chord_response();
+    let chord = original.pointer(CHORD_PROOF_PATH).unwrap();
+    let member = &chord["members"][1];
+    let reject = |untrusted: &[u8], label: &str| {
+        assert_eq!(
+            decode_upload(untrusted, &expected, Some(CHORDS))
+                .unwrap_err()
+                .reason,
+            "importResponse",
+            "{label}"
+        );
+    };
+    for (field, invalid) in [
+        ("", json!([chord["value"], chord["members"]])),
+        ("", Value::Null),
+        ("/rest", json!(true)),
+        ("/members", json!([])),
+        ("/members", json!([member])),
+        ("/members", json!([member, member, member])),
+        ("/members", member.clone()),
+        ("/members", Value::Null),
+        ("/value", json!(["quarter", 0, null])),
+        ("/value", json!({"base":"quarter","dots":0})),
+        ("/value", Value::Null),
+        ("/value/extra", json!(true)),
+        ("/value/tuplet", json!({"actual":3,"normal":2})),
+        ("/members/1", json!([member["stop"], member["written"]])),
+        ("/members/1", Value::Null),
+        ("/members/1/tie", json!(false)),
+        ("/members/1/stop", json!([3, 0])),
+        ("/members/1/stop", Value::Null),
+        ("/members/1/stop/extra", json!(true)),
+        ("/members/1/written", json!(["G", 0, 4])),
+        ("/members/1/written", Value::Null),
+        ("/members/1/written/extra", json!(true)),
+    ] {
+        let mut case = original.clone();
+        let pointer = format!("{CHORD_PROOF_PATH}{field}");
+        if let Some(target) = case.pointer_mut(&pointer) {
+            *target = invalid;
+        } else {
+            let (parent, key) = pointer.rsplit_once('/').unwrap();
+            case.pointer_mut(parent).unwrap()[key] = invalid;
+        }
+        reject(&serde_json::to_vec(&case).unwrap(), field);
+    }
+
+    let encoded = original.to_string();
+    let chord_object = chord.to_string();
+    for field in ["members", "base", "stop", "string", "step"] {
+        let key = format!("\"{field}\":");
+        let (before, after) = chord_object.split_once(&key).unwrap();
+        let value: Value = match field {
+            "members" => chord["members"].clone(),
+            "base" => chord["value"]["base"].clone(),
+            "stop" => chord["members"][0]["stop"].clone(),
+            "string" => chord["members"][0]["stop"]["string"].clone(),
+            "step" => chord["members"][0]["written"]["step"].clone(),
+            _ => unreachable!(),
+        };
+        let duplicate = format!("{before}{key}{value},{key}{after}");
+        reject(
+            encoded.replacen(&chord_object, &duplicate, 1).as_bytes(),
+            field,
+        );
+    }
+}
+
+#[test]
+fn the_chord_proof_and_actual_score_must_independently_agree_on_both_members() {
+    let (original, expected) = chord_response();
+    let source_location = Some(Location {
+        part: 2,
+        staff: 1,
+        voice: 2,
+        measure: 1,
+        element: 3,
+    });
+    let check = |case: &Value, label: &str| {
+        let result =
+            decode_upload(&serde_json::to_vec(case).unwrap(), &expected, Some(CHORDS)).unwrap();
+        assert!(
+            !result.report.editable && result.project.is_none() && result.associations.is_empty(),
+            "{label}"
+        );
+        let failure = result.report.diagnostics.last().unwrap();
+        assert_eq!(
+            (failure.code.as_str(), failure.location),
+            ("gpPairProof", source_location),
+            "{label}"
+        );
+    };
+    for (path, changed) in [
+        (format!("{CHORD_PROOF_PATH}/members/1/stop/fret"), json!(1)),
+        (
+            format!("{CHORD_PROOF_PATH}/members/1/written/step"),
+            json!("D"),
+        ),
+        (format!("{CHORD_PROOF_PATH}/value/base"), json!("half")),
+        (format!("{CHORD_PROOF_PATH}/value/dots"), json!(1)),
+        (
+            format!("{CHORD_EVENT_PATH}/notes/1/location/element"),
+            json!(4),
+        ),
+        (
+            format!("{CHORD_EVENT_PATH}/notes/1/location/part"),
+            json!(1),
+        ),
+        (
+            format!("{CHORD_EVENT_PATH}/notes/1/location/voice"),
+            json!(1),
+        ),
+        (
+            format!("{CHORD_EVENT_PATH}/notes/1/location/measure"),
+            json!(2),
+        ),
+        (
+            format!("{CHORD_EVENT_PATH}/notes/1/written/alteration"),
+            json!(1),
+        ),
+        (format!("{CHORD_EVENT_PATH}/notes/1/stop/fret"), json!(1)),
+        (format!("{CHORD_EVENT_PATH}/notes/1/sound"), json!(55)),
+        (format!("{CHORD_EVENT_PATH}/notes/1/tie_start"), json!(true)),
+        (format!("{CHORD_EVENT_PATH}/value/dots"), json!(1)),
+        (format!("{CHORD_EVENT_PATH}/length"), json!([3, 2])),
+    ] {
+        let mut case = original.clone();
+        *case.pointer_mut(&path).unwrap() = changed;
+        check(&case, &path);
+    }
+    for duplicate in [false, true] {
+        let mut case = original.clone();
+        let notes = case.pointer_mut(CHORD_EVENT_PATH).unwrap()["notes"]
+            .as_array_mut()
+            .unwrap();
+        if duplicate {
+            notes[1] = notes[0].clone();
+        } else {
+            notes.pop();
+        }
+        check(
+            &case,
+            if duplicate {
+                "duplicate candidate member"
+            } else {
+                "missing candidate member"
+            },
+        );
+    }
+    let mut extra = original.clone();
+    let notes = extra.pointer_mut(CHORD_EVENT_PATH).unwrap()["notes"]
+        .as_array_mut()
+        .unwrap();
+    notes.push(notes[0].clone());
+    check(&extra, "extra candidate member");
+
+    let chord = original.pointer(CHORD_PROOF_PATH).unwrap();
+    let mut singleton_proof = original.clone();
+    *singleton_proof.pointer_mut(CHORD_PROOF_PATH).unwrap() = json!({
+        "value": chord["value"], "stop": chord["members"][0]["stop"], "written": chord["members"][0]["written"]
+    });
+    check(&singleton_proof, "single member claim against a chord");
+
+    let mut permuted = original.clone();
+    permuted.pointer_mut(CHORD_PROOF_PATH).unwrap()["members"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let result = decode_upload(
+        &serde_json::to_vec(&permuted).unwrap(),
+        &expected,
+        Some(CHORDS),
+    )
+    .unwrap();
+    assert!(result.report.editable);
+    assert_eq!(result.associations.len(), 46);
+}
+
+fn dense_chord_member(location: &Value) -> (Value, Value) {
+    let stop = json!({"string":3,"fret":0});
+    let written = json!({"step":"G","alteration":0,"octave":4});
+    (
+        json!({"stop":stop,"written":written}),
+        json!({"stop":stop,"written":written,"sound":null,"tie_start":false,"tie_stop":false,"location":location}),
+    )
+}
+
+#[test]
+fn the_host_counts_exact_and_excess_combined_chord_budgets_below_the_written_cap() {
+    let (template, expected) = mixed_response("mixed.gp", MIXED, [1, 2]);
+    let mut plan = vec![vec![[4, 0]; 1024]; 7];
+    plan[6].fill([4, 1]);
+    let mut wire = dense_response_with_chords(&template, &plan, true);
+    let encoded = serde_json::to_vec(&wire).unwrap();
+    assert!(encoded.len() < CANDIDATE_LIMIT);
+    let result = decode_upload(&encoded, &expected, Some(MIXED)).unwrap();
+    assert!(result.report.editable, "{:?}", result.report.diagnostics);
+    assert_eq!(result.associations.len(), 35_840);
+    let project = result.project.unwrap();
+    let staves = project
+        .score()
+        .unwrap()
+        .parts()
+        .iter()
+        .map(|part| &part.staves()[0]);
+    assert!(staves.clone().all(|staff| staff.dynamics().len() <= 5120));
+    let events = staves
+        .flat_map(|staff| staff.voices())
+        .map(|voice| voice.events().len())
+        .sum::<usize>();
+    assert_eq!(events, 29_696);
+    assert_eq!(events + result.associations.len(), 65_536);
+
+    let event = &mut wire["score"]["parts"][6]["staves"][0]["voices"]["1"][4095];
+    let (member, candidate) = dense_chord_member(&event["notes"][0]["location"]);
+    event["notes"].as_array_mut().unwrap().push(candidate);
+    let proof = &mut mixed_proof(&mut wire)["additional_parts"][5]["bars"][1023]["lanes"][0][3];
+    *proof = json!({"value":proof["value"],"members":[{"stop":proof["stop"],"written":proof["written"]},member]});
+    assert_eq!(
+        mixed_refusal(&wire, &expected, "first excess combined occurrence"),
+        None
+    );
+}
+
+#[test]
+fn a_consistent_forged_chord_cannot_expand_the_single_guitar_pair() {
+    let (mut wire, expected) = rested_response();
+    let event = &mut wire["score"]["parts"][0]["staves"][0]["voices"]["2"][2];
+    let (member, candidate) = dense_chord_member(&event["notes"][0]["location"]);
+    event["notes"].as_array_mut().unwrap().push(candidate);
+    let proof = &mut mixed_proof(&mut wire)["bars"][0]["lanes"][1][2];
+    *proof = json!({"value":proof["value"],"members":[{"stop":proof["stop"],"written":proof["written"]},member]});
+    let result = decode_upload(
+        &serde_json::to_vec(&wire).unwrap(),
+        &expected,
+        Some(fixture::WITH_REST),
+    )
+    .unwrap();
+    assert!(!result.report.editable && result.project.is_none() && result.associations.is_empty());
+    let failure = result.report.diagnostics.last().unwrap();
+    assert_eq!(failure.code, "gpPairProof");
+    assert_eq!(
+        failure.location,
+        Some(Location {
+            part: 1,
+            staff: 1,
+            voice: 2,
+            measure: 1,
+            element: 3
+        })
+    );
 }

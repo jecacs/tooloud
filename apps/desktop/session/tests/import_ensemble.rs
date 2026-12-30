@@ -1307,3 +1307,442 @@ fn an_unqualified_final_sibling_blocks_all_four_guitars() {
         }
     }
 }
+
+const GP7_CHORDS: &[u8] =
+    include_bytes!("../../../../tests/fixtures/import/ensemble/chords-gp7.gp");
+const GP8_CHORDS: &[u8] = include_bytes!("../../../../tests/fixtures/import/ensemble/chords.gp");
+
+#[test]
+fn quarter_chords_survive_supervised_import_in_both_source_orders() {
+    let mut failures = Vec::new();
+    for (major, control, bytes) in [(7, GP7, GP7_CHORDS), (8, GP8, GP8_CHORDS)] {
+        let library = Library::new();
+        let mut host = library.host(1);
+        let blank = open(&mut host, Some(1));
+        let (_, report) = upload(&mut host, &blank, "control.gp", control, 1);
+        paired_report(&report);
+        let reversed = archive(&replace(
+            &gpif(bytes),
+            "<Notes>2 3</Notes>",
+            "<Notes>3 2</Notes>",
+        ));
+        for (generation, input) in [(2, bytes), (3, reversed.as_slice())] {
+            let (token, report) = upload(&mut host, &blank, "chords.gp", input, generation);
+            if report["editable"] != true {
+                failures.push(format!("GP{major} source order {generation}: {report}"));
+                assert_eq!(selected(&mut host, &blank), blank);
+                continue;
+            }
+            paired_report(&report);
+            let page = call(&mut host, approve(&token, generation + 10))["page"].clone();
+            assert_eq!(
+                cells(&page, 1, 0, 1)[2]["notes"].as_array().unwrap().len(),
+                2
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn chord_tone(cell: &Json, string: u8) -> &Json {
+    cell["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tone| tone["stop"]["string"] == string)
+        .unwrap()
+}
+
+fn chord_facts(key: u8) -> Json {
+    let (step, alteration, octave, string, fret) = match key {
+        55 => ("G", 0, 4, 3, 0),
+        62 => ("D", 0, 5, 2, 3),
+        63 => ("D", 1, 5, 2, 4),
+        _ => unreachable!(),
+    };
+    json!({
+        "midi":key,"stop":{"string":string,"fret":fret},
+        "written":{"step":step,"alteration":alteration,"octave":octave},
+        "sounding":{"step":step,"alteration":alteration,"octave":octave-1},
+    })
+}
+
+fn strip_identity(object: &Json, keys: &[&str]) -> Json {
+    let mut result = object.clone();
+    for key in keys {
+        result.as_object_mut().unwrap().remove(*key);
+    }
+    result
+}
+
+fn read_tone_facts(tone: &Json) -> Json {
+    json!({
+        "midi":tone["midi"],"stop":tone["stop"],
+        "written":tone["written"],"sounding":tone["sounding"],
+    })
+}
+
+fn assert_chords(page: &Json, changed: bool) {
+    let mut events = HashSet::new();
+    let mut notes = HashSet::new();
+    for bar in 0..2 {
+        let lane = cells(page, 1, bar, 1);
+        assert_eq!(lane.len(), 5);
+        assert_eq!(lane[0]["kind"], "rest");
+        assert_eq!(
+            lane[0]["value"],
+            json!({"base":"eighth","dots":1,"tuplet":null})
+        );
+        assert_eq!(lane[1]["onset"], "3/4");
+        assert_eq!(read_tone_facts(chord_tone(&lane[1], 2)), chord_facts(62));
+        for (index, cell) in lane.iter().skip(2).enumerate() {
+            assert_eq!(cell["onset"], (index + 1).to_string());
+            assert_eq!(
+                cell["value"],
+                json!({"base":"quarter","dots":0,"tuplet":null})
+            );
+            assert_eq!(cell["notes"].as_array().unwrap().len(), 2);
+            assert!(events.insert(cell["event"].as_str().unwrap()));
+            for string in [2, 3] {
+                let tone = chord_tone(cell, string);
+                let key = if string == 3 {
+                    55
+                } else {
+                    62 + u8::from(changed && bar == 0 && index == 0)
+                };
+                assert_eq!(read_tone_facts(tone), chord_facts(key));
+                assert!(notes.insert(tone["note"].as_str().unwrap()));
+            }
+        }
+        let marks = &part(page, 1)["staves"][0]["bars"][bar]["dynamics"];
+        assert_eq!(marks.as_array().unwrap().len(), 13);
+    }
+    assert_eq!((events.len(), notes.len()), (6, 12));
+}
+
+fn assert_chord_preview(host: &mut Host, page: &Json, changed: bool) {
+    for rate in [44_100, 48_000] {
+        let plan = preview(host, page, rate);
+        let holds = plan["holds"].as_array().unwrap();
+        assert_eq!(holds.len(), 46);
+        for bar in 0..2 {
+            for quarter in 1..=3 {
+                let start = (4 * bar + quarter) * rate / 2;
+                let end = start + rate / 2;
+                let target = if changed && (bar, quarter) == (0, 1) {
+                    63
+                } else {
+                    62
+                };
+                for key in [55, target] {
+                    assert!(holds.contains(&json!({
+                        "part":part(page, 1)["part"],"start":start,"end":end,"key":key,"velocity":80
+                    })));
+                }
+            }
+        }
+    }
+}
+
+fn cell_facts(page: &Json, identities: bool) -> Vec<Json> {
+    let mut result = Vec::new();
+    for part in 0..2 {
+        for bar in 0..2 {
+            for voice in 0..=part {
+                for cell in cells(page, part, bar, voice) {
+                    let mut facts = if identities {
+                        cell.clone()
+                    } else {
+                        strip_identity(cell, &["event"])
+                    };
+                    if let Some(notes) = facts["notes"].as_array_mut() {
+                        for tone in notes {
+                            let mut music = read_tone_facts(tone);
+                            if identities {
+                                music["note"] = tone["note"].clone();
+                            }
+                            *tone = music;
+                        }
+                    }
+                    result.push(facts);
+                }
+            }
+        }
+    }
+    result
+}
+
+#[test]
+fn chord_members_keep_their_own_ids_through_edit_history_and_fresh_open() {
+    for (name, bytes) in [("chords-gp7.gp", GP7_CHORDS), ("chords.gp", GP8_CHORDS)] {
+        let library = Library::new();
+
+        // The provenance accessor is scoped to the legacy document.
+        let mut legacy = library.host(3);
+        let blank = open(&mut legacy, None);
+        let (token, report) = upload(&mut legacy, &blank, name, bytes, 1);
+        paired_report(&report);
+        call(&mut legacy, approve(&token, 2));
+        let (_, associations) = legacy.imported_source().unwrap();
+        assert_eq!(associations.len(), 46);
+        for measure in 1..=2 {
+            for element in 3..=5 {
+                let chord: Vec<_> = associations
+                    .iter()
+                    .filter(|association| {
+                        serde_json::to_value(association.location).unwrap()
+                            == at(2, 1, measure, 2, element)
+                    })
+                    .collect();
+                assert_eq!(chord.len(), 2);
+                assert_eq!(chord[0].event, chord[1].event);
+                assert_ne!(chord[0].note, chord[1].note);
+            }
+        }
+        drop(legacy);
+
+        let mut host = library.host(1);
+        let blank = open(&mut host, Some(1));
+        let (token, report) = upload(&mut host, &blank, name, bytes, 1);
+        paired_report(&report);
+        assert_eq!(selected(&mut host, &blank), blank);
+        let approval = approve(&token, 2);
+        let accepted = call(&mut host, approval.clone());
+        let initial = &accepted["page"];
+        let initial = window(&mut host, initial, staff(initial, 1), 2, 0, "1");
+        assert_chords(&initial, false);
+        assert_chord_preview(&mut host, &initial, false);
+
+        let target = &chord_tone(&cells(&initial, 1, 0, 1)[2], 2)["note"];
+        let edited = refret(&mut host, &initial, 3, target, 2, 4);
+        assert_chords(&edited, true);
+        let mut expected = cell_facts(&initial, true);
+        let cell = expected
+            .iter_mut()
+            .find(|cell| cell["event"] == cells(&initial, 1, 0, 1)[2]["event"])
+            .unwrap();
+        let tone = cell["notes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|tone| tone["note"] == *target)
+            .unwrap();
+        *tone = chord_facts(63);
+        tone["note"] = target.clone();
+        assert_eq!(cell_facts(&edited, true), expected);
+        let replay = call(&mut host, approval);
+        assert_eq!(replay["receipt"], accepted["receipt"]);
+        assert_eq!(replay["page"]["score"]["parts"], edited["score"]["parts"]);
+        assert_chord_preview(&mut host, &edited, true);
+
+        let undone = submit(&mut host, &edited, 4, json!({"do":"undo"}));
+        assert_eq!(undone["score"]["parts"], initial["score"]["parts"]);
+        let redone = submit(&mut host, &undone, 5, json!({"do":"redo"}));
+        assert_eq!(redone["score"]["parts"], edited["score"]["parts"]);
+        let saved = project(
+            &mut host,
+            &redone,
+            json!({"action":"save","operation":operation(6)}),
+        );
+        assert_eq!(saved["kind"], "saved");
+        project(
+            &mut host,
+            &redone,
+            json!({"action":"closeProject","operation":operation(7),"discard":false}),
+        );
+        drop(host);
+
+        let mut fresh = library.host(2);
+        let blank = open(&mut fresh, None);
+        let restored = project(
+            &mut fresh,
+            &blank,
+            json!({"action":"open","id":saved["project"]["id"]}),
+        );
+        assert_eq!(restored["kind"], "opened");
+        let page = &restored["page"];
+        assert_ne!(page["score"]["session"], redone["score"]["session"]);
+        assert_eq!(
+            (page["canUndo"].as_bool(), page["canRedo"].as_bool()),
+            (Some(false), Some(false))
+        );
+        assert_chords(page, true);
+        assert_eq!(cell_facts(page, false), cell_facts(&redone, false));
+        assert_chord_preview(&mut fresh, page, true);
+    }
+}
+
+fn edit_gp_definition(
+    xml: &str,
+    element: &str,
+    id: u8,
+    edit: impl FnOnce(&str) -> String,
+) -> String {
+    let open = format!("<{element} id=\"{id}\">");
+    let end = format!("</{element}>");
+    let start = xml.find(&open).unwrap();
+    let finish = start + xml[start..].find(&end).unwrap() + end.len();
+    let mut result = xml.to_owned();
+    result.replace_range(start..finish, &edit(&xml[start..finish]));
+    result
+}
+
+fn new_gp_note(id: u8, source_string: u8, fret: u8, step: &str, concert: u8) -> String {
+    format!(
+        "<Note id=\"{id}\"><Properties><Property name=\"String\"><String>{source_string}</String></Property><Property name=\"Fret\"><Fret>{fret}</Fret></Property><Property name=\"ConcertPitch\"><Pitch><Step>{step}</Step><Octave>{concert}</Octave></Pitch></Property><Property name=\"TransposedPitch\"><Pitch><Step>{step}</Step><Octave>{}</Octave></Pitch></Property></Properties></Note>",
+        concert + 1
+    )
+}
+
+#[test]
+fn unsupported_raw_chord_members_refuse_the_whole_score_at_the_occurrence() {
+    for bytes in [GP7_CHORDS, GP8_CHORDS] {
+        let xml = gpif(bytes);
+        let definition = |before, after| {
+            edit_gp_definition(&xml, "Note", 3, |note| replace(note, before, after))
+        };
+        let rhythm = |before, after| {
+            edit_gp_definition(&xml, "Rhythm", 3, |value| replace(value, before, after))
+        };
+        let later = append(
+            &xml,
+            "Beats",
+            "<Beat id=\"5\"><Rhythm ref=\"3\"/><Notes>2 2</Notes><Dynamic>MF</Dynamic></Beat>",
+        );
+        let single = gpif(if bytes == GP7_CHORDS {
+            include_bytes!("../../../../tests/fixtures/import/paired/gp7-with-rest.gp")
+        } else {
+            include_bytes!("../../../../tests/fixtures/import/paired/with-rest.gp")
+        });
+        let single = replace(
+            &append(&single, "Notes", &new_gp_note(3, 3, 0, "G", 4)),
+            "<Beat id=\"4\"><Rhythm ref=\"3\"/><Notes>2</Notes>",
+            "<Beat id=\"4\"><Rhythm ref=\"3\"/><Notes>2 3</Notes>",
+        );
+        let other_string_same_key = append(&xml, "Notes", &new_gp_note(4, 2, 5, "G", 4));
+        let same_string_other_key = append(&xml, "Notes", &new_gp_note(4, 4, 0, "B", 4));
+        let library = Library::new();
+        let mut host = library.host(1);
+        let blank = open(&mut host, Some(1));
+        let opening = at(2, 1, 1, 2, 3);
+        for (index, (case, input, code, location)) in [
+            ("duplicate", replace(&xml, "<Notes>2 3</Notes>", "<Notes>2 2</Notes>"), "gpNoteReuse", opening.clone()),
+            ("written-pitch", definition("<Step>G</Step><Octave>5", "<Step>A</Step><Octave>5"), "gpPairPitch", opening.clone()),
+            ("fret", definition("<Fret>0</Fret>", "<Fret>1</Fret>"), "gpPairPitch", opening.clone()),
+            ("midi", definition("</Properties>", "<Property name=\"Midi\"><Number>56</Number></Property></Properties>"), "gpPairPitch", opening.clone()),
+            ("missing spelling", definition("<Property name=\"TransposedPitch\"><Pitch><Step>G</Step><Octave>5</Octave></Pitch></Property>", ""), "gpVoice", opening.clone()),
+            ("same string", edit_gp_definition(
+                &replace(&same_string_other_key, "<Notes>2 3</Notes>", "<Notes>2 4</Notes>"),
+                "Note", 3, |_| String::new(),
+            ), "gpVoice", opening.clone()),
+            ("same key", replace(&other_string_same_key, "<Notes>2 3</Notes>", "<Notes>3 4</Notes>"), "gpVoice", opening.clone()),
+            ("three tones", replace(&xml, "<Notes>2 3</Notes>", "<Notes>1 2 3</Notes>"), "gpVoice", opening.clone()),
+            ("eighth", rhythm("Quarter", "Eighth"), "gpVoice", opening.clone()),
+            ("dotted", rhythm("</Rhythm>", "<AugmentationDot count=\"1\"/></Rhythm>"), "gpVoice", opening.clone()),
+            ("tuplet", rhythm("</Rhythm>", "<PrimaryTuplet num=\"3\" den=\"2\"/></Rhythm>"), "gpVoice", opening.clone()),
+            ("marked", definition("</Note>", "<LetRing/></Note>"), "gpLetRing", opening.clone()),
+            ("tie", definition("</Note>", "<Tie origin=\"true\" destination=\"false\"/></Note>"), "gpTie", opening),
+            ("single paired guitar", single, "gpVoice", at(1, 1, 1, 0, 0)),
+            ("second bar occurrence", last_second_lane(&later, "2 3 4 5 4"), "gpNoteReuse", at(2, 1, 2, 2, 4)),
+        ].into_iter().enumerate() {
+            let (token, report) = upload(&mut host, &blank, &format!("{case}.gp"), &archive(&input), index as u32 + 1);
+            assert_fatal(&report, code, location);
+            error(&mut host, approve(&token, 40), "importNotEditable");
+            assert_eq!(selected(&mut host, &blank), blank);
+        }
+    }
+}
+
+#[test]
+fn overlapping_chords_keep_their_members_together_and_share_no_string_or_key() {
+    for bytes in [GP7_CHORDS, GP8_CHORDS] {
+        let mut xml = append(&gpif(bytes), "Notes", &new_gp_note(4, 2, 2, "E", 4));
+        xml = append(&xml, "Notes", &new_gp_note(5, 1, 0, "A", 3));
+        xml = append(&xml, "Notes", &new_gp_note(6, 3, 2, "A", 4));
+        xml = append(&xml, "Notes", &new_gp_note(7, 2, 5, "G", 4));
+        xml = append(
+            &xml,
+            "Rhythms",
+            "<Rhythm id=\"4\"><NoteValue>Half</NoteValue></Rhythm>",
+        );
+        xml = append(
+            &xml,
+            "Beats",
+            concat!(
+                "<Beat id=\"5\"><Rhythm ref=\"3\"/><Notes>5 4</Notes><Dynamic>MF</Dynamic></Beat>",
+                "<Beat id=\"6\"><Rhythm ref=\"3\"/><Notes>5 6</Notes><Dynamic>MF</Dynamic></Beat>",
+                "<Beat id=\"7\"><Rhythm ref=\"4\"/><Notes>6</Notes><Dynamic>MF</Dynamic></Beat>",
+                "<Beat id=\"8\"><Rhythm ref=\"3\"/><Notes>5 7</Notes><Dynamic>MF</Dynamic></Beat>",
+                "<Beat id=\"9\"><Rhythm ref=\"3\"/><Dynamic>MF</Dynamic></Beat>",
+                "<Beat id=\"10\"><Rhythm ref=\"0\"/><Dynamic>MF</Dynamic></Beat>",
+            ),
+        );
+        let lane = |id, beats: &str| {
+            let beat_ids = beats
+                .split_whitespace()
+                .map(|id| id.parse().unwrap())
+                .collect::<HashSet<u8>>();
+            let mut selected = edit_gp_definition(&xml, "Voice", id, |voice| {
+                let start = voice.find("<Beats>").unwrap() + 7;
+                let end = voice.find("</Beats>").unwrap();
+                format!("{}{beats}{}", &voice[..start], &voice[end..])
+            });
+            for extra in 5..=10 {
+                if !beat_ids.contains(&extra) {
+                    selected = edit_gp_definition(&selected, "Beat", extra, |_| String::new());
+                }
+            }
+            for (note, beats) in [(4, &[5][..]), (5, &[5, 6, 8]), (6, &[6, 7]), (7, &[8])] {
+                if !beats.iter().any(|id| beat_ids.contains(id)) {
+                    selected = edit_gp_definition(&selected, "Note", note, |_| String::new());
+                }
+            }
+            if !beat_ids.contains(&7) {
+                selected = edit_gp_definition(&selected, "Rhythm", 4, |_| String::new());
+            }
+            selected
+        };
+        let library = Library::new();
+        let mut host = library.host(1);
+        let blank = open(&mut host, Some(1));
+        for (index, (input, owner, lane_index)) in [
+            (lane(4, "5 5 5 5"), 2, 0), // the one-voice sibling can also play chords
+            (lane(6, "5 5 5 5"), 0, 0), // simultaneous chords on disjoint strings and keys
+            (lane(6, "9 9 9 9"), 0, 0), // written silent first lane
+            (lane(6, "6 9 9 9"), 0, 0), // two sounding uses of string 3 meet only at a boundary
+            (lane(6, "9 6 9 9"), 2, 2), // equal ends, conflict of the second members on string 3
+            (lane(6, "9 8 9 9"), 2, 2), // equal ends, conflict of the second members on MIDI 55
+            (lane(6, "7 9 9"), 2, 2),   // a half against one of the later chord's members
+            (lane(6, "10 6 10 9 9"), 2, 2), // two quarters with staggered starts and ends
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let generation = index as u32 + 1;
+            let (token, report) = upload(
+                &mut host,
+                &blank,
+                "overlap.gp",
+                &archive(&input),
+                generation,
+            );
+            if lane_index == 0 {
+                paired_report(&report);
+                let page = call(&mut host, approve(&token, 20 + generation))["page"].clone();
+                if owner != 0 {
+                    assert_eq!(
+                        cells(&page, owner - 2, 1, 0)[0]["notes"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        2
+                    );
+                }
+            } else {
+                assert_fatal(&report, "gpVoice", at(2, 1, 2, owner, lane_index + 1));
+                error(&mut host, approve(&token, 40), "importNotEditable");
+                assert_eq!(selected(&mut host, &blank), blank);
+            }
+        }
+    }
+}

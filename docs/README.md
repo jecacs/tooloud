@@ -4,6 +4,8 @@ Start at the [current checkpoint](development.md#current-checkpoint). The produc
 
 Open the [architecture diagrams](architecture/README.md) to trace a note, take or proposal through the planned system. The [roadmap diagrams](architecture/17-development-roadmap.md) show how the packages fit together.
 
+Follow the [two-note chord exercise](../apps/desktop/README.md#play-the-two-notes-of-an-imported-chord) through import, editing and export.
+
 Try a [ghost note, harmonic or picked tremolo](compatibility/fretted-techniques.md) on one string of a chord.
 
 Try [local MIDI and MusicXML export](compatibility/score-export.md) to compare a performed file and the written score.

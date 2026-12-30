@@ -58,6 +58,21 @@ def ensemble_score(source):
     return root
 
 
+def add_quarter_chords(score):
+    notes = score.find("Notes")
+    tone = deepcopy(notes.find("Note[@id='2']"))
+    tone.set("id", "3")
+    properties = tone.find("Properties")
+    properties.find("Property[@name='String']/String").text = "3"
+    properties.find("Property[@name='Fret']/Fret").text = "0"
+    for name, octave in (("ConcertPitch", "4"), ("TransposedPitch", "5")):
+        pitch = properties.find(f"Property[@name='{name}']/Pitch")
+        pitch.find("Step").text = "G"
+        pitch.find("Octave").text = octave
+    notes.append(tone)
+    score.find("Beats/Beat[@id='4']/Notes").text = "2 3"
+
+
 def archive_bytes(score, marker):
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
@@ -76,14 +91,19 @@ def fixtures():
         score = ensemble_score(archive.read(SCORE))
 
     yield "mixed.gp", archive_bytes(score, marker)
+    chords = deepcopy(score)
+    add_quarter_chords(chords)
+    yield "chords.gp", archive_bytes(chords, marker)
     score.find("GPVersion").text = "7.2"
     score.find("Encoding/EncodingDescription").text = "GP7"
     yield "mixed-gp7.gp", archive_bytes(score, marker)
+    add_quarter_chords(score)
+    yield "chords-gp7.gp", archive_bytes(score, marker)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="compare both archives byte for byte")
+    parser.add_argument("--check", action="store_true", help="compare the archives byte for byte")
     args = parser.parse_args()
     for name, data in fixtures():
         path = DIRECTORY / name

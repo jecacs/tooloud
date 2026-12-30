@@ -840,3 +840,190 @@ fn the_source_proof_counts_every_written_event_up_to_its_own_ceiling() {
         }
     }
 }
+
+const CHORDS: [&[u8]; 2] = [
+    include_bytes!("../../../../../../tests/fixtures/import/ensemble/chords-gp7.gp"),
+    include_bytes!("../../../../../../tests/fixtures/import/ensemble/chords.gp"),
+];
+
+fn chord_gpif(bytes: &[u8]) -> String {
+    let archive = Archive::read_gp(bytes).unwrap();
+    String::from_utf8(archive.get(SCORE_PATH).unwrap().to_vec()).unwrap()
+}
+
+fn projected_chord(scores: &mut [projection::Score]) -> &mut projection::Beat {
+    &mut scores[1].bars[0].second_voice.as_mut().unwrap()[2]
+}
+
+#[test]
+fn paired_chord_rejects_unknown_accidentals_and_unclaimed_transitions_on_second_member() {
+    let mut admitted = Vec::new();
+    for (major, bytes) in (7..=8).zip(CHORDS) {
+        let (_, inspected, mut scores) = read_pair(&chord_gpif(bytes));
+        for reverse in [false, true] {
+            if reverse {
+                projected_chord(&mut scores).notes.reverse();
+            }
+            assert!(render(&scores, &inspected).is_ok());
+            let g = projected_chord(&mut scores)
+                .notes
+                .iter()
+                .position(|tone| tone.string == 3)
+                .unwrap();
+            let accidental = projected_chord(&mut scores).notes[g].accidental;
+            projected_chord(&mut scores).notes[g].accidental = 255;
+            let failure = render(&scores, &inspected).err();
+            projected_chord(&mut scores).notes[g].accidental = accidental;
+            if let Some(issue) = failure {
+                assert_eq!(issue.code, "gpReaderDisagrees");
+                assert_eq!(issue.location, Some(ensemble_place(2, 2, 1, 3)));
+            } else {
+                admitted.push((major, reverse, "unknown accidental"));
+            }
+
+            projected_chord(&mut scores).notes[g].transition = Some(serde_json::from_value(
+                serde_json::json!({"kind":"shiftSlide","next":{"part":2,"staff":1,"voice":2,"measure":1,"beat":4,"string":3}})
+            ).unwrap());
+            let failure = render(&scores, &inspected).err();
+            projected_chord(&mut scores).notes[g].transition = None;
+            if let Some(issue) = failure {
+                assert_eq!(issue.code, "gpReaderDisagrees");
+                assert_eq!(issue.location, Some(ensemble_place(2, 2, 1, 3)));
+            } else {
+                admitted.push((major, reverse, "unclaimed transition"));
+            }
+        }
+    }
+    assert!(
+        admitted.is_empty(),
+        "Unsupported reader evidence was admitted: {admitted:?}"
+    );
+}
+
+#[test]
+fn paired_projection_consumes_each_chord_tone_once_in_either_reader_order() {
+    for bytes in CHORDS {
+        let (source, inspected, mut scores) = read_pair(&chord_gpif(bytes));
+        for reverse in [false, true] {
+            if reverse {
+                projected_chord(&mut scores).notes.reverse();
+            }
+            let mut projected = render(&scores, &inspected).unwrap();
+            let xml = xml::read_tree(projected.xml.as_bytes()).unwrap();
+            let guitar = xml
+                .children
+                .iter()
+                .filter(|node| node.name == "part")
+                .nth(1)
+                .unwrap();
+            for (bar, measure) in guitar.children.iter().enumerate() {
+                let mut attacks = Vec::new();
+                for (ordinal, child) in measure.children.iter().enumerate() {
+                    let child_location = ensemble_place(2, 0, bar as u16 + 1, ordinal as u32 + 1);
+                    let Some(mapped) = projected.source_child(child_location) else {
+                        continue;
+                    };
+                    if let Some(projection::PairChild::Note { source, consumed }) = mapped.pair
+                        && source.voice == 2
+                        && source.element >= 3
+                    {
+                        assert!(!consumed);
+                        let string = child
+                            .child("notations")
+                            .unwrap()
+                            .child("technical")
+                            .unwrap()
+                            .child("string")
+                            .unwrap()
+                            .text()
+                            .parse::<u8>()
+                            .unwrap();
+                        attacks.push((source.element, child.child("chord").is_some(), string));
+                    }
+                }
+                let order = if bar == 0 && reverse { [3, 2] } else { [2, 3] };
+                let expected = (3..=5)
+                    .flat_map(|element| {
+                        let [first, second] = if element == 3 { order } else { [2, 3] };
+                        [(element, false, first), (element, true, second)]
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(attacks, expected);
+            }
+            let mut candidate = parse_musicxml(source.clone(), projected.xml.as_bytes());
+            restore_source_locations(&mut candidate, &mut projected, true);
+            assert!(projected.unmatched_pair_note().is_none());
+            assert_eq!(candidate.report.fatal, 0);
+            let occurrence = &candidate.score.as_ref().unwrap().parts[1].staves[0].voices[&2][2];
+            assert_eq!(occurrence.notes.len(), 2);
+            assert!(
+                occurrence
+                    .notes
+                    .iter()
+                    .all(|note| note.location == ensemble_place(2, 2, 1, 3))
+            );
+        }
+
+        for fault in [
+            "missing",
+            "extra",
+            "duplicated",
+            "fret",
+            "sounding",
+            "written",
+            "rhythm",
+            "level",
+            "onset",
+        ] {
+            let (_, _, mut scores) = read_pair(&chord_gpif(bytes));
+            let beat = projected_chord(&mut scores);
+            match fault {
+                "missing" => {
+                    beat.notes.pop();
+                }
+                "extra" => {
+                    beat.notes.push(serde_json::from_value(serde_json::json!({
+                    "string":3,"fret":0,"sounding":55,"written":67,"accidental":0,
+                    "letRing":false,"palmMute":false,"dead":false,"staccato":false,"accentuated":0
+                })).unwrap());
+                }
+                "duplicated" => beat.notes[1].string = beat.notes[0].string,
+                "fret" => beat.notes[1].fret += 1,
+                "sounding" => beat.notes[1].sounding += 1,
+                "written" => beat.notes[1].written += 1,
+                "rhythm" => beat.dots = 1,
+                "level" => beat.dynamic = Some(6),
+                "onset" => beat.ticks.as_mut().unwrap()[2] += 1,
+                _ => unreachable!(),
+            }
+            let issue = render(&scores, &inspected).err().unwrap();
+            assert_eq!(issue.location, Some(ensemble_place(2, 2, 1, 3)), "{fault}");
+        }
+    }
+}
+
+#[test]
+fn a_forged_chord_child_coordinate_cannot_consume_a_sibling_note() {
+    for bytes in CHORDS {
+        let (source, inspected, scores) = read_pair(&chord_gpif(bytes));
+        for remove in [false, true] {
+            let mut projection = render(&scores, &inspected).unwrap();
+            let mut candidate = parse_musicxml(source.clone(), projection.xml.as_bytes());
+            let notes = &mut candidate.score.as_mut().unwrap().parts[1].staves[0]
+                .voices
+                .get_mut(&2)
+                .unwrap()[2]
+                .notes;
+            if remove {
+                notes.pop();
+            } else {
+                notes[1].location = notes[0].location;
+            }
+            restore_source_locations(&mut candidate, &mut projection, true);
+            let failure = candidate.report.diagnostics.last().unwrap();
+            assert_eq!(failure.code, "gpPairProof");
+            assert_eq!(failure.location, Some(ensemble_place(2, 2, 1, 3)));
+            assert!(candidate.prepare().project.is_none());
+        }
+    }
+}

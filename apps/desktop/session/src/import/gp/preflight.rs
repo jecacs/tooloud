@@ -1023,12 +1023,21 @@ fn check_mixed_master(node: &Node, bar: &MasterBar, location: Location) -> Resul
 fn plain_paired_beat(beat: &Beat) -> bool {
     beat.rhythm.tuplet.is_none()
         && beat.notes.len() <= 1
-        && beat.notes.iter().all(|note| {
-            note.mark.is_none()
-                && !note.tie.is_present()
-                && note.concert.is_some()
-                && note.written.is_some()
-        })
+        && beat.notes.iter().all(plain_paired_tone)
+}
+
+fn plain_paired_tone(note: &Note) -> bool {
+    note.mark.is_none()
+        && !note.tie.is_present()
+        && note.concert.is_some()
+        && note.written.is_some()
+}
+
+pub(super) fn plain_paired_chord(beat: &Beat) -> bool {
+    beat.notes.len() == 2
+        && beat.plain_quarter
+        && beat.simple_rhythm
+        && beat.notes.iter().all(plain_paired_tone)
 }
 
 fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result<(), Issue> {
@@ -1037,7 +1046,7 @@ fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result
             element: index as u32 + 1,
             ..location
         };
-        if let [note] = beat.notes.as_slice() {
+        for note in beat.notes.iter().filter(|_| beat.notes.len() <= 2) {
             if let Some(mark) = note.mark {
                 let (code, name) = mark.diagnostic();
                 return Err(
@@ -1052,10 +1061,10 @@ fn check_mixed_lane(lane: &[Beat], meter: [u8; 2], location: Location) -> Result
                 ));
             }
         }
-        if !plain_paired_beat(beat) {
+        if !plain_paired_beat(beat) && !plain_paired_chord(beat) {
             return Err(problem(
                 "gpVoice",
-                "Paired GP guitars need an ordinary written rest or one unmarked tone with explicit spelling.",
+                "Paired GP guitars need a written rest, one unmarked tone or two ordinary tones on a quarter, with explicit spelling.",
             ).at(beat_location));
         }
         if beat.dynamic.is_none() {

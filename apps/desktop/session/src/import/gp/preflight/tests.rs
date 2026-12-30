@@ -1089,7 +1089,7 @@ fn mixed_written_limit_counts_reused_rests_across_parts_independently_of_dynamic
     let issue = inspect(&input, SourceFormat::Gp7).err().unwrap();
     assert_eq!(issue.code, "gpProjectionLimit");
     assert_eq!(issue.location, None);
-    assert!(issue.message.contains("written tones and rests"));
+    assert!(issue.message.contains("written events, including rests"));
     // The global reference walk still sees the final invalid beat at the cap.
     let broken = input.replace("<Voice id=\"259\"><Beats>4", "<Voice id=\"259\"><Beats>6");
     mixed_refuses(&broken, "gpReference", [3, 1, 65, 1, 1]);
@@ -1445,4 +1445,91 @@ fn combined_transition_requires_a_reached_note_vibrato_declaration() {
     let (has_width, refused) = qualify(&detached);
     assert!(!has_width);
     assert!(refused.is_none());
+}
+
+fn dense_mixed_quarters(extra_tone: bool) -> String {
+    use std::fmt::Write as _;
+
+    let order = (0..7)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let guitars = (0..7).rev().map(|id| guitar(id, 24)).collect::<String>();
+    let mut masters = String::new();
+    let mut bars = String::new();
+    let mut voices = String::new();
+    for measure in 0..1024 {
+        let ids = (0..7)
+            .map(|part| (measure * 7 + part).to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        write!(masters, "<MasterBar><Key><AccidentalCount>0</AccidentalCount><Mode>Major</Mode></Key><Time>4/4</Time><Bars>{ids}</Bars></MasterBar>").unwrap();
+        for part in 0..7 {
+            let bar = measure * 7 + part;
+            let voice = measure * 8 + part;
+            let second = if part == 6 { voice + 1 } else { -1 };
+            write!(
+                bars,
+                "<Bar id=\"{bar}\"><Clef>G2</Clef><Voices>{voice} {second} -1 -1</Voices></Bar>"
+            )
+            .unwrap();
+            let last = u8::from(extra_tone && (measure, part) == (1023, 6));
+            write!(
+                voices,
+                "<Voice id=\"{voice}\"><Beats>1 0 0 {last}</Beats></Voice>"
+            )
+            .unwrap();
+            if part == 6 {
+                write!(voices, "<Voice id=\"{second}\"><Beats>2</Beats></Voice>").unwrap();
+            }
+        }
+    }
+    let lower = stop(0, 59, "B")
+        .replace("<String>5", "<String>4")
+        .replace("<Octave>5", "<Octave>4")
+        .replace("<Octave>6", "<Octave>5");
+    let notes = format!(
+        "<Note id=\"0\"><Properties>{}</Properties></Note><Note id=\"1\"><Properties>{lower}</Properties></Note>",
+        stop(0, 64, "E")
+    );
+    let beats = concat!(
+        "<Beat id=\"0\"><Rhythm ref=\"0\"/><Dynamic>P</Dynamic><Notes>0</Notes></Beat>",
+        "<Beat id=\"1\"><Rhythm ref=\"0\"/><Dynamic>P</Dynamic><Notes>0 1</Notes></Beat>",
+        "<Beat id=\"2\"><Rhythm ref=\"1\"/><Dynamic>P</Dynamic></Beat>"
+    );
+    let rhythms = concat!(
+        "<Rhythm id=\"0\"><NoteValue>Quarter</NoteValue></Rhythm>",
+        "<Rhythm id=\"1\"><NoteValue>Whole</NoteValue></Rhythm>"
+    );
+    let score = mixed().replace("<Tracks>9 3</Tracks>", &format!("<Tracks>{order}</Tracks>"));
+    [
+        ("Tracks", guitars.as_str()),
+        ("MasterBars", masters.as_str()),
+        ("Bars", bars.as_str()),
+        ("Voices", voices.as_str()),
+        ("Beats", beats),
+        ("Rhythms", rhythms),
+        ("Notes", notes.as_str()),
+    ]
+    .into_iter()
+    .fold(score, |xml, (name, body)| with_list(xml, name, body))
+}
+
+#[test]
+fn mixed_chords_charge_one_written_event_and_each_tone_to_the_raw_limits() {
+    let tracks = inspect(&dense_mixed_quarters(false), SourceFormat::Gp7).unwrap();
+    let (events, tones) = tracks
+        .iter()
+        .flat_map(|track| &track.bars)
+        .flat_map(|bar| bar.beats.iter().chain(&bar.second_voice))
+        .fold((0, 0), |(events, tones), beat| {
+            (events + 1, tones + beat.notes.len())
+        });
+    assert_eq!((events, tones), (29_696, 35_840));
+    assert_eq!(events + tones, MAX_PROJECTION);
+    mixed_refuses(
+        &dense_mixed_quarters(true),
+        "gpProjectionLimit",
+        [7, 1, 1024, 2, 1],
+    );
 }

@@ -443,6 +443,12 @@ On Linux, choose **Import score…** and select a [supported GP8 electric guitar
 
 For a nine-string example with B0 on string 9, select fret 24 on that string. It sounds B2. [Raise string 9](#retune-an-electric-guitar) to C1 and choose **Keep the Fingering**. The same fret now sounds C3. Undo, redo, save and reopen the project to check the change.
 
+### Play the two notes of an imported chord
+
+Open the [GP7 chord exercise](../../tests/fixtures/import/ensemble/chords-gp7.gp) or the [GP8 chord exercise](../../tests/fixtures/import/ensemble/chords.gp) on Linux. Select the second guitar and **Voice 2**. On beat 2 of bar 1, change fret 3 on string 2 to fret 4. The open third string stays on the same beat. Select that open string and choose **Ghost note**. Play the passage and compare it with the unchanged chord in bar 2.
+
+In **Song**, review an export in each format. MIDI uses a quieter attack for the open G. MusicXML puts parentheses around its notehead. Each review describes the detail the file leaves out. Approve only the files you want to write.
+
 ## Write a score file
 
 In the native window, open **Song** and choose **Export score…**. [Try MIDI and MusicXML](../../docs/compatibility/score-export.md) on the same one-bar score. Review the destination, score revision and omissions before choosing **Export file**. The output folder is **Too Loud Exports** in your home directory. A project Save and a file export are separate actions. The regular browser preview cannot write these files.

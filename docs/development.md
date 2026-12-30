@@ -4,6 +4,8 @@
 
 ## Current checkpoint
 
+**30 December 2026 · Edit a chord on the second guitar.** Open a [two-voice exercise](compatibility/gp-ensemble.md) on Linux. Change one fret, mark the other note **Ghost note** and [export the score](compatibility/score-export.md). Compare the quieter attack in MIDI with the parentheses in MusicXML.
+
 **30 December 2026 · Hear a harmonic.** [Touch the first string at fret 7](compatibility/fretted-techniques.md). Compare it with the ordinary stopped pitch and try a ghost note and three picking speeds.
 
 **29 December 2026 · Write a local score file.** [Export a one-bar guitar score](compatibility/score-export.md) from the Song inspector. Inspect the sounding pitch in MIDI and the written pitch and three rests in MusicXML.

@@ -10,18 +10,21 @@ use serde::{
     de::{Error as _, IgnoredAny, SeqAccess, Visitor},
 };
 
-use crate::{Pitch, Stop, Value, protocol::object};
+use crate::{
+    Pitch, Stop, Value,
+    protocol::{Base, StepName, object},
+};
 
 use super::super::{
     Candidate, Issue, Location, Source,
     build::{
         BAR_LIMIT, ClefData, DynamicData, EDITABLE_EVENTS_PER_BAR, Fraction, GP_TRACK_LIMIT,
-        GpQualification, PartData, ScoreData, editor_measure_length,
+        GpQualification, NoteData, PartData, ScoreData, editor_measure_length,
     },
 };
 use super::{
     BASE_CAPABILITIES, MAX_PROJECTION,
-    preflight::{Beat, Gpif, Note, STANDARD_TUNING, references},
+    preflight::{Beat, Gpif, Note, STANDARD_TUNING, plain_paired_chord, references},
     problem,
 };
 
@@ -128,6 +131,7 @@ where
 enum Written {
     Tone(#[serde(deserialize_with = "object")] Tone),
     Rest(#[serde(deserialize_with = "object")] Rest),
+    Chord(#[serde(deserialize_with = "object")] Chord),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -146,6 +150,79 @@ struct Rest {
     rest: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Chord {
+    #[serde(deserialize_with = "chord_value")]
+    value: Value,
+    members: [ChordMemberObject; 2],
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+struct ChordMemberObject(#[serde(deserialize_with = "object")] ChordMember);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ChordMember {
+    #[serde(deserialize_with = "chord_stop")]
+    stop: Stop,
+    #[serde(deserialize_with = "chord_pitch")]
+    written: Pitch,
+}
+
+fn chord_value<'de, D: Deserializer<'de>>(input: D) -> Result<Value, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        base: Base,
+        dots: u8,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        tuplet: (),
+    }
+    let Fields {
+        base,
+        dots,
+        tuplet: (),
+    } = object(input)?;
+    Ok(Value {
+        base,
+        dots,
+        tuplet: None,
+    })
+}
+
+fn chord_stop<'de, D: Deserializer<'de>>(input: D) -> Result<Stop, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        string: u8,
+        fret: u8,
+    }
+    let Fields { string, fret } = object(input)?;
+    Ok(Stop { string, fret })
+}
+
+fn chord_pitch<'de, D: Deserializer<'de>>(input: D) -> Result<Pitch, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        step: StepName,
+        alteration: i8,
+        octave: i8,
+    }
+    let Fields {
+        step,
+        alteration,
+        octave,
+    } = object(input)?;
+    Ok(Pitch {
+        step,
+        alteration,
+        octave,
+    })
+}
+
 fn present_true<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
     if bool::deserialize(input)? {
         Ok(true)
@@ -159,9 +236,39 @@ impl Written {
         match self {
             Self::Tone(tone) => tone.value,
             Self::Rest(rest) => rest.value,
+            Self::Chord(chord) => chord.value,
         }
     }
+
+    fn tone_count(&self) -> usize {
+        match self {
+            Self::Rest(_) => 0,
+            Self::Tone(_) => 1,
+            Self::Chord(_) => 2,
+        }
+    }
+
+    fn tones(&self) -> [Option<(Stop, Pitch)>; 2] {
+        match self {
+            Self::Rest(_) => [None; 2],
+            Self::Tone(tone) => [Some((tone.stop, tone.written)), None],
+            Self::Chord(chord) => chord
+                .members
+                .each_ref()
+                .map(|member| Some((member.0.stop, member.0.written))),
+        }
+    }
+
+    fn allowed_in(&self, multipart: bool) -> bool {
+        !matches!(self, Self::Chord(chord) if !multipart || chord.value != QUARTER)
+    }
 }
+
+const QUARTER: Value = Value {
+    base: Base::Quarter,
+    dots: 0,
+    tuplet: None,
+};
 
 /// An otherwise unsupported additional lane keeps the stock GP refusal.
 pub(super) fn ineligible() -> Issue {
@@ -394,7 +501,8 @@ impl Proof {
                 return Err(at);
             }
             let (level, count) = dynamic.ok_or(at)?;
-            let written = check_part_budget(bars, voice_count, part_number, &mut budget)?;
+            let written =
+                check_part_budget(bars, voice_count, part_number, multipart, &mut budget)?;
             if count as usize != written || multipart && written > Staff::MAX_DYNAMICS {
                 return Err(at);
             }
@@ -456,7 +564,7 @@ fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Is
                     .iter()
                     .enumerate()
                     .map(|(beat_number, beat)| {
-                        source_beat(beat).map_err(|issue| {
+                        source_beat(beat, multipart).map_err(|issue| {
                             if multipart {
                                 issue.at(Location {
                                     element: beat_number as u32 + 1,
@@ -479,7 +587,7 @@ fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Is
                 lanes,
             };
             checked
-                .validate(bar_location(part, index, None))
+                .validate(bar_location(part, index, None), multipart)
                 .map_err(|location| {
                     if multipart {
                         ineligible().at(location)
@@ -492,20 +600,29 @@ fn source_bars(guitar: &Gpif, part: u16, multipart: bool) -> Result<Vec<Bar>, Is
         .collect()
 }
 
-fn source_beat(beat: &Beat) -> Result<Written, Issue> {
-    let tone = match beat.notes.as_slice() {
-        [] => None,
-        [note] => Some(source_tone(note)?),
-        _ => return Err(proof_issue(None)),
-    };
+fn source_beat(beat: &Beat, multipart: bool) -> Result<Written, Issue> {
     let value = beat.rhythm.written_value()?.0.into();
-    Ok(match tone {
-        Some((stop, written)) => Written::Tone(Tone {
-            value,
-            stop,
-            written,
-        }),
-        None => Written::Rest(Rest { value, rest: true }),
+    Ok(match beat.notes.as_slice() {
+        [] => Written::Rest(Rest { value, rest: true }),
+        [note] => {
+            let (stop, written) = source_tone(note)?;
+            Written::Tone(Tone {
+                value,
+                stop,
+                written,
+            })
+        }
+        [first, second] if multipart && value == QUARTER && plain_paired_chord(beat) => {
+            let member = |note| {
+                let (stop, written) = source_tone(note)?;
+                Ok(ChordMemberObject(ChordMember { stop, written }))
+            };
+            Written::Chord(Chord {
+                value,
+                members: [member(first)?, member(second)?],
+            })
+        }
+        _ => return Err(proof_issue(None)),
     })
 }
 
@@ -513,6 +630,7 @@ fn check_part_budget(
     bars: &[Bar],
     voice_count: usize,
     part: u16,
+    multipart: bool,
     budget: &mut Budget,
 ) -> Result<usize, Option<Location>> {
     let start = budget.written;
@@ -520,14 +638,20 @@ fn check_part_budget(
         if bar.lanes.len() != voice_count {
             return Err(Some(bar_location(part, index, None)));
         }
-        for lane in &bar.lanes {
+        for (voice, lane) in bar.lanes.iter().enumerate() {
             if lane.len() > WRITTEN_EVENT_LIMIT - budget.written {
                 return Err(None);
             }
-            let tones = lane
-                .iter()
-                .filter(|event| matches!(event, Written::Tone(_)))
-                .count();
+            let mut tones = 0;
+            for (ordinal, event) in lane.iter().enumerate() {
+                if !event.allowed_in(multipart) {
+                    return Err(Some(Location {
+                        element: ordinal as u32 + 1,
+                        ..bar_location(part, index, Some(voice as u8 + 1))
+                    }));
+                }
+                tones += event.tone_count();
+            }
             budget.add(lane.len(), tones).ok_or(None)?;
         }
     }
@@ -578,7 +702,7 @@ fn check_part(
     for (index, (bar, projected)) in bars.iter().zip(&data.bars).enumerate() {
         let location = bar_location(part_number, index, None);
         let length = bar
-            .validate(location)
+            .validate(location, multipart)
             .map_err(|at| Some(if multipart { at } else { location }))?;
         if bar.meter != [projected.beats, projected.beat_type] || projected.length != length.into()
         {
@@ -594,19 +718,13 @@ fn check_part(
                     ..bar_location(part_number, index, Some(voice))
                 };
                 let event = events.next().ok_or(Some(location))?;
-                let same_notes = match (written, event.notes.as_slice()) {
-                    (Written::Rest(_), []) => true,
-                    (Written::Tone(tone), [note]) => {
-                        note.location == location
-                            && note.stop == Some(tone.stop)
-                            && note.written == Some(tone.written)
-                            && note.sound.is_none()
-                            && note.mark.is_none()
-                            && !note.tie_start
-                            && !note.tie_stop
-                    }
-                    _ => false,
-                };
+                let same_notes = event.notes.len() == written.tone_count()
+                    && written.tones().into_iter().flatten().all(|(stop, pitch)| {
+                        event
+                            .notes
+                            .iter()
+                            .any(|note| matches_note(note, stop, pitch, location))
+                    });
                 let value = WrittenValue::try_from(written.value()).map_err(|_| Some(location))?;
                 let duration = value.length().value();
                 if !same_notes
@@ -615,6 +733,12 @@ fn check_part(
                     || event.length != duration.into()
                     || event.value != written.value()
                     || event.grace.is_some()
+                    || matches!(written, Written::Chord(_))
+                        && (!event.tremolo_bar_vibrato.is_clear()
+                            || event
+                                .notes
+                                .iter()
+                                .any(|note| !note.vibrato.is_clear() || note.bend.is_some()))
                 {
                     return Err(Some(location));
                 }
@@ -641,6 +765,16 @@ fn check_part(
         return Err(multipart.then_some(location));
     }
     Ok(())
+}
+
+fn matches_note(note: &NoteData, stop: Stop, written: Pitch, location: Location) -> bool {
+    note.location == location
+        && note.stop == Some(stop)
+        && note.written == Some(written)
+        && note.sound.is_none()
+        && note.mark.is_none()
+        && !note.tie_start
+        && !note.tie_stop
 }
 
 fn source_tone(note: &Note) -> Result<(Stop, Pitch), Issue> {
@@ -675,16 +809,27 @@ fn midi_at_stop(stop: Stop) -> Option<u8> {
 struct Span {
     start: i64,
     end: i64,
+    tones: [Option<HeldTone>; 2],
+    element: u32,
+}
+
+#[derive(Clone, Copy)]
+struct HeldTone {
     string: u8,
     midi: u8,
-    element: u32,
+}
+
+impl HeldTone {
+    fn conflicts(self, other: Self) -> bool {
+        self.string == other.string || self.midi == other.midi
+    }
 }
 
 impl Bar {
     /// Source qualification and host allocation use the same exact, half-open
     /// spans. Disjoint ordered lanes allow a single merge across both streams.
     /// One voice may be silent for the bar, but not both.
-    fn validate(&self, location: Location) -> Result<Rational, Location> {
+    fn validate(&self, location: Location, multipart: bool) -> Result<Rational, Location> {
         KeySignature::new(self.key).map_err(|_| location)?;
         let length = TimeSignature::new(self.meter[0], self.meter[1])
             .map_err(|_| location)?
@@ -704,6 +849,7 @@ impl Bar {
                 voice: 1,
                 ..location
             },
+            multipart,
         )?;
         let second_location = Location {
             voice: 2,
@@ -711,7 +857,7 @@ impl Bar {
         };
         let second = match additional {
             [] => Vec::new(),
-            [second] => spans(second, limit, second_location)?,
+            [second] => spans(second, limit, second_location, multipart)?,
             _ => return Err(location),
         };
         if first.is_empty() && second.is_empty() {
@@ -720,15 +866,25 @@ impl Bar {
         let mut left = first.iter().peekable();
         let mut right = second.iter().peekable();
         while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
-            if a.start < b.end && b.start < a.end && (a.string == b.string || a.midi == b.midi) {
+            if a.start < b.end
+                && b.start < a.end
+                && a.tones.into_iter().flatten().any(|left| {
+                    b.tones
+                        .into_iter()
+                        .flatten()
+                        .any(|right| left.conflicts(right))
+                })
+            {
                 return Err(Location {
                     element: b.element,
                     ..second_location
                 });
             }
-            if a.end <= b.end {
+            let (left_end, right_end) = (a.end, b.end);
+            if left_end <= right_end {
                 left.next();
-            } else {
+            }
+            if right_end <= left_end {
                 right.next();
             }
         }
@@ -736,8 +892,14 @@ impl Bar {
     }
 }
 
-/// Every event takes its written time. Only a tone holds a string and a key.
-fn spans(lane: &[Written], limit: i64, lane_location: Location) -> Result<Vec<Span>, Location> {
+/// Every event takes its written time once. The entire attack holds its strings
+/// and sounding keys together for that half-open interval.
+fn spans(
+    lane: &[Written],
+    limit: i64,
+    lane_location: Location,
+    multipart: bool,
+) -> Result<Vec<Span>, Location> {
     if lane.len() > EDITABLE_EVENTS_PER_BAR {
         return Err(lane_location);
     }
@@ -749,7 +911,7 @@ fn spans(lane: &[Written], limit: i64, lane_location: Location) -> Result<Vec<Sp
             ..lane_location
         };
         let value = WrittenValue::try_from(written.value()).map_err(|_| location)?;
-        if value.tuplet().is_some() || value.dots() > 2 {
+        if !written.allowed_in(multipart) || value.tuplet().is_some() || value.dots() > 2 {
             return Err(location);
         }
         let end = start
@@ -758,16 +920,29 @@ fn spans(lane: &[Written], limit: i64, lane_location: Location) -> Result<Vec<Sp
         if end > limit {
             return Err(location);
         }
-        if let Written::Tone(tone) = written {
-            let midi = midi_at_stop(tone.stop).ok_or(location)?;
-            if tone.written.spelled().ok_or(location)?.midi() != midi + 12 {
+        if written.tone_count() > 0 {
+            let mut held = [None; 2];
+            for (slot, (stop, written)) in
+                held.iter_mut().zip(written.tones().into_iter().flatten())
+            {
+                let midi = midi_at_stop(stop).ok_or(location)?;
+                if written.spelled().ok_or(location)?.midi() != midi + 12 {
+                    return Err(location);
+                }
+                *slot = Some(HeldTone {
+                    string: stop.string,
+                    midi,
+                });
+            }
+            if let [Some(first), Some(second)] = held
+                && first.conflicts(second)
+            {
                 return Err(location);
             }
             spans.push(Span {
                 start,
                 end,
-                string: tone.stop.string,
-                midi,
+                tones: held,
                 element: location.element,
             });
         }

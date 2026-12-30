@@ -673,7 +673,17 @@ fn measure(
                     || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.mark.is_some())));
             let tied_chord = beat.notes.iter().any(|note| note.tie.is_some())
                 || raw.is_some_and(|beat| beat.notes.iter().any(|note| note.tie.is_present()));
-            let by_string = marked_chord
+            let paired_chord = paired && beat.notes.len() == 2;
+            if paired_chord
+                && beat
+                    .notes
+                    .iter()
+                    .any(|note| note.accidental > 6 || note.transition.is_some())
+            {
+                return Err(disagrees().at(location));
+            }
+            let by_string = paired_chord
+                || marked_chord
                 || tied_chord
                 || written_vibrato
                 || written_transitions
@@ -783,6 +793,9 @@ fn measure(
                     "<notations><technical><string>{}</string><fret>{}</fret></technical></notations></note>",
                     note.string, note.fret
                 );
+            }
+            if paired_chord && source_by_string.iter().any(Option::is_some) {
+                return Err(disagrees().at(location));
             }
         }
     }

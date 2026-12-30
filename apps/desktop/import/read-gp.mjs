@@ -413,13 +413,14 @@ function projectTrack(
           const location = { ...measure, voice: lane.index + 1, element: index + 1 };
           count(1 + beat.notes.length, location);
           insist(beat.graceType === 0, "GP grace notes are outside the projected profile.", location);
+          const pairedChord = paired && score.tracks.length > 1 && beat.notes.length === 2;
           if (paired || transitionOwners || bendOwners) {
             insist(
               beat.voice === lane &&
                 beat.index === index &&
                 !beat.isEmpty &&
                 beat.isRest === (beat.notes.length === 0) &&
-                (!paired || (beat.notes.length <= 1 && rememberOwner(beat, pairOwners.beats))) &&
+                (!paired || ((beat.notes.length <= 1 || pairedChord) && rememberOwner(beat, pairOwners.beats))) &&
                 !beat.slashed &&
                 !beat.deadSlapped &&
                 !beat.vibrato &&
@@ -477,6 +478,30 @@ function projectTrack(
               ? [beat.displayStart, beat.displayDuration, beat.playbackStart, beat.playbackDuration]
               : undefined;
           const level = beat.dynamics;
+          if (pairedChord) {
+            const previous = lane.beats[index - 1];
+            const start = previous ? previous.displayStart + previous.displayDuration : 0;
+            const [first, second] = beat.notes;
+            insist(
+              beat.duration === 4 &&
+                beat.dots === 0 &&
+                !beat.hasTuplet &&
+                Number.isSafeInteger(start) &&
+                start >= 0 &&
+                ticks[0] === start &&
+                ticks[1] === 960 &&
+                ticks[2] === start &&
+                ticks[3] === 960 &&
+                Number.isInteger(level) &&
+                level >= 0 &&
+                level <= 7 &&
+                first !== second &&
+                first.string !== second.string &&
+                first.realValue !== second.realValue,
+              "The paired GP reader needs two distinct tones on an ordinary quarter attack.",
+              location,
+            );
+          }
           if (transitionsVibrato) {
             const start = index * 960;
             insist(
@@ -559,6 +584,28 @@ function projectTrack(
                 staccato: note.isStaccato,
                 accentuated: note.accentuated,
               };
+              if (pairedChord) {
+                const expected = staff.tuning[projection.string - 1] + staff.capo + projection.fret;
+                insist(
+                  Number.isInteger(projection.string) &&
+                    Number.isInteger(projection.fret) &&
+                    projection.fret >= 0 &&
+                    projection.fret <= 24 &&
+                    projection.sounding === expected &&
+                    projection.written === expected + 12 &&
+                    Number.isInteger(projection.accidental) &&
+                    projection.accidental >= 0 &&
+                    projection.accidental <= 6 &&
+                    !isTied(note) &&
+                    !projection.letRing &&
+                    !projection.palmMute &&
+                    !projection.dead &&
+                    !projection.staccato &&
+                    !projection.accentuated,
+                  "The paired GP reader changed the stop, pitch or technique of a quarter chord member.",
+                  location,
+                );
+              }
               if (bendOwners) {
                 insist(
                   note.beat === beat &&

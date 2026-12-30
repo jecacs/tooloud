@@ -137,7 +137,7 @@ function written(page: Page) {
   );
 }
 
-function assertLayout(page: Page) {
+function assertLayout(page: Page, chords = false) {
   expect(page.score.parts.map(({ staves }) => staves.length)).toEqual([1, 1]);
   expect(page.score.measures.map(({ number, meter }) => [number, meter])).toEqual([
     [1, { beats: 4, unit: 4 }],
@@ -165,7 +165,7 @@ function assertLayout(page: Page) {
   }
   const events = written(page);
   expect(new Set(events.map(({ event }) => event)).size).toBe(42);
-  expect(new Set(events.flatMap(({ tone }) => tone.map(({ note }) => note))).size).toBe(40);
+  expect(new Set(events.flatMap(({ tone }) => tone.map(({ note }) => note))).size).toBe(chords ? 46 : 40);
 }
 
 function openingNote(page: Page, voice: 1 | 2, number = 1) {
@@ -292,7 +292,7 @@ async function offlineOutput(window: BrowserWindow) {
   });
 }
 
-async function play(window: BrowserWindow, score: Page, { unison = false, refretted = false } = {}) {
+async function play(window: BrowserWindow, score: Page, { unison = false, refretted = false, chords = false } = {}) {
   await window.settle();
   const [response] = await Promise.all([
     from(window, "/session", "preview"),
@@ -304,7 +304,7 @@ async function play(window: BrowserWindow, score: Page, { unison = false, refret
     { number: 1, start: 0, end: 96_000 },
     { number: 2, start: 96_000, end: 192_000 },
   ]);
-  expect(preview.holds).toHaveLength(40);
+  expect(preview.holds).toHaveLength(chords ? 46 : 40);
   for (const [track, part] of score.score.parts.entries()) {
     const expected: PreviewHold[] = [];
     const hold = (start: number, end: number, key: number) => ({ part: part.part, key, velocity: 80, start, end });
@@ -313,12 +313,17 @@ async function play(window: BrowserWindow, score: Page, { unison = false, refret
       if (track === 1 && start === 0 && unison) pitches[0] = 67;
       expected.push(...pitches.map((key, eighth) => hold(start + eighth * 12_000, start + (eighth + 1) * 12_000, key)));
       if (track === 1) {
-        expected.push(hold(start + 18_000, start + 24_000, refretted && start === 0 ? 63 : 62));
+        expected.push(hold(start + 18_000, start + 24_000, !chords && refretted && start === 0 ? 63 : 62));
         expected.push(
-          hold(start + 24_000, start + 48_000, 62),
+          hold(start + 24_000, start + 48_000, chords && refretted && start === 0 ? 63 : 62),
           hold(start + 48_000, start + 72_000, 62),
           hold(start + 72_000, start + 96_000, 62),
         );
+        if (chords) {
+          for (const onset of [24_000, 48_000, 72_000]) {
+            expected.push(hold(start + onset, start + onset + 24_000, 55));
+          }
+        }
       }
     }
     expect(preview.holds.filter((hold) => hold.part === part.part)).toEqual(expect.arrayContaining(expected));
@@ -530,6 +535,148 @@ test.each([
     await selectVoiceTwo(fresh);
     await linkedAttack(fresh, 4, new RegExp(`${raised.source}5`), new RegExp(`sounds ${raised.source}4`));
     await play(fresh, restored.page, { refretted: true });
+    expect(fresh.complaints).toEqual([]);
+  } finally {
+    try {
+      await desk?.end();
+    } finally {
+      if (previous === undefined) delete process.env.TOO_LOUD_PREVIEW_LIBRARY;
+      else process.env.TOO_LOUD_PREVIEW_LIBRARY = previous;
+      await rm(library, { recursive: true, force: true });
+    }
+  }
+});
+
+async function linkedChord(window: BrowserWindow, fret: number, raised = false) {
+  const opening = await linkedAttack(window, 3, /D5/, /sounds D4/);
+  const frets = await window.frets();
+  const low = frets.find(
+    ({ x, y, text }) =>
+      text === "0" && x > opening.fretInk.x && y > opening.fretInk.y + 3 && y < opening.fretInk.y + 30,
+  );
+  if (!low) throw new Error("Missing the first chord's open third string.");
+  const high = frets.find(
+    ({ x, y, text }) => Math.abs(x - low.x) < 3 && Math.abs(y - opening.fretInk.y) < 3 && text === String(fret),
+  );
+  if (!high) throw new Error("Missing the first chord's second string.");
+  const heads = (await window.heads()).filter(({ x }) => Math.abs(x - low.x) < 3).sort((a, b) => a.y - b.y);
+  const [d, g] = heads.slice(-2);
+  if (!d || !g) throw new Error("Missing the first chord's written pitches.");
+  for (const [head, tab, pitch] of [
+    [d, high, raised ? /(?:D♯|E♭)5, sounds (?:D♯|E♭)4, string 2 fret 4/ : /D5, sounds D4, string 2 fret 3/],
+    [g, low, /G4, sounds G3, string 3 fret 0/],
+  ] as const) {
+    for (const ink of [head, tab]) {
+      await window.click(ink);
+      const caret = await window.text();
+      expect(caret).toMatch(/^Bar 1, beat 2\b/);
+      expect(caret).toMatch(pitch);
+      expect(caret).toMatch(/quarter$/);
+      expect(await voice(window, 2).getAttribute("aria-current")).toBe("true");
+      const selection = await window.marks("selection");
+      expect(selection).toHaveLength(2);
+      expect(selection.some((point) => near(point, head))).toBe(true);
+      expect(selection.some((point) => near(point, tab))).toBe(true);
+    }
+  }
+  return high;
+}
+
+test.each([
+  { name: "chords-gp7.gp", major: 7, version: "7.2" },
+  { name: "chords.gp", major: 8, version: "8.0.0" },
+])("edits one chord member through staff and TAB and reopens $name", async ({ name, major, version }) => {
+  const library = await mkdtemp(join(tmpdir(), "too-loud-import-chords-"));
+  const previous = process.env.TOO_LOUD_PREVIEW_LIBRARY;
+  process.env.TOO_LOUD_PREVIEW_LIBRARY = library;
+  let desk: Desk | undefined;
+  try {
+    desk = await Desk.start();
+    const window = await desk.open(viewport);
+    await offlineOutput(window);
+    const bytes = await readFile(new URL(`../../../tests/fixtures/import/ensemble/${name}`, import.meta.url));
+    const { report, token } = await inspect(window, name, bytes);
+    expect(report, await review(window).innerText()).toMatchObject({
+      editable: true,
+      fatal: 0,
+      source: { format: `gp${major}`, version, displayName: name },
+    });
+    const [response] = await Promise.all([from(window, "/session/import", "importAccept"), approve(window).click()]);
+    const { page: initial, receipt } = await answer<ImportAccepted>(response);
+    if (!initial) throw new Error("Missing the approved chord score.");
+    expect(receipt.token).toBe(token);
+    await window.settle();
+    assertLayout(initial, true);
+    await play(window, initial, { chords: true });
+    await selectTrackTwo(window);
+    await selectVoiceTwo(window);
+    const high = await linkedChord(window, 3);
+
+    const writtenEvents = written(initial);
+    const first = writtenEvents.find(
+      ({ track, bar, voice, onset }) => track === 2 && bar === 1 && voice === 2 && onset === "1",
+    );
+    const target = first?.tone.find(({ stop }) => stop?.string === 2);
+    if (!first || !target) throw new Error("Missing the approved D5.");
+    expect(first.tone.map(({ midi, stop }) => [midi, stop]).sort((a, b) => Number(a[0]) - Number(b[0]))).toEqual([
+      [55, { string: 3, fret: 0 }],
+      [62, { string: 2, fret: 3 }],
+    ]);
+    await window.click(high);
+    const [editResponse, edit] = await Promise.all([from(window, "/session", "submit"), window.change("4")]);
+    expect(editResponse.request().postDataJSON().intent.action).toEqual({
+      do: "edit",
+      edits: [{ do: "changeFret", note: target.note, stop: { string: 2, fret: 4 } }],
+    });
+    expect(edit.reply).toMatchObject({ result: "done", change: { kind: "edited" } });
+    const edited = written(edit.page);
+    const unchanged = (events: typeof edited) =>
+      events.map(({ tone, ...event }) => ({
+        ...event,
+        tone: tone.filter(({ note }) => note !== target.note),
+      }));
+    expect(unchanged(edited)).toEqual(unchanged(writtenEvents));
+    expect(
+      edited.find(({ event }) => event === first.event)?.tone.find(({ note }) => note === target.note),
+    ).toMatchObject({
+      midi: 63,
+      stop: { string: 2, fret: 4 },
+    });
+    await linkedChord(window, 4, true);
+    await play(window, edit.page, { chords: true, refretted: true });
+    expect(written(await history(window, "Undo"))).toEqual(writtenEvents);
+    const redone = await history(window, "Redo");
+    expect(written(redone)).toEqual(edited);
+    if (evidence) await window.page.screenshot({ path: join(evidence, `chords-gp${major}-edited.png`) });
+
+    const saved = await project(window, "save", () => button(window, "Save project").click());
+    if (saved.kind !== "saved") throw new Error("Missing the saved chord score.");
+    expect(saved.project.dirty).toBe(false);
+    await button(window, /^Project library, Project \d+ · Saved$/).click();
+    expect(await project(window, "closeProject", () => button(window, "Close project…").click())).toEqual({
+      kind: "closed",
+      session: initial.score.session,
+    });
+    expect(window.complaints).toEqual([]);
+    await window.page.close();
+
+    const fresh = await desk.open(viewport);
+    await offlineOutput(fresh);
+    await button(fresh, /^Project library,/).click();
+    const restored = await project(fresh, "open", () => button(fresh, `Open Project ${saved.project.id}`).click());
+    if (restored.kind !== "opened") throw new Error("Missing the reopened chord score.");
+    expect(restored.page.score.session).not.toBe(initial.score.session);
+    expect([restored.page.canUndo, restored.page.canRedo]).toEqual([false, false]);
+    const music = (page: Page) =>
+      written(page).map(({ event: _, tone, ...place }) => ({
+        ...place,
+        tone: tone.map(({ note: _note, ...facts }) => facts),
+      }));
+    expect(music(restored.page)).toEqual(music(redone));
+    await selectTrackTwo(fresh);
+    await selectVoiceTwo(fresh);
+    await linkedChord(fresh, 4, true);
+    await play(fresh, restored.page, { chords: true, refretted: true });
     expect(fresh.complaints).toEqual([]);
   } finally {
     try {

@@ -231,12 +231,12 @@ impl MixedLimits {
         }
         self.written = self
             .written
-            .checked_add(beat.notes.len().max(1))
+            .checked_add(1)
             .filter(|&written| written <= pair::WRITTEN_EVENT_LIMIT)
             .ok_or_else(|| {
                 problem(
                     "gpProjectionLimit",
-                    "The paired GP score expands to too many written tones and rests.",
+                    "The paired GP score expands to too many written events, including rests.",
                 )
             })?;
         let dynamics = &mut self.dynamics[usize::from(location.part) - 1];
