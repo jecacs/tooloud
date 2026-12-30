@@ -7,9 +7,9 @@
 use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
-    Alteration, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato, LocalOffset, NoteValue,
-    Rational, SongMetadata, SpelledPitch, Step, TransitionKind, TupletRatio, ValueError,
-    WrittenValue,
+    Alteration, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato, HarmonicProjection,
+    LocalOffset, NoteValue, Rational, SongMetadata, SpelledPitch, Step, TransitionKind,
+    TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
     DeserializeSeed, Error as _, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
@@ -544,6 +544,11 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub(crate) fn is_local_technique(&self) -> bool {
+        matches!(self, Self::SetArticulation(edit)
+            if FrettedArticulation::from(edit.articulation).requires_playable_stop())
+    }
+
     pub(crate) fn is_bar_context(&self) -> bool {
         matches!(
             self,
@@ -955,6 +960,12 @@ pub enum Articulation {
     Accent,
     HeavyAccent,
     Tenuto,
+    Ghost,
+    NaturalHarmonic,
+    ArtificialHarmonic,
+    TremoloEighth,
+    TremoloSixteenth,
+    TremoloThirtySecond,
 }
 
 impl From<FrettedArticulation> for Articulation {
@@ -965,6 +976,12 @@ impl From<FrettedArticulation> for Articulation {
             FrettedArticulation::Accent => Self::Accent,
             FrettedArticulation::HeavyAccent => Self::HeavyAccent,
             FrettedArticulation::Tenuto => Self::Tenuto,
+            FrettedArticulation::Ghost => Self::Ghost,
+            FrettedArticulation::NaturalHarmonic => Self::NaturalHarmonic,
+            FrettedArticulation::ArtificialHarmonic => Self::ArtificialHarmonic,
+            FrettedArticulation::TremoloEighth => Self::TremoloEighth,
+            FrettedArticulation::TremoloSixteenth => Self::TremoloSixteenth,
+            FrettedArticulation::TremoloThirtySecond => Self::TremoloThirtySecond,
         }
     }
 }
@@ -977,6 +994,12 @@ impl From<Articulation> for FrettedArticulation {
             Articulation::Accent => Self::Accent,
             Articulation::HeavyAccent => Self::HeavyAccent,
             Articulation::Tenuto => Self::Tenuto,
+            Articulation::Ghost => Self::Ghost,
+            Articulation::NaturalHarmonic => Self::NaturalHarmonic,
+            Articulation::ArtificialHarmonic => Self::ArtificialHarmonic,
+            Articulation::TremoloEighth => Self::TremoloEighth,
+            Articulation::TremoloSixteenth => Self::TremoloSixteenth,
+            Articulation::TremoloThirtySecond => Self::TremoloThirtySecond,
         }
     }
 }
@@ -1467,6 +1490,9 @@ pub struct NoteView {
     /// A named articulation of this ordinary fretted note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub articulation: Option<Articulation>,
+    /// Performed pitch and capo-relative touch of a validated harmonic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harmonic: Option<Harmonic>,
     /// The written vibrato strength of this ordinary fretted note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vibrato: Option<Vibrato>,
@@ -1499,6 +1525,24 @@ pub struct NoteView {
     pub transition_candidate: Option<TransitionCandidate>,
     pub percussion: Option<String>,
     pub diagnostics: Vec<String>,
+}
+
+/// Read-only harmonic projection. The note's pitch and stop describe its base.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct Harmonic {
+    /// Performed MIDI key.
+    pub key: u8,
+    /// Fret at which to touch the string, relative to the capo.
+    pub touch: u8,
+}
+
+impl From<HarmonicProjection> for Harmonic {
+    fn from(harmonic: HarmonicProjection) -> Self {
+        Self {
+            key: harmonic.key(),
+            touch: harmonic.touch().get(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

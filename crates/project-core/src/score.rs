@@ -23,7 +23,7 @@ use crate::media::bounded;
 use crate::{
     EventId, Fingering, FrettedBend, FrettedTransition, GraceEventId, InstrumentAssignment,
     KeySignature, LocalOffset, MeasureId, MeasurePosition, NoteId, OrdinaryLength, PartId,
-    PercussionSoundId, SpelledPitch, StaffId, StructureError, Transposition, ValueError,
+    PercussionSoundId, Rational, SpelledPitch, StaffId, StructureError, Transposition, ValueError,
     WrittenValue,
 };
 
@@ -382,6 +382,8 @@ impl Tie {
             (_, TiePitch::Vibrato) => Err(StructureError::VibratoTie(self.to)),
             (TiePitch::Bend, _) => Err(StructureError::BendTie(self.from)),
             (_, TiePitch::Bend) => Err(StructureError::BendTie(self.to)),
+            (TiePitch::Articulation, _) => Err(StructureError::ArticulationTie(self.from)),
+            (_, TiePitch::Articulation) => Err(StructureError::ArticulationTie(self.to)),
             (TiePitch::Percussion, _) | (_, TiePitch::Percussion) => {
                 Err(StructureError::PercussionTie {
                     from: self.from,
@@ -414,6 +416,7 @@ pub(crate) enum TiePitch {
     Dead,
     Vibrato,
     Bend,
+    Articulation,
 }
 
 /// Where one note of a tie sits: its measure, the length that measure holds,
@@ -498,7 +501,7 @@ impl Score {
     ///
     /// Returns [`StructureError::TooManyTies`] for more than
     /// [`MAX_TIES`](Self::MAX_TIES) ties. Tie compatibility (existence, voice,
-    /// pitch equivalence, absence of Dead endpoints, adjacency and
+    /// pitch equivalence, compatibility of endpoint marks, adjacency and
     /// non-ambiguity) is validated when the
     /// [`Project`](crate::Project) is built.
     pub fn with_ties(self, ties: impl IntoIterator<Item = Tie>) -> Result<Self, StructureError> {
@@ -1149,6 +1152,13 @@ impl Event {
         self.tremolo_bar_vibrato.is_none() || self.supports_tremolo_bar_vibrato()
     }
 
+    pub(crate) fn short_tremolo_picking_note(&self) -> Option<NoteId> {
+        self.notes()
+            .iter()
+            .find(|note| !note.has_enough_time_for_tremolo_picking(self.length()))
+            .map(Note::id)
+    }
+
     pub(crate) fn tie_tone(&self, note: &Note) -> TieTone {
         TieTone {
             pitch: note.tie_pitch(),
@@ -1219,7 +1229,11 @@ pub(crate) fn supports_tremolo_bar_vibrato(notes: impl IntoIterator<Item = NoteC
         let NoteContent::Fretted(note) = content else {
             return false;
         };
-        if note.bend().is_some() {
+        if note.bend().is_some()
+            || note
+                .articulation()
+                .is_some_and(FrettedArticulation::requires_playable_stop)
+        {
             return false;
         }
         sounding |= note.articulation() != Some(FrettedArticulation::Dead);
@@ -1240,6 +1254,49 @@ pub enum FrettedArticulation {
     HeavyAccent,
     /// A tenuto mark.
     Tenuto,
+    /// A pitched ghost note, played more quietly.
+    Ghost,
+    /// A natural harmonic at a supported relative touch fret.
+    NaturalHarmonic,
+    /// A stopped note with an octave harmonic touched twelve frets higher.
+    ArtificialHarmonic,
+    /// Tremolo picking at eighth-note intervals.
+    TremoloEighth,
+    /// Tremolo picking at sixteenth-note intervals.
+    TremoloSixteenth,
+    /// Tremolo picking at thirty-second-note intervals.
+    TremoloThirtySecond,
+}
+
+impl FrettedArticulation {
+    /// Reports whether the mark needs a playable stop and excludes ties and
+    /// event-wide tremolo-bar vibrato.
+    pub const fn requires_playable_stop(self) -> bool {
+        self.is_harmonic()
+            || matches!(
+                self,
+                Self::Ghost
+                    | Self::TremoloEighth
+                    | Self::TremoloSixteenth
+                    | Self::TremoloThirtySecond
+            )
+    }
+
+    /// Reports whether this mark derives a harmonic target from the stop.
+    pub const fn is_harmonic(self) -> bool {
+        matches!(self, Self::NaturalHarmonic | Self::ArtificialHarmonic)
+    }
+
+    /// Returns the spacing between picked attacks in exact quarter notes.
+    pub fn tremolo_interval(self) -> Option<Rational> {
+        let denominator = match self {
+            Self::TremoloEighth => 2,
+            Self::TremoloSixteenth => 4,
+            Self::TremoloThirtySecond => 8,
+            _ => return None,
+        };
+        Rational::new(1, denominator).ok()
+    }
 }
 
 /// Strength of written vibrato on a fretted tone or a whole fretted attack.
@@ -1316,7 +1373,8 @@ impl FrettedNote {
     }
 
     /// Sets or clears the articulation in raw note content. Project validation
-    /// requires an ordinary event with at most one mark and rejects tied Dead notes.
+    /// requires an ordinary event with at most one mark. Dead, Ghost, harmonics
+    /// and tremolo picking cannot be tied.
     pub const fn with_articulation(self, articulation: Option<FrettedArticulation>) -> Self {
         Self {
             articulation,
@@ -1554,6 +1612,7 @@ impl Note {
         match self.content {
             NoteContent::Fretted(note) => match note.articulation() {
                 Some(FrettedArticulation::Dead) => TiePitch::Dead,
+                Some(mark) if mark.requires_playable_stop() => TiePitch::Articulation,
                 _ if note.vibrato().is_some() => TiePitch::Vibrato,
                 _ if note.bend().is_some() => TiePitch::Bend,
                 _ => TiePitch::Pitched(note.sounding().midi()),
@@ -1561,6 +1620,15 @@ impl Note {
             NoteContent::Pitched(note) => TiePitch::Pitched(note.sounding().midi()),
             NoteContent::Percussion(_) => TiePitch::Percussion,
         }
+    }
+
+    pub(crate) fn has_enough_time_for_tremolo_picking(&self, length: OrdinaryLength) -> bool {
+        let NoteContent::Fretted(tone) = self.content() else {
+            return true;
+        };
+        tone.articulation()
+            .and_then(FrettedArticulation::tremolo_interval)
+            .is_none_or(|interval| length.value() > interval)
     }
 
     /// Returns the percussion sound identity, or `None` for pitched notes.

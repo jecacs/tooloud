@@ -14,6 +14,7 @@ import type {
   Pitch,
   RepeatSection,
   ScoreWindow,
+  SingleNoteArticulation,
   StaffView,
   Stop,
   TransitionCandidate,
@@ -21,7 +22,16 @@ import type {
   View,
   WrittenValue,
 } from "@too-loud/notation-adapter";
-import { isBend, isStandardBass, isTransitionKind, validScoreBends } from "@too-loud/notation-adapter";
+import {
+  harmonicTarget,
+  isBend,
+  isSingleNoteArticulation,
+  isStandardBass,
+  isTransitionKind,
+  validPickingDuration,
+  validScoreBends,
+  validScoreFrettedTechniques,
+} from "@too-loud/notation-adapter";
 import { type PlaybackState, Player } from "../playback/player.ts";
 import {
   DEFAULT_PREVIEW_SPEED,
@@ -67,6 +77,9 @@ import {
   type StructureAction,
   type Submitted,
 } from "../session/protocol.ts";
+
+export { isPassageTechnique } from "../session/protocol.ts";
+
 import { savedVersionReads } from "../session/saved-version-reads.ts";
 import type { ScoreExportFormat } from "../session/score-export.ts";
 
@@ -209,6 +222,9 @@ interface BarDecision {
 
 type Authority = Pick<ScoreWindow, "session" | "revision">;
 type TechniqueEdit = Extract<Edit, { do: "setLetRing" | "setPalmMute" | "setArticulation" }>;
+type LocalTechniqueEdit = Extract<TechniqueEdit, { do: "setArticulation" }> & {
+  readonly articulation: SingleNoteArticulation;
+};
 interface VibratoGesture {
   readonly do: "vibrato";
   readonly note: Name;
@@ -251,7 +267,21 @@ export const TECHNIQUES = {
   accent: "Accent",
   heavyAccent: "Heavy accent",
   tenuto: "Tenuto",
+  ghost: "Ghost note",
+  naturalHarmonic: "Natural harmonic",
+  artificialHarmonic: "Artificial harmonic",
+  tremoloEighth: "Tremolo picking, eighths",
+  tremoloSixteenth: "Tremolo picking, sixteenths",
+  tremoloThirtySecond: "Tremolo picking, thirty-seconds",
 } as const satisfies Record<TechniqueKind, string>;
+
+export function isLocalFrettedTechnique(kind: TechniqueKind): kind is SingleNoteArticulation {
+  return isSingleNoteArticulation(kind);
+}
+
+function isLocalTechniqueEdit(gesture: Gesture): gesture is LocalTechniqueEdit {
+  return gesture.do === "setArticulation" && isLocalFrettedTechnique(gesture.articulation);
+}
 
 export const VIBRATO = {
   slight: "Slight vibrato",
@@ -447,6 +477,21 @@ interface PassageSubmission {
   waiting: boolean;
   answer: Submitted | CallError | null;
 }
+
+interface TechniqueSubmission {
+  readonly before: EditorState;
+  readonly edit: LocalTechniqueEdit;
+  readonly intent: Intent;
+  readonly request: PageRequest;
+  readonly ownsPlace: () => boolean;
+  observedRevision: string;
+  pending: number;
+  tentativeRefusal: string | null;
+}
+
+const TECHNIQUE_WAIT = "Wait for the current technique edit to finish.";
+const TECHNIQUE_UNKNOWN =
+  "The technique edit result is unknown. Press Enter to check and retry, or Escape to check without submitting.";
 
 type DocumentBlock = { readonly kind: "passage" | "restore" | "other"; readonly message: string };
 
@@ -730,6 +775,7 @@ export class Editor {
   #inputOwner = Symbol();
   #vibratoSubmitting = false;
   #transitionSubmitting = false;
+  #techniqueSubmission: TechniqueSubmission | null = null;
   #paintedOwners = new WeakMap<ScoreWindow, symbol>();
   #queue: Promise<void> = Promise.resolve();
   /** Ends the open question. Null leaves the matter as it is. */
@@ -2463,6 +2509,7 @@ export class Editor {
   }
 
   #inputBlock(action: string, allowRetired = false, allowedPending = 0): string | null {
+    if (this.#techniqueSubmission) return this.#pending > 0 ? TECHNIQUE_WAIT : TECHNIQUE_UNKNOWN;
     if (this.#passageSubmission) return passageWait(this.#passageSubmission);
     if (this.#barSubmission) return "Check the previous bar action before continuing.";
     if (this.#barOwnerRetired && !allowRetired) return this.#closedBarsMessage();
@@ -2476,6 +2523,7 @@ export class Editor {
   #projectBlock(
     allowed: ProjectFlow["status"] | "dialogDraft" | "projectOpen" | "scoreExport" = "ready",
   ): string | null {
+    if (this.#techniqueSubmission) return this.#pending > 0 ? TECHNIQUE_WAIT : TECHNIQUE_UNKNOWN;
     if (this.#scoreExport.state() && allowed !== "scoreExport") return "Finish the open score export first.";
     if (this.#project.status === "restoreUnavailable") return RESTORE_UNAVAILABLE;
     if ((this.#restore || this.#project.status === "retryRestore") && allowed !== "retryRestore")
@@ -2768,6 +2816,7 @@ export class Editor {
       page?.project &&
       (!this.#documents || validDocumentPage(page)) &&
       validScoreBends(page.score) &&
+      validScoreFrettedTechniques(page.score) &&
       validRepeatWindow(page.score) &&
       repeatWindowsAgree(current.score, page.score) &&
       (!current.project || current.project.id === page.project.id) &&
@@ -3017,6 +3066,7 @@ export class Editor {
     if (this.#state?.barDecision || this.#answer) return "Finish or cancel the open score decision first.";
     if (this.#vibratoSubmitting) return "Wait for the current vibrato edit to finish.";
     if (this.#transitionSubmitting) return "Wait for the current transition edit to finish.";
+    if (this.#techniqueSubmission) return this.#pending > 0 ? TECHNIQUE_WAIT : TECHNIQUE_UNKNOWN;
     if (this.#importDecision) return "Check the pending import result first.";
     if (this.#project.busy || this.#sectionReading || this.#voiceReading)
       return "Wait for the current score action to finish.";
@@ -3121,6 +3171,7 @@ export class Editor {
       throw new Error("The score did not return the new blank bass.");
     if (!validPageBassClaims(page)) throw new Error("The score returned an invalid bass projection.");
     if (!validScoreBends(page.score)) throw new Error("The score returned invalid bends.");
+    if (!validScoreFrettedTechniques(page.score)) throw new Error("The score returned invalid techniques.");
     if (!validRepeatWindow(page.score) || !validRepeatTransitions(page.score))
       throw new Error("The score returned an invalid repeat projection.");
     this.stopPlayback();
@@ -3168,7 +3219,18 @@ export class Editor {
 
   /** Checks the note and queue before the palette gives focus back to the score. */
   canSetTechnique(gesture: TechniqueEdit | VibratoChoice): boolean {
-    return !!this.#state && this.techniqueAvailable() && matchesTechnique(this.#state, gesture);
+    return (
+      !!this.#state &&
+      this.techniqueAvailable() &&
+      (!isLocalTechniqueEdit(gesture) ||
+        (!this.#follow.snapshot()?.page && (!this.#documents || this.#documents.activationOf(this) !== undefined))) &&
+      matchesTechnique(this.#state, gesture)
+    );
+  }
+
+  /** Whether this exact selection still owns the unresolved technique edit. */
+  checkingTechniqueFrom(source: EditorState): boolean {
+    return this.#techniqueSubmission?.before === source;
   }
 
   /** Answers the open question or queues a gesture. A supplied painted window binds note input. */
@@ -3177,6 +3239,16 @@ export class Editor {
     admittedWindow?: ScoreWindow,
     stillPlaced?: (state: EditorState) => boolean,
   ): Promise<void> {
+    const techniqueSubmission = this.#techniqueSubmission;
+    if (techniqueSubmission) {
+      if ((gesture.do === "confirm" || gesture.do === "cancel") && this.#pending === 0) {
+        const current = this.#techniqueCurrent(techniqueSubmission, this.#documents?.activationOf(this));
+        if (current()) {
+          return this.#enqueue(() => this.#checkTechnique(techniqueSubmission, current, gesture.do === "confirm"));
+        }
+      }
+      return this.idle();
+    }
     if (this.#restore || this.#project.status === "restoreUnavailable") return Promise.resolve();
     if (
       this.#scoreExport.state() ||
@@ -3209,9 +3281,10 @@ export class Editor {
       this.cancelBeatExtension();
     }
     const techniqueSource = isTechnique(gesture) ? this.#state : null;
-    const vibrato = isVibratoChoice(gesture);
-    const vibratoActivation = vibrato ? this.#documents?.activationOf(this) : undefined;
-    if (vibrato && this.#documents && vibratoActivation === undefined) return Promise.resolve();
+    const localTechnique = isLocalTechniqueEdit(gesture);
+    const tabTechnique = localTechnique || isVibratoChoice(gesture);
+    const techniqueActivation = tabTechnique ? this.#documents?.activationOf(this) : undefined;
+    if (tabTechnique && this.#documents && techniqueActivation === undefined) return Promise.resolve();
     const transitionActivation = gesture.do === "transition" ? this.#documents?.activationOf(this) : undefined;
     const dynamicSource = gesture.do === "dynamic" ? this.#state : null;
     if (
@@ -3307,7 +3380,7 @@ export class Editor {
         this.#queued -= 1;
         try {
           if (this.#opening > 0 || moves !== this.#lostMoves || this.#project.status !== "ready") return;
-          if (this.#barOwnerRetired || this.#barSubmission?.uncertain) return;
+          if (this.#barOwnerRetired || this.#barSubmission?.uncertain || this.#techniqueSubmission) return;
           if (SHEET_WRITES.has(gesture.do) && this.#refuseBeatCommand()) return;
           if (!click && (number <= this.#lostTargetThrough || (anchor && !anchor.placed))) return;
           if (inputOwner !== this.#inputOwner && (click || (SHEET_WRITES.has(gesture.do) && !anchor?.placed))) return;
@@ -3362,11 +3435,16 @@ export class Editor {
               techniqueSource.page.staff !== target.page.staff ||
               techniqueSource.page.voice !== target.page.voice ||
               techniqueSource.view !== target.view ||
-              (vibrato && this.#documents?.activationOf(this) !== vibratoActivation) ||
+              (tabTechnique && this.#documents?.activationOf(this) !== techniqueActivation) ||
+              (localTechnique && (target !== techniqueSource || !!this.#follow.snapshot()?.page)) ||
               this.#barBlock(false) ||
               !matchesTechnique(target, gesture) ||
               !stillPlaced?.(target)
             ) {
+              return;
+            }
+            if (localTechnique) {
+              await this.#submitTechnique(gesture, target, inputOwner, techniqueActivation);
               return;
             }
           }
@@ -5357,6 +5435,176 @@ export class Editor {
     return false;
   }
 
+  async #submitTechnique(
+    edit: LocalTechniqueEdit,
+    before: EditorState,
+    owner: symbol,
+    activation: number | undefined,
+  ): Promise<void> {
+    const { session, revision } = before.page.score;
+    const command = Object.freeze({ ...edit });
+    const intent = Object.freeze({
+      session,
+      expected: revision,
+      operation: newOperation(),
+      action: Object.freeze({ do: "edit", edits: Object.freeze([command]) } as const),
+    });
+    const submission: TechniqueSubmission = {
+      before,
+      edit: command,
+      intent,
+      request: frozenRequest(this.#request(this.#caretRequest())),
+      observedRevision: revision,
+      pending: 0,
+      tentativeRefusal: null,
+      ownsPlace: () => {
+        const live = this.#state;
+        return (
+          this.#techniqueSubmission === submission &&
+          this.#opening === 0 &&
+          !this.#barOwnerRetired &&
+          this.#inputOwner === owner &&
+          live?.page === before.page &&
+          sameDraftPlacement(before, live) &&
+          live.range === before.range &&
+          live.typed === before.typed
+        );
+      },
+    };
+    this.#techniqueSubmission = submission;
+    const current = this.#techniqueCurrent(submission, activation);
+    if (!(await this.#deliverTechnique(submission, current))) {
+      this.#protectWaitingUndo();
+      this.stopPlayback();
+      if (current()) await this.#checkTechnique(submission, current, false);
+    }
+  }
+
+  #techniqueCurrent(submission: TechniqueSubmission, activation: number | undefined): () => boolean {
+    return () =>
+      submission.ownsPlace() &&
+      (!this.#documents || (activation !== undefined && this.#documents.activationOf(this) === activation));
+  }
+
+  async #deliverTechnique(submission: TechniqueSubmission, current: () => boolean): Promise<boolean> {
+    const { before, intent, request } = submission;
+    if (!current() || submission.pending >= 2) return false;
+    submission.tentativeRefusal = null;
+    try {
+      const { reply, page, beatClipboard } = await withinProjectWait(async () => {
+        submission.pending += 1;
+        try {
+          return await this.#port.submit(intent, request);
+        } finally {
+          submission.pending -= 1;
+        }
+      }, "No technique edit answer came.");
+      if (
+        !current() ||
+        beatClipboard !== undefined ||
+        !checkedTechniquePage(submission, page) ||
+        !revisionAtLeast(page.score.revision, submission.observedRevision)
+      )
+        return false;
+      if (reply.result === "done") {
+        if (
+          Object.keys(reply).length === 4 &&
+          verifiedInPlaceEditReceipt(intent, reply) &&
+          Object.keys(reply.change).length === 4 &&
+          (confirmsTechnique(submission, page) ||
+            (page.score.revision !== reply.revision && supersedesTechnique(submission, page)))
+        ) {
+          // A held reply may still carry the page from before a later Undo.
+          submission.observedRevision = page.score.revision;
+          this.stopPlayback();
+          await this.#checkTechnique(submission, current, false);
+          return true;
+        }
+        return false;
+      }
+      if (
+        reply.result === "refused" &&
+        Object.keys(reply).length === 2 &&
+        typeof reply.refusal?.reason === "string" &&
+        typeof reply.refusal.message === "string" &&
+        Object.keys(reply.refusal).length === 3 &&
+        Array.isArray(reply.refusal.choices) &&
+        reply.refusal.choices.length === 0 &&
+        unchangedTechniquePage(before, page)
+      ) {
+        // A refusal names no operation. Check the current score before clearing protection.
+        submission.tentativeRefusal = reply.refusal.message;
+        await this.#checkTechnique(submission, current, false);
+        if (current()) this.stopPlayback();
+        return true;
+      }
+    } catch (error) {
+      return current() && this.#techniqueStorageFailure(submission, error);
+    }
+    return false;
+  }
+
+  /** Read first on every check. An authoritative matching page makes another delivery unnecessary. */
+  async #checkTechnique(submission: TechniqueSubmission, current: () => boolean, retry: boolean): Promise<void> {
+    const { before, request } = submission;
+    const deliveryPendingAtRead = submission.pending !== 0;
+    const page = await this.#readRecoveryPlacement(
+      before,
+      request,
+      current,
+      (error) => this.#techniqueStorageFailure(submission, error),
+      validTechniqueProjection,
+    );
+    if (!current()) return;
+    if (
+      page &&
+      verifiedRequestedWindow(page, request) &&
+      revisionAtLeast(page.score.revision, submission.observedRevision)
+    ) {
+      submission.observedRevision = page.score.revision;
+      if (confirmsTechnique(submission, page) && this.#installTechnique(submission, page, true)) return;
+      if (supersedesTechnique(submission, page) && this.#installTechnique(submission, page, false)) return;
+      if (unchangedTechniquePage(before, page)) {
+        const message = submission.tentativeRefusal;
+        // An older delivery could commit after the read captured its snapshot.
+        if (message !== null && !deliveryPendingAtRead && submission.pending === 0) {
+          this.#protectWaitingUndo();
+          this.#techniqueSubmission = null;
+          this.#update({ problem: { kind: "refused", message } });
+          return;
+        }
+        if (retry && (await this.#deliverTechnique(submission, current))) return;
+      }
+    }
+    if (current()) this.#update({ problem: { kind: "refused", message: TECHNIQUE_UNKNOWN } });
+  }
+
+  #installTechnique(submission: TechniqueSubmission, page: Page, confirmed: boolean): boolean {
+    if (
+      !submission.ownsPlace() ||
+      !this.#show(page, page.caret, {
+        problem: confirmed
+          ? null
+          : { kind: "refused", message: "The score changed while checking the technique edit. Select the tone again." },
+      })
+    )
+      return false;
+    this.#techniqueSubmission = null;
+    if (confirmed) this.#waitingUndo = null;
+    else this.#protectWaitingUndo();
+    this.#select(confirmed ? submission.edit.note : undefined);
+    return true;
+  }
+
+  #techniqueStorageFailure(submission: TechniqueSubmission, error: unknown): boolean {
+    if (!submission.ownsPlace() || !(error instanceof CallError) || error.reason !== "projectUncertain") return false;
+    this.#techniqueSubmission = null;
+    this.#protectWaitingUndo();
+    this.stopPlayback();
+    this.#projectUncertain(error.message);
+    return true;
+  }
+
   async #submit(action: Action): Promise<Reply | null> {
     const before = this.#now();
     const technique = action.do === "edit" ? action.edits.find(isTechniqueEdit) : undefined;
@@ -5782,7 +6030,12 @@ export class Editor {
   ): boolean {
     const before = this.#now();
     const { score } = before.page;
-    if ((this.#documents && !validDocumentPage(page)) || !validPageBassClaims(page) || !validScoreBends(page.score))
+    if (
+      (this.#documents && !validDocumentPage(page)) ||
+      !validPageBassClaims(page) ||
+      !validScoreBends(page.score) ||
+      !validScoreFrettedTechniques(page.score)
+    )
       return false;
     if (page.score.session !== score.session || !revisionAtLeast(page.score.revision, score.revision)) return false;
     if (
@@ -6678,7 +6931,7 @@ function unchangedPartsWithCompleteBass(before: Page, after: Page): boolean {
   );
 }
 
-function verifiedCheckedBarReceipt(intent: Intent, reply: Reply): reply is Extract<Reply, { result: "done" }> {
+function verifiedInPlaceEditReceipt(intent: Intent, reply: Reply): reply is Extract<Reply, { result: "done" }> {
   return (
     reply?.result === "done" &&
     reply.operation === intent.operation &&
@@ -6724,8 +6977,8 @@ function dialogEditAnswer(
     const unchanged = reply.change?.kind === "unchanged";
     const expected = unchanged ? intent.expected : String(BigInt(intent.expected) + 1n);
     if (reply.revision !== expected || (!unchanged && reply.change?.kind !== "edited")) return null;
-    if (checkedBar && !verifiedCheckedBarReceipt(intent, reply)) return null;
-    if (bassAdd && !verifiedCheckedBarReceipt(intent, reply)) return null;
+    if (checkedBar && !verifiedInPlaceEditReceipt(intent, reply)) return null;
+    if (bassAdd && !verifiedInPlaceEditReceipt(intent, reply)) return null;
     if (
       origin &&
       !checkedBar &&
@@ -6839,7 +7092,7 @@ function rememberDialogAnswer(
         answer.page.tabbed === origin?.page.tabbed &&
         answer.page.project?.id === origin?.page.project?.id &&
         answer.beatClipboard == null);
-    if (boundReceipt && isCheckedBarEdit(edit) && verifiedCheckedBarReceipt(intent, answer.reply))
+    if (boundReceipt && isCheckedBarEdit(edit) && verifiedInPlaceEditReceipt(intent, answer.reply))
       submission.checkedBarReceipt = answer.reply;
     if (!dialogEditAnswer(submission, answer, conflict)) return;
     const rank = { refused: 0, stale: 1, done: 2 };
@@ -6922,6 +7175,7 @@ function verifiedPage(page: Page | undefined, session: Name, revision: string): 
     verifiedPageEnvelope(page, session, revision) &&
     validPageBassClaims(page) &&
     validScoreBends(page.score) &&
+    validScoreFrettedTechniques(page.score) &&
     validRepeatWindow(page.score)
   );
 }
@@ -6962,6 +7216,123 @@ function verifiedPageEnvelope(page: Page | undefined, session: Name, revision: s
         Number.isSafeInteger(clipboard.count) &&
         clipboard.count >= 1 &&
         clipboard.count <= MAX_BAR_RANGE))
+  );
+}
+
+function checkedTechniquePage({ before, request }: TechniqueSubmission, page: Page): boolean {
+  return (
+    verifiedRecoveryPage(page, before.page, request, currentStop(before), validTechniqueProjection) &&
+    verifiedRequestedWindow(page, request)
+  );
+}
+
+function validTechniqueProjection(page: Page): boolean {
+  return validProjectedPage(page) && (!page.project || typeof page.project.dirty === "boolean");
+}
+
+function supersedesTechnique({ intent }: TechniqueSubmission, page: Page): boolean {
+  return (
+    page.lastOperation !== intent.operation &&
+    page.score.revision !== intent.expected &&
+    typeof page.lastOperation === "string" &&
+    /^(?!0{32})[0-9a-f]{32}$/u.test(page.lastOperation)
+  );
+}
+
+function sameTechniquePlace(before: EditorState, page: Page): boolean {
+  const stop = page.stops[page.caret];
+  return (
+    !!stop &&
+    page.staff === before.page.staff &&
+    page.voice === before.page.voice &&
+    activePart(page)?.part === activePart(before.page)?.part &&
+    sameSectionStop(currentStop(before), stop)
+  );
+}
+
+function unchangedTechniquePage(before: EditorState, page: Page): boolean {
+  return (
+    sameTechniquePlace(before, page) &&
+    page.lastOperation === before.page.lastOperation &&
+    page.canUndo === before.page.canUndo &&
+    page.canRedo === before.page.canRedo &&
+    JSON.stringify(page.score) === JSON.stringify(before.page.score)
+  );
+}
+
+/** The written grid is stable. Only this tone's crossing offers can change the length projection. */
+function matchesTechniqueMeasureGrid(before: Page, after: Page, edit: LocalTechniqueEdit): boolean {
+  if (!matchesDialogMeasureGrid(before, after)) return false;
+  const [offered, marked] = edit.enabled ? [before, after] : [after, before];
+  const staff = activePart(offered)?.staves.find(({ staff }) => staff === offered.staff);
+  if (!staff) return false;
+  const cellsAt = (index: number) => staff.bars[index]?.voices.find(({ voice }) => voice === offered.voice)?.cells;
+
+  return offered.score.measures.every(({ actualLength }, index) => {
+    if (actualLength === marked.score.measures[index]?.actualLength) return true;
+    if (actualLength === undefined) return false;
+    const source = cellsAt(index)?.at(-1);
+    if (source?.kind !== "notes") return false;
+    const destination = cellsAt(index + 1)?.[0];
+    const targets = destination?.kind === "notes" ? new Set(destination.notes.map(({ note }) => note)) : null;
+    return source.notes.some(({ note, transitionCandidate: offer }) =>
+      offer?.clipped === true
+        ? note === edit.note
+        : !!offer && (note === edit.note || offer.note === edit.note) && targets?.has(offer.note) === true,
+    );
+  });
+}
+
+/** Compare the window with the separately checked grid and this tone's edit and offers omitted. */
+function techniqueContents(
+  { revision: _revision, measures: _measures, parts, ...window }: ScoreWindow,
+  edited: Name,
+): string {
+  const tone = ({ articulation, harmonic, tieCandidate, transitionCandidate, ...facts }: NoteView) =>
+    facts.note === edited
+      ? facts
+      : {
+          ...facts,
+          articulation,
+          harmonic,
+          tieCandidate: tieCandidate === edited ? undefined : tieCandidate,
+          transitionCandidate: transitionCandidate?.note === edited ? undefined : transitionCandidate,
+        };
+  return JSON.stringify({
+    ...window,
+    parts: parts.map(({ staves, ...part }) => ({
+      ...part,
+      staves: staves.map(({ bars, ...staff }) => ({
+        ...staff,
+        bars: bars.map(({ voices, ...bar }) => ({
+          ...bar,
+          voices: voices.map(({ cells, ...voice }) => ({
+            ...voice,
+            cells: cells.map((cell) => (cell.kind === "notes" ? { ...cell, notes: cell.notes.map(tone) } : cell)),
+          })),
+        })),
+      })),
+    })),
+  });
+}
+
+function confirmsTechnique({ before, edit, intent }: TechniqueSubmission, page: Page): boolean {
+  if (
+    page.score.revision !== String(BigInt(intent.expected) + 1n) ||
+    page.lastOperation !== intent.operation ||
+    !page.canUndo ||
+    page.canRedo ||
+    !sameTechniquePlace(before, page)
+  )
+    return false;
+  const { measure, cell } = currentStop(before);
+  const attack = cellIn(page.score, page.staff, page.voice, measure, cell);
+  const tone = attack?.kind === "notes" && attack.notes.find((note) => note.note === edit.note);
+  return (
+    !!tone &&
+    tone.articulation === (edit.enabled ? edit.articulation : undefined) &&
+    matchesTechniqueMeasureGrid(before.page, page, edit) &&
+    techniqueContents(page.score, edit.note) === techniqueContents(before.page.score, edit.note)
   );
 }
 
@@ -7397,7 +7768,7 @@ export function tieGesture(state: EditorState): TieGesture | null {
     return null;
   const note = selectedNote(state);
   const to = note?.tieTo ?? note?.tieCandidate;
-  if (!note || !to) return null;
+  if (!note || !to || isSingleNoteArticulation(note.articulation)) return null;
   return {
     do: "tie",
     endpoint: "from",
@@ -7779,14 +8150,54 @@ export function markedTechnique(note: NoteView | null): TechniqueKind | null {
 /** A tone with an active mark must clear it explicitly before applying another. */
 export function techniqueEdit(state: EditorState, kind: TechniqueKind): TechniqueEdit | null {
   const note = techniqueTarget(state);
-  if (!note || note.vibrato || note.bend) return null;
+  if (!note || note.vibrato || note.bend || !Object.hasOwn(TECHNIQUES, kind)) return null;
   const mark = markedTechnique(note);
   if (mark !== null && mark !== kind) return null;
+  if (isLocalFrettedTechnique(kind) && !eligibleLocalTechnique(state, note, kind)) return null;
 
   const target = { note: note.note, enabled: mark === null };
   return kind === "setLetRing" || kind === "setPalmMute"
     ? { do: kind, ...target }
     : { do: "setArticulation", articulation: kind, ...target };
+}
+
+function eligibleLocalTechnique(state: EditorState, note: NoteView, kind: SingleNoteArticulation): boolean {
+  const cell = currentCell(state);
+  const position = currentStop(state);
+  const instrument = activePart(state.page)?.instrument;
+  if (
+    !note.stop ||
+    !note.written ||
+    !note.sounding ||
+    !validPitch(note.sounding, "sounding") ||
+    note.midi !== pitchMidi(note.sounding) ||
+    note.percussion !== null ||
+    note.tieFrom ||
+    note.tieTo ||
+    note.tieEndpoint ||
+    cell.kind !== "notes" ||
+    cell.event !== position.event ||
+    cell.onset !== position.onset ||
+    position.within !== 0 ||
+    cell.tremoloBarVibrato ||
+    instrument?.kind !== "fretted" ||
+    !validPickingDuration(kind, cell.value)
+  )
+    return false;
+  const { string, fret } = note.stop;
+  const open = instrument.strings.find((entry) => entry.string === string);
+  const highest = instrument.highestFret - instrument.capo;
+  if (
+    !open ||
+    !Number.isInteger(fret) ||
+    fret < 0 ||
+    fret > highest ||
+    note.midi !== open.midi + instrument.capo + fret
+  )
+    return false;
+  return kind === "naturalHarmonic" || kind === "artificialHarmonic"
+    ? harmonicTarget(kind, note.midi, fret, highest) !== null
+    : true;
 }
 
 export function vibratoGesture(state: EditorState, strength: FrettedVibrato): VibratoGesture | null {

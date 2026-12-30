@@ -14,11 +14,12 @@ pub(super) struct Expression {
     pub(super) note: Option<Vibrato>,
     pub(super) bar: Option<Vibrato>,
     pub(super) bend: Option<Bend>,
+    pub(super) technique: Option<FrettedArticulation>,
 }
 
 impl Expression {
     pub(super) fn is_plain(self) -> bool {
-        self.note.is_none() && self.bar.is_none() && self.bend.is_none()
+        self.note.is_none() && self.bar.is_none() && self.bend.is_none() && self.technique.is_none()
     }
 }
 
@@ -69,6 +70,9 @@ pub(super) fn inputs(project: &Project) -> Result<(Vec<PartId>, WrittenExpressio
                         note: fretted.vibrato().map(Vibrato::from),
                         bar,
                         bend: fretted.bend().map(Bend::from),
+                        technique: fretted
+                            .articulation()
+                            .filter(|kind| kind.requires_playable_stop()),
                     };
                     if !expression.is_plain() {
                         expressions.insert(tone.id(), expression);

@@ -2,13 +2,13 @@
 
 use std::cmp::{Ordering, max_by, min_by};
 
-use librecompose_playback_plan::Hold as PlannedHold;
 use librecompose_project_core::{PerformancePosition, RecurringFrames, RecurringPoint, Timeline};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::beats;
+use super::holds::Projected;
 use super::timing::{Display, LoopClock, PhaseGroups, Timing, minimum_width, order};
-use super::{Bar, CallError, Hold, MAX_VOICES, frame, limit, timing};
+use super::{Bar, CallError, MAX_VOICES, frame, limit, timing};
 
 pub(super) const MAX_BAR_NUMBER: usize = 65_536;
 pub(super) const MAX_LOOP_BARS: usize = 64;
@@ -184,8 +184,7 @@ pub(super) struct Input<'a> {
     pub(super) timing: &'a Timing<'a>,
     pub(super) positions: &'a [PerformancePosition],
     pub(super) bars: &'a [Bar],
-    pub(super) planned: &'a [PlannedHold],
-    pub(super) holds: &'a [Hold],
+    pub(super) projected: &'a [Projected],
     pub(super) stroke_frames: u32,
     pub(super) peak: usize,
 }
@@ -206,7 +205,7 @@ pub(super) fn project(
     let looping = request.through_bar.is_some();
     let from = input.bars[first].start;
     let to = input.bars[last].end;
-    check_rounded_clip(input.holds, from, to, looping, last == first)?;
+    check_rounded_clip(input.projected, from, to, looping, last == first)?;
 
     let mut practice = Practice {
         request,
@@ -244,13 +243,10 @@ pub(super) fn project(
                 }),
             ))
         }
-        // Pitch expressions and connections require exact timing on every pass.
+        // Marked attacks, pitch expressions and connections require exact timing on every pass.
         Err(_)
             if request.percent == 100
-                && !input
-                    .holds
-                    .iter()
-                    .any(|hold| hold.has_expression() || hold.transition.is_some()) =>
+                && !input.projected.iter().any(Projected::requires_exact_timing) =>
         {
             practice.mode = Mode::Compatibility;
             Ok((practice, None))
@@ -285,14 +281,15 @@ fn loop_end(start: usize, through: usize, bars: &[Bar]) -> Result<usize, CallErr
 }
 
 fn check_rounded_clip(
-    holds: &[Hold],
+    holds: &[Projected],
     from: u32,
     to: u32,
     looping: bool,
     single_bar: bool,
 ) -> Result<(), CallError> {
     let mut audible = false;
-    for hold in holds {
+    for placed in holds {
+        let hold = &placed.hold;
         let start = hold.start.max(from);
         let end = hold.end.min(to);
         if start < end {
@@ -315,7 +312,7 @@ fn check_rounded_clip(
     Ok(())
 }
 
-fn short_hold() -> CallError {
+pub(super) fn short_hold() -> CallError {
     CallError::new(
         "previewShortHold",
         "MIDI preview cannot play a note that lasts only one output frame.",
@@ -351,17 +348,17 @@ fn fractional(
     }
 
     let points = input
-        .planned
+        .projected
         .iter()
-        .zip(input.holds)
-        .map(|(planned, hold)| {
+        .map(|placed| {
+            let hold = &placed.hold;
             // Equality at a boundary still needs the actual phase, even when the
             // exact intersection is empty.
             if hold.end < from || hold.start > to {
                 return Ok(None);
             }
-            let start = input.timing.point(clock, planned.start)?;
-            let mut end = input.timing.point(clock, planned.end)?;
+            let start = input.timing.point(clock, placed.start)?;
+            let mut end = input.timing.point(clock, placed.end)?;
             if hold.dead {
                 end = min_by(
                     start

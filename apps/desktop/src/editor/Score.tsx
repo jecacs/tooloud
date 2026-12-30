@@ -65,6 +65,8 @@ import {
   type Gesture,
   hasRemovableBarDynamic,
   incomingTieGesture,
+  isLocalFrettedTechnique,
+  isPassageTechnique,
   isTechnique,
   type PassageCommand,
   revisionAtLeast,
@@ -157,9 +159,15 @@ function frameOn(geometry: Geometry, lines: LinesBox, string: number, selected: 
   const center = own.x + own.width / 2;
   const frame = onString(lines, string, center);
   const air = lines.gap * 0.2;
-  const isClose = ({ box }: NoteBox) => box.x < frame.x + frame.width + air && box.x + box.width > frame.x - air;
-  // The frame closes around its number rather than reach for another one.
-  return numbers.filter(isClose).length > 1 ? onString(lines, string, center, own.width + 2 * air) : frame;
+  const width = Math.max(frame.width, own.width + 2 * air);
+  let gap = Infinity;
+  for (const { box } of numbers) {
+    if (box === own) continue;
+    gap = Math.min(gap, Math.max(own.x - (box.x + box.width), box.x - (own.x + own.width)));
+  }
+  // Close in around this label and leave some of the gap for a close neighbor.
+  const clearance = gap < (width - own.width) / 2 + air ? Math.max(0, Math.min(air, gap / 2)) : null;
+  return onString(lines, string, center, clearance === null ? width : own.width + 2 * clearance);
 }
 
 interface Marks {
@@ -383,6 +391,7 @@ interface Props {
   readonly onTieReady: (state: EditorState | null) => void;
   readonly onTransitionReady: (state: EditorState | null) => void;
   readonly onTechniqueReady: (state: EditorState | null) => void;
+  readonly onLocalTechniqueReady: (state: EditorState | null) => void;
   readonly onPassageReady: (state: EditorState | null) => void;
   readonly onEditingBlocked: (blocked: boolean) => void;
   readonly onBarActionsBlocked: (blocked: boolean) => void;
@@ -447,6 +456,7 @@ export function Score({
   onTieReady,
   onTransitionReady,
   onTechniqueReady,
+  onLocalTechniqueReady,
   onPassageReady,
   onEditingBlocked,
   onBarActionsBlocked,
@@ -862,6 +872,15 @@ export function Score({
     onBendReady(bendPlaced(state, false) ? state : null);
   }, [bendPlaced, onBendReady, state]);
 
+  const localTechniquePlaced = useCallback(
+    (target: EditorState, note: string) =>
+      target === editor.state() &&
+      !navigationPending() &&
+      !sheet.current?.closest("[inert]") &&
+      writtenPositionVisible(target, note, true),
+    [editor, navigationPending, writtenPositionVisible],
+  );
+
   const syncWrittenTools = useCallback(() => {
     const attack = dynamicGesture(state, "mf");
     onDynamicReady(
@@ -873,8 +892,20 @@ export function Score({
     onTieReady(tie && writtenPositionVisible(state, tie.edit[tie.endpoint]) ? state : null);
     const transition = transitionSelection(state);
     onTransitionReady(transition && transitionPlaced(state, transition) ? state : null);
+    const technique = techniqueTarget(state);
+    onLocalTechniqueReady(technique && localTechniquePlaced(state, technique.note) ? state : null);
     syncBend();
-  }, [writtenPositionVisible, onDynamicReady, onTieReady, onTransitionReady, state, transitionPlaced, syncBend]);
+  }, [
+    writtenPositionVisible,
+    onDynamicReady,
+    onTieReady,
+    onTransitionReady,
+    onLocalTechniqueReady,
+    localTechniquePlaced,
+    state,
+    transitionPlaced,
+    syncBend,
+  ]);
 
   const readyForInput = useCallback<ScoreInputGate>(
     (target, gesture, noteOnly) => {
@@ -889,7 +920,11 @@ export function Score({
       if (SHEET_WRITES.has(gesture.do) && (marked.range?.kind === "beats" || editor.beatCommandsBlocked()))
         return false;
       if (gesture.do === "extendBeats") return !navigationPending() && acknowledgesDrawing(target);
-      if (isTechnique(gesture)) return !navigationPending() && !!toneInk(target, gesture.note);
+      if (isTechnique(gesture)) {
+        return gesture.do === "setArticulation" && isLocalFrettedTechnique(gesture.articulation)
+          ? localTechniquePlaced(target, gesture.note)
+          : !navigationPending() && !!toneInk(target, gesture.note);
+      }
       if (gesture.do === "dynamic") return !navigationPending() && writtenPositionVisible(target, gesture.note);
       if (gesture.do === "tie") {
         return (
@@ -923,6 +958,7 @@ export function Score({
       acknowledgesDrawing,
       editor,
       key,
+      localTechniquePlaced,
       toneInk,
       marked,
       navigationPending,
@@ -1397,7 +1433,7 @@ export function Score({
     }
     if (technique) {
       if (technique === "setPalmMute" || live?.range?.kind === "beats") {
-        runPassage(technique);
+        if (isPassageTechnique(technique)) runPassage(technique);
         return;
       }
       if (beatProtected) event.preventDefault();

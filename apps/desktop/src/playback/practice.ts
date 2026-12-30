@@ -194,6 +194,7 @@ export function verifiedPractice(
   if (
     !scope ||
     !isRecord(received) ||
+    "harmonic" in received ||
     received.percent !== scope.percent ||
     received.startBar !== scope.startBar ||
     received.throughBar !== scope.throughBar ||
@@ -218,6 +219,7 @@ export function verifiedPractice(
       if (
         scope.throughBar === null ||
         !isRecord(phase) ||
+        "harmonic" in phase ||
         Object.hasOwn(phase, "click") ||
         Object.hasOwn(phase, "beatCounts") ||
         Object.hasOwn(phase, "beats") !== running
@@ -231,8 +233,12 @@ export function verifiedPractice(
         scope.throughBar === null ||
         scope.percent !== DEFAULT_PREVIEW_SPEED ||
         fullHolds.some(
-          ({ bend, vibrato, tremoloBarVibrato, transition }) =>
-            bend !== undefined || vibrato !== undefined || tremoloBarVibrato !== undefined || transition !== undefined,
+          (hold) =>
+            hold.harmonic === true ||
+            hold.bend !== undefined ||
+            hold.vibrato !== undefined ||
+            hold.tremoloBarVibrato !== undefined ||
+            hold.transition !== undefined,
         )
       ) {
         throw invalidPractice();

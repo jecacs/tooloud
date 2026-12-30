@@ -1,4 +1,13 @@
-import { isBend, isTransitionKind, type NoteBase, type Pitch, type WrittenValue } from "@too-loud/notation-adapter";
+import {
+  isBend,
+  isSingleNoteArticulation,
+  isTransitionKind,
+  type NoteBase,
+  type Pitch,
+  validHarmonicView,
+  validPickingDuration,
+  type WrittenValue,
+} from "@too-loud/notation-adapter";
 import { bendPeak } from "../editor/bend.ts";
 import { validPitch } from "../editor/tuning.ts";
 import { CallError } from "./port.ts";
@@ -86,7 +95,7 @@ function writtenValue(value: unknown): value is WrittenValue {
   );
 }
 
-function location(value: RecordValue): boolean {
+function location(value: RecordValue): value is RecordValue & { readonly value: WrittenValue } {
   return (
     entity(value.staff) &&
     entity(value.measure) &&
@@ -111,8 +120,10 @@ function pitch(value: unknown): value is Pitch {
 function noteFacts(value: unknown): value is SavedNoteFacts {
   if (!record(value) || !location(value)) return false;
   const hasBend = Object.hasOwn(value, "bend");
-  if (Object.keys(value).length !== (hasBend ? 13 : 12)) return false;
-  const { stop, written, writtenOverride, midi, bend } = value;
+  const hasArticulation = Object.hasOwn(value, "articulation");
+  const hasHarmonic = Object.hasOwn(value, "harmonic");
+  if (Object.keys(value).length !== 12 + Number(hasBend) + Number(hasArticulation) + Number(hasHarmonic)) return false;
+  const { stop, written, writtenOverride, midi, bend, articulation, harmonic } = value;
   return (
     entity(value.part) &&
     entity(value.event) &&
@@ -121,6 +132,17 @@ function noteFacts(value: unknown): value is SavedNoteFacts {
     (stop === null ||
       (record(stop) && Object.keys(stop).length === 2 && integer(stop.string, 1, 255) && integer(stop.fret, 0, 255))) &&
     (written !== null ? integer(midi, 0, 127) : stop === null && (midi === null || integer(midi, 0, 127))) &&
+    (hasArticulation
+      ? !hasBend &&
+        isSingleNoteArticulation(articulation) &&
+        written !== null &&
+        integer(midi, 0, 127) &&
+        record(stop) &&
+        integer(stop.fret, 0, midi) &&
+        hasHarmonic === (articulation === "naturalHarmonic" || articulation === "artificialHarmonic") &&
+        validHarmonicView(articulation, midi, stop.fret, 255, harmonic) &&
+        validPickingDuration(articulation, value.value)
+      : !hasHarmonic) &&
     (!hasBend ||
       (written !== null &&
         record(stop) &&

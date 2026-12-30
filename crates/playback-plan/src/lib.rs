@@ -71,6 +71,8 @@ pub struct Segment {
 }
 
 /// An attack and its exact sounding span after resolving ties and articulations.
+/// A harmonic uses its performed key, Ghost uses its reduced dynamic and a
+/// picked tremolo retains one attack per occurrence for local preview expansion.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PerformedNote {
     pub part: PartId,

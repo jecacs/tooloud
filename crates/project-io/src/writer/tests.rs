@@ -1304,3 +1304,107 @@ fn an_overlimit_edit_preserves_history_and_the_save_ticket_and_retires_its_id() 
     assert_eq!(writer.current().unwrap().identity_watermark(), retired);
     assert!(writer.recovery_offer().is_none());
 }
+
+#[test]
+fn unknown_fretted_mark_in_work_or_journal_refuses_open_without_reconciliation() {
+    let path = TempProject::new().unwrap();
+    let original = Fixture::shared(120).project;
+    let original = Project::new(
+        original.id(),
+        original.timeline().clone(),
+        original.score().cloned(),
+    )
+    .unwrap();
+    let mut writer = Writer::create(path.path(), original.clone(), &[]).unwrap();
+    let saved = fixture::save(&mut writer, 1);
+    let request = writer.request(
+        fixture::op(2),
+        Intent::Edit(vec![crate::Edit::SetArticulation {
+            note: fixture::g1(),
+            articulation: FrettedArticulation::Ghost,
+            enabled: true,
+        }]),
+    );
+    let receipt = writer.submit(&request).unwrap();
+    let work = writer.work.as_ref().unwrap().clone();
+    let genuine = Recorded::new(request.to_bytes().unwrap(), &receipt).unwrap();
+    let generation = writer.generation();
+    drop(writer);
+
+    let database = Connection::open(path.path().join(DATABASE)).unwrap();
+    let stored_rows = || {
+        database
+            .query_row(
+                "SELECT version.payload, version.digest, head.generation,
+                        head.work, head.work_digest, entry.envelope, entry.result, entry.digest
+                 FROM project head
+                 JOIN versions version ON version.generation = head.saved
+                 JOIN operations entry ON entry.id = head.last_operation",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Vec<u8>>(0)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, Vec<u8>>(4)?,
+                        row.get::<_, Vec<u8>>(5)?,
+                        row.get::<_, Vec<u8>>(6)?,
+                        row.get::<_, Vec<u8>>(7)?,
+                    ))
+                },
+            )
+            .unwrap()
+    };
+    let known_good = stored_rows();
+    let set_work = |payload: &[u8]| {
+        database
+            .execute(
+                "UPDATE project SET work=?1, work_digest=?2",
+                rusqlite::params![payload, crate::codec::digest(payload)],
+            )
+            .unwrap();
+        reseal_head(&database);
+    };
+    let set_journal = |record: &Recorded| {
+        database
+            .execute(
+                "UPDATE operations SET envelope=?1, digest=?2 WHERE id=?3",
+                rusqlite::params![
+                    record.envelope,
+                    record.checksum,
+                    request.operation.to_bytes()
+                ],
+            )
+            .unwrap();
+    };
+    let unknown = |wire: &[u8]| {
+        let wire = std::str::from_utf8(wire).unwrap();
+        let altered = wire.replace(r#""ghost""#, r#""unknown_articulation""#);
+        assert_ne!(altered, wire);
+        altered.into_bytes()
+    };
+
+    set_work(&unknown(&work.payload));
+    let before_refusal = stored_rows();
+    assert!(matches!(Writer::open(path.path()), Err(Error::Json(_))));
+    assert_eq!(stored_rows(), before_refusal);
+    set_work(&work.payload);
+    assert_eq!(stored_rows(), known_good);
+
+    let malformed = Recorded::new(unknown(&genuine.envelope), &receipt).unwrap();
+    set_journal(&malformed);
+    let before_refusal = stored_rows();
+    assert!(matches!(Writer::open(path.path()), Err(Error::Json(_))));
+    assert_eq!(stored_rows(), before_refusal);
+    set_journal(&genuine);
+    assert_eq!(stored_rows(), known_good);
+
+    let mut reopened = Writer::open(path.path()).unwrap();
+    assert_eq!(reopened.generation(), generation + 1);
+    assert_eq!(reopened.current_version(), Some(saved));
+    assert_eq!(reopened.current(), Some(&original));
+    let offer = reopened.recovery_offer().unwrap();
+    assert_eq!(reopened.recovery_snapshot(&offer).unwrap(), &work.project);
+    assert_eq!(reopened.submit(&request).unwrap(), receipt);
+}

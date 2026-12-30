@@ -11,12 +11,17 @@ score and the attack keeps its original position.
 | Tenuto | Full duration | Score dynamic + 4 |
 | Accent | Full duration | Score dynamic + 16 |
 | Heavy accent | Full duration | Score dynamic + 32 |
+| Ghost | Full duration | Half the score dynamic, rounded up |
+| Natural or artificial harmonic | Full duration, derived harmonic key | Score dynamic |
+| Tremolo picking | Original span in the plan, separate strokes in desktop preview | Score dynamic on each stroke |
 
 Velocity is capped at 127. A tie chain retains its full release and uses only
-the initiating tone's dynamic and emphasis. Dead notes cannot be tied. The
+the initiating tone's dynamic and emphasis. Dead, Ghost, harmonics and tremolo picking cannot be tied. The
 compiler validates the original span, maps any new absolute release through
 the tempo map and rejects a release that rounds to the attack frame. Each
 repeat occurrence gets its own conversion.
+
+[Desktop preview](fretted-techniques.md) keeps each of these additional marked tones independent of an overlapping plain pitch. It expands picking intervals in musical time before rounding each absolute position to a frame. The shared plan keeps the original performed span. This desktop expansion does not change the stored rhythm.
 
 Each Dead stroke has `dead: true` on its performed note and its own
 one-contributor hold. The hold carries the original route and key, and the

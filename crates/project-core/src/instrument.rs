@@ -15,7 +15,10 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 
 use crate::media::bounded;
-use crate::{Alteration, PercussionSoundId, SpelledPitch, Step, Transposition, ValueError};
+use crate::{
+    Alteration, FrettedArticulation, PercussionSoundId, SpelledPitch, Step, Transposition,
+    ValueError,
+};
 
 /// A string of a fretted instrument.
 ///
@@ -62,6 +65,50 @@ impl Fret {
         self.0
     }
 }
+
+/// Derived performance facts for a playable fretted harmonic.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct HarmonicProjection {
+    key: u8,
+    touch: Fret,
+}
+
+impl HarmonicProjection {
+    /// Returns the performed MIDI key. The stored base pitch remains the same.
+    pub const fn key(self) -> u8 {
+        self.key
+    }
+
+    /// Returns the touch fret relative to the capo.
+    pub const fn touch(self) -> Fret {
+        self.touch
+    }
+}
+
+/// Why an articulation cannot be projected on a fretted stop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HarmonicError {
+    /// The stop is out of range, refers to a missing string or does not sound the base key.
+    InvalidStop,
+    /// The natural node is unsupported, or the artificial touch does not fit the instrument.
+    InvalidTouch,
+    /// The performed harmonic key exceeds MIDI 127.
+    PitchOutOfRange,
+}
+
+impl fmt::Display for HarmonicError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidStop => {
+                "the articulation requires a playable stop matching the base pitch"
+            }
+            Self::InvalidTouch => "the harmonic requires a supported touch fret on the instrument",
+            Self::PitchOutOfRange => "the performed harmonic pitch exceeds MIDI 127",
+        })
+    }
+}
+
+impl std::error::Error for HarmonicError {}
 
 /// A capo position, given as the fret it clamps. Fret 0 means no capo.
 ///
@@ -403,6 +450,68 @@ impl FrettedInstrument {
                 Some(Fingering::new(string, fret))
             })
             .collect()
+    }
+
+    /// Derives the performed harmonic key and relative touch from a base stop.
+    ///
+    /// Natural harmonics use their supported nodes relative to the capo.
+    /// Artificial harmonics use an octave touch above a positive stopped fret.
+    /// Ghost and tremolo picking also require a consistent playable stop, but
+    /// return no harmonic projection. Earlier marks return `Ok(None)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HarmonicError::InvalidStop`] for an unplayable or inconsistent
+    /// stop, [`HarmonicError::InvalidTouch`] when the technique cannot be played
+    /// at the requested fret, or [`HarmonicError::PitchOutOfRange`] when the
+    /// performed pitch cannot be represented as a MIDI key.
+    pub fn harmonic_projection(
+        &self,
+        articulation: FrettedArticulation,
+        base_midi: u8,
+        fingering: Fingering,
+    ) -> Result<Option<HarmonicProjection>, HarmonicError> {
+        if !articulation.requires_playable_stop() {
+            return Ok(None);
+        }
+        let fret = fingering.fret();
+        let base = u16::from(base_midi);
+        if base > 127
+            || !self.fits_fretboard(fret)
+            || self.stopped_pitch_number(fingering) != Some(base)
+        {
+            return Err(HarmonicError::InvalidStop);
+        }
+        let (key, touch) = match articulation {
+            FrettedArticulation::NaturalHarmonic => {
+                let partial = match fret.get() {
+                    5 | 24 => 24,
+                    7 | 19 => 19,
+                    12 => 12,
+                    _ => return Err(HarmonicError::InvalidTouch),
+                };
+                // The verified base is the capoed open key plus the relative fret.
+                (base - u16::from(fret.get()) + partial, fret)
+            }
+            FrettedArticulation::ArtificialHarmonic if fret != Fret::OPEN => {
+                let touch = u16::from(fret.get()) + 12;
+                let touch =
+                    Fret::new(u8::try_from(touch).map_err(|_| HarmonicError::InvalidTouch)?);
+                if !self.fits_fretboard(touch) {
+                    return Err(HarmonicError::InvalidTouch);
+                }
+                (base + 12, touch)
+            }
+            FrettedArticulation::ArtificialHarmonic => return Err(HarmonicError::InvalidTouch),
+            _ => return Ok(None),
+        };
+        if key > 127 {
+            return Err(HarmonicError::PitchOutOfRange);
+        }
+        Ok(Some(HarmonicProjection {
+            key: key as u8,
+            touch,
+        }))
     }
 }
 

@@ -10,7 +10,9 @@ Send a named edit in the `edits` list of a `submit` call.
 {"do":"setArticulation","note":"<issued note name>","articulation":"dead","enabled":true}
 ```
 
-The `articulation` value must be one of `dead`, `staccato`, `accent`, `heavyAccent` or `tenuto`. Each field is required exactly once. An edit must be a JSON object with a string `do` field. The note name comes from the current session's page. Set `enabled` to `false` to clear the named mark. Clearing a different mark or setting the same one again yields `unchanged` and preserves Redo.
+The `articulation` value is `dead`, `staccato`, `accent`, `heavyAccent`, `tenuto`, `ghost`, `naturalHarmonic`, `artificialHarmonic`, `tremoloEighth`, `tremoloSixteenth` or `tremoloThirtySecond`. Each field is required exactly once. An edit must be a JSON object with a string `do` field. The note name comes from the current session's page. Set `enabled` to `false` to clear the named mark. Clearing a different mark or setting the same one again yields `unchanged` and preserves Redo.
+
+The [harmonic, ghost and picking choices](fretted-techniques.md) apply to one selected note. They cannot share the note with another technique, a tie or a transition, or share its attack with tremolo-bar vibrato. A harmonic note also carries `harmonic` with its performed `key` and relative `touch` fret. The editor uses the original pitch and stop for editing.
 
 The session sends one typed command for each edit. The core applies edits in batch order and rejects the whole batch if one edit fails. An articulation requires a fretted tone with written duration. Applying Dead also requires removing any tie to or from the tone. A same-tone conflict asks the musician to clear the existing mark.
 

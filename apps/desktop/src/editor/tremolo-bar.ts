@@ -1,4 +1,9 @@
-import type { FrettedVibrato, Instrument, NoteView } from "@too-loud/notation-adapter";
+import {
+  type FrettedVibrato,
+  type Instrument,
+  isSingleNoteArticulation,
+  type NoteView,
+} from "@too-loud/notation-adapter";
 
 export const TREMOLO_BAR_VIBRATO = {
   slight: "Slight tremolo-bar vibrato",
@@ -16,6 +21,7 @@ export function eligibleTremoloBarAttack(notes: readonly NoteView[], instrument:
         note.stop.string > 0 &&
         note.stop.string <= instrument.strings.length &&
         note.percussion === null &&
+        !isSingleNoteArticulation(note.articulation) &&
         !note.bend &&
         !note.tieFrom &&
         !note.tieTo &&

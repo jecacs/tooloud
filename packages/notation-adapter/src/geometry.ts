@@ -1,6 +1,8 @@
 import type { model, rendering, Settings } from "@coderline/alphatab/core";
 import type { Bend, Box, CellBox, Geometry, Layout, LinesBox, Name, NoteBox, NoteView, View } from "./contract.ts";
+import { isSingleNoteArticulation } from "./fretted-techniques.ts";
 import type { Drawing, DrawnBar } from "./model.ts";
+import { GHOST_HEAD_PADDING } from "./technique-heads.ts";
 import { restInkKey } from "./voice-ink.ts";
 
 interface ChordLimits {
@@ -62,7 +64,10 @@ export function readGeometry(
     lines.push(line);
     if (view === "staff") {
       const hasRest = drawn.bar.voices.some(({ cells }) => cells.some(({ kind }) => kind === "rest"));
-      if (hasRest || bounds.bar.isMultiVoice) painted ??= readInk(pieces, settings);
+      const hasTechnique = bounds.beats.some(({ beat }) =>
+        beat.notes.some((note) => isSingleNoteArticulation(drawing.notes.get(note)?.view.articulation)),
+      );
+      if (hasRest || bounds.bar.isMultiVoice || hasTechnique) painted ??= readInk(pieces, settings);
       cells.push(...cellsOf(drawn, bounds, hasRest && painted ? restInkOf(drawn, painted) : undefined));
     }
     const bendAttacks = new Map<number, BendAttack>();
@@ -85,15 +90,15 @@ export function readGeometry(
         }
       }
       let chord: ChordLimits | undefined;
-      let shift = 0;
-      if (view === "staff" && bounds.bar.isMultiVoice) {
-        shift = shiftOf(beat, painted?.get(beat.beat.id)?.heads ?? []);
-      }
+      const staffInk = view === "staff" ? painted?.get(beat.beat.id) : undefined;
+      const shift = bounds.bar.isMultiVoice && staffInk ? shiftOf(beat, staffInk.heads) : 0;
       for (const { note, noteHeadBounds: box } of beat.notes ?? []) {
         const known = drawing.notes.get(note);
         if (!known) continue;
         // alphaTab centers the numbers of a chord, but reports them flush left.
-        const x = view === "tab" ? beat.onNotesX - box.w / 2 : box.x + shift;
+        const head = staffInk?.ownedHeads.get(note.id);
+        const left = known.view.articulation === "ghost" ? GHOST_HEAD_PADDING * scale : 0;
+        const x = view === "tab" ? beat.onNotesX - box.w / 2 : head === undefined ? box.x + shift : head - left;
         // For a number that shares its string, it reports the whole row.
         const row = view === "tab" ? drawing.rows.placeOf(note) : null;
         const placed = {
@@ -240,6 +245,7 @@ function shiftOf({ notes }: rendering.BeatBounds, painted: readonly number[]): n
 
 interface PaintedBeat {
   readonly heads: number[];
+  readonly ownedHeads: Map<number, number>;
   readonly bodies: Box[];
   readonly dots: Box[];
 }
@@ -259,10 +265,12 @@ function readInk(pieces: Layout["pieces"], { display }: Settings): Map<number, P
   const beats = new Map<number, PaintedBeat>();
   for (const { box, svg } of pieces) {
     const groups: { id: number; depth: number }[] = [];
+    let owned: { id: number; depth: number } | undefined;
     let depth = 0;
-    for (const [markup, beatId, x, y, symbol] of svg.matchAll(PAINTED)) {
+    for (const [markup, beatId, noteId, x, y, symbol] of svg.matchAll(PAINTED)) {
       if (markup === "</g>") {
         if (groups.at(-1)?.depth === depth) groups.pop();
+        if (owned?.depth === depth) owned = undefined;
         depth -= 1;
         continue;
       }
@@ -271,16 +279,22 @@ function readInk(pieces: Layout["pieces"], { display }: Settings): Map<number, P
         groups.push({ id: Number(beatId), depth });
         continue;
       }
+      if (noteId !== undefined) {
+        owned = { id: Number(noteId), depth };
+        continue;
+      }
       const beat = groups.at(-1);
       const code = Number(symbol);
       const head = code >= 0xe0a0 && code <= 0xe0ff;
       const body = code >= REST_WHOLE && code <= REST_128TH;
       const dot = code === AUGMENTATION_DOT;
       if (!beat || !(head || body || dot)) continue;
-      const ink = beats.get(beat.id) ?? { heads: [], bodies: [], dots: [] };
+      const ink: PaintedBeat = beats.get(beat.id) ?? { heads: [], ownedHeads: new Map(), bodies: [], dots: [] };
       beats.set(beat.id, ink);
       if (head) {
-        ink.heads.push(box.x + Number(x));
+        const left = box.x + Number(x);
+        if (!owned || !ink.ownedHeads.has(owned.id)) ink.heads.push(left);
+        if (owned && !ink.ownedHeads.has(owned.id)) ink.ownedHeads.set(owned.id, left);
       } else {
         const top = glyphTop.get(code);
         const width = glyphWidths.get(code);
@@ -308,7 +322,7 @@ function readInk(pieces: Layout["pieces"], { display }: Settings): Map<number, P
 
 /** Beat groups, translated Bravura signs, and the intervening SVG group boundaries. */
 const PAINTED =
-  /<g class="b(\d+)">|<g transform="translate\((\S+) (\S+)\)" class="at" ><text[^>]*>&#(\d+);|<g\b[^>]*>|<\/g>/g;
+  /<g class="b(\d+)">|<g class="tl-head-(\d+)">|<g transform="translate\((\S+) (\S+)\)" class="at" ><text[^>]*>&#(\d+);|<g\b[^>]*>|<\/g>/g;
 
 function restInkOf(drawn: DrawnBar, painted: ReadonlyMap<number, PaintedBeat>): ReadonlyMap<model.Beat, RestInk> {
   const rests = new Map<model.Beat, RestInk>();

@@ -83,12 +83,19 @@ impl Draft<'_> {
                 let notes = contents.iter().map(|&content| {
                     let note = Note::new(issue(identities)?, content);
                     checked(part.id(), part.instrument(), note).map_err(|error| match error {
-                        // Failed bend and tremolo-bar placements must not expose
-                        // the provisional note ID discarded by insert_event.
+                        // Failed technique placements must not expose an ID
+                        // discarded by insert_event.
                         EditError::InvalidBendTarget(_) => Rejection::PlacedBendTarget,
                         EditError::BendPitchOutOfRange(_) => Rejection::PlacedBendPitchOutOfRange,
+                        EditError::InvalidArticulationTarget(_) => Rejection::PlacedArticulationTarget,
+                        EditError::HarmonicPitchOutOfRange(_) => Rejection::PlacedHarmonicPitchOutOfRange,
                         EditError::ConflictingFrettedMarks(_) if tremolo_bar_vibrato.is_some() => {
                             Rejection::TremoloBarVibratoTarget
+                        }
+                        EditError::ConflictingFrettedMarks(_)
+                            if matches!(content, NoteContent::Fretted(tone) if tone.articulation().is_some_and(FrettedArticulation::requires_playable_stop)) =>
+                        {
+                            Rejection::PlacedArticulationConflictingMarks
                         }
                         EditError::ConflictingFrettedMarks(_)
                             if matches!(content, NoteContent::Fretted(tone) if tone.bend().is_some()) =>
@@ -103,6 +110,9 @@ impl Draft<'_> {
             }
             .map_err(Rejection::Value)?
             .with_tremolo_bar_vibrato(tremolo_bar_vibrato);
+            if event.short_tremolo_picking_note().is_some() {
+                return Err(Rejection::PlacedTremoloPickingTooShort);
+            }
             let notes = event.notes().iter().map(Note::id).collect();
             Ok((event, CommandResult::EventPlaced { event: id, notes }))
         })
@@ -420,6 +430,7 @@ impl Draft<'_> {
                 TiePitch::Dead => Some(StructureError::DeadTie(id)),
                 TiePitch::Vibrato => Some(StructureError::VibratoTie(id)),
                 TiePitch::Bend => Some(StructureError::BendTie(id)),
+                TiePitch::Articulation => Some(StructureError::ArticulationTie(id)),
                 TiePitch::Pitched(_) | TiePitch::Percussion => None,
             };
             if let Some(error) = conflict
@@ -427,7 +438,9 @@ impl Draft<'_> {
             {
                 return Err(invalid_tie(error));
             }
-            if matches!(tie_pitch, TiePitch::Bend) && self.transitions.contains_note(id) {
+            if matches!(tie_pitch, TiePitch::Bend | TiePitch::Articulation)
+                && self.transitions.contains_note(id)
+            {
                 return Err(Rejection::TransitionTarget);
             }
         }
@@ -441,6 +454,9 @@ impl Draft<'_> {
                 let (at, event) = self.event(slot, time, event_id)?;
                 let event = event.with_replaced_note(note);
                 check_tremolo_bar_vibrato(&event)?;
+                if event.short_tremolo_picking_note().is_some() {
+                    return Err(Rejection::Note(EditError::TremoloPickingTooShort(id)));
+                }
                 let measure = event.position().measure();
                 self.voice_events_mut(slot)[at] = event;
                 measure
@@ -479,6 +495,13 @@ impl Draft<'_> {
         let event = current
             .with_written_value(value)
             .map_err(Rejection::Value)?;
+        if let Some(note) = event.short_tremolo_picking_note() {
+            return Err(if self.created_notes.contains(&note) {
+                Rejection::PlacedTremoloPickingTooShort
+            } else {
+                Rejection::Note(EditError::TremoloPickingTooShort(note))
+            });
+        }
         let position = event.position();
         let &(_, measure_length) = self
             .measures

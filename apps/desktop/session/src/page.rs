@@ -16,8 +16,8 @@ use crate::bar_context::{self, AtBar, StaffContext};
 use crate::names::{Names, TransitionDestination};
 use crate::protocol::{
     Articulation, BarView, Bend, CallError, CaretRequest, CaretStop, Cell, DynamicMark, Edge,
-    Instrument, LadderStep, MeasureHead, Meter, MeterEdit, NoteView, OpenString, Page, PageRequest,
-    PartView, Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
+    Harmonic, Instrument, LadderStep, MeasureHead, Meter, MeterEdit, NoteView, OpenString, Page,
+    PageRequest, PartView, Pitch, Refusal, ScoreWindow, StaffView, Stop, Vibrato, VoiceView, exact,
 };
 
 use crate::ties::Ties;
@@ -231,6 +231,19 @@ impl Wish {
             && matches!(self.requested_caret, RequestedCaret::At { measure, .. }
                 if measure == measures[index].id())
             && (first..first + count).contains(&index)
+    }
+
+    pub(crate) fn shows_note(
+        &self,
+        project: &Project,
+        voice: VoiceSlot,
+        measure: MeasureId,
+    ) -> bool {
+        voice == self.active
+            && project.timeline().measures()
+                [self.window.first..self.window.first + self.window.count]
+                .iter()
+                .any(|bar| bar.id() == measure)
     }
 
     pub(crate) fn activate(&mut self, voice: VoiceSlot) {
@@ -583,6 +596,7 @@ fn note_views(
                 let_ring: note.let_ring(),
                 palm_mute: note.palm_mute(),
                 articulation: note.articulation().map(Articulation::from),
+                harmonic: note.harmonic().map(Harmonic::from),
                 vibrato: note.vibrato().map(Vibrato::from),
                 bend: note.bend().map(Bend::from),
                 tie_from: tie_from.map(|id| names.notes.name(id)),

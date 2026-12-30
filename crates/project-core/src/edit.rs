@@ -18,7 +18,7 @@ use std::fmt;
 
 use crate::project::derive_description;
 use crate::score::NoteInContext;
-use crate::validation::{note_facts, written_pitch};
+use crate::validation::{checked_harmonic, note_facts, written_pitch};
 use crate::{
     Capo, Fingering, Fret, FrettedInstrument, FrettedNote, InstrumentAssignment, KeySignature,
     Note, NoteContent, NoteDescription, NoteId, PartId, PercussionSoundId, PitchedInstrument,
@@ -53,9 +53,9 @@ pub enum WrittenPitchEdit {
     /// The note can take the pitch directly (keeping its string for fretted
     /// instruments, or directly for non-fretted pitched instruments).
     Replacement(NoteReplacement),
-    /// The selected string of a fretted instrument cannot play the pitch, but
-    /// these can, string 1 first. The list is never empty. Choose a string and
-    /// call [`Project::propose_written_pitch_on`].
+    /// The selected string of a fretted instrument cannot play the pitch
+    /// with its articulation. Eligible alternatives are listed, string 1 first.
+    /// Choose a string and call [`Project::propose_written_pitch_on`].
     ChooseString(Vec<Fingering>),
     /// No string can play the pitch with the fretted instrument's capo and
     /// frets.
@@ -76,6 +76,14 @@ pub enum EditError {
     InvalidBendTarget(NoteId),
     /// The bend would send the note's pitch above MIDI 127.
     BendPitchOutOfRange(NoteId),
+    /// An articulation needs a consistent stop and a playable harmonic touch.
+    InvalidArticulationTarget(NoteId),
+    /// The performed harmonic pitch exceeds MIDI 127.
+    HarmonicPitchOutOfRange(NoteId),
+    /// The note would become too short for two picked attacks.
+    TremoloPickingTooShort(NoteId),
+    /// A move preserving the base pitch would change the harmonic key.
+    HarmonicKeyChanged(NoteId),
     /// The instrument does not have the requested string.
     StringNotOnInstrument {
         /// The requested string.
@@ -123,6 +131,21 @@ impl fmt::Display for EditError {
             Self::BendPitchOutOfRange(note) => {
                 write!(formatter, "a bend on note {note:?} would exceed MIDI 127")
             }
+            Self::InvalidArticulationTarget(note) => write!(
+                formatter,
+                "the articulation on note {note:?} needs a playable stop and, for a harmonic, a valid touch fret. Clear the mark first to use this stop."
+            ),
+            Self::HarmonicPitchOutOfRange(note) => {
+                write!(formatter, "the harmonic on note {note:?} would exceed MIDI 127")
+            }
+            Self::TremoloPickingTooShort(note) => write!(
+                formatter,
+                "tremolo picking on note {note:?} needs a duration longer than the picking interval"
+            ),
+            Self::HarmonicKeyChanged(note) => write!(
+                formatter,
+                "this stop would change the harmonic key of note {note:?}. Choose a compatible stop or clear the mark first."
+            ),
             Self::StringNotOnInstrument {
                 string,
                 string_count,
@@ -171,7 +194,8 @@ impl Project {
     /// spelling and any written override. Otherwise `key` spells the new pitch
     /// and the override, which named the old pitch, is dropped. The project is
     /// not changed. The cost is one search for the note.
-    /// An existing bend stays attached and must fit the new stopped pitch.
+    /// An existing mark stays attached and must fit the new stopped pitch.
+    /// A new stop at the same base pitch must preserve the performed harmonic key.
     ///
     /// # Errors
     ///
@@ -179,7 +203,9 @@ impl Project {
     /// [`EditError::StringNotOnInstrument`], [`EditError::FretOutOfRange`],
     /// [`EditError::UnrepresentableSoundingPitch`] or
     /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
-    /// or [`EditError::BendPitchOutOfRange`].
+    /// or [`EditError::BendPitchOutOfRange`]. A fretted articulation can also
+    /// return [`EditError::InvalidArticulationTarget`],
+    /// [`EditError::HarmonicPitchOutOfRange`] or [`EditError::HarmonicKeyChanged`].
     pub fn propose_fret_edit(
         &self,
         note: NoteId,
@@ -203,9 +229,9 @@ impl Project {
     /// transposition and keeps its spelling. For a non-fretted pitched
     /// instrument (such as piano or clarinet), this directly returns a
     /// [`WrittenPitchEdit::Replacement`]. For a fretted instrument, when the
-    /// selected string plays it within the fretboard the note keeps its string;
-    /// otherwise the outcome lists the strings that can play it, or reports it
-    /// unplayable. Nothing is chosen or changed on the caller's behalf.
+    /// selected string remains eligible the note keeps its string. The other
+    /// choices preserve compatibility with the current mark, including the
+    /// performed harmonic key for an edit that preserves the base pitch.
     /// Confirming the written pitch that the views already show, with the same
     /// spelling, keeps the note's sounding spelling and written override.
     ///
@@ -214,7 +240,9 @@ impl Project {
     /// Returns [`EditError::UnknownNote`], [`EditError::WrongInstrumentKind`],
     /// [`EditError::UnrepresentableSoundingPitch`],
     /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
-    /// or [`EditError::BendPitchOutOfRange`].
+    /// or [`EditError::BendPitchOutOfRange`]. A fretted articulation can also
+    /// return [`EditError::InvalidArticulationTarget`],
+    /// [`EditError::HarmonicPitchOutOfRange`] or [`EditError::HarmonicKeyChanged`].
     pub fn propose_written_pitch(
         &self,
         note: NoteId,
@@ -247,7 +275,9 @@ impl Project {
     /// [`EditError::UnrepresentableSoundingPitch`],
     /// [`EditError::StringNotOnInstrument`], [`EditError::StringCannotPlay`],
     /// [`EditError::UnrepresentableWrittenPitch`], [`EditError::InvalidBendTarget`]
-    /// or [`EditError::BendPitchOutOfRange`].
+    /// or [`EditError::BendPitchOutOfRange`]. A fretted articulation can also
+    /// return [`EditError::InvalidArticulationTarget`],
+    /// [`EditError::HarmonicPitchOutOfRange`] or [`EditError::HarmonicKeyChanged`].
     pub fn propose_written_pitch_on(
         &self,
         note: NoteId,
@@ -291,6 +321,7 @@ pub(crate) fn refretted(
         return Err(EditError::WrongInstrumentKind);
     };
     let stopped = stopped_midi(fretted, fingering)?;
+    check_articulated_move(current.id(), entry, fretted, fretted, stopped, fingering)?;
     if stopped == entry.sounding().midi() {
         return Ok(restrung(current, fingering));
     }
@@ -328,24 +359,40 @@ pub(crate) fn rewritten(
                 .sounding_pitch(written)
                 .ok_or(EditError::UnrepresentableSoundingPitch)?;
             let string = entry.fingering().string();
+            let check = |stop| {
+                check_articulated_move(current.id(), entry, fretted, fretted, sounding.midi(), stop)
+            };
+            let mut refused = None;
             if let Some(fret) = fretted.fret_for(string, sounding.midi()) {
                 let fingering = Fingering::new(string, fret);
-                let note = fretted_written_replacement(
-                    part,
-                    instrument,
-                    fretted,
-                    current,
-                    written,
-                    entry.with_stop_at_pitch(sounding, fingering),
-                );
-                return Ok(Rewritten::Note(note));
+                match check(fingering) {
+                    Ok(()) => {
+                        let note = fretted_written_replacement(
+                            part,
+                            instrument,
+                            fretted,
+                            current,
+                            written,
+                            entry.with_stop_at_pitch(sounding, fingering),
+                        );
+                        return Ok(Rewritten::Note(note));
+                    }
+                    Err(error) => refused = Some(error),
+                }
             }
-            let choices = fretted.fingerings_for(sounding.midi());
-            Ok(if choices.is_empty() {
-                Rewritten::Unplayable
-            } else {
-                Rewritten::ChooseString(choices)
-            })
+            let mut choices = fretted.fingerings_for(sounding.midi());
+            choices.retain(|&stop| match check(stop) {
+                Ok(()) => true,
+                Err(error) => {
+                    refused.get_or_insert(error);
+                    false
+                }
+            });
+            match (choices.is_empty(), refused) {
+                (true, Some(error)) => Err(error),
+                (true, None) => Ok(Rewritten::Unplayable),
+                (false, _) => Ok(Rewritten::ChooseString(choices)),
+            }
         }
         (InstrumentAssignment::Pitched(pitched), NoteContent::Pitched(_)) => {
             let sounding = pitched
@@ -376,6 +423,14 @@ pub(crate) fn rewritten_on(
         return Err(EditError::WrongInstrumentKind);
     };
     let (sounding, fingering) = stop_on(fretted, written, string)?;
+    check_articulated_move(
+        current.id(),
+        entry,
+        fretted,
+        fretted,
+        sounding.midi(),
+        fingering,
+    )?;
     Ok(fretted_written_replacement(
         part,
         instrument,
@@ -512,6 +567,16 @@ pub(crate) fn retune_note_preserve_pitches(
         return Err(EditError::WrongInstrumentKind);
     };
     let sounding = entry.sounding();
+    let check = |fingering| {
+        check_articulated_move(
+            current.id(),
+            entry,
+            old_instrument,
+            new_instrument,
+            sounding.midi(),
+            fingering,
+        )
+    };
     if let Some(string) = explicit_string {
         if new_instrument.tuning().open_string(string).is_none() {
             return Err(missing_string(new_instrument, string));
@@ -519,7 +584,9 @@ pub(crate) fn retune_note_preserve_pitches(
         let fret = new_instrument
             .fret_for(string, sounding.midi())
             .ok_or(EditError::StringCannotPlay { string })?;
-        let moved = restrung(current, Fingering::new(string, fret));
+        let fingering = Fingering::new(string, fret);
+        check(fingering)?;
+        let moved = restrung(current, fingering);
         return Ok(RetunedPitchNote::Note(drop_invalid_override(
             new_instrument,
             moved,
@@ -542,15 +609,37 @@ pub(crate) fn retune_note_preserve_pitches(
     }
 
     let current_string = entry.fingering().string();
+    let mut refused = None;
     if let Some(fret) = new_instrument.fret_for(current_string, sounding.midi()) {
-        let moved = restrung(current, Fingering::new(current_string, fret));
-        return Ok(RetunedPitchNote::Note(drop_invalid_override(
-            new_instrument,
-            moved,
-        )));
+        let fingering = Fingering::new(current_string, fret);
+        match check(fingering) {
+            Ok(()) => {
+                let moved = restrung(current, fingering);
+                return Ok(RetunedPitchNote::Note(drop_invalid_override(
+                    new_instrument,
+                    moved,
+                )));
+            }
+            Err(error) => refused = Some(error),
+        }
     }
 
-    let choices = new_instrument.fingerings_for(sounding.midi());
+    let mut choices = new_instrument.fingerings_for(sounding.midi());
+    if entry
+        .articulation()
+        .is_some_and(crate::FrettedArticulation::requires_playable_stop)
+    {
+        choices.retain(|&stop| match check(stop) {
+            Ok(()) => true,
+            Err(error) => {
+                refused.get_or_insert(error);
+                false
+            }
+        });
+        if choices.is_empty() {
+            return Err(refused.unwrap_or(EditError::InvalidArticulationTarget(current.id())));
+        }
+    }
     if !choices.is_empty() {
         return Ok(RetunedPitchNote::Ambiguous {
             note: current.id(),
@@ -576,6 +665,30 @@ pub(crate) fn retune_note_preserve_pitches(
     }
 }
 
+/// Checks the retained articulation and compares harmonic keys only when the
+/// move preserves the base pitch.
+fn check_articulated_move(
+    note: NoteId,
+    current: FrettedNote,
+    old: &FrettedInstrument,
+    new: &FrettedInstrument,
+    midi: u8,
+    stop: Fingering,
+) -> Result<(), EditError> {
+    let articulation = current.articulation();
+    let candidate = checked_harmonic(new, note, articulation, midi, stop).map_err(edit_error)?;
+    if let Some(candidate) = candidate
+        && midi == current.sounding().midi()
+    {
+        let original = checked_harmonic(old, note, articulation, midi, current.fingering())
+            .map_err(edit_error)?;
+        if original.is_some_and(|harmonic| harmonic.key() != candidate.key()) {
+            return Err(EditError::HarmonicKeyChanged(note));
+        }
+    }
+    Ok(())
+}
+
 /// Drops a written override if it no longer matches the new transposition's
 /// written pitch number.
 fn drop_invalid_override(instrument: &FrettedInstrument, note: Note) -> Note {
@@ -597,7 +710,7 @@ fn drop_invalid_override(instrument: &FrettedInstrument, note: Note) -> Note {
 
 /// Checks that an instrument can show a note: its content kind matches, its
 /// string or percussion sound exists, its written pitch is representable and
-/// any bend fits the stopped pitch.
+/// any bend or articulation fits the stopped pitch.
 /// Returns the note unchanged.
 pub(crate) fn checked(
     part: PartId,
@@ -735,6 +848,10 @@ fn edit_error(error: StructureError) -> EditError {
         StructureError::ConflictingFrettedMarks(note) => EditError::ConflictingFrettedMarks(note),
         StructureError::InvalidBendTarget(note) => EditError::InvalidBendTarget(note),
         StructureError::BendPitchOutOfRange(note) => EditError::BendPitchOutOfRange(note),
+        StructureError::InvalidArticulationTarget(note) => {
+            EditError::InvalidArticulationTarget(note)
+        }
+        StructureError::HarmonicPitchOutOfRange(note) => EditError::HarmonicPitchOutOfRange(note),
         StructureError::UnknownPercussionSound { sound, .. } => {
             EditError::UnknownPercussionSound(sound)
         }

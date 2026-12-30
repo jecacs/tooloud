@@ -13,9 +13,10 @@ use crate::exact::Fraction;
 use crate::identity::IdentityValue;
 use crate::score::{TieEnd, TieShape, TieTone};
 use crate::{
-    DescribedContent, Diagnostic, Event, EventId, FrettedInstrument, FrettedNote, GraceEvent,
-    GraceEventId, InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note,
-    NoteContent, NoteId, OrdinaryLength, Part, PartId, PitchedInstrument, Project, Rational, Score,
+    DescribedContent, Diagnostic, Event, EventId, Fingering, FrettedArticulation,
+    FrettedInstrument, FrettedNote, GraceEvent, GraceEventId, HarmonicError, HarmonicProjection,
+    InstrumentAssignment, LocalOffset, Measure, MeasureId, MeasureKind, Media, Note, NoteContent,
+    NoteId, OrdinaryLength, Part, PartId, PitchedInstrument, Project, Rational, Score,
     SpelledPitch, Staff, StaffId, StringNumber, StructureError, Tie, Timeline, Track, Voice,
     VoiceNumber, VoiceSlot,
 };
@@ -169,6 +170,13 @@ fn fretted_note_facts(
             return Err(StructureError::BendPitchOutOfRange(id));
         }
     }
+    let harmonic = checked_harmonic(
+        instrument,
+        id,
+        note.articulation(),
+        sounding.midi(),
+        fingering,
+    )?;
     let written = derive_written_pitch(
         id,
         sounding,
@@ -195,11 +203,32 @@ fn fretted_note_facts(
             let_ring: note.let_ring(),
             palm_mute: note.palm_mute(),
             articulation: note.articulation(),
+            harmonic,
             vibrato: note.vibrato(),
             bend: note.bend(),
         },
         diagnostics,
     })
+}
+
+pub(crate) fn checked_harmonic(
+    instrument: &FrettedInstrument,
+    note: NoteId,
+    articulation: Option<FrettedArticulation>,
+    base_midi: u8,
+    fingering: Fingering,
+) -> Result<Option<HarmonicProjection>, StructureError> {
+    let Some(articulation) = articulation else {
+        return Ok(None);
+    };
+    instrument
+        .harmonic_projection(articulation, base_midi, fingering)
+        .map_err(|error| match error {
+            HarmonicError::InvalidStop | HarmonicError::InvalidTouch => {
+                StructureError::InvalidArticulationTarget(note)
+            }
+            HarmonicError::PitchOutOfRange => StructureError::HarmonicPitchOutOfRange(note),
+        })
 }
 
 fn pitched_note_facts(
@@ -747,6 +776,9 @@ impl<'a> Validator<'a> {
             }
             self.saw(note.id());
             let facts = note_facts(part, instrument, note)?;
+            if !note.has_enough_time_for_tremolo_picking(event.length()) {
+                return Err(StructureError::TremoloPickingTooShort(note.id()));
+            }
             self.diagnostics.extend(facts.diagnostics);
             if let Some(tied) = self.tied.get_mut(&note.id()) {
                 *tied = Some(TieNoteInfo {

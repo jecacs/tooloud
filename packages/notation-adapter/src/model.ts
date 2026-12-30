@@ -15,9 +15,10 @@ import type {
   WrittenValue,
 } from "./contract.ts";
 import { isStandardBass } from "./contract.ts";
+import { isSingleNoteArticulation, validScoreFrettedTechniques } from "./fretted-techniques.ts";
 import { type EndingBar, writeRepeatSigns } from "./repeat-ink.ts";
 import { validRepeatProjection } from "./repeat-projection.ts";
-import { FretRows } from "./rows.ts";
+import { FretRows, fretLabel } from "./rows.ts";
 import { mutedInk, restInkKey, type VoiceInk } from "./voice-ink.ts";
 
 /** One bar of one staff, with the alphaTab beat that stands for each cell. */
@@ -93,6 +94,7 @@ class SharedBar extends model.Bar {
 
 /** Builds the alphaTab score of a window. No file format is involved. */
 export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: VoiceInk): Drawing {
+  if (!validScoreFrettedTechniques(window)) throw new Error("The score has an invalid fretted technique.");
   if (!validScoreBends(window)) throw new Error("The score has an invalid bend.");
   if (!validRepeatProjection(window)) throw new Error("The score has an invalid repeat projection.");
   // alphaTab numbers its beats and writes the numbers into the drawing. They
@@ -191,7 +193,14 @@ export function buildDrawing(window: ScoreWindow, settings: Settings, ink?: Voic
         });
         // Nor can it draw a bar without voices.
         if (view.voices.length === 0) bar.addVoice(blankVoice());
-        for (const shared of sharedStrings(view, beats)) rows.add(shared);
+        for (const row of stringRows(view, beats)) {
+          const first = row[0];
+          if (row.length === 1 && first && !isSingleNoteArticulation(notes.get(first)?.view.articulation)) continue;
+          rows.add(
+            row,
+            row.map((tone) => fretLabel(tone, notes.get(tone)?.view)),
+          );
+        }
         bars.set(bar, { staff: staffView, bar: view, beats, ledger: ledgerRoom(view, part.instrument) });
       }
     }
@@ -335,7 +344,7 @@ function dynamicsByVoice(marks: BarView["dynamics"]): Map<number | null, Map<Exa
 }
 
 /** Finds the notes of a bar, in any of its voices, that begin on one string at one time. */
-function sharedStrings({ voices }: BarView, beats: DrawnBar["beats"]): model.Note[][] {
+function stringRows({ voices }: BarView, beats: DrawnBar["beats"]): model.Note[][] {
   const strings = new Map<string, model.Note[]>();
   for (const [voice, { cells }] of voices.entries()) {
     for (const [index, { onset }] of cells.entries()) {
@@ -346,7 +355,7 @@ function sharedStrings({ voices }: BarView, beats: DrawnBar["beats"]): model.Not
       }
     }
   }
-  return [...strings.values()].filter((notes) => notes.length > 1);
+  return [...strings.values()];
 }
 
 const ATTRIBUTED_BAR_COUNT = 11;
@@ -496,7 +505,7 @@ function buildBeat(
     if (cell.tremoloBarVibrato === "slight") beat.vibrato = model.VibratoType.Slight;
     if (cell.tremoloBarVibrato === "wide") beat.vibrato = model.VibratoType.Wide;
     for (const view of cell.notes) {
-      const note = buildNote(view, instrument);
+      const note = buildNote(view, instrument, beat.duration);
       beat.addNote(note);
       notes.set(note, { view, event: cell.event });
     }
@@ -504,7 +513,7 @@ function buildBeat(
   return beat;
 }
 
-function buildNote(view: NoteView, instrument: Instrument): model.Note {
+function buildNote(view: NoteView, instrument: Instrument, duration: model.Duration): model.Note {
   const note = view.written ? new WrittenNote(view.written) : new model.Note();
   if (view.stop && instrument.kind === "fretted") {
     // alphaTab counts the strings from the lowest one.
@@ -515,6 +524,13 @@ function buildNote(view: NoteView, instrument: Instrument): model.Note {
     if (view.vibrato === "slight") note.vibrato = model.VibratoType.Slight;
     if (view.vibrato === "wide") note.vibrato = model.VibratoType.Wide;
     switch (view.articulation) {
+      case "naturalHarmonic":
+        note.style = new model.NoteStyle();
+        note.style.noteHead =
+          duration <= model.Duration.Half
+            ? model.MusicFontSymbol.NoteheadDiamondWhiteWide
+            : model.MusicFontSymbol.NoteheadDiamondBlackWide;
+        break;
       case "dead":
         note.isDead = true;
         break;

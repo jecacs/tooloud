@@ -35,7 +35,22 @@ export interface Stop {
   readonly fret: number;
 }
 
-export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto";
+export const SINGLE_NOTE_ARTICULATIONS = [
+  "ghost",
+  "naturalHarmonic",
+  "artificialHarmonic",
+  "tremoloEighth",
+  "tremoloSixteenth",
+  "tremoloThirtySecond",
+] as const;
+export type SingleNoteArticulation = (typeof SINGLE_NOTE_ARTICULATIONS)[number];
+export type FrettedArticulation = "dead" | "staccato" | "accent" | "heavyAccent" | "tenuto" | SingleNoteArticulation;
+
+/** The actual harmonic attack and the relative fret at which to touch the string. */
+export interface HarmonicView {
+  readonly key: number;
+  readonly touch: number;
+}
 export type FrettedVibrato = "slight" | "wide";
 
 /** From 0% to 100% of the performed note, with one height step per 50 cents. */
@@ -92,9 +107,11 @@ export interface NoteView {
   readonly note: Name;
   /** What the staff shows. Null for percussion. */
   readonly written: Pitch | null;
-  /** What the listener hears. Null for percussion. */
+  /** The base sounding pitch. Null for percussion. A harmonic supplies its actual attack key separately. */
   readonly sounding: Pitch | null;
   readonly midi: number | null;
+  /** Present only for a valid natural or artificial harmonic. */
+  readonly harmonic?: HarmonicView;
   /** Null for every instrument without frets. */
   readonly stop: Stop | null;
   /** The selected technique of this fretted tone. An absent value means off. */

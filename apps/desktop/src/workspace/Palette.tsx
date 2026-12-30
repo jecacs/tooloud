@@ -13,6 +13,8 @@ import {
   type EditorState,
   type Gesture,
   incomingTieGesture,
+  isLocalFrettedTechnique,
+  isPassageTechnique,
   isTriplet,
   markedTechnique,
   pitchAtCaret,
@@ -33,6 +35,7 @@ import { TECHNIQUE_SHORTCUTS } from "../editor/keys.ts";
 import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { BASE_NAMES, valueText } from "../editor/words.ts";
+import type { PassageTechnique } from "../session/protocol.ts";
 import { BAR_CONTEXT_LABELS } from "./bar-context-values.ts";
 import { DynamicTools } from "./DynamicTools.tsx";
 import { command, option, Tool } from "./Frame.tsx";
@@ -41,6 +44,8 @@ import { PaletteGlyph, type PaletteGlyphName } from "./PaletteIcons.tsx";
 import { ignoreRepeatedActivation } from "./TrackButtons.tsx";
 
 const techniqueKinds = Object.keys(TECHNIQUES) as TechniqueKind[];
+const passageTechniqueKinds = techniqueKinds.filter(isPassageTechnique);
+const localTechniqueKinds = techniqueKinds.filter(isLocalFrettedTechnique);
 const vibratoGlyphs = { slight: "slightVibrato", wide: "wideVibrato" } as const;
 const tremoloBarGlyphs = { slight: "slightTremoloBarVibrato", wide: "wideTremoloBarVibrato" } as const;
 const transitionGlyphs = {
@@ -56,7 +61,13 @@ const techniqueGlyphs = {
   accent: "accent",
   heavyAccent: "heavyAccent",
   tenuto: "tenuto",
-} as const satisfies Partial<Record<TechniqueKind, PaletteGlyphName>>;
+  ghost: "ghost",
+  naturalHarmonic: "harmonic",
+  artificialHarmonic: "artificialHarmonic",
+  tremoloEighth: "tremoloEighth",
+  tremoloSixteenth: "tremoloSixteenth",
+  tremoloThirtySecond: "tremoloThirtySecond",
+} as const satisfies Record<Exclude<TechniqueKind, "setLetRing" | "setPalmMute">, PaletteGlyphName>;
 
 type PlannedTool = readonly [label: string, glyph: PaletteGlyphName];
 
@@ -77,12 +88,6 @@ const barContextKinds = ["clef", "key", "meter"] as const;
 const rhythmTools: readonly PlannedTool[] = [
   ["Natural", "natural"],
   ["Fermata", "fermata"],
-];
-
-const playingTools: readonly PlannedTool[] = [
-  ["Ghost note", "ghost"],
-  ["Harmonic", "harmonic"],
-  ["Downstroke", "downstroke"],
 ];
 
 const notationTools: readonly PlannedTool[] = [
@@ -148,6 +153,7 @@ export function Palette({
   editor,
   state,
   techniqueReady = false,
+  localTechniqueReady = false,
   tieReady = false,
   transitionReady = false,
   dynamicAttackReady = false,
@@ -169,6 +175,7 @@ export function Palette({
   readonly editor: Editor;
   readonly state: EditorState;
   readonly techniqueReady?: boolean;
+  readonly localTechniqueReady?: boolean;
   readonly tieReady?: boolean;
   readonly transitionReady?: boolean;
   readonly dynamicAttackReady?: boolean;
@@ -176,7 +183,7 @@ export function Palette({
   readonly editingBlocked?: boolean;
   readonly beatBlocked?: boolean;
   readonly passageReady?: boolean;
-  readonly onPassage?: (technique: TechniqueKind) => void;
+  readonly onPassage?: (technique: PassageTechnique) => void;
   readonly onEditSection?: () => void;
   readonly onEditBend?: () => void;
   readonly onEditBarContext?: (kind: BarContextKind) => void;
@@ -185,12 +192,13 @@ export function Palette({
   readonly addVoiceReady?: boolean;
   readonly canAddVoice?: boolean;
   readonly onVoice?: (voice: number, button: HTMLButtonElement) => void;
-  readonly onUse?: (gesture: Gesture) => void;
+  readonly onUse?: (gesture: Gesture, keyboardButton?: HTMLButtonElement) => void;
 }) {
-  const perform = (gesture: Gesture) => () => {
+  const perform = (gesture: Gesture, keyboardButton?: HTMLButtonElement) => () => {
     if (editor.beatCommandsBlocked() && SHEET_WRITES.has(gesture.do)) return;
     if (gesture.do === "delete" && (state.range || editor.state()?.range)) return;
-    onUse(gesture);
+    if (keyboardButton) onUse(gesture, keyboardButton);
+    else onUse(gesture);
   };
   const selectView = (view: EditorState["view"]) => () => {
     const active = editor.state();
@@ -233,6 +241,7 @@ export function Palette({
   const passageMarks = passageTones.map(markedTechnique);
   const passageHasVibrato = passageTones.some(({ vibrato }) => vibrato !== undefined);
   const passageHasBend = passageTones.some(({ bend }) => bend !== undefined);
+  const passageHasLocalTechnique = passageMarks.some((kind) => kind !== null && isLocalFrettedTechnique(kind));
   const existingMarks = new Set(passageMarks.filter((kind) => kind !== null));
   const mark = passage
     ? existingMarks.size === 1
@@ -244,13 +253,76 @@ export function Palette({
       ? "Open Bend on the selected tone to clear its curve before applying another playing technique."
       : passageHasVibrato
         ? "Select individual tones to change vibrato."
-        : existingMarks.size > 1
-          ? "Select beats with the same playing technique to clear their marks."
-          : mark
-            ? `Clear ${TECHNIQUES[mark]} to switch techniques.`
-            : !passage && note?.vibrato
-              ? `Clear ${VIBRATO[note.vibrato]} before applying another playing technique.`
-              : null;
+        : passageHasLocalTechnique
+          ? "Select individual tones to change these playing techniques."
+          : existingMarks.size > 1
+            ? "Select beats with the same playing technique to clear their marks."
+            : mark
+              ? `Clear ${TECHNIQUES[mark]} to switch techniques.`
+              : !passage && note?.vibrato
+                ? `Clear ${VIBRATO[note.vibrato]} before applying another playing technique.`
+                : null;
+  const renderTechnique = (kind: TechniqueKind) => {
+    const local = isLocalFrettedTechnique(kind);
+    const gesture = passage ? null : techniqueEdit(state, kind);
+    const hint = kind === "setPalmMute" && !passage ? undefined : TECHNIQUE_SHORTCUTS[kind];
+    const namedMark = kind === "setLetRing" || kind === "setPalmMute";
+    const pressed = passage
+      ? !local && passageMarks.length > 0 && passageMarks.every((mark) => mark === kind)
+      : (!local || !state.range) && mark === kind;
+    const conflicts = existingMarks.size > 1 || (existingMarks.size === 1 && !existingMarks.has(kind));
+    const disabled = passage
+      ? !isPassageTechnique(kind) ||
+        passageHasVibrato ||
+        passageHasBend ||
+        conflicts ||
+        !passageReady ||
+        !editor.canPassage(kind)
+      : beatBlocked || !(local ? localTechniqueReady : techniqueReady) || gesture === null;
+    let disabledReason: string | undefined;
+    if (local && disabled) {
+      if (state.range) disabledReason = "Select one tone to edit this technique";
+      else if (state.typed) disabledReason = "Finish or cancel the pending fret";
+      else if (conflictHelp && !pressed) disabledReason = conflictHelp;
+      else if (note?.tieFrom || note?.tieTo || note?.tieEndpoint) disabledReason = "Clear the tie first";
+      else if (note?.transitionFrom || note?.transitionTo) disabledReason = "Clear the transition first";
+      else if (cell.kind === "notes" && cell.tremoloBarVibrato)
+        disabledReason = `Clear ${TREMOLO_BAR_VIBRATO[cell.tremoloBarVibrato]} first`;
+      else if (!localTechniqueReady) disabledReason = "Select a playable tone visible in the score";
+      else if (kind === "naturalHarmonic") disabledReason = "Select an eligible natural harmonic touch";
+      else if (kind === "artificialHarmonic")
+        disabledReason = "Select an eligible stopped fret with room for an octave touch";
+      else if (kind === "ghost") disabledReason = "Select an ordinary fretted note";
+      else disabledReason = "Select a note long enough for at least two picks";
+    }
+    return (
+      <Tool
+        key={kind}
+        label={TECHNIQUES[kind]}
+        pressed={pressed}
+        disabled={disabled}
+        {...(disabledReason && { disabledReason })}
+        {...(hint && { hint })}
+        {...(namedMark && { className: "palette-wide-symbol" })}
+        {...(local && { onKeyDown: ignoreRepeatedActivation })}
+        onUse={(event) => {
+          if (disabled) return;
+          if (passage && isPassageTechnique(kind)) onPassage?.(kind);
+          else if (gesture) {
+            const button = event?.currentTarget;
+            const keyboard = local && event?.detail === 0 && button?.ownerDocument.activeElement === button;
+            perform(gesture, keyboard ? button : undefined)();
+          }
+        }}
+      >
+        {namedMark ? (
+          <span className="palette-type">{kind === "setLetRing" ? "Let ring" : "P.M."}</span>
+        ) : (
+          <PaletteGlyph name={techniqueGlyphs[kind]} />
+        )}
+      </Tool>
+    );
+  };
   const instrument = state.page.score.parts.find(({ staves }) =>
     staves.some(({ staff }) => staff === state.page.staff),
   )?.instrument;
@@ -630,39 +702,7 @@ export function Palette({
           </DynamicTools>
           <fieldset className="palette-techniques" aria-labelledby="technique-heading">
             <h3 id="technique-heading">Playing techniques</h3>
-            {techniqueKinds.map((kind) => {
-              const gesture = passage ? null : techniqueEdit(state, kind);
-              const hint = kind === "setPalmMute" && !passage ? undefined : TECHNIQUE_SHORTCUTS[kind];
-              const namedMark = kind === "setLetRing" || kind === "setPalmMute";
-              const pressed = passage
-                ? passageMarks.length > 0 && passageMarks.every((mark) => mark === kind)
-                : mark === kind;
-              const conflicts = existingMarks.size > 1 || (existingMarks.size === 1 && !existingMarks.has(kind));
-              const disabled = passage
-                ? passageHasVibrato || passageHasBend || conflicts || !passageReady || !editor.canPassage(kind)
-                : beatBlocked || !techniqueReady || gesture === null;
-              return (
-                <Tool
-                  key={kind}
-                  label={TECHNIQUES[kind]}
-                  pressed={pressed}
-                  disabled={disabled}
-                  {...(hint && { hint })}
-                  {...(namedMark && { className: "palette-wide-symbol" })}
-                  onUse={() => {
-                    if (disabled) return;
-                    if (passage) onPassage?.(kind);
-                    else if (gesture) perform(gesture)();
-                  }}
-                >
-                  {namedMark ? (
-                    <span className="palette-type">{kind === "setLetRing" ? "Let ring" : "P.M."}</span>
-                  ) : (
-                    <PaletteGlyph name={techniqueGlyphs[kind]} />
-                  )}
-                </Tool>
-              );
-            })}
+            {passageTechniqueKinds.map(renderTechnique)}
             {vibratoStrengths.map((strength) => {
               const gesture = vibratoGesture(state, strength);
               return (
@@ -721,7 +761,8 @@ export function Palette({
             >
               <PaletteGlyph name="bend" />
             </Tool>
-            {planned(playingTools, "This playing technique is unavailable")}
+            {localTechniqueKinds.map(renderTechnique)}
+            {unavailable("Downstroke", "This playing technique is unavailable", <PaletteGlyph name="downstroke" />)}
             {conflictHelp && <p id="technique-help">{conflictHelp}</p>}
           </fieldset>
         </fieldset>

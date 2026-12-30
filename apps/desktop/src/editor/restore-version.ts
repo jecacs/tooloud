@@ -3,11 +3,13 @@ import {
   type Cell,
   hasValidStandardBassClaim,
   type Instrument,
+  isSingleNoteArticulation,
   type MeasureHead,
   type NoteView,
   type Pitch,
   type StaffView,
   validScoreBends,
+  validScoreFrettedTechniques,
   type WrittenValue,
 } from "@too-loud/notation-adapter";
 import { integer } from "../playback/practice.ts";
@@ -146,7 +148,7 @@ function projectedNote(note: NoteView, instrument: Instrument): boolean {
         tieTo === undefined &&
         tieCandidate === undefined &&
         note.vibrato === undefined)) &&
-    (articulation === undefined || articulations.has(articulation)) &&
+    (articulation === undefined || articulations.has(articulation) || isSingleNoteArticulation(articulation)) &&
     (note.vibrato === undefined ||
       ((note.vibrato === "slight" || note.vibrato === "wide") &&
         instrument.kind === "fretted" &&
@@ -330,7 +332,11 @@ function validProjection(page: Page): boolean {
     }
   }
   return (
-    lane !== undefined && stopsBelongToLane(page, lane) && validTransitionProjection(page) && validScoreBends(score)
+    lane !== undefined &&
+    stopsBelongToLane(page, lane) &&
+    validTransitionProjection(page) &&
+    validScoreBends(score) &&
+    validScoreFrettedTechniques(score)
   );
 }
 

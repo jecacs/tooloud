@@ -3,9 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use librecompose_playback_plan::{
-    Diagnostic, Error, Hold as PlannedHold, PartRoute, PerformedNote, Route, ScorePlan, Slot,
-};
+use librecompose_playback_plan::{Diagnostic, Error, PartRoute, Route, ScorePlan, Slot};
 use librecompose_project_core::{OutputFrame, PartId, Project, SampleRate, SessionId};
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +15,7 @@ mod beats;
 mod context;
 mod cursor;
 mod expressions;
+mod holds;
 mod practice;
 mod timing;
 mod transitions;
@@ -39,7 +38,8 @@ const DEAD_STROKE_MILLISECONDS: u32 = 60;
 // both wrappers and all array fields. A hold with both optional `slight`
 // fields is the largest at 198 bytes including its separator. A hold with a
 // Legato slide and a five-digit target is 197 bytes with its separator.
-// An independent bend with four maximal points takes 191 bytes.
+// An independent bend with four maximal points takes 191 bytes. A harmonic
+// with maximal key, velocity and frames takes 166 bytes including separator.
 // Transitions exclude vibrato and Dead. Four nine-digit frames, three inner
 // commas, brackets and an outer separator cost 42 bytes per performed bar.
 // Optional beat counts add a digit and a separator per performed bar, plus
@@ -87,6 +87,8 @@ impl<'de> Deserialize<'de> for PreviewCall {
             _beats: (),
             #[serde(rename = "beatCounts", default, deserialize_with = "reply_only_counts")]
             _beat_counts: (),
+            #[serde(rename = "harmonic", default, deserialize_with = "reply_only_harmonic")]
+            _harmonic: (),
         }
 
         let Wire {
@@ -117,6 +119,12 @@ fn reply_only_counts<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Er
     ))
 }
 
+fn reply_only_harmonic<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
+    Err(serde::de::Error::custom(
+        "Preview harmonic data appears only on note holds in replies.",
+    ))
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
@@ -144,6 +152,8 @@ struct Hold {
     end: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     dead: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    harmonic: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     vibrato: Option<Vibrato>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -289,36 +299,15 @@ pub(crate) fn prepare(
 
     // The local noise burst can finish before the score plan's musical release.
     let stroke_frames = rate.hertz() * DEAD_STROKE_MILLISECONDS / 1_000;
-    let mut holds = planned
-        .iter()
-        .map(|hold| {
-            let part = origin(hold, plan.notes(), &part_by_route)?;
-            let gesture = performed_expressions
-                .as_ref()
-                .and_then(|gestures| gestures.get(*hold.contributors.first()?))
-                .copied()
-                .unwrap_or_default();
-            let start = placement.planned(hold.start, hold.first_frame)?;
-            let end = placement.planned(hold.end, hold.end_frame)?;
-            Ok(Hold {
-                part: part.to_owned(),
-                key: hold.key,
-                velocity: hold.velocity,
-                start,
-                end: if hold.dead {
-                    end.min(start + stroke_frames)
-                } else {
-                    end
-                },
-                dead: hold.dead,
-                vibrato: gesture.note,
-                tremolo_bar_vibrato: gesture.bar,
-                bend: gesture.bend,
-                transition: None,
-            })
-        })
-        .collect::<Result<Vec<_>, CallError>>()?;
-    transitions.apply(timeline, plan.notes(), &planned, &mut holds)?;
+    let mut projected = holds::project(
+        &placement,
+        &planned,
+        plan.notes(),
+        performed_expressions.as_deref().unwrap_or_default(),
+        &part_by_route,
+        stroke_frames,
+    )?;
+    transitions.apply(timeline, plan.notes(), &mut projected)?;
 
     let numbers = timeline
         .measures()
@@ -341,8 +330,9 @@ pub(crate) fn prepare(
         });
     }
     positions.push(timeline.end());
-    verify_frames(&holds, &bars, end_frame)?;
-    let peak = peak(&holds)?;
+    let holds = || projected.iter().map(|placed| &placed.hold);
+    verify_frames(holds(), &bars, end_frame)?;
+    let peak = peak(holds())?;
     let (mut practice, clock) = match call.practice {
         Some(request) => {
             let (practice, clock) = practice::project(
@@ -351,8 +341,7 @@ pub(crate) fn prepare(
                     timing: &placement,
                     positions: &positions,
                     bars: &bars,
-                    planned: &planned,
-                    holds: &holds,
+                    projected: &projected,
                     stroke_frames,
                     peak,
                 },
@@ -385,31 +374,12 @@ pub(crate) fn prepare(
         revision: call.revision,
         rate: rate.hertz(),
         end_frame,
-        holds,
+        holds: projected.into_iter().map(|placed| placed.hold).collect(),
         bars,
         context,
         cursor,
         practice,
     })
-}
-
-fn origin<'a>(
-    hold: &PlannedHold,
-    notes: &[PerformedNote],
-    parts: &'a HashMap<Route, (PartId, String)>,
-) -> Result<&'a str, CallError> {
-    let (part, name) = parts.get(&hold.route).ok_or_else(route_error)?;
-    // Equal-pitch contributors can share a hold only within its assigned part.
-    if hold.contributors.is_empty()
-        || hold.contributors.iter().any(|&index| {
-            notes
-                .get(index)
-                .is_none_or(|note| note.part != *part || note.route != hold.route)
-        })
-    {
-        return Err(route_error());
-    }
-    Ok(name)
 }
 
 fn route_error() -> CallError {
@@ -419,7 +389,11 @@ fn route_error() -> CallError {
     )
 }
 
-fn verify_frames(holds: &[Hold], bars: &[Bar], end: u32) -> Result<(), CallError> {
+fn verify_frames<'a>(
+    holds: impl Iterator<Item = &'a Hold>,
+    bars: &[Bar],
+    end: u32,
+) -> Result<(), CallError> {
     let mut previous = 0;
     for hold in holds {
         if hold.start < previous || hold.start >= hold.end || hold.end > end {
@@ -444,12 +418,12 @@ fn verify_frames(holds: &[Hold], bars: &[Bar], end: u32) -> Result<(), CallError
     Ok(())
 }
 
-fn peak(holds: &[Hold]) -> Result<usize, CallError> {
-    let mut ends = holds.iter().map(|hold| hold.end).collect::<Vec<_>>();
+fn peak<'a>(holds: impl Iterator<Item = &'a Hold> + Clone) -> Result<usize, CallError> {
+    let mut ends = holds.clone().map(|hold| hold.end).collect::<Vec<_>>();
     ends.sort_unstable();
     let mut peak = 0;
     let mut released = 0;
-    for (i, hold) in holds.iter().enumerate() {
+    for (i, hold) in holds.enumerate() {
         while ends.get(released).is_some_and(|&end| end <= hold.start) {
             released += 1;
         }

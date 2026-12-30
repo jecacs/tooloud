@@ -1,4 +1,6 @@
 import { model, platform } from "@coderline/alphatab/core";
+import type { NoteView } from "./contract.ts";
+import { pickingSlashes } from "./fretted-techniques.ts";
 
 /** The air between two numbers of a row in alphaTab's units, so that 1 and 2 never look like 12. */
 const AIR = 7;
@@ -8,6 +10,7 @@ const DEAD_LABEL = "x";
 interface Member {
   readonly row: readonly string[];
   readonly index: number;
+  readonly air: number;
   left: number;
   width: number;
 }
@@ -30,10 +33,9 @@ export class FretRows {
   readonly #standIns = new Map<string, Member>();
 
   /** Lines notes up from left to right. */
-  add(notes: readonly model.Note[]): void {
-    const row = notes.map(({ fret, isDead }) => (isDead ? DEAD_LABEL : String(fret)));
+  add(notes: readonly model.Note[], labels: readonly string[]): void {
     for (const [index, note] of notes.entries()) {
-      const member: Member = { row, index, left: 0, width: 0 };
+      const member: Member = { row: labels, index, air: notes.length > 1 ? AIR : 0, left: 0, width: 0 };
       if (note.isDead) {
         // Native dead notes bypass the stand-in in TAB. Keep the same staff head
         // with a style and let the existing row draw and measure the x.
@@ -51,30 +53,34 @@ export class FretRows {
   printOn(canvas: platform.ICanvas, tabFont: model.Font, scale: number): void {
     const measure = canvas.measureText.bind(canvas);
     const print = canvas.fillText.bind(canvas);
-    let deadWidth: number | undefined;
+    const widths = new Map<string, number>();
     const measureLabel = (text: string) => {
       const measured = measure(text);
-      if (text !== DEAD_LABEL) return measured;
-      deadWidth ??= deadLabelWidth(canvas.font, scale, measured.width);
-      return { width: deadWidth, height: measured.height };
+      if (/^\d+$/.test(text)) return measured;
+      let width = widths.get(text);
+      if (width === undefined) {
+        width = labelWidth(text, canvas.font, scale, measured.width);
+        widths.set(text, width);
+      }
+      return { width, height: measured.height };
     };
     canvas.measureText = (text) => {
       if (canvas.font !== tabFont) return measure(text);
       const member = this.#standIns.get(text);
       if (!member) return measureLabel(text);
-      const { row, index } = member;
+      const { row, index, air } = member;
       const widths = row.map((label) => measureLabel(label).width);
       // Half of the air stands at each end, so the row of the next beat is farther away than its own labels.
-      member.left = sum(widths.slice(0, index)) + (index + 0.5) * AIR;
+      member.left = sum(widths.slice(0, index)) + (index + 0.5) * air;
       member.width = widths[index] ?? 0;
-      return { width: sum(widths) + row.length * AIR, height: measure(row[index] ?? "").height };
+      return { width: sum(widths) + row.length * air, height: measure(row[index] ?? "").height };
     };
     canvas.fillText = (text, x, y) => {
       if (canvas.font !== tabFont) return print(text, x, y);
       const member = this.#standIns.get(text);
       const label = member ? (member.row[member.index] ?? "") : text;
       const left = x + (member?.left ?? 0);
-      if (label !== DEAD_LABEL) {
+      if (/^\d+$/.test(label) || (!member && label !== DEAD_LABEL)) {
         print(label, left, y);
         return;
       }
@@ -96,13 +102,23 @@ export class FretRows {
   }
 }
 
-/** alphaTab rounds character widths down in its font table. Measure the x's ink in its actual SVG font. */
-function deadLabelWidth(font: model.Font, scale: number, fallback: number): number {
+/** The physical fret stays in Rust's projection even when the renderer needs a private label key. */
+export function fretLabel(note: model.Note, view: NoteView | undefined): string {
+  const fret = String(note.fret);
+  if (note.isDead) return DEAD_LABEL;
+  if (view?.articulation === "ghost") return `(${fret})`;
+  if (view?.articulation === "naturalHarmonic" && view.harmonic) return `<${view.harmonic.touch}>`;
+  if (view?.articulation === "artificialHarmonic" && view.harmonic) return `${fret}<${view.harmonic.touch}>`;
+  return fret + "/".repeat(pickingSlashes(view?.articulation));
+}
+
+/** alphaTab rounds character widths down. Measure decorated ink in its actual SVG font. */
+function labelWidth(label: string, font: model.Font, scale: number, fallback: number): number {
   const context = globalThis.document?.createElement("canvas").getContext("2d");
   if (!context) return fallback;
   context.font = font.toCssString(scale);
   context.textAlign = "center";
-  const { actualBoundingBoxLeft, actualBoundingBoxRight } = context.measureText(DEAD_LABEL);
+  const { actualBoundingBoxLeft, actualBoundingBoxRight } = context.measureText(label);
   // Half a CSS pixel per side lets the sampled edge stay inside the hit box.
   const cssWidth = 2 * Math.max(actualBoundingBoxLeft, actualBoundingBoxRight) + 1;
   return Math.max(fallback, cssWidth / scale);

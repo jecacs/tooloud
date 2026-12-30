@@ -93,7 +93,7 @@ impl<'a> Ties<'a> {
             .flat_map(|voice| voice.events().windows(2))
             .filter_map(|pair| self.matches(&pair[0], &pair[1]))
             .flatten()
-            .filter(|(from, to)| !bent(from) && !bent(to))
+            .filter(|(from, to)| !blocks_tie_candidate(from) && !blocks_tie_candidate(to))
             .map(|(from, to)| (from.id(), to.id()))
             .collect();
         let mut endpoints = self.transition_endpoints().peekable();
@@ -258,8 +258,10 @@ fn pitched_midi(note: &Note) -> Option<u8> {
     }
 }
 
-fn bent(note: &Note) -> bool {
-    matches!(note.content(), NoteContent::Fretted(fretted) if fretted.bend().is_some())
+fn blocks_tie_candidate(note: &Note) -> bool {
+    matches!(note.content(), NoteContent::Fretted(fretted)
+        if fretted.bend().is_some()
+            || fretted.articulation().is_some_and(FrettedArticulation::requires_playable_stop))
 }
 
 fn unique<K: Eq + Hash, V>(map: &mut HashMap<K, Option<V>>, key: K, value: V) {

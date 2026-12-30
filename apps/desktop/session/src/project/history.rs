@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use super::ProjectResult;
 use crate::{
-    Answer, Bend, CallError, Host, Pitch, Stop, TransitionMark, Value, Vibrato, check_revision,
-    documents::closed_session, revision,
+    Answer, Articulation, Bend, CallError, Harmonic, Host, Pitch, Stop, TransitionMark, Value,
+    Vibrato, check_revision, documents::closed_session, revision,
 };
 
 const PAGE_SIZE: u16 = 20;
@@ -298,6 +298,10 @@ struct NoteFacts {
     midi: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     bend: Option<Bend>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    articulation: Option<Articulation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harmonic: Option<Harmonic>,
 }
 
 impl NoteFacts {
@@ -318,6 +322,11 @@ impl NoteFacts {
             }),
             midi: note.midi(),
             bend: note.bend().map(Bend::from),
+            articulation: note
+                .articulation()
+                .filter(|kind| kind.requires_playable_stop())
+                .map(Articulation::from),
+            harmonic: note.harmonic().map(Harmonic::from),
         }
     }
 }

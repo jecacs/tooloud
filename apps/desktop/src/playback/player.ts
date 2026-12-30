@@ -27,6 +27,8 @@ export interface PreviewHold {
   readonly start: number;
   readonly end: number;
   readonly dead?: true;
+  /** The key is already resolved by the session. Use the harmonic timbre for this hold. */
+  readonly harmonic?: true;
   readonly bend?: Bend;
   readonly vibrato?: FrettedVibrato;
   readonly tremoloBarVibrato?: FrettedVibrato;

@@ -10,6 +10,7 @@ use librecompose_project_core::{
     WrittenTempo, WrittenValue,
 };
 
+use super::holds::origin;
 use super::*;
 use crate::Host;
 use crate::names::Names;
@@ -1342,7 +1343,7 @@ fn linked_unisons_keep_both_endpoints_plain_grouping_and_the_voice_limit() {
             Some(transitions::Transition { kind, to: pair[1] })
         );
     }
-    assert_eq!(peak(&preview.holds).unwrap(), 3);
+    assert_eq!(peak(preview.holds.iter()).unwrap(), 3);
 
     let dense = |count| {
         let pitches = [
@@ -1373,11 +1374,14 @@ fn linked_unisons_keep_both_endpoints_plain_grouping_and_the_voice_limit() {
     };
     let at_limit = build(vec![guitar.clone(), dense(61)], &edges);
     assert_eq!(
-        peak(&compile(&at_limit, 48_000).unwrap().holds).unwrap(),
+        peak(compile(&at_limit, 48_000).unwrap().holds.iter()).unwrap(),
         64
     );
     let plain = build(vec![guitar.clone(), dense(62)], &[]);
-    assert_eq!(peak(&compile(&plain, 48_000).unwrap().holds).unwrap(), 64);
+    assert_eq!(
+        peak(compile(&plain, 48_000).unwrap().holds.iter()).unwrap(),
+        64
+    );
     let over = build(vec![guitar, dense(62)], &edges);
     let refusal = compile(&over, 48_000).unwrap_err();
     assert_eq!(refusal.reason, "previewLimit");
@@ -1500,6 +1504,7 @@ fn marked_hold_fits_its_compact_framed_allowance() {
         start: 100_000_000,
         end: 100_000_001,
         dead: false,
+        harmonic: false,
         vibrato: Some(Vibrato::Slight),
         tremolo_bar_vibrato: Some(Vibrato::Slight),
         bend: None,
@@ -1526,6 +1531,16 @@ fn marked_hold_fits_its_compact_framed_allowance() {
         ..both
     };
     assert_eq!(serde_json::to_string(&bend).unwrap().len() + 1, 191);
+    let harmonic = Hold {
+        harmonic: true,
+        end: 100_000_002,
+        vibrato: None,
+        tremolo_bar_vibrato: None,
+        part: both.part.clone(),
+        transition: None,
+        ..both
+    };
+    assert_eq!(serde_json::to_string(&harmonic).unwrap().len() + 1, 166);
     let slide = Hold {
         vibrato: None,
         tremolo_bar_vibrato: None,
@@ -1583,6 +1598,7 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
                 start: 0,
                 end: 100,
                 dead: false,
+                harmonic: false,
                 vibrato: None,
                 tremolo_bar_vibrato: None,
                 bend: None,
@@ -1598,14 +1614,15 @@ fn enforces_parts_bar_duration_and_voice_bounds() {
         start: 100,
         end: 200,
         dead: false,
+        harmonic: false,
         vibrato: None,
         tremolo_bar_vibrato: None,
         bend: None,
         transition: None,
     });
-    peak(&adjacent).unwrap();
+    peak(adjacent.iter()).unwrap();
     assert!(
-        peak(&holds(65))
+        peak(holds(65).iter())
             .unwrap_err()
             .message
             .contains("64 simultaneous voices")
@@ -1951,3 +1968,5 @@ fn repeated_bent_unisons_fit_the_envelope_at_the_hold_limit() {
 }
 
 mod practice;
+
+mod techniques;

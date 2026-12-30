@@ -388,6 +388,10 @@ impl Grant {
                 | Rejection::PlacedBendTarget
                 | Rejection::PlacedBendPitchOutOfRange
                 | Rejection::PlacedBendConflictingMarks
+                | Rejection::PlacedArticulationTarget
+                | Rejection::PlacedHarmonicPitchOutOfRange
+                | Rejection::PlacedTremoloPickingTooShort
+                | Rejection::PlacedArticulationConflictingMarks
                 | Rejection::NotPlacedNote { .. } => false,
                 // A voice is full by what it holds in every measure.
                 Rejection::TooManyEvents(voice) | Rejection::TooManyGraceEvents(voice) => {

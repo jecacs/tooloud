@@ -20,6 +20,12 @@ flowchart TB
     R --> T
     R --> V1
     A --> D["Attack, release and pitched or unpitched output"]
+    A --> HARM["Harmonic touch and performed key"]
+    A --> GHOST["Quiet pitched attack"]
+    HARM --> D
+    GHOST --> D
+    A --> PICK["Picking interval on one note"]
+    PICK --> V1
     D --> V1["Desktop preview groups only overlapping plain pitches"]
     E["Ordinary attack"] --> G
     E --> W["Shared tremolo-bar width"]
@@ -39,7 +45,9 @@ On standard guitar with capo 0, `g1` stores spelled sounding E4 and the chosen s
 
 A fret-2 edit keeps `g1` and string 1, giving sounding F♯4, written F♯5 and MIDI 66. M0.2 computes that replacement as a preview without publishing it. In M0.3 a command carries the edit as typed intent with the project identity, expected revision and key, and the command path recomputes the replacement on the authoritative snapshot. A preview alone establishes neither authority nor freshness. Both views refresh from the acknowledged snapshot. Their hit-test geometry belongs to one drawing of one revision, so a resize cannot change musical identity or make an obsolete rectangle current. See [the desktop page](15-desktop-ui.md#which-note-did-the-musician-click).
 
-A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-core.md), [Let ring](../compatibility/let-ring-core.md), [five articulations](../compatibility/fretted-articulation-core.md), [written vibrato](../compatibility/note-vibrato.md) and a [bend curve](../compatibility/bend.md). Each string in a chord has its own choice. The ordinary event separately owns any [tremolo-bar vibrato](../compatibility/tremolo-bar-vibrato.md) shared by the attack. The [plan compiler](../compatibility/articulation-playback.md) determines emphasis and release per tone. It keeps Dead strokes separate from overlapping pitched holds. The written duration and fingering stay on the original tone.
+A fretted tone can carry one mark from [Palm mute](../compatibility/palm-mute-core.md), [Let ring](../compatibility/let-ring-core.md), [a fretted articulation](../compatibility/fretted-articulation-core.md), [written vibrato](../compatibility/note-vibrato.md) and a [bend curve](../compatibility/bend.md). Each string in a chord has its own choice. The ordinary event separately owns any [tremolo-bar vibrato](../compatibility/tremolo-bar-vibrato.md) shared by the attack. The [plan compiler](../compatibility/articulation-playback.md) determines emphasis and release per tone. It keeps Dead strokes separate from overlapping pitched holds. The written duration and fingering stay on the original tone.
+
+[Ghost notes, harmonics and tremolo picking](../compatibility/fretted-techniques.md) all belong to individual fretted tones. A marked tone keeps its original pitch and fingering for editing. A harmonic contributes a separate performed key. A ghost note contributes a lower attack velocity. For tremolo picking the desktop derives repeated strokes from the exact interval on each visit before assigning the final playback indices and loop phases. The notation, selection and cursor continue to use the written event.
 
 A [written fretted transition](../compatibility/fretted-transitions.md) connects two existing note identities in one voice, inside a bar or across an exact adjacent boundary. The score owns the directed pair and its kind. The two drawings share the checked endpoints. The desktop session keeps each endpoint independent when grouping equal pitches, then links the two performed holds by index. The player joins retained endpoints into [sounding phrases](../compatibility/fretted-transitions.md#desktop-timing) for each pass. A Shift slide begins a new attack at the destination. Copying a complete pair connects the fresh identities created by the copy. A [qualified vibrato import](../compatibility/gp-vibrato.md) assigns each mark to its written occurrence before the project opens.
 

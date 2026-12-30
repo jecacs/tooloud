@@ -13,8 +13,8 @@ use librecompose_project_io::{Error, check_electric_retune_candidate};
 
 use crate::{
     Action, Document, Edit, MAX_RETUNE_CHOICES, Names, Pitch, Refusal, RetuneNoteChoice,
-    RetunePreserve, RetuneStringChoice, Stop, TuningPitch, measures::supports_guitar_part, refuse,
-    scores,
+    RetunePreserve, RetuneStringChoice, Stop, TuningPitch, measures::supports_guitar_part,
+    refusal::harmonic_key_changed, refuse, scores,
 };
 
 pub(crate) const ELECTRIC_HIGHEST_FRET: Fret = Fret::new(24);
@@ -288,7 +288,23 @@ fn pitch_choices(
             let pitch = tone.sounding();
             let original = tone.fingering().string();
             let chosen = supplied.remove(&note.id());
-            let stops = target.fingerings_for(pitch.midi());
+            let mut stops = target.fingerings_for(pitch.midi());
+            if let Some(kind) = tone.articulation().filter(|kind| kind.is_harmonic()) {
+                let current = old
+                    .harmonic_projection(kind, pitch.midi(), tone.fingering())
+                    .map_err(|_| unplayable())?;
+                stops.retain(|stop| {
+                    target
+                        .harmonic_projection(kind, pitch.midi(), *stop)
+                        .is_ok_and(|proposed| {
+                            proposed.map(|harmonic| harmonic.key())
+                                == current.map(|harmonic| harmonic.key())
+                        })
+                });
+                if stops.is_empty() && chosen.is_none() {
+                    return Err(harmonic_key_changed());
+                }
+            }
             if stops.iter().any(|stop| stop.string() == original) {
                 if chosen.is_some() {
                     return Err(invalid_choice());

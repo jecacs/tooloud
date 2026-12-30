@@ -29,6 +29,13 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
         CommandError::Invalid(StructureError::BendOnGrace(_)) => bend_on_grace(),
         CommandError::Invalid(StructureError::InvalidBendTarget(_)) => bend_target(),
         CommandError::Invalid(StructureError::BendPitchOutOfRange(_)) => bend_pitch(),
+        CommandError::Invalid(StructureError::InvalidArticulationTarget(_)) => {
+            articulation_target()
+        }
+        CommandError::Invalid(StructureError::HarmonicPitchOutOfRange(_)) => harmonic_pitch(),
+        CommandError::Invalid(StructureError::TremoloPickingTooShort(_)) => {
+            tremolo_picking_length()
+        }
         CommandError::Invalid(StructureError::InvalidTremoloBarVibrato(_)) => {
             tremolo_bar_vibrato_target()
         }
@@ -40,6 +47,7 @@ pub(crate) fn refusal(error: &CommandError) -> Refusal {
             error @ (StructureError::TiePitchMismatch { .. }
             | StructureError::InvalidTieAdjacency { .. }
             | StructureError::DeadTie(_)
+            | StructureError::ArticulationTie(_)
             | StructureError::VibratoTie(_)
             | StructureError::BendTie(_)
             | StructureError::TremoloBarVibratoTie(_)),
@@ -96,6 +104,10 @@ pub(crate) fn rejection(reason: &Rejection) -> Refusal {
         Rejection::PlacedBendTarget => bend_target(),
         Rejection::PlacedBendPitchOutOfRange => bend_pitch(),
         Rejection::PlacedBendConflictingMarks => conflicting_fretted_marks(),
+        Rejection::PlacedArticulationTarget => articulation_target(),
+        Rejection::PlacedHarmonicPitchOutOfRange => harmonic_pitch(),
+        Rejection::PlacedTremoloPickingTooShort => tremolo_picking_length(),
+        Rejection::PlacedArticulationConflictingMarks => conflicting_fretted_marks(),
         Rejection::TremoloBarVibratoTarget => tremolo_bar_vibrato_target(),
         Rejection::InvalidTie(error) => invalid_tie(error),
         Rejection::TransitionTarget => crate::transitions::target(),
@@ -164,6 +176,34 @@ fn bend_pitch() -> Refusal {
     )
 }
 
+fn articulation_target() -> Refusal {
+    refuse(
+        "invalidArticulationTarget",
+        "This technique needs a playable fretted note and, for a harmonic, a valid touch within the fretboard. Clear the mark before moving it to an unsupported stop.",
+    )
+}
+
+fn harmonic_pitch() -> Refusal {
+    refuse(
+        "harmonicPitchOutOfRange",
+        "The harmonic pitch exceeds MIDI 127. Use a lower pitch or clear the mark.",
+    )
+}
+
+pub(crate) fn harmonic_key_changed() -> Refusal {
+    refuse(
+        "harmonicKeyChanged",
+        "No compatible stop keeps both pitches for this choice. Clear the harmonic before changing its sounding pitch.",
+    )
+}
+
+fn tremolo_picking_length() -> Refusal {
+    refuse(
+        "tremoloPickingTooShort",
+        "Tremolo picking needs room for at least two attacks. Use a longer note or clear the mark.",
+    )
+}
+
 fn conflicting_fretted_marks() -> Refusal {
     refuse(
         "conflictingFrettedMarks",
@@ -183,6 +223,10 @@ fn invalid_tie(error: &StructureError) -> Refusal {
         StructureError::DeadTie(_) => refuse(
             "deadTie",
             "A Dead note cannot be tied. Remove the tie before applying Dead.",
+        ),
+        StructureError::ArticulationTie(_) => refuse(
+            "techniqueTieEndpoint",
+            "Clear the technique before tying this note. Remove the tie before applying the technique.",
         ),
         StructureError::VibratoTie(_) => refuse(
             "vibratoTie",
@@ -248,6 +292,10 @@ fn edit(error: &EditError) -> Refusal {
         EditError::ConflictingFrettedMarks(_) => conflicting_fretted_marks(),
         EditError::InvalidBendTarget(_) => bend_target(),
         EditError::BendPitchOutOfRange(_) => bend_pitch(),
+        EditError::InvalidArticulationTarget(_) => articulation_target(),
+        EditError::HarmonicPitchOutOfRange(_) => harmonic_pitch(),
+        EditError::HarmonicKeyChanged(_) => harmonic_key_changed(),
+        EditError::TremoloPickingTooShort(_) => tremolo_picking_length(),
         EditError::UnrepresentableSoundingPitch | EditError::UnrepresentableWrittenPitch => refuse(
             "pitchOutOfRange",
             "This pitch lies outside of what a score can hold.",

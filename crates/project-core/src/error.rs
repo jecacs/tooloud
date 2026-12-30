@@ -545,7 +545,13 @@ pub enum StructureError {
     InvalidBendTarget(NoteId),
     /// The bend sends the note's pitch above MIDI 127.
     BendPitchOutOfRange(NoteId),
-    /// A tremolo-bar gesture requires a sounding fretted attack without bends.
+    /// A new fretted articulation needs a consistent stop and a playable harmonic touch.
+    InvalidArticulationTarget(NoteId),
+    /// The performed harmonic pitch exceeds MIDI 127.
+    HarmonicPitchOutOfRange(NoteId),
+    /// Tremolo picking needs more time than one picking interval.
+    TremoloPickingTooShort(NoteId),
+    /// A tremolo-bar gesture requires a sounding fretted attack without incompatible marks.
     InvalidTremoloBarVibrato(EventId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
@@ -654,6 +660,8 @@ pub enum StructureError {
     VibratoTie(NoteId),
     /// An endpoint of a tie carries a written bend.
     BendTie(NoteId),
+    /// An endpoint of a tie carries Ghost, a harmonic or tremolo picking.
+    ArticulationTie(NoteId),
     /// An endpoint of a tie belongs to an attack with tremolo-bar vibrato.
     TremoloBarVibratoTie(NoteId),
     /// A tie involves an unpitched percussion note.
@@ -961,6 +969,20 @@ impl fmt::Display for StructureError {
             Self::BendPitchOutOfRange(note) => {
                 write!(formatter, "a bend on note {note:?} would exceed MIDI 127")
             }
+            Self::InvalidArticulationTarget(note) => write!(
+                formatter,
+                "the articulation on note {note:?} needs a playable stop and, for a harmonic, a valid touch fret"
+            ),
+            Self::HarmonicPitchOutOfRange(note) => {
+                write!(
+                    formatter,
+                    "the harmonic on note {note:?} would exceed MIDI 127"
+                )
+            }
+            Self::TremoloPickingTooShort(note) => write!(
+                formatter,
+                "tremolo picking on note {note:?} needs a duration longer than the picking interval"
+            ),
             Self::InvalidTremoloBarVibrato(event) => {
                 write!(
                     formatter,
@@ -1047,6 +1069,12 @@ impl fmt::Display for StructureError {
             }
             Self::BendTie(note) => {
                 write!(formatter, "note {note:?} with a bend cannot be tied")
+            }
+            Self::ArticulationTie(note) => {
+                write!(
+                    formatter,
+                    "note {note:?} with this articulation cannot be tied"
+                )
             }
             Self::TremoloBarVibratoTie(note) => {
                 write!(

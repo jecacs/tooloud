@@ -7,9 +7,11 @@ import type {
   SavedVersionComparison,
 } from "../session/protocol.ts";
 import { bendText } from "./bend.ts";
+import { TECHNIQUES } from "./editor.ts";
 import { type RestoreSelection, type SavedVersions, savedVersionNumber } from "./saved-versions.ts";
 import { TRANSITIONS } from "./transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
+import { namePitch } from "./tuning.ts";
 import { pitchText, valueText } from "./words.ts";
 import "./saved-versions.css";
 
@@ -28,11 +30,18 @@ function describe(facts: Facts | null, showTremoloBar: boolean, showBend: boolea
       lines.push(tremoloBarVibrato ? TREMOLO_BAR_VIBRATO[tremoloBarVibrato] : "No tremolo-bar vibrato");
     }
   } else {
-    const { stop, written, writtenOverride, midi, bend } = facts;
+    const { stop, written, writtenOverride, midi, bend, articulation, harmonic } = facts;
     if (stop) lines.push(`String ${stop.string}, fret ${stop.fret}`);
     if (written) lines.push(`Written ${pitchText(written)}`);
     if (writtenOverride) lines.push(`Written override ${pitchText(writtenOverride)}`);
-    if (midi !== null) lines.push(`MIDI ${midi}`);
+    if (midi !== null) lines.push(`${harmonic ? "Stopped MIDI" : "MIDI"} ${midi}`);
+    if (articulation) lines.push(TECHNIQUES[articulation]);
+    if (harmonic) {
+      lines.push(
+        `Preview pitch ${namePitch(harmonic.key, "sharps")} (MIDI ${harmonic.key})`,
+        `Touch fret ${harmonic.touch}`,
+      );
+    }
     if (showBend) lines.push(bend ? `Bend ${bendText(bend)}` : "No bend");
   }
   return lines;

@@ -1,4 +1,13 @@
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import {
+  type KeyboardEventHandler,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import { isMac } from "../editor/keys.ts";
 import { Icon } from "./Icons.tsx";
 
@@ -13,12 +22,24 @@ interface ToolProps {
   readonly disabledReason?: string;
   readonly id?: string;
   readonly className?: string;
-  readonly onUse: () => void;
+  readonly onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
+  readonly onUse: (event?: MouseEvent<HTMLButtonElement>) => void;
   readonly children: ReactNode;
 }
 
 /** Pointer actions keep the current focus. Keyboard actions retain native button focus. */
-export function Tool({ label, hint, pressed, disabled, disabledReason, id, className, onUse, children }: ToolProps) {
+export function Tool({
+  label,
+  hint,
+  pressed,
+  disabled,
+  disabledReason,
+  id,
+  className,
+  onKeyDown,
+  onUse,
+  children,
+}: ToolProps) {
   const reason = disabled ? disabledReason : undefined;
   const title = hint ? `${label} (${hint})` : label;
   return (
@@ -31,6 +52,7 @@ export function Tool({ label, hint, pressed, disabled, disabledReason, id, class
       aria-description={reason}
       title={reason ? `${label} · ${reason}` : title}
       disabled={disabled}
+      onKeyDown={onKeyDown}
       onPointerDown={(event) => event.preventDefault()}
       onClick={onUse}
     >

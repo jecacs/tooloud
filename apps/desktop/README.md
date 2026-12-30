@@ -332,6 +332,10 @@ On Linux, import the [two-string exercise](../../tests/fixtures/import/articulat
 
 Try **Staccato**, **Accent** or **Tenuto** on the lower E. Clear the current mark before choosing another one on that string. Check the linked staff and TAB, try Undo and Redo, then Save and reopen the project. [MIDI preview](../../docs/compatibility/articulation-sound.md) uses a brief noise burst for a Dead stroke. It approximates the other marks through duration or attack level. Read the [project compatibility notes](../../docs/compatibility/articulation-storage.md#record-compatibility) before switching to an older build.
 
+## Hear a harmonic and repeat a pick
+
+Choose a single fretted note and open **Playing techniques**. [Compare the natural and artificial harmonics](../../docs/compatibility/fretted-techniques.md) with the ordinary stop, play one chord member more quietly with **Ghost note**, or set a picking rate. A quarter note with sixteenth picking has four strokes. Selecting them in the linked score still addresses one written note.
+
 ## Bend one note
 
 Enter fret **3** on string 1. Select the note and choose **Bend**. Start with **Bend and release**. Drag the peak to arrive later, or set its time to 75%. Apply once and play the bar. [Try a pre-bend and a release](../../docs/compatibility/bend.md) on the same note, then compare two saved curves. Undo or clear a shape before trying a different technique on that string.

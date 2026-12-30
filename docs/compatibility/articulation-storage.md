@@ -1,7 +1,6 @@
 # Save and reopen fretted articulations
 
-Dead, Staccato, Accent, Heavy accent and Tenuto persist on individual fretted
-tones. A chord can carry different articulations on separate strings. A
+The [single-tone articulations](fretted-articulation-core.md) persist on individual fretted tones. A chord can carry different articulations on separate strings. A
 placed or copied tone retains its own stop, sounding pitch, written spelling
 and mark. Each copy receives its own note identity. Clearing a mark on the
 copy leaves the source tone intact.
@@ -23,23 +22,26 @@ recovery starts a fresh session with empty Undo and Redo stacks. See
 
 | Record | Canonical encoding |
 |---|---|
-| Snapshot note | Append `"articulation":"dead"` with the exact kind. Omit the field for a tone without one of the five articulations. |
+| Snapshot note | Append `"articulation":"dead"` with the exact kind. Omit the field for a tone without an articulation. |
 | Placed tone | Append the kind string as the fourth element after sounding pitch, fret stop and written override. |
 | Set or clear | `set_articulation` takes an array of the note ID, kind string and required boolean. `false` clears the named kind. |
 
-The five strings are `dead`, `staccato`, `accent`, `heavy_accent` and
-`tenuto`. Each mark requires a fret stop. Explicit nulls, unknown kinds,
+The original strings are `dead`, `staccato`, `accent`, `heavy_accent` and
+`tenuto`. The [additional choices](fretted-techniques.md) use `ghost`,
+`natural_harmonic`, `artificial_harmonic`, `tremolo_eighth`,
+`tremolo_sixteenth` and `tremolo_thirty_second`. A harmonic pitch or an
+expanded series of strokes is derived when needed. Each mark requires a fret stop. Explicit nulls, unknown kinds,
 competing marks and noncanonical records are rejected. The durable edit
 receipt uses the existing transaction format without assigned IDs.
 
 The SQLite schema and snapshot format remain at version 1. Unmarked records
 and the existing [Let ring](let-ring-storage.md) and
 [Palm mute](palm-mute-storage.md) encodings retain their canonical bytes.
-A reader from before this change rejects any record it loads that contains
-a new articulation field, placed-tone value or operation tag. It may open
-a later compatible head while an earlier snapshot or operation remains
-incompatible. A clear still uses the new operation tag after the tone is
-unmarked. Snapshots are bounded to 8 MiB. Operation envelopes and results
+A reader that knows the original five articulations can reject a newer
+kind in the existing articulation field or `set_articulation` operation.
+A clear still records the kind it removes. An earlier reader may open an
+unmarked current score but refuse to compare or restore an older marked
+Save. Use a reader that understands the entire history. Snapshots are bounded to 8 MiB. Operation envelopes and results
 are bounded to 128 KiB each.
 
 ## Linux checks

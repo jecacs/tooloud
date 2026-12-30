@@ -6,6 +6,8 @@ The button stays pressed for the selected tone. The Track inspector lists its
 **Technique** beside its fingering. After activating the button, the keyboard
 returns to the score.
 
+For [Ghost notes, harmonics and tremolo picking](fretted-techniques.md), use **Playing techniques** on one selected note. The inspector identifies the base pitch, touch position and preview pitch of an active harmonic.
+
 Each tone of a chord can carry its own mark. A tone with an articulation shows a clear
 instruction and offers just its active technique button. Use that button to
 clear the mark before choosing another. The same rule applies to **Let ring**

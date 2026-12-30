@@ -508,7 +508,7 @@ export class PreviewTransport {
       checkOutput,
       () => {
         if ("frequency" in source) {
-          source.type = "triangle";
+          source.type = hold.harmonic === true ? "sine" : "triangle";
           source.frequency.value = 440 * 2 ** ((hold.key - 69) / 12);
           if (hold.bend) automateBend(source.detune, hold.bend, sampleRate, { startFrame, endFrame, age, tail });
           if (modulation) {
@@ -866,10 +866,18 @@ function pitchWidth(hold: Record<string, unknown>, key: "vibrato" | "tremoloBarV
   return width;
 }
 
+function readHarmonic(hold: object): PreviewHold["harmonic"] {
+  if (!("harmonic" in hold)) return undefined;
+  const field = Object.getOwnPropertyDescriptor(hold, "harmonic");
+  if (!field || !Object.hasOwn(field, "value") || field.value !== true) throw invalidTimeline();
+  return true;
+}
+
 function validate(preview: Preview, rate: number, scoped: boolean) {
   if (
     !isRecord(preview) ||
     Object.hasOwn(preview, "phase") ||
+    "harmonic" in preview ||
     hasClickFields(preview) ||
     preview.rate !== rate ||
     !integer(rate, 32_000, 192_000)
@@ -889,7 +897,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
   const bars: PreviewBar[] = [];
   let end = 0;
   for (const bar of offeredBars) {
-    if (!isRecord(bar)) throw invalidTimeline();
+    if (!isRecord(bar) || "harmonic" in bar) throw invalidTimeline();
     const { start, end: boundary, number } = bar;
     if (start !== end || !integer(boundary, end + 1, endFrame) || !integer(number, 1, 65_536)) throw invalidTimeline();
     bars.push({ start, end: boundary, number });
@@ -906,6 +914,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
   for (const hold of offeredHolds) {
     if (!isRecord(hold) || !validPart(hold.part)) throw new Error("MIDI preview returned an invalid track route.");
     const { part, key, velocity, start, end, dead } = hold;
+    const harmonic = readHarmonic(hold);
     const vibrato = pitchWidth(hold, "vibrato");
     const tremoloBarVibrato = pitchWidth(hold, "tremoloBarVibrato");
     const bend = readBend(hold);
@@ -916,6 +925,8 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
       Object.hasOwn(hold, "tremolo_bar_vibrato") ||
       (Object.hasOwn(hold, "dead") && dead !== true) ||
       (dead === true && (vibrato !== undefined || tremoloBarVibrato !== undefined)) ||
+      (harmonic === true &&
+        (dead === true || vibrato !== undefined || tremoloBarVibrato !== undefined || bend !== undefined)) ||
       !integer(key, 0, 127) ||
       (bend !== undefined &&
         (dead === true ||
@@ -924,7 +935,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
           bend.some(([, height]) => 2 * key + height > 254))) ||
       !integer(velocity, 1, 127) ||
       !integer(start, priorStart, endFrame) ||
-      !integer(end, start + 1, endFrame)
+      !integer(end, start + (harmonic === true ? 2 : 1), endFrame)
     ) {
       throw invalidTimeline();
     }
@@ -947,6 +958,7 @@ function validate(preview: Preview, rate: number, scoped: boolean) {
             velocity,
             start,
             end,
+            ...(harmonic && { harmonic }),
             ...(bend && { bend }),
             ...(vibrato ? { vibrato } : {}),
             ...(tremoloBarVibrato ? { tremoloBarVibrato } : {}),

@@ -30,7 +30,11 @@ export function readTransition(hold: object, lastIndex: number): PreviewTransiti
 
 function hasExclusiveExpression(hold: PreviewHold): boolean {
   return (
-    hold.dead === true || hold.vibrato !== undefined || hold.tremoloBarVibrato !== undefined || hold.bend !== undefined
+    hold.dead === true ||
+    hold.harmonic === true ||
+    hold.vibrato !== undefined ||
+    hold.tremoloBarVibrato !== undefined ||
+    hold.bend !== undefined
   );
 }
 

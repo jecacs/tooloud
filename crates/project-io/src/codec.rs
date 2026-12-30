@@ -12,6 +12,8 @@ use sha2::{Digest as _, Sha256};
 use crate::Error;
 
 #[cfg(test)]
+mod fretted_technique_tests;
+#[cfg(test)]
 mod repeat_tests;
 
 pub(crate) const MAX_SNAPSHOT: usize = 8 * 1024 * 1024;
@@ -1116,6 +1118,12 @@ enum ArticulationKind {
     Accent,
     HeavyAccent,
     Tenuto,
+    Ghost,
+    NaturalHarmonic,
+    ArtificialHarmonic,
+    TremoloEighth,
+    TremoloSixteenth,
+    TremoloThirtySecond,
 }
 
 impl ArticulationRecord {

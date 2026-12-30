@@ -193,8 +193,9 @@ pub enum Command {
     },
     /// Sets or clears one articulation on an ordinary fretted note. Clear
     /// any existing mark before enabling a different one. The underlying
-    /// pitch, stop and rhythm are retained. Only accepted in a trusted, local
-    /// [`Action::Edit`].
+    /// pitch, stop and rhythm are retained. Ghost, harmonics and tremolo
+    /// picking require a playable stop without a tie, transition or shared
+    /// tremolo-bar gesture. Only accepted in a trusted, local [`Action::Edit`].
     SetArticulation {
         /// The existing note to mark or clear.
         note: NoteId,
@@ -615,8 +616,8 @@ pub struct RetuneChoice {
     pub string: StringNumber,
 }
 
-/// One note whose current string cannot play its sounding pitch after a
-/// pitch-preserving retune, together with every playable stop on the new neck.
+/// One note whose current string cannot preserve its pitch and articulation
+/// after a retune, together with each eligible stop on the new neck.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RetuneAmbiguity {
     /// The note needing a string choice.
@@ -636,10 +637,9 @@ pub enum RetunePolicy {
         /// Concert key used to spell changed pitches when no staff key applies.
         fallback_key: KeySignature,
     },
-    /// Preserve every note's spelled sounding pitch and refinger onto the new
-    /// instrument, asking the caller via [`Rejection::RetuneChoices`] whenever
-    /// a note's current string can no longer play its pitch and no explicit
-    /// choice was supplied.
+    /// Preserve every note's spelled sounding pitch and any harmonic key on
+    /// the new instrument. If the current string is ineligible and alternatives
+    /// exist, [`Rejection::RetuneChoices`] asks for an explicit string.
     PreservePitches {
         /// Explicit string selections for notes needing a string change.
         choices: Vec<RetuneChoice>,
@@ -1124,6 +1124,14 @@ pub enum Rejection {
     PlacedBendPitchOutOfRange,
     /// A newly placed tone would carry both a bend and another mark.
     PlacedBendConflictingMarks,
+    /// A newly placed articulation needs a playable stop or harmonic touch.
+    PlacedArticulationTarget,
+    /// A newly placed harmonic would sound above MIDI 127.
+    PlacedHarmonicPitchOutOfRange,
+    /// A newly placed note is too short for two picked attacks.
+    PlacedTremoloPickingTooShort,
+    /// A newly placed Ghost, harmonic or picked tone would carry another mark.
+    PlacedArticulationConflictingMarks,
     /// Let ring can only be assigned to an ordinary note.
     LetRingOnGrace(NoteId),
     /// Palm mute can only be assigned to an ordinary note.
@@ -1369,6 +1377,15 @@ impl fmt::Display for Rejection {
             Self::PlacedBendConflictingMarks => {
                 formatter.write_str("a placed tone with a bend cannot carry another mark")
             }
+            Self::PlacedArticulationTarget => formatter
+                .write_str("the placed articulation needs a playable stop and, for a harmonic, a valid touch fret"),
+            Self::PlacedHarmonicPitchOutOfRange => {
+                formatter.write_str("the placed harmonic would exceed MIDI 127")
+            }
+            Self::PlacedTremoloPickingTooShort => formatter
+                .write_str("the placed tremolo picking needs a duration longer than the picking interval"),
+            Self::PlacedArticulationConflictingMarks => formatter
+                .write_str("a placed Ghost, harmonic or picked tone cannot carry another mark"),
             Self::TremoloBarVibratoTarget => formatter
                 .write_str("tremolo-bar vibrato requires an ordinary sounding fretted attack"),
             Self::NoPlayableString => {

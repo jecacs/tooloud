@@ -9,8 +9,8 @@ use crate::score::{GraceNoteInContext, NoteInContext, TieEnd, TieShape};
 use crate::validation::{note_facts, validate};
 use crate::{
     Capo, Clef, Dynamic, EventId, Fingering, FrettedArticulation, FrettedBend, FrettedVibrato,
-    GraceEventId, GraceKind, InstrumentAssignment, KeySignature, LocalOffset, MeasureGap,
-    MeasureId, MeasurePosition, Media, NoteId, Occurrence, OrdinaryLength, PartId,
+    GraceEventId, GraceKind, HarmonicProjection, InstrumentAssignment, KeySignature, LocalOffset,
+    MeasureGap, MeasureId, MeasurePosition, Media, NoteId, Occurrence, OrdinaryLength, PartId,
     PercussionSoundId, ProjectId, Rational, Score, SpelledPitch, StaffId, StructureError, Timeline,
     ValueError, VoiceSlot, WrittenValue,
 };
@@ -1140,6 +1140,8 @@ pub enum DescribedContent {
         palm_mute: bool,
         /// The articulation of the tone, if any.
         articulation: Option<FrettedArticulation>,
+        /// Checked performance facts for a marked harmonic.
+        harmonic: Option<HarmonicProjection>,
         /// The written vibrato of the tone, if any.
         vibrato: Option<FrettedVibrato>,
         /// The written bend of this tone, when present.
@@ -1224,6 +1226,14 @@ impl NoteDescription {
         }
     }
 
+    /// Returns the performed key and touch fret of a marked harmonic.
+    pub fn harmonic(&self) -> Option<HarmonicProjection> {
+        match self.content {
+            DescribedContent::Fretted { harmonic, .. } => harmonic,
+            DescribedContent::Pitched { .. } | DescribedContent::Percussion { .. } => None,
+        }
+    }
+
     /// Returns the written vibrato of this ordinary fretted note, if any.
     pub fn vibrato(&self) -> Option<FrettedVibrato> {
         match self.content {
@@ -1240,7 +1250,7 @@ impl NoteDescription {
         }
     }
 
-    /// Returns the spelled sounding pitch, or `None` for unpitched percussion.
+    /// Returns the spelled base sounding pitch, or `None` for percussion.
     pub fn sounding(&self) -> Option<SpelledPitch> {
         match self.content {
             DescribedContent::Fretted { sounding, .. }
@@ -1258,7 +1268,8 @@ impl NoteDescription {
         }
     }
 
-    /// Returns the derived MIDI note number, or `None` for unmapped percussion.
+    /// Returns the base MIDI key, or `None` for unmapped percussion.
+    /// A harmonic can perform at a different key from its stopped pitch.
     pub fn midi(&self) -> Option<u8> {
         match self.content {
             DescribedContent::Fretted { midi, .. } | DescribedContent::Pitched { midi, .. } => {

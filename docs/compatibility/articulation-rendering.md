@@ -1,5 +1,7 @@
 # Fretted articulations in the linked score and TAB
 
+For [Ghost notes, harmonics and tremolo picking](fretted-techniques.md), each written tone keeps its own sign in the staff and TAB. The selected string owns the edit. A second string with the same pitch remains independently selectable.
+
 A dead tone has an X notehead on the staff and an `x` on its TAB string.
 Selecting either sign selects the same tone in the same event. Clearing the
 mark reveals its written fret again. If tones start together on one string,

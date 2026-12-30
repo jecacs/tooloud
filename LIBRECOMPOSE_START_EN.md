@@ -1,12 +1,14 @@
 # Too Loud — development handoff
 
-Updated 29 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
+Updated 30 December 2026 · [Repository](https://github.com/jecacs/tooloud) · [Build instructions](README.md#start-here) · [Development plan](docs/development.md) · [Foundation decisions](docs/adr/0003-foundations.md)
 
 **Resume from the [current checkpoint](docs/development.md#current-checkpoint).** Too Loud targets [macOS on Apple Silicon first](docs/development.md#platform-priority) and Linux x86_64 second. Windows is optional.
 
 The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). The Rust packages still use the LibreCompose name. The general design audit is complete. F0 records foundation decisions. [ADR 0004](docs/adr/0004-ai-studio.md) adds studio control, lessons and sound design. See [AI1–AI13](docs/development.md#ai-studio-delivery). [M0.1](docs/compatibility/m0.1-project-model.md)–[M0.5](docs/compatibility/m0.5-time-and-placement.md) (plus M0 exit and review corrections) passed architecture review at `3b4f6b8`. [ADR 0005](docs/adr/0005-project-history.md) records the owner's choice of session Undo/Redo, permanent saved versions and independent crash recovery. [S1](docs/compatibility/s1-multi-instrument-score.md) extends `crates/project-core` to a multi-instrument score model, written rhythm, markings, ties and structural commands. S1 and its [architecture review corrections](docs/compatibility/s1-review-corrections.md) reached GitHub `main` in `cbe6b89`. [AI1](docs/compatibility/ai1-bounded-work.md) adds bounded work on isolated versions and selective approval in memory, for a scripted caller. No model, adapter or real sound is connected. [A2a](docs/compatibility/a2a-dry-first-handoff.md), a checkpoint inside A2, keeps a take whole while an effect stalls, hangs or dies. Its device and its effect are synthetic. This checkout includes its [review corrections](docs/compatibility/a2a-dry-first-handoff.md#architecture-follow-up). The current test evidence covers Linux. Native Mac verification remains open.
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
+
+**30 December 2026 · Hear a harmonic.** [Touch the first string at fret 7](docs/compatibility/fretted-techniques.md). Compare it with the ordinary stopped pitch and try a ghost note and three picking speeds.
 
 **29 December 2026 · Write a local score file.** [Export a one-bar guitar score](docs/compatibility/score-export.md) from the Song inspector. Inspect the sounding pitch in MIDI and the written pitch and three rests in MusicXML.
 

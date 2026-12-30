@@ -211,7 +211,12 @@ pub(super) fn compile(
                     Some(FrettedArticulation::Tenuto) => 4,
                     _ => 0,
                 };
-                let velocity = dynamics.velocity(description.voice, description.position);
+                let dynamic = dynamics.velocity(description.voice, description.position);
+                let velocity = if articulation == Some(FrettedArticulation::Ghost) {
+                    dynamic.div_ceil(2).max(1)
+                } else {
+                    dynamic.saturating_add(emphasis).min(127)
+                };
                 let attack = description.attack();
                 notes.push(PerformedNote {
                     part: description.part,
@@ -220,7 +225,7 @@ pub(super) fn compile(
                     route: part_routes[&description.part],
                     key: attack.midi().ok_or(Error::UnmappedPercussion(id))?,
                     dead,
-                    velocity: velocity.saturating_add(emphasis).min(127),
+                    velocity,
                     start: position,
                     end: release,
                     first_frame: frame,

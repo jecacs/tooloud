@@ -717,6 +717,9 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
   expect(await button("Add chord tone").isDisabled()).toBe(true);
   expect(await button("Tie").isEnabled()).toBe(true);
   expect(await button("Voice 1").isDisabled()).toBe(true);
+  expect(await button("Natural harmonic").isDisabled()).toBe(true);
+  expect(await button("Artificial harmonic").isDisabled()).toBe(true);
+  expect(await button("Downstroke").isDisabled()).toBe(true);
 
   const first = [
     track,
@@ -814,6 +817,10 @@ test.concurrent("Tab reaches every region in a named order and skips disabled co
       "Wide vibrato",
       "Slight tremolo-bar vibrato",
       "Wide tremolo-bar vibrato",
+      "Ghost note",
+      "Tremolo picking, eighths",
+      "Tremolo picking, sixteenths",
+      "Tremolo picking, thirty-seconds",
       "Section marker",
       "Next beat",
       "Next measure",

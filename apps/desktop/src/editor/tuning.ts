@@ -114,7 +114,7 @@ export function parseOpenPitch(text: string): Pitch | undefined {
   return validPitch(pitch, "open") ? pitch : undefined;
 }
 
-function namePitch(number: number, style: AccidentalStyle): string {
+export function namePitch(number: number, style: AccidentalStyle): string {
   const names = style === "flats" ? FLAT : SHARP;
   return `${names[number % 12]}${Math.floor(number / 12) - 1}`;
 }

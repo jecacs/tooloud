@@ -286,7 +286,7 @@ fn an_expressive_loop_rejects_a_sixty_fifth_exact_voice_at_original_speed() {
         let rendered = compile(&score, 44_100).unwrap();
         assert_eq!(rendered.holds[0].end, 3);
         assert_eq!(rendered.holds[count].start, 3);
-        assert_eq!(peak(&rendered.holds).unwrap(), count);
+        assert_eq!(peak(rendered.holds.iter()).unwrap(), count);
         let (mut host, page) = open(score, 1);
         let looping = scoped(&mut host, &page, 44_100, 100, 1, Some(1));
         if count == 64 {

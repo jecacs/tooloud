@@ -565,8 +565,9 @@ pub use identity::{
     TransactionId, WorkVersionId,
 };
 pub use instrument::{
-    Capo, Fingering, Fret, FrettedInstrument, InstrumentAssignment, PercussionKit, PercussionSound,
-    PitchedInstrument, StringCount, StringNumber, Tuning,
+    Capo, Fingering, Fret, FrettedInstrument, HarmonicError, HarmonicProjection,
+    InstrumentAssignment, PercussionKit, PercussionSound, PitchedInstrument, StringCount,
+    StringNumber, Tuning,
 };
 pub use media::{Anchor, Clip, Media, OccurrenceLink, Source, SourceFrame, SourceRange, Track};
 pub use musical_time::{

@@ -540,6 +540,30 @@ fn inspect_tone(
             },
             location,
         )?,
+        Some(FrettedArticulation::Ghost) => blockers.add(
+            "ghost",
+            "This export cannot reproduce ghost notes.",
+            location,
+        )?,
+        Some(FrettedArticulation::NaturalHarmonic) => blockers.add(
+            "naturalHarmonic",
+            "This export cannot reproduce natural harmonics.",
+            location,
+        )?,
+        Some(FrettedArticulation::ArtificialHarmonic) => blockers.add(
+            "artificialHarmonic",
+            "This export cannot reproduce artificial harmonics.",
+            location,
+        )?,
+        Some(
+            FrettedArticulation::TremoloEighth
+            | FrettedArticulation::TremoloSixteenth
+            | FrettedArticulation::TremoloThirtySecond,
+        ) => blockers.add(
+            "tremoloPicking",
+            "This export cannot reproduce tremolo picking.",
+            location,
+        )?,
         Some(FrettedArticulation::Dead) | None => {}
     }
     if palm_mute {

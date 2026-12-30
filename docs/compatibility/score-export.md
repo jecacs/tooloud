@@ -34,7 +34,7 @@ This first profile covers one to eight supported guitar and bass parts with comp
 
 MusicXML uses a single notation staff for each part. To reproduce the stops, set up the same tuning and capo in the receiving program. Frets are relative to the capo. The file omits the separate printed TAB staff, instrument tuning, capo setting and highest fret. Keep the Too Loud project as the editable original. How another application displays a technical fingering and what the Too Loud importer can reopen depend on their respective format support.
 
-Dead strokes, bends, slides, Hammer-ons, Pull-offs and both kinds of vibrato currently prevent this export. The review identifies affected material. Unsupported arrangements and rhythms that cannot be represented exactly also stop the write. A score that opens in the editor can therefore require more work before export. Cancelling leaves the music unchanged.
+Dead strokes, bends, slides, Hammer-ons, Pull-offs, both kinds of vibrato, [ghost notes, harmonics and tremolo picking](fretted-techniques.md) currently prevent this export. The review identifies affected material. Unsupported arrangements and rhythms that cannot be represented exactly also stop the write. A score that opens in the editor can therefore require more work before export. Cancelling leaves the music unchanged.
 
 ## If the answer is delayed
 

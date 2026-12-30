@@ -36,10 +36,10 @@ use std::collections::HashMap;
 
 use librecompose_project_core::{
     Action as CoreAction, Command, CommandError, CommandResult, CommandService, Dynamic, EditError,
-    Event, EventId, EventRef, Fingering, Fret, KeySignature, LocalOffset, MeasureId,
-    MeasurePosition, NoteId, NoteInput, OperationId, Outcome, Playability, Project, Receipt,
-    RegionSpan, Rejection, Request, Revision, SectionLabel, SessionId, SongMetadata, StaffId,
-    StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
+    Event, EventId, EventRef, Fingering, Fret, FrettedArticulation, KeySignature, LocalOffset,
+    MeasureId, MeasurePosition, NoteId, NoteInput, OperationId, Outcome, Playability, Project,
+    Receipt, RegionSpan, Rejection, Request, Revision, SectionLabel, SessionId, SongMetadata,
+    StaffId, StringNumber, VoiceNumber, VoiceSlot, WrittenValue,
 };
 use serde::{Deserialize, Serialize};
 
@@ -474,6 +474,8 @@ impl Session {
                     let retuning = retune::is_request(&intent.action);
                     let sets_bend = matches!(&intent.action, Action::Edit { edits }
                         if edits.iter().any(|edit| matches!(edit, Edit::SetBend(_))));
+                    let sets_local_technique = matches!(&intent.action, Action::Edit { edits }
+                        if edits.iter().any(Edit::is_local_technique));
                     let sets_bar_context = bar_context::is_request(&intent.action);
                     let sets_repeat = repeats::is_request(&intent.action);
                     let result = if retuning {
@@ -589,6 +591,14 @@ impl Session {
                             );
                             return Ok((Reply::Refused { refusal }, None));
                         }
+                        Err(librecompose_project_io::Error::Limit(_)) if sets_local_technique => {
+                            self.editor.ensure_available()?;
+                            let refusal = refuse(
+                                "articulationStorageLimit",
+                                "This edit exceeds a local project limit. Remove some score content first.",
+                            );
+                            return Ok((Reply::Refused { refusal }, None));
+                        }
                         Err(librecompose_project_io::Error::Limit(_)) if sets_bar_context => {
                             self.editor.ensure_available()?;
                             let refusal = refuse(
@@ -654,6 +664,7 @@ impl Session {
                         Err(librecompose_project_io::Error::OperationConflict)
                             if retuning
                                 || sets_bend
+                                || sets_local_technique
                                 || sets_bar_context
                                 || sets_repeat
                                 || structure::is_request(&intent.action)
@@ -1026,11 +1037,25 @@ impl Session {
                 note,
                 articulation,
                 enabled,
-            }) => Command::SetArticulation {
-                note: self.note(note)?,
-                articulation: (*articulation).into(),
-                enabled: *enabled,
-            },
+            }) => {
+                let note = self.note(note)?;
+                let articulation = FrettedArticulation::from(*articulation);
+                let project = self.snapshot();
+                if articulation.requires_playable_stop()
+                    && let Some(target) = project.describe_note(note)
+                    && !wish.shows_note(project, target.voice, target.position.measure())
+                {
+                    return Err(Refused::Action(refuse(
+                        "articulationSourceUnavailable",
+                        "Select the note in the visible page and active voice.",
+                    )));
+                }
+                Command::SetArticulation {
+                    note,
+                    articulation,
+                    enabled: *enabled,
+                }
+            }
             Edit::SetVibrato(VibratoEdit { note, vibrato }) => Command::SetVibrato {
                 note: self.note(note)?,
                 vibrato: vibrato.map(Into::into),

@@ -142,7 +142,7 @@ pub struct TabNote {
 pub enum AttackSound {
     /// A pitched or fretted note, sounding at its derived MIDI note number.
     Pitched {
-        /// The MIDI note number derived from the spelled sounding pitch.
+        /// The performed MIDI key. For a harmonic this comes from the touch fret.
         midi: u8,
     },
     /// An unpitched percussion sound, retaining its identity independently of
@@ -235,9 +235,16 @@ impl NoteDescription {
         })
     }
 
-    /// Projects the note as its one potential playback attack.
+    /// Projects the note as its one potential playback attack, using the
+    /// performed harmonic key when marked. The description retains the base pitch.
     pub fn attack(&self) -> PotentialAttack {
         let sound = match self.content {
+            DescribedContent::Fretted {
+                harmonic: Some(harmonic),
+                ..
+            } => AttackSound::Pitched {
+                midi: harmonic.key(),
+            },
             DescribedContent::Fretted { midi, .. } | DescribedContent::Pitched { midi, .. } => {
                 AttackSound::Pitched { midi }
             }

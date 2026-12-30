@@ -476,3 +476,93 @@ fn velocity_saturates_and_equal_keys_across_routes_stay_independent() {
     }
     assert!(plan.diagnostics().is_empty());
 }
+
+#[test]
+fn ghost_reduces_the_effective_dynamic_without_changing_the_gate() {
+    for (dynamic, expected) in [(Dynamic::Ppp, 8), (Dynamic::Mf, 40), (Dynamic::Fff, 64)] {
+        let staff = staff(
+            1,
+            [event(
+                1,
+                1,
+                0,
+                Quarter,
+                fretted(1, 1, 0, Some(FrettedArticulation::Ghost)),
+            )],
+        )
+        .with_dynamics([DynamicMark::staff(at(bar(1), 0), dynamic)])
+        .unwrap();
+        let score = project(bars(1), &[guitar(1, staff)], &[]);
+        for (rate, release) in [(44_100, 22_050), (48_000, 24_000)] {
+            let plan = compile(&score, rate, &[route(1, Slot::First, 0)]).unwrap();
+            assert_eq!(plan.notes().len(), 1);
+            let note = &plan.notes()[0];
+            assert_eq!((note.key, note.velocity, note.dead), (64, expected, false));
+            assert_eq!((note.first_frame.get(), note.end_frame.get()), (0, release));
+        }
+    }
+}
+
+#[test]
+fn a_harmonic_has_the_derived_key_and_picking_retains_one_neutral_attack_per_visit() {
+    let b4 = SpelledPitch::new(Step::B, Alteration::Natural, 4).unwrap();
+    let harmonic = Note::new(
+        id(1),
+        NoteContent::Fretted(
+            FrettedNote::new(
+                b4,
+                Fingering::new(StringNumber::new(1).unwrap(), Fret::new(7)),
+            )
+            .with_articulation(Some(FrettedArticulation::NaturalHarmonic)),
+        ),
+    );
+    let score = project(
+        bars(2).with_form([bar(1), bar(2), bar(1)]).unwrap(),
+        &[guitar(
+            1,
+            staff(
+                1,
+                [
+                    event(1, 1, 0, Quarter, harmonic),
+                    event(
+                        2,
+                        1,
+                        1,
+                        Quarter,
+                        fretted(2, 1, 0, Some(FrettedArticulation::TremoloSixteenth)),
+                    ),
+                ],
+            ),
+        )],
+        &[],
+    );
+    let described = score.describe_notes().next().unwrap();
+    assert_eq!(described.midi(), Some(71));
+    let plan = compile(&score, 48_000, &[route(1, Slot::First, 0)]).unwrap();
+    let attacks: Vec<_> = plan
+        .notes()
+        .iter()
+        .map(|note| {
+            let [segment] = note.segments.as_slice() else {
+                panic!("one written contributor")
+            };
+            (
+                segment.id.note,
+                segment.id.occurrence.pass(),
+                note.key,
+                note.first_frame.get(),
+                note.end_frame.get(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        attacks,
+        [
+            (id(1), 1, 83, 0, 24_000),
+            (id(2), 1, 64, 24_000, 48_000),
+            (id(1), 2, 83, 192_000, 216_000),
+            (id(2), 2, 64, 216_000, 240_000),
+        ]
+    );
+    assert_eq!(plan.holds().len(), attacks.len());
+}

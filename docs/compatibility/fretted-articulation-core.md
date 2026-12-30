@@ -8,10 +8,10 @@ rhythm, pitch and fretted position. The linked score and TAB retain the same
 source note. Clearing Dead restores the plain articulation on that same stop.
 The preview derives the transient from the Dead marking.
 
-`FrettedArticulation` represents Dead, Staccato, Accent, HeavyAccent and
-Tenuto. `FrettedNote::articulation()` and `NoteDescription::articulation()`
+`FrettedArticulation` represents Dead, Staccato, Accent, HeavyAccent,
+Tenuto, Ghost, natural and artificial harmonics, and three rates of tremolo picking. `FrettedNote::articulation()` and `NoteDescription::articulation()`
 provide the mark. Newly entered tones start plain. Fret, pitch, string and
-retuning edits retain a mark. A copied bar carries each mark to a fresh note
+retuning edits must preserve a valid mark and its required pitch guarantees. A copied bar carries each mark to a fresh note
 identity and the copy can be edited independently.
 
 An ordinary fretted tone can carry one mark, including Let ring,
@@ -23,12 +23,14 @@ one in the same transaction. The core rejects conflicting content during
 project construction and ordinary event placement. Grace notes cannot carry
 these marks. Both setting and clearing require an ordinary fretted note.
 
-A Dead note cannot be either endpoint of a tie. Remove its ties before
-enabling Dead, or clear Dead before adding a tie. Commands validate in order
-and a failure leaves the musical snapshot and history intact. The four other
-articulations preserve existing tie edges and the core's attack suppression.
+Dead, Ghost, harmonics and tremolo picking cannot be tied. Remove the ties
+before enabling one of these marks or clear the mark before adding a tie. Commands validate in order
+and a failure leaves the musical snapshot and history intact. Staccato, Accent, Heavy accent and Tenuto
+preserve existing tie edges and the core's attack suppression.
 Project assembly uses the existing tie endpoint index, and the draft builds
 a count of incident ties when a command first needs to check Dead.
+
+For [harmonics](fretted-techniques.md), the ordinary MIDI number still describes the stopped pitch. The attack projection supplies the overtone. Pitch-preserving changes must retain both. The fretted setup limits the physical touch, including the capo. A picked tremolo needs more than one subdivision of effective duration. Neither a later edit nor a stored record may silently discard a conflicting mark.
 
 The command is available to trusted local edits and reports
 `CommandResult::ArticulationChanged { note }` in a changed batch. Proposals,

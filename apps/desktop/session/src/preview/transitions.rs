@@ -2,13 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use librecompose_playback_plan::{Hold as PlannedHold, PerformedNote};
+use librecompose_playback_plan::PerformedNote;
 use librecompose_project_core::{
     FrettedTransition, MeasureId, NoteId, Project, Timeline, TransitionKind,
 };
 use serde::Serialize;
 
-use super::{CallError, Hold};
+use super::CallError;
+use super::holds::Projected;
 use crate::protocol::TransitionMark;
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -55,8 +56,7 @@ impl<'a> Endpoints<'a> {
         &self,
         timeline: &Timeline,
         notes: &[PerformedNote],
-        planned: &[PlannedHold],
-        holds: &mut [Hold],
+        holds: &mut [Projected],
     ) -> Result<(), CallError> {
         if self.is_empty() {
             return Ok(());
@@ -65,11 +65,11 @@ impl<'a> Endpoints<'a> {
         // Each visit to a written endpoint needs its own hold. In performed
         // order the visits to that measure are numbered 1, 2, and so on.
         let mut endpoints = HashMap::with_capacity(self.ids.len());
-        for (index, hold) in planned.iter().enumerate() {
-            let [contributor] = hold.contributors.as_slice() else {
+        for (index, placed) in holds.iter().enumerate() {
+            let Some(contributor) = placed.contributor else {
                 continue;
             };
-            let note = notes.get(*contributor).ok_or_else(inconsistent)?;
+            let note = notes.get(contributor).ok_or_else(inconsistent)?;
             let first = note.segments.first().ok_or_else(inconsistent)?;
             if !self.ids.contains(&first.id.note) {
                 continue;
@@ -110,9 +110,13 @@ impl<'a> Endpoints<'a> {
                 {
                     return Err(inconsistent());
                 }
-                let [start, end] = holds
+                let [from_hold, to_hold] = holds
                     .get_disjoint_mut([from, to])
                     .map_err(|_| inconsistent())?;
+                if from_hold.technique || to_hold.technique {
+                    return Err(inconsistent());
+                }
+                let (start, end) = (&mut from_hold.hold, &to_hold.hold);
                 let direction = match edge.kind() {
                     TransitionKind::ShiftSlide | TransitionKind::LegatoSlide => {
                         start.key != end.key

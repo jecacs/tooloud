@@ -1,9 +1,15 @@
 import type { NoteView } from "@too-loud/notation-adapter";
-import type { BeatClipboard, Passage, PassageCaret } from "../session/protocol.ts";
+import {
+  type BeatClipboard,
+  isPassageTechnique,
+  type Passage,
+  type PassageCaret,
+  type PassageTechnique,
+} from "../session/protocol.ts";
 import { beatRange, MAX_CLIPBOARD_EVENTS, passageRange, selectedBeats } from "./beat-selection.ts";
-import type { EditorState, TechniqueKind } from "./editor.ts";
+import type { EditorState } from "./editor.ts";
 
-export type PassageCommand = "copy" | "cut" | "clear" | "paste" | TechniqueKind;
+export type PassageCommand = "copy" | "cut" | "clear" | "paste" | PassageTechnique;
 
 type Paste = Extract<Passage, { command: "paste" }>;
 
@@ -17,7 +23,7 @@ export interface PassageTarget {
 
 export type PasteTarget = PassageTarget & { readonly passage: Paste };
 
-function hasTechnique(note: NoteView, technique: TechniqueKind): boolean {
+function hasTechnique(note: NoteView, technique: PassageTechnique): boolean {
   if (technique === "setLetRing") return note.letRing === true;
   if (technique === "setPalmMute") return note.palmMute === true;
   return note.articulation === technique;
@@ -74,7 +80,7 @@ export function passageTarget(
     const passage = command === "cut" ? { command, range: scope, previous } : { command, range: scope };
     return { source, passage, landing, count, stillPlaced };
   }
-  if (part.instrument.kind !== "fretted") return null;
+  if (!isPassageTechnique(command) || part.instrument.kind !== "fretted") return null;
   let enabled = false;
   for (const { cell } of beats) {
     if (cell.kind !== "notes") continue;

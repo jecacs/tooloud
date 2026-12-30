@@ -16,6 +16,7 @@ import {
 } from "../editor/editor.ts";
 import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
+import { namePitch } from "../editor/tuning.ts";
 import { BASE_NAMES, pitchText } from "../editor/words.ts";
 import { CLEF_LABELS } from "./bar-context-values.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
@@ -217,6 +218,7 @@ function Track({
   const { note, tuning, tremoloBarVibrato } = facts;
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
+  const harmonic = note?.harmonic;
   const sounding = mark === "dead" ? "Unpitched stroke" : note?.sounding && pitchText(note.sounding);
   const previewPitch = note?.bend
     ? `Bend up to +${bendPeak(note.bend) / 2} semitones`
@@ -271,9 +273,20 @@ function Track({
           <Fact label="At caret">{facts.content}</Fact>
           {note?.percussion && <Fact label="Sound">{note.percussion}</Fact>}
           {note?.written && <Fact label="Written">{pitchText(note.written)}</Fact>}
-          {sounding && <Fact label="Sounding">{sounding}</Fact>}
+          {sounding &&
+            (harmonic && note ? (
+              <Fact label="Stopped pitch">{`${sounding} (MIDI ${note.midi})`}</Fact>
+            ) : (
+              <Fact label="Sounding">{sounding}</Fact>
+            ))}
           {note?.stop && <Fact label="Fingering">{`String ${note.stop.string}, fret ${note.stop.fret}`}</Fact>}
           {technique && <Fact label="Technique">{technique}</Fact>}
+          {harmonic && (
+            <>
+              <Fact label="Preview pitch">{`${namePitch(harmonic.key, "sharps")} (MIDI ${harmonic.key})`}</Fact>
+              <Fact label="Touch fret">{harmonic.touch}</Fact>
+            </>
+          )}
           {note?.bend && <Fact label="Bend">{bendText(note.bend)}</Fact>}
           {note?.transitionFrom && <Fact label="From previous note">{TRANSITIONS[note.transitionFrom.kind]}</Fact>}
           {note?.transitionTo && <Fact label="To next note">{TRANSITIONS[note.transitionTo.kind]}</Fact>}

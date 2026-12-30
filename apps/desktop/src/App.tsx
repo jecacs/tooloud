@@ -23,6 +23,8 @@ import {
   type Gesture,
   guitarStructureSupported,
   isFretted,
+  isLocalFrettedTechnique,
+  isPassageTechnique,
   isTechnique,
   type RepeatDraft,
   type RepeatTool,
@@ -49,7 +51,7 @@ import type { ScoreExportBasis } from "./editor/score-export.ts";
 import { describe } from "./editor/words.ts";
 import { ImportScore } from "./ImportScore.tsx";
 import { ProjectDialog, Projects, SongFeedback, Transport } from "./SongControls.tsx";
-import type { ScoreChoice, StructureAction } from "./session/protocol.ts";
+import type { PassageTechnique, ScoreChoice, StructureAction } from "./session/protocol.ts";
 import { BarContextDialog } from "./workspace/BarContextDialog.tsx";
 import {
   type BarDrawingGate,
@@ -230,6 +232,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     else setLegacyFixedPage((fixed) => !fixed);
   };
   const state = useSyncExternalStore(editor.subscribe, editor.state);
+  const projectReady = useSyncExternalStore(editor.subscribe, () => editor.project().status === "ready");
   const scoreExport = useSyncExternalStore(editor.subscribeScoreExport, editor.scoreExport);
   const scoreExportBlock = useSyncExternalStore(editor.subscribeScoreExport, editor.scoreExportBlock);
   const [exportRefusal, setExportRefusal] = useState<ScoreExportBasis | null>(null);
@@ -239,7 +242,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     editor.subscribeBeatAvailability,
     () =>
       editor.state()?.range?.kind === "beats" &&
-      (Object.keys(TECHNIQUES) as TechniqueKind[]).some((kind) => editor.canPassage(kind)),
+      (Object.keys(TECHNIQUES) as TechniqueKind[]).some((kind) => isPassageTechnique(kind) && editor.canPassage(kind)),
   );
   const tieAvailable = useSyncExternalStore(editor.subscribeTieAvailability, editor.tieAvailable);
   const transitionAvailable = useSyncExternalStore(editor.subscribeTransitionAvailability, editor.transitionAvailable);
@@ -321,12 +324,14 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   const drawingGate = useRef<BarDrawingGate | null>(null);
   const passageDrawing = useRef<PassageDrawing | null>(null);
   const inputGate = useRef<ScoreInputGate | null>(null);
+  const techniqueFocus = useRef<{ restore: () => void; retire: () => void } | null>(null);
   const revealHiddenDraft = useRef<(() => boolean) | null>(null);
   const [editingBlocked, setEditingBlocked] = useState(false);
   const [barActionsBlocked, setBarActionsBlocked] = useState(false);
   const [tieReady, setTieReady] = useState<EditorState | null>(null);
   const [transitionReady, setTransitionReady] = useState<EditorState | null>(null);
   const [techniqueReady, setTechniqueReady] = useState<EditorState | null>(null);
+  const [localTechniqueReady, setLocalTechniqueReady] = useState<EditorState | null>(null);
   const [passageReady, setPassageReady] = useState<EditorState | null>(null);
   const [dynamicReady, setDynamicReady] = useState<{ state: EditorState; attack: boolean; bar: boolean } | null>(null);
   const onDynamicReady = useCallback((state: EditorState, attack: boolean, bar: boolean) => {
@@ -424,6 +429,80 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       }
     };
   };
+
+  const keepRefusedTechniqueFocus = (
+    button: HTMLButtonElement,
+    source: EditorState,
+    gesture: Extract<Gesture, { do: "setArticulation" }>,
+    done: Promise<void>,
+  ) => {
+    const sheet = passageDrawing.current?.sheet;
+    const drawn = sheet?.querySelector(".editable-score .drawing > div");
+    const doc = button.ownerDocument;
+    if (!sheet || !drawn || doc.activeElement !== sheet) return;
+    const stillActive = activeInteraction();
+    const clock = activation.current;
+    const focus = clock.focus;
+    let firstCheckFinished = false;
+    let refused: EditorState | null = null;
+    const retire = () => {
+      doc.removeEventListener("pointerdown", retire, true);
+      if (techniqueFocus.current?.retire === retire) techniqueFocus.current = null;
+    };
+    const restore = () => {
+      const current = editor.state();
+      if (
+        techniqueFocus.current?.retire !== retire ||
+        !stillActive() ||
+        clock.focus !== focus ||
+        doc.activeElement !== sheet ||
+        !doc.hasFocus() ||
+        !sheet.contains(drawn) ||
+        !structureControlVisible(button) ||
+        !current ||
+        !samePassagePlacement(current, source) ||
+        current.typed !== source.typed ||
+        editor.project().status !== "ready" ||
+        scoreDialogOpen(editor, current)
+      ) {
+        retire();
+        return;
+      }
+      if (!firstCheckFinished || editor.checkingTechniqueFrom(source)) return;
+      if (
+        current.problem?.kind !== "refused" ||
+        current.problem === source.problem ||
+        (refused && current !== refused) ||
+        editor.documentSwitchBlock() !== null ||
+        !inputGate.current?.(current, gesture)
+      ) {
+        retire();
+        return;
+      }
+      refused = current;
+      // The checked refusal can arrive before the checking queue becomes idle.
+      if (!editor.techniqueAvailable()) return;
+      if (!editor.canSetTechnique(gesture)) {
+        retire();
+        return;
+      }
+      if (button.matches(":disabled")) return;
+      retire();
+      button.focus({ preventScroll: true });
+    };
+    techniqueFocus.current?.retire();
+    techniqueFocus.current = { restore, retire };
+    doc.addEventListener("pointerdown", retire, true);
+    void done.then(() => {
+      firstCheckFinished = true;
+      restore();
+    }, retire);
+  };
+
+  useLayoutEffect(() => {
+    if (projectReady) techniqueFocus.current?.restore();
+    else techniqueFocus.current?.retire();
+  });
 
   const captureStructurePlacement = (source: EditorState, stillActive: () => boolean): StructurePlacement | null => {
     const check = structurePlacement.current;
@@ -888,6 +967,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
   useEffect(() => {
     const changed = () => {
       activation.current.focus += 1;
+      techniqueFocus.current?.retire();
     };
     document.addEventListener("focusin", changed);
     window.addEventListener("blur", changed);
@@ -1016,7 +1096,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     editor.setFollowing(false);
     void editor.perform({ do: gesture });
   };
-  const onPalettePassage = (kind: TechniqueKind) => {
+  const onPalettePassage = (kind: PassageTechnique) => {
     const live = editor.state();
     if (
       !live ||
@@ -1033,7 +1113,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
     void editor.passage(kind, placed);
     focusScore();
   };
-  const onPaletteInput = (gesture: Gesture) => {
+  const onPaletteInput = (gesture: Gesture, keyboardButton?: HTMLButtonElement) => {
     if (closeBlocked) return;
     const live = editor.state();
     if (gesture.do === "tie" || gesture.do === "transition") {
@@ -1058,10 +1138,23 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
       return;
     }
     if (isTechnique(gesture)) {
-      const placed = (target: EditorState) => !chooserOpen(editor, target) && !!inputGate.current?.(target, gesture);
-      if (!live || techniqueReady !== live || !editor.canSetTechnique(gesture) || !placed(live)) return;
-      void editor.perform(gesture, live.page.score, placed);
+      const local = gesture.do === "setArticulation" && isLocalFrettedTechnique(gesture.articulation);
+      const stillActive = activeInteraction();
+      const drawing = inputGate.current;
+      const placed = (target: EditorState) =>
+        (!local || (target === live && stillActive() && inputGate.current === drawing)) &&
+        !chooserOpen(editor, target) &&
+        !!inputGate.current?.(target, gesture);
+      if (
+        !live ||
+        (local ? localTechniqueReady !== live || live !== state || importPanelOpen : techniqueReady !== live) ||
+        !editor.canSetTechnique(gesture) ||
+        !placed(live)
+      )
+        return;
+      const done = editor.perform(gesture, live.page.score, placed);
       focusScore();
+      if (local && keyboardButton) keepRefusedTechniqueFocus(keyboardButton, live, gesture, done);
       return;
     }
     if (live && state?.page.staff === live.page.staff && inputGate.current?.(live, gesture, gesture.do === "delete")) {
@@ -1195,6 +1288,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
           onPassage={onPalettePassage}
           state={state}
           techniqueReady={!closeBlocked && techniqueAvailable && techniqueReady === state && !importPanelOpen}
+          localTechniqueReady={!closeBlocked && techniqueAvailable && localTechniqueReady === state && !importPanelOpen}
           tieReady={!closeBlocked && tieAvailable && tieReady === state && !importPanelOpen}
           transitionReady={!closeBlocked && transitionAvailable && transitionReady === state && !importPanelOpen}
           dynamicAttackReady={!closeBlocked && dynamicReady?.state === state && dynamicReady.attack && !importPanelOpen}
@@ -1237,6 +1331,7 @@ export function App({ editor, documents, createRenderer = createAlphaTabRenderer
             onTieReady={setTieReady}
             onTransitionReady={setTransitionReady}
             onTechniqueReady={setTechniqueReady}
+            onLocalTechniqueReady={setLocalTechniqueReady}
             onPassageReady={setPassageReady}
             onDynamicReady={onDynamicReady}
             onEditingBlocked={setEditingBlocked}

@@ -20,10 +20,12 @@ import type {
   Exact,
   FrettedArticulation,
   FrettedVibrato,
+  HarmonicView,
   Name,
   Pitch,
   RepeatSection,
   ScoreWindow,
+  SingleNoteArticulation,
   Stop,
   TransitionKind,
   WrittenValue,
@@ -181,6 +183,21 @@ export interface PassageCaret extends BeatScope {
   readonly onset: Exact;
 }
 
+const PASSAGE_TECHNIQUES = [
+  "setLetRing",
+  "setPalmMute",
+  "dead",
+  "staccato",
+  "accent",
+  "heavyAccent",
+  "tenuto",
+] as const;
+export type PassageTechnique = (typeof PASSAGE_TECHNIQUES)[number];
+
+export function isPassageTechnique(value: unknown): value is PassageTechnique {
+  return PASSAGE_TECHNIQUES.some((kind) => kind === value);
+}
+
 export type Passage =
   | { readonly command: "copy" | "cut"; readonly range: PassageRange; readonly previous: string | null }
   | { readonly command: "clear"; readonly range: PassageRange }
@@ -194,7 +211,7 @@ export type Passage =
   | {
       readonly command: "technique";
       readonly range: PassageRange;
-      readonly technique: "setLetRing" | "setPalmMute" | FrettedArticulation;
+      readonly technique: PassageTechnique;
       readonly enabled: boolean;
     };
 
@@ -365,6 +382,8 @@ export interface SavedNoteFacts extends SavedLocation {
   readonly stop: Stop | null;
   readonly midi: number | null;
   readonly bend?: Bend;
+  readonly articulation?: SingleNoteArticulation;
+  readonly harmonic?: HarmonicView;
 }
 
 export interface SavedEventFacts extends SavedLocation {

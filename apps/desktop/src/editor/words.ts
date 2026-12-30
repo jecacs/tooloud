@@ -3,11 +3,14 @@ import {
   currentCell,
   currentStop,
   type EditorState,
+  isLocalFrettedTechnique,
   isTriplet,
   pitchAtCaret,
   selectedNote,
+  TECHNIQUES,
   VIBRATO,
 } from "./editor.ts";
+import { namePitch } from "./tuning.ts";
 
 const SIGNS: Readonly<Record<number, string>> = { [-2]: "𝄫", [-1]: "♭", 0: "", 1: "♯", 2: "𝄪" };
 
@@ -51,11 +54,13 @@ function contentText(state: EditorState): string {
   return `${tones}, ${valueText(cell.value)}`;
 }
 
-function noteText({ written, sounding, stop, percussion, articulation, vibrato }: NoteView): string {
+function noteText({ written, sounding, stop, percussion, articulation, harmonic, vibrato }: NoteView): string {
   const words = [percussion ?? (written ? pitchText(written) : "note")];
   if (articulation === "dead") words.push("unpitched stroke");
+  else if (harmonic) words.push(`sounds ${namePitch(harmonic.key, "sharps")}, touch fret ${harmonic.touch}`);
   else if (sounding) words.push(`sounds ${pitchText(sounding)}`);
   if (stop) words.push(`string ${stop.string} fret ${stop.fret}`);
+  if (articulation && isLocalFrettedTechnique(articulation)) words.push(TECHNIQUES[articulation]);
   if (vibrato) words.push(VIBRATO[vibrato]);
   return words.join(", ");
 }

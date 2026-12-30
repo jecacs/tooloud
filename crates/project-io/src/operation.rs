@@ -1205,7 +1205,24 @@ fn validate_retune_choices(
         let old_pitch = u16::from(old_open.midi())
             + u16::from(source.capo().fret())
             + u16::from(original.fret().get());
-        let stops = target.fingerings_for(midi);
+        let mut stops = target.fingerings_for(midi);
+        if let NoteContent::Fretted(tone) = note.content()
+            && let Some(mark) = tone
+                .articulation()
+                .filter(|mark| mark.requires_playable_stop())
+        {
+            // A playable base pitch is insufficient when the retained technique
+            // needs a particular stop or must also preserve the harmonic key.
+            let key = source
+                .harmonic_projection(mark, midi, original)
+                .map_err(|_| invalid())?
+                .map(|harmonic| harmonic.key());
+            stops.retain(|&stop| {
+                target
+                    .harmonic_projection(mark, midi, stop)
+                    .is_ok_and(|projection| projection.map(|harmonic| harmonic.key()) == key)
+            });
+        }
         if old_pitch != u16::from(midi)
             || stops.iter().any(|stop| stop.string() == original.string())
             || !stops.iter().any(|stop| stop.string() == string)
@@ -1732,6 +1749,22 @@ impl EditRecord {
                     .into_iter()
                     .map(NoteContentRecord::into_content)
                     .collect::<Result<_, _>>()?;
+                // The envelope can check local duration and the shared gesture.
+                // The core validates the actual setup and conflicts with other events.
+                for articulation in notes.iter().filter_map(|content| match content {
+                    NoteContent::Fretted(note) => note.articulation(),
+                    _ => None,
+                }) {
+                    if vibrato.is_some() && articulation.requires_playable_stop() {
+                        return Err(Error::Invalid("placed tremolo-bar articulation"));
+                    }
+                    if articulation
+                        .tremolo_interval()
+                        .is_some_and(|interval| value.length().value() <= interval)
+                    {
+                        return Err(Error::Invalid("placed tremolo picking duration"));
+                    }
+                }
                 // A retained marked placement must describe an eligible attack.
                 // Live submission lets the core return the typed refusal.
                 if vibrato.is_some() {
