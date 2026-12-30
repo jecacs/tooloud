@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::exact::Fraction;
 use crate::identity::IdentityValue;
-use crate::score::{TieEnd, TieShape, TieTone};
+use crate::score::{TieEnd, TieShape, TieTone, supports_pick_stroke};
 use crate::{
     DescribedContent, Diagnostic, Event, EventId, Fingering, FrettedArticulation,
     FrettedInstrument, FrettedNote, GraceEvent, GraceEventId, HarmonicError, HarmonicProjection,
@@ -769,6 +769,11 @@ impl<'a> Validator<'a> {
             || (event.tremolo_bar_vibrato().is_some() && instrument.fretted().is_none())
         {
             return Err(StructureError::InvalidTremoloBarVibrato(event.id()));
+        }
+        if event.pick_stroke().is_some()
+            && !supports_pick_stroke(instrument, event.notes().iter().map(Note::content))
+        {
+            return Err(StructureError::InvalidPickStroke(event.id()));
         }
         for note in event.notes() {
             if !self.notes.insert(note.id()) {

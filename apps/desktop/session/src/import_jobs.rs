@@ -572,3 +572,6 @@ mod transition_checks;
 
 #[cfg(all(test, target_os = "linux"))]
 mod vibrato_checks;
+
+#[cfg(all(test, target_os = "linux"))]
+mod pick_checks;

@@ -30,6 +30,7 @@ fn place(measure: u128, notes: Vec<NoteContent>) -> Intent {
         value: quarter(),
         notes,
         tremolo_bar_vibrato: None,
+        pick_stroke: None,
     }])
 }
 

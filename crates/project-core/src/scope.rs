@@ -424,6 +424,7 @@ impl Grant {
                 | Rejection::Note { .. }
                 | Rejection::TransitionTarget
                 | Rejection::TremoloBarVibratoTarget
+                | Rejection::PickStrokeTarget
                 | Rejection::ChooseString { .. }
                 | Rejection::NoPlayableString
                 | Rejection::IdentitiesExhausted

@@ -9,6 +9,12 @@ use super::{
     *,
 };
 
+pub(super) const PICK_LOSS: &str =
+    "GP beat pick stroke directions are outside the editable profile.";
+pub(super) const BEAT_FIELDS_LOSS: &str = "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.";
+const STATIC_SOUND_OMITTED: &str =
+    "The editor leaves the original guitar preset and static mixer settings behind.";
+
 // A voice references checked, bounded values. No occurrence owns source XML.
 pub(super) struct Reader<'graph, 'source> {
     beats: &'graph BTreeMap<&'source str, BeatSource<'source>>,
@@ -198,6 +204,9 @@ impl<'graph, 'source> Reader<'graph, 'source> {
         let rhythm = *rhythm;
         losses.extend(rhythm_losses.iter().copied());
         let properties = optional(beat_node, "Properties")?;
+        let is_checked_pick = |property: &Node| {
+            source.pick_stroke.is_some() && property.attribute("name") == Some("PickStroke")
+        };
         if let Some(properties) = properties {
             for property in &properties.children {
                 if beat_vibrato(property) {
@@ -213,15 +222,34 @@ impl<'graph, 'source> Reader<'graph, 'source> {
             beat_node,
             &["Rhythm", "Notes", "Dynamic"],
             losses,
-            "GP beat techniques, effects or formatting beyond written dynamics are outside the editable profile.",
+            BEAT_FIELDS_LOSS,
             |field| {
                 if !identified {
+                    track.guitar.pick_eligible_fields = false;
                     return false;
                 }
                 if field.name == "Chord" || !gpx && field.name == "Slashed" {
                     return true;
                 }
                 if !modern::beat(field, track.legacy_bank, beat_vibrato) {
+                    if field.name == "Properties"
+                        && source.pick_stroke.is_some()
+                        && modern::beat(field, track.legacy_bank, |property| {
+                            is_checked_pick(property) || beat_vibrato(property)
+                        })
+                    {
+                        if field
+                            .children
+                            .iter()
+                            .any(|property| !is_checked_pick(property) && !beat_vibrato(property))
+                        {
+                            track.guitar.pick_static_sound.get_or_insert_with(|| {
+                                problem("gpStaticSound", STATIC_SOUND_OMITTED).at(location)
+                            });
+                        }
+                    } else {
+                        track.guitar.pick_eligible_fields = false;
+                    }
                     return false;
                 }
                 if matches!(field.name.as_str(), "Bank" | "Properties") {
@@ -231,12 +259,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     {
                         return true;
                     }
-                    modern::omit(
-                        review,
-                        "gpStaticSound",
-                        "The editor leaves the original guitar preset and static mixer settings behind.",
-                        location,
-                    );
+                    modern::omit(review, "gpStaticSound", STATIC_SOUND_OMITTED, location);
                 } else {
                     modern::omit(
                         review,
@@ -346,6 +369,7 @@ impl<'graph, 'source> Reader<'graph, 'source> {
                     })
                 && (!notes.is_empty() || beat_node.child("Notes").is_none()),
             notes,
+            pick_stroke: source.pick_stroke,
             vibrato: Declaration::read(
                 beat_node,
                 properties
@@ -524,7 +548,7 @@ fn named_beat_effect(node: &Node) -> Option<&'static str> {
     }
     match node.attribute("name")? {
         "Brush" => Some("GP beat brush strokes are outside the editable profile."),
-        "PickStroke" => Some("GP beat pick stroke directions are outside the editable profile."),
+        "PickStroke" => Some(PICK_LOSS),
         _ => None,
     }
 }

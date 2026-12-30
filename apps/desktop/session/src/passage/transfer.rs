@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use librecompose_project_core::{
     Capo, Command, Event, FrettedInstrument, FrettedNote, FrettedVibrato, InstrumentAssignment,
-    LocalOffset, Measure, MeasureRef, NoteContent, NoteRef, Score, StringNumber, Timeline,
-    TransitionKind, Transposition, Tuning, VoiceSlot, WrittenValue,
+    LocalOffset, Measure, MeasureRef, NoteContent, NoteRef, PickStroke, Score, StringNumber,
+    Timeline, TransitionKind, Transposition, Tuning, VoiceSlot, WrittenValue,
 };
 
 use super::selection::{Position, Scope, Selection, Targets, invalid_target};
@@ -76,6 +76,7 @@ struct WrittenEvent {
     value: WrittenValue,
     notes: Vec<NoteContent>,
     tremolo_bar_vibrato: Option<FrettedVibrato>,
+    pick_stroke: Option<PickStroke>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -173,6 +174,7 @@ impl Capture {
                 value: event.written_value(),
                 notes: event.notes().iter().map(|note| note.content()).collect(),
                 tremolo_bar_vibrato: event.tremolo_bar_vibrato(),
+                pick_stroke: event.pick_stroke(),
             })
             .collect();
         Ok(Self {
@@ -236,6 +238,7 @@ impl Capture {
                 value: event.value,
                 notes: event.notes.clone(),
                 tremolo_bar_vibrato: event.tremolo_bar_vibrato,
+                pick_stroke: event.pick_stroke,
             });
         }
         for &(from, to) in &self.ties {

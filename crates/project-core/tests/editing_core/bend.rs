@@ -439,6 +439,7 @@ fn assembled_and_placed_bends_require_a_playable_stop_on_an_ordinary_tone() {
         value: written(NoteValue::Eighth),
         notes: vec![NoteContent::Fretted(marked)],
         tremolo_bar_vibrato: tremolo,
+        pick_stroke: None,
     };
     reject_edit(
         &mut open(&start),
@@ -506,6 +507,7 @@ fn place(tone: FrettedNote) -> Command {
         value: written(NoteValue::Eighth),
         notes: vec![NoteContent::Fretted(tone)],
         tremolo_bar_vibrato: None,
+        pick_stroke: None,
     }
 }
 

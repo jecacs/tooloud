@@ -553,6 +553,8 @@ pub enum StructureError {
     TremoloPickingTooShort(NoteId),
     /// A tremolo-bar gesture requires a sounding fretted attack without incompatible marks.
     InvalidTremoloBarVibrato(EventId),
+    /// A pick direction requires fretted notes on a fretted instrument.
+    InvalidPickStroke(EventId),
     /// The same fretted tone carries more than one mark.
     ConflictingFrettedMarks(NoteId),
     /// A staff has two clef changes at the same position.
@@ -988,6 +990,9 @@ impl fmt::Display for StructureError {
                     formatter,
                     "event {event:?} cannot carry tremolo-bar vibrato"
                 )
+            }
+            Self::InvalidPickStroke(event) => {
+                write!(formatter, "event {event:?} cannot carry a pick direction")
             }
             Self::ConflictingFrettedMarks(note) => {
                 write!(formatter, "fretted note {note:?} can carry only one mark")

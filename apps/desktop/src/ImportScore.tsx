@@ -330,13 +330,18 @@ function Report({
       )}
       {omitted > 0 && <p>{omitted} more diagnostics are included in the counts above.</p>}
       {report.editable && fatal === 0 ? (
-        <p>
-          {tabbed
-            ? "Opening this score adds a new tab with its own Undo and Redo history."
-            : managed
-              ? "Opening this score leaves the current project and starts a fresh Undo and Redo history."
-              : "Opening this score replaces the current unsaved score and its Undo and Redo history."}
-        </p>
+        <>
+          {report.capabilities.includes("gpPickStroke") && (
+            <p>Preview does not distinguish upstrokes and downstrokes.</p>
+          )}
+          <p>
+            {tabbed
+              ? "Opening this score adds a new tab with its own Undo and Redo history."
+              : managed
+                ? "Opening this score leaves the current project and starts a fresh Undo and Redo history."
+                : "Opening this score replaces the current unsaved score and its Undo and Redo history."}
+          </p>
+        </>
       ) : (
         <p>This score cannot be opened in this editor. The current score is still open.</p>
       )}

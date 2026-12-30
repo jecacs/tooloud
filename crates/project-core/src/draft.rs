@@ -33,9 +33,9 @@ use crate::identity::{IdentitySequence, IdentityValue};
 use crate::transition::TransitionLinks;
 use crate::{
     ClefChange, ClipId, Command, CommandResult, Dependency, DynamicMark, Event, EventId,
-    FrettedTransition, GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId, Media, NoteId,
-    OrdinaryLength, Part, PartId, Project, Proposal, Rejection, Score, SongMetadata, Staff,
-    StaffId, StructureError, Tie, Timeline, Voice, VoiceSlot,
+    FrettedTransition, FrettedVibrato, GraceEvent, GraceEventId, KeyChange, LocalOffset, MeasureId,
+    Media, NoteId, OrdinaryLength, Part, PartId, PickStroke, Project, Proposal, Rejection, Score,
+    SongMetadata, Staff, StaffId, StructureError, Tie, Timeline, Voice, VoiceSlot,
 };
 
 /// An ordinary event by its measure's grid index and local onset.
@@ -46,6 +46,11 @@ type GraceTimeKey = (usize, LocalOffset, u16);
 
 /// The grid index and length of each measure.
 type Measures = HashMap<MeasureId, (usize, OrdinaryLength)>;
+
+struct PlacementMarks {
+    tremolo_bar_vibrato: Option<FrettedVibrato>,
+    pick_stroke: Option<PickStroke>,
+}
 
 /// Where a note lives in the draft's lazy index.
 #[derive(Clone, Copy)]
@@ -238,7 +243,18 @@ impl<'a> Draft<'a> {
                 value,
                 ref notes,
                 tremolo_bar_vibrato,
-            } => self.place_event(voice, measure, offset, value, notes, tremolo_bar_vibrato),
+                pick_stroke,
+            } => self.place_event(
+                voice,
+                measure,
+                offset,
+                value,
+                notes,
+                PlacementMarks {
+                    tremolo_bar_vibrato,
+                    pick_stroke,
+                },
+            ),
             Command::AddChordTone { event, input } => self.add_tone(event, input),
             Command::ChangeFret {
                 note,

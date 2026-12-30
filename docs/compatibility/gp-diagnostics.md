@@ -8,6 +8,10 @@ Missing first voices, additional voices and voice references reused across staff
 
 The [editable import profile](import-modern.md) and [host reconstruction checks](gp-track-qualification.md) govern approval. The review keeps its existing bounds and omitted count.
 
+## Pick direction
+
+A [qualifying GP7 score](gp-pick-stroke.md) opens with the written direction on each marked attack. The review explains how preview handles the two directions. A brush stroke, an ambiguous direction or a mark on a rest cannot qualify. A pick mark beside an unsupported field still leaves that field subject to review.
+
 ## Slides and legato
 
 For [eligible GP7 files](gp-transitions.md), the review allows opening the written connections, including an adjacent pair across a bar line. When a different note also carries supported vibrato, the review explains both preview effects. A mark on the linked note itself prevents opening the combination. Other slide types, missing Hammer-on or Pull-off endpoints, and ambiguous or conflicting declarations remain outside that profile. A reader can infer a destination even if a required declaration is absent. The import checks the original declarations as well.

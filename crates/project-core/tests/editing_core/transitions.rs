@@ -734,6 +734,7 @@ fn native_placements_and_insertions_can_name_only_the_results_of_earlier_command
             fingering(1, 3),
         ))],
         tremolo_bar_vibrato: None,
+        pick_stroke: None,
     };
     let link = |from, to| Command::SetTransition {
         from,

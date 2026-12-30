@@ -1,4 +1,4 @@
-import type { NoteBase, NoteView, Pitch, WrittenValue } from "@too-loud/notation-adapter";
+import type { NoteBase, NoteView, PickStroke, Pitch, WrittenValue } from "@too-loud/notation-adapter";
 import {
   currentCell,
   currentStop,
@@ -15,6 +15,8 @@ import { namePitch } from "./tuning.ts";
 const SIGNS: Readonly<Record<number, string>> = { [-2]: "𝄫", [-1]: "♭", 0: "", 1: "♯", 2: "𝄪" };
 
 export const pitchText = ({ step, alteration, octave }: Pitch): string => `${step}${SIGNS[alteration] ?? ""}${octave}`;
+
+export const PICK_STROKES: Readonly<Record<PickStroke, string>> = { up: "Upstroke", down: "Downstroke" };
 
 export const BASE_NAMES: Readonly<Record<NoteBase, string>> = {
   whole: "Whole",

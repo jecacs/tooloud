@@ -17,7 +17,7 @@ import {
 import { TRANSITIONS } from "../editor/transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "../editor/tremolo-bar.ts";
 import { namePitch } from "../editor/tuning.ts";
-import { BASE_NAMES, pitchText } from "../editor/words.ts";
+import { BASE_NAMES, PICK_STROKES, pitchText } from "../editor/words.ts";
 import { CLEF_LABELS } from "./bar-context-values.ts";
 import { INSPECTOR_KEYS, type InspectorPage } from "./Frame.tsx";
 import { InstrumentIcon } from "./InstrumentIcon.tsx";
@@ -94,6 +94,7 @@ export function inspectorFacts(state: EditorState) {
     rhythm: rhythm(currentValue(state)),
     content: note ? "Selected note" : CELL_CONTENT[cell.kind],
     note,
+    pickStroke: note && cell.kind === "notes" ? cell.pickStroke : undefined,
     tremoloBarVibrato: note && cell.kind === "notes" ? cell.tremoloBarVibrato : undefined,
     caretPitch: pitch && pitchText(pitch),
     bar: number,
@@ -215,7 +216,7 @@ function Track({
   readonly setupControls?: ReactNode;
   readonly trackActions?: ReactNode;
 }) {
-  const { note, tuning, tremoloBarVibrato } = facts;
+  const { note, pickStroke, tuning, tremoloBarVibrato } = facts;
   const mark = markedTechnique(note);
   const technique = note?.vibrato ? VIBRATO[note.vibrato] : mark && TECHNIQUES[mark];
   const harmonic = note?.harmonic;
@@ -294,6 +295,7 @@ function Track({
             <Fact label="Preview into note">{TRANSITION_PREVIEW[note.transitionFrom.kind]}</Fact>
           )}
           {note?.transitionTo && <Fact label="Preview to next">{TRANSITION_PREVIEW[note.transitionTo.kind]}</Fact>}
+          {pickStroke && <Fact label="Pick stroke">{PICK_STROKES[pickStroke]}</Fact>}
           {tremoloBarVibrato && <Fact label="Tremolo-bar vibrato">{TREMOLO_BAR_VIBRATO[tremoloBarVibrato]}</Fact>}
           {(note?.bend || note?.vibrato || tremoloBarVibrato) && <Fact label="Preview pitch">{previewPitch}</Fact>}
           <Fact label="Rhythm">{facts.rhythm}</Fact>

@@ -12,12 +12,23 @@ import { type RestoreSelection, type SavedVersions, savedVersionNumber } from ".
 import { TRANSITIONS } from "./transitions.ts";
 import { TREMOLO_BAR_VIBRATO } from "./tremolo-bar.ts";
 import { namePitch } from "./tuning.ts";
-import { pitchText, valueText } from "./words.ts";
+import { PICK_STROKES, pitchText, valueText } from "./words.ts";
 import "./saved-versions.css";
 
 type Facts = SavedNoteFacts | SavedEventFacts;
 
-function describe(facts: Facts | null, showTremoloBar: boolean, showBend: boolean): readonly string[] {
+function describe(
+  facts: Facts | null,
+  {
+    showTremoloBar,
+    showBend,
+    showPickStroke,
+  }: {
+    readonly showTremoloBar: boolean;
+    readonly showBend: boolean;
+    readonly showPickStroke: boolean;
+  },
+): readonly string[] {
   if (!facts) return ["Absent"];
   const lines = [
     `Bar ${facts.bar}, voice ${facts.voice}`,
@@ -25,6 +36,9 @@ function describe(facts: Facts | null, showTremoloBar: boolean, showBend: boolea
   ];
   if ("noteCount" in facts) {
     lines.push(facts.noteCount === 0 ? "Rest" : `${facts.noteCount} ${facts.noteCount === 1 ? "note" : "notes"}`);
+    if (showPickStroke && facts.noteCount > 0) {
+      lines.push(facts.pickStroke ? PICK_STROKES[facts.pickStroke] : "No pick stroke");
+    }
     if (showTremoloBar && facts.noteCount > 0) {
       const { tremoloBarVibrato } = facts;
       lines.push(tremoloBarVibrato ? TREMOLO_BAR_VIBRATO[tremoloBarVibrato] : "No tremolo-bar vibrato");
@@ -79,8 +93,13 @@ function ChangeTable<T extends Facts>({ name, changes }: { readonly name: string
               const showBend = Boolean(
                 (before && "bend" in before && before.bend) || (after && "bend" in after && after.bend),
               );
-              const earlier = describe(before, showTremoloBar, showBend);
-              const later = describe(after, showTremoloBar, showBend);
+              const showPickStroke = Boolean(
+                (before && "pickStroke" in before && before.pickStroke) ||
+                  (after && "pickStroke" in after && after.pickStroke),
+              );
+              const details = { showTremoloBar, showBend, showPickStroke };
+              const earlier = describe(before, details);
+              const later = describe(after, details);
               const sameDetails =
                 earlier.length === later.length && earlier.every((fact, index) => fact === later[index]);
               return (

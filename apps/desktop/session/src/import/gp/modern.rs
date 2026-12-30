@@ -499,7 +499,7 @@ pub(super) enum BarLayer {
 pub(super) fn beat(
     node: &Node,
     legacy_bank: Option<&str>,
-    blocked_technique: impl Fn(&Node) -> bool,
+    recognized_technique: impl Fn(&Node) -> bool,
 ) -> bool {
     match node.name.as_str() {
         "ConcertPitchStemOrientation" | "TransposedPitchStemOrientation" => {
@@ -512,7 +512,7 @@ pub(super) fn beat(
                 && {
                     let mut pickup = BTreeSet::new();
                     node.children.iter().all(|property| {
-                if blocked_technique(property) {
+                if recognized_technique(property) {
                     return true;
                 }
                 let Some(name @ ("PrimaryPickupTone" | "PrimaryPickupVolume")) = property.attribute("name") else {

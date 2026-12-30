@@ -9,16 +9,16 @@ use crate::{
     Error,
     codec::{
         ArticulationRecord, BendRecord, ClefRecord, Digest, Fraction, FrettedRecord, Hex, Level,
-        List, NoteContentRecord, Pitch, Position, RepeatSectionRecord, Rhythm, SectionLabelRecord,
-        SongMetadataRecord, Stop, TransitionKindRecord, VibratoRecord, digest, encode,
-        read_present,
+        List, NoteContentRecord, PickStrokeRecord, Pitch, Position, RepeatSectionRecord, Rhythm,
+        SectionLabelRecord, SongMetadataRecord, Stop, TransitionKindRecord, VibratoRecord, digest,
+        encode, read_present,
     },
     retune::part_notes,
 };
 use librecompose_project_core::*;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{self, SeqAccess, Visitor},
+    de::{self, MapAccess, SeqAccess, Visitor},
 };
 
 pub(crate) const MAX_OPERATION_BYTES: usize = 128 * 1024;
@@ -161,6 +161,7 @@ pub enum Edit {
         value: WrittenValue,
         notes: Vec<NoteContent>,
         tremolo_bar_vibrato: Option<FrettedVibrato>,
+        pick_stroke: Option<PickStroke>,
     },
     /// Connects compatible ordinary notes, including tones created earlier in this batch.
     AddTie { from: NoteRef, to: NoteRef },
@@ -308,6 +309,7 @@ impl From<Edit> for Command {
                 value,
                 notes,
                 tremolo_bar_vibrato,
+                pick_stroke,
             } => Self::PlaceEvent {
                 voice,
                 measure,
@@ -315,6 +317,7 @@ impl From<Edit> for Command {
                 value,
                 notes,
                 tremolo_bar_vibrato,
+                pick_stroke,
             },
             Edit::AddTie { from, to } => Self::AddTie { from, to },
             Edit::RemoveTie { from, to } => Self::RemoveTie { from, to },
@@ -473,6 +476,7 @@ impl TryFrom<&Command> for Edit {
                 value,
                 ref notes,
                 tremolo_bar_vibrato,
+                pick_stroke,
             } => {
                 if notes.len() > MAX_PLACED_TONES {
                     return Err(Error::Limit("placed chord tones"));
@@ -484,6 +488,7 @@ impl TryFrom<&Command> for Edit {
                     value,
                     notes: notes.clone(),
                     tremolo_bar_vibrato,
+                    pick_stroke,
                 }
             }
             Command::AddTie { from, to } => Self::AddTie { from, to },
@@ -1288,9 +1293,9 @@ enum EditRecord {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "VibratoRecord::present"
+            deserialize_with = "read_present"
         )]
-        Option<VibratoRecord>,
+        Option<PlacementMarks>,
     ),
     AddTie(NoteReference, NoteReference),
     RemoveTie(Id, Id),
@@ -1301,6 +1306,51 @@ enum EditRecord {
     RemoveWrittenKey(Id, Id),
     SetDynamic(Id, Position, Option<u8>, Level),
     RemoveDynamic(Id, Position, Option<u8>),
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PlacementMarks {
+    Vibrato(VibratoRecord),
+    Picked(PickedPlacementMarks),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PickedPlacementMarks {
+    pick_stroke: PickStrokeRecord,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "VibratoRecord::present"
+    )]
+    tremolo_bar_vibrato: Option<VibratoRecord>,
+}
+
+impl<'de> Deserialize<'de> for PlacementMarks {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PlacementMarksVisitor;
+
+        impl<'de> Visitor<'de> for PlacementMarksVisitor {
+            type Value = PlacementMarks;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tremolo-bar width or a pick stroke object")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                VibratoRecord::deserialize(de::value::StrDeserializer::new(value))
+                    .map(PlacementMarks::Vibrato)
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                PickedPlacementMarks::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(PlacementMarks::Picked)
+            }
+        }
+
+        deserializer.deserialize_any(PlacementMarksVisitor)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1566,6 +1616,7 @@ impl EditRecord {
                 value,
                 notes,
                 tremolo_bar_vibrato,
+                pick_stroke,
             } => Self::PlaceEvent(
                 slot(voice),
                 measure.into(),
@@ -1577,7 +1628,14 @@ impl EditRecord {
                         .map(NoteContentRecord::try_from)
                         .collect::<Result<_, _>>()?,
                 ),
-                tremolo_bar_vibrato.map(VibratoRecord),
+                match pick_stroke {
+                    Some(stroke) => Some(PlacementMarks::Picked(PickedPlacementMarks {
+                        pick_stroke: PickStrokeRecord(stroke),
+                        tremolo_bar_vibrato: tremolo_bar_vibrato.map(VibratoRecord),
+                    })),
+                    None => tremolo_bar_vibrato
+                        .map(|width| PlacementMarks::Vibrato(VibratoRecord(width))),
+                },
             ),
             Edit::AddTie { from, to } => Self::AddTie(from.into(), to.into()),
             Edit::RemoveTie { from, to } => {
@@ -1739,7 +1797,7 @@ impl EditRecord {
                     voice: slot.voice(),
                 }
             }
-            Self::PlaceEvent(voice, measure, offset, value, notes, vibrato) => {
+            Self::PlaceEvent(voice, measure, offset, value, notes, marks) => {
                 let voice = slot(voice)?;
                 let measure = measure.into_reference()?;
                 let offset = LocalOffset::new(offset.into_rational()?)?;
@@ -1749,6 +1807,14 @@ impl EditRecord {
                     .into_iter()
                     .map(NoteContentRecord::into_content)
                     .collect::<Result<_, _>>()?;
+                let (pick_stroke, vibrato) = match marks {
+                    None => (None, None),
+                    Some(PlacementMarks::Vibrato(width)) => (None, Some(width.0)),
+                    Some(PlacementMarks::Picked(marks)) => (
+                        Some(marks.pick_stroke.0),
+                        marks.tremolo_bar_vibrato.map(|width| width.0),
+                    ),
+                };
                 // The envelope can check local duration and the shared gesture.
                 // The core validates the actual setup and conflicts with other events.
                 for articulation in notes.iter().filter_map(|content| match content {
@@ -1779,13 +1845,22 @@ impl EditRecord {
                         return Err(Error::Invalid("placed tremolo-bar vibrato"));
                     }
                 }
+                if pick_stroke.is_some()
+                    && (notes.is_empty()
+                        || notes
+                            .iter()
+                            .any(|content| !matches!(content, NoteContent::Fretted(_))))
+                {
+                    return Err(Error::Invalid("placed pick stroke"));
+                }
                 Edit::PlaceEvent {
                     voice,
                     measure,
                     offset,
                     value,
                     notes,
-                    tremolo_bar_vibrato: vibrato.map(|width| width.0),
+                    tremolo_bar_vibrato: vibrato,
+                    pick_stroke,
                 }
             }
             Self::AddTie(from, to) => Edit::AddTie {
@@ -3001,6 +3076,7 @@ mod tests {
             value: WrittenValue::with_tuplet(NoteValue::Eighth, 1, TupletRatio::TRIPLET).unwrap(),
             notes: vec![tone],
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         }
     }
 
@@ -3503,6 +3579,7 @@ mod tests {
             value,
             notes: notes.clone(),
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         }]);
         let legacy_wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
         assert!(legacy_wire.contains(unmarked));
@@ -3519,6 +3596,7 @@ mod tests {
             value,
             notes,
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         }]);
         let bytes = request.to_bytes().unwrap();
         let wire = String::from_utf8(bytes).unwrap();
@@ -3876,6 +3954,92 @@ mod tests {
                 Request::from_bytes(wire.replacen(plain, invalid, 1).as_bytes()).is_err(),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn placed_pick_stroke_uses_a_strict_sixth_object() {
+        let legacy = request(vec![placed(MeasureRef::Existing(
+            MeasureId::new(5).unwrap(),
+        ))]);
+        let wire = String::from_utf8(legacy.to_bytes().unwrap()).unwrap();
+        let plain = r#"[["00000000000000000000000000000006",1],{"existing":"00000000000000000000000000000005"},[1,2],["eighth",1,[3,2]],[[["f","sharp",4],[1,2],["g","flat",5]]]]"#;
+        assert!(wire.contains(plain));
+        let placement = |marks: &str| format!("{},{marks}]", plain.strip_suffix(']').unwrap());
+        let with_marks = |marks: &str| wire.replacen(plain, &placement(marks), 1);
+        for (marks, stroke, width) in [
+            (r#"{"pick_stroke":"up"}"#, PickStroke::Up, None),
+            (
+                r#"{"pick_stroke":"down","tremolo_bar_vibrato":"slight"}"#,
+                PickStroke::Down,
+                Some(FrettedVibrato::Slight),
+            ),
+        ] {
+            let raw = with_marks(marks);
+            let mut expected = legacy.clone();
+            let Intent::Edit(edits) = &mut expected.intent else {
+                panic!("edit batch");
+            };
+            let [
+                Edit::PlaceEvent {
+                    pick_stroke,
+                    tremolo_bar_vibrato,
+                    ..
+                },
+            ] = edits.as_mut_slice()
+            else {
+                panic!("one placed event");
+            };
+            *pick_stroke = Some(stroke);
+            *tremolo_bar_vibrato = width;
+            assert_eq!(Request::from_bytes(raw.as_bytes()).unwrap(), expected);
+            assert_eq!(expected.to_bytes().unwrap(), raw.as_bytes());
+        }
+
+        for invalid in [
+            r#"{}"#,
+            r#"{"tremolo_bar_vibrato":"wide"}"#,
+            r#"{"pick_stroke":null}"#,
+            r#"{"pick_stroke":1}"#,
+            r#"{"pick_stroke":"UP"}"#,
+            r#"{"pick_stroke":"off"}"#,
+            r#"{"pick_stroke":["up"]}"#,
+            r#"{"pickStroke":"up"}"#,
+            r#"{"pick_stroke":"up","pick_stroke":"up"}"#,
+            r#"{"pick_stroke":"up","pick_str\u006fke":"down"}"#,
+            r#"{"pick_stroke":"up","unknown":true}"#,
+            r#"{"pick_stroke":"up","tremolo_bar_vibrato":null}"#,
+            r#"{"pick_stroke":"up","tremolo_bar_vibrato":"off"}"#,
+            r#"{"pick_stroke":"up","tremolo_bar_vibrato":"slight","tremolo_bar_vibrato":"wide"}"#,
+            r#"["up","wide"]"#,
+            r#"[{"pick_stroke":"up"}]"#,
+            r#""up""#,
+            r#"{"pick_stroke":"up"},"slight""#,
+            r#""slight",{"pick_stroke":"up"}"#,
+        ] {
+            let raw = with_marks(invalid);
+            assert!(
+                matches!(Request::from_bytes(raw.as_bytes()), Err(Error::Json(_))),
+                "{invalid}"
+            );
+        }
+        for noncanonical in [
+            r#"{"pick_stroke":"\u0075p"}"#,
+            r#"{"pick_stroke":{"up":null}}"#,
+            r#"{"tremolo_bar_vibrato":"wide","pick_stroke":"up"}"#,
+        ] {
+            assert!(matches!(
+                Request::from_bytes(with_marks(noncanonical).as_bytes()),
+                Err(Error::Invalid("noncanonical operation envelope"))
+            ));
+        }
+        let notes = r#"[[["f","sharp",4],[1,2],["g","flat",5]]]"#;
+        for invalid in ["[]", r#"[[["f","sharp",4],null,null]]"#] {
+            let raw = with_marks(r#"{"pick_stroke":"up"}"#).replacen(notes, invalid, 1);
+            assert!(matches!(
+                Request::from_bytes(raw.as_bytes()),
+                Err(Error::Invalid("placed pick stroke"))
+            ));
         }
     }
 

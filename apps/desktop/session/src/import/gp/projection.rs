@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt::Write as _};
 use librecompose_project_core::{
     KeySignature, Rational, SpelledPitch, TimeSignature, Tuning, WrittenValue,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error};
 
 use crate::Stop;
 
@@ -64,6 +64,16 @@ pub(super) struct Beat {
     pub(super) dynamic: Option<u8>,
     #[serde(default)]
     pub(super) vibrato: Option<VibratoEvidence>,
+    #[serde(default, deserialize_with = "present_pick")]
+    pub(super) pick: Option<u8>,
+}
+
+fn present_pick<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u8>, D::Error> {
+    let pick = u8::deserialize(input)?;
+    if pick > 2 {
+        return Err(D::Error::custom("unknown GP pick stroke evidence"));
+    }
+    Ok(Some(pick))
 }
 
 #[derive(Deserialize)]
@@ -125,6 +135,7 @@ pub(super) struct Options {
     pub written_vibrato: bool,
     pub written_transitions: bool,
     pub written_bends: bool,
+    pub written_pick_stroke: bool,
 }
 
 impl From<MarkProjection> for Options {
@@ -135,6 +146,7 @@ impl From<MarkProjection> for Options {
             written_vibrato: false,
             written_transitions: false,
             written_bends: false,
+            written_pick_stroke: false,
         }
     }
 }
@@ -389,6 +401,7 @@ fn measure(
         written_vibrato,
         written_transitions,
         written_bends,
+        written_pick_stroke,
     } = options;
     let paired = source.as_ref().is_some_and(|source| source.paired);
     let source = source.map(|source| source.bar);
@@ -623,7 +636,8 @@ fn measure(
                 voice,
                 ..location
             };
-            if written_vibrato != beat.vibrato.is_some()
+            if written_pick_stroke != beat.pick.is_some()
+                || written_vibrato != beat.vibrato.is_some()
                 || beat
                     .notes
                     .iter()
@@ -687,7 +701,8 @@ fn measure(
                 || tied_chord
                 || written_vibrato
                 || written_transitions
-                || written_bends;
+                || written_bends
+                || written_pick_stroke;
             let mut source_by_string = [None; GpElectricSetup::MAX_STRINGS];
             if by_string && let Some(raw) = raw {
                 for tone in &raw.notes {
@@ -1103,7 +1118,37 @@ mod tests {
             ticks: None,
             dynamic: None,
             vibrato: None,
+            pick: None,
             notes,
+        }
+    }
+
+    #[test]
+    fn pick_stroke_reader_field_distinguishes_omission_from_explicit_none() {
+        let decode = |field: &str| {
+            serde_json::from_str::<Beat>(&format!(
+                r#"{{"empty":false,"base":4,"dots":0,"tuplet":null,"notes":[]{field}}}"#
+            ))
+        };
+        assert_eq!(decode("").unwrap().pick, None);
+        for value in 0..=2 {
+            assert_eq!(
+                decode(&format!(r#","pick":{value}"#)).unwrap().pick,
+                Some(value)
+            );
+        }
+        for value in [
+            "null",
+            "-1",
+            "3",
+            "1.0",
+            "true",
+            r#""1""#,
+            "[]",
+            "{}",
+            "0,\"pick\":1",
+        ] {
+            assert!(decode(&format!(r#","pick":{value}"#)).is_err(), "{value}");
         }
     }
 

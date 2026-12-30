@@ -21,6 +21,7 @@ fn reordered_reader_chord_binds_each_note_to_its_physical_string() {
         marks: projection::MarkProjection::Compare,
         spell_standard_tuning: true,
         written_bends: true,
+        written_pick_stroke: false,
         written_vibrato: false,
         written_transitions: false,
     };

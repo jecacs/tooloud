@@ -560,6 +560,7 @@ mod tests {
             ticks: None,
             dynamic: None,
             vibrato: None,
+            pick: None,
             notes: vec![Note {
                 string: 1,
                 fret: 0,

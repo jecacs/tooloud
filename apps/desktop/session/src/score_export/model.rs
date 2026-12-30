@@ -259,6 +259,13 @@ impl<'a> Source<'a> {
                             location,
                         )?;
                     }
+                    if event.pick_stroke().is_some() {
+                        blockers.add(
+                            "pickStroke",
+                            "This export cannot reproduce pick stroke directions. Export a version without pick strokes.",
+                            location,
+                        )?;
+                    }
                     for note in event.notes() {
                         let description = descriptions
                             .next()

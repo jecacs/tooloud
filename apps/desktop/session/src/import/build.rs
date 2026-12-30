@@ -1,18 +1,24 @@
 //! Validates the bounded wire records through the existing project constructors.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap, btree_map::Entry},
+    fmt,
+};
 
 use librecompose_project_core::{
     BarlineEnd, BarlineStart, Capo, Clef, ClefChange, Dynamic, DynamicMark, Event, EventId,
     Fingering, Fret, FrettedArticulation, FrettedBend, FrettedInstrument, FrettedNote, GraceEvent,
     GraceEventId, GraceKind, InstrumentAssignment, KeyChange, KeySignature, LocalOffset, Measure,
     MeasureId, MeasurePosition, Note, NoteContent, NoteId, OrdinaryLength, Part, PartId,
-    PercussionKit, PercussionSound, PercussionSoundId, Project, ProjectId, Rational, RepeatCount,
-    RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap, TempoMark, Tie,
-    TimeSignature, Timeline, Transposition, Tuning, TupletRatio, Voice, VoiceNumber, WrittenTempo,
-    WrittenValue,
+    PercussionKit, PercussionSound, PercussionSoundId, PickStroke, Project, ProjectId, Rational,
+    RepeatCount, RepeatMarker, Score, SpelledPitch, Staff, StaffId, StringNumber, TempoMap,
+    TempoMark, Tie, TimeSignature, Timeline, Transposition, Tuning, TupletRatio, Voice,
+    VoiceNumber, WrittenTempo, WrittenValue,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error, MapAccess, Visitor},
+};
 
 use crate::retune::ELECTRIC_HIGHEST_FRET;
 use crate::{Base, Pitch, Stop, Value};
@@ -20,7 +26,7 @@ use crate::{Base, Pitch, Stop, Value};
 use super::{
     Association, Candidate, DETAIL_LIMIT, Issue, Location, NOTE_LIMIT, Source, SourceFormat,
     gp::{
-        MAX_PROJECTION, bends, dynamics, pair,
+        MAX_PROJECTION, bends, dynamics, pair, pick,
         ties::{GpTies, proof_error as tie_proof_issue},
         transitions, vibrato,
     },
@@ -76,6 +82,14 @@ pub(in crate::import) struct ScoreData {
 }
 
 impl ScoreData {
+    pub(super) fn has_pick_stroke(&self) -> bool {
+        self.parts
+            .iter()
+            .flat_map(|part| &part.staves)
+            .flat_map(|staff| staff.voices.values().flatten())
+            .any(|event| event.pick_stroke.is_some())
+    }
+
     pub(super) fn has_written_vibrato(&self) -> bool {
         self.parts
             .iter()
@@ -127,10 +141,40 @@ pub(in crate::import) struct Sound {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::import) struct StaffData {
+    #[serde(deserialize_with = "unique_voices")]
     pub voices: BTreeMap<u8, Vec<EventData>>,
     pub clefs: Vec<(u16, Fraction, ClefData)>,
     pub keys: Vec<(u16, i8)>,
     pub dynamics: Vec<(u16, Fraction, Option<u8>, DynamicData)>,
+}
+
+fn unique_voices<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<u8, Vec<EventData>>, D::Error> {
+    struct Voices;
+
+    impl<'de> Visitor<'de> for Voices {
+        type Value = BTreeMap<u8, Vec<EventData>>;
+
+        fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            out.write_str("a map of distinct voice numbers")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut entries: M) -> Result<Self::Value, M::Error> {
+            let mut voices = BTreeMap::new();
+            while let Some(number) = entries.next_key()? {
+                let Entry::Vacant(slot) = voices.entry(number) else {
+                    return Err(M::Error::custom(
+                        "a worker voice number occurs more than once",
+                    ));
+                };
+                slot.insert(entries.next_value()?);
+            }
+            Ok(voices)
+        }
+    }
+
+    input.deserialize_map(Voices)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -211,6 +255,13 @@ pub(in crate::import) struct EventData {
     pub grace: Option<GraceData>,
     #[serde(default, skip_serializing_if = "vibrato::Width::is_clear")]
     pub tremolo_bar_vibrato: vibrato::Width,
+    #[serde(
+        default,
+        deserialize_with = "pick::read_mark",
+        serialize_with = "pick::write_mark",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pick_stroke: Option<PickStroke>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -691,6 +742,12 @@ pub(in crate::import) struct GpQualification {
         skip_serializing_if = "Option::is_none"
     )]
     pub written_bends: Option<bends::Proof>,
+    #[serde(
+        default,
+        deserialize_with = "bends::present_object",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub written_pick_stroke: Option<pick::Proof>,
 }
 
 impl GpQualification {
@@ -780,7 +837,8 @@ impl GpQualification {
                 || self.electric_setup.is_some()
                 || self.changing_dynamics.is_some()
                 || self.written_vibrato.is_some()
-                || self.written_bends.is_some())
+                || self.written_bends.is_some()
+                || self.written_pick_stroke.is_some())
             .then_some(1),
             self.electric_setup.as_ref(),
             allow_ties,
@@ -1438,6 +1496,7 @@ fn voices(
                 } else {
                     core(Event::chord(event_id, at, value, notes))?
                         .with_tremolo_bar_vibrato(event.tremolo_bar_vibrato.fretted())
+                        .with_pick_stroke(event.pick_stroke)
                 });
             }
         }
@@ -1534,6 +1593,13 @@ pub(in crate::import) fn project(
         ));
     }
     let qualification = candidate.gp_qualification.take();
+    let pick_proof = qualification
+        .as_ref()
+        .and_then(|proof| proof.written_pick_stroke.as_ref());
+    if let Some((proof, qualification)) = pick_proof.zip(qualification.as_ref()) {
+        // This checks rests and grace events before construction can discard their fields.
+        proof.check(&mut data, &candidate.report, qualification)?;
+    }
     let bend_location = qualification
         .as_ref()
         .and_then(|qualification| {
@@ -1650,6 +1716,9 @@ pub(in crate::import) fn project(
     let qualification = match qualification.as_ref() {
         Some(proof) => match proof.check(&data, candidate) {
             Ok(()) => Some(proof),
+            Err(location) if pick_proof.is_some() => {
+                return Err(pick::proof_issue(location));
+            }
             Err(location) if bend_location.is_some() => {
                 return Err(bends::proof_issue(location));
             }
@@ -2016,6 +2085,9 @@ pub(in crate::import) fn project(
                 candidate.warning(code, message, Some(location));
             }
         }
+    }
+    if pick_proof.is_some() && !candidate.report.editable {
+        return Err(pick::proof_issue(None));
     }
     Ok((project, alloc.associations))
 }

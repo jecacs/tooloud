@@ -510,6 +510,295 @@ fn direct_save(writer: &mut Writer, number: u128) -> Json {
     )
 }
 
+fn pick_exercise(library: &Library, slot: &str, marked: bool) -> Json {
+    use librecompose_project_core::{
+        Alteration, Event, EventId, Fingering, Fret, LocalOffset, MeasurePosition, Note, NoteId,
+        NoteValue, PickStroke, Rational, SpelledPitch, Step, StringNumber, WrittenValue,
+    };
+
+    let bar = MeasureId::new(1).unwrap();
+    let at = |beat| {
+        MeasurePosition::new(
+            bar,
+            LocalOffset::new(Rational::new(beat, 1).unwrap()).unwrap(),
+        )
+    };
+    let quarter = WrittenValue::new(NoteValue::Quarter, 0).unwrap();
+    let tone = |id, string, step, octave| {
+        Note::fretted(
+            NoteId::new(id).unwrap(),
+            SpelledPitch::new(step, Alteration::Natural, octave).unwrap(),
+            Fingering::new(StringNumber::new(string).unwrap(), Fret::new(0)),
+        )
+    };
+    let events = [
+        Event::chord(
+            EventId::new(1).unwrap(),
+            at(0),
+            quarter,
+            [tone(1, 1, Step::E, 4), tone(2, 2, Step::B, 3)],
+        )
+        .unwrap()
+        .with_pick_stroke(marked.then_some(PickStroke::Down)),
+        Event::new(
+            EventId::new(2).unwrap(),
+            at(1),
+            quarter,
+            tone(3, 1, Step::E, 4),
+        )
+        .unwrap()
+        .with_pick_stroke(marked.then_some(PickStroke::Up)),
+        Event::new(
+            EventId::new(3).unwrap(),
+            at(2),
+            quarter,
+            tone(4, 3, Step::G, 3),
+        )
+        .unwrap(),
+        Event::rest(EventId::new(4).unwrap(), at(3), quarter).unwrap(),
+    ];
+    let voice = Voice::new(VoiceNumber::new(1).unwrap(), events).unwrap();
+    let staff = Staff::new(StaffId::new(2).unwrap(), [voice]).unwrap();
+    let part = Part::new(
+        PartId::new(3).unwrap(),
+        InstrumentAssignment::standard_guitar(Capo::NONE).unwrap(),
+        [staff],
+    )
+    .unwrap();
+    let timeline = Timeline::new([Measure::with_time_signature(
+        bar,
+        TimeSignature::COMMON_TIME,
+    )])
+    .unwrap();
+    let score = Project::new(
+        ProjectId::new(10).unwrap(),
+        timeline,
+        Some(Score::new([part]).unwrap()),
+    )
+    .unwrap();
+    let mut writer = Writer::create(library.slot(slot), score, &[]).unwrap();
+    let version = direct_save(&mut writer, 400);
+    writer.close_clean().unwrap();
+    version
+}
+
+fn pick_cells(page: &Json, bar: usize) -> &[Json] {
+    page["score"]["parts"][0]["staves"][0]["bars"][bar]["voices"][0]["cells"]
+        .as_array()
+        .unwrap()
+}
+
+fn assert_pick_cells(cells: &[Json]) {
+    assert_eq!(cells.len(), 4);
+    assert_eq!(cells[0]["pickStroke"], "down");
+    assert_eq!(cells[1]["pickStroke"], "up");
+    assert!(cells[2].get("pickStroke").is_none());
+    assert_eq!(cells[3]["kind"], "rest");
+    assert!(cells[3].get("pickStroke").is_none());
+    let chord = cells[0]["notes"].as_array().unwrap();
+    assert_eq!(chord.len(), 2);
+    assert_eq!(chord[0]["stop"], json!({"string":1,"fret":0}));
+    assert_eq!(chord[1]["stop"], json!({"string":2,"fret":0}));
+    for note in chord {
+        assert!(note.get("pickStroke").is_none());
+    }
+}
+
+#[test]
+fn pick_strokes_keep_their_owning_attack_in_the_session_page() {
+    let library = Library::new();
+    let before = pick_exercise(&library, "1", true);
+    let mut host = library.host();
+    let launcher = example(&mut host, 1);
+    let opened = open_slot(&mut host, &launcher, "1")["page"].clone();
+    assert_pick_cells(pick_cells(&opened, 0));
+    assert_eq!(
+        opened["stops"][0]["event"],
+        pick_cells(&opened, 0)[0]["event"]
+    );
+
+    let duplicated = submit(&mut host, &opened, 100, bar_action("duplicate", &opened));
+    let source = pick_cells(&duplicated, 0);
+    let copy = pick_cells(&duplicated, 1);
+    assert_pick_cells(copy);
+    assert_eq!(source, pick_cells(&opened, 0));
+    for (old, new) in source.iter().zip(copy) {
+        assert_ne!(old["event"], new["event"]);
+    }
+    for (old, new) in source[0]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(copy[0]["notes"].as_array().unwrap())
+    {
+        assert_ne!(old["note"], new["note"]);
+    }
+    let edited = edit(
+        &mut host,
+        &duplicated,
+        101,
+        json!({"do":"setTremoloBarVibrato","event":source[0]["event"],"vibrato":"wide"}),
+    );
+    assert_eq!(pick_cells(&edited, 0)[0]["pickStroke"], "down");
+    assert_eq!(pick_cells(&edited, 0)[0]["tremoloBarVibrato"], "wide");
+    assert_eq!(pick_cells(&edited, 1), copy);
+    let head = save(&mut host, &edited, 102)["version"].clone();
+    ok(&mut host, close_request(&edited, 103, false));
+    drop(host);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 2);
+    let page = open_slot(&mut host, &launcher, "1")["page"].clone();
+    assert_eq!(page["canUndo"], false);
+    assert_pick_cells(pick_cells(&page, 0));
+    assert_pick_cells(pick_cells(&page, 1));
+    let comparison = ok(&mut host, compare(&page, &head, &before, &head));
+    assert_eq!(comparison["events"]["added"], 4);
+    assert_eq!(comparison["events"]["changed"], 1);
+    assert_eq!(comparison["notes"]["changed"], 0);
+    let events = comparison["events"]["sample"].as_array().unwrap();
+    let changed = events.iter().find(|row| !row["before"].is_null()).unwrap();
+    assert_eq!(changed["before"]["pickStroke"], "down");
+    assert_eq!(changed["after"]["pickStroke"], "down");
+    assert!(changed["before"].get("tremoloBarVibrato").is_none());
+    assert_eq!(changed["after"]["tremoloBarVibrato"], "wide");
+    for (onset, direction) in [
+        ("0", Some("down")),
+        ("1", Some("up")),
+        ("2", None),
+        ("3", None),
+    ] {
+        let facts = &events
+            .iter()
+            .find(|row| row["after"]["bar"] == 2 && row["after"]["onset"] == onset)
+            .unwrap()["after"];
+        assert_eq!(facts.get("pickStroke"), direction.map(Json::from).as_ref());
+    }
+
+    let restored = ok(&mut host, restore_request(&page, "1", 104, &before, &head))["page"].clone();
+    assert_eq!(restored["score"]["measureCount"], 1);
+    assert_pick_cells(pick_cells(&restored, 0));
+    let undone = submit(&mut host, &restored, 105, json!({"do":"undo"}));
+    assert_pick_cells(pick_cells(&undone, 1));
+    let redone = submit(&mut host, &undone, 106, json!({"do":"redo"}));
+    assert_eq!(redone["score"]["measureCount"], 1);
+    drop(host);
+
+    let mut host = library.host();
+    let launcher = example(&mut host, 3);
+    let offer = open_slot(&mut host, &launcher, "1");
+    assert_eq!(offer["kind"], "recovery");
+    let recovered = ok(
+        &mut host,
+        project(
+            &launcher,
+            json!({"action":"recover","id":"1","token":offer["token"]}),
+        ),
+    )["page"]
+        .clone();
+    assert_eq!(recovered["score"]["measureCount"], 1);
+    assert_eq!(recovered["canUndo"], false);
+    assert_pick_cells(pick_cells(&recovered, 0));
+    assert_eq!(ok(&mut host, list(&recovered))["head"], head);
+}
+
+#[test]
+fn copied_pick_strokes_survive_source_close_and_durable_paste_history() {
+    let library = Library::new();
+    pick_exercise(&library, "1", true);
+    let host = &mut library.host();
+    let target = example(host, 1);
+    save(host, &target, 100);
+    let target = read(host, &target);
+    let launcher = example(host, 2);
+    let source = open_slot(host, &launcher, "1")["page"].clone();
+    let source_bar = json!({"measure":source["score"]["measures"][0]["measure"],"number":1});
+    let range = |index: usize| json!({"bar":source_bar, "onset":index.to_string(), "event":pick_cells(&source, 0)[index]["event"]});
+    let copied = submit(
+        host,
+        &source,
+        101,
+        json!({"do":"beats","passage":{"command":"copy","previous":null,"range":{
+            "part":source["score"]["parts"][0]["part"],"staff":source["staff"],"voice":1,
+            "from":range(0),"to":range(3)
+        }}}),
+    );
+    assert_pick_cells(pick_cells(&copied, 0));
+    ok(host, close_request(&source, 102, false));
+    let token = format!(
+        "{}:{}",
+        source["score"]["session"].as_str().unwrap(),
+        operation(101)
+    );
+    let paste = json!({
+        "call":"submit","page":page_request(),"intent":{
+            "session":target["score"]["session"],"expected":target["score"]["revision"],
+            "operation":operation(103),"action":{"do":"beats","passage":{
+                "command":"paste","clipboard":token,"replace":false,"at":{
+                    "part":target["score"]["parts"][0]["part"],"staff":target["staff"],"voice":1,
+                    "bar":{"measure":target["score"]["measures"][0]["measure"],"number":1},
+                    "onset":"0"
+                }
+            }}
+        }
+    });
+    let placed = ok(host, paste.clone());
+    assert_eq!(placed["reply"]["result"], "done", "{placed}");
+    let copied = pick_cells(&placed["page"], 0);
+    assert_pick_cells(copied);
+    assert_ne!(copied[0]["event"], pick_cells(&source, 0)[0]["event"]);
+    let undone = submit(host, &placed["page"], 104, json!({"do":"undo"}));
+    assert_eq!(pick_cells(&undone, 0), pick_cells(&target, 0));
+    let retry = ok(host, paste);
+    assert_eq!(retry["reply"], placed["reply"]);
+    assert_eq!(retry["page"]["score"], undone["score"]);
+    assert_eq!(retry["page"]["canRedo"], true);
+    let redone = submit(host, &undone, 105, json!({"do":"redo"}));
+    assert_eq!(pick_cells(&redone, 0), copied);
+}
+
+#[test]
+fn both_exports_block_pick_strokes_once_per_event_and_keep_the_plain_control() {
+    let library = Library::new();
+    pick_exercise(&library, "1", true);
+    pick_exercise(&library, "2", false);
+    let exports = Library::new();
+    let host = &mut library.host().with_preview_exports(exports.0.clone());
+    let launcher = example(host, 1);
+    let marked = open_slot(host, &launcher, "1")["page"].clone();
+    let launcher = example(host, 2);
+    let plain = open_slot(host, &launcher, "2")["page"].clone();
+    let request = |page: &Json, id, format| {
+        json!({
+            "call":"scoreExport","session":page["score"]["session"],"revision":page["score"]["revision"],
+            "operation":operation(id),"format":format,"stem":"Exercise","action":{"do":"review"}
+        })
+    };
+    for (id, format) in [(200, "midi"), (300, "musicXml")] {
+        let mut call = request(&marked, id, format);
+        let blocked = ok(host, call.clone());
+        assert_eq!(blocked["kind"], "blocked", "{blocked}");
+        assert!(blocked.get("review").is_none());
+        let issues = blocked["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1);
+        let issue = &issues[0];
+        assert_eq!(issue["code"], "pickStroke");
+        assert_eq!(issue["count"], 2);
+        assert_eq!(issue["part"], 1);
+        assert_eq!(issue["bar"], 1);
+        assert_eq!(issue["voice"], 1);
+        assert_eq!(ok(host, call.clone()), blocked);
+        call["action"] = json!({"do":"check"});
+        assert_eq!(ok(host, call), blocked);
+        let control = ok(host, request(&plain, id + 1, format));
+        assert_eq!(control["kind"], "ready", "{control}");
+        assert_eq!(control["review"]["issues"], json!([]));
+    }
+    assert_eq!(fs::read_dir(&exports.0).unwrap().count(), 0);
+    assert_eq!(read(host, &marked), marked);
+    assert_eq!(read(host, &plain), plain);
+}
+
 #[test]
 fn review_leaves_other_recovery_offers_and_preserves_a_recovered_empty_history() {
     let library = Library::new();

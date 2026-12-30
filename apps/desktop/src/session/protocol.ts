@@ -22,6 +22,7 @@ import type {
   FrettedVibrato,
   HarmonicView,
   Name,
+  PickStroke,
   Pitch,
   RepeatSection,
   ScoreWindow,
@@ -389,6 +390,7 @@ export interface SavedNoteFacts extends SavedLocation {
 export interface SavedEventFacts extends SavedLocation {
   readonly noteCount: number;
   readonly tremoloBarVibrato?: FrettedVibrato;
+  readonly pickStroke?: PickStroke;
 }
 
 export interface SavedChange<T> {

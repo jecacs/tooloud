@@ -591,7 +591,7 @@ pub use scope::{Target, WorkScope};
 pub use score::{
     Clef, ClefChange, Dynamic, DynamicMark, Event, FrettedArticulation, FrettedNote,
     FrettedVibrato, GraceEvent, GraceKind, KeyChange, Note, NoteContent, Part, PercussionNote,
-    PitchedNote, Score, Staff, Tie, Voice, VoiceNumber, VoiceSlot,
+    PickStroke, PitchedNote, Score, Staff, Tie, Voice, VoiceNumber, VoiceSlot,
 };
 pub use service::{
     CommandError, CommandService, Outcome, Receipt, UnplayableGraceNote, UnplayableNote,

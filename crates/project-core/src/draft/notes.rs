@@ -1,14 +1,17 @@
 //! Notes, rests, grace notes and ties.
 
 use super::{
-    Draft, GraceTimeKey, Measures, NoteHome, TimeKey, grace_time_key, invalid_tie, issue, time_key,
+    Draft, GraceTimeKey, Measures, NoteHome, PlacementMarks, TimeKey, grace_time_key, invalid_tie,
+    issue, time_key,
 };
 use crate::edit::{
     Rewritten, checked, fretted, percussion_note, pitched_note, rewritten, rewritten_on,
     written_note,
 };
 use crate::identity::IdentitySequence;
-use crate::score::{TieEnd, TiePitch, TieShape, TieTone, supports_tremolo_bar_vibrato};
+use crate::score::{
+    TieEnd, TiePitch, TieShape, TieTone, supports_pick_stroke, supports_tremolo_bar_vibrato,
+};
 use crate::transition::{TransitionTiming, TransitionTone};
 use crate::validation::{fits_measure, follows, written_pitch};
 use crate::{
@@ -60,11 +63,15 @@ impl Draft<'_> {
         offset: LocalOffset,
         value: WrittenValue,
         contents: &[NoteContent],
-        tremolo_bar_vibrato: Option<FrettedVibrato>,
+        marks: PlacementMarks,
     ) -> Result<(), Rejection> {
         if contents.len() > Event::MAX_NOTES {
             return Err(Rejection::Value(ValueError::TooManyNotes));
         }
+        let PlacementMarks {
+            tremolo_bar_vibrato,
+            pick_stroke,
+        } = marks;
         self.insert_event(slot, measure, offset, |draft, identities, id, position| {
             if tremolo_bar_vibrato.is_some()
                 && !supports_tremolo_bar_vibrato(contents.iter().copied())
@@ -72,6 +79,9 @@ impl Draft<'_> {
                 return Err(Rejection::TremoloBarVibratoTarget);
             }
             let event = if contents.is_empty() {
+                if pick_stroke.is_some() {
+                    return Err(Rejection::PickStrokeTarget);
+                }
                 Event::rest(id, position, value)
             } else {
                 let part = draft
@@ -79,6 +89,11 @@ impl Draft<'_> {
                     .ok_or(Rejection::UnknownVoice(slot))?;
                 if tremolo_bar_vibrato.is_some() && part.instrument().fretted().is_none() {
                     return Err(Rejection::TremoloBarVibratoTarget);
+                }
+                if pick_stroke.is_some()
+                    && !supports_pick_stroke(part.instrument(), contents.iter().copied())
+                {
+                    return Err(Rejection::PickStrokeTarget);
                 }
                 let notes = contents.iter().map(|&content| {
                     let note = Note::new(issue(identities)?, content);
@@ -109,7 +124,8 @@ impl Draft<'_> {
                 Event::chord(id, position, value, notes)
             }
             .map_err(Rejection::Value)?
-            .with_tremolo_bar_vibrato(tremolo_bar_vibrato);
+            .with_tremolo_bar_vibrato(tremolo_bar_vibrato)
+            .with_pick_stroke(pick_stroke);
             if event.short_tremolo_picking_note().is_some() {
                 return Err(Rejection::PlacedTremoloPickingTooShort);
             }

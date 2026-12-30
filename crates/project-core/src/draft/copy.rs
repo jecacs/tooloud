@@ -194,7 +194,7 @@ impl Draft<'_> {
                     }
                     Event::chord(new_ev_id, pos, src_ev.written_value(), notes)
                         .map_err(Rejection::Value)?
-                        .with_tremolo_bar_vibrato(src_ev.tremolo_bar_vibrato())
+                        .with_marks_from(src_ev)
                 };
                 minted_events.push(new_ev_id);
                 new_events.push(new_ev);

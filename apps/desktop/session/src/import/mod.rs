@@ -300,7 +300,29 @@ impl Candidate {
                     .paired_voices
                     .as_ref()
                     .is_none_or(|proof| proof.matches_container(bytes))
+                && qualification
+                    .written_pick_stroke
+                    .as_ref()
+                    .is_none_or(|proof| proof.matches_container(bytes))
         })
+    }
+
+    fn pick_envelope_is_consistent(&self) -> bool {
+        let proof = self
+            .gp_qualification
+            .as_ref()
+            .is_some_and(|proof| proof.written_pick_stroke.is_some());
+        let claims = self
+            .report
+            .capabilities
+            .iter()
+            .filter(|name| *name == gp::pick::CAPABILITY)
+            .count();
+        let has_pick = self
+            .score
+            .as_ref()
+            .is_some_and(build::ScoreData::has_pick_stroke);
+        claims == usize::from(proof) && proof == has_pick && (!proof || self.report.editable)
     }
 
     fn bend_envelope_is_consistent(&self) -> bool {
@@ -397,6 +419,9 @@ impl Candidate {
                 "invalidCandidate",
                 "The worker returned an invalid score envelope.",
             );
+        } else if !self.pick_envelope_is_consistent() {
+            let issue = gp::pick::proof_issue(None);
+            self = Self::failure(self.report.source, issue.code, issue.message);
         } else if !self.bend_envelope_is_consistent() {
             let issue = gp::bends::proof_issue(None);
             self = Self::failure(self.report.source, issue.code, issue.message);
@@ -423,7 +448,8 @@ impl Candidate {
         }
         if !self.report.editable {
             self.report.capabilities.retain(|name| {
-                name != bends::CAPABILITY
+                name != gp::pick::CAPABILITY
+                    && name != bends::CAPABILITY
                     && !(combined
                         && matches!(name.as_str(), transitions::CAPABILITY | vibrato::CAPABILITY))
             });

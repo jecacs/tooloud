@@ -109,7 +109,12 @@ pub(super) fn read(
     }
     let explicit_gp8 = format == SourceFormat::Gp8 && explicit_modern_version;
     let repeated_overdrive_settings = explicit_gp8 && modern::repeated_overdrive_settings(track);
-    let (program, modern_preset, ordinary_program) = program(
+    let MidiProfile {
+        program,
+        modern_preset,
+        ordinary_program,
+        pick_midi_routing,
+    } = program(
         track,
         &mut losses,
         &mut review,
@@ -321,6 +326,21 @@ pub(super) fn read(
     } else {
         BTreeSet::new()
     };
+    let has_diagram_catalog = properties.children.iter().any(|property| {
+        property.name == "Property"
+            && matches!(
+                property.attribute("name"),
+                Some(
+                    "ChordCollection"
+                        | "DiagramCollection"
+                        | "ChordWorkingSet"
+                        | "DiagramWorkingSet"
+                )
+            )
+            && property
+                .child("Items")
+                .is_some_and(|items| !items.children.is_empty())
+    });
     let legacy_bank = if gpx {
         optional(track, "RSE")?
             .and_then(|rse| rse.child("Bank"))
@@ -335,9 +355,16 @@ pub(super) fn read(
             program,
             checked_electric,
             ordinary_program,
+            pick_midi_routing,
             exact_vibrato_declarations: false,
             exact_transition_declarations: false,
             exact_bend_declarations: false,
+            exact_pick_declarations: false,
+            pick_eligible_fields: true,
+            pick_loss_indices: Vec::new(),
+            pick_static_sound: None,
+            has_diagram_catalog,
+            has_competing_pick_techniques: false,
             pickup: false,
             bars: Vec::new(),
             review,
@@ -360,6 +387,13 @@ fn setup_setting<'a>(property: Option<&'a Node>, field: &str) -> Option<&'a str>
         .map(Node::text)
 }
 
+struct MidiProfile {
+    program: u8,
+    modern_preset: bool,
+    ordinary_program: bool,
+    pick_midi_routing: Option<bool>,
+}
+
 fn program(
     track: &Node,
     losses: &mut BTreeSet<&'static str>,
@@ -367,10 +401,11 @@ fn program(
     location: Location,
     format: SourceFormat,
     allow_overdrive: bool,
-) -> Result<(u8, bool, bool), Issue> {
+) -> Result<MidiProfile, Issue> {
     let mut declared = BTreeSet::new();
     let mut canonical_acoustic = true;
     let mut nondefault_route = false;
+    let mut pick_routing_valid = true;
     for name in ["GeneralMidi", "MidiConnection", "MIDISettings"] {
         if let Some(node) = optional(track, name)? {
             if node.attribute("table") == Some("Percussion") {
@@ -396,8 +431,15 @@ fn program(
             }
             // alphaTab's PlaybackInformation defaults are port 1, channels 0.
             for (field, default) in [("Port", 1), ("PrimaryChannel", 0), ("SecondaryChannel", 0)] {
-                nondefault_route |= scalar(field)?
-                    .is_some_and(|setting| setting.text().parse::<i64>() != Ok(default));
+                if let Some(setting) = scalar(field)? {
+                    let text = setting.text();
+                    nondefault_route |= text.parse::<i64>() != Ok(default);
+                    // The ordinary importer stays permissive about omitted MIDI
+                    // routing. Admission with an exact written proof checks it.
+                    pick_routing_valid &= !setting.has_marked_text()
+                        && text.bytes().all(|byte| byte.is_ascii_digit())
+                        && text.parse::<u32>().is_ok();
+                }
             }
             let basic_fields = [
                 "Program",
@@ -418,6 +460,7 @@ fn program(
                         .at(location));
                     }
                     nondefault_route |= flag.text() == "true";
+                    pick_routing_valid &= !flag.has_marked_text();
                 }
                 &basic_fields[..]
             } else {
@@ -494,7 +537,12 @@ fn program(
             .at(location),
         );
     }
-    Ok((program, modern_preset, canonical_acoustic))
+    Ok(MidiProfile {
+        program,
+        modern_preset,
+        ordinary_program: canonical_acoustic,
+        pick_midi_routing: pick_routing_valid.then_some(nondefault_route),
+    })
 }
 
 fn plain_sound_metadata(

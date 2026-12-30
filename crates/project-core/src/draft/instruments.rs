@@ -207,7 +207,7 @@ impl Draft<'_> {
                         new_notes,
                     )
                     .map_err(Rejection::Value)?
-                    .with_tremolo_bar_vibrato(event.tremolo_bar_vibrato());
+                    .with_marks_from(event);
                     new_events.push(replaced);
                 } else {
                     new_events.push(event.clone());

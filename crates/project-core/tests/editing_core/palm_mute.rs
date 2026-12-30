@@ -209,6 +209,7 @@ fn palm_mute_copies_keep_independent_notes_and_survive_delete_undo() {
                 value: written(NoteValue::Quarter),
                 notes: contents.clone(),
                 tremolo_bar_vibrato: None,
+                pick_stroke: None,
             },
         ],
     )
@@ -328,6 +329,7 @@ fn palm_mute_rejects_direct_conflicts_and_marked_grace_content() {
         value: written(NoteValue::Quarter),
         notes: vec![note],
         tremolo_bar_vibrato: None,
+        pick_stroke: None,
     };
     assert!(matches!(
         submit(

@@ -20,6 +20,7 @@ pub(super) struct BeatSource<'a> {
     pub node: &'a Node,
     pub rhythm: (&'a str, &'a Node),
     pub notes: Vec<(&'a str, &'a Node)>,
+    pub pick_stroke: Option<PickStroke>,
     explicit_dynamic: bool,
 }
 
@@ -45,6 +46,7 @@ impl<'a> Graph<'a> {
         track_count: usize,
         allow_blank_suffix: bool,
         allow_pair: bool,
+        check_pick_stroke: bool,
         mixed_out: &mut bool,
     ) -> Result<Self, Issue> {
         let definitions = Definitions {
@@ -74,6 +76,7 @@ impl<'a> Graph<'a> {
         *mixed_out = mixed;
         let mut used = Reachability {
             mixed: mixed.then(MixedLimits::default),
+            check_pick_stroke,
             ..Reachability::default()
         };
         let mut measures = Vec::with_capacity(master_bars.len());
@@ -205,6 +208,7 @@ struct Reachability<'a> {
     occurrences: usize,
     mixed: Option<MixedLimits>,
     profile_issue: Option<Issue>,
+    check_pick_stroke: bool,
 }
 
 #[derive(Default)]
@@ -485,6 +489,11 @@ impl<'a> Reachability<'a> {
                 node: beat,
                 rhythm: (rhythm, rhythm_node),
                 notes,
+                pick_stroke: if self.check_pick_stroke {
+                    pick_stroke(beat)
+                } else {
+                    None
+                },
                 explicit_dynamic: self.mixed.is_some() && beat.child("Dynamic").is_some(),
             },
         );
@@ -503,6 +512,37 @@ impl<'a> Reachability<'a> {
                 )
             })?;
         Ok(())
+    }
+}
+
+fn pick_stroke(beat: &Node) -> Option<PickStroke> {
+    let properties = optional(beat, "Properties").ok()??;
+    if properties.has_attributes() || properties.has_marked_text() || !properties.text().is_empty()
+    {
+        return None;
+    }
+    let mut declarations = properties
+        .children
+        .iter()
+        .filter(|field| field.attribute("name") == Some("PickStroke"));
+    let property = declarations.next()?;
+    if declarations.next().is_some()
+        || property.name != "Property"
+        || !property.has_only_attribute("name")
+        || property.has_normalized_attribute()
+        || property.has_marked_text()
+        || !plain_property(property, "Direction")
+    {
+        return None;
+    }
+    let direction = &property.children[0];
+    if direction.has_marked_text() {
+        return None;
+    }
+    match direction.text() {
+        "Up" => Some(PickStroke::Up),
+        "Down" => Some(PickStroke::Down),
+        _ => None,
     }
 }
 

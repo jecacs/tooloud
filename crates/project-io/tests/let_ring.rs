@@ -226,6 +226,7 @@ fn placed_let_ring_recovers_and_survives_an_independent_fret_change() {
             value: quarter(),
             notes: vec![copy],
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         }]),
     );
     let wire = placement.to_bytes().unwrap();

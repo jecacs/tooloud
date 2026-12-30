@@ -445,6 +445,8 @@ For a nine-string example with B0 on string 9, select fret 24 on that string. It
 
 ### Play the two notes of an imported chord
 
+Try the [GP7 picking exercise](../../docs/compatibility/gp-pick-stroke.md) to check upstrokes and downstrokes in a single voice. The Track inspector shows the direction when you select a marked attack on the staff or in TAB.
+
 Open the [GP7 chord exercise](../../tests/fixtures/import/ensemble/chords-gp7.gp) or the [GP8 chord exercise](../../tests/fixtures/import/ensemble/chords.gp) on Linux. Select the second guitar and **Voice 2**. On beat 2 of bar 1, change fret 3 on string 2 to fret 4. The open third string stays on the same beat. Select that open string and choose **Ghost note**. Play the passage and compare it with the unchanged chord in bar 2.
 
 In **Song**, review an export in each format. MIDI uses a quieter attack for the open G. MusicXML puts parentheses around its notehead. Each review describes the detail the file leaves out. Approve only the files you want to write.

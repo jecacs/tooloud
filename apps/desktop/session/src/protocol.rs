@@ -8,7 +8,7 @@ use std::{fmt, marker::PhantomData};
 
 use librecompose_project_core::{
     Alteration, Dynamic, FrettedArticulation, FrettedBend, FrettedVibrato, HarmonicProjection,
-    LocalOffset, NoteValue, Rational, SongMetadata, SpelledPitch, Step, TransitionKind,
+    LocalOffset, NoteValue, PickStroke, Rational, SongMetadata, SpelledPitch, Step, TransitionKind,
     TupletRatio, ValueError, WrittenValue,
 };
 use serde::de::{
@@ -1136,6 +1136,23 @@ impl From<Vibrato> for FrettedVibrato {
     }
 }
 
+/// The written direction of a pick stroke on an ordinary fretted attack.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PickDirection {
+    Up,
+    Down,
+}
+
+impl From<PickStroke> for PickDirection {
+    fn from(stroke: PickStroke) -> Self {
+        match stroke {
+            PickStroke::Up => Self::Up,
+            PickStroke::Down => Self::Down,
+        }
+    }
+}
+
 fn vibrato_setting<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Vibrato>, D::Error> {
     let tag = String::deserialize(input)?;
     if tag == "off" {
@@ -1463,6 +1480,9 @@ pub enum Cell {
         /// The written vibrato strength shared by this fretted attack.
         #[serde(rename = "tremoloBarVibrato", skip_serializing_if = "Option::is_none")]
         tremolo_bar_vibrato: Option<Vibrato>,
+        /// The written pick stroke shared by this fretted event.
+        #[serde(rename = "pickStroke", skip_serializing_if = "Option::is_none")]
+        pick_stroke: Option<PickDirection>,
     },
     Rest {
         event: Name,

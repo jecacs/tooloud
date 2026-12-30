@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 use librecompose_project_core::{
     Action, Capo, Command, Event, EventRef, FrettedInstrument, FrettedTransition, FrettedVibrato,
     InstrumentAssignment, LocalOffset, Measure, MeasureFormPlacement, MeasureId, MeasureKind,
-    MeasurePosition, MeasureRef, NoteContent, NoteRef, Occurrence, Part, PartId, Playability,
-    Project, Staff, StaffId, Tie, TimeSignature, Timeline, TransitionKind, Transposition, Tuning,
-    VoiceNumber, VoiceSlot, WrittenValue,
+    MeasurePosition, MeasureRef, NoteContent, NoteRef, Occurrence, Part, PartId, PickStroke,
+    Playability, Project, Staff, StaffId, Tie, TimeSignature, Timeline, TransitionKind,
+    Transposition, Tuning, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 use crate::{
@@ -110,6 +110,7 @@ struct CapturedEvent {
     value: WrittenValue,
     notes: Vec<NoteContent>,
     tremolo_bar_vibrato: Option<FrettedVibrato>,
+    pick_stroke: Option<PickStroke>,
 }
 
 pub(crate) enum Plan {
@@ -371,6 +372,7 @@ impl<'a> Selection<'a> {
                 value: event.written_value(),
                 notes: event.notes().iter().map(|note| note.content()).collect(),
                 tremolo_bar_vibrato: event.tremolo_bar_vibrato(),
+                pick_stroke: event.pick_stroke(),
             });
         }
         let ties = self
@@ -741,6 +743,7 @@ impl CapturedBar {
                     value: event.value,
                     notes: event.notes.clone(),
                     tremolo_bar_vibrato: event.tremolo_bar_vibrato,
+                    pick_stroke: event.pick_stroke,
                 },
             )?;
         }

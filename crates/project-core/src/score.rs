@@ -1002,6 +1002,7 @@ pub struct Event {
     end: LocalOffset,
     notes: Arc<[Note]>,
     tremolo_bar_vibrato: Option<FrettedVibrato>,
+    pick_stroke: Option<PickStroke>,
 }
 
 impl Event {
@@ -1086,6 +1087,7 @@ impl Event {
             end: LocalOffset::new(end)?,
             notes,
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         })
     }
 
@@ -1136,12 +1138,26 @@ impl Event {
         self
     }
 
+    /// Returns the written pick direction shared by this fretted event.
+    pub fn pick_stroke(&self) -> Option<PickStroke> {
+        self.pick_stroke
+    }
+
+    /// Assigns or clears the pick direction for score assembly.
+    /// The project checks that a marked event has fretted notes on a fretted instrument.
+    pub fn with_pick_stroke(mut self, pick_stroke: Option<PickStroke>) -> Self {
+        self.pick_stroke = pick_stroke;
+        self
+    }
+
+    /// Retains event-level marks when reconstructing an event.
+    pub(crate) fn with_marks_from(self, source: &Self) -> Self {
+        self.with_tremolo_bar_vibrato(source.tremolo_bar_vibrato)
+            .with_pick_stroke(source.pick_stroke)
+    }
+
     pub(crate) fn is_fretted_chord(&self) -> bool {
-        !self.is_rest()
-            && self
-                .notes
-                .iter()
-                .all(|note| matches!(note.content(), NoteContent::Fretted(_)))
+        is_fretted_chord(self.notes.iter().map(Note::content))
     }
 
     pub(crate) fn supports_tremolo_bar_vibrato(&self) -> bool {
@@ -1167,7 +1183,7 @@ impl Event {
     }
 
     /// Returns the same event with another written value, keeping its
-    /// identity, onset, notes and tremolo-bar gesture.
+    /// identity, onset, notes and event-level marks.
     pub(crate) fn with_written_value(
         &self,
         written_value: WrittenValue,
@@ -1178,7 +1194,7 @@ impl Event {
             written_value,
             Arc::clone(&self.notes),
         )
-        .map(|event| event.with_tremolo_bar_vibrato(self.tremolo_bar_vibrato))
+        .map(|event| event.with_marks_from(self))
     }
 
     /// Returns the same event with one more note after its present notes, or
@@ -1221,6 +1237,17 @@ impl Event {
             })
         }
     }
+}
+
+fn is_fretted_chord(mut notes: impl ExactSizeIterator<Item = NoteContent>) -> bool {
+    notes.len() > 0 && notes.all(|note| matches!(note, NoteContent::Fretted(_)))
+}
+
+pub(crate) fn supports_pick_stroke(
+    instrument: &InstrumentAssignment,
+    notes: impl ExactSizeIterator<Item = NoteContent>,
+) -> bool {
+    instrument.fretted().is_some() && is_fretted_chord(notes)
 }
 
 pub(crate) fn supports_tremolo_bar_vibrato(notes: impl IntoIterator<Item = NoteContent>) -> bool {
@@ -1306,6 +1333,15 @@ pub enum FrettedVibrato {
     Slight,
     /// A wide vibrato mark.
     Wide,
+}
+
+/// A written pick direction on an ordinary fretted event.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum PickStroke {
+    /// An upstroke.
+    Up,
+    /// A downstroke.
+    Down,
 }
 
 /// Content of a note on a fretted instrument.

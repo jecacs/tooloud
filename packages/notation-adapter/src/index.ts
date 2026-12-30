@@ -1,7 +1,14 @@
 export { createAlphaTabRenderer, loadNotationFonts } from "./alphatab.ts";
 export { validScoreBends } from "./bend-projection.ts";
 export type * from "./contract.ts";
-export { hasValidStandardBassClaim, isBend, isStandardBass, isTransitionKind, TRANSITION_KINDS } from "./contract.ts";
+export {
+  hasValidStandardBassClaim,
+  isBend,
+  isPickStroke,
+  isStandardBass,
+  isTransitionKind,
+  TRANSITION_KINDS,
+} from "./contract.ts";
 export {
   harmonicTarget,
   isSingleNoteArticulation,

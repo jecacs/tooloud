@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use librecompose_project_core::{
-    KeySignature, NoteValue, Rational, TimeSignature, TupletRatio, WrittenValue,
+    KeySignature, NoteValue, PickStroke, Rational, TimeSignature, TupletRatio, WrittenValue,
 };
 
 use super::super::{
@@ -33,9 +33,19 @@ pub(super) struct Gpif {
     pub program: u8,
     pub checked_electric: bool,
     pub ordinary_program: bool,
+    // None marks ambiguous routing. The boolean records the checked disclosure.
+    pub pick_midi_routing: Option<bool>,
     pub exact_vibrato_declarations: bool,
     pub exact_transition_declarations: bool,
     pub exact_bend_declarations: bool,
+    pub exact_pick_declarations: bool,
+    pub pick_eligible_fields: bool,
+    // Positions of the two conditional beat losses in the original review.
+    pub pick_loss_indices: Vec<usize>,
+    // Report the static omission only when the mixed container qualifies.
+    pub pick_static_sound: Option<Issue>,
+    pub has_diagram_catalog: bool,
+    pub has_competing_pick_techniques: bool,
     pub pickup: bool,
     pub bars: Vec<Bar>,
     pub review: Review,
@@ -110,6 +120,7 @@ impl Gpif {
                 written_vibrato: None,
                 written_transitions: None,
                 written_bends: None,
+                written_pick_stroke: None,
             },
             changing,
         ))
@@ -240,6 +251,7 @@ pub(super) struct Beat {
     pub plain_quarter: bool,
     pub simple_rhythm: bool,
     pub vibrato: vibrato::Declaration,
+    pub pick_stroke: Option<PickStroke>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -542,9 +554,10 @@ fn read_tracks(
         count,
         explicit_modern_version,
         explicit_modern_version,
+        format == SourceFormat::Gp7,
         &mut mixed,
     );
-    if let Err(issue) = graph.and_then(|graph| {
+    let unresolved_pick = match graph.and_then(|graph| {
         read_score(
             source,
             &master_bars.children,
@@ -554,29 +567,60 @@ fn read_tracks(
             &mut review,
         )
     }) {
-        if mixed {
-            outer.warnings.append(&mut review.warnings);
-            for track in &mut tracks {
-                outer.warnings.append(&mut track.guitar.review.warnings);
+        Ok(unresolved_pick) => unresolved_pick,
+        Err(issue) => {
+            if mixed {
+                outer.warnings.append(&mut review.warnings);
+                for track in &mut tracks {
+                    outer.warnings.append(&mut track.guitar.review.warnings);
+                }
             }
+            return Err(issue);
         }
-        return Err(issue);
-    }
+    };
+    // Technique qualifications can restore a feature and remove its source
+    // loss. Only a permanent source loss can stand in for an unowned pick.
+    let needs_pick_blocker = unresolved_pick
+        && tracks.iter().all(|track| track.losses.is_empty())
+        && outer
+            .losses
+            .iter()
+            .chain(&review.losses)
+            .chain(tracks.iter().flat_map(|track| &track.guitar.review.losses))
+            .all(|issue| {
+                matches!(issue.code, "gpVibrato" | bends::LOSS)
+                    || transition_source::is_technique(issue.code)
+            });
 
     // A caller drains each review in master order. Keep shared notices once.
     let first = &mut tracks[0].guitar.review;
     review.losses.append(&mut first.losses);
+    if needs_pick_blocker {
+        review.losses.push(problem(
+            "gpPickStrokeDeclaration",
+            "A GP pick stroke declaration is malformed, misplaced or has no written occurrence.",
+        ));
+    }
     review.warnings.append(&mut first.warnings);
     *first = review;
     Ok(tracks
         .into_iter()
         .map(|mut track| {
-            track.guitar.review.losses.extend(
+            for (message, location) in track.losses {
+                if message == events::PICK_LOSS
+                    || message == events::BEAT_FIELDS_LOSS && track.guitar.pick_eligible_fields
+                {
+                    track
+                        .guitar
+                        .pick_loss_indices
+                        .push(track.guitar.review.losses.len());
+                }
                 track
+                    .guitar
+                    .review
                     .losses
-                    .into_iter()
-                    .map(|(message, location)| problem("gpProfile", message).at(location)),
-            );
+                    .push(problem("gpProfile", message).at(location));
+            }
             track.guitar
         })
         .collect())
@@ -606,7 +650,7 @@ fn read_score<'a>(
     tracks: &mut [track::Track<'a>],
     mut losses: BTreeSet<&'static str>,
     review: &mut Review,
-) -> Result<(), Issue> {
+) -> Result<bool, Issue> {
     let ScoreSource {
         root,
         master,
@@ -921,7 +965,21 @@ fn read_score<'a>(
     }
     let transition_declarations = transition_source::declarations(root);
     let transitions_match = transition_declarations == event_reader.transition_slots();
+    let pick_declarations = if format == SourceFormat::Gp7 {
+        declarations_named(root, &["PickStroke"])
+    } else {
+        0
+    };
+    // The graph caches each reached definition once, before expanding uses.
+    let pick_slots = graph
+        .beats
+        .values()
+        .filter(|beat| beat.pick_stroke.is_some())
+        .count();
+    let picks_match = pick_declarations == pick_slots;
     if let [track] = tracks {
+        track.guitar.exact_pick_declarations = pick_slots != 0 && picks_match;
+        track.guitar.has_competing_pick_techniques = transition_declarations != 0;
         track.guitar.exact_transition_declarations =
             transition_declarations != 0 && transitions_match;
         if matches!(format, SourceFormat::Gp6 | SourceFormat::Gp7) {
@@ -931,7 +989,9 @@ fn read_score<'a>(
                     .values()
                     .filter(|beat| beat.vibrato.width().is_some())
                     .count();
-            let vibrato_matches = vibrato_slots == vibrato::declarations(root);
+            let vibrato_declarations = vibrato::declarations(root);
+            let vibrato_matches = vibrato_slots == vibrato_declarations;
+            track.guitar.has_competing_pick_techniques |= vibrato_declarations != 0;
             track.guitar.exact_vibrato_declarations = vibrato_slots != 0 && vibrato_matches;
             if format == SourceFormat::Gp7 {
                 // A missing feature still needs matching zero counts before
@@ -960,6 +1020,7 @@ fn read_score<'a>(
             && !bends::source::competing_declarations(root);
         if let [track] = tracks {
             track.guitar.exact_bend_declarations = exact;
+            track.guitar.has_competing_pick_techniques = true;
         }
         let mut has_bend_loss = false;
         for (index, track) in tracks.iter_mut().enumerate() {
@@ -995,7 +1056,7 @@ fn read_score<'a>(
             .into_iter()
             .map(|(message, location)| problem("gpProfile", message).at(location)),
     );
-    Ok(())
+    Ok(pick_declarations != 0 && !picks_match)
 }
 
 fn check_mixed_master(node: &Node, bar: &MasterBar, location: Location) -> Result<(), Issue> {

@@ -37,6 +37,8 @@ Try the [two endings](repeat-sections.md) and check the order 1, 2, 1, 3, 4 in M
 
 ## Check the limits before writing
 
+An [imported pick direction](gp-pick-stroke.md) blocks both formats. The review identifies the affected part, bar and voice. The project keeps the mark. No export file is created.
+
 This first profile covers one to eight supported guitar and bass parts with complete bars. It uses generated part names. Private song credits and section labels stay out of the exported files. The review reports omissions that affect this score. In MIDI, check the counts and first locations of omitted written key signatures, clefs and dynamic signs. Tied or overlapping notes can share an attack, so a mark inside one held sound may have no independent effect. Audio, effects and a particular instrument sound are outside these formats here.
 
 MusicXML uses a single notation staff for each part. To reproduce the stops, set up the same tuning and capo in the receiving program. Frets are relative to the capo. The file omits the separate printed TAB staff, instrument tuning, capo setting and highest fret. Keep the Too Loud project as the editable original. How another application displays a technical fingering and what the Too Loud importer can reopen depend on their respective format support.

@@ -980,6 +980,12 @@ struct EventRecord {
         deserialize_with = "VibratoRecord::present"
     )]
     tremolo_bar_vibrato: Option<VibratoRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_present"
+    )]
+    pick_stroke: Option<PickStrokeRecord>,
 }
 
 impl EventRecord {
@@ -990,6 +996,7 @@ impl EventRecord {
             rhythm: event.written_value().into(),
             notes: List::map_from(event.notes(), NoteRecord::from_note)?,
             tremolo_bar_vibrato: event.tremolo_bar_vibrato().map(VibratoRecord),
+            pick_stroke: event.pick_stroke().map(PickStrokeRecord),
         })
     }
 
@@ -1002,7 +1009,9 @@ impl EventRecord {
         } else {
             Event::chord(id, at, rhythm, self.notes.unpack(NoteRecord::into_note)?)?
         };
-        Ok(event.with_tremolo_bar_vibrato(self.tremolo_bar_vibrato.map(|width| width.0)))
+        Ok(event
+            .with_tremolo_bar_vibrato(self.tremolo_bar_vibrato.map(|width| width.0))
+            .with_pick_stroke(self.pick_stroke.map(|stroke| stroke.0)))
     }
 }
 
@@ -1149,6 +1158,17 @@ impl VibratoRecord {
     ) -> Result<Option<Self>, D::Error> {
         Self::deserialize(deserializer).map(Some)
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct PickStrokeRecord(#[serde(with = "PickStrokeKind")] pub PickStroke);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PickStroke", rename_all = "snake_case")]
+enum PickStrokeKind {
+    Up,
+    Down,
 }
 
 pub(crate) struct BendRecord(pub FrettedBend);
@@ -1436,6 +1456,136 @@ mod tests {
     use crate::fixture;
 
     #[test]
+    fn snapshot_pick_stroke_has_one_canonical_event_field() {
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#""stop":[1,0],"written":null}]}"#;
+        assert!(wire.contains(plain) && !wire.contains("pick_stroke"));
+        let load =
+            |content: &str| Snapshot::load(content.as_bytes().to_vec(), digest(content.as_bytes()));
+        let add_fields = |fields: &str| {
+            let prefix = plain.strip_suffix('}').unwrap();
+            wire.replacen(plain, &format!("{prefix},{fields}}}"), 1)
+        };
+        assert_eq!(load(wire).unwrap().payload, legacy.payload);
+        for (fields, direction, width) in [
+            (r#""pick_stroke":"up""#, PickStroke::Up, None),
+            (
+                r#""tremolo_bar_vibrato":"wide","pick_stroke":"down""#,
+                PickStroke::Down,
+                Some(FrettedVibrato::Wide),
+            ),
+        ] {
+            let raw = add_fields(fields);
+            let restored = load(&raw).unwrap();
+            assert_eq!(restored.payload.as_ref(), raw.as_bytes());
+            let event =
+                &restored.project.score().unwrap().parts()[0].staves()[0].voices()[0].events()[0];
+            assert_eq!(event.id(), fixture::g1_event());
+            assert_eq!(event.pick_stroke(), Some(direction));
+            assert_eq!(event.tremolo_bar_vibrato(), width);
+        }
+        for fields in [
+            r#""pick_stroke":null"#,
+            r#""pick_stroke":true"#,
+            r#""pick_stroke":1"#,
+            r#""pick_stroke":["up"]"#,
+            r#""pick_stroke":"Up""#,
+            r#""pick_stroke":"off""#,
+            r#""pickStroke":"up""#,
+            r#""pick_stroke":"up","pick_stroke":"down""#,
+            r#""pick_stroke":"up","pick_str\u006fke":"up""#,
+            r#""pick_stroke":"up","tremolo_bar_vibrato":null"#,
+        ] {
+            assert!(
+                matches!(load(&add_fields(fields)), Err(Error::Json(_))),
+                "{fields}"
+            );
+        }
+        for fields in [
+            r#""pick_stroke":"\u0075p""#,
+            r#""pick_stroke":{"up":null}"#,
+            r#""pick_stroke":"up","tremolo_bar_vibrato":"wide""#,
+        ] {
+            assert!(
+                matches!(
+                    load(&add_fields(fields)),
+                    Err(Error::Invalid("noncanonical snapshot"))
+                ),
+                "{fields}"
+            );
+        }
+
+        let misplaced = wire.replacen(
+            plain,
+            r#""stop":[1,0],"written":null,"pick_stroke":"up"}]}"#,
+            1,
+        );
+        assert!(matches!(load(&misplaced), Err(Error::Json(_))));
+        for notes in [r#""notes":[]}"#, r#""stop":null,"written":null}]}"#] {
+            assert!(wire.contains(notes));
+            let marked = wire.replacen(
+                notes,
+                &format!(
+                    r#"{prefix},"pick_stroke":"up"}}"#,
+                    prefix = notes.strip_suffix('}').unwrap()
+                ),
+                1,
+            );
+            assert!(matches!(
+                load(&marked),
+                Err(Error::Structure(StructureError::InvalidPickStroke(_)))
+            ));
+        }
+    }
+
+    #[test]
+    fn snapshot_pick_stroke_direction_changes_only_the_written_event() {
+        use crate::{LineageId, SavedVersion, VersionId};
+
+        let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
+        let wire = std::str::from_utf8(&legacy.payload).unwrap();
+        let plain = r#""stop":[1,0],"written":null}]}"#;
+        assert!(wire.contains(plain));
+        let version = |direction: &str, generation| {
+            let raw = wire
+                .replacen(
+                    plain,
+                    &format!(r#""stop":[1,0],"written":null}}],"pick_stroke":"{direction}"}}"#),
+                    1,
+                )
+                .into_bytes();
+            let digest = digest(&raw);
+            let snapshot = Snapshot::load(raw, digest).unwrap();
+            SavedVersion {
+                id: VersionId {
+                    lineage: LineageId([1; 16]),
+                    generation,
+                },
+                project: snapshot.project,
+                digest,
+            }
+        };
+        let diff = version("up", 1).diff(&version("down", 2)).unwrap();
+        assert!(diff.score_changed);
+        assert!(diff.notes.is_empty());
+        assert!(diff.transitions.is_empty());
+        assert!(!diff.timeline_changed && !diff.media_changed && !diff.song_metadata_changed);
+        let [change] = diff.events.as_slice() else {
+            panic!("exactly one event changed");
+        };
+        assert_eq!(change.id, fixture::g1_event());
+        for (facts, stroke) in [
+            (change.before.as_ref().unwrap(), PickStroke::Up),
+            (change.after.as_ref().unwrap(), PickStroke::Down),
+        ] {
+            assert_eq!(facts.pick_stroke, Some(stroke));
+            assert_eq!(facts.at, fixture::at(1, 0));
+            assert_eq!(facts.notes, [fixture::g1()]);
+        }
+    }
+
+    #[test]
     fn snapshot_electric_guitar_identity_and_limits_are_strict() {
         let legacy = Snapshot::new(fixture::Fixture::shared(120).project).unwrap();
         assert_eq!(
@@ -1503,6 +1653,7 @@ mod tests {
                 value: fixture::quarter(),
                 notes: vec![content],
                 tremolo_bar_vibrato: None,
+                pick_stroke: None,
             })
             .collect();
         let request = |project: &Project, operation, commands| Request {
@@ -1622,6 +1773,7 @@ mod tests {
                     Fingering::new(StringNumber::new(1).unwrap(), Fret::new(fret)),
                 ))],
                 tremolo_bar_vibrato: None,
+                pick_stroke: None,
             })
             .collect();
         let Outcome::Edited { results, .. } = service

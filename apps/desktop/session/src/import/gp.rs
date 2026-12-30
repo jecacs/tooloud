@@ -7,6 +7,7 @@ mod gp5;
 mod gpx;
 mod modern;
 pub(super) mod pair;
+pub(super) mod pick;
 mod preflight;
 mod projection;
 pub(super) mod ties;
@@ -167,6 +168,27 @@ pub fn parse_gp(name: &str, bytes: &[u8]) -> Candidate {
                 }
                 if !restored {
                     qualification.written_bends = None;
+                }
+            }
+            if let Some(proof) = qualification
+                .as_ref()
+                .and_then(|proof| proof.written_pick_stroke.as_ref())
+            {
+                // Only expose the provisional score after all its occurrences match.
+                let mut score = candidate.score.take().filter(|_| candidate.report.editable);
+                match score
+                    .as_mut()
+                    .ok_or_else(|| pick::proof_issue(None))
+                    .and_then(|score| proof.restore(score))
+                {
+                    Ok(()) => {
+                        candidate.score = score;
+                        candidate.report.capabilities.push(pick::CAPABILITY.into());
+                    }
+                    Err(issue) => {
+                        candidate.issue(issue);
+                        qualification = None;
+                    }
                 }
             }
             candidate.gp_qualification = qualification;
@@ -375,6 +397,7 @@ fn load(
                 written_vibrato: None,
                 written_transitions: None,
                 written_bends: None,
+                written_pick_stroke: None,
             })
         } else {
             None
@@ -536,6 +559,34 @@ fn finish_gpif(
             );
         }
         return finish_pair(source, inspected, review, canonical);
+    }
+    if let Some(mut qualification) = pick::qualification(container, source, &inspected, review) {
+        let scores = alpha_tab(mode, canonical, Some(pick::EVIDENCE))?;
+        let proof =
+            pick::Proof::from_reader(container, source, &inspected[0], &scores, &qualification)?;
+        let rendered = projection::score_xml(
+            &scores,
+            Some(&inspected),
+            projection::Options {
+                spell_standard_tuning: true,
+                written_pick_stroke: true,
+                ..projection::MarkProjection::Compare.into()
+            },
+            None,
+        )?;
+        // Admission accounted for each old blocking issue in this track.
+        let track = &mut inspected[0];
+        if let Some(issue) = track.pick_static_sound.take()
+            && track.review.warnings.iter().all(|other| {
+                other.code != issue.code
+                    || other.location.map(|at| at.part) != issue.location.map(|at| at.part)
+            })
+        {
+            track.review.warnings.push(issue);
+        }
+        review.warnings.append(&mut track.review.warnings);
+        qualification.written_pick_stroke = Some(proof);
+        return Ok((rendered, Some(qualification)));
     }
     for track in &mut inspected {
         review.losses.append(&mut track.review.losses);
@@ -715,6 +766,7 @@ fn finish_gpif(
             written_vibrato: written_vibrato || combined_vibrato,
             written_bends,
             written_transitions,
+            written_pick_stroke: false,
         },
         ties.as_ref(),
     )?;
@@ -959,7 +1011,7 @@ fn alpha_tab(
             "The pinned GP worker is unavailable or reached its process limits.",
         ));
     }
-    match serde_json::from_slice::<ReaderReply>(&response) {
+    let scores = match serde_json::from_slice::<ReaderReply>(&response) {
         Ok(ReaderReply::Projected { score }) => Ok(vec![score]),
         Ok(ReaderReply::Tracks { tracks }) if mode == "gpif" && (2..=GP_TRACK_LIMIT).contains(&tracks.len()) => Ok(tracks),
         Ok(ReaderReply::Tied { tied }) if mode == "gp5" => Err(problem(
@@ -977,7 +1029,21 @@ fn alpha_tab(
             "gpEnvelope",
             "The GP reader returned an invalid response.",
         )),
+    }?;
+    if evidence != Some(pick::EVIDENCE)
+        && scores.iter().flat_map(|score| &score.bars).any(|bar| {
+            bar.beats
+                .iter()
+                .chain(bar.second_voice.iter().flatten())
+                .any(|beat| beat.pick.is_some())
+        })
+    {
+        return Err(problem(
+            "gpEnvelope",
+            "The GP reader returned unexpected pick stroke evidence.",
+        ));
     }
+    Ok(scores)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1031,3 +1097,6 @@ mod pairing_checks;
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod vibrato_checks;
+
+#[cfg(all(test, target_os = "linux"))]
+mod pick_checks;

@@ -502,18 +502,22 @@ fn absent_extra_and_reused_voices_have_distinct_fatal_messages() {
 #[test]
 fn brush_and_pick_stroke_name_the_blocking_effect_at_its_beat() {
     let xml = single();
-    for (field, name) in [("Brush", "brush"), ("PickStroke", "pick stroke")] {
+    // Brush remains unsupported on an attack. Pick stroke remains unsupported on a rest.
+    for (field, name, definition, location) in [
+        ("Brush", "brush", 0, at_beat(1, 1)),
+        ("PickStroke", "pick stroke", 1, at_beat(1, 2)),
+    ] {
         let with_effect = |direction: &str| {
             beat(
                 &xml,
-                0,
+                definition,
                 &format!(
                     "<Properties><Property name=\"{field}\"><Direction>{direction}</Direction></Property></Properties>"
                 ),
             )
         };
         let known = parse(&with_effect("Up"));
-        expect(cause(&known), "gpProfile", name, at_beat(1, 1));
+        expect(cause(&known), "gpProfile", name, location);
         assert_eq!(known.project.unwrap().describe_notes().count(), 1);
 
         let unknown = parse(&with_effect("private-value"));

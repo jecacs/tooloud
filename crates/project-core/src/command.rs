@@ -15,10 +15,10 @@ use crate::{
     FrettedBend, FrettedInstrument, FrettedVibrato, GraceEventId, GraceKind, InstrumentAssignment,
     KeySignature, LocalOffset, MeasureId, MeasureKind, MeasurePosition, NoteContent, NoteId,
     Occurrence, OperationId, OrdinaryLength, PartId, PercussionSoundId, PerformancePosition,
-    ProjectId, ProposalId, RepeatMarker, RepeatSection, ReviewId, Revision, SectionLabel,
-    SessionId, SongMetadata, SourceFrame, SourceId, SourceRange, SpelledPitch, StaffId,
-    StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId, TransactionId,
-    TransitionKind, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
+    PickStroke, ProjectId, ProposalId, RepeatMarker, RepeatSection, ReviewId, Revision,
+    SectionLabel, SessionId, SongMetadata, SourceFrame, SourceId, SourceRange, SpelledPitch,
+    StaffId, StringNumber, StructureError, TempoError, TempoMark, TimeSignature, TrackId,
+    TransactionId, TransitionKind, ValueError, VoiceNumber, VoiceSlot, WrittenValue,
 };
 
 /// One request to the [`CommandService`](crate::CommandService).
@@ -154,6 +154,8 @@ pub enum Command {
         notes: Vec<NoteContent>,
         /// The written gesture shared by a captured fretted attack.
         tremolo_bar_vibrato: Option<FrettedVibrato>,
+        /// The written pick direction shared by a captured fretted event.
+        pick_stroke: Option<PickStroke>,
     },
     /// Adds a note to an event, so that the event becomes or extends a chord.
     /// The new note shares the event's onset and length.
@@ -1144,6 +1146,8 @@ pub enum Rejection {
     BendOnGrace(NoteId),
     /// This edit cannot assign or retain a tremolo-bar gesture on the target.
     TremoloBarVibratoTarget,
+    /// The placed pick direction needs an ordinary fretted event on a fretted instrument.
+    PickStrokeTarget,
     /// The note's string cannot play the written pitch. These stops can,
     /// string 1 first. Name one string in the command.
     ChooseString(Vec<Fingering>),
@@ -1388,6 +1392,8 @@ impl fmt::Display for Rejection {
                 .write_str("a placed Ghost, harmonic or picked tone cannot carry another mark"),
             Self::TremoloBarVibratoTarget => formatter
                 .write_str("tremolo-bar vibrato requires an ordinary sounding fretted attack"),
+            Self::PickStrokeTarget => formatter
+                .write_str("a pick direction requires fretted notes on a fretted instrument"),
             Self::NoPlayableString => {
                 formatter.write_str("no string of the instrument can play the written pitch")
             }

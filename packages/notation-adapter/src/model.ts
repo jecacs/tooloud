@@ -504,6 +504,8 @@ function buildBeat(
   if (cell.kind === "notes") {
     if (cell.tremoloBarVibrato === "slight") beat.vibrato = model.VibratoType.Slight;
     if (cell.tremoloBarVibrato === "wide") beat.vibrato = model.VibratoType.Wide;
+    if (cell.pickStroke === "up") beat.pickStroke = model.PickStroke.Up;
+    if (cell.pickStroke === "down") beat.pickStroke = model.PickStroke.Down;
     for (const view of cell.notes) {
       const note = buildNote(view, instrument, beat.duration);
       beat.addNote(note);

@@ -135,6 +135,7 @@ fn copied_vibrato_recovers_with_its_own_notes_receipts_and_saved_versions() {
             value: quarter(),
             notes,
             tremolo_bar_vibrato: None,
+            pick_stroke: None,
         }]),
     );
     let copy = Request::from_bytes(&copy.to_bytes().unwrap()).unwrap();
@@ -286,6 +287,7 @@ fn fabricated_placed_tones_cannot_combine_vibrato_with_other_marks() {
                 value: quarter(),
                 notes: vec![NoteContent::Fretted(conflicting)],
                 tremolo_bar_vibrato: None,
+                pick_stroke: None,
             }]),
         );
         assert!(matches!(

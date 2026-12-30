@@ -240,6 +240,7 @@ fn vibrato_validates_assembled_and_placed_content() {
         value: written(NoteValue::Quarter),
         notes: vec![NoteContent::Fretted(note)],
         tremolo_bar_vibrato: None,
+        pick_stroke: None,
     };
     let start = passage();
     let mut service = open(&start);
@@ -498,6 +499,7 @@ fn vibrato_survives_fretted_edits_copying_and_sibling_deletion() {
                 value: written(NoteValue::Eighth),
                 notes: source_notes.clone(),
                 tremolo_bar_vibrato: None,
+                pick_stroke: None,
             },
         ],
     )

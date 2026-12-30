@@ -245,6 +245,33 @@ describe("saved version replies", () => {
     }
   });
 
+  it("accepts pick direction in saved event facts, independently of tremolo-bar vibrato", () => {
+    const up = { ...eventFacts, noteCount: 2, pickStroke: "up" };
+    const down = { ...up, pickStroke: "down", tremoloBarVibrato: "wide" };
+    const withEvent = (after: object) => ({
+      ...diff,
+      notes: empty,
+      events: { ...empty, changed: 1, sample: [{ id: entity(10), before: up, after }] },
+    });
+    expect(checkedSavedVersionReply(compare, withEvent(down))).toMatchObject({
+      events: { sample: [{ before: up, after: down }] },
+    });
+    for (const invalid of [
+      { ...down, noteCount: 0 },
+      { ...down, extra: true },
+      { ...down, tremoloBarVibrato: null },
+      ...[null, undefined, "none", "Up", true, 1, ["up"]].map((pickStroke) => ({ ...down, pickStroke })),
+    ]) {
+      expect(checkedSavedVersionReply(compare, withEvent(invalid))).toBeNull();
+    }
+    expect(
+      checkedSavedVersionReply(compare, {
+        ...diff,
+        notes: { ...diff.notes, sample: [{ ...note, after: { ...changed, pickStroke: "down" } }] },
+      }),
+    ).toBeNull();
+  });
+
   it("requires a real first, continuation and terminal page with an unchanged head at the same revision", () => {
     expect(checkedSavedVersionReply(request, page(0))).toEqual(page(0));
     expect(checkedSavedVersionReply(request, page(1))).toEqual(page(1));

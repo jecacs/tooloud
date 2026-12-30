@@ -8,6 +8,8 @@ The GitHub repository is [jecacs/tooloud](https://github.com/jecacs/tooloud). Th
 
 [Contributor guide](AGENTS.md) · [Code quality](docs/code-quality.md) · [Documentation map](docs/README.md) · [Dependencies](docs/development.md#integration-order) · [Decisions](docs/development.md#decisions-and-failure-responses) · [Next session](#next-development-session)
 
+**30 December 2026 · Follow a picking pattern.** Open the [GP7 exercise](docs/compatibility/gp-pick-stroke.md) on Linux. Select the first upstroke in TAB and change its fret. The next upstroke stays on the open string. Save and reopen to check all four signs.
+
 **30 December 2026 · Edit a chord on the second guitar.** Open a [two-voice exercise](docs/compatibility/gp-ensemble.md) on Linux. Change one fret, mark the other note **Ghost note** and [export the score](docs/compatibility/score-export.md). Compare the quieter attack in MIDI with the parentheses in MusicXML.
 
 **30 December 2026 · Hear a harmonic.** [Touch the first string at fret 7](docs/compatibility/fretted-techniques.md). Compare it with the ordinary stopped pitch and try a ghost note and three picking speeds.

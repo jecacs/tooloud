@@ -52,6 +52,11 @@ export interface HarmonicView {
   readonly touch: number;
 }
 export type FrettedVibrato = "slight" | "wide";
+export type PickStroke = "up" | "down";
+
+export function isPickStroke(value: unknown): value is PickStroke {
+  return value === "up" || value === "down";
+}
 
 /** From 0% to 100% of the performed note, with one height step per 50 cents. */
 export type Bend = readonly (readonly [time: number, height: number])[];
@@ -151,6 +156,8 @@ export type Cell =
       readonly notes: readonly NoteView[];
       /** Written tremolo-bar vibrato of the whole attack. An absent value means off. */
       readonly tremoloBarVibrato?: FrettedVibrato;
+      /** Written picking direction of the whole attack. */
+      readonly pickStroke?: PickStroke;
     }
   | { readonly kind: "rest"; readonly event: Name; readonly onset: Exact; readonly value: WrittenValue }
   /** Empty time. It keeps room on the page and stands for nothing in the project. */

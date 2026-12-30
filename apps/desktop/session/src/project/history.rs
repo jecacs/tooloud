@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use super::ProjectResult;
 use crate::{
-    Answer, Articulation, Bend, CallError, Harmonic, Host, Pitch, Stop, TransitionMark, Value,
-    Vibrato, check_revision, documents::closed_session, revision,
+    Answer, Articulation, Bend, CallError, Harmonic, Host, PickDirection, Pitch, Stop,
+    TransitionMark, Value, Vibrato, check_revision, documents::closed_session, revision,
 };
 
 const PAGE_SIZE: u16 = 20;
@@ -339,6 +339,8 @@ struct EventFacts {
     note_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     tremolo_bar_vibrato: Option<Vibrato>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pick_stroke: Option<PickDirection>,
 }
 
 impl EventFacts {
@@ -347,6 +349,7 @@ impl EventFacts {
             location: Location::new(event.voice, event.at, event.value, bars),
             note_count: event.notes.len(),
             tremolo_bar_vibrato: event.tremolo_bar_vibrato.map(Vibrato::from),
+            pick_stroke: event.pick_stroke.map(Into::into),
         }
     }
 }

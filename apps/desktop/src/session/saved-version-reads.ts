@@ -1,5 +1,6 @@
 import {
   isBend,
+  isPickStroke,
   isSingleNoteArticulation,
   isTransitionKind,
   type NoteBase,
@@ -155,10 +156,14 @@ function noteFacts(value: unknown): value is SavedNoteFacts {
 
 function eventFacts(value: unknown): value is SavedEventFacts {
   if (!record(value) || !location(value) || !integer(value.noteCount, 0, 128)) return false;
-  const count = Object.keys(value).length;
-  if (!Object.hasOwn(value, "tremoloBarVibrato")) return count === 7;
-  const { tremoloBarVibrato } = value;
-  return count === 8 && value.noteCount > 0 && (tremoloBarVibrato === "slight" || tremoloBarVibrato === "wide");
+  const { pickStroke, tremoloBarVibrato } = value;
+  const hasPickStroke = Object.hasOwn(value, "pickStroke");
+  const hasBarVibrato = Object.hasOwn(value, "tremoloBarVibrato");
+  return (
+    Object.keys(value).length === 7 + Number(hasPickStroke) + Number(hasBarVibrato) &&
+    (!hasPickStroke || (value.noteCount > 0 && isPickStroke(pickStroke))) &&
+    (!hasBarVibrato || (value.noteCount > 0 && (tremoloBarVibrato === "slight" || tremoloBarVibrato === "wide")))
+  );
 }
 
 function entityRow(row: RecordValue): string | null {

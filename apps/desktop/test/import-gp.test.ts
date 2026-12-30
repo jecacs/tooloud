@@ -117,6 +117,61 @@ test("GP7 dynamics evidence comes from the finalized owned occurrences and uses 
   );
 });
 
+const picked = new URL("../../../tests/fixtures/import/pick-stroke/repeated.gp", import.meta.url);
+const plainPick = new URL("../../../tests/fixtures/import/pick-stroke/plain.gp", import.meta.url);
+
+test("GP7 pick evidence describes every owned occurrence without changing ordinary projection", async () => {
+  const project = async (source: URL, evidence: string[]) => {
+    const reply = (await readModel(source, evidence, "")) as {
+      score: { bars: { beats: { pick?: number; ticks?: number[] }[] }[] };
+    };
+    expect(reply.score.bars).toHaveLength(1);
+    const [bar] = reply.score.bars;
+    if (!bar) throw new Error("Missing bar in the GP7 pick exercise");
+    return bar.beats;
+  };
+  const ordinary = await project(picked, []);
+  const checked = await project(picked, ["pickStroke"]);
+  const plain = await project(plainPick, ["pickStroke"]);
+  expect(checked.map(({ pick }) => pick)).toEqual([1, 2, 1, 2, 0, 0]);
+  expect(plain.map(({ pick }) => pick)).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(checked.map(({ ticks }) => ticks)).toEqual([
+    [0, 480, 0, 480],
+    [480, 480, 480, 480],
+    [960, 480, 960, 480],
+    [1440, 480, 1440, 480],
+    [1920, 960, 1920, 960],
+    [2880, 960, 2880, 960],
+  ]);
+  expect(checked.map(({ pick, ticks, ...beat }) => beat)).toEqual(ordinary);
+  expect(plain.map(({ pick, ...beat }) => beat)).toEqual(checked.map(({ pick, ...beat }) => beat));
+});
+
+test.each([
+  ["missing direction evidence", "delete first.pickStroke;", 1],
+  ["unknown direction", "first.pickStroke = 3;", 1],
+  ["brush", "first.brushType = 1;", 1],
+  ["marked chord", "chord.pickStroke = 1;", 5],
+  ["marked rest", "rest.pickStroke = 2;", 6],
+  ["reused reader beat", "lane.beats[2] = first;", 3],
+  ["unowned tone", "first.notes[0].beat = chord;", 1],
+])("GP7 pick evidence refuses %s", async (_, change, element) => {
+  expect(
+    await readModel(
+      picked,
+      ["pickStroke"],
+      `
+        const lane = score.tracks[0].staves[0].bars[0].voices[0];
+        const [first, , , , chord, rest] = lane.beats;
+        ${change}
+      `,
+    ),
+  ).toEqual({
+    error: expect.stringMatching(/The GP reader/),
+    location: { part: 1, staff: 1, voice: 1, measure: 1, element },
+  });
+});
+
 const rested = new URL("../../../tests/fixtures/import/paired/with-rest.gp", import.meta.url);
 
 /** Changes the first bar, where voice 2 opens with a written rest and a tone. */

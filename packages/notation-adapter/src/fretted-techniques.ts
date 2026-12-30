@@ -7,7 +7,7 @@ import type {
   SingleNoteArticulation,
   WrittenValue,
 } from "./contract.ts";
-import { SINGLE_NOTE_ARTICULATIONS } from "./contract.ts";
+import { isPickStroke, SINGLE_NOTE_ARTICULATIONS } from "./contract.ts";
 import { playableStop, validPitchSpelling } from "./fretted-projection.ts";
 import { checkedWrittenEnd } from "./written-time.ts";
 
@@ -81,7 +81,7 @@ export function validHarmonicView(
   );
 }
 
-/** Verifies the marked tones before the page enters a drawing or an edit transaction. */
+/** Verifies written techniques before the page enters a drawing or an edit transaction. */
 export function validScoreFrettedTechniques(score: unknown): boolean {
   if (!isRecord(score)) return false;
   const { parts } = score as Partial<ScoreWindow>;
@@ -96,10 +96,20 @@ export function validScoreFrettedTechniques(score: unknown): boolean {
           if (!isRecord(voice) || !isList(voice.cells)) return false;
           for (const cell of voice.cells) {
             if (!isRecord(cell) || Object.hasOwn(cell, "harmonic")) return false;
+            if (
+              "pickStroke" in cell &&
+              (!Object.hasOwn(cell, "pickStroke") ||
+                !isPickStroke(cell.pickStroke) ||
+                cell.kind !== "notes" ||
+                part.instrument.kind !== "fretted" ||
+                !isList(cell.notes) ||
+                cell.notes.length === 0)
+            )
+              return false;
             if (cell.kind === "rest" || cell.kind === "space") continue;
             if (cell.kind !== "notes" || !isList(cell.notes)) return false;
             for (const note of cell.notes) {
-              if (!isRecord(note)) return false;
+              if (!isRecord(note) || "pickStroke" in note) return false;
               const { articulation } = note;
               if (isSingleNoteArticulation(articulation)) {
                 if (!validMarkedTone(note, articulation, cell, part.instrument)) return false;
